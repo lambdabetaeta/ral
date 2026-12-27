@@ -70,7 +70,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
 
 /// Launch details read from the beginning of the log.
 pub(crate) struct Head {
-    pub(crate) setting: ShellLocation,
+    pub(crate) location: ShellLocation,
     pub(crate) returns: bool,
     /// Folders from the last brief before the first message; `None` for runs not started by an app.
     pub(crate) folders: Option<Vec<RecordedFolder>>,
@@ -116,7 +116,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
         )));
     };
     let mut head = Head {
-        setting: ShellLocation::of(place.as_ref(), *machine, *tools),
+        location: ShellLocation::of(place.as_ref(), *machine, *tools),
         returns: *returns,
         folders: None,
         profile: None,

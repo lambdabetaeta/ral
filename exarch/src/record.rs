@@ -926,7 +926,8 @@ pub enum LocalTranscript {
 #[serde(rename_all = "snake_case")]
 pub enum Authored {
     Transcript(LocalTranscript),
-    Present(SideRow),
+    #[serde(rename = "present")]
+    Side(SideRow),
 }
 
 /// One row of a local line.
@@ -950,7 +951,7 @@ macro_rules! from {
 from!(
     Display => SideRow: SideRow::Display,
     Forensic => SideRow: SideRow::Forensic,
-    SideRow => Authored: Authored::Present,
+    SideRow => Authored: Authored::Side,
     LocalTranscript => Authored: Authored::Transcript,
     Authored => LocalRow: LocalRow::Authored,
     LocalControl => LocalRow: LocalRow::Control,
@@ -1046,7 +1047,7 @@ impl From<Authored> for Record {
     fn from(row: Authored) -> Self {
         match row {
             Authored::Transcript(transcript) => Self::Transcript(transcript.into()),
-            Authored::Present(row) => row.into(),
+            Authored::Side(row) => row.into(),
         }
     }
 }

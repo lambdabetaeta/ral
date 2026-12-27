@@ -91,14 +91,14 @@ fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
     let address = root.address().clone();
     let run = address.run().clone();
     let bar = run.bar(address.id());
-    let post = address.say("not lent").unwrap();
+    let post = address.say("not offered").unwrap();
     let dirty = journal.commit(rows("dirty before park")).unwrap().number();
     let cutting = address.clone();
     journal.before_sync(move || {
         cutting
             .inspect(|view| {
                 let live = view.live_agent.expect("the owner is parked");
-                assert!(!live.taken_posts.contains(&post));
+                assert!(!live.offered_posts.contains(&post));
             })
             .unwrap();
         cut(&cutting);

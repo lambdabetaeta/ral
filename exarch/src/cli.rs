@@ -333,7 +333,7 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub(crate) fn setting(&self) -> ShellLocation {
+    pub(crate) fn location(&self) -> ShellLocation {
         ShellLocation::of(self.at.as_ref(), self.vm, !self.chat)
     }
 }

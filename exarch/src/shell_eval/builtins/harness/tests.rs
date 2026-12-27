@@ -37,9 +37,9 @@ fn assert_shows(text: &str, parts: &[&str]) {
 }
 
 fn take_input(session: &mut Agent) -> Option<(Post, Option<Extra>)> {
-    let mut taken_items = session.mailbox.drain();
-    taken_items.front()?;
-    let (_, unit) = taken_items.take(FollowUp::Nothing, vec![], None).unwrap()?;
+    let mut offered = session.mailbox.drain();
+    offered.front()?;
+    let (_, unit) = offered.take(FollowUp::Nothing, vec![], None).unwrap()?;
     Some(single_input(unit))
 }
 

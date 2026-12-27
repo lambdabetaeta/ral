@@ -97,8 +97,8 @@ impl RustylineFrontend {
         })
     }
 
-    /// Print what the queue says before anything else.
-    fn say(&mut self) {
+    /// Print the queue's leading `Next::Print` texts.
+    fn print_queued(&mut self) {
         while let Some(Next::Print(text)) = self.queue.front() {
             outln!("{text}");
             self.queue.pop_front();
@@ -231,7 +231,7 @@ impl Frontend for RustylineFrontend {
             drop_runs(&mut self.queue);
         }
         partial_line_marker();
-        self.say();
+        self.print_queued();
         let read = match self.queue.pop_front() {
             Some(Next::Run(line)) => {
                 // Echo the command before running it.
@@ -240,7 +240,7 @@ impl Frontend for RustylineFrontend {
             }
             next => {
                 // Print queued text above the new edit line.
-                self.say();
+                self.print_queued();
                 let line = match next {
                     Some(Next::Edit(line)) => line,
                     _ => Line::default(),

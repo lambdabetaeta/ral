@@ -51,7 +51,7 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 | external `signaled s`, not a cancellation | `128 + s` |
 | `not-found` | 127 |
 | `not-runnable` | 126 |
-| `raised` claim | the claim's status |
+| `raised` stated failure | its status |
 | `timed-out` reason, `TimedOut` stop | 124 |
 | `cancelled` reason, `Cancelled` stop | 143 |
 | `Interrupted` stop | 130 |

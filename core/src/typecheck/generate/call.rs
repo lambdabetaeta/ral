@@ -429,8 +429,8 @@ impl Generator {
             return None;
         }
         let boundary = self.boundary(entry, tail, arity - args.len().min(arity));
-        let claim = entry.diagnostic == BuiltinDiagnostic::Claim;
-        let why = claim.then_some(&Reason::Claim);
+        let stated = entry.diagnostic == BuiltinDiagnostic::StatedFailure;
+        let why = stated.then_some(&Reason::StatedFailure);
         Some((self.apply_args(cty, Some(name), why, &args), boundary))
     }
 

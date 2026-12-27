@@ -99,7 +99,7 @@ fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let resumed = host.resumed().clone();
     Hub::new(
-        host.port(),
+        host.directory(),
         provider_source,
         RunInfo::for_test(resumed),
         project,
@@ -157,7 +157,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
             let events = until(window, |window, _| {
                 window.log().written().commit >= last
                     && agents.iter().zip(["one", "two"]).all(|(&id, tail)| {
-                        window.agent_live(id).is_some_and(|now| now.answer == tail)
+                        window.live_state(id).is_some_and(|now| now.answer == tail)
                     })
             });
             let mut seen: Vec<_> = slices(&events)
@@ -212,7 +212,7 @@ fn a_window_types_stops_recalls_and_quits() {
             emit.transient(Transient::Token(delta.into()));
             let _ = until(&mut window, |window, _| {
                 window
-                    .agent_live(main)
+                    .live_state(main)
                     .is_some_and(|now| now.answer == whole)
             });
         }
@@ -412,12 +412,12 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
     let feed = testkit::observe(&agent);
-    let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let project = Err("no project".into());
     let run_info = RunInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
-        port,
+        directory,
         provider_source,
         run_info,
         project,
@@ -555,12 +555,12 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
     let feed = testkit::observe(&agent);
-    let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
-        port,
+        directory,
         provider_source,
         run_info,
         save,
@@ -608,7 +608,7 @@ fn an_answer_and_the_end_of_its_unfinished_texts_are_one_event() {
                     }
                 }
             }
-            let now = window.agent_live(id);
+            let now = window.live_state(id);
             let open = now.map_or(["", ""], |now| [&*now.answer, &*now.thought]);
             for lane in 0..2 {
                 let seen = format!("{}{}", logged[lane], open[lane]);
@@ -657,7 +657,7 @@ fn a_late_window_is_not_misled_by_an_old_line_like_the_unfinished_one() {
         agent.emitter().transient(Transient::Boundary);
         agent.emitter().transient(Transient::Token("same".into()));
         let unfinished = |window: &Window| {
-            let now = window.agent_live(id);
+            let now = window.live_state(id);
             now.is_some_and(|now| now.answer == "same")
         };
         let _ = until(
@@ -755,12 +755,12 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let agent = testkit::trunk(false);
     let id = agent.id();
     let feed = testkit::observe(&agent);
-    let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
-        port,
+        directory,
         provider_source,
         run_info,
         save,

@@ -79,11 +79,11 @@ impl Agent {
             "agent '{}' ended without certified engine teardown: {why}",
             self.address().name()
         );
-        if let setting @ ShellLocation::At(_) = self.fleet.launch.factory.setting() {
+        if let location @ ShellLocation::At(_) = self.fleet.launch.factory.location() {
             let _ = write!(
                 failure,
                 ". `exarch{} --resume` goes on in a fresh shell, once the place answers",
-                setting.flag()
+                location.flag()
             );
         }
         if self.address().is_live() {

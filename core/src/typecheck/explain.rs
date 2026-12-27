@@ -1033,8 +1033,8 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     if let TypeErrorKind::ReadAsUnit { name, .. } = kind {
         return Some(unit_read_hint(name.as_deref(), reason));
     }
-    // Before a kind's own hint: what was given is a claim's text, or a caught record.
-    if matches!(reason, Some(Reason::Claim)) {
+    // Before a kind's own hint: what was given is a stated failure's text, or a caught record.
+    if matches!(reason, Some(Reason::StatedFailure)) {
         return Some(
             "`fail` takes the failure's status, 1 to 255, and its message, as in \
              `fail [status: 1, message: 'no such host']`; `raise $e` raises a caught \
@@ -1421,7 +1421,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::RedirectOperand => Some(REDIRECT_OPERAND.into()),
         // These constraints cannot fail on user input, already have a complete
         // diagnosis, or apply only to checker-inserted nodes.
-        Reason::Claim
+        Reason::StatedFailure
         | Reason::Head { .. }
         | Reason::CaseScrutinee
         | Reason::CaseCoverage { .. }

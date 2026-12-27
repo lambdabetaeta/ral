@@ -45,7 +45,7 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
         reason,
         site,
         witness: _,
-    } = written::<ErrorRecord>(&args[0], "raise")?.claim();
+    } = written::<ErrorRecord>(&args[0], "raise")?.raised();
     Ok(Break::from(Error::new(reason)).claimed_by(|| Provenance::resolved(frame, site)))
 }
 
@@ -157,7 +157,7 @@ mod tests {
             ErrorFact::new(reason, "wrapper".into(), site()).record()
         };
         let by_hand = ErrorRecord {
-            frame: "claimed".into(),
+            frame: "stated".into(),
             message: "nope".into(),
             status: status(255),
             site: site(),
@@ -168,7 +168,7 @@ mod tests {
             };
             let reason = Reason::raised(record.status, record.message.clone());
             assert_eq!(raised.reason, reason);
-            assert_eq!(raised.fact(&shell), record.claim());
+            assert_eq!(raised.fact(&shell), record.raised());
         }
     }
 

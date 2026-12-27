@@ -102,9 +102,9 @@ pub(super) fn resume(app: &mut App, ctx: &CommandCtx<'_>) {
         _ => String::new(),
     };
     let here = named(&app.window.run_info().run);
-    let listed = ctx.starter.map_or_else(
+    let listed = ctx.launcher.map_or_else(
         || Err("an attached window takes up no other: /detach, then `exarch` and /resume".into()),
-        |starter| starter.others(&here),
+        |launcher| launcher.others(&here),
     );
     match listed.map(|entries| RunsOverlay::new(entries, &at)) {
         Err(why) => app.push_error(focused, &why),

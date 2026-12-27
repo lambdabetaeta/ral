@@ -104,7 +104,7 @@ impl Host {
         self.bus.rx()
     }
 
-    pub(crate) fn port(&self) -> AgentDirectory {
+    pub(crate) fn directory(&self) -> AgentDirectory {
         AgentDirectory::new(Arc::clone(&self.fleet.log))
     }
 
@@ -189,7 +189,7 @@ impl Launch {
         let prepare = || {
             let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
             let prepared = fleet.start(engine, provider)?;
-            let starter = AgentId::new(0);
+            let root = AgentId::new(0);
             let mut draft = Draft::starting(&dir, crate::app::now_unix_ms());
             let _ = draft
                 .push(Line::Decision(prepared.start_decision()))
@@ -197,22 +197,19 @@ impl Launch {
             for told in briefed.into_iter().chain(sandboxed) {
                 let rows = NonEmpty::one(told.into());
                 let _ = draft
-                    .push(Line::Local {
-                        agent: starter,
-                        rows,
-                    })
+                    .push(Line::Local { agent: root, rows })
                     .map_err(io::Error::other)?;
             }
             let mut seeds = Vec::new();
             if let Some(text) = prompt {
                 let commits = draft
                     .push(Line::Decision(Decision::Stage(NonEmpty::one((
-                        starter,
+                        root,
                         SeedKind::Prompt,
                         text,
                     )))))
                     .map_err(io::Error::other)?;
-                seeds.push((starter, PostId::of(&commits[0])));
+                seeds.push((root, PostId::of(&commits[0])));
             }
             check_stop(stop.as_ref())?;
             Ok((prepared, draft, seeds))

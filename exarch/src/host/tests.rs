@@ -206,14 +206,14 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     let weak_factory = Arc::downgrade(&factory);
     drop(factory);
     let host = testkit::host(root);
-    let port = host.port();
+    let directory = host.directory();
     let root = host.children()[0];
 
     assert_eq!(host.end(), Vec::<String>::new());
-    assert_eq!(port.selected(root), None);
+    assert_eq!(directory.selected(root), None);
     assert!(
         weak_factory.upgrade().is_none(),
-        "the retained port does not hold the launch's factory"
+        "the retained directory does not hold the launch's factory"
     );
 }
 
@@ -226,7 +226,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
     );
     let host = testkit::host(root);
     let id = host.children()[0];
-    let port = host.port();
+    let directory = host.directory();
     host.fleet().log.address(id).unwrap().say("go").unwrap();
     let deadline = Instant::now() + WAIT;
     let mut expected = Usage::default();
@@ -254,8 +254,8 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
         "the run's usage is not an empty total"
     );
     assert_eq!(host.end(), [] as [String; 0]);
-    assert_eq!(port.selected(id), None);
-    let final_usage = port.usage();
+    assert_eq!(directory.selected(id), None);
+    let final_usage = directory.usage();
     assert_eq!(
         serde_json::to_value(final_usage).unwrap(),
         serde_json::to_value(expected).unwrap()
@@ -699,7 +699,7 @@ fn rebind_engine_refuses_multi_root_fleet() {
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
         "expected multi-root refusal, got {outcome:?}"
     );
-    assert!(host.port().selected(first.id()).is_some());
+    assert!(host.directory().selected(first.id()).is_some());
     assert_eq!(host.end(), Vec::<String>::new());
 }
 

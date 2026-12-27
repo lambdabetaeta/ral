@@ -5,7 +5,7 @@ use super::super::emitter::rows_of;
 use super::super::live_agent::LiveAgent;
 use super::super::run::{Guard, State};
 use super::queue::waiting;
-use super::{AgentIdentity, AgentMailbox, Command, Idle, ReportsTo, TakenItems, Unit};
+use super::{AgentIdentity, AgentMailbox, Command, Idle, OfferedItems, ReportsTo, Unit};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
@@ -16,13 +16,13 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 pub(crate) enum Next<'a> {
-    /// A lent input and the exchange it would open.
+    /// An offered input and the exchange it would open.
     Take {
-        taken_items: TakenItems<'a>,
+        offered: OfferedItems<'a>,
         exchange: Lease,
     },
-    /// A lent command or join.
-    Command(TakenItems<'a>),
+    /// An offered command or join.
+    Command(OfferedItems<'a>),
     Fired,
     /// The agent's wake deadline passed without new work.
     Rested,
@@ -37,7 +37,7 @@ pub(crate) enum Next<'a> {
 
 enum Step {
     Ended,
-    Lend(Box<Unit>),
+    Offer(Box<Unit>),
     Fired,
     Settle {
         job: JobId,
@@ -99,7 +99,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         && !state.barred()
     {
         return if live.attached {
-            Step::Lend(Box::new(front))
+            Step::Offer(Box::new(front))
         } else {
             Step::Ended
         };
@@ -182,12 +182,12 @@ impl Guard<'_> {
     }
 
     /// Mark `unit` in hand; an input opens an exchange.
-    fn lend(&mut self, me: &AgentIdentity, unit: &Unit) -> Option<Lease> {
+    fn offer(&mut self, me: &AgentIdentity, unit: &Unit) -> Option<Lease> {
         let live = self
             .live_agents
             .get_mut(&me.id)
             .expect("a live owner has live state");
-        live.taken_posts.extend(unit.posts());
+        live.offered_posts.extend(unit.posts());
         let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
         live.begin(exchange.as_ref());
         live.bars = matches!(unit, Unit::Command(_, Command::Folder(_)));
@@ -208,19 +208,16 @@ impl AgentMailbox {
         loop {
             match poll(&guard, me, guard.live_agent(me.id).ok()) {
                 Step::Ended => return Next::Ended,
-                Step::Lend(unit) => {
-                    let exchange = guard.lend(me, &unit);
+                Step::Offer(unit) => {
+                    let exchange = guard.offer(me, &unit);
                     drop(guard);
-                    let taken_items = TakenItems {
+                    let offered = OfferedItems {
                         mailbox: self,
                         units: VecDeque::from([*unit]),
                     };
                     return match exchange {
-                        Some(exchange) => Next::Take {
-                            taken_items,
-                            exchange,
-                        },
-                        None => Next::Command(taken_items),
+                        Some(exchange) => Next::Take { offered, exchange },
+                        None => Next::Command(offered),
                     };
                 }
                 Step::Fired => return Next::Fired,
@@ -303,8 +300,8 @@ impl AgentMailbox {
         Ok(Some(exchange))
     }
 
-    /// Lend every waiting item that does not rewrite the context.
-    pub(crate) fn drain(&mut self) -> TakenItems<'_> {
+    /// Offer every waiting item that does not rewrite the context.
+    pub(crate) fn drain(&mut self) -> OfferedItems<'_> {
         let address = self.address();
         let id = address.id();
         let units = address.run().lock().ok().and_then(|mut guard| {
@@ -312,9 +309,9 @@ impl AgentMailbox {
                 .live_agent(id)
                 .ok()?
                 .attached
-                .then(|| guard.lend_prefix(id))
+                .then(|| guard.offer_prefix(id))
         });
-        TakenItems {
+        OfferedItems {
             mailbox: self,
             units: units.unwrap_or_default(),
         }

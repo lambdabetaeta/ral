@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn recall_during_steering_preparation_leaves_only_the_peers_line() {
-    let (dir, journal, mut mailbox) = journaled("recall-lent-steering");
+    let (dir, journal, mut mailbox) = journaled("recall-offered-steering");
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
@@ -23,9 +23,9 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
-    let mut taken_items = mailbox.drain();
+    let mut offered = mailbox.drain();
     let mut prepared = Vec::new();
-    let steering = taken_items
+    let steering = offered
         .take_steering(log.context_mut(), |unit| {
             let Unit::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
@@ -50,9 +50,9 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
             ]
         })
         .unwrap()
-        .expect("the peer still has a lent slot");
+        .expect("the peer still has an offered slot");
     assert_eq!(prepared, [a, b, c]);
-    assert!(taken_items.front().is_none());
+    assert!(offered.front().is_none());
     assert!(!exchange.is_cancelled());
     assert_eq!(address.queued_posts(), [] as [PostId; 0]);
     assert_eq!(journal.sync_count() - syncs, 1);
@@ -76,7 +76,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
 
 #[test]
 fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
-    let (dir, journal, mut mailbox) = journaled("stop-lent-steering");
+    let (dir, journal, mut mailbox) = journaled("stop-offered-steering");
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
@@ -87,8 +87,8 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
-    let mut taken_items = mailbox.drain();
-    let steering = taken_items
+    let mut offered = mailbox.drain();
+    let steering = offered
         .take_steering(log.context_mut(), |unit| {
             let Unit::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
@@ -108,8 +108,8 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
         })
         .unwrap();
     assert!(steering.is_none());
-    assert!(taken_items.front().is_none());
-    drop(taken_items);
+    assert!(offered.front().is_none());
+    drop(offered);
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(address.queued_posts(), pending);
     let lines = commits(&journal).split_off(before);
@@ -159,9 +159,9 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
         assert!(matches!(mailbox.drain().front(), Some(Unit::Join(id)) if *id == join));
 
         let walked = catch_unwind(AssertUnwindSafe(|| {
-            let mut taken_items = mailbox.drain();
-            assert_eq!(taken_items.join().unwrap(), Some(join));
-            let _taken = taken_items
+            let mut offered = mailbox.drain();
+            assert_eq!(offered.join().unwrap(), Some(join));
+            let _taken = offered
                 .take(FollowUp::Nothing, Vec::new(), None)
                 .unwrap()
                 .unwrap();

@@ -51,7 +51,7 @@ impl AccountReading {
 impl Credential {
     /// A deferred hold refuses the model without submitting an attempt.
     pub(super) fn check(&self, service: &str, model: &str) -> Result<(), ProviderError> {
-        self.standing(|said| {
+        self.account_reading(|said| {
             said.hold(service, model, jiff::Timestamp::now())
                 .map_or(Ok(()), |refusal| Err(ProviderError::Refused(refusal)))
         })
@@ -63,7 +63,7 @@ impl Credential {
         meter: Meter,
         read: impl FnOnce(&Self) -> Result<Vec<Allowance>, String> + Send + 'static,
     ) {
-        let due = self.standing(|said| {
+        let due = self.account_reading(|said| {
             let due = !matches!(meter, Meter::Unpublished)
                 && said.asked.is_none_or(|at| at.elapsed() >= INTERVAL);
             if due {
@@ -90,7 +90,7 @@ impl Credential {
             ..
         }) = error
         {
-            self.standing(|said| match limit {
+            self.account_reading(|said| match limit {
                 Limit::Allowance => {
                     said.allowance_until = said.allowance_until.max(Some(*at));
                 }
@@ -104,13 +104,13 @@ impl Credential {
 
     /// The last reading; empty until one lands.
     pub(super) fn reading(&self) -> Vec<Allowance> {
-        self.standing(|said| said.reading.clone())
+        self.account_reading(|said| said.reading.clone())
     }
 
     /// The windows of the last reading that newly reach a rung of `ladder`,
     /// climbed on latches every agent asking with this credential shares.
     pub(super) fn climb(&self, ladder: &[u32]) -> Vec<Allowance> {
-        self.standing(|said| {
+        self.account_reading(|said| {
             let AccountReading { reading, told, .. } = said;
             reading
                 .iter()
@@ -128,19 +128,19 @@ impl Credential {
     /// spent has been refilled, so the allowance holds nobody.
     pub(super) fn answer(&self, reading: Vec<Allowance>) {
         if reading.iter().all(|a| a.percent() != Some(100)) {
-            self.standing(|said| said.allowance_until = None);
+            self.account_reading(|said| said.allowance_until = None);
         }
         self.land(reading);
     }
 
     /// A reading that landed. It may be older than a hold, so it lifts none.
     pub(super) fn land(&self, reading: Vec<Allowance>) {
-        self.standing(|said| said.reading = reading);
+        self.account_reading(|said| said.reading = reading);
     }
 
     /// `f` on what has been said, locked for exactly that call.
-    pub(super) fn standing<R>(&self, f: impl FnOnce(&mut AccountReading) -> R) -> R {
-        f(&mut self.standing.lock_ignore_poison())
+    pub(super) fn account_reading<R>(&self, f: impl FnOnce(&mut AccountReading) -> R) -> R {
+        f(&mut self.account_reading.lock_ignore_poison())
     }
 }
 
@@ -211,7 +211,7 @@ mod tests {
         ] {
             credential.settle("a", &refused(limit, hour(at)));
         }
-        credential.standing(|said| {
+        credential.account_reading(|said| {
             assert_eq!(said.allowance_until, Some(hour(2)));
             assert_eq!(said.rate_until.get("a"), Some(&hour(3)));
             assert_eq!(said.rate_until.get("b"), None);

@@ -314,10 +314,10 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     let source = run.path().join(RECORD);
     let moved = run.path().join("ancestor-unavailable");
     let result = {
-        let mut taken_items = parent.mailbox.drain();
+        let mut offered = parent.mailbox.drain();
         fs::rename(&source, &moved).unwrap();
         let result = crate::agent::command::take_front(
-            &mut taken_items,
+            &mut offered,
             &mut parent.body,
             &parent.state,
             &parent.fleet,

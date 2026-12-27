@@ -34,7 +34,7 @@ fn at(place: &str) -> ShellLocation {
     ShellLocation::At(place.into())
 }
 
-fn start_with(run: &OwnDir, setting: &ShellLocation, returns: bool, model: &str) {
+fn start_with(run: &OwnDir, location: &ShellLocation, returns: bool, model: &str) {
     drop(app::RunLock::try_acquire(run).unwrap());
     append_line(
         run,
@@ -45,13 +45,13 @@ fn start_with(run: &OwnDir, setting: &ShellLocation, returns: bool, model: &str)
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },
-            tools: *setting != ShellLocation::Chat,
-            place: match setting {
+            tools: *location != ShellLocation::Chat,
+            place: match location {
                 ShellLocation::At(place) => Some(place.clone()),
                 ShellLocation::Here | ShellLocation::Machine | ShellLocation::Chat => None,
             },
             returns,
-            machine: *setting == ShellLocation::Machine,
+            machine: *location == ShellLocation::Machine,
             system: "system".into(),
         }),
     );
@@ -106,8 +106,8 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 .unwrap();
 
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-            let select = |target: Option<&Path>, setting: &ShellLocation| {
-                select(cwd, target, options(&c, None), setting)
+            let select = |target: Option<&Path>, location: &ShellLocation| {
+                select(cwd, target, options(&c, None), location)
             };
             for (run, message) in [
                 (&closed, "every agent in it was closed"),
@@ -136,8 +136,9 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     before
                 );
             }
-            for (setting, message) in [(at("jail"), "resume it with --at 'box'"), (at("box"), "")] {
-                let reason = select(Some(placed.path()), &setting).err();
+            for (location, message) in [(at("jail"), "resume it with --at 'box'"), (at("box"), "")]
+            {
+                let reason = select(Some(placed.path()), &location).err();
                 assert_eq!(reason.is_none(), message.is_empty());
                 assert!(reason.is_none_or(|reason| reason.contains(message)));
             }
@@ -162,12 +163,12 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             held.remove(app::RECORD).unwrap();
             // One that would not be taken anyway stops nothing by its lock.
             let _busy = app::RunLock::try_acquire(&chat).unwrap();
-            for (setting, run) in [
+            for (location, run) in [
                 (ShellLocation::Here, &older),
                 (at("box"), &placed),
                 (ShellLocation::Machine, &machine),
             ] {
-                let chosen = select(None, &setting).unwrap();
+                let chosen = select(None, &location).unwrap();
                 assert!(chosen.run.same_directory(run));
             }
             assert!(!scratch_path.exists(), "selection must not make scratch");
@@ -430,9 +431,9 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 std::env::set_var("XDG_STATE_HOME", state.path());
             }
             let project = app::EXARCH.project(cwd).unwrap();
-            let new = |second, setting: &ShellLocation, returns, words: Option<&str>| {
+            let new = |second, location: &ShellLocation, returns, words: Option<&str>| {
                 let run = nth(&project, second);
-                start_with(&run, setting, returns, "test-model");
+                start_with(&run, location, returns, "test-model");
                 words.inspect(|words| said(&run, words));
                 run
             };

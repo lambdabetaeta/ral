@@ -312,7 +312,8 @@ impl Account {
     }
 
     fn kept(&self) -> Option<CacheEntry> {
-        self.credential()?.standing(|said| said.listing.clone())
+        self.credential()?
+            .account_reading(|said| said.listing.clone())
     }
 }
 
@@ -340,7 +341,7 @@ impl<S: ModelSource> ModelCatalog<S> {
                 && entry.endpoint == account.service.endpoint
                 && let Some(credential) = account.credential()
             {
-                credential.standing(|said| said.listing = Some(entry));
+                credential.account_reading(|said| said.listing = Some(entry));
             }
         }
         Self {
@@ -390,7 +391,7 @@ impl<S: ModelSource> ModelCatalog<S> {
         let credential = account.credential().ok_or("no resolved credential")?;
         let models = self.source.list(account, &credential, admit)?;
         let entry = CacheEntry::now(&account.service.endpoint, models.clone());
-        credential.standing(|said| said.listing = Some(entry.clone()));
+        credential.account_reading(|said| said.listing = Some(entry.clone()));
         // Best-effort: a cache the process cannot write is not fatal.
         if let Some(cache) = &*self.cache.lock_ignore_poison()
             // Under the lock, lest a late answer replace a newer credential's.

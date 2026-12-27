@@ -89,7 +89,7 @@ pub(super) fn pick_model(app: &mut App, provider_source: &ProviderSource, ctx: &
     let live = (app.window.log().selected(tab)).filter(|_| app.window.lives(tab));
     let tuning = live
         .map(|selected| &selected.tuning)
-        .or_else(|| ctx.starter.map(|starter| &starter.tuning));
+        .or_else(|| ctx.launcher.map(|launcher| &launcher.tuning));
     let tuning = tuning.cloned().unwrap_or_default();
     let accounts = provider_source.available();
     if accounts.is_empty() {

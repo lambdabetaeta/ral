@@ -14,7 +14,7 @@
 //!
 //! Each [`Account`] holds its own credential, shared by every clone of it.
 //! Lock order: the store, then an account's [`Access`], then the sign-in's own
-//! state. A credential's reading is a leaf.
+//! state. A credential's account reading is a leaf.
 
 use crate::provider::ProviderError;
 use crate::provider::identity::{self, Account, AccountId, Auth, Service};
@@ -123,7 +123,7 @@ pub struct Credential {
     /// A sign-in is its account in every process; nothing made from a key may be
     /// written down, so a key is a new signer each time it is held.
     pub(super) signer: String,
-    pub(super) standing: Mutex<AccountReading>,
+    pub(super) account_reading: Mutex<AccountReading>,
 }
 
 #[derive(Debug)]
@@ -144,7 +144,7 @@ impl Credential {
         Arc::new(Self {
             kind,
             signer,
-            standing: Mutex::default(),
+            account_reading: Mutex::default(),
         })
     }
 

@@ -412,7 +412,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             return;
         };
         let gone = |live: &Live| {
-            (live.window.agent_live(ROOT)).is_some_and(|state| state.vitals.gone.is_some())
+            (live.window.live_state(ROOT)).is_some_and(|state| state.vitals.gone.is_some())
         };
         match event {
             WindowEvent::Born(agent) => live.picture.born(agent),

@@ -30,7 +30,7 @@ use crate::app::App;
 /// Lock discipline: the store is locked briefly, never across a network call, a
 /// vault call, a picker frame, or a machine boot. Under its lock only an
 /// account's access and then its sign-in's state are taken; under the catalog's
-/// cache lock, an account's access alone. A credential's reading is a leaf,
+/// cache lock, an account's access alone. A credential's account reading is a leaf,
 /// locked for one call and never with either. A UI thread must never hold the
 /// store while waiting on an agent thread, which takes it whenever it builds a
 /// provider.

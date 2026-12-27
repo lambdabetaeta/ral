@@ -20,15 +20,15 @@ use std::time::Duration;
 
 mod decision;
 mod next;
+mod offered;
 mod ops;
 mod queue;
-mod taken;
 
 pub(crate) use decision::DismissError;
 pub(crate) use next::Next;
+pub(crate) use offered::{FollowUp, OfferedItems, Unit};
 pub(crate) use ops::{ScheduleBookError, StopAttempt};
 pub(super) use queue::waiting;
-pub(crate) use taken::{FollowUp, TakenItems, Unit};
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]

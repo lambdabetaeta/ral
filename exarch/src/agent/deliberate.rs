@@ -336,10 +336,10 @@ impl Agent {
     }
 
     fn steer(&mut self, exchange: &Scope) -> Result<(), Fault> {
-        let mut taken_items = self.mailbox.drain();
-        while let Some(unit) = taken_items.front() {
+        let mut offered = self.mailbox.drain();
+        while let Some(unit) = offered.front() {
             if let Unit::Input { .. } = unit {
-                let taken = taken_items.take_steering(self.body.log.context_mut(), |unit| {
+                let taken = offered.take_steering(self.body.log.context_mut(), |unit| {
                     let Unit::Input { posts, extra } = unit else {
                         unreachable!("only inputs prepare steering");
                     };
@@ -360,13 +360,13 @@ impl Agent {
             } else {
                 let within = Some(exchange);
                 let rewrite = take_front(
-                    &mut taken_items,
+                    &mut offered,
                     &mut self.body,
                     &self.state,
                     &self.fleet,
                     within,
                 )?;
-                assert!(rewrite.is_none(), "steering lends no rewrites");
+                assert!(rewrite.is_none(), "steering offers no rewrites");
             }
         }
         Ok(())

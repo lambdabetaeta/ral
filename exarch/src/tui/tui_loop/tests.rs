@@ -164,7 +164,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         assert!(shown.contains("resumed: 0 turns"), "{shown}");
         app.tabs.set_focus(root);
         let line = app.copy_line().expect("nothing streams");
-        host.port()
+        host.directory()
             .certify(line)
             .expect("resumed history is copyable without a prompt");
         let commits = crate::bus::commits(&host.fleet().log.emitter(root));
@@ -219,7 +219,7 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     let line = app
         .copy_line()
         .expect("the idle command is copyable before termination or a prompt");
-    host.port().certify(line).expect("its line certifies");
+    host.directory().certify(line).expect("its line certifies");
     assert!(app.window.lives(root));
 
     submit(&mut app, "/close");
@@ -318,7 +318,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
         "helper debt prevents settlement"
     );
     let line = app.copy_line().expect("copyable");
-    host.port().certify(line).expect("its line certifies");
+    host.directory().certify(line).expect("its line certifies");
     release.send(()).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);
 }

@@ -374,7 +374,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     .unwrap();
     let (id, seed) = staged[0];
     let json = run_json(&host, seed);
-    let live = host.port().usage();
+    let live = host.directory().usage();
     assert_eq!(json["usage"]["unreported_turns"], 0);
     assert_eq!(live.unreported, 0);
     assert_eq!(live.input, 32);
@@ -520,7 +520,7 @@ fn run_over(replies: Vec<String>, billing: Billing) -> Ran {
     let seed = stage(&root, "finish safely");
     let host = testkit::host(root);
     let result = run_json(&host, seed);
-    let usage = host.port().usage();
+    let usage = host.directory().usage();
     assert_usage_eq(replay_usage(host.run_dir()), usage);
     let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);

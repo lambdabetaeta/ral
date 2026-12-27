@@ -28,7 +28,7 @@ pub(crate) enum Point {
     ScratchBound,
     #[strum(serialize = "act.committed")]
     ActCommitted,
-    #[strum(serialize = "take.lent")]
+    #[strum(serialize = "take.committed")]
     ItemsTaken,
     #[strum(serialize = "dispatch.synced")]
     DispatchSynced,

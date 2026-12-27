@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
     reason = "independent loop observations and marks, not a shared phase"
 )]
 pub(super) struct LiveAgent {
-    /// The pending posts a `TakenItems` holds.
-    pub(super) taken_posts: BTreeSet<PostId>,
+    /// The pending posts a `OfferedItems` holds.
+    pub(super) offered_posts: BTreeSet<PostId>,
     /// Of pending posts, what each cannot say.
     pub(super) extras: BTreeMap<PostId, Extra>,
     /// Of pending surface posts, what each weighs; `None` for the one that says some were dropped.
@@ -53,7 +53,7 @@ pub(super) struct LiveAgent {
 impl LiveAgent {
     pub(super) fn new(who: Arc<AgentIdentity>) -> Self {
         Self {
-            taken_posts: BTreeSet::new(),
+            offered_posts: BTreeSet::new(),
             extras: BTreeMap::new(),
             surfaced: BTreeMap::new(),
             joins: VecDeque::new(),

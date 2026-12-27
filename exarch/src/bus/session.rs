@@ -299,7 +299,7 @@ impl AgentLog {
         self.expect_call(&id, ContextOperation::DispatchCall, false)?;
         let line = self.record_line(NonEmpty {
             first: LocalTranscript::ToolDispatched { id }.into(),
-            rest: vec![Authored::Present(
+            rest: vec![Authored::Side(
                 Display::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd,
@@ -377,7 +377,7 @@ impl AgentLog {
                 let all = (gists.iter()).fold(gists.first.span, |all, gist| all.hull(gist.span));
                 let when = self.context.when(all);
                 let text = format!("gist of {all}, {when}: opening lines copied by exarch");
-                let note = Authored::Present(Forensic::SystemNote { text }.into());
+                let note = Authored::Side(Forensic::SystemNote { text }.into());
                 NonEmpty {
                     first: LocalTranscript::Gisted { gists }.into(),
                     rest: vec![folded, note],

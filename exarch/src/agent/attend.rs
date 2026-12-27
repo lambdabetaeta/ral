@@ -8,7 +8,7 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
 use crate::bus::{
-    AgentOutcome, FollowUp, Lease, Next, TakenItems, Unit, WORKER_PANIC_PREFIX, panic_msg,
+    AgentOutcome, FollowUp, Lease, Next, OfferedItems, Unit, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
 use crate::failure::ScheduleFailure;
@@ -36,12 +36,12 @@ enum Work {
 }
 
 pub(super) fn take_input(
-    taken_items: &mut TakenItems<'_>,
+    offered: &mut OfferedItems<'_>,
     body: &mut Body,
     state: &EngineState,
 ) -> Result<bool, Unavailable> {
-    let Some(Unit::Input { posts, extra }) = taken_items.front() else {
-        unreachable!("Next::Take lends an input");
+    let Some(Unit::Input { posts, extra }) = offered.front() else {
+        unreachable!("Next::Take offers an input");
     };
     let context = body.log.context();
     // No stop reaches it before its job is open.
@@ -54,10 +54,10 @@ pub(super) fn take_input(
         }
     });
     if tail.is_empty() {
-        taken_items.take(FollowUp::Nothing, vec![], None)?;
+        offered.take(FollowUp::Nothing, vec![], None)?;
         return Ok(false);
     }
-    let taken = taken_items
+    let taken = offered
         .take(FollowUp::Job, tail, Some(body.log.context_mut()))?
         .is_some();
     if taken {
@@ -93,25 +93,19 @@ impl Agent {
             let work = match self.mailbox.next() {
                 Next::Ended => break,
                 Next::Take {
-                    mut taken_items,
+                    mut offered,
                     exchange,
                 } => {
                     crate::crash::hit(crate::crash::Point::ItemsTaken);
-                    match take_input(&mut taken_items, &mut self.body, &self.state) {
+                    match take_input(&mut offered, &mut self.body, &self.state) {
                         Ok(true) => Work::Exchange(exchange),
                         Ok(false) => continue,
                         Err(_) => break,
                     }
                 }
-                Next::Command(mut taken_items) => {
+                Next::Command(mut offered) => {
                     crate::crash::hit(crate::crash::Point::ItemsTaken);
-                    match take_front(
-                        &mut taken_items,
-                        &mut self.body,
-                        &self.state,
-                        &self.fleet,
-                        None,
-                    ) {
+                    match take_front(&mut offered, &mut self.body, &self.state, &self.fleet, None) {
                         Ok(Some(decision)) => Work::Command(decision),
                         Ok(None) | Err(Unavailable::Ended) => continue,
                         Err(Unavailable::Failed(_)) => break,

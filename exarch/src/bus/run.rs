@@ -107,7 +107,7 @@ impl State {
         for (&agent, live) in &mut self.live_agents {
             let mail = log.control(agent).map(ControlState::mail);
             let pending = |post| mail.is_some_and(|mail| mail.post(post).is_some());
-            live.taken_posts.retain(|&post| pending(post));
+            live.offered_posts.retain(|&post| pending(post));
             live.extras.retain(|&post, _| pending(post));
             live.surfaced.retain(|&post, _| pending(post));
         }

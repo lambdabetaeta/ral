@@ -89,19 +89,19 @@ fn drive_clear(
     use crate::agent::command::{Decision, take_front};
 
     let decision = {
-        let Next::Command(mut taken_items) = agent.mailbox.next() else {
-            panic!("the queued clear command must be lent");
+        let Next::Command(mut offered) = agent.mailbox.next() else {
+            panic!("the queued clear command must be offered");
         };
         assert!(matches!(
-            taken_items.front(),
+            offered.front(),
             Some(Unit::Command(
                 _,
                 Command::ContextRewrite(ContextRewrite::Clear)
             ))
         ));
-        after_lend(taken_items.address(), &agent.body);
+        after_lend(offered.address(), &agent.body);
         take_front(
-            &mut taken_items,
+            &mut offered,
             &mut agent.body,
             &agent.state,
             &agent.fleet,
@@ -113,7 +113,7 @@ fn drive_clear(
         Some(Decision::Clear { fresh, generation }) => agent.apply_clear(fresh, generation),
         None => Err("the clear command was refused".into()),
         Some(Decision::Close | Decision::Folder(..)) => {
-            unreachable!("only the clear command was lent")
+            unreachable!("only the clear command was offered")
         }
     }
 }
@@ -679,17 +679,14 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         .filter(|r| matches!(r, Record::Transcript(Transcript::Cleared)))
         .count();
     assert_eq!(cleared, 1);
-    let mut taken_items = session.mailbox.drain();
+    let mut offered = session.mailbox.drain();
     drop(
-        taken_items
+        offered
             .take(FollowUp::Nothing, Vec::new(), None)
             .unwrap()
             .unwrap(),
     );
-    assert!(
-        taken_items.front().is_none(),
-        "the old engine's post is fenced"
-    );
+    assert!(offered.front().is_none(), "the old engine's post is fenced");
 }
 
 /// `/clear` reboots through the same location and recipe, so the fresh engine

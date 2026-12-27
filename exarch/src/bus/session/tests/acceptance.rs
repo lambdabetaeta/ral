@@ -298,7 +298,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
                 id: "in-flight".into(),
             }
             .into(),
-            rest: vec![Authored::Present(
+            rest: vec![Authored::Side(
                 Display::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd: "pwd".into(),

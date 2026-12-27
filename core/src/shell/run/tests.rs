@@ -1054,7 +1054,7 @@ fn a_halting_acquire_runs_neither_body_nor_release() {
 }
 
 #[test]
-fn a_release_raising_the_body_record_raises_it_as_its_claim() {
+fn a_release_raising_the_body_record_raises_it_as_stated() {
     let mut runtime = core_runtime();
     let reason = Reason::process("false", crate::fact::Failure::Exited(1));
     let mut error = Error::new(reason);
@@ -1075,7 +1075,7 @@ fn a_release_raising_the_body_record_raises_it_as_its_claim() {
     let End::Err(actual) = ending else {
         panic!("the release must re-raise the body's error: {ending:?}");
     };
-    assert_eq!(actual.fact(&shell), expected.fact(&shell).record().claim());
+    assert_eq!(actual.fact(&shell), expected.fact(&shell).record().raised());
 }
 
 /// [`striking_runtime`] with `mark`, and the flag `mark` sets.

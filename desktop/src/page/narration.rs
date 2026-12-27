@@ -71,7 +71,7 @@ impl Picture {
         let mut events = Vec::new();
         let works = |&&helper: &&AgentId| {
             window.lives(helper)
-                && (window.agent_live(helper)).is_some_and(|state| state.vitals.state.pending())
+                && (window.live_state(helper)).is_some_and(|state| state.vitals.state.pending())
         };
         let busy = u32::try_from(self.helpers.iter().filter(works).count())
             .expect("busy helper count exceeds u32::MAX");
@@ -80,7 +80,7 @@ impl Picture {
             self.hidden = true;
             events.push(DesktopEvent::Helpers { busy });
         }
-        if let Some(state) = window.agent_live(self.root) {
+        if let Some(state) = window.live_state(self.root) {
             events.extend(self.grown(&state.answer));
             events.extend(self.told(state.vitals.state));
         }

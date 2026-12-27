@@ -93,7 +93,7 @@ impl Guard<'_> {
         }
     }
 
-    /// The row that withdraws the born `agent`'s pending human posts, lent ones too.
+    /// The row that withdraws the born `agent`'s pending human posts, offered ones too.
     pub(in crate::bus) fn withdrawal(&self, agent: AgentId) -> Option<LocalControl> {
         let mail = self.log.control(agent).expect("a born agent").mail();
         let human = mail

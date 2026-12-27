@@ -5,7 +5,7 @@
 use super::live::{self, LiveStates};
 use super::socket::{Half, Socket, UnixListener};
 use super::words::{
-    Greeting, LiveState, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
+    Greeting, LiveUpdate, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
     send, shape_of,
 };
 #[cfg(test)]
@@ -37,7 +37,7 @@ const PARTING: Duration = Duration::from_secs(5);
 pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + Sync>;
 
 pub(crate) struct Hub {
-    port: AgentDirectory,
+    directory: AgentDirectory,
     reread: Reread,
     provider_source: Arc<ProviderSource>,
     run_info: RunInfo,
@@ -102,14 +102,14 @@ impl<F: FnMut()> Drop for Finally<F> {
 
 impl Hub {
     pub(crate) fn new(
-        port: AgentDirectory,
+        directory: AgentDirectory,
         provider_source: Arc<ProviderSource>,
         run_info: RunInfo,
         project: Result<OwnDir, String>,
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
-            reach: port.reach(),
+            reach: directory.reach(),
             live_states: LiveStates::default(),
             troubles: Vec::new(),
             declined: BTreeMap::new(),
@@ -117,7 +117,7 @@ impl Hub {
             ended: false,
         };
         Arc::new(Self {
-            port,
+            directory,
             reread,
             provider_source,
             run_info,
@@ -183,7 +183,7 @@ impl Hub {
     }
 
     pub(crate) fn end_run(&self) {
-        self.port.end_run();
+        self.directory.end_run();
     }
 
     /// Say the last word, once all has ended, and before it what went wrong in that.
@@ -224,8 +224,11 @@ impl Hub {
         }
         // Before the last word, so that whatever was asked is settled. A failed
         // sync fails the run, and each root's fault has said why.
-        drop(self.port.certify(self.port.reach().written.commit));
-        let reach = self.port.reach();
+        drop(
+            self.directory
+                .certify(self.directory.reach().written.commit),
+        );
+        let reach = self.directory.reach();
         self.state().reach = reach;
     }
 
@@ -267,7 +270,7 @@ impl Hub {
                 continue;
             };
             let saved = self
-                .port
+                .directory
                 .certify(commit.number())
                 .map_err(|why| why.to_string())
                 .and_then(|()| {
@@ -308,7 +311,7 @@ impl Hub {
             _ => return Err(broken("a window must say hello before anything else")),
         };
         // Counted before it is greeted. One that comes as the run ends finds it gone.
-        let Ok(_visit) = window.as_ref().map(|_| self.port.visit()).transpose() else {
+        let Ok(_visit) = window.as_ref().map(|_| self.directory.visit()).transpose() else {
             return Ok(());
         };
         let troubles = self.state().troubles.len();
@@ -343,7 +346,7 @@ impl Hub {
             let _certifier = scope.spawn(move || {
                 for line in certify {
                     // A failed sync fails the run, and each root's fault says why.
-                    drop(self.port.certify(line));
+                    drop(self.directory.certify(line));
                 }
             });
             self.tell(number, gone, told, output)?;
@@ -357,7 +360,7 @@ impl Hub {
             (state.reach.written, state.live_states.foremost())
         };
         let session = foremost.and_then(|(agent, state, since)| {
-            let model = self.port.selected(agent)?.model;
+            let model = self.directory.selected(agent)?.model;
             Some(Session {
                 model,
                 state,
@@ -403,7 +406,7 @@ impl Hub {
                     None
                 }
                 ToRun::Quit {} => {
-                    self.port.end_run();
+                    self.directory.end_run();
                     None
                 }
             };
@@ -455,7 +458,7 @@ impl Hub {
             SentAction::Recall => UserAction::Recall,
             SentAction::Stop(job) => UserAction::Stop(job),
         };
-        self.port
+        self.directory
             .act(
                 ActionId {
                     window,
@@ -472,11 +475,11 @@ impl Hub {
     fn tell(
         &self,
         number: u64,
-        gone: Vec<LiveState>,
+        gone: Vec<LiveUpdate>,
         mut told: Told,
         mut out: impl Write,
     ) -> io::Result<()> {
-        let mut log = match self.port.record() {
+        let mut log = match self.directory.record() {
             Ok(log) => log,
             Err(why) => {
                 let trouble = format!("the run's log cannot be read: {why}");
@@ -484,8 +487,8 @@ impl Hub {
             }
         };
         // Before any birth: no line says that a root was cut.
-        for live_state in gone {
-            send(&mut out, &ToWindow::LiveState(live_state))?;
+        for update in gone {
+            send(&mut out, &ToWindow::LiveUpdate(update))?;
         }
         while let Some((due, words)) = self.round(number, &mut told) {
             if io::copy(&mut (&mut log).take(due), &mut out)? != due {
@@ -521,7 +524,7 @@ impl Hub {
                 words.push(ToWindow::Certified(state.reach.certified.commit));
             }
             let live_states = state.live_states.changed(&mut told.sent_states);
-            words.extend(live_states.into_iter().map(ToWindow::LiveState));
+            words.extend(live_states.into_iter().map(ToWindow::LiveUpdate));
             let troubles = state.troubles[told.troubles..].iter().cloned();
             words.extend(troubles.map(ToWindow::Trouble));
             if state.ended {
@@ -587,7 +590,7 @@ mod tests {
                 let provider_source = Arc::new(ProviderSource::scripted([]));
                 let run_info = RunInfo::for_test(BTreeMap::new());
                 let none = Err("none".into());
-                let hub = Hub::new(host.port(), provider_source, run_info, none, unread());
+                let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<HubHandle>| {
@@ -640,7 +643,7 @@ mod tests {
         let provider_source = Arc::new(ProviderSource::Live(stores));
         let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
-        let hub = Hub::new(host.port(), provider_source, run_info, none, reread);
+        let hub = Hub::new(host.directory(), provider_source, run_info, none, reread);
         let began = Instant::now();
         hub.host(host.feed(), |_| {
             let (from_window, mut to_run) = io::pipe().unwrap();
@@ -683,7 +686,7 @@ mod tests {
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
-        let hub = Hub::new(host.port(), provider_source, run_info, none, unread());
+        let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let id = AgentId::new(0);
         hub.hear(Signal::Born(id, None));
@@ -692,11 +695,11 @@ mod tests {
         let commit = Commit::placeholder(id, 9, rows);
         hub.hear(Signal::Commit(NonEmpty::one(commit)));
         let (_, words) = hub.round(1, &mut untold()).expect("the window is there");
-        let live_state = words.iter().find_map(|word| match word {
-            ToWindow::LiveState(live_state) => Some(live_state),
+        let update = words.iter().find_map(|word| match word {
+            ToWindow::LiveUpdate(update) => Some(update),
             _ => None,
         });
-        assert_eq!(live_state.expect("it is told").answer.add, "");
+        assert_eq!(update.expect("it is told").answer.add, "");
         assert_eq!(hub.state().reach.written.commit, 9);
     }
 
@@ -706,7 +709,7 @@ mod tests {
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let project = Err("no project".into());
         let hub = Hub::new(
-            host.port(),
+            host.directory(),
             provider_source,
             RunInfo::for_test(BTreeMap::new()),
             project,

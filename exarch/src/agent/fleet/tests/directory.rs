@@ -228,7 +228,7 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
     assert!(child.is_live());
 }
 
-/// Neither a queued prompt nor a lent one ends a rest: its take does.
+/// Neither a queued prompt nor an offered one ends a rest: its take does.
 #[test]
 fn beginning_an_exchange_ends_a_rest_that_observation_does_not_renew() {
     let fleet = Fleet::for_test();

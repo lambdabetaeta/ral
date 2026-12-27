@@ -120,7 +120,7 @@ impl FailureCode for Reason {
             Self::Process(process) => process.failure.failure_code(),
             Self::TimedOut => CancelCause::TimedOut.failure_code(),
             Self::Cancelled => CancelCause::Cancelled.failure_code(),
-            Self::Raised(claim) => claim.status,
+            Self::Raised(failure) => failure.status,
             Self::Denied(_)
             | Self::Io(_)
             | Self::Invalid(_)

@@ -85,8 +85,8 @@ fn a_parent_message_racing_expiry_is_taken_or_refused() {
             });
             start.wait();
             let was_taken = match helper.next() {
-                Next::Take { taken_items, .. } => {
-                    matches!(take_input(taken_items, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
+                Next::Take { offered, .. } => {
+                    matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
                 }
                 Next::Ended => false,
                 _ => panic!("expected input or end"),

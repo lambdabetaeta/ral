@@ -330,14 +330,14 @@ fn local_rows() -> Vec<LocalRow> {
         displays()
             .into_iter()
             .map(SideRow::Display)
-            .map(Authored::Present),
+            .map(Authored::Side),
     );
     add(
         &mut all,
         forensics()
             .into_iter()
             .map(SideRow::Forensic)
-            .map(Authored::Present),
+            .map(Authored::Side),
     );
     all
 }

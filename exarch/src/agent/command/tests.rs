@@ -57,12 +57,12 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
-    let Next::Command(mut taken_items) = session.mailbox.next() else {
-        panic!("a queued command lends a hand");
+    let Next::Command(mut offered) = session.mailbox.next() else {
+        panic!("a queued command offers a hand");
     };
     assert!(
         super::take_front(
-            &mut taken_items,
+            &mut offered,
             &mut session.body,
             &session.state,
             &session.fleet,
@@ -71,7 +71,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
         .unwrap()
         .is_none()
     );
-    drop(taken_items);
+    drop(offered);
     let synced = session.emitter().sync_count() - before;
     let tail = crate::bus::commits_after(session.emitter(), Some(posted));
     (post, synced, tail)
@@ -345,11 +345,11 @@ fn a_drained_open_command_is_removed_with_its_post() {
         let open = Command::ContextRead(ContextRead::Open { memory, name });
         let _post = session.address().act(UserAction::Command(open)).unwrap();
 
-        let mut taken_items = session.mailbox.drain();
+        let mut offered = session.mailbox.drain();
         let mut passes = 0;
-        while taken_items.front().is_some() && passes < 2 {
+        while offered.front().is_some() && passes < 2 {
             super::take_front(
-                &mut taken_items,
+                &mut offered,
                 &mut session.body,
                 &session.state,
                 &session.fleet,
@@ -359,7 +359,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
             passes += 1;
         }
         assert_eq!(passes, 1, "{memory:?}: the hand is drained");
-        drop(taken_items);
+        drop(offered);
         assert_eq!(run.allocate().unwrap().get(), newborn + 1);
         let children = session.fleet.log.roots();
         assert!(children.iter().any(|child| child.id().get() == newborn));

@@ -31,12 +31,12 @@ fn shown(row: SideRow) -> NonEmpty<LocalRow> {
 }
 
 impl Guard<'_> {
-    /// Refuse unless `agent`'s `TakenItems` holds `post`.
+    /// Refuse unless `agent`'s `OfferedItems` holds `post`.
     fn require_taken_post(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
         let taken = self
             .live_agents
             .get(&agent)
-            .is_some_and(|live| live.taken_posts.contains(&post));
+            .is_some_and(|live| live.offered_posts.contains(&post));
         taken.then_some(()).ok_or(Unavailable::Ended)
     }
 

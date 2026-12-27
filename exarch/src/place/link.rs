@@ -138,7 +138,7 @@ impl Drop for Dialler {
 }
 
 impl Factory for Dialler {
-    fn setting(&self) -> ShellLocation {
+    fn location(&self) -> ShellLocation {
         ShellLocation::At(self.route.name.clone())
     }
 

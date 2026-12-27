@@ -264,7 +264,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
             .unwrap();
         let scan = || recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
         let mut tree = scan();
-        assert_eq!(*tree.replay.setting(), ShellLocation::Machine);
+        assert_eq!(*tree.replay.location(), ShellLocation::Machine);
         let had = tree.replay.shared();
         assert_eq!(names(&had), kept, "{tag}");
         if gone {

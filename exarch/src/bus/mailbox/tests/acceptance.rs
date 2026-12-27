@@ -13,12 +13,12 @@ fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<Unit>) {
     address
         .inspect(|view| {
             let live = view.live_agent.expect("a live owner has live state");
-            let taken_posts: Vec<_> = units.iter().flat_map(Unit::posts).collect();
+            let offered_posts: Vec<_> = units.iter().flat_map(Unit::posts).collect();
             let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
             assert!(
-                live.taken_posts
+                live.offered_posts
                     .iter()
-                    .eq(pending.iter().filter(|id| taken_posts.contains(id)))
+                    .eq(pending.iter().filter(|id| offered_posts.contains(id)))
             );
             assert!(live.extras.keys().all(|id| pending.contains(id)));
             assert!(view.mail().pending().all(|(id, post)| {
@@ -42,18 +42,18 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
             .unwrap();
         address.say(&format!("later {round}")).unwrap();
         assert_queue_is_mail(&address, &VecDeque::new());
-        let mut taken_items = root.drain();
-        assert_queue_is_mail(&address, &taken_items.units);
+        let mut offered = root.drain();
+        assert_queue_is_mail(&address, &offered.units);
         if round % 2 == 0 {
-            let _ = taken_items
+            let _ = offered
                 .take(FollowUp::Nothing, Vec::new(), None)
                 .unwrap()
                 .unwrap();
         } else {
             address.recall().unwrap();
         }
-        assert_queue_is_mail(&address, &taken_items.units);
-        drop(taken_items);
+        assert_queue_is_mail(&address, &offered.units);
+        drop(offered);
         drop(drain(&mut root));
         assert_queue_is_mail(&address, &VecDeque::new());
         let replayed = journal.replayed_for_test();
@@ -70,11 +70,11 @@ fn a_join_does_not_split_a_human_run() {
     address.say("first").unwrap();
     address.queue_join(AgentId::new(19));
     address.say("second").unwrap();
-    let Next::Command(mut taken_items) = root.next() else {
+    let Next::Command(mut offered) = root.next() else {
         panic!("expected join")
     };
-    assert_eq!(taken_items.join().unwrap(), Some(AgentId::new(19)));
-    drop(taken_items);
+    assert_eq!(offered.join().unwrap(), Some(AgentId::new(19)));
+    drop(offered);
     assert!(
         matches!(take(&mut root).0, (Post { sender: Sender::Human, text }, _) if text == "first\nsecond")
     );
@@ -109,21 +109,21 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
             },
         )))
         .unwrap();
-    let Next::Command(mut taken_items) = first.next() else {
+    let Next::Command(mut offered) = first.next() else {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
     let reports_to = ReportsTo::Human { returns: false };
     let who = identity(id, "second", scope.child(), reports_to);
     let name = run.hold_name(id, &who.name);
-    let (second, _) = taken_items
+    let (second, _) = offered
         .take_by(|owner, command| {
             let kind = BirthKind::New { command };
             let called = started("second");
             owner.birth((name, who), called, kind, "system".into(), Vec::new())
         })
         .unwrap();
-    drop(taken_items);
+    drop(offered);
     let second = second.address();
     let written = || dir.read(crate::record::RECORD).unwrap();
     let before = written();
@@ -291,10 +291,10 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         ("clear", |root, log, _| {
             let rewrite = Command::ContextRewrite(ContextRewrite::Clear);
             let _ = root.address().act(UserAction::Command(rewrite)).unwrap();
-            let Next::Command(mut taken_items) = root.next() else {
+            let Next::Command(mut offered) = root.next() else {
                 panic!("expected a command")
             };
-            let cleared = taken_items.take_by(|owner, command| owner.clear(command, log));
+            let cleared = offered.take_by(|owner, command| owner.clear(command, log));
             assert!(cleared.unwrap().is_some());
         }),
         ("rebind", |root, log, _| {

@@ -23,7 +23,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
             }
             OutputFormat::Text => assert_eq!(shown.out, "", "there is no reply to print"),
         }
-        assert!(host.port().selected(root_id).is_none());
+        assert!(host.directory().selected(root_id).is_none());
         assert!(host.fleet().log.address(root_id).is_err());
         assert_eq!(host.end(), [failure]);
     }
@@ -51,7 +51,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
         panic!("the taken seed settled")
     };
     let (line, report) = (*line, report.clone());
-    host.port().certify(line).unwrap();
+    host.directory().certify(line).unwrap();
     recorder.fail_after(0);
     let text = "late display".into();
     let failure = recorder.emit(Display::Thinking { text }).unwrap_err();

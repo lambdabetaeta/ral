@@ -481,7 +481,7 @@ pub(crate) struct Replay {
     /// The transcripts of the open agents.
     contexts: BTreeMap<AgentId, Context>,
     heads: BTreeMap<AgentId, Head>,
-    setting: ShellLocation,
+    location: ShellLocation,
     sandbox: Option<Sandbox>,
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
@@ -496,7 +496,7 @@ impl Replay {
             ledger: Ledger::new(),
             contexts: BTreeMap::new(),
             heads: BTreeMap::new(),
-            setting: ShellLocation::Here,
+            location: ShellLocation::Here,
             sandbox: None,
             briefed: None,
             engines: Vec::new(),
@@ -532,7 +532,7 @@ impl Replay {
             ..
         }) = act
         {
-            self.setting = ShellLocation::of(place.as_ref(), *machine, *tools);
+            self.location = ShellLocation::of(place.as_ref(), *machine, *tools);
         }
         for commit in &commits {
             for row in commit.records() {
@@ -583,8 +583,8 @@ impl Replay {
         &self.run_dir
     }
 
-    pub(crate) fn setting(&self) -> &ShellLocation {
-        &self.setting
+    pub(crate) fn location(&self) -> &ShellLocation {
+        &self.location
     }
 
     /// The folders that a resume may share: of an older log, which does not say, none.
@@ -698,7 +698,7 @@ impl Draft {
             contexts,
             run_dir,
             heads: _,
-            setting: _,
+            location: _,
             sandbox: _,
             briefed: _,
             engines: _,

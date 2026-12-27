@@ -378,8 +378,8 @@ impl ErrorFact {
 }
 
 impl ErrorRecord {
-    /// The record raised.
-    pub fn claim(self) -> ErrorFact {
+    /// The fact of raising this record.
+    pub fn raised(self) -> ErrorFact {
         let Self {
             frame,
             message,
@@ -445,7 +445,7 @@ mod tests {
             let record = fact.record();
             assert_eq!(record.message, fact.to_string());
             assert_eq!(record.status, fact.failure_code());
-            assert_eq!(record.clone().claim().record(), record);
+            assert_eq!(record.clone().raised().record(), record);
             assert_eq!(ErrorRecord::decode(&record.clone().encode()), Ok(record));
         }
         let unknown = Reason::decode(&tag("teleported", None)).unwrap_err();
@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn a_witness_site_ends_the_message_and_is_no_part_of_a_claim() {
+    fn a_witness_site_ends_the_message_and_is_no_part_of_a_raised_record() {
         let site = CallSite {
             script: "a.ral".into(),
             line: 1,
@@ -482,9 +482,9 @@ mod tests {
             assert_eq!(fact.to_string(), expected);
             let record = fact.record();
             assert_eq!(record.message, expected);
-            let claimed = record.clone().claim();
-            assert_eq!(claimed.witness(), None);
-            assert_eq!(claimed.record(), record);
+            let raised = record.clone().raised();
+            assert_eq!(raised.witness(), None);
+            assert_eq!(raised.record(), record);
         }
     }
 }

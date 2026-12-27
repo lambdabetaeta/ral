@@ -1,4 +1,4 @@
-//! Admitting a lent input before committing what it becomes.
+//! Admitting an offered input before committing what it becomes.
 
 use crate::agent::{Body, EngineState};
 use crate::bus::Extra;
@@ -44,7 +44,7 @@ fn vet(state: &EngineState, extra: Option<&Extra>, within: Option<&Scope>) -> bo
     }
 }
 
-/// The rows a lent run becomes, its prompt cast by `into`; none when declined. `within` stops a
+/// The rows an offered run becomes, its prompt cast by `into`; none when declined. `within` stops a
 /// wait for the engine.
 pub(super) fn prepare(
     state: &EngineState,
@@ -62,7 +62,7 @@ pub(super) fn prepare(
     };
     display
         .into_iter()
-        .map(|display| Authored::Present(display.into()))
+        .map(|display| Authored::Side(display.into()))
         .chain([Authored::Transcript(into(text, voice))])
         .collect()
 }

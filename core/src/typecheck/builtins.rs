@@ -32,7 +32,7 @@ pub(crate) enum BuiltinDiagnostic {
     /// of where the bytes come from.
     Decoder,
     /// `fail` and `raise`: each is given what the other takes.
-    Claim,
+    StatedFailure,
 }
 
 /// The builtin's argument convention.

@@ -100,7 +100,7 @@ impl<'a> Headless<'a> {
     )]
     pub(crate) fn run(
         mut self,
-        port: &AgentDirectory,
+        directory: &AgentDirectory,
         feed: &BusReceiver,
         info: &SessionInfo<'_>,
         selected: Option<&Selected>,
@@ -119,8 +119,8 @@ impl<'a> Headless<'a> {
                 selected.account, selected.model, info.sandbox.base
             ));
         }
-        let mut r = self.attend(feed, port);
-        self.usage = port.usage();
+        let mut r = self.attend(feed, directory);
+        self.usage = directory.usage();
         let elapsed = self.started.elapsed();
         // stderr and stdout may be one screen.
         self.end_line();
@@ -156,7 +156,7 @@ impl<'a> Headless<'a> {
         r
     }
 
-    fn attend(&mut self, feed: &BusReceiver, port: &AgentDirectory) -> Result<(), String> {
+    fn attend(&mut self, feed: &BusReceiver, directory: &AgentDirectory) -> Result<(), String> {
         let first = feed
             .recv_past_log()
             .map_err(|_| "the event feed closed before the root's birth")?;
@@ -170,7 +170,7 @@ impl<'a> Headless<'a> {
                 .map_err(|_| "the event feed closed before a certified reply")?;
             self.accept(signal);
         }
-        self.verdict(|line| port.certify(line))
+        self.verdict(|line| directory.certify(line))
     }
 
     fn finished(&self) -> bool {

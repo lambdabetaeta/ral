@@ -113,7 +113,7 @@ pub enum Reason {
         params: Vec<Option<Name>>,
     },
     /// The argument to `fail` or `raise` against the expected record.
-    Claim,
+    StatedFailure,
     /// An arm against the parameters its slot hands it.
     HandlerParams(ArmTarget),
     /// A map key's value against the map it declares.

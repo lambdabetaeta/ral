@@ -19,9 +19,9 @@ use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
 use crate::account_store::Unread;
 use crate::app::EXARCH;
+use crate::launcher::Launcher;
 use crate::provider::{Pick, ProviderSource, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
-use crate::starter::Starter;
 use crate::window::{ContextRead, ContextRewrite, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use ral_core::environ::EnvVars;
@@ -46,8 +46,8 @@ pub(crate) struct CommandCtx<'a> {
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
-    /// `/resume` uses the starter to open another exarchate; `exarch attach` has none.
-    pub(crate) starter: Option<&'a Starter>,
+    /// `/resume` uses the launcher to open another exarchate; `exarch attach` has none.
+    pub(crate) launcher: Option<&'a Launcher>,
 }
 
 /// A copy of the transcript that waits for its line to be certified.
@@ -288,7 +288,7 @@ impl App {
         } else if self.tabs.lingering(id) {
             Some(StateSpan::Ended)
         } else {
-            let vitals = self.window.agent_live(id).map(|live| &live.vitals);
+            let vitals = self.window.live_state(id).map(|live| &live.vitals);
             Some(StateSpan::of(vitals, self.window.now()))
         }
     }
@@ -296,7 +296,7 @@ impl App {
     /// Whether `id`'s answer has prose or thought that no record holds yet.
     fn streaming(&self, id: AgentId) -> bool {
         !self.tabs.lingering(id)
-            && (self.window.agent_live(id)).is_some_and(|live| {
+            && (self.window.live_state(id)).is_some_and(|live| {
                 !live.answer.trim().is_empty() || !live.thought.trim().is_empty()
             })
     }
@@ -312,7 +312,7 @@ impl App {
         cut: Option<u64>,
     ) -> Option<(RenderWindow, Option<usize>)> {
         let lingering = self.tabs.lingering(id);
-        let open = (self.window.agent_live(id).filter(|_| !lingering)).map_or(("", ""), |live| {
+        let open = (self.window.live_state(id).filter(|_| !lingering)).map_or(("", ""), |live| {
             (live.answer.as_str(), live.thought.as_str())
         });
         let sb = self.tabs.scrollback_mut(id)?;

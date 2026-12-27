@@ -178,7 +178,7 @@ impl Fleet {
             index: BuiltinIndex::resolve(Vec::new()),
             _scratch: Some(scratch),
         });
-        let starter = super::build::FIRST_ID;
+        let root_id = super::build::FIRST_ID;
         let name = "fixture".to_owned();
         let (log, _) = Run::start(
             prepared.launch.run_dir(),
@@ -203,7 +203,7 @@ impl Fleet {
         *fleet.feed.lock_ignore_poison() = Some(feed);
         let who = fleet
             .launch
-            .root(starter, name.as_str().into(), fleet.log.scope());
+            .root(root_id, name.as_str().into(), fleet.log.scope());
         let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.log));
         mailbox.emitter().attach().expect("fixture root attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());

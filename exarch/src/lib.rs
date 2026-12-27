@@ -35,6 +35,7 @@ pub(crate) mod host;
 #[cfg(any(test, feature = "test-util"))]
 pub mod host;
 pub(crate) mod latch;
+mod launcher;
 pub(crate) mod library;
 pub mod net_policy;
 pub(crate) mod picture;
@@ -51,7 +52,6 @@ pub(crate) mod shell_eval;
 pub(crate) mod signals;
 mod site;
 pub(crate) mod skill;
-mod starter;
 #[cfg(all(unix, any(test, feature = "test-util")))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 #[doc(hidden)]
@@ -66,6 +66,7 @@ pub mod window;
 use bus::Idle;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use host::{Host, Stage};
+use launcher::{Launcher, NextWindow};
 use product::Product;
 use provider::credential::CredentialStore;
 use provider::models::ListingNeed;
@@ -80,7 +81,6 @@ use ral_core::sync::LockExt as _;
 use ral_core::syntax::quoted_any;
 use record::{AgentId, PostId, Resumed, ShellLocation, recover};
 use runs::Resume;
-use starter::{NextScreen, Starter};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -292,7 +292,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
         &stores,
         resume.is_some(),
     )?;
-    let starter = Starter {
+    let launcher = Launcher {
         matches,
         launch,
         cwd,
@@ -300,9 +300,9 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
         provider_source: opened.provider_source,
         tuning: opened.tuning,
     };
-    let mut next_screen = match resume {
-        Some(target) => starter.resumed(target.as_deref())?,
-        None => starter.start_new(opened.choice)?,
+    let mut next_window = match resume {
+        Some(target) => launcher.resumed(target.as_deref())?,
+        None => launcher.start_new(opened.choice)?,
     };
     if !io::stdout().is_terminal() {
         return Err("a window needs a terminal, and --prompt or --detach none".into());
@@ -312,9 +312,9 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
     boot::face_process_signals(&terminal);
     let (mut picked, mut unsent) = (None::<Box<Pick>>, Vec::new());
     loop {
-        let window = match next_screen {
-            NextScreen::Window(window) => *window,
-            NextScreen::Flags(flags) => starter.start(&flags)?,
+        let window = match next_window {
+            NextWindow::Window(window) => *window,
+            NextWindow::Flags(flags) => launcher.start(&flags)?,
         };
         let begin = |window: &mut window::Window, root| {
             if window.started() {
@@ -329,19 +329,19 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
             }
             std::mem::take(&mut unsent)
         };
-        let (here, provider_source) = (Machine::Here(app::EXARCH), Ok(&*starter.provider_source));
+        let (here, provider_source) = (Machine::Here(app::EXARCH), Ok(&*launcher.provider_source));
         match watch(
             &here,
-            Some(&starter),
+            Some(&launcher),
             window,
             provider_source,
             vi,
             tui::enter,
             begin,
         )? {
-            tui::Left::For(next) => (next_screen, picked) = (next, None),
+            tui::Left::For(next) => (next_window, picked) = (next, None),
             tui::Left::Picked(pick, text) => {
-                next_screen = starter.start_new(Ok(pick.choice.clone()))?;
+                next_window = launcher.start_new(Ok(pick.choice.clone()))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
             tui::Left::Ended | tui::Left::Quit | tui::Left::Detached => return Ok(()),
@@ -363,8 +363,8 @@ fn launch(
     if mode.is_headless() && stage.is_none() {
         return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue on an interrupted root".into());
     }
-    let setting = c.setting();
-    if setting == ShellLocation::Machine {
+    let location = c.location();
+    if location == ShellLocation::Machine {
         // First, so a host that cannot run a machine refuses before anything is set up.
         #[cfg(feature = "vm")]
         product.machine()?;
@@ -374,7 +374,7 @@ fn launch(
         );
     }
     #[cfg(feature = "vm")]
-    if product.only_in_machine && setting != ShellLocation::Machine && product.machine().is_ok() {
+    if product.only_in_machine && location != ShellLocation::Machine && product.machine().is_ok() {
         return Err(format!(
             "{name} works only in its own machine, and that machine can run on this computer now, \
              so nothing was started. Quit and reopen {name} to work in the machine.",
@@ -382,7 +382,7 @@ fn launch(
         ));
     }
     #[cfg(not(unix))]
-    if let ShellLocation::At(name) = &setting {
+    if let ShellLocation::At(name) = &location {
         return config::place(name).map(drop);
     }
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
@@ -390,10 +390,10 @@ fn launch(
     let resume = (c.resume.take())
         .map(|target| {
             let mut options = resume_options(mode, stage.as_ref());
-            if setting == ShellLocation::Chat {
+            if location == ShellLocation::Chat {
                 options.shells = recover::Shells::None;
             }
-            runs::select(cwd.as_path(), target.as_deref(), options, &setting)
+            runs::select(cwd.as_path(), target.as_deref(), options, &location)
         })
         .transpose()?;
     // An app's is restored under the profile that it had, and never under a guessed one.
@@ -418,7 +418,7 @@ fn launch(
     c.agent_idle = c.agent_idle.or(agent_idle);
     c.exarchate_idle = c.exarchate_idle.or(exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-    if setting != ShellLocation::Machine {
+    if location != ShellLocation::Machine {
         boot::face_process_signals(&terminal);
     }
     let process = Process::take(product, mode, swept)?;
@@ -430,11 +430,11 @@ fn launch(
     let sandbox = sandbox(&c, cwd, had)?;
     #[cfg(feature = "vm")]
     if let Some(workspace) = product.workspace
-        && setting == ShellLocation::Here
+        && location == ShellLocation::Here
     {
         return run_given(&c, mode, &sandbox, &process, terminal, resume, workspace);
     }
-    match setting {
+    match location {
         #[cfg(unix)]
         ShellLocation::At(name) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
         #[cfg(feature = "vm")]
@@ -715,7 +715,7 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
 /// the rest as [`tui::run`].
 fn watch(
     machine: &window::attach::Machine,
-    starter: Option<&Starter>,
+    launcher: Option<&Launcher>,
     window: window::Window,
     provider_source: Result<&ProviderSource, &str>,
     vi: bool,
@@ -735,13 +735,13 @@ fn watch(
         provider_source,
         cwd: &cwd,
         dial: &dial,
-        starter,
+        launcher,
     };
     let list = machine.typed("list");
     let again = machine.typed(&format!("attach {name}"));
     let (left, log) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
-        let ended = starter.map_or_default(|starter| {
-            let flag = starter.launch.setting().flag();
+        let ended = launcher.map_or_default(|launcher| {
+            let flag = launcher.launch.location().flag();
             let run = quoted_any(&run);
             format!(". If it has ended: exarch{flag} --resume {run}")
         });
@@ -750,13 +750,13 @@ fn watch(
     match left {
         _ if !started => {}
         Left::Ended => {
-            if starter.is_some() && log.said {
+            if launcher.is_some() && log.said {
                 ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, log.usage());
             }
             ral_core::outln!("{}", dissolved(&run, &log));
         }
         Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
-        _ if starter.is_some() && !log.said || alone.is_some() => {
+        _ if launcher.is_some() && !log.said || alone.is_some() => {
             let restored = restored(&log);
             ral_core::outln!("The exarchate ends with this window{restored}.");
         }
@@ -984,9 +984,9 @@ impl PendingLaunch<'_> {
                 let result = if let &[(root, seed)] = staged {
                     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
                     let terminal = err.is_terminal();
-                    let selected = host.port().selected(root);
+                    let selected = host.directory().selected(root);
                     headless::Headless::new(root, &mut out, &mut err, terminal).run(
-                        &host.port(),
+                        &host.directory(),
                         host.feed(),
                         info,
                         selected.as_ref(),
@@ -1017,7 +1017,7 @@ impl PendingLaunch<'_> {
                 let hub = hub(product, host(&living), info, run, provider_source, alone);
                 let idle = Idle::After(product.exarchate_idle);
                 if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
-                    host(&living).port().dissolve_when_idle(idle);
+                    host(&living).directory().dissolve_when_idle(idle);
                 }
                 hub.open_to(socket.as_ref().ok(), |handle| {
                     // The starting window reads stderr until here to report startup errors.
@@ -1202,7 +1202,7 @@ fn hub(
     let project = (product.app.project(info.folder)).map_err(|error| error.to_string());
     let provider_source = Arc::clone(provider_source);
     let reread = Arc::new(|store: &_| product.reread(store));
-    window::serve::Hub::new(host.port(), provider_source, run_info, project, reread)
+    window::serve::Hub::new(host.directory(), provider_source, run_info, project, reread)
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.

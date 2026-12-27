@@ -134,7 +134,7 @@ impl Run {
 
     pub(crate) fn all_names_free(&self) -> bool {
         let guard = self.lock().expect("run lock intact");
-        // A test fleet's starter holds its name for the fleet's life.
+        // A test fleet's root holds its name for the fleet's life.
         guard
             .names
             .keys()

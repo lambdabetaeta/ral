@@ -9,9 +9,9 @@ use std::{
 use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::{
+    launcher::NextWindow,
     provider::Pick,
     record::AgentId,
-    starter::NextScreen,
     window::{Window, WindowEvent, WindowLog},
 };
 use ral_core::process::escalation_pending;
@@ -44,7 +44,7 @@ pub(crate) enum Left {
     Quit,
     Detached,
     /// For a window on this.
-    For(NextScreen),
+    For(NextWindow),
     /// Start with the chosen model and keep the unsent prompt.
     Picked(Box<Pick>, String),
 }
@@ -167,7 +167,7 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(Left, WindowLog), Str
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.
 enum Exit {
     Start(Box<Pick>),
-    For(NextScreen),
+    For(NextWindow),
     Quit,
     Detach,
     Io(io::Error),
@@ -402,7 +402,7 @@ fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bo
             Input::Key(k) => match tui.app.key(k, ctx) {
                 Some(Handoff::Start(pick)) => return Err(Exit::Start(pick)),
                 Some(Handoff::Take(name)) => {
-                    match ctx.starter.expect("it listed that one").take(&name) {
+                    match ctx.launcher.expect("it listed that one").take(&name) {
                         Ok(next) => return Err(Exit::For(next)),
                         Err(why) => runs::say(&mut tui.app, &why),
                     }

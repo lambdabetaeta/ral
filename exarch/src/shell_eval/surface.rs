@@ -29,7 +29,7 @@ pub enum Decoded {
     /// A surface class, ready to apply.
     Surface(Surface),
     /// An observation `DrawnObservation::of` keeps off the rail.
-    Landed,
+    Undrawn,
 }
 
 /// Decode one surfaced `Value` into the [`Surface`] it names — the single
@@ -54,7 +54,7 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
         } else if DrawnObservation::of(&event.what).is_some() {
             Decoded::Surface(Surface::Observation(Box::new(event)))
         } else {
-            Decoded::Landed
+            Decoded::Undrawn
         }
     } else if let Some(change) = value_to_edit(ev) {
         Decoded::Surface(Surface::Change(change))
@@ -74,7 +74,7 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
 impl Decoded {
     fn into_row(self, deferred: bool) -> Option<SideRow> {
         Some(match self {
-            Self::Landed => return None,
+            Self::Undrawn => return None,
             Self::Surface(Surface::Observation(event)) => Display::Observation {
                 value: event.encode(),
                 deferred,

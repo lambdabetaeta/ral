@@ -1,4 +1,4 @@
-//! [`TakenItems`]: items borrowed exclusively from the mailbox until committed or returned.
+//! [`OfferedItems`]: items the mailbox offers its owner, borrowed exclusively until taken or returned.
 
 use super::super::emitter::rows_of;
 use super::super::live_agent::LiveAgent;
@@ -24,8 +24,8 @@ pub(crate) enum Unit {
     Join(AgentId),
 }
 
-/// Items borrowed exclusively from the mailbox.
-pub(crate) struct TakenItems<'a> {
+/// Items offered to the owner, borrowed exclusively from the mailbox.
+pub(crate) struct OfferedItems<'a> {
     pub(super) mailbox: &'a mut AgentMailbox,
     pub(super) units: VecDeque<Unit>,
 }
@@ -38,7 +38,7 @@ pub(crate) enum FollowUp {
 }
 
 impl LiveAgent {
-    /// Group waiting posts into one item to lend.
+    /// Group waiting posts into one item to offer.
     pub(super) fn unit(&self, run: NonEmpty<(PostId, &Post)>) -> Unit {
         let head = run.first.0;
         match self.extras.get(&head) {
@@ -52,8 +52,8 @@ impl LiveAgent {
 }
 
 impl Guard<'_> {
-    /// Every waiting item up to the first rewrite, which only `next` lends.
-    pub(super) fn lend_prefix(&mut self, owner: AgentId) -> VecDeque<Unit> {
+    /// Every waiting item up to the first rewrite, which only `next` offers.
+    pub(super) fn offer_prefix(&mut self, owner: AgentId) -> VecDeque<Unit> {
         let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
         else {
             return VecDeque::new();
@@ -63,18 +63,19 @@ impl Guard<'_> {
         }
         let posts = waiting(control.mail(), live)
             .take_while(|(_, post)| Source::of(&post.sender) != Source::ContextRewrite);
-        let taken: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
+        let offered: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
         let mut units: VecDeque<_> = live.joins.iter().copied().map(Unit::Join).collect();
-        if !taken.is_empty()
+        if !offered.is_empty()
             && let Some(live) = self.live_agents.get_mut(&owner)
         {
-            live.taken_posts.extend(taken.iter().flat_map(Unit::posts));
+            live.offered_posts
+                .extend(offered.iter().flat_map(Unit::posts));
         }
-        units.extend(taken);
+        units.extend(offered);
         units
     }
 
-    /// Return the items and clear `taken_posts`.
+    /// Return the items and clear `offered_posts`.
     fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
         units.clear();
         let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
@@ -83,11 +84,11 @@ impl Guard<'_> {
         };
         let over = live.exchange.is_some() && control.mail().job().is_none();
         // Writing nothing wakes nobody.
-        if live.taken_posts.is_empty() && !over {
+        if live.offered_posts.is_empty() && !over {
             return;
         }
         let live = self.live_agents.get_mut(&owner).expect("read above");
-        live.taken_posts.clear();
+        live.offered_posts.clear();
         if over {
             live.exchange = None;
         }
@@ -114,7 +115,7 @@ impl Unit {
     }
 }
 
-impl TakenItems<'_> {
+impl OfferedItems<'_> {
     pub(crate) fn address(&self) -> &AgentAddress {
         self.mailbox.address()
     }
@@ -175,7 +176,7 @@ impl TakenItems<'_> {
         Ok(taken)
     }
 
-    /// Take every lent input as steering, in one line; `prepare` runs unlocked.
+    /// Take every offered input as steering, in one line; `prepare` runs unlocked.
     pub(crate) fn take_steering(
         &mut self,
         context: &mut Context,
@@ -222,7 +223,7 @@ impl TakenItems<'_> {
             let index = live.joins.iter().position(|&join| join == id);
             let _ = live
                 .joins
-                .remove(index.expect("a lent join stays in the live state"));
+                .remove(index.expect("an offered join stays in the live state"));
             drop(units.pop_front());
             Ok(Some(id))
         })
@@ -255,7 +256,7 @@ impl TakenItems<'_> {
     }
 }
 
-impl Drop for TakenItems<'_> {
+impl Drop for OfferedItems<'_> {
     fn drop(&mut self) {
         let address = self.mailbox.address();
         if let Ok(mut guard) = address.run().lock() {

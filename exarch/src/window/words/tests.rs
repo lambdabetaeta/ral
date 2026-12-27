@@ -2,7 +2,7 @@
 //! kind, held against what is written today.
 
 use super::{
-    Greeting, LiveState, NumberedAction, RunInfo, SHAPE, SentAction, Session, TextUpdate, ToRun,
+    Greeting, LiveUpdate, NumberedAction, RunInfo, SHAPE, SentAction, Session, TextUpdate, ToRun,
     ToWindow, Vitals, send,
 };
 use crate::agent_directory::{ContextRead, ContextRewrite};
@@ -50,7 +50,7 @@ kinds! {
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Quit }
     asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
-    to_window_kind: ToWindow { Greeting, LiveState, Certified, Declined, Trouble, Ended }
+    to_window_kind: ToWindow { Greeting, LiveUpdate, Certified, Declined, Trouble, Ended }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -60,10 +60,8 @@ fn line_kind(line: &Line) -> Kind {
         Line::Local { rows, .. } => match &rows.first {
             LocalRow::Control(it) => ("control", control(it)),
             LocalRow::Authored(Authored::Transcript(it)) => ("transcript", transcript(it)),
-            LocalRow::Authored(Authored::Present(SideRow::Display(it))) => ("display", display(it)),
-            LocalRow::Authored(Authored::Present(SideRow::Forensic(it))) => {
-                ("forensic", forensic(it))
-            }
+            LocalRow::Authored(Authored::Side(SideRow::Display(it))) => ("display", display(it)),
+            LocalRow::Authored(Authored::Side(SideRow::Forensic(it))) => ("forensic", forensic(it)),
         },
     }
 }
@@ -174,7 +172,7 @@ fn to_window() -> Vec<ToWindow> {
             }),
             written: Cursor { commit: 1, end: 2 },
         }),
-        ToWindow::LiveState(LiveState {
+        ToWindow::LiveUpdate(LiveUpdate {
             agent: AgentId::new(0),
             answer: TextUpdate {
                 keep: 1,

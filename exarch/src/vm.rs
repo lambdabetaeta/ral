@@ -511,7 +511,7 @@ impl Factory for MachineFactory {
             .attach(origin, within)
     }
 
-    fn setting(&self) -> ShellLocation {
+    fn location(&self) -> ShellLocation {
         ShellLocation::Machine
     }
 
@@ -944,12 +944,12 @@ mod tests {
         .expect("host launches its root");
         let net = Gate::new(net_config(&run_dir));
         let guest = Guest { factory, host, net };
-        let (port, root) = (guest.host().port(), guest.root());
-        assert!(port.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
+        let (directory, root) = (guest.host().directory(), guest.root());
+        assert!(directory.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
         let lock = RunLock::try_acquire(&run_dir).expect("the run's lock");
         assert_eq!(!guest.end(lock).is_empty(), stuck);
-        assert_eq!(port.selected(root), None);
+        assert_eq!(directory.selected(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
         assert!(machine.shutdown.load(Ordering::SeqCst));

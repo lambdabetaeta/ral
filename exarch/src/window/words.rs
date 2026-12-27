@@ -78,7 +78,7 @@ impl fmt::Display for SentAction {
 pub(crate) enum ToWindow {
     Greeting(Greeting),
     #[serde(rename = "present")]
-    LiveState(LiveState),
+    LiveUpdate(LiveUpdate),
     /// The log is certified through this line.
     Certified(u64),
     Declined {
@@ -159,7 +159,7 @@ pub(super) fn shape_of(line: &[u8]) -> Option<u32> {
 /// One agent's current state that the log does not record.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LiveState {
+pub(crate) struct LiveUpdate {
     pub(crate) agent: AgentId,
     pub(crate) answer: TextUpdate,
     pub(crate) thought: TextUpdate,

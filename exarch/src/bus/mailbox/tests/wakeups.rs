@@ -111,21 +111,21 @@ fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     assert_eq!(posts.len(), 1);
     assert_eq!(booking_of(&address, posts[0]), Some(booking));
     let Next::Take {
-        taken_items,
+        offered,
         exchange: _exchange,
     } = root.next()
     else {
         panic!("expected wakeup")
     };
     assert!(
-        taken_items
+        offered
             .mailbox
             .fire_schedule("tick", booking, 30, Some(40), "overlap".into())
             .unwrap()
     );
     assert_eq!(address.queued_posts(), posts);
     assert!(
-        matches!(take_input(taken_items, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
+        matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
     );
     assert!(
         root.fire_schedule("tick", booking, 40, None, "last".into())
@@ -174,13 +174,13 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
     assert!(!journal.is_synced(), "the owner certifies the booking");
     let waiting = std::thread::spawn(move || {
         let Next::Take {
-            taken_items,
+            offered,
             exchange: _exchange,
         } = owner.next()
         else {
             panic!("expected the wakeup")
         };
-        let (post, _) = take_input(taken_items, FollowUp::Job);
+        let (post, _) = take_input(offered, FollowUp::Job);
         (owner, post.text)
     });
     // It does so only where it is about to park.

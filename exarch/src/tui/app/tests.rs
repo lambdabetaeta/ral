@@ -30,7 +30,7 @@ fn prompt(vi: bool) -> PromptState {
 pub(in crate::tui) struct Served(pub(in crate::tui) Box<Dial<'static>>);
 
 pub(in crate::tui) fn serve(
-    port: AgentDirectory,
+    directory: AgentDirectory,
     feed: FleetBus,
     resumed: BTreeMap<AgentId, Resumed>,
 ) -> Served {
@@ -41,7 +41,7 @@ pub(in crate::tui) fn serve(
         let project = Err("no project in this fixture".into());
         let save = project;
         let hub = Hub::new(
-            port,
+            directory,
             provider_source,
             run_info,
             save,
@@ -106,7 +106,7 @@ pub(in crate::tui) fn app() -> (App, Served, TestAgent) {
     (app, served, root)
 }
 
-/// [`app`], with the fleet a test adds helpers to.  The fleet's own starter has
+/// [`app`], with the fleet a test adds helpers to.  The fleet's own root has
 /// a tab too, so the root is focused.
 fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
@@ -136,7 +136,7 @@ pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
 
 pub(in crate::tui) fn app_for_host(host: &mut Host) -> (App, Served) {
     let resumed = host.resumed().clone();
-    let served = serve(host.port(), host.take_feed(), resumed);
+    let served = serve(host.directory(), host.take_feed(), resumed);
     (open(&served), served)
 }
 
@@ -185,7 +185,7 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
         provider_source: Ok(&PROVIDER_SOURCE),
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
-        starter: None,
+        launcher: None,
     }
 }
 
@@ -284,7 +284,7 @@ fn recording_failure_with_independent_root(poison: bool) {
         assert!(matches!(app.state(id).unwrap(), StateSpan::Ended));
         assert!(app.tabs.lingering(id));
         assert!(!app.window.lives(id));
-        assert!(host.port().selected(id).is_none());
+        assert!(host.directory().selected(id).is_none());
     }
     loop {
         let event = app.window.within(WAIT).expect("the run is over");
@@ -415,11 +415,11 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some(job),
                 "Stop is not settlement"
             );
-            let Next::Command(mut taken_items) = mailbox.next() else {
-                panic!("the unrecalled command is lent");
+            let Next::Command(mut offered) = mailbox.next() else {
+                panic!("the unrecalled command is offered");
             };
             assert!(matches!(
-                taken_items.take(FollowUp::Nothing, vec![], None).unwrap(),
+                offered.take(FollowUp::Nothing, vec![], None).unwrap(),
                 Some((
                     _,
                     Unit::Command(
@@ -428,7 +428,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     )
                 ))
             ));
-            drop(taken_items);
+            drop(offered);
             assert!(matches!(
                 mailbox.next(),
                 Next::Settled { stopped: true, .. }
@@ -440,20 +440,20 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
             focused.say("next").unwrap();
             let Next::Take {
-                mut taken_items,
+                mut offered,
                 exchange: next,
             } = mailbox.next()
             else {
                 panic!("a new exchange takes the next prompt");
             };
             let prompt = single_input(
-                taken_items
+                offered
                     .take(FollowUp::Nothing, vec![], None)
                     .unwrap()
                     .unwrap()
                     .1,
             );
-            drop(taken_items);
+            drop(offered);
             assert!(matches!(prompt, (Post { sender: Sender::Human, text }, _) if text == "next"));
             assert!(!next.is_cancelled());
             assert!(child_handle.is_live());
@@ -1175,7 +1175,7 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
         root.emitter().transient(transient);
         let id = root.id();
         until(&mut app, |app| {
-            app.window.agent_live(id).is_some_and(|now| {
+            app.window.live_state(id).is_some_and(|now| {
                 state.is_none_or(|state| now.vitals.state == state)
                     && now.vitals.silent.is_some() == (silent || state.is_some())
             })
@@ -1210,11 +1210,11 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     assert!(app.overlay.is_none(), "Enter closes the overlay");
     let id = root.id();
     until(&mut app, |app| !app.window.log().queued(id).is_empty());
-    let Next::Command(mut taken_items) = root.mailbox.next() else {
+    let Next::Command(mut offered) = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(
-        taken_items.take(FollowUp::Nothing, vec![], None).unwrap(),
+        offered.take(FollowUp::Nothing, vec![], None).unwrap(),
         Some((
             _,
             Unit::Command(

@@ -175,7 +175,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         child
             .record_line(NonEmpty {
                 first: dispatched.into(),
-                rest: vec![Authored::Present(call.into())],
+                rest: vec![Authored::Side(call.into())],
             })
             .unwrap(),
     );

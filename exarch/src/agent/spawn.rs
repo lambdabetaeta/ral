@@ -6,7 +6,7 @@ use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
 use super::{Agent, Body, EngineState};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, FollowUp, Name, TakenItems, WORKER_PANIC_PREFIX,
+    AgentAddress, AgentLog, AgentMailbox, FollowUp, Name, OfferedItems, WORKER_PANIC_PREFIX,
     panic_msg,
 };
 use crate::enquiry::{Selection, Start};
@@ -253,7 +253,7 @@ pub(crate) fn helper(
 
 pub(super) fn human_child(
     fleet: &Arc<Fleet>,
-    taken_items: &mut TakenItems<'_>,
+    offered: &mut OfferedItems<'_>,
     body: &mut Body,
     memory: Memory,
     requested: Option<&str>,
@@ -270,7 +270,7 @@ pub(super) fn human_child(
         });
     let refused = match prepared {
         Ok((name, child)) => {
-            let born = taken_items.take_by(|actor, command| {
+            let born = offered.take_by(|actor, command| {
                 let kind = match memory {
                     Memory::Amnemon => BirthKind::New { command },
                     Memory::Mnemon => BirthKind::Branch { command },
@@ -297,7 +297,7 @@ pub(super) fn human_child(
     let failure = Forensic::Error {
         text: format!("could not open a session: {refused}"),
     };
-    drop(taken_items.take(FollowUp::Nothing, vec![SideRow::from(failure).into()], None)?);
+    drop(offered.take(FollowUp::Nothing, vec![SideRow::from(failure).into()], None)?);
     Ok(())
 }
 

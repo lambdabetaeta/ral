@@ -1,6 +1,6 @@
-# Raise makes a claim
+# Raise states a failure
 
-**No value holds a failure's fact: `raise` of any record raises a claim that says what the record says.**
+**No value holds a failure's fact: `raise` of any record raises a stated failure that says what the record says.**
 
 ## Why
 
@@ -10,7 +10,7 @@
 
 ## Where
 
-- `builtin_raise` decodes the record to an `ErrorRecord` and `ErrorRecord::claim` makes a `Reason::Raised` of it (`core/src/shell/builtins/misc.rs`, `core/src/fact/error.rs`).
+- `builtin_raise` decodes the record to an `ErrorRecord` and `ErrorRecord::raised` makes a `Reason::Raised` of it (`core/src/shell/builtins/misc.rs`, `core/src/fact/error.rs`).
 - Pinned by `a_raised_record_stands` (`core/src/shell/builtins/misc.rs`) and `tests/run/lang/raise-keeps-its-record.ral`.
 
 ## See also

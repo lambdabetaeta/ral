@@ -52,7 +52,7 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
         )
     };
     // A place's grants, and a machine's, are for its own engine to judge.
-    if matches!(replay.setting(), ShellLocation::Here | ShellLocation::Chat) {
+    if matches!(replay.location(), ShellLocation::Here | ShellLocation::Chat) {
         (started.grants.open()).map_err(|why| {
             unusable(format!(
                 "has grants this exarch does not read ({}); was this session recorded by an older exarch?",
@@ -137,7 +137,7 @@ pub(crate) fn preflight(
     options: &ResumeOptions,
 ) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
     let replay = &tree.replay;
-    if setting(&*engine.factory, &cfg.tools) != *replay.setting() {
+    if location(&*engine.factory, &cfg.tools) != *replay.location() {
         return Err(io::Error::other(
             "resume needs a launch for where the run's agents worked",
         ));
@@ -234,11 +234,11 @@ pub(crate) fn preflight(
 }
 
 /// Where agents with these engines and tools work.
-fn setting(factory: &dyn Factory, tools: &Toolset) -> ShellLocation {
+fn location(factory: &dyn Factory, tools: &Toolset) -> ShellLocation {
     if tools.is_empty() {
         ShellLocation::Chat
     } else {
-        factory.setting()
+        factory.location()
     }
 }
 
@@ -262,13 +262,13 @@ impl PreparedRun {
     pub(crate) fn start_decision(&self) -> Decision {
         let root = &self.owners[&FIRST_ID];
         let launch = &self.fleet.launch;
-        let setting = setting(&*launch.factory, &launch.policy.tools);
+        let location = location(&*launch.factory, &launch.policy.tools);
         Decision::Start {
             started: root.started.clone(),
-            tools: setting != ShellLocation::Chat,
+            tools: location != ShellLocation::Chat,
             returns: launch.policy.returns,
-            machine: setting == ShellLocation::Machine,
-            place: match setting {
+            machine: location == ShellLocation::Machine,
+            place: match location {
                 ShellLocation::At(place) => Some(place),
                 ShellLocation::Here | ShellLocation::Machine | ShellLocation::Chat => None,
             },

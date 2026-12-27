@@ -60,7 +60,7 @@ struct Shown {
 fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -> Shown {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let verdict = Headless::new(host.children()[0], &mut out, &mut err, false).run(
-        &host.port(),
+        &host.directory(),
         feed,
         &SessionInfo {
             system_size: 0,

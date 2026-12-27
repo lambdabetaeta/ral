@@ -1,7 +1,7 @@
 //! Each agent's live state, which the log does not record. It is a state and not a
 //! history: a window that falls behind is sent only the latest.
 
-use super::words::{LiveState, TextUpdate, Vitals};
+use super::words::{LiveUpdate, TextUpdate, Vitals};
 use crate::record::{AgentId, AgentState, Cause, Commit, Transient};
 use std::collections::BTreeMap;
 
@@ -150,10 +150,10 @@ impl LiveStates {
 
     /// Who has gone, and nothing unfinished: all that a window may be told
     /// before it has the history, a line of which might else hide it.
-    pub(super) fn gone(&self) -> Vec<LiveState> {
+    pub(super) fn gone(&self) -> Vec<LiveUpdate> {
         (self.0.iter())
             .filter(|(_, live)| live.vitals.gone.is_some())
-            .map(|(&agent, live)| LiveState {
+            .map(|(&agent, live)| LiveUpdate {
                 agent,
                 answer: TextUpdate::default(),
                 thought: TextUpdate::default(),
@@ -163,13 +163,13 @@ impl LiveStates {
     }
 
     /// Return changes since `sent` and advance it.
-    pub(super) fn changed(&self, sent: &mut SentStates) -> Vec<LiveState> {
+    pub(super) fn changed(&self, sent: &mut SentStates) -> Vec<LiveUpdate> {
         let mut states = Vec::new();
         for (&agent, live) in &self.0 {
             let (rev, [answer, thought]) = sent.0.entry(agent).or_default();
             if *rev != live.rev {
                 *rev = live.rev;
-                states.push(LiveState {
+                states.push(LiveUpdate {
                     agent,
                     answer: live.answer.grown(answer),
                     thought: live.thought.grown(thought),

@@ -170,7 +170,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                     });
                     assert!(
                         enquiries
-                            .ask(start_req(parent, "never lent", "overtaken"))
+                            .ask(start_req(parent, "never offered", "overtaken"))
                             .is_err()
                     );
                 });
@@ -183,12 +183,12 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                 !enquiries.body.nursery.unjoined_names().is_empty(),
                 "the parked thread was adopted"
             );
-            let mut taken_items = mailbox.drain();
+            let mut offered = mailbox.drain();
             if !cut {
-                assert!(matches!(taken_items.front(), Some(Unit::Join(joined)) if *joined == id));
-                assert_eq!(taken_items.join().unwrap(), Some(id));
+                assert!(matches!(offered.front(), Some(Unit::Join(joined)) if *joined == id));
+                assert_eq!(offered.join().unwrap(), Some(id));
             }
-            assert!(taken_items.front().is_none(), "no duplicate Join or report");
+            assert!(offered.front().is_none(), "no duplicate Join or report");
             assert_eq!(enquiries.body.nursery.join(id), [] as [String; 0]);
             let events = feed.rx().drain_pending();
             assert!(
@@ -578,11 +578,11 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         start_named(enquiries, "helper").unwrap();
         let newest = fleet.log.named("helper").unwrap();
         assert_ne!(old.id(), newest.id());
-        let Next::Command(mut taken_items) = agent.next() else {
+        let Next::Command(mut offered) = agent.next() else {
             panic!("the dismissed helper's join precedes the new helper's report");
         };
-        assert_eq!(taken_items.join().unwrap(), Some(old.id()));
-        drop(taken_items);
+        assert_eq!(offered.join().unwrap(), Some(old.id()));
+        drop(offered);
         assert_eq!(next_report(agent, &fleet), Status::Replied(text("two")));
         wait_at_rest(&newest);
         let answer = enquiries.ask(read("helper")).unwrap();

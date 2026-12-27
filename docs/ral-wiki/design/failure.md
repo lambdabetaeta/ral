@@ -27,7 +27,7 @@
 **A status is an answer where `exits` lists it, and ral's own failures never have the 1 that is "no".** `exits N B H` runs `B`; if `B` fails with a status listed in `N`, `H` receives the number. Any other ending passes untouched, with its cause, place and advice. A shell's `if grep` takes a bad pattern, a missing program and a refused read for "no match"; here each still fails.
 
 - `passes B` is the test: `true`, `false` for 1, or the failure of a test that broke. `tolerate N B` lets a listed status count as success. Both are prelude code over `exits`.
-- A claim counts as an exit does, so a stand-in for `test` written in ral can say "no".
+- A stated failure counts as an exit does, so a stand-in for `test` written in ral can say "no".
 - `exit` is caught by nothing: a library that gives up would else read as `false`.
 - The body's whole extent counts, as it does for `try`, and a pipeline reports its first failing stage. To let a broken stage outrank an answer would, in every other pipeline, replace "`git` exited with 128" by "`from-json` read nothing".
 - `passes` takes a command. A function that returns a `Bool` gives the answer already, so it is refused by type.
@@ -36,8 +36,8 @@
 
 A failure is one reason and one provenance (`Place`); its message (including any resolved boundary-admission `WitnessSite`) and status are projections, and a program reads only the projection ([[decisions/261105_the-error-record|the-error-record]]).
 
-- `fail [status: n, message: m]` raises a claim; there is no default status. By the custom of `grep`, `test` and `diff`, a program keeps 1 for "no" and 2 for trouble.
-- `raise e` takes any record, caught, changed or hand-built, as it stands. Both refuse status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-makes-a-claim|raise-makes-a-claim]]).
+- `fail [status: n, message: m]` raises a stated failure; there is no default status. By the custom of `grep`, `test` and `diff`, a program keeps 1 for "no" and 2 for trouble.
+- `raise e` takes any record, caught, changed or hand-built, as it stands. Both refuse status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-states-a-failure|raise-states-a-failure]]).
 - A failure of ral's own has the status 125, in ral, in Rust and at the process edge, so a grant that denies `grep` is never its "no".
 - `frame` is provenance, not a subject: it may name an operation such as `index`, and a process failure names its own program.
 - Downstream host failures cross into core through `HostCause` as opaque `HostFailure` (`host`, `message`, `advice`), and a source rejected before evaluation is always a static diagnostic rather than a runtime failure ([[invariants/core-names-no-host|core-names-no-host]]).

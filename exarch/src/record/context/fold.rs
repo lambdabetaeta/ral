@@ -250,7 +250,7 @@ pub(crate) fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> 
     let verdict = Verdict::of(&result.content, failed);
     NonEmpty {
         first: LocalTranscript::ToolResult(result).into(),
-        rest: vec![Authored::Present(Display::Verdict { call, verdict }.into())],
+        rest: vec![Authored::Side(Display::Verdict { call, verdict }.into())],
     }
 }
 
@@ -289,7 +289,7 @@ pub(crate) fn quiesce_rows(
                 };
                 [answered(ChatMessage::assistant(said)), notice.into()]
             });
-            let cancelled = Authored::Present(Forensic::Cancelled.into());
+            let cancelled = Authored::Side(Forensic::Cancelled.into());
             (
                 None,
                 stopped.into_iter().flatten().chain([cancelled]).collect(),

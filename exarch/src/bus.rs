@@ -38,8 +38,8 @@ pub(crate) use emitter::{commits, commits_after};
 pub(crate) use lease::Lease;
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, DismissError, Extra, FollowUp, Next, ReportsTo, ScheduleBookError,
-    StopAttempt, TakenItems, Unit,
+    AgentIdentity, AgentMailbox, DismissError, Extra, FollowUp, Next, OfferedItems, ReportsTo,
+    ScheduleBookError, StopAttempt, Unit,
 };
 pub(crate) use name::Name;
 pub(crate) use post::surface_notice;

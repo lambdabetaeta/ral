@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 pub use window_log::WindowLog;
 pub use words::Vitals;
 use words::{
-    Greeting, LOG_LINE, LiveState, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
+    Greeting, LOG_LINE, LiveUpdate, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
 };
 
 /// One stream to a run: what it says, and where to speak.
@@ -112,7 +112,7 @@ fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
 }
 
 /// What a window holds of one agent that the log does not record.
-pub struct AgentLive {
+pub struct LiveState {
     /// The unfinished texts, as the run said them last.
     pub answer: String,
     pub thought: String,
@@ -161,7 +161,7 @@ pub struct Window {
     /// The slices of the agents not yet born here: each waits for its birth to
     /// be certified.
     held: BTreeMap<AgentId, Vec<Commit>>,
-    live: BTreeMap<AgentId, AgentLive>,
+    live: BTreeMap<AgentId, LiveState>,
     events: VecDeque<WindowEvent>,
     stream: Stream,
 }
@@ -356,7 +356,7 @@ impl Window {
                 .is_none_or(|live| live.vitals.gone.is_none())
     }
 
-    pub fn agent_live(&self, agent: AgentId) -> Option<&AgentLive> {
+    pub fn live_state(&self, agent: AgentId) -> Option<&LiveState> {
         self.live.get(&agent)
     }
 
@@ -485,7 +485,7 @@ impl Window {
             Incoming::Word(word) => word,
         };
         match word {
-            ToWindow::LiveState(live_state) => return self.apply_live_state(live_state),
+            ToWindow::LiveUpdate(update) => return self.apply_live_update(update),
             ToWindow::Certified(line) => self.certify_to(line),
             ToWindow::Declined { action, why } => {
                 self.events.extend(self.actions.declined(action, why));
@@ -578,18 +578,18 @@ impl Window {
             .extend(gone.map(|why| WindowEvent::Gone(agent, why)));
     }
 
-    fn apply_live_state(&mut self, live_state: LiveState) -> io::Result<()> {
-        let LiveState {
+    fn apply_live_update(&mut self, update: LiveUpdate) -> io::Result<()> {
+        let LiveUpdate {
             agent,
             answer,
             thought,
             vitals,
-        } = live_state;
+        } = update;
         let was = self.live.get(&agent).map(|live| &live.vitals);
         let fault = (vitals.fault.clone())
             .filter(|fault| was.is_none_or(|was| was.fault.as_ref() != Some(fault)));
         let gone = (vitals.gone.clone()).filter(|_| was.is_none_or(|was| was.gone.is_none()));
-        let live = self.live.entry(agent).or_insert_with(|| AgentLive {
+        let live = self.live.entry(agent).or_insert_with(|| LiveState {
             answer: String::new(),
             thought: String::new(),
             vitals: vitals.clone(),

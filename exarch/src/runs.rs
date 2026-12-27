@@ -51,7 +51,7 @@ pub(crate) struct Resume {
 /// Every one of `app`'s `projects` that the human may take up, the last used first; with `headless`
 /// those too that had no window.
 ///
-/// `launched` is the setting of the launch, and `None` finds no setting unfit. It takes no lock and
+/// `launched` is the location of the launch, and `None` finds no location unfit. It takes no lock and
 /// writes nothing there.
 ///
 /// # Errors
@@ -70,8 +70,8 @@ pub(crate) fn list(
         let (words, folders, unfit) = match recover::head(&run) {
             Ok(head) if head.returns && !headless || head.unsaid() && !lives => return None,
             Ok(head) => {
-                let declined = launched.and_then(|launched| declined(&head.setting, launched));
-                (machine, profile) = (head.setting == ShellLocation::Machine, head.profile);
+                let declined = launched.and_then(|launched| declined(&head.location, launched));
+                (machine, profile) = (head.location == ShellLocation::Machine, head.profile);
                 (
                     head.words,
                     head.folders,
@@ -143,7 +143,7 @@ pub fn remove(run: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Lock, scan and admit `run` for a launch of the setting `launched`. Nothing is written, and a
+/// Lock, scan and admit `run` for a launch of the location `launched`. Nothing is written, and a
 /// refusal releases the lock.
 pub(crate) fn claim(
     app: app::App,
@@ -196,7 +196,7 @@ impl Resume {
         Err(format!(
             "{why}. To go on with it, type in the folder where it is to work: \
              exarch{} --resume {} --base {flags}",
-            replay.setting().flag(),
+            replay.location().flag(),
             quoted_any(&self.run.to_string())
         ))
     }
@@ -213,7 +213,7 @@ impl Resume {
     }
 }
 
-/// The run that `--resume` means: `target`, or the last used that is fit for the setting
+/// The run that `--resume` means: `target`, or the last used that is fit for the location
 /// `launched`. One that is held or damaged is not passed over for an older one, but refused when it is
 /// opened. Without a target, an interactive launch passes over headless runs and apps'.
 pub(crate) fn chosen(
@@ -283,7 +283,7 @@ pub(crate) enum RunDeclined {
     /// Nothing was said in it.
     Unbegun,
     Held,
-    /// The launch is for another setting than this, its own.
+    /// The launch is for another location than this, its own.
     Elsewhere(ShellLocation),
     NoOpenRoot,
 }
@@ -291,13 +291,13 @@ pub(crate) enum RunDeclined {
 impl std::fmt::Display for RunDeclined {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Elsewhere(setting) => {
-                let (worked, with) = match setting {
+            Self::Elsewhere(location) => {
+                let (worked, with) = match location {
                     ShellLocation::Here => (
                         "its shells were on this machine",
                         "out --at, --vm or --chat",
                     ),
-                    ShellLocation::At(_) => ("its shells were at a place", &*setting.flag()),
+                    ShellLocation::At(_) => ("its shells were at a place", &*location.flag()),
                     ShellLocation::Machine => ("its shells were in a virtual machine", " --vm"),
                     ShellLocation::Chat => ("it is a chat, without shells", " --chat"),
                 };
@@ -313,7 +313,7 @@ impl std::fmt::Display for RunDeclined {
     }
 }
 
-/// Why one that worked in the setting `was` is not to be resumed by a launch of `launched`.
+/// Why one that worked in the location `was` is not to be resumed by a launch of `launched`.
 fn declined(was: &ShellLocation, launched: &ShellLocation) -> Option<RunDeclined> {
     (was != launched).then(|| RunDeclined::Elsewhere(was.clone()))
 }
@@ -333,7 +333,7 @@ pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), R
 fn resumable(run: &OwnDir, launched: &ShellLocation) -> Result<ScanSelection, String> {
     // Before the lock, which one that is not wanted may hold for long.
     if let Ok(head) = recover::head(run)
-        && let Some(why) = declined(&head.setting, launched)
+        && let Some(why) = declined(&head.location, launched)
     {
         return Ok(Err(why));
     }

@@ -40,7 +40,7 @@ pub enum Guest {
 pub struct FakeFactory {
     /// Who answers each dial, the last from then on.
     guests: Vec<Guest>,
-    setting: ShellLocation,
+    location: ShellLocation,
     dials: AtomicUsize,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -58,10 +58,10 @@ impl FakeFactory {
         Self::answering(ShellLocation::Here, guests)
     }
 
-    fn answering(setting: ShellLocation, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
+    fn answering(location: ShellLocation, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
         Arc::new(Self {
             guests: guests.into_iter().collect(),
-            setting,
+            location,
             dials: AtomicUsize::new(0),
             reaps: Arc::default(),
             before_reap: Arc::default(),
@@ -125,8 +125,8 @@ impl Factory for FakeFactory {
             .attach(origin, within)
     }
 
-    fn setting(&self) -> ShellLocation {
-        self.setting.clone()
+    fn location(&self) -> ShellLocation {
+        self.location.clone()
     }
 }
 

@@ -28,7 +28,7 @@ pub(crate) trait Factory: Send + Sync {
     fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect>;
 
     /// The shell location that a resume needs again.
-    fn setting(&self) -> ShellLocation;
+    fn location(&self) -> ShellLocation;
 
     /// Hears an agent's engine loss, whether replaced or terminal.
     fn lost(&self, _lost: &EngineLost) {}
@@ -134,7 +134,7 @@ impl Factory for Home {
             .map_err(|refused| Disconnect::Refused(refused.into()))
     }
 
-    fn setting(&self) -> ShellLocation {
+    fn location(&self) -> ShellLocation {
         ShellLocation::Here
     }
 }

@@ -5,13 +5,13 @@ use super::super::post::Source;
 use super::AgentAddress;
 use crate::record::{Mail, Post, PostId, Sender, grouped};
 
-/// The pending posts that no `TakenItems` holds.
+/// The pending posts that no `OfferedItems` holds.
 pub(in crate::bus) fn waiting<'a>(
     mail: &'a Mail,
     live: &'a LiveAgent,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {
     mail.pending()
-        .filter(|(id, _)| !live.taken_posts.contains(id))
+        .filter(|(id, _)| !live.offered_posts.contains(id))
 }
 
 impl AgentAddress {

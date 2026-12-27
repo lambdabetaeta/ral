@@ -37,17 +37,17 @@ fn next(parent: &mut Agent) -> Next<'_> {
 /// The next report: its post, its helper and what it says.
 fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
     let Next::Take {
-        mut taken_items,
+        mut offered,
         exchange: _exchange,
     } = next(parent)
     else {
         panic!("a helper posts a report, taken once no join is queued");
     };
-    let Some(Unit::Input { posts, .. }) = taken_items.front() else {
+    let Some(Unit::Input { posts, .. }) = offered.front() else {
         panic!("expected a queued report");
     };
     let id = posts.first.0;
-    let (_, unit) = taken_items
+    let (_, unit) = offered
         .take(FollowUp::Nothing, vec![], None)
         .unwrap()
         .unwrap();
@@ -65,10 +65,10 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
 }
 
 fn next_join(parent: &mut Agent) -> AgentId {
-    let Next::Command(mut taken_items) = next(parent) else {
+    let Next::Command(mut offered) = next(parent) else {
         panic!("a departing helper queues the join");
     };
-    taken_items.join().unwrap().expect("a queued join")
+    offered.join().unwrap().expect("a queued join")
 }
 
 fn open_job(parent: &mut Agent) {

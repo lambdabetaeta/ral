@@ -201,10 +201,10 @@ pub(crate) fn test_agent(
                 },
             )))
             .expect("fixture hatch posts");
-        let mut taken_items = fixture.drain();
-        assert!(matches!(taken_items.front(), Some(Unit::Command(id, _)) if *id == command));
-        let born = taken_items.take_by(|actor, command| birth(actor, BirthKind::New { command }));
-        drop(taken_items);
+        let mut offered = fixture.drain();
+        assert!(matches!(offered.front(), Some(Unit::Command(id, _)) if *id == command));
+        let born = offered.take_by(|actor, command| birth(actor, BirthKind::New { command }));
+        drop(offered);
         drop(fixture);
         born
     }
@@ -656,10 +656,10 @@ pub(crate) fn human_child(
             },
         )))
         .map_err(|why| why.to_string())?;
-    let mut taken_items = session.mailbox.drain();
-    assert!(matches!(taken_items.front(), Some(Unit::Command(id, _)) if *id == post));
+    let mut offered = session.mailbox.drain();
+    assert!(matches!(offered.front(), Some(Unit::Command(id, _)) if *id == post));
     let owner = prepare_fixture(&fleet, name, engine, None, session.body.client.clone())?;
-    taken_items
+    offered
         .take_by(|actor, _| {
             let kind = match memory {
                 Memory::Amnemon => BirthKind::New { command: post },
@@ -851,17 +851,11 @@ impl Agent {
             .act(UserAction::Command(command))
             .map_err(|why| why.to_string())?;
         let decision = {
-            let Next::Command(mut taken_items) = self.mailbox.next() else {
-                return Err("the fixture did not lend the clear command".into());
+            let Next::Command(mut offered) = self.mailbox.next() else {
+                return Err("the fixture did not offer the clear command".into());
             };
-            super::command::take_front(
-                &mut taken_items,
-                &mut self.body,
-                &self.state,
-                &self.fleet,
-                None,
-            )
-            .map_err(|why| why.to_string())?
+            super::command::take_front(&mut offered, &mut self.body, &self.state, &self.fleet, None)
+                .map_err(|why| why.to_string())?
         };
         match decision {
             Some(super::command::Decision::Clear { fresh, generation }) => {
@@ -889,13 +883,13 @@ impl Agent {
     /// Admit and commit a queued exchange's prompt without deliberating.
     pub(crate) fn take_exchange(&mut self) -> Option<Lease> {
         let Next::Take {
-            mut taken_items,
+            mut offered,
             exchange,
         } = self.mailbox.next()
         else {
             return None;
         };
-        super::attend::take_input(&mut taken_items, &mut self.body, &self.state)
+        super::attend::take_input(&mut offered, &mut self.body, &self.state)
             .expect("fixture take-up records")
             .then_some(exchange)
     }
@@ -904,19 +898,19 @@ impl Agent {
 /// Open a job for a single queued input without preparing transcript records.
 pub(crate) fn take_job(mailbox: &mut AgentMailbox) -> Option<((Post, Option<Extra>), Lease)> {
     let Next::Take {
-        mut taken_items,
+        mut offered,
         exchange,
     } = mailbox.next()
     else {
         return None;
     };
-    let (_, unit) = taken_items
+    let (_, unit) = offered
         .take(FollowUp::Job, vec![], None)
         .expect("fixture take-up records")?;
     Some((single_input(unit), exchange))
 }
 
-/// A lent input as its prompt reads it: the head's sender, the run's text, and
+/// An offered input as its prompt reads it: the head's sender, the run's text, and
 /// the extra.
 pub(crate) fn input(unit: Unit) -> (Post, Option<Extra>) {
     let Unit::Input { posts, extra } = unit else {
@@ -939,24 +933,24 @@ pub(crate) fn single_input(unit: Unit) -> (Post, Option<Extra>) {
 /// Take the one queued input of `mailbox` without opening a job, and assert
 /// nothing else is queued.
 pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<Extra>) {
-    let mut taken_items = mailbox.drain();
-    let (_, unit) = taken_items
+    let mut offered = mailbox.drain();
+    let (_, unit) = offered
         .take(FollowUp::Nothing, vec![], None)
         .expect("fixture take-up records")
         .expect("one queued input");
-    assert!(taken_items.front().is_none(), "expected no further items");
+    assert!(offered.front().is_none(), "expected no further items");
     single_input(unit)
 }
 
 /// Take up the parent's opening task without opening a job.
 pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
-    let mut taken_items = mailbox.drain();
-    let (_, unit) = taken_items
+    let mut offered = mailbox.drain();
+    let (_, unit) = offered
         .take(FollowUp::Nothing, vec![], None)
         .expect("fixture task records")
         .expect("a queued task");
     assert!(matches!(single_input(unit).0.sender, Sender::Agent { .. }));
-    assert!(taken_items.front().is_none());
+    assert!(offered.front().is_none());
 }
 
 /// Launch a child and put its joined thread in the parent's nursery.

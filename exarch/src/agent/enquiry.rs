@@ -87,7 +87,7 @@ impl<'a> Dispatch<'a> {
         subject: Option<&str>,
         said: String,
     ) -> Result<(), Error> {
-        let row = Authored::Present(Self::row(act, subject, Ok(said)));
+        let row = Authored::Side(Self::row(act, subject, Ok(said)));
         let line = match effect {
             Some(first) => NonEmpty {
                 first,
@@ -112,7 +112,7 @@ impl<'a> Dispatch<'a> {
         subject: Option<&str>,
         reason: String,
     ) -> Result<(), Error> {
-        let row = Authored::Present(Self::row(act, subject, Err(reason)));
+        let row = Authored::Side(Self::row(act, subject, Err(reason)));
         log.record_line(NonEmpty::one(row))
             .map(drop)
             .map_err(|why| recording(&why))
