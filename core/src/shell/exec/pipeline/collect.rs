@@ -400,17 +400,15 @@ impl StageObservation {
         )
     }
 
-    /// Start teardown for an exit or a stop that does not name the stage.
+    /// Start teardown for a panic, an exit, or a stop that does not name the
+    /// stage.
     fn tears_down_for(&self, stage: &ScopeId) -> Option<CancelCause> {
         match &self.end {
+            End::Panic(_) => Some(CancelCause::Aborted),
             End::Exited(_) => Some(CancelCause::Cancelled),
             End::Stopped(Stop { cause, .. }) if !self.names(stage) => Some(*cause),
             _ => None,
         }
-    }
-
-    fn panicked(&self) -> bool {
-        matches!(self.end, End::Panic(_))
     }
 
     /// Consume a stage-owned stop but retain its audit trail.
@@ -554,11 +552,21 @@ impl CollectState {
         }
     }
 
-    fn file(&mut self, ix: usize, end: impl FnOnce(StageHandle) -> StageEnd) {
+    /// File a stage's end, and return the teardown it calls for.
+    fn file(&mut self, ix: usize, end: impl FnOnce(StageHandle) -> StageEnd) -> Option<Effect> {
         let handle = self.stages[ix]
             .take()
             .expect("a stage's own end arrives once, for a live stage");
-        self.observed[ix] = Some(end(handle));
+        let end = end(handle);
+        let cause = match &end {
+            // The stop of a ral stage's own write there, which ends the others too.
+            StageEnd::External { abandoned, .. } => {
+                (*abandoned && self.live()).then_some(CancelCause::ReaderGone)
+            }
+            StageEnd::Thread { obs, stage } => obs.tears_down_for(stage),
+        };
+        self.observed[ix] = Some(end);
+        cause.map(|cause| Effect::CancelAll { cause })
     }
 
     /// Find live writers whose consumer ended or never launched. Filed
@@ -575,10 +583,6 @@ impl CollectState {
         for writer in self.abandoned().filter_map(|ix| self.stages[ix].as_ref()) {
             writer.listen(cut);
         }
-    }
-
-    fn on_wrote(&self, ix: usize) -> Option<Effect> {
-        self.stages[ix].is_some().then_some(Effect::KillStage(ix))
     }
 
     fn run(&mut self, effect: Effect) {
@@ -941,31 +945,9 @@ pub(crate) fn collect_spawned(spawned: Spawned<Group>, shell: &Shell) -> Settled
 /// File terminal events. Return kill and teardown requests to the caller.
 pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
     match ev {
-        Event::Ended(ix, outcome) => {
-            state.file(ix, |h| h.file_external_end(outcome));
-            let Some(StageEnd::External { abandoned, .. }) = state.observed[ix] else {
-                unreachable!("an external's end was just filed");
-            };
-            // The stop of a ral stage's own write there, which ends the others too.
-            (abandoned && state.live()).then_some(Effect::CancelAll {
-                cause: CancelCause::ReaderGone,
-            })
-        }
-        Event::Returned(ix, obs) => {
-            state.file(ix, |h| h.file_thread_end(obs));
-            let Some(StageEnd::Thread { obs, stage }) = &state.observed[ix] else {
-                unreachable!("a thread stage's end was just filed");
-            };
-            if obs.panicked() {
-                Some(Effect::CancelAll {
-                    cause: CancelCause::Aborted,
-                })
-            } else {
-                obs.tears_down_for(stage)
-                    .map(|cause| Effect::CancelAll { cause })
-            }
-        }
-        Event::Wrote(ix) => state.on_wrote(ix),
+        Event::Ended(ix, outcome) => state.file(ix, |h| h.file_external_end(outcome)),
+        Event::Returned(ix, obs) => state.file(ix, |h| h.file_thread_end(obs)),
+        Event::Wrote(ix) => state.stages[ix].is_some().then_some(Effect::KillStage(ix)),
         Event::Cancelled(cause) => Some(Effect::CancelAll { cause }),
         #[cfg(unix)]
         Event::AnchorDied => state.teardown.is_none().then_some(Effect::CancelAll {
