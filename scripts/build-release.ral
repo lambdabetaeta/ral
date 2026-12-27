@@ -133,7 +133,6 @@ let main = {
             echo "!{styled dim '  removing docker image'} !{styled magenta $img}"
             attempt { docker rmi $img }
         }
-        attempt { docker image prune -f }
     }
     if $want_clean { exit 0 }
 
@@ -143,8 +142,9 @@ let main = {
     mkdir -p "$cache_dir/binaries"
 
     if $want_local {
-        host_variants_ral    "$cache_dir/target-host" $host_os $host_arch false
-        host_variants_exarch "$cache_dir/target-host" $host_os $host_arch false
+        let sign = $[$host_os == 'macos']
+        host_variants_ral    "$cache_dir/target-host" $host_os $host_arch $sign
+        host_variants_exarch "$cache_dir/target-host" $host_os $host_arch $sign
         echo ''
         echo "!{styled green '  Local build done.'}  Artifacts in !{styled yellow $artifact_dir}"
         exit 0
