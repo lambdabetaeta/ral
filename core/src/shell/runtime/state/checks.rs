@@ -262,7 +262,10 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::authority::grant::value::{Grant, Side, listed};
+    use crate::authority::policy::Baseline;
+    use crate::io::{Source, terminal::TerminalState};
     use crate::path::Reading;
+    use crate::shell::runtime::Runtime;
     use crate::test_helper::{absolute, layer};
 
     /// The device is probed under any grant, but by its own name alone.
@@ -272,7 +275,10 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink("/dev/null", &link).unwrap();
         let link = link.to_str().unwrap();
-        let mut shell = crate::test_helper::core_shell();
+        // macOS's baseline reads all of `/dev`: an empty one leaves only the exemption.
+        let runtime =
+            Runtime::bare_on(Baseline::default(), TerminalState::default(), Source::Empty);
+        let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
         for (spelling, admitted) in [
             ("/dev/null", true),
             ("/dev//./null", true),
