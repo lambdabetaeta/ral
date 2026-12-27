@@ -99,6 +99,9 @@ fn continues_bare_word(ch: char) -> bool {
 /// (Trojan Source: they reorder how code displays relative to how it runs).
 fn bidi_control_name(ch: char) -> Option<&'static str> {
     Some(match ch {
+        '\u{061C}' => "Arabic letter mark",
+        '\u{200E}' => "left-to-right mark",
+        '\u{200F}' => "right-to-left mark",
         '\u{202A}' => "left-to-right embedding",
         '\u{202B}' => "right-to-left embedding",
         '\u{202C}' => "pop directional formatting",
@@ -1674,6 +1677,7 @@ mod tests {
             ),
             // A bidirectional control is refused in a string too.
             ("'\u{202E}'", "\u{202E}", "U+202E"),
+            ("'\u{200F}'", "\u{200F}", "U+200F (right-to-left mark)"),
             ("\"\u{202E}\"", "\u{202E}", "U+202E"),
         ]);
         lexes(&[

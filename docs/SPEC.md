@@ -92,7 +92,7 @@ echo 'second'; echo 'third'
 
 An empty program does nothing and succeeds. Blank lines and extra semicolons have no effect.
 
-Spaces and tabs separate words but not statements. A newline usually ends the current statement, and a semicolon always does. Any other spacing character, such as a no-break space, and any control character is refused outside a string: it would look like a separator, or like nothing, and still join the words around it. The prompt drops spaces of any kind at the two ends of an entry.
+Spaces and tabs separate words but not statements. A newline usually ends the current statement, and a semicolon always does. Any other spacing character, such as a no-break space, and any control character is refused outside a string: it would look like a separator, or like nothing, and still join the words around it. A bidirectional control or mark is refused inside a string too, where `\u{…}` writes it. The prompt drops spaces of any kind at the two ends of an entry.
 
 There is no backslash continuation. A backslash outside a double-quoted string is an ordinary character. A lone `\` that ends a line is refused, because it is the shell's line continuation: passed as an argument, it would leave the next line to run as a command of its own. Quote it, `'\'`, to pass a backslash.
 
