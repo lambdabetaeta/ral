@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, TryLockError};
 
 use crate::authority::policy::{FsAllow, FsOp};
 use crate::authority::sandbox::carve;
@@ -26,8 +26,8 @@ use crate::fact::{
     UnsupportedConfinement,
 };
 use crate::path::{Installing, Located, RealPath, Walked, shown};
-use crate::process::Unstarted;
 use crate::process::cancel::Scope;
+use crate::process::{POLL_SLICE, Unstarted};
 use crate::sync::LockExt as _;
 
 use super::appcontainer::{
@@ -48,8 +48,7 @@ struct ProjectionKey {
 /// The session's projection profiles and ensured capabilities.
 struct SessionSandbox {
     network_caps: Option<Arc<CapabilitySids>>,
-    /// Cache verified stamps by capability name. A hit does not stamp a
-    /// replacement object at the same path.
+    /// By capability name.
     fs_cap_sids: HashMap<String, Arc<OwnedCapabilitySid>>,
     projections: HashMap<ProjectionKey, AppContainerProfile>,
 }
@@ -143,7 +142,16 @@ pub(crate) fn confine(
     #[cfg(debug_assertions)]
     let t_confine = std::time::Instant::now();
     // Serialize profile creation, stamping and SID collection within the session.
-    let mut guard = cell().lock_ignore_poison();
+    let mut guard = loop {
+        match cell().try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(guard)) => break guard.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                cancel.poll()?;
+                std::thread::sleep(POLL_SLICE);
+            }
+        }
+    };
     let sandbox = guard.get_or_insert_with(SessionSandbox::create);
 
     // Empty when fs is `Unrestricted`: an AppContainer is deny-by-default, so
@@ -238,7 +246,6 @@ pub(crate) fn confine(
     carved.sort_by(|a, b| a.real().cmp(b.real()));
     carved.dedup_by(|a, b| a.real() == b.real());
 
-    // Pin before the memo so cached stamps cannot skip the redirect check.
     #[cfg(debug_assertions)]
     let (t_grants, known) = (std::time::Instant::now(), fs_cap_sids.len());
     let pins = |whole: &[RealPath], held: &[Located<Installing>], kind| {
@@ -277,7 +284,7 @@ pub(crate) fn confine(
     #[cfg(debug_assertions)]
     crate::dbg_trace!(
         "sandbox-win",
-        "confine: {} fs capability/ies, {} first ensured this session, in {:?}",
+        "confine: {} fs capability/ies, {} new to this session, in {:?}",
         names.len(),
         fs_cap_sids.len() - known,
         t_grants.elapsed(),
@@ -322,7 +329,7 @@ pub(crate) fn confine(
     ))
 }
 
-/// Ensure `pin`'s grant of `kind`, once per session, and name its capability.
+/// Ensure `pin`'s grant of `kind`, and name its capability.
 fn ensure_grant(
     fs_cap_sids: &mut HashMap<String, Arc<OwnedCapabilitySid>>,
     pin: &FrozenPin,
@@ -330,15 +337,19 @@ fn ensure_grant(
     cancel: &Scope,
 ) -> Result<String, Unstarted> {
     let name = dacl::fs_capability_name(pin.name(), kind);
-    if !fs_cap_sids.contains_key(&name) {
-        let sid = OwnedCapabilitySid::from_capability_name(&name)
-            .map_err(|e| prepare(PrepareStep::FilesystemCapabilitySid(name.clone()), e))?;
-        let sid_string = sid
-            .sid_string()
-            .map_err(|e| prepare(PrepareStep::SidString(name.clone()), e))?;
-        dacl::ensure_frozen_grant(pin, &sid_string, kind, cancel)?;
-        fs_cap_sids.insert(name.clone(), Arc::new(sid));
-    }
+    let sid = match fs_cap_sids.entry(name.clone()) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(vacant) => {
+            let sid = OwnedCapabilitySid::from_capability_name(&name)
+                .map_err(|e| prepare(PrepareStep::FilesystemCapabilitySid(name.clone()), e))?;
+            vacant.insert(Arc::new(sid))
+        }
+    };
+    let sid_string = sid
+        .sid_string()
+        .map_err(|e| prepare(PrepareStep::SidString(name.clone()), e))?;
+    // At every launch: another object may be at the path that was stamped before.
+    dacl::ensure_frozen_grant(pin, &sid_string, kind, cancel)?;
     Ok(name)
 }
 

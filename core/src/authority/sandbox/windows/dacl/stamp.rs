@@ -45,7 +45,7 @@ fn store_dir() -> Result<OwnDir, DaclError> {
 /// Under `target`'s path mutex: skip iff the store and `is_present` both
 /// witness `stamp`; else clear, apply, record. Clearing first stops a crash
 /// mid-apply on a recreated root from leaving an old witness beside a stamped
-/// root. `cancel` is polled before blocking on the mutex and after.
+/// root. `cancel` is polled while the mutex is waited for, and after.
 pub(super) fn ensure_stamped(
     target: Target<'_>,
     stamp: Stamp,
@@ -55,7 +55,7 @@ pub(super) fn ensure_stamped(
 ) -> Result<(), DaclError> {
     let key = stamp.key(target.name);
     cancelled(cancel)?;
-    let _guard = PathMutexGuard::acquire(target.path)?;
+    let _guard = PathMutexGuard::acquire(target.path, cancel)?;
     cancelled(cancel)?;
     if stamp_recorded(&key) && is_present(target) {
         return Ok(());
@@ -86,7 +86,9 @@ fn clear_stamp(key: &str) -> Result<(), DaclError> {
 /// as empty; missing witnesses require restamping.
 fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     let dir = store_dir()?;
-    let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;
+    // Whoever holds it does so for one write.
+    let unstoppable = crate::process::SessionScope::default().child();
+    let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME), &unstoppable)?;
     let mut store: StampStore = match dir.load(STAMP_STORE_FILE_NAME) {
         Ok(found) => found.unwrap_or_default(),
         Err(OwnError::Json { .. }) => BTreeSet::new(),

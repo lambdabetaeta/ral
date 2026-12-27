@@ -92,6 +92,23 @@ fn read_write_and_excluded_arms_execute_under_a_carved_directory() {
     });
 }
 
+/// A grant is of the folder that is at its path now, also of one made anew.
+#[test]
+fn a_granted_folder_made_anew_is_read_by_the_next_command() {
+    with_scoped_state(|| {
+        let _session = SessionGuard;
+        let proof = crate::require_confinement!();
+        let tree = Tree::new();
+        tree.write(r"A\ok.txt");
+        let (a, grant) = (tree.at("A"), projection(&[&tree.real("A")], &[]));
+        for _ in 0..2 {
+            admitted(&proof, &run(&grant, &a, "type ok.txt"), "secret");
+            std::fs::remove_dir_all(&a).unwrap();
+            tree.write(r"A\ok.txt");
+        }
+    });
+}
+
 /// A write denial is carved out of the writable grant and granted read-only; one
 /// outside it, which no walk proves, is as little written.
 #[test]

@@ -3,9 +3,10 @@
 //
 // Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
-use super::DaclError;
+use super::{DaclError, cancelled};
 use crate::fact::{DaclFailure, DaclOperation, DaclWin32Cause};
 use crate::path::shown;
+use crate::process::Scope;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -40,9 +41,11 @@ pub(super) struct PathMutexGuard(
 
 /// Bound the wait for a wedged session.
 const PATH_MUTEX_WAIT_MS: u32 = 30_000;
+const SLICE_MS: u32 = 10;
 
 impl PathMutexGuard {
-    pub(super) fn acquire(path: &Path) -> Result<Self, DaclError> {
+    /// `cancel` ends the wait.
+    pub(super) fn acquire(path: &Path, cancel: &Scope) -> Result<Self, DaclError> {
         let name = mutex_name_for(path);
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `wide` is NUL-terminated and outlives the call; no security
@@ -57,7 +60,16 @@ impl PathMutexGuard {
         }
         // SAFETY: CreateMutexW returned a fresh, non-null handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-        let wait = unsafe { WaitForSingleObject(handle.as_raw_handle(), PATH_MUTEX_WAIT_MS) };
+        let mut waited = 0;
+        let wait = loop {
+            cancelled(cancel)?;
+            // SAFETY: `handle` is open.
+            let wait = unsafe { WaitForSingleObject(handle.as_raw_handle(), SLICE_MS) };
+            waited += SLICE_MS;
+            if wait != WAIT_TIMEOUT || waited >= PATH_MUTEX_WAIT_MS {
+                break wait;
+            }
+        };
         if wait == WAIT_OBJECT_0 {
             return Ok(Self(handle, std::marker::PhantomData));
         }
