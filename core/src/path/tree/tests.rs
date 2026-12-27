@@ -686,6 +686,34 @@ fn a_link_the_walk_could_not_follow_is_reported() {
     ));
 }
 
+/// A target that cannot be examined fails a glob only where the pattern must
+/// know what the link names.
+#[cfg(unix)]
+#[test]
+fn a_glob_examines_a_link_target_only_where_the_pattern_needs_it() {
+    let (_tmp, root) = tmp();
+    link(Path::new(&"n".repeat(300)), &root.join("long"));
+    for (pattern, at, key, listed) in [
+        ("*", "", "long", true),
+        ("**", "", "long", true),
+        ("**/*", "", "long", true),
+        ("long", "long", "", true),
+        ("*/", "", "long", false),
+        ("*/x", "", "long", false),
+        ("*/**", "", "long", false),
+        ("long/", "long", "", false),
+        ("long/*", "long", "", false),
+    ] {
+        let glob = Glob::parse(pattern).unwrap();
+        let entries = run(glob.walk(&lexical(&root.join(at))), open());
+        let found = found(&entries, key);
+        assert_eq!(found.unread().is_none(), listed, "{pattern}");
+        if listed {
+            assert!(matches!(found, Found::Seen(stat) if stat.kind == Kind::Symlink));
+        }
+    }
+}
+
 #[test]
 fn bytes_sums_files_recursively() {
     let dir = tempfile::tempdir().unwrap();

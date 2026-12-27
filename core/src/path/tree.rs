@@ -173,9 +173,10 @@ impl<F: Filter> Walk<F> {
         self
     }
 
-    /// Enter a link that names a directory, as the directory, and see every
-    /// link yielded through to what it names.  A directory already on the way
-    /// down is not entered again.
+    /// Enter a link that names a directory, as the directory.  A link is seen
+    /// through to what it names only where the depth and filter would enter it,
+    /// or their yield or an ignore rule turns on it.  A directory already on
+    /// the way down is not entered again.
     #[must_use]
     pub fn follow_links(mut self) -> Self {
         self.follow_links = true;
@@ -385,12 +386,23 @@ impl<F: Filter> Entries<F> {
     }
 
     /// The root: yielded whatever the filter says, entered through a link.
+    /// One whose target makes no difference is stated unfollowed.
     fn root(&mut self) -> Result<WalkEntry, Cancellation> {
         self.scope.poll()?;
         let root = self.walk.root.clone();
-        let found = match walk_dir(&root) {
-            Ok(dir) => self.enter_root(dir)?,
-            Err(why) => self.shallow_root(&root, why),
+        let state = self.walk.filter.root();
+        let found = if self.looks_through(&state, 0) {
+            match walk_dir(&root) {
+                Ok(dir) => self.enter_root(dir, state)?,
+                Err(why) => self.shallow_root(&root, why),
+            }
+        } else {
+            self.stated(walk(&root, LeafMode::NoFollow), |stat| {
+                match walk_dir(&root) {
+                    Ok(_) => pruned(stat),
+                    Err(why) => refused(stat, why),
+                }
+            })
         };
         Ok(WalkEntry {
             shown: root,
@@ -399,12 +411,11 @@ impl<F: Filter> Entries<F> {
         })
     }
 
-    fn enter_root(&mut self, dir: Dir) -> Result<Found, Cancellation> {
+    fn enter_root(&mut self, dir: Dir, state: F::State) -> Result<Found, Cancellation> {
         let Ok(dir) = self.region.judge(dir) else {
             return Ok(Found::Unseen(denied()));
         };
         let stat = dir.stat().clone();
-        let state = self.walk.filter.root();
         if !self.enters(&state, 0) {
             return Ok(pruned(stat));
         }
@@ -424,6 +435,16 @@ impl<F: Filter> Entries<F> {
         self.walk.max_depth.is_none_or(|max| depth < max) && self.walk.filter.enters(state)
     }
 
+    /// Whether what a link in `state` names makes a difference: it would be
+    /// entered, is yielded only as, or only not as, a directory, or may be
+    /// skipped as one.
+    fn looks_through(&self, state: &F::State, depth: usize) -> bool {
+        let filter = &self.walk.filter;
+        self.enters(state, depth)
+            || filter.yields(state, true) != filter.yields(state, false)
+            || !matches!(self.walk.skip, Skip::Nothing)
+    }
+
     /// A root that could not be entered: a file, a link to nothing or round in
     /// a loop, or a directory the walk could not enter, with `why`.
     fn shallow_root(&self, root: &LexicalPath, why: io::Error) -> Found {
@@ -439,11 +460,20 @@ impl<F: Filter> Entries<F> {
         } else {
             walk(root, LeafMode::NoFollow).or(followed)
         };
+        self.stated(located, |stat| refused(stat, why))
+    }
+
+    /// The root `located`, not entered; `dir` says what a directory is.
+    fn stated(
+        &self,
+        located: io::Result<Located<Unjudged>>,
+        dir: impl FnOnce(Stat) -> Found,
+    ) -> Found {
         let judged = located.and_then(|located| self.region.judge(located).map_err(|_| denied()));
         match judged {
             Ok(located) => match located.stat().cloned() {
                 None => Found::Unseen(io::ErrorKind::NotFound.into()),
-                Some(stat) if stat.kind == Kind::Dir => refused(stat, why),
+                Some(stat) if stat.kind == Kind::Dir => dir(stat),
                 Some(stat) => Found::Seen(stat),
             },
             Err(e) => Found::Unseen(e),
@@ -460,8 +490,10 @@ impl<F: Filter> Entries<F> {
         let Some(state) = self.walk.filter.step(&top.state, &name, stat) else {
             return Ok(None);
         };
-        let linked = (self.walk.follow_links && stat.is_some_and(|s| s.kind == Kind::Symlink))
-            .then(|| self.follow(&name));
+        let linked = (self.walk.follow_links
+            && stat.is_some_and(|s| s.kind == Kind::Symlink)
+            && self.looks_through(&state, top.names.len() + 1))
+        .then(|| self.follow(&name));
         let is_dir = stat.is_some_and(|s| s.kind == Kind::Dir) || matches!(linked, Some(Ok(_)));
         if self.skips(&name, is_dir, hidden(&name, stat)) {
             return Ok(None);
