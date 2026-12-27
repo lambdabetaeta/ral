@@ -3,12 +3,12 @@
 set -euo pipefail
 path=$1; shift
 tmp=$(mktemp -d)
-pids=()
+declare -A out=()
+trap 'kill "${!out[@]}" 2>/dev/null || true; rm -rf -- "$tmp"' EXIT
 for m in "$@"; do
-    ( curl -fsSL --max-time 20 "$m/$path" > "$tmp/out" ) &
-    pids+=("$!")
+    file="$tmp/${#out[@]}"
+    curl -fsSL --max-time 20 -o "$file" -- "$m/$path" &
+    out[$!]=$file
 done
-wait -n
-kill "${pids[@]}" 2>/dev/null || true
-cat "$tmp/out"
-rm -rf "$tmp"
+wait -n -p won
+cat -- "${out[$won]}"

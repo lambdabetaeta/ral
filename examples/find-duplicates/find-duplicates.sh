@@ -6,15 +6,4 @@ root="$1"
 
 find "$root" -type f -exec sha256sum {} + \
     | sort \
-    | awk '{
-        hash = $1
-        path = $2
-        if (hash == prev) {
-            if (!shown) { print prevpath; shown = 1 }
-            print path
-        } else {
-            shown = 0
-        }
-        prev = hash
-        prevpath = path
-    }'
+    | uniq -w64 --all-repeated=separate

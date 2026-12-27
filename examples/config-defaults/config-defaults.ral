@@ -7,7 +7,7 @@
 
 let [path] = args
 
-let default-config = to-string #'{"host": "localhost", "port": 8080, "tls": {"enabled": false, "ca": ""}}'# | from-json
+let default-config = from-json << #'{"host": "localhost", "port": 8080, "tls": {"enabled": false, "ca": ""}}'#
 let config = from-json < $path
 
 let unknown = keys !{difference $config $default-config}

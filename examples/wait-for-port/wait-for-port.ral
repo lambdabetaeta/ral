@@ -1,9 +1,9 @@
 #!/usr/bin/env ral
-# Footgun: `until nc -z -w 1 …; do <deadline check>; sleep 1; done` gives up on
-# time only if the probe returns, and `-w` need not bound connect (macOS wants
-# `-G`), so a host that drops the SYN overruns the budget.  Here the alarm races
-# the probes and cancels a blocked one; `-w` only paces them.  Needs an nc that
-# takes `-z -w` (macOS, OpenBSD or traditional Linux netcat).
+# Footgun: `until nc -z … 2>/dev/null` cannot tell a closed port from a probe
+# that never ran: with no `nc`, it polls out its budget and reports the port
+# down.  Its deadline is also checked only between probes, so one that hangs
+# overruns it.  Here `passes` takes only nc's own "no", and the alarm cancels
+# a blocked probe.  Needs an nc that takes `-z -w`.
 
 let [target, port, secs] = args
 

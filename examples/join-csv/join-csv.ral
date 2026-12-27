@@ -1,17 +1,25 @@
 #!/usr/bin/env ral
-# Footgun: `join -t,` demands both inputs pre-sorted on the key and
-# silently drops matches when they are not, keyed by column position.
-# Here one table is indexed by the named key into a map, so the join is
-# a hash lookup — no pre-sort, no lost rows. from-csv decodes quoted cells
-# and refuses duplicate headers/ragged rows; to-csv encodes the joined rows.
+# Footgun: `join -t,` matches bytes, not CSV fields: a key quoted in one file
+# and bare in the other never matches, and a quoted comma before the key
+# shifts it.  Either way the row vanishes at exit 0.  Here from-csv decodes
+# both, the right table is grouped by the named key, and each left row pairs
+# with every match.  A column the two share besides the key is refused, not
+# overwritten.
 
 let [lpath, rpath, key] = args
 
-let index = fold { |m r| let k = $r[$key]; return [...$m, $k: $r] } [:] !{from-csv < $rpath}
+let right = group-by { |r| return $r[$key] } !{from-csv < $rpath}
+
+let pair = { |l r|
+    let clashes = filter { |c| return $[$c != $key] } !{keys !{intersection $l $r}}
+    if $[not !{is-empty $clashes}] {
+        fail [status: 1, message: "$lpath and $rpath share a column besides $key: !{intercalate ', ' $clashes}; rename it in one file"]
+    }
+    return !{union $l $r}
+}
 
 let joined = flat-map { |l|
-    let k = $l[$key]
-    if !{has $index $k} { return [!{union $l $index[$k]}] } else { return [] }
+    map { |r| pair $l $r } !{get $right $l[$key] []}
 } !{from-csv < $lpath}
 
 to-csv $joined

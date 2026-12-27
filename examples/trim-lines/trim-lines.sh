@@ -5,5 +5,5 @@ set -euo pipefail
 file=$1
 
 while read -r line; do
-    echo "$line"
+    printf '%s\n' "$line"
 done < "$file"

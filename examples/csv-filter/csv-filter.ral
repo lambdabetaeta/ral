@@ -7,7 +7,7 @@
 
 let [path, field, threshold] = args
 
-let limit = !{float $threshold}
-let rows = !{from-csv < $path}
+let limit = float $threshold
+let rows = from-csv < $path
 
 to-csv !{filter { |r| return $[!{float $r[$field]} > $limit] } $rows}

@@ -8,8 +8,8 @@
 
 let [path] = args
 let rows = map { |l|
-    let parts = words $l
-    return [cat: $parts[0], n: !{int $parts[1]}]
+    let [cat, n] = words $l
+    return [cat: $cat, n: !{int $n}]
 } !{from-lines < $path}
 
 let peak = maximum $[[1, ...!{map { |r| return $r[n] } $rows}]]

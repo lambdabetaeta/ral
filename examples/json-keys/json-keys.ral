@@ -13,7 +13,6 @@ for $docs { |d|
     for $d[keys] { |k| echo "  $k" }
     let missing = filter { |k| return $[not !{contains $d[keys] $k}] } $every-key
     if $[not !{is-empty $missing}] {
-        let named = !{intercalate ',' $missing}
-        echo "  missing: $named"
+        echo "  missing: !{intercalate ',' $missing}"
     }
 }

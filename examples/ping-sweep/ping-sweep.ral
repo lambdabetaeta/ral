@@ -1,12 +1,13 @@
 #!/usr/bin/env ral
-# Footgun: each background job prints its line when its ping returns, so the
-# report comes out in completion order, different from run to run, and a
-# bare `wait` returns 0 whatever the jobs did.  Here `par` returns one
-# up/down record per host, in input order, however the pings finish.
-# No reply is 1 on Linux and 2 on macOS; without a `ping`, the sweep fails.
+# Footgun: `if ping …; then up; else down` reads every failure as "down": with
+# no `ping` installed, bash reports the whole network dead and exits 0.  Its
+# lines also come out in completion order.  Here `exits` takes only ping's "no
+# reply" (1 on Linux, 2 on macOS), so a missing `ping` fails the sweep, and
+# `par` returns one record per host in input order.  `-W1` is one second on
+# Linux.
 
 let results = par { |h|
-    let up = exits [1, 2] { ping -c1 -W1 $h > /dev/null 2>&1; return true } { |_| return false }
+    let up = exits [1, 2] { ping -c1 -W1 -- $h > /dev/null 2>&1; return true } { |_| return false }
     return [host: $h, up: $up]
 } !{args} !{nproc}
 for $results { |r|

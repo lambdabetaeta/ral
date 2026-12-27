@@ -7,4 +7,4 @@ tr -cs '[:alpha:]' '\n' < "$1" \
     | sort \
     | uniq -c \
     | sort -rn \
-    | head -n "$2"
+    | awk -v n="$2" 'NR <= n'

@@ -1,10 +1,28 @@
 #!/usr/bin/env ral
-# Footgun: a bash "fastest mirror" race backgrounds every curl and takes
-# `wait -n`, but the losing downloads keep running and burning bandwidth
-# until the script exits, and reaping their PIDs is manual and racy.
-# `race` behaves as the first to finish, as if it had run here, and cancels
-# the rest for you.
+# Footgun: a bash "fastest mirror" race takes `wait -n`, the first curl to
+# finish, not the first to succeed: a mirror that answers 404 at once beats
+# every good one.  Here each failure is set aside and the next to settle is
+# taken; every loser is then cancelled.  Downloads go to files, since `await`
+# keeps only 16 MiB of output.
 
 let [path, ...mirrors] = args
-let handles = map { |m| return !{spawn { curl -fsSL --max-time 20 "$m/$path" }} } $mirrors
-race $handles
+
+with-temp-dir { |tmp|
+    gather {
+        let jobs = map { |job|
+            let out = "$tmp/$job[index]"
+            return !{spawn $job[item] {
+                curl -fsSL --max-time 20 -o $out -- "$job[item]/$path"
+                return $out
+            }}
+        } !{enumerate $mirrors}
+        let first-good = { |left|
+            if $[$left == 0] { fail [status: 1, message: "no mirror served $path"] }
+            let i = first-settled $jobs
+            try { await !{nth $i $jobs} } { |_| first-good $[$left - 1] }
+        }
+        let won = first-good !{length $jobs}
+        for $jobs { |job| cancel $job }
+        cat -- $won
+    }
+}

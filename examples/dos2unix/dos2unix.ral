@@ -5,16 +5,10 @@
 # `notes.txt.tmp` is destroyed.  Bash needs mktemp+trap, cp -p, readlink -f, LC_ALL=C
 # and `--`, every time; ral's `>` keeps the mode and resolves the link by construction.
 
-let scan = { |path|
-    let body  = from-string < $path
-    let clean = re-replace-all '\r' '' $body
-    return [text: $clean, removed: !{length !{re-find-matches '\r' $body}}]
-}
-
 for !{args} { |path|
-    let [text: text, removed: removed] = !{$scan $path}
+    let removed = int !{tr -cd #'\r'# < $path | wc -c}
     if $[$removed > 0] {
-        to-string $text > $path
+        tr -d #'\r'# < $path > $path
         echo "$path: $removed CRs removed"
     }
 }

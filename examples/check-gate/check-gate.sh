@@ -18,8 +18,8 @@ run_check() {
     fi
 }
 
-check_shell() { local f; for f in scripts/*.sh; do [[ -e $f ]] && sh -n -- "$f" || return; done; }
-check_json()  { local f; for f in data/*.json; do [[ -e $f ]] && jq empty -- "$f" || return; done; }
+check_shell() { local f; for f in scripts/*.sh; do [[ -e $f ]] || continue; sh -n -- "$f" || return; done; }
+check_json()  { local f; for f in data/*.json; do [[ -e $f ]] || continue; jq empty -- "$f" || return; done; }
 
 run_check 'shell syntax' check_shell
 run_check 'json'         check_json

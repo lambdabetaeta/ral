@@ -2,13 +2,13 @@
 # Footgun: `grep -c` exits 1 on zero matches, so under `set -e` the count
 # has to be written `n=$(grep -c -- "$pat" "$f") || n=0` — and that clause
 # also catches grep's exit 2, so `count-matches zzz have.txt gone.txt` counts
-# the missing file as zero, drops it from the report, and exits 0.  Here the
-# count is `length` of a filtered list, and an unreadable file raises.
+# the missing file as zero, drops it from the report, and exits 0.  Here
+# `tolerate [1]` names the one status that is an answer; 2 still raises.
 
 let [pat, ...files] = args
 
 let counted = filter { |c| return $[$c[n] > 0] } !{map { |f|
-    return [file: $f, n: !{length !{filter { |l| re-match $pat $l } !{from-lines < $f}}}]
+    return [file: $f, n: !{int !{tolerate [1] { grep -c -- $pat $f } | from-line}}]
 } $files}
 
 for $counted { |c| echo "$c[file]:$c[n]" }

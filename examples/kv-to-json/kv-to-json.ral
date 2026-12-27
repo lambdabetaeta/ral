@@ -8,20 +8,12 @@
 
 let [path] = args
 
-let lines = if !{is-file $path} { return !{from-lines < $path} } else {
-    fail [status: 1, message: "kv-to-json: !{$path}: not a file"]
-}
-
 let quoted = #'^"((?s:.*))"$|^'((?s:.*))'$'#
 let trim = { |s| re-replace-all #'^\s+|\s+$'# '' $s }
-let unquote = { |v|
-    if !{re-match $quoted $v} { return !{re-replace $quoted '${1}${2}' $v} } else { return $v }
-}
-
 let settings = fold { |acc line|
     let key = !{trim !{re-find-match #'^[^=]*'# $line}}
     let value = !{trim !{re-replace #'^[^=]*='# '' $line}}
-    return !{union $acc [$key: !{unquote $value}]}
-} [:] !{filter { |l| re-match #'^\s*[^#=\s][^=]*='# $l } $lines}
+    return !{union $acc [$key: !{re-replace-all $quoted '${1}${2}' $value}]}
+} [:] !{filter { |l| re-match #'^\s*[^#=\s][^=]*='# $l } !{from-lines < $path}}
 
 to-line !{to-json $settings}

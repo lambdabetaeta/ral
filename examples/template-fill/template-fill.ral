@@ -1,20 +1,16 @@
 #!/usr/bin/env ral
 # Footgun: filling placeholders one at a time — `out=${out//"$ph"/$val}` in a
-# loop — re-scans every value it just inserted, so NAME='${SHELL} user' pulls
-# the shell path into the output; and `$(cat tpl)` strips all trailing newlines.
-# Here the template is split on the placeholder regex once and rejoined with the
-# values verbatim: no value is re-scanned, and the bytes read are the bytes out.
+# loop — re-scans every value inserted, so A='${B}' comes out as B's value; since
+# bash 5.2 an `&` in a value stands for the placeholder just matched; and
+# `$(cat tpl)` strips all trailing newlines.  Here the template is cut into
+# placeholders and text once, and each value is used verbatim.
 
 let [path] = args
-let pat = '\$\{[A-Z_][A-Z0-9_]*\}'
+let fill = { |tok|
+    if !{re-match '^\$\{' $tok} { get !{env} !{re-replace-all '[${}]' '' $tok} '' }
+    else { return $tok }
+}
 
-let tpl = from-string < $path
+let tokens = re-find-matches '\$\{[A-Z_][A-Z0-9_]*\}|[^$]+|\$' !{from-string < $path}
 
-let values = map { |ph|
-    get !{env} !{re-replace-all '^\$\{|\}$' '' $ph} ''
-} !{re-find-matches $pat $tpl}
-
-let [lead, ...gaps] = re-split $pat $tpl
-let woven = flat-map { |[val, gap]| return [$val, $gap] } !{zip $values $gaps}
-
-to-string !{intercalate '' [$lead, ...$woven]}
+to-string !{intercalate '' !{map $fill $tokens}}

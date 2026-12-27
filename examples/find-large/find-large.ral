@@ -1,15 +1,22 @@
 #!/usr/bin/env ral
-# Footgun: `find -printf '%s\t%p\n' | sort -rn | head` trusts filenames to
-# hold no newline — one that does forges an extra line `sort` mis-ranks —
-# while a tab in a name shifts size and path apart for any later field-cut.
-# Here each `file-info` record is a typed value; sorting and slicing operate
-# on records, not delimited text.
+# Footgun: in `find -printf '%s\t%p\n' | sort -rn | head` a newline in a
+# name forges a line that `sort` ranks as a file of any size, and once
+# `head` has its ten lines `sort` dies of SIGPIPE, so under `pipefail` a
+# large tree exits 141.  Here records are sorted and sliced as values.
 
 let [root] = args
 
-let stats = map { |p|
-    return [path: $p, size: !{file-info $p}[size]]
-} !{filter { |p| is-file $p } !{glob "$root/**/*"}}
+# `glob` skips hidden files; `find -type f` does not.
+let walk = { |dir|
+    flat-map { |e|
+        let path = "$dir/$e[name]"
+        if $[$e[type] == `dir] { walk $path }
+        elsif $[$e[type] == `file] { return [[path: $path, size: $e[size]]] }
+        else { return [] }
+    } !{list-dir $dir}
+}
+
+let stats = walk $root
 
 let biggest = take $[10] !{reverse !{sort-list-by { |s| return $s[size] } $stats}}
 

@@ -1,43 +1,24 @@
 #!/usr/bin/env ral
-# Footgun: `[ -z "$(find "$d" -type f -print -quit)" ]` calls a directory empty
-# whenever the inner `find` cannot read it — a mode-000 subdirectory full of
-# files gets its parent printed as empty, exit status still 0, because `set -e`
-# is exempt inside a condition's command substitution.  Here `list-dir` raises
-# on an unreadable directory, so it is reported as undecided, never as empty.
+# Footgun: `[ -z "$(find "$d" -type f -print -quit)" ]` calls a directory
+# empty when that `find` cannot read it: the parents of a mode-000
+# directory full of files are printed as empty, exit status 0, because
+# `set -e` does not reach a substitution inside a condition.  Here
+# `list-dir` raises, so nothing unread is ever called empty.
 
 let [root] = args
 
 let scan = { |dir|
-    let listing = try { return `ok !{list-dir $dir} } { |_| return `denied () }
-    case $listing [
-        `denied: { |_| return [verdict: `unknown, rows: [[path: $dir, verdict: `unknown]]] },
-        `ok: { |items|
-            let dirs = filter { |e| $[$e[type] == `dir] } $items
-            let files = filter { |e| $[$e[type] == `file] } $items
-            let kids = map { |e| scan "$dir/$e[name]" } $dirs
-            let evidence = if !{is-empty $files} {
-                return !{map { |k| return $k[verdict] } $kids}
-            } else {
-                return [`files]
-            }
-            let verdict = if !{contains $evidence `files} { return `files }
-                elsif !{contains $evidence `unknown} { return `unknown }
-                else { return `empty }
-            return [
-                verdict: $verdict,
-                rows: [[path: $dir, verdict: $verdict], ...!{flat-map { |k| return $k[rows] } $kids}],
-            ]
-        }
-    ]
+    let entries = list-dir $dir
+    let below = map { |e| scan "$dir/$e[name]" } !{filter { |e| $[$e[type] == `dir] } $entries}
+    let files = filter { |e| $[$e[type] == `file] } $entries
+    let occupied = filter { |k| $[not $k[empty]] } $below
+    let empty = $[!{is-empty $files} && !{is-empty $occupied}]
+    let found = flat-map { |k| return $k[found] } $below
+    if $empty {
+        return [empty: $empty, found: [$dir, ...$found]]
+    } else {
+        return [empty: $empty, found: $found]
+    }
 }
 
-let rows = !{scan $root}[rows]
-
-let undecided = filter { |r| return $[$r[verdict] == `unknown] } $rows
-if $[not !{is-empty $undecided}] {
-    for $undecided { |r| warn "cannot read, so cannot judge: $r[path]" }
-    let count = length $undecided
-    fail [status: 1, message: "$count directories could not be read"]
-}
-
-for !{filter { |r| return $[$r[verdict] == `empty] } $rows} { |r| echo $r[path] }
+for !{scan $root}[found] { |d| echo $d }

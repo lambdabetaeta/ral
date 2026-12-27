@@ -6,7 +6,7 @@ dir="$1"
 keep="$2"
 
 cd "$dir"
-ls -t | tail -n +$((keep + 1)) | while read -r f; do
+ls -t | tail -n +$((keep + 1)) | while IFS= read -r f; do
     echo "removing $f"
-    rm "$f"
+    rm -- "$f"
 done

@@ -8,7 +8,9 @@
 let [root, waivers] = args
 
 let waived = map { |r| return $r[link] } !{from-csv < $waivers}
-let links  = filter { |p| is-link $p } !{glob "$root/**/*"}
+# `within` keeps `[` or `*` in the folder's own name out of the pattern.
+let found  = map { |p| return "$root/$p" } !{within [dir: $root] { glob '**/*' }}
+let links  = filter { |p| is-link $p } $found
 
 let broken = filter { |p|
     $[not !{try { resolve-path $p; return true } { |_| return false }} && not !{contains $waived $p}]

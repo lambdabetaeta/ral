@@ -1,16 +1,18 @@
 #!/usr/bin/env ral
-# Footgun: `ls -t | tail -n +N | while read -r f` parses `ls` output as
-# text — a backup whose name holds a newline splits into two lines, and
-# `read` trims surrounding whitespace, so a wrong or nonexistent path is
-# handed to `rm`.  Here entries are sorted by their mtime value and each
-# doomed path stays one atom through `rm`.
+# Footgun: `ls -t | tail -n +N | while IFS= read -r f` parses `ls` output as
+# lines: a backup whose name holds a newline becomes two names, and `rm` is
+# handed both, either of which may be another file.  Sorting by mtime NUL-safely
+# takes GNU-only flags.  Here entries are records sorted by their mtime value,
+# and each doomed name stays one String through `rm`.
 
 let [folder, keep] = args
 
-let backups = filter { |p| is-file $p } !{glob "$folder/*"}
-let newest-first = reverse !{sort-list-by { |p| return !{file-info $p}[mtime] } $backups}
+let backups = filter { |e|
+    return $[$e[type] == `file && not !{re-match #'^\.'# $e[name]}]
+} !{list-dir $folder}
+let newest-first = reverse !{sort-list-by { |e| return $e[mtime] } $backups}
 
-for !{drop !{int $keep} $newest-first} { |p|
-    echo "removing $p"
-    rm $p
+for !{drop !{int $keep} $newest-first} { |[name: name]|
+    echo "removing $name"
+    rm -- "$folder/$name"
 }

@@ -1,9 +1,8 @@
 #!/usr/bin/env ral
-# Footgun: the loop can only end in a hard-coded `exit 1`. `if curl …; then
-# exit 0; fi` *succeeds* when curl fails — no branch ran — so the obvious
-# `status=$?` after it reads 0 after five failures, and a caller of the
-# wrapper cannot tell 22 (HTTP 4xx) from 28 (timeout) from 6 (DNS).
-# `retry` re-raises the last error verbatim: curl's status becomes ral's.
+# Footgun: `if curl …; then exit 0; fi` *succeeds* when curl fails (no branch
+# ran), so the `status=$?` after it reads 0: five failures end in `exit 0`, and
+# the caller takes nothing for a download.  `retry` raises the last failure
+# as it was: curl's status (22 HTTP, 28 timeout, 6 DNS) becomes ral's.
 
 let [url] = args
 

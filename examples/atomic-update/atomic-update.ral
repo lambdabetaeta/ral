@@ -1,16 +1,13 @@
 #!/usr/bin/env ral
-# Footgun: `jq '.count+=1' state.json > state.json` truncates the file
-# before jq reads it — you must hand-roll tmp-then-rename for atomicity,
-# and remember it every time.  In ral `>` *is* rename-on-close: a reader
-# sees the old file or the new, never a torn write.
+# Footgun: `jq … s.json > s.json` empties the file before jq reads it, and the
+# usual remedy, `mktemp` then `mv`, leaves it mode 600, replaces a symlink with
+# a plain file, and is not atomic when /tmp is another filesystem.  In ral `>`
+# is rename-on-close, keeping the mode and following the link: a reader sees
+# the old file or the new, never a torn write.
 
 let [path] = args
 
-let state = if !{is-file $path} {
-    return !{from-json < $path}
-} else {
-    return $[[count: 0, history: []]]
-}
+let state = from-json < $path
 
 let stamp = date -u +%Y-%m-%dT%H:%M:%SZ
 

@@ -22,8 +22,14 @@ for $settled { |c|
 
 for $failed { |c|
     let culprits = filter { |k| return $[($k[origin] == `external) && $k[status] != 0] } !{commands $c[report]}
+    if !{is-empty $culprits} {
+        case $c[report][outcome] [
+            `ok: { |_| return () },
+            `err: { |e| echo "  $c[name]: $e[message]" },
+        ]
+    }
     for $culprits { |k|
-        let said = lines "!{bytes-to-string $k[stderr]}!{bytes-to-string $k[stdout]}"
+        let said = lines "!{str $k[stderr]}!{str $k[stdout]}"
         let gist = if !{is-empty $said} { return '' } else { return " — $said[0]" }
         echo "  $c[name]: `!{intercalate ' ' $k[argv]}` exited $k[status]$gist"
     }

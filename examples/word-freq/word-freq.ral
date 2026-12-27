@@ -1,13 +1,12 @@
 #!/usr/bin/env ral
-# Footgun: `tr`'s `[:alpha:]` and case classes are locale-defined, so the
-# report depends on the ambient locale: under LC_ALL=C — a cron job, a bare
-# container — "naïve" splits into "na" and "ve" and "café" loses its tail,
-# so one file yields different words and counts than under a UTF-8 locale.
-# Here a word is a `\p{L}+` match folded by `lower`, and no locale is read.
+# Footgun: GNU `tr` reads bytes, not characters, whatever the locale: to it
+# `[:alpha:]` is ASCII letters alone, so `naïve` is counted as `na` and `ve`,
+# `café` as `caf`, and the report exits 0.  Here a word is a run of letters and
+# their combining marks, folded by `lower`, and no locale is read.
 
 let [path, n] = args
 
-let counted = group-by $identity !{map $lower !{re-find-matches #'\p{L}+'# !{from-string < $path}}}
+let counted = group-by $identity !{map $lower !{re-find-matches #'\p{L}[\p{L}\p{M}]*'# !{from-string < $path}}}
 let ranked = reverse !{sort-list-by { |w| return !{length $counted[$w]} } !{keys $counted}}
 
 for !{take !{int $n} $ranked} { |w| echo "!{length $counted[$w]}\t$w" }

@@ -1,8 +1,13 @@
 #!/usr/bin/env ral
-# Footgun: `make -C a & make -C b & wait` interleaves both builds' lines
-# raw, so one target's message lands spliced mid-line of another and you
-# can't tell which build spoke — or which failed. `watch "label"` line-
-# frames each job's stdout, prefixing every whole line with its dir.
+# Footgun: `make -C a & make -C b & wait` writes both builds to one stream raw:
+# no line says which build spoke, and one's line may be cut by the other's.
+# `watch "label"` frames each job's lines and prefixes them.
+# Every build is awaited, so a failure neither stops nor orphans the rest.
 
-let jobs = map { |d| return !{watch $d { make -C $d }} } !{args}
-for $jobs { |h| await $h }
+let jobs = map { |d| return [dir: $d, job: !{watch $d { make -C $d }}] } !{args}
+let failed = filter { |b| try { await $b[job]; return false } { |_| return true } } $jobs
+
+if $[not !{is-empty $failed}] {
+    let dirs = map { |b| return $b[dir] } $failed
+    fail [status: 1, message: "failed: !{intercalate ', ' $dirs}"]
+}

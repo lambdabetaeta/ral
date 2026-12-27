@@ -8,7 +8,7 @@ secs="$3"
 
 deadline=$((SECONDS + secs))
 while ((SECONDS < deadline)); do
-    if nc -z -G 1 -w 1 -- "$host" "$port" 2>/dev/null; then
+    if nc -z -w 1 -- "$host" "$port" 2>/dev/null; then
         echo "$host:$port is up"
         exit 0
     fi

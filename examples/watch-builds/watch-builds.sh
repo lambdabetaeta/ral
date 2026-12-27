@@ -6,6 +6,8 @@ for dir in "$@"; do
     make -C "$dir" &
     pids+=("$!")
 done
+rc=0
 for pid in "${pids[@]}"; do
-    wait "$pid"
+    wait "$pid" || rc=$?
 done
+exit "$rc"

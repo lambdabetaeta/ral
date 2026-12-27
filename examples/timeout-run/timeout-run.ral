@@ -15,12 +15,11 @@ let outcome = try { return !{race [$job, $alarm]} } { |e| return `failed $e }
 case $outcome [
     `finished: { |_| echo "tests passed" },
     `expired:  { |_|
-        cancel $job
         warn "tests exceeded the $(secs)s deadline"
         exit 1
     },
     `failed: { |e|
-        warn "tests failed: $e[message]"
+        warn "tests failed (exit $e[status]): $e[message]"
         exit 1
     },
 ]

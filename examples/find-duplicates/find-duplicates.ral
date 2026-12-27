@@ -1,16 +1,26 @@
 #!/usr/bin/env ral
-# Footgun: `sha256sum … | sort | awk '{print $2}'` splits each line on
-# whitespace, so a path containing a space is truncated at its first
-# blank and the wrong files get grouped.  Here each hash pairs with its
-# whole path as a value; `group-by` buckets on the hash, never on a
-# re-split line.
+# Footgun: even `sha256sum … | sort | uniq -w64 -D` misses duplicates: for
+# a name holding `\` or a newline sha256sum prefixes the line with `\`,
+# shifting the hash by a column, so the file is never matched with its
+# ordinary twin, exit status 0.  Here `sha256sum < $p` prints no name, and
+# `group-by` buckets each hash beside its whole path.
 
 let [root] = args
 
-let files = filter { |p| is-file $p } !{glob "$root/**/*"}
+# `glob` skips hidden files; `find -type f` does not.
+let walk = { |dir|
+    flat-map { |e|
+        let path = "$dir/$e[name]"
+        if $[$e[type] == `dir] { walk $path }
+        elsif $[$e[type] == `file] { return [$path] }
+        else { return [] }
+    } !{list-dir $dir}
+}
+
+let files = walk $root
 
 let hashed = par { |p|
-    return [hash: !{sha256sum $p | from-words}[0], path: $p]
+    return [hash: !{sha256sum < $p | from-words}[0], path: $p]
 } $files !{nproc}
 
 let buckets = group-by { |r| return $r[hash] } $hashed
