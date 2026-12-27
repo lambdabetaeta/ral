@@ -4,6 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -13,6 +14,9 @@ use crate::spec::BootArtifact;
 
 /// Matches vm-image/build-rootfs.sh's --long=27; the default decoder limit is too small.
 pub const ROOTFS_WINDOW: u64 = 1 << 27;
+
+/// How long a cached image stays after the last start that asked for it.
+const IMAGE_LIFETIME: Duration = Duration::from_hours(30 * 24);
 
 /// Inflate into an unpublished file, verifying its SHA-256.
 fn inflate(archive: &Path, into: &mut File, expected: &str) -> Result<(), Error> {
@@ -78,6 +82,10 @@ fn publish(
     let lease = site!(Silent::RootfsInflate, &options => open(&lock_path))
         .map_err(failed(FileOp::Open, &lock_path))?;
     lease.lock().map_err(failed(FileOp::Open, &lock_path))?;
+    // The mark that `sweep` reads.
+    lease
+        .set_modified(SystemTime::now())
+        .map_err(failed(FileOp::Open, &lock_path))?;
     if site!(Silent::RootfsInflate, &path => try_exists()).map_err(failed(FileOp::Read, &path))? {
         return Ok(path);
     }
@@ -92,6 +100,33 @@ fn publish(
         .persist_noclobber(&path)
         .map_err(|cause| failed(FileOp::Place, &path)(cause.error))?;
     Ok(path)
+}
+
+/// Remove the images that no start has asked for within [`IMAGE_LIFETIME`]. The empty locks
+/// stay, since to remove one is to let two hold it.
+fn sweep(cache: &Path) -> std::io::Result<()> {
+    for entry in site!(Silent::ImageSweep, std::fs::read_dir(cache))? {
+        let (lock_path, name) = entry.map(|entry| (entry.path(), entry.file_name()))?;
+        let ours = site!(Silent::ImageSweep, &name => to_str())
+            .and_then(|name| name.strip_prefix("rootfs-")?.strip_suffix(".img.lock"))
+            .is_some_and(is_checksum);
+        if ours
+            && let Ok(lease) = site!(Silent::ImageSweep, File::open(&lock_path))
+            && lease.try_lock().is_ok()
+            && let asked = lease.metadata()?.modified()?
+            && asked.elapsed().is_ok_and(|age| age > IMAGE_LIFETIME)
+        {
+            let _ = site!(
+                Silent::ImageSweep,
+                std::fs::remove_file(lock_path.with_extension(""))
+            );
+        }
+    }
+    Ok(())
+}
+
+fn is_checksum(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub enum Rootfs {
@@ -206,18 +241,19 @@ impl Layout {
                 let expected = line
                     .split_whitespace()
                     .next()
-                    .filter(|hash| {
-                        hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
+                    .filter(|hash| is_checksum(hash))
                     .ok_or_else(|| {
                         Error::host_file(HostFile::ImageChecksum, FileOp::Read, &checksum)(
                             "expected a 64-digit SHA-256 checksum as the first token",
                         )
                     })?
                     .to_ascii_lowercase();
-                publish(cache, &format!("rootfs-{expected}.img"), |stage| {
+                let image = publish(cache, &format!("rootfs-{expected}.img"), |stage| {
                     inflate(&archive, stage, &expected)
-                })?
+                })?;
+                // What cannot be removed now stays for a later start.
+                let _ = sweep(cache);
+                image
             }
         };
         Ok(BootArtifact {
@@ -323,6 +359,32 @@ mod tests {
         std::fs::write(packed.boot.join("rootfs.img.zst"), b"unreadable").unwrap();
         assert_eq!(packed.ready().unwrap(), first);
         assert_eq!(std::fs::read(image).unwrap(), b"rootfs\n");
+    }
+
+    #[test]
+    fn an_image_goes_once_no_start_has_asked_for_it_for_long() {
+        let packed = Packed::new(&hex(&Sha256::digest(b"rootfs\n")));
+        let current = packed.ready().unwrap().rootfs;
+        let at = |leaf: &str| packed.cache.join(leaf);
+        let old = SystemTime::now() - IMAGE_LIFETIME - Duration::from_secs(1);
+        let laid = |leaf: String, asked: SystemTime| {
+            std::fs::write(at(&leaf), b"image").unwrap();
+            let lock = File::create(at(&format!("{leaf}.lock"))).unwrap();
+            lock.set_modified(asked).unwrap();
+            (at(&leaf), lock)
+        };
+        let image = |digit: &str| format!("rootfs-{}.img", digit.repeat(64));
+        let (stale, _) = laid(image("a"), old);
+        let (recent, _) = laid(image("b"), SystemTime::now());
+        let (held, lock) = laid(image("c"), old);
+        lock.lock().unwrap();
+        let (foreign, _) = laid("rootfs-mine.img".into(), old);
+        assert_eq!(packed.ready().unwrap().rootfs, current);
+        assert!(!stale.exists());
+        assert_eq!(
+            [&current, &recent, &held, &foreign].map(|path| path.exists()),
+            [true; 4]
+        );
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub(crate) enum Silent {
     BootMediaResolve,
     /// Inflation and locked publication in the image cache, before any engine exists.
     RootfsInflate,
+    /// The removal of images that no start asks for any more.
+    ImageSweep,
     /// Create the session disk before any engine exists; host setup raises no card.
     #[cfg(any(test, target_os = "macos", windows))]
     SessionDiskCreate,
