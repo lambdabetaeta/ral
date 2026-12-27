@@ -1,7 +1,7 @@
 # codes: T0071 T0071 T0071 T0071 T0071 T0071
 # at: 8:6
 audit { let in-audit = 1 }
-grant [exec: [allow: []]] { let in-grant = 1 }
+grant [allow: [run: []]] { let in-grant = 1 }
 guard { () } { |_| let in-guard = 1 } { |_ _| () }
 try { let in-try = 1 } { |_| () }
 within [env: [:, K: v]] { let in-within = 1 }; !{ let in-block = 1 }

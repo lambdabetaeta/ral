@@ -3,4 +3,4 @@
 # contains: `temp-file` makes only what it can remove, so it needs `rm`
 # contains: admitted by the active grant
 # contains: `name rm
-grant [exec: [allow: []]] { temp-file }
+grant [allow: [run: []]] { temp-file }

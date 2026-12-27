@@ -1,4 +1,0 @@
-# codes: T0076
-# at: 4:21
-# contains: unknown key 'only'
-grant [exec: [only: [`name git]]] { return 1 }

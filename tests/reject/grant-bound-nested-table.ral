@@ -1,7 +1,7 @@
 # codes: T0079
-# at: 7:14
+# at: 7:15
 # contains: is a table: its keys are written where it is
 # contains: `$t` hides which keys it holds
-# contains: exec: [allow: $v]
-let t = [allow: [`name git]]
-grant [exec: $t] { return 1 }
+# contains: allow: [read: $v]
+let t = [run: [`name git]]
+grant [allow: $t] { return 1 }

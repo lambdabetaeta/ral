@@ -1,4 +1,0 @@
-# codes: T0020
-# at: 4:20
-# contains: `` `name `` is not a place
-grant [fs: [read: [`name git]]] { return 1 }

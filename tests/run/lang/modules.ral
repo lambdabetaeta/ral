@@ -26,7 +26,7 @@ echo "$closed[version] $closed[count]"
 # Runtime cwd and read grants do not resolve or read a linked module.
 let dir = temp-dir
 within [dir: $dir] {
-    grant [fs: [read: []]] {
+    grant [allow: [read: []]] {
         let linked = use '../../lib/modules/values.ral'
         echo $linked[version]
     }
@@ -35,7 +35,7 @@ rm -rf $dir
 
 # A use inside a function is linked at check, but runs its body on every call.
 let load = { use '../../lib/modules/body-effect.ral' }
-grant [fs: [read: []]] {
+grant [allow: [read: []]] {
     let _ = load
     let _ = load
 }

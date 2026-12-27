@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:20
+# at: 4:23
 # contains: `cwd
-grant [fs: [read: [`cwd]]] { return 1 }
+grant [allow: [read: [`cwd]]] { return 1 }

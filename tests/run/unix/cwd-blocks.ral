@@ -34,18 +34,18 @@ echo $[$back == !{resolve-path "$root/inner/sub"}]
 cwd-is "$root/outer"
 
 # Entering `within [dir:]` needs no chdir authority; a `cd` inside it does
-echo $[!{grant [shell: []] { within [dir: "$root/inner"] { cwd } }} == !{resolve-path "$root/inner"}]
-try { grant [shell: []] { within [dir: "$root/inner"] { cd sub } } } { |e|
+echo $[!{grant [allow: [shell: []]] { within [dir: "$root/inner"] { cwd } }} == !{resolve-path "$root/inner"}]
+try { grant [allow: [shell: []]] { within [dir: "$root/inner"] { cd sub } } } { |e|
     echo $e[message]
 }
 
-# ...and the scoped directory may be one an fs grant confines to
-echo $[!{grant [shell: [], fs: [read: [`absolute "$root/inner"]]] { within [dir: "$root/inner"] { cwd } }} == !{resolve-path "$root/inner"}]
+# ...and the scoped directory may be one a grant confines reads to
+echo $[!{grant [allow: [read: [`absolute "$root/inner"], shell: []]] { within [dir: "$root/inner"] { cwd } }} == !{resolve-path "$root/inner"}]
 
 # Every other block shares the ambient cell: a `cd` inside persists
 within [env: [:, PROBE: x]] { cd "$root/inner" }
 cwd-is "$root/inner"
-grant [exec: [allow: []]] { cd "$root/outer" }
+grant [allow: [run: []]] { cd "$root/outer" }
 cwd-is "$root/outer"
 !{ cd "$root/inner" }
 cwd-is "$root/inner"

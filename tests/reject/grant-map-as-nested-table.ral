@@ -1,5 +1,5 @@
 # codes: T0079
-# at: 5:14
+# at: 5:15
 # contains: is a table: its keys are written where it is
-# contains: exec: [allow: $v]
-grant [exec: [:, allow: []]] { return 1 }
+# contains: allow: [read: $v]
+grant [allow: [:, run: []]] { return 1 }

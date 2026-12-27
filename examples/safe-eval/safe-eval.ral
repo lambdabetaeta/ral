@@ -19,11 +19,11 @@ with-temp-dir { |sandbox|
 
         echo ''
         echo 'inside grant (sandbox user files plus baseline system reads):'
-        grant [exec: [allow: []], fs: [read: [`absolute $sandbox], write: [`absolute $sandbox]]] {
+        grant [allow: [read: [`absolute $sandbox], write: [`absolute $sandbox], run: []]] {
             try-op 'write inside sandbox'  { to-string 'ok' > "$sandbox/inside" }
             try-op 'write outside fixture' { to-string 'no' > "$outside/escape" }
             try-op 'read outside fixture'  { let _ = !{from-string < "$outside/fixture"} ; return () }
-            # Empty exec refuses curl before it can issue a request.
+            # An empty `run` list refuses curl before it can issue a request.
             try-op 'exec curl' { curl http://example.com 2> /dev/null }
         }
     }

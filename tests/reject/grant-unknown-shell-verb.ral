@@ -1,5 +1,5 @@
 # codes: T0020
-# at: 5:16
+# at: 5:24
 # contains: `` `chdr `` is not a verb
 # contains: did you mean `` `chdir ``
-grant [shell: [`chdr]] { return 1 }
+grant [allow: [shell: [`chdr]]] { return 1 }

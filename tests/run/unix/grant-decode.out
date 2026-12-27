@@ -1,4 +1,4 @@
-grant: field "fs": field "read": element 0: tag "absolute": proj is not an absolute path
-grant: field "exec": field "allow": element 0: tag "name": `` `name `` takes a bare command name, not ./tool
-grant: field "exec": field "allow": element 0: tag "absolute": `` `absolute '/usr/bin' `` is a directory, so as an exec target it names a binary that cannot exist
+grant: field "allow": field "read": element 0: tag "absolute": proj is not an absolute path
+grant: field "allow": field "run": element 0: tag "name": `` `name `` takes a bare command name, not ./tool
+grant: field "allow": field "run": element 0: tag "absolute": `` `absolute '/usr/bin' `` is a directory, so as a run target it names a binary that cannot exist
 grant decode tests done

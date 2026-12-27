@@ -56,7 +56,7 @@ echo !{commands $outer}[1][argv][0]
 
 # grant is transparent — its body's command lands directly in the trail,
 # with no grant observation framing it
-let grant_report = audit { grant [exec: [allow: [`absolute /bin/echo]]] { /bin/echo 'inside' } }
+let grant_report = audit { grant [allow: [run: [`absolute /bin/echo]]] { /bin/echo 'inside' } }
 echo !{length !{commands $grant_report}}
 echo !{commands $grant_report}[0][argv][0]
 

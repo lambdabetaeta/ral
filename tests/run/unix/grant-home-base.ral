@@ -6,7 +6,7 @@ to-string "#!/bin/sh\nexit 0\n" > "$t/home/tools/a"
 to-string "#!/bin/sh\nexit 0\n" > "$t/other/tools/a"
 chmod +x "$t/home/tools/a" "$t/other/tools/a"
 within [dir: $t, env: [:, HOME: "$t/home"]] {
-    grant [exec: [allow: [`home tools/a, `absolute /bin/sh]]] {
+    grant [allow: [run: [`home tools/a, `absolute /bin/sh]]] {
         within [env: [:, HOME: "$t/other"]] {
             ./home/tools/a
             echo 'original home admitted'

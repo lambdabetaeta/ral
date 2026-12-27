@@ -91,7 +91,7 @@ within [handlers: [:, curl: { |_| echo #'{"rev": "abc123"}'# }]] {
 }
 
 let report = audit {
-    grant [exec: [allow: []]] { deploy prod.example.com }
+    grant [allow: [run: []]] { deploy prod.example.com }
 }
 echo $report[trail][0][what]</code></pre>
             </div>
@@ -201,9 +201,11 @@ let next = $[$release[build] + 1]</code></pre>
               authority away but never give it back.</p>
             </div>
 <pre class="sandbox-code"><code>grant [
-    exec: [allow: [`name git, `name cargo]],
-    fs: [read: [`cwd .], write: [`cwd target]],
-    net: `offline,
+    allow: [
+        read: [`cwd .], write: [`cwd target],
+        run: [`name git, `name cargo],
+    ],
+    deny: [net: [`any]],
 ] {
     git status
     cargo build --offline

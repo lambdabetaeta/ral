@@ -1,5 +1,5 @@
 # codes: T0010
-# at: 5:13
-# contains: expected a net mode, got a Bool
-# contains: a grant only narrows: omit `net` to inherit, or write `` net: `offline ``
-grant [net: true] { return 1 }
+# at: 5:20
+# contains: expected a list of networks, got a Bool
+# contains: `` deny: [net: [`any]] `` withholds the network
+grant [deny: [net: true]] { return 1 }

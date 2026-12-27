@@ -1,6 +1,6 @@
 # A confused-deputy fold reaches the audit trail.
 #
-# An exec-granting frame and a write-granting frame are each innocent
+# A run-granting frame and a write-granting frame are each innocent
 # alone; only the meet over the live grant stack names the same directory
 # as both writable and executable. The finding is a `check` observation
 # with `decision: flagged`, never a denial — and no grant asks for it:
@@ -26,8 +26,8 @@ let d = temp-dir
 let bindir = "$d/bin"
 
 let deputy = audit {
-    grant [exec: [allow: [`dir `absolute $bindir]]] {
-        grant [fs: [write: [`absolute $d]]] { echo x }
+    grant [allow: [run: [`dir `absolute $bindir]]] {
+        grant [allow: [write: [`absolute $d]]] { echo x }
     }
 }
 let flagged = !{checks $deputy[trail]}
@@ -36,11 +36,11 @@ echo $flagged[0][resource]
 echo $flagged[0][decision]
 echo !{has $flagged[0][fields] 'prefix'}
 
-# Control: with the fs dimension absent the same exec dir is innocent —
-# an unrestricted fs is not read as "everything writable".
+# Control: with the files left alone the same run dir is innocent —
+# unrestricted files are not read as "everything writable".
 let innocent = audit {
-    grant [exec: [allow: [`dir `absolute $bindir]]] {
-        grant [net: `offline] { echo x }
+    grant [allow: [run: [`dir `absolute $bindir]]] {
+        grant [deny: [net: [`any]]] { echo x }
     }
 }
 echo !{length !{checks $innocent[trail]}}

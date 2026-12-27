@@ -80,7 +80,7 @@
                 <div class="ring grandchild">
                   <div class="ring-head">
                     <span class="who">notes-a</span>
-                    <code class="cap">grant: `restrict [net: `offline, fs: [read: [`cwd notes/a]]]</code>
+                    <code class="cap">grant: `restrict [allow: [read: [`cwd notes/a]], deny: [net: [`any]]]</code>
                   </div>
                   <p class="ring-note">its own sub-agent; the checks fold every ring above it</p>
                 </div>
@@ -152,8 +152,8 @@ view-text-around $hits[0][file] $hits[0][lnie] 3</code></pre>
         <div class="exchange">
           <div class="listing">
             <div class="listing-bar">grants intersect</div>
-<pre><code>grant [exec: [allow: [`name git]]] {
-    grant [exec: [allow: [`name git, `name ls]]] {
+<pre><code>grant [allow: [run: [`name git]]] {
+    grant [allow: [run: [`name git, `name ls]]] {
         git status   # allowed
         ls           # refused: the outer grant withholds it
     }
@@ -161,7 +161,7 @@ view-text-around $hits[0][file] $hits[0][lnie] 3</code></pre>
           </div>
           <div class="output">
             <div class="listing-bar">what the agent is told</div>
-            <pre>[R0001] Error: command "ls" denied by active grant: some layer's exec `allow` list does not let it run
+            <pre>[R0001] Error: command "ls" denied by active grant: some layer's `allow: [run: …]` does not let it run
    ╭─[ turn.ral:4:9 ]
    │
  4 │         ls           # refused: the outer grant withholds it
@@ -252,7 +252,7 @@ for !{range 0 !{length $dirs}} { |i|
     prompt: "Summarise the notes under $dir. Reply [topic: Str, claims: [Str]].",
     name:   "notes-$i",
     type:   `amnemon,
-    grant:  `restrict [net: `offline, fs: [read: [`cwd $dir]]],
+    grant:  `restrict [allow: [read: [`cwd $dir]], deny: [net: [`any]]],
     model:  `inherit,
   ]
 }</code></pre>

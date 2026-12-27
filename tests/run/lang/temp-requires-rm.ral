@@ -6,23 +6,23 @@ let refused = { |label body|
         } else { raise $e }
     }
 }
-grant [exec: [allow: [`name git]]] {
+grant [allow: [run: [`name git]]] {
     refused temp-dir { temp-dir }
     refused temp-file { temp-file }
     refused with-temp-dir { with-temp-dir { |_| echo BODYRAN } }
     refused with-temp-file { with-temp-file { |_| echo BODYRAN } }
 }
-grant [exec: [allow: []]] {
+grant [allow: [run: []]] {
     refused empty-dir { temp-dir }
     refused empty-file { temp-file }
 }
-grant [exec: [deny: [`name rm]]] {
+grant [deny: [run: [`name rm]]] {
     refused vetoed-dir { temp-dir }
     refused vetoed-file { temp-file }
 }
 
 # Name admission suffices for acquisition and its eventual release.
-grant [exec: [allow: [`name rm]]] {
+grant [allow: [run: [`name rm]]] {
     let d = with-temp-dir { |t| return $t }
     let f = with-temp-file { |t| return $t }
     echo "admitted directory remains: !{exists $d}"

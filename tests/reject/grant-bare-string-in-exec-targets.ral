@@ -1,5 +1,0 @@
-# codes: T0010
-# at: 5:23
-# contains: `name
-# contains: `cwd
-grant [exec: [allow: ['git']]] { return 1 }

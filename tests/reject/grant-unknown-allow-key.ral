@@ -1,0 +1,4 @@
+# codes: T0076
+# at: 4:22
+# contains: unknown key 'only'
+grant [allow: [only: [`name git]]] { return 1 }

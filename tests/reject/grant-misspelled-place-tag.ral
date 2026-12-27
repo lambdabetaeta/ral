@@ -1,5 +1,5 @@
 # codes: T0020
-# at: 5:20
+# at: 5:23
 # contains: `` `cwdd `` is not a place
 # contains: did you mean `` `cwd ``
-grant [fs: [read: [`cwdd .]]] { return 1 }
+grant [allow: [read: [`cwdd .]]] { return 1 }

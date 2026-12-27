@@ -1,5 +1,5 @@
 # codes: T0020
-# at: 5:13
-# contains: `` `online `` is not a net mode
-# contains: `offline
-grant [net: `online] { return 1 }
+# at: 5:21
+# contains: `` `online `` is not a network
+# contains: `any
+grant [deny: [net: [`online]]] { return 1 }

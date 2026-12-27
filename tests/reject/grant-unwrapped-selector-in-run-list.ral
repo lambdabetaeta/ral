@@ -1,5 +1,5 @@
 # codes: T0020
-# at: 5:23
+# at: 5:22
 # contains: `` `path `` names directories to run programs from
 # contains: write `` `dir `path ``
-grant [exec: [allow: [`path]]] { return 1 }
+grant [allow: [run: [`path]]] { return 1 }

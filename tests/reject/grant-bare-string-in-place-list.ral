@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:20
+# at: 4:23
 # contains: `absolute
-grant [fs: [read: ['/tmp']]] { return 1 }
+grant [allow: [read: ['/tmp']]] { return 1 }

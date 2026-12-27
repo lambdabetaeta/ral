@@ -1,0 +1,5 @@
+# codes: T0020
+# at: 5:23
+# contains: as `` `dir `homebrew ``
+# contains: `read` and `write` take places
+grant [allow: [read: [`homebrew]]] { return 1 }

@@ -4,7 +4,7 @@
 # ~/.config/exarch/config.ral).  It lives at the trusted config home,
 # NEVER in a working tree: a redirected `endpoint` points the agent's
 # own traffic at an arbitrary server, so the file is evaluated under a
-# no-authority grant (no exec/net/fs) and the sandboxed agent — which
+# no-authority grant (no programs, network or files) and the sandboxed agent — which
 # writes only cwd and scratch — cannot reach it.
 #
 # You do NOT need this file for famous providers.  Those auto-populate

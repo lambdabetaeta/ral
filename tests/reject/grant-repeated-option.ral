@@ -1,4 +1,4 @@
 # codes: P0001
-# at: 4:24
-# contains: `fs` is written twice in `grant`'s options; write it once
-grant [fs: [read: []], fs: [write: []]] { return "ok" }
+# at: 4:27
+# contains: `allow` is written twice in `grant`'s options; write it once
+grant [allow: [read: []], allow: [write: []]] { return "ok" }

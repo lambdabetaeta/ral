@@ -12,7 +12,7 @@ true
 true
 true
 true
-denied: cd requires shell: [`chdir]
+denied: cd requires `allow: [shell: [`chdir]]`
 true
 true
 true

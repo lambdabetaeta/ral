@@ -1,13 +1,13 @@
 cd permitted
-denied: cd requires shell: [`chdir]
-denied: cd requires shell: [`chdir]
+denied: cd requires `allow: [shell: [`chdir]]`
+denied: cd requires `allow: [shell: [`chdir]]`
 cd permitted
 cd permitted
-denied: cd requires shell: [`chdir]
+denied: cd requires `allow: [shell: [`chdir]]`
 cd permitted
-denied: cd requires shell: [`chdir]
-denied: cd requires shell: [`chdir]
+denied: cd requires `allow: [shell: [`chdir]]`
+denied: cd requires `allow: [shell: [`chdir]]`
 cd permitted
-denied: cd requires shell: [`chdir]
+denied: cd requires `allow: [shell: [`chdir]]`
 repeated editor verb taken
 grant verbs tests done

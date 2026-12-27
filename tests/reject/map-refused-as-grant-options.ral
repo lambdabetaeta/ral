@@ -1,4 +1,4 @@
 # codes: P0001
-# at: 4:35
+# at: 4:41
 # contains: `grant` takes its options written in its own bracket
-let m = [:, net: `offline]; grant $m { return "ok" }
+let m = [:, deny: [net: [`any]]]; grant $m { return "ok" }

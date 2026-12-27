@@ -1,0 +1,5 @@
+# codes: T0010
+# at: 5:22
+# contains: `name
+# contains: `cwd
+grant [allow: [run: ['git']]] { return 1 }

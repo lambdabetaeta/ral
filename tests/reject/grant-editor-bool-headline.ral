@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:16
+# at: 4:24
 # contains: expected a list of verbs, got a Bool
-grant [editor: true] { return 1 }
+grant [allow: [editor: true]] { return 1 }

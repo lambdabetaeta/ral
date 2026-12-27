@@ -1,0 +1,4 @@
+# codes: T0020
+# at: 4:23
+# contains: `` `name `` is not a place
+grant [allow: [read: [`name git]]] { return 1 }
