@@ -22,17 +22,17 @@ fn already_claimed(verb: &str) -> Error {
 
 /// Exact await of a claimed result: replay stdout, then stderr, to the
 /// awaiter's sinks, then conclude. Each stream's loss goes with its bytes,
-/// before the next stream can share a sink, and is noted; one that its sink
-/// cannot tell also fails a block that returned.
+/// before the next stream can share a sink. A cut stream fails a block that
+/// returned; beside any other ending it is a note.
 fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Settled<Value> {
     let (Streams { stdout, stderr }, mut end) = (settle.written, settle.end);
     shell.write_stdout(&stdout.bytes)?;
-    let stdout_tells = shell.io.stdout.lose(stdout.dropped());
+    shell.io.stdout.lose(stdout.dropped());
     shell.write_stderr(&stderr.bytes)?;
-    let stderr_tells = shell.io.stderr.lose(stderr.dropped());
-    for (stream, written, tells) in [
-        (StandardStream::Stdout, stdout, stdout_tells),
-        (StandardStream::Stderr, stderr, stderr_tells),
+    shell.io.stderr.lose(stderr.dropped());
+    for (stream, written) in [
+        (StandardStream::Stdout, stdout),
+        (StandardStream::Stderr, stderr),
     ] {
         if written.is_whole() {
             continue;
@@ -43,10 +43,12 @@ fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Se
             written: written.total.into(),
             kept: written.bytes.len().into(),
         }));
-        let note = format!("note: {cut}; {}\n", cut.advice().join("; "));
-        shell.write_stderr(note.as_bytes())?;
-        if !tells && matches!(end, End::Ok(_)) {
+        if matches!(end, End::Ok(_)) {
             end = End::Err(Error::new(cut));
+        } else {
+            let note = format!("note: {cut}; {}\n", cut.advice().join("; "));
+            // An unwritable note does not displace the ending.
+            let _ = shell.write_stderr(note.as_bytes());
         }
     }
     end.into_settled()

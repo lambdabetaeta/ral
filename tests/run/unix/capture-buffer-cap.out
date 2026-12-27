@@ -3,6 +3,7 @@ capture exceeded 16777216 bytes and nothing was kept: a prefix is not what the c
 16777216
 20000000 0
 bound
-capture exceeded 16777216 bytes and nothing was kept: a prefix is not what the command wrote
+worker 'over' wrote 16777217 bytes to stdout, of which only the first 16777216 were kept
+worker 'inner' wrote 16777217 bytes to stdout, of which only the first 16777216 were kept
 capture exceeded 16777216 bytes and nothing was kept: a prefix is not what the command wrote
 80000

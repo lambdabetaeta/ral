@@ -2,7 +2,7 @@
 
 use crate::data::datum::{Datum, UnsignedInt, field, tag, untag};
 use crate::data::{Bytes, FOValue};
-use crate::fact::{DecodeCause, DecodeFailure, Io};
+use crate::fact::{DecodeCause, DecodeFailure};
 use crate::io::{Retained, Streams};
 use crate::memoized_ty;
 use crate::source::CallSite;
@@ -68,20 +68,14 @@ impl Command {
         io: AuditIo,
         error: Option<String>,
     ) -> Self {
-        let Io {
-            stdout,
-            stdout_total,
-            stderr,
-            stderr_total,
-        } = io.into();
         Self {
             argv: std::iter::once(shown.to_string()).chain(args).collect(),
             status,
             origin,
-            stdout,
-            stdout_total,
-            stderr,
-            stderr_total,
+            stdout: io.stdout.bytes.into(),
+            stdout_total: UnsignedInt(io.stdout.total),
+            stderr: io.stderr.bytes.into(),
+            stderr_total: UnsignedInt(io.stderr.total),
             error,
         }
     }

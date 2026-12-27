@@ -431,70 +431,59 @@ fn a_worker_converts_only_a_stop_from_inside_the_session() {
     }
 }
 
-/// `await` replays the prefix a cut stream kept and its loss, then notes on
-/// stderr what was lost; the whole stream earns neither.
+/// `await` replays the prefix of a cut stream and its loss, and fails if the
+/// block returned; a block that failed keeps its failure, and a note tells.
 #[test]
-fn await_replays_a_cut_stream_then_notes_the_cut() {
+fn await_fails_for_a_cut_stream() {
     let mut shell = core_shell();
-    let mut awaited = |stdout_cap, stderr_cap| {
-        let buffers = Streams {
-            stdout: Arc::new(CapturedBytes::new(stdout_cap)),
-            stderr: Arc::new(CapturedBytes::new(stderr_cap)),
-        };
-        buffers.stdout.append(b"abcdefgh");
-        buffers.stderr.append(b"err\n");
-        let (handle, finish) = unborn(buffers);
-        finish(End::Ok(Value::UNIT));
-        let (sinks, written) = Streams::both(new_buffer).unzip();
-        (shell.io.stdout, shell.io.stderr) = (sinks.stdout, sinks.stderr);
-        await_handle(&handle, "await", &mut shell).expect("awaited");
-        written.map(|buf| buf.take())
-    };
-    let cut = awaited(4, 8);
-    assert_eq!((&*cut.stdout.bytes, cut.stdout.total), (&b"abcd"[..], 8));
-    let err = String::from_utf8(cut.stderr.bytes).unwrap();
-    let note = "err\nnote: worker 'w' wrote 8 bytes to stdout, of which only the first 4 were kept; redirect";
-    assert!(err.starts_with(note), "{err}");
-    assert_eq!(err.matches("note:").count(), 1, "{err}");
-    assert!(awaited(8, 1).stdout.is_whole());
-}
-
-/// Where a stream goes that cannot tell of its cut, `await` fails; but a block
-/// that did not return ends as it did, and `/dev/null` loses nothing.
-#[cfg(unix)]
-#[test]
-fn await_fails_where_a_cut_cannot_be_told() {
-    let mut shell = core_shell();
-    let (_reader, writer) = crate::process::cloexec_pipe().unwrap();
-    let pipe = Arc::new(std::fs::File::from(std::os::fd::OwnedFd::from(writer)));
-    let null = std::fs::OpenOptions::new().write(true).open("/dev/null");
-    let null = Arc::new(null.unwrap());
-    let mut awaited = |file: &Arc<std::fs::File>, written: &[u8], end| {
+    let mut awaited = |out: &[u8], err: &[u8], end| {
         let buffers = Streams::both(|| Arc::new(CapturedBytes::new(4)));
-        buffers.stdout.append(written);
+        buffers.stdout.append(out);
+        buffers.stderr.append(err);
         let (handle, finish) = unborn(buffers);
         finish(end);
-        let (stderr, notes) = new_buffer();
-        (shell.io.stdout, shell.io.stderr) = (crate::io::Sink::File(file.clone()), stderr);
+        let (sinks, written) = Streams::both(new_buffer).unzip();
+        (shell.io.stdout, shell.io.stderr) = (sinks.stdout, sinks.stderr);
         let ended = await_handle(&handle, "await", &mut shell);
-        (ended, notes.take().bytes.starts_with(b"note: "))
+        (ended, written.map(|buf| buf.take()))
     };
     let one = || End::Ok(Value::int(1));
+    let cut = |stream| {
+        format!("worker 'w' wrote 8 bytes to {stream}, of which only the first 4 were kept")
+    };
+
+    let (whole, _) = awaited(b"abcd", b"err\n", one());
+    assert_eq!(whole.unwrap(), Value::int(1));
+
+    let (ended, written) = awaited(b"abcdefgh", b"err\n", one());
+    assert_eq!(error(ended.unwrap_err()).reason.to_string(), cut("stdout"));
+    assert_eq!(
+        (&*written.stdout.bytes, written.stdout.total),
+        (&b"abcd"[..], 8)
+    );
+    assert_eq!(written.stderr.bytes, b"err\n");
+
+    let (ended, written) = awaited(b"", b"abcdefgh", one());
+    assert_eq!(error(ended.unwrap_err()).reason.to_string(), cut("stderr"));
+    assert_eq!(written.stderr.total, 8);
+
     let failed = End::Err(Error::new(Reason::TimedOut));
+    let (ended, written) = awaited(b"abcdefgh", b"", failed);
+    assert_eq!(error(ended.unwrap_err()).reason, Reason::TimedOut);
+    let note = String::from_utf8(written.stderr.bytes).unwrap();
+    assert!(
+        note.starts_with(&format!("note: {}; redirect", cut("stdout"))),
+        "{note}"
+    );
 
-    let (cut, noted) = awaited(&pipe, b"abcdefgh", one());
-    let told = "worker 'w' wrote 8 bytes to stdout, of which only the first 4 were kept";
-    assert_eq!(error(cut.unwrap_err()).reason.to_string(), told);
-    assert!(noted);
-
-    let (own, noted) = awaited(&pipe, b"abcdefgh", failed);
-    assert_eq!(error(own.unwrap_err()).reason, Reason::TimedOut);
-    assert!(noted);
-
-    for (file, written, cut) in [(&pipe, &b"abcd"[..], false), (&null, b"abcdefgh", true)] {
-        let (whole, noted) = awaited(file, written, one());
-        assert_eq!((whole.unwrap(), noted), (Value::int(1), cut));
-    }
+    let buffers = Streams::both(|| Arc::new(CapturedBytes::new(4)));
+    buffers.stdout.append(b"abcdefgh");
+    let (handle, finish) = unborn(buffers);
+    finish(End::Err(Error::new(Reason::TimedOut)));
+    let unwritable = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    shell.io.stderr = crate::io::Sink::File(Arc::new(unwritable.unwrap()));
+    let ended = await_handle(&handle, "await", &mut shell);
+    assert_eq!(error(ended.unwrap_err()).reason, Reason::TimedOut);
 }
 
 // ── waits ────────────────────────────────────────────────────────────

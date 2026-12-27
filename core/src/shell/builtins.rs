@@ -326,7 +326,7 @@ builtin_registry! {
         doc: "str <val>  — convert a value to its string representation.",
         call: |args, _mooring, _shell| Ok(strings::builtin_to_string(args)), },
     Await { names: ["await"], ty: scheme::await_op,
-        doc: "await <handle>  — wait for a concurrent block, claim its result, and behave as if it had run here: its stdout and stderr are written to yours, its value is returned, and a failure, an exit or a stop is raised as it was. A worker keeps the first 16 MiB of each stream; where a longer one goes to a file or a pipe, `await` fails instead of returning the value. A result is claimed once: a handle already awaited, raced or cancelled fails.",
+        doc: "await <handle>  — wait for a concurrent block, claim its result, and behave as if it had run here: its stdout and stderr are written to yours, its value is returned, and a failure, an exit or a stop is raised as it was. A worker keeps the first 16 MiB of each stream: if a block that returned wrote more, `await` writes that much and fails. A result is claimed once: a handle already awaited, raced or cancelled fails.",
         call: |args, _mooring, shell| concurrency::builtin_await(args, shell), },
     IsDone { names: ["is-done"], ty: scheme::is_done,
         doc: "is-done <handle>  — true once a worker's execution has ended (`ready or `consumed), false while it is `running or `stopping. Claims nothing and copies no buffers.",

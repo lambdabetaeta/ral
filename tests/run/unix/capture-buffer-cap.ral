@@ -22,7 +22,7 @@ echo !{length !{chars $small}}
 # A spawned worker is the other side of the same cap: its bytes arrive with
 # nobody to refuse them, so the buffer stays bounded: exactly the first 16 MiB
 # and no marker, the rest counted and discarded.  `poll` reads that prefix and
-# the total as data once the worker has settled; a replay (`await`) would add a stderr note.
+# the total as data once the worker has settled; an `await` would fail.
 let h = spawn { yes ral | head -c 20000000 }
 let settle = { |h|
     case !{poll $h} [
@@ -38,19 +38,21 @@ echo $res[stdout-total] $res[stderr-total]
 # poll leaves the result unclaimed; discard its bytes before the script returns.
 cancel $h
 
-# `await` is the block run here: a worker's loss travels with its bytes, so a
-# capture of one that wrote exactly the cap binds, and one byte more is refused,
-# through a nested worker too.
+# `await` is the block run here: one that wrote exactly the cap is handed over,
+# and one byte more fails, through a nested worker too. The loss travels with the
+# bytes, so a capture that recovers from the failure still binds no prefix.
 let fits = spawn { yes ral | head -c 16777216 }
 let kept = await $fits
 echo bound
-let over = spawn { yes ral | head -c 16777217 }
+let over = spawn 'over' { yes ral | head -c 16777217 }
 try { let lost = await $over; echo bound } { |e| echo $e[message] }
 let outer = spawn {
-    let inner = spawn { yes ral | head -c 16777217 }
+    let inner = spawn 'inner' { yes ral | head -c 16777217 }
     await $inner
 }
 try { let lost = await $outer; echo bound } { |e| echo $e[message] }
+let again = spawn { yes ral | head -c 16777217 }
+try { let lost = !{ try { await $again } { |_| () } }; echo bound } { |e| echo $e[message] }
 
 # Audit retains this smaller stderr stream in full
 let noisy = audit { /bin/sh -c 'head -c 80000 /dev/zero >&2' } 2> /dev/null

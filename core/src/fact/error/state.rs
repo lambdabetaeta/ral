@@ -197,7 +197,7 @@ impl StateFailure {
                 "for a worker, redirect inside its block: `spawn { cmd > out.log }`".into(),
             ],
             Self::WorkerCut { stream, .. } => {
-                let redirect = if *stream == StandardStream::Stderr { "2> err.log" } else { "> out.log" };
+                let redirect = if *stream == StandardStream::Stderr { "2> err.log" } else { ">~ out.log" };
                 vec![format!("redirect {stream} inside the block to keep all of it: `cmd {redirect}`")]
             }
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],

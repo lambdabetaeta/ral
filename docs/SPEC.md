@@ -1587,13 +1587,9 @@ The worker's error, `exit` or stop is met at `await` (§11.3), not at `spawn`.
 
 **Buffered output.** Each worker has its own standard output and standard error buffers, and nothing it writes appears on the spawning run while it runs. `await` writes them to the awaiter's streams; `poll` returns them as `Bytes`. A claimed worker retains none.
 
-Each buffer holds at most 16 MiB: past that ral keeps the exact prefix, continues draining the writer (so a chatty program cannot deadlock on a full pipe), and counts and discards the rest, writing no marker into the stream. A replay writes the prefix and then, on standard error, a note for each cut stream, naming the worker, the stream and the bytes written and kept. The loss goes with the prefix as far as its destination can tell of one:
+Each buffer holds at most 16 MiB: past that ral keeps the exact prefix, continues draining the writer (so a chatty program cannot deadlock on a full pipe), and counts and discards the rest, writing no marker into the stream. A replay writes the prefix, and if the block returned it then fails, naming the worker, the stream and the bytes written and kept, be it by `await`, `race` or a gather's join, and wherever the bytes go: `await $h > out.bin` keeps the old `out.bin`, and `await $h | cmd` fails though `cmd` has read the prefix, unless `cmd` stopped reading before its end (§9.2). A block that failed, exited or was stopped ends as it did, and a note on standard error says the same of each cut stream. A capture or another worker's buffer into which the prefix is replayed counts the lost bytes as written and keeps nothing after them, so a `try` around the `await` does not make the capture bind a prefix (§5.3).
 
-- A capture or another worker's buffer counts the lost bytes as written and keeps nothing after them, so `let x = await $h` fails rather than bind a prefix (§5.3).
-- On ral's own standard error, among a `watch`ed worker's lines and at a terminal, the note tells. The null device keeps nothing, so nothing is lost there.
-- A file, a pipe, and ral's own standard output where it is either, cannot tell. There the replay of a block that returned fails with what the note says, be it by `await`, `race` or a gather's join: `await $h > out.bin` keeps the old `out.bin`, and `await $h | cmd` fails though `cmd` has read the prefix, unless `cmd` stopped reading before its end (§9.2). A block that failed, exited or was stopped ends as it did.
-
-Redirect high-volume output inside the block when the whole stream matters: `spawn 'server' { python -m http.server > server.log 2> server.err }`. Explicit redirects bypass the buffer.
+Redirect high-volume output inside the block when the whole stream matters: `spawn 'server' { python -m http.server >~ server.log 2> server.err }`, with `>~` since a `>` keeps nothing of a command that is cancelled (§9.6). Explicit redirects bypass the buffer.
 
 Rules: §19.8, §20.8.
 
@@ -1618,7 +1614,7 @@ Execution has ended when the computation, its own workers' join (§11.4) and its
 
 1. it waits while the worker is running, then atomically claims the result;
 2. it writes the worker's standard output, then its standard error, to the awaiter's current streams (inside a capture, `let out = await $h` captures them; under `2> f` the errors go to `f`);
-3. it ends as the block ended: returns the value, raises the failure as it stands (cause, provenance and report decoration included), re-raises its `exit` or stop, and resumes its panic. If the bytes cannot be written, that failure is the `await`'s and the block's ending is lost; if the block returned but a stream was cut on its way to a file or a pipe (§11.2), `await` fails and the value is lost.
+3. it ends as the block ended: returns the value, raises the failure as it stands (cause, provenance and report decoration included), re-raises its `exit` or stop, and resumes its panic. If the bytes cannot be written, that failure is the `await`'s and the block's ending is lost; if the block returned but wrote more to a stream than its buffer holds (§11.2), `await` fails and the value is lost.
 
 So `await` of `spawn { echo hi }` is a command and `let x = await $h` binds `"hi"`, while `await` of `spawn { echo pre; return 5 }` writes `pre` and returns `5`. A failure is the awaiting run's, so `try` recovers it.
 
@@ -1626,7 +1622,7 @@ So `await` of `spawn { echo hi }` is a command and `let x = await $h` binds `"hi
 let result = try { await $build } { |error| return "build failed: $error[message]" }
 ```
 
-`await` of a claimed handle writes nothing and fails with ``await: already claimed: a worker's result can be claimed once, by `await`, `race`, `cancel` or its `gather` ``, an ordinary failure; the block does not run again. `await` checks for the caller's cancellation at the start of each sweep, before looking at the handle, so a pending cancellation unwinds the wait without claiming even a ready result. An interrupted `await` claims nothing: a session worker runs on and may be awaited later.
+`await` of a claimed handle writes nothing and fails with ``await: already claimed: a worker's result can be claimed once, by `await`, `race`, `cancel` or its `gather` ``, an ordinary failure; the block does not run again. `await` checks for the caller's cancellation at the start of each sweep, before looking at the handle, so a pending cancellation unwinds the wait without claiming even a ready result. An `await` interrupted while it waits claims nothing: a session worker runs on and may be awaited later.
 
 #### `poll` and `is-done`
 
@@ -1651,7 +1647,7 @@ Only `await`, `race` and a gather's join raise an ending. A block stopped by a p
 
 `first-settled hs` waits until one of the handles is `` `ready `` and returns its 0-based index, writing and claiming nothing, so the handle remains ready for a later `await` or `poll` (though nothing reserves it against other callers). Each sweep checks for the caller's cancellation, then scans in list order: the first ready handle wins; claimed handles are skipped; while some handle is running it waits; and if none can ever give a result it fails with `first-settled: already claimed`, completed as `await`'s message is. An empty list is an error.
 
-`race hs` claims the first ready handle by the same sweep, claims and cancels every remaining unclaimed one, drains them all (including arguments already stopping) within one cleanup-grace deadline, writes the winner's bytes and ends as the winner ended. The losers' bytes are never written, except lines a `watch`ed one has already written. A worker stopped by an enclosing scope (not claimed by `cancel`) publishes `cancelled` or `timed out` and can win. An empty list is an error, and so is a list with nothing left to claim (`race: already claimed`, completed as above).
+`race hs` claims the first ready handle by the same sweep, claims and cancels every remaining unclaimed one, drains them all (including arguments already stopping) within one cleanup-grace deadline, writes the winner's bytes and ends as an `await` of it would. The losers' bytes are never written, except lines a `watch`ed one has already written. A worker stopped by an enclosing scope (not claimed by `cancel`) publishes `cancelled` or `timed out` and can win. An empty list is an error, and so is a list with nothing left to claim (`race: already claimed`, completed as above).
 
 ```ral
 let a = spawn 'mirror a' { curl 'https://a.example/data' }
@@ -3433,7 +3429,7 @@ A gather `G` keeps its children in the order of their birth; each has a scope of
 ⟨(gather G ω) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X          every child not yet claimed is stopped        (Halt)
 ```
 
-In all three, `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped to end. `S'` is `S[group ↦ ω]` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written is a break as well.
+In all three, `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped to end. `S'` is `S[group ↦ ω]` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written, or of a stream that the child's buffer cut, is a break as well.
 
 ```text
 ⟨spawn V0? V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Handle(t)                                                  (Spawn)
