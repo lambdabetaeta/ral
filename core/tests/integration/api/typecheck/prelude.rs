@@ -57,6 +57,10 @@ fn prelude_schemes_carry_their_grades() {
             "sort-list-by",
             "∀α β:number. {α → Returns β} → [α] → Returns [α]",
         ),
+        (
+            "sort-text-by",
+            "∀α. {α → Returns String} → [α] → Returns [α]",
+        ),
         ("map-lines", "∀α ν. {String → Returns α} → Returns[ν] Unit"),
         (
             "filter-lines",

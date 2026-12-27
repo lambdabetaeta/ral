@@ -154,7 +154,7 @@ What a command prints, an argument of the script and a CSV cell are text: read a
 
 Every function that wants a number wants it so, the tools of this harness included: `view-text f $[1] $[20]`, `explore-dir $[2] src`. Bare digits are read as a number only in an exit status (`exit 1`, `fail [status: 2, …]`, `tolerate [1] { … }`) and in a written position (`$xs[0]`).
 
-Arithmetic, comparisons and Boolean expressions are computed in `$[…]`: `$[$a + $b]`, `$[$x > 0 && $x < 10]`, `$[not !{re-match #'x'# $s}]`. `==` compares any data, both sides of one type: `$[$s == #'quit'#]`, `$[$n == 3]`. `<`, `>`, `max` and `sort-list` take numbers only; `sort-text` sorts text. One layer of `$[…]` suffices: group inside it with `( … )`, and force calls inside: `$[!{length $xs} == 3]`. Inside the braces of `!{…}` a bare word is text again.
+Arithmetic, comparisons and Boolean expressions are computed in `$[…]`: `$[$a + $b]`, `$[$x > 0 && $x < 10]`, `$[not !{re-match #'x'# $s}]`. `==` compares any data, both sides of one type: `$[$s == #'quit'#]`, `$[$n == 3]`. `<`, `>`, `max` and `sort-list` take numbers only; `sort-text` sorts text, `sort-text-by $key $xs` by a text key. One layer of `$[…]` suffices: group inside it with `( … )`, and force calls inside: `$[!{length $xs} == 3]`. Inside the braces of `!{…}` a bare word is text again.
 
 `if` takes a Boolean value and blocks, written out or in hand:
 

@@ -39,8 +39,10 @@ let sort-list-by = { |key xs|
 }
 ## Sort a list of numbers ascending, comparing Int and Float exactly.
 let sort-list = { |xs| map { |i| nth $i $xs } !{sort-indices $xs} }
+## sort-text-by <fn> <list>  — the list stably sorted by fn's key of each element, a string, in the order of a map's keys.
+let sort-text-by = { |key xs| concat !{values !{group-by $key $xs}} }
 ## Sort a list of strings, in the order of a map's keys.
-let sort-text = { |xs| concat !{values !{group-by $identity $xs}} }
+let sort-text = { |xs| sort-text-by $identity $xs }
 
 # Strings — direct builtins: upper, lower, re-split, re-match,
 # re-replace, re-replace-all, re-quote, string-replace, intercalate, slice,

@@ -267,7 +267,7 @@ A two-armed `if` returns a value:
         else         { return nonnegative }
 
 `==` inside `$[…]` compares data structurally, both sides of one type. `<`, `>`,
-`max` and `sort-list` take numbers only; `sort-text` sorts text.
+`max` and `sort-list` take numbers only; `sort-text` sorts text, and `sort-text-by` sorts by a text key.
 
 Failure and falsehood are different:
 

@@ -405,7 +405,7 @@ fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Optio
             }
         }
         (Some(Reason::Block { .. }), ValShape::String) if required == Kind::Number => {
-            Some("to sort by a text key, `concat !{values !{group-by $key $xs}}`")
+            Some("`sort-text-by` sorts by a text key")
         }
         (Some(Reason::Interpolation), ValShape::List(_)) => {
             Some("join a list with `!{intercalate ', ' $xs}`")

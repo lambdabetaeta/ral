@@ -2199,7 +2199,7 @@ The prelude's list combinators:
 - `map f xs` collects what `f` returns; `filter f xs` keeps the elements for which it returns `true`;
 - `fold f init xs` reduces left to right, `f` taking the accumulator and an element; on `[]` it returns `init`. `reduce` needs a non-empty list;
 - `sort-list` reads the elements with `nth` in `sort-indices` order; `sort-list-by f xs` sorts by the numbers `f` returns, keeping input order among equal keys;
-- `sort-text` sorts strings in the order of a map's keys, keeping repeats. To sort records by a text field, group by it: `concat !{values !{group-by { |r| return $r[name] } $rs}}`.
+- `sort-text` sorts strings in the order of a map's keys, keeping repeats; `sort-text-by f xs` sorts by the strings `f` returns, in that order, keeping input order among equal keys.
 
 A failing callback stops the operation with its error. Lists are homogeneous, and a callback or accumulator of the wrong type is a static error. `each` and `for` accept either kind of block; `map`, `fold`, `reduce`, `cross` and `par` require a value-returning one, so `map { |f| echo $f } [1, 2]` is refused. Say what to do with the output:
 
@@ -2255,6 +2255,7 @@ sort-indices : ∀α:number. [α] → Returns [Int]
 sort-list    : ∀α:number. [α] → Returns [α]
 sort-list-by : ∀α β:number. {α → Returns β} → [α] → Returns [α]
 sort-text    : [String] → Returns [String]
+sort-text-by : ∀α. {α → Returns String} → [α] → Returns [α]
 sum          : [Int] → Returns Int
 take         : ∀α. Int → [α] → Returns [α]
 take-while   : ∀α. {α → Returns Bool} → [α] → Returns [α]
