@@ -124,7 +124,7 @@ impl Birth {
     }
 }
 
-/// This selects where agents work. A launch with the same [`flag`](Self::flag) resumes the run.
+/// Where the agents of a run work. A launch with the same [`flag`](Self::flag) resumes the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShellLocation {
     Here,
@@ -136,7 +136,7 @@ pub(crate) enum ShellLocation {
 }
 
 impl ShellLocation {
-    /// Derive the setting from launch options, including those recorded at startup.
+    /// The location that a start line or a command line names.
     pub(crate) fn of(place: Option<&String>, machine: bool, tools: bool) -> Self {
         match place {
             Some(place) => Self::At(place.clone()),

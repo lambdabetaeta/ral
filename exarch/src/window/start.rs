@@ -1,4 +1,5 @@
-//! Starts an exarchate with `--serve`, using stdin and stdout for its first window.
+//! An exarchate in a process of its own: this binary again with `--serve`, whose
+//! stdin and stdout are its first window.
 
 use super::{Ends, Opening, Window, WindowEvent};
 use crate::app::STDOUT_LOG;

@@ -1,4 +1,4 @@
-//! The run lock covers the log, live agents and other in-memory state.
+//! The run and its one lock, over the log, the live agents and the in-memory state.
 
 #[cfg(test)]
 use super::emitter::Emitter;
@@ -530,7 +530,7 @@ impl Run {
         Arc::new(run)
     }
 
-    /// Start a run in `dir`. Its first line is durable on return.
+    /// Start a run in `dir`. Its start line is durable on return.
     #[cfg(test)]
     pub(crate) fn start(
         dir: &OwnDir,
@@ -541,7 +541,7 @@ impl Run {
         let mut draft = Draft::starting(dir, now_unix_ms());
         let mut commits = draft
             .push(Line::Decision(starting))
-            .expect("a first line applies to the empty run");
+            .expect("a start line applies to the empty run");
         let recovered = draft.publish().map_err(|unwritten| {
             let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
             Unavailable::Failed(Arc::new(Failure::recording(
@@ -551,7 +551,7 @@ impl Run {
             )))
         })?;
         let run = Self::new(recovered.log, scope, publisher);
-        let commit = commits.pop().expect("a first line has one slice");
+        let commit = commits.pop().expect("a start line has one slice");
         run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
     }

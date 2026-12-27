@@ -174,11 +174,11 @@ pub fn main(product: &'static Product) {
 /// The first flag passed by the starting window.
 const SERVE: &str = "--serve";
 
-/// Do what the command line says, in `product`; the code to exit with, once why it failed is said.
+/// Run the command line for `product`. Returns the exit code, any failure already reported.
 pub fn run(product: &'static Product) -> u8 {
     let matches = cli::Cli::command().get_matches();
     let c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
-    // A served one's starter names the program when it prints the failure.
+    // A served exarchate's starter names the program when it prints the failure.
     let served = c.serve;
     provider::move_credentials();
     let done = dispatch(product, &matches, c);
@@ -482,7 +482,8 @@ struct Process {
     stores: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
     stop: (SessionScope, AmbientForward),
-    /// Taken when serving begins. Closing the window's end cancels `stop`.
+    /// A served exarchate's pipes to its starter, taken when serving begins.
+    /// Closing the starter's end cancels `stop`.
     starter: Cell<Option<StarterPipes>>,
 }
 
@@ -500,7 +501,7 @@ impl Process {
         prepare_provider(self.product.app, on, folder, &self.stores, resumed)
     }
 
-    /// Read the vault once. A signal or closed starter pipes cancel the wait.
+    /// Read the vault, which may hang, so a signal or the starter's going ends the wait.
     fn take(
         product: &'static Product,
         mode: Frontend,
@@ -777,7 +778,8 @@ fn restored(log: &window::WindowLog) -> &'static str {
     }
 }
 
-/// Report dissolution and whether the run can resume.
+/// What to say of the dissolved run. Where it can be resumed, returns once its lock
+/// has had a chance to come free.
 fn dissolved(run: &str, log: &window::WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
     if log.said {

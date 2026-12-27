@@ -65,7 +65,7 @@ fn root_of(host: &Host) -> AgentAddress {
 }
 
 /// [`trunk`], its folder changed by [`testkit::plain_folder_host`].
-fn grounded(mut launch: TestLaunch) -> (Agent, mpsc::Receiver<RebindOutcome>) {
+fn with_folder_host(mut launch: TestLaunch) -> (Agent, mpsc::Receiver<RebindOutcome>) {
     let (folder_host, told) = testkit::plain_folder_host();
     launch.policy.folder_host = folder_host;
     launch.policy.returns = false;
@@ -543,7 +543,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
 /// Its result goes with the shell; only a command still running holds the folders.
 #[test]
 fn a_finished_worker_does_not_hold_a_rebind() {
-    let (mut root, told) = grounded(TestLaunch {
+    let (mut root, told) = with_folder_host(TestLaunch {
         definition: testkit::dressed(|_| {}),
         ..TestLaunch::new("system")
     });
@@ -573,7 +573,7 @@ fn a_finished_worker_does_not_hold_a_rebind() {
 
 #[test]
 fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
-    let (mut root, told) = grounded(TestLaunch {
+    let (mut root, told) = with_folder_host(TestLaunch {
         definition: testkit::dressed(|rt| {
             rt.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
         }),
@@ -606,7 +606,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     assert_eq!(host.end(), Vec::<String>::new());
 
     // Helper case: unjoined helper triggers Busy; settled/joined helper is ignored.
-    let (mut root, told) = grounded(TestLaunch::new("system"));
+    let (mut root, told) = with_folder_host(TestLaunch::new("system"));
     let child = testkit::marshalled_child(&root, "busy-helper", "`inherit");
     let helper = testkit::launch_child(&mut root, child, None);
     let host = testkit::host(root);
@@ -640,7 +640,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
 
 #[test]
 fn rebind_engine_on_ended_root_returns_ended() {
-    let (root, told) = grounded(TestLaunch::new("system"));
+    let (root, told) = with_folder_host(TestLaunch::new("system"));
     let host = testkit::host(root);
     let root = root_of(&host);
     root.act(UserAction::Command(Command::ContextRewrite(
@@ -663,7 +663,7 @@ fn rebind_engine_on_ended_root_returns_ended() {
 
 #[test]
 fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
-    let (root, told) = grounded(TestLaunch::new("system"));
+    let (root, told) = with_folder_host(TestLaunch::new("system"));
     let recorder = root.emitter().clone();
     let host = testkit::host(root);
     let root = root_of(&host);
@@ -690,7 +690,7 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
 
 #[test]
 fn rebind_engine_refuses_multi_root_fleet() {
-    let (root, told) = grounded(TestLaunch::new("system"));
+    let (root, told) = with_folder_host(TestLaunch::new("system"));
     let host = testkit::host(root);
     let _second = open_unnamed(&host, "agent-1");
     let first = root_of(&host);
@@ -706,7 +706,7 @@ fn rebind_engine_refuses_multi_root_fleet() {
 #[test]
 fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown() {
     const PRIOR: &str = "agent 'prior-helper' ended without certified engine teardown: survived";
-    let (mut root, told) = grounded(TestLaunch::new("system"));
+    let (mut root, told) = with_folder_host(TestLaunch::new("system"));
     root.body.failures.push(PRIOR.into());
     let system = root.body.log.context().system().clone();
     let recorder = root.emitter().clone();

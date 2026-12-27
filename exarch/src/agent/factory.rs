@@ -27,7 +27,7 @@ pub(crate) trait Factory: Send + Sync {
     /// Why no engine came up.
     fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect>;
 
-    /// The shell location required to resume.
+    /// The shell location that a resume needs again.
     fn setting(&self) -> ShellLocation;
 
     /// Hears an agent's engine loss, whether replaced or terminal.

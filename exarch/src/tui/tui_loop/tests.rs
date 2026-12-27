@@ -21,7 +21,7 @@ fn submit(app: &mut App, text: &str) -> Option<Handoff> {
 /// the run before it.
 fn hear_until(app: &mut App, mut done: impl FnMut(&App, &WindowEvent) -> bool) {
     loop {
-        let event = app.window.within(WAIT).expect("the awaited news");
+        let event = app.window.within(WAIT).expect("the awaited event");
         let finished = done(app, &event);
         let ended = app.hear(event).expect("the run is not lost").is_break();
         if finished {

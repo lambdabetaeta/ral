@@ -141,7 +141,7 @@ pub(crate) struct Session {
     pub(crate) since: u64,
 }
 
-/// All protocol versions report their shape in the opening message.
+/// The part of either end's opening message that every shape has.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Opening {

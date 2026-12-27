@@ -537,7 +537,7 @@ impl Replay {
         for commit in &commits {
             for row in commit.records() {
                 if let Record::Control(Control::EngineMade(engine)) = row.value() {
-                    // Recovery already stopped or reported engines from the previous location.
+                    // An earlier process's engines were ended, or reported, when this one began.
                     self.engines.retain(|earlier| earlier.is_beside(engine));
                     self.engines.push(engine.clone());
                 }

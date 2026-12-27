@@ -27,7 +27,7 @@
 #   [name: [endpoint: ..., protocol: ...], ...]
 # with, per entry:
 #   endpoint  base URL of the API
-#   protocol  the protocol, one of:
+#   protocol  the API protocol, one of:
 #               completions  OpenAI v1 (/v1/chat/completions)
 #               responses    OpenAI v2 (/v1/responses)
 #               anthropic    Anthropic native

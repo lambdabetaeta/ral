@@ -492,7 +492,7 @@ impl FolderHost for TestFolderHost {
 
     fn change(&mut self, change: &FolderChange, rebind: &mut Rebind<'_>) -> FolderOutcome {
         let &FolderChange::Withdraw { folder, survivors } = change else {
-            return FolderOutcome::Refused("the test ground only takes back".into());
+            return FolderOutcome::Refused("the test folder host only takes back".into());
         };
         let outcome = rebind(
             self.grants.clone(),

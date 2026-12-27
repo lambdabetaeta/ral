@@ -1,6 +1,6 @@
 //! Agents and frontends share each credential's listing, meter reading, and holds.
 //! [`super::Provider::complete`] updates readings and holds. An exhausted allowance
-//! holds all models; a rate limit holds one.
+//! holds all models; a rate limit holds one. The ration gauge and `/limits` read them.
 
 use super::allowance::{Allowance, Scope};
 use super::credential::Credential;

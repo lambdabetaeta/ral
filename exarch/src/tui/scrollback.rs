@@ -297,7 +297,7 @@ impl Scrollback {
             .mirror
             .fold
             .slot_mut(hit.block)
-            .is_some_and(|(kind, face)| face.cycle(kind, hit.part));
+            .is_some_and(|(kind, state)| state.cycle(kind, hit.part));
         if cycled {
             self.mirror.touch(hit.block);
             self.relay();
@@ -571,12 +571,15 @@ impl Scrollback {
             let tail = &self.mirror.fold.blocks()[from];
             (tail.kind(), tail.slot())
         });
-        let fresh = opened.iter().chain(&prose).map(|(kind, face)| (kind, face));
+        let fresh = opened
+            .iter()
+            .chain(&prose)
+            .map(|(kind, state)| (kind, state));
         let said = u32::try_from(said.chars().count()).unwrap_or(u32::MAX);
         let mut above = self.above(from);
         let blocks = (resident.into_iter().chain(fresh))
-            .map(|(kind, face): (&BlockKind, &BlockState)| {
-                let drawn = face.draw(kind, self.width, self.mirror.agent, (thought, said));
+            .map(|(kind, state): (&BlockKind, &BlockState)| {
+                let drawn = state.draw(kind, self.width, self.mirror.agent, (thought, said));
                 let laid = LaidBlock::under(above, drawn);
                 above = laid.foot.unwrap_or(above);
                 laid

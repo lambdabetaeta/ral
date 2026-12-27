@@ -58,7 +58,7 @@ struct HeldCopy {
     toast: Toast,
 }
 
-/// Keys pass these requests to the UI loop that owns the terminal.
+/// What a key asks of the UI loop, which alone owns the terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Handoff {
     /// Start an exarchate with this model.

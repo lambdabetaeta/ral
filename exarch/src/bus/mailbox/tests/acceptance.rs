@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<Unit>) {
     address
         .inspect(|view| {
-            let live = view.live_agent.expect("a live owner has its desk");
+            let live = view.live_agent.expect("a live owner has live state");
             let taken_posts: Vec<_> = units.iter().flat_map(Unit::posts).collect();
             let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
             assert!(
@@ -226,7 +226,7 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     child
 }
 
-/// The newborns have no enclosing scope, so removing their live state cancels their homes.
+/// The newborns' homes are below no scope, so only removing their live state cancels them.
 #[test]
 fn live_agent_state_is_removed_only_once_its_home_is_cancelled() {
     let (_dir, root) = mailbox();

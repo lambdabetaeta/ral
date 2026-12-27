@@ -345,7 +345,7 @@ fn ui_loop(
     }
 }
 
-/// Input bursts cannot cross owners.
+/// Where input goes. A burst held for one owner never reaches another.
 #[derive(PartialEq, Eq)]
 struct InputOwner {
     focus: AgentId,

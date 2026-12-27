@@ -1,5 +1,6 @@
 //! The hub tracks each agent's live state and sends changes to windows.
-//! It never holds its lock while reading the log or writing to a window.
+//! It never holds its lock while reading the log or writing to a window, so a
+//! window that does not read delays only itself.
 
 use super::live::{self, LiveStates};
 use super::socket::{Half, Socket, UnixListener};
@@ -65,7 +66,8 @@ struct Told {
     troubles: usize,
 }
 
-/// The hub for detached connection threads; dropping it waits for them.
+/// The hub, as held by threads that nobody joins. `_back` is dropped after `hub`,
+/// so [`Hub::open_to`] learns when the last of them has let go.
 pub(crate) struct HubHandle {
     pub(crate) hub: Arc<Hub>,
     _back: Sender<Infallible>,
@@ -150,8 +152,8 @@ impl Hub {
         })
     }
 
-    /// Serve `socket` while `body` runs. After [`Self::ended`], allow time
-    /// for the detached threads to deliver the last message.
+    /// Serve `socket`, if any, while `body` runs, which should return only after
+    /// [`Self::ended`]; then wait a while for the detached threads to deliver that.
     ///
     /// # Errors
     /// The exarchate cannot listen, or `body`'s.

@@ -198,7 +198,7 @@ impl Emitter {
             FleetBus::session().0,
             starting,
         )
-        .expect("a first line");
+        .expect("a start line");
         (dir, run.emitter(AgentId::new(0)))
     }
 

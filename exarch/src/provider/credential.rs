@@ -14,7 +14,7 @@
 //!
 //! Each [`Account`] holds its own credential, shared by every clone of it.
 //! Lock order: the store, then an account's [`Access`], then the sign-in's own
-//! state. A credential's standing is a leaf.
+//! state. A credential's reading is a leaf.
 
 use crate::provider::ProviderError;
 use crate::provider::identity::{self, Account, AccountId, Auth, Service};

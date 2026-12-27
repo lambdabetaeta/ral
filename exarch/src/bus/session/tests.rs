@@ -929,7 +929,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
 }
 
 #[test]
-fn recorded_grants_persist_across_starting_and_scan() {
+fn recorded_grants_persist_across_start_and_scan() {
     let run = fixture_dir("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
     let log = starting(&run, "sys", grants.clone());

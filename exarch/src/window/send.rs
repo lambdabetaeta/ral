@@ -1,5 +1,5 @@
-//! The window numbers and sends actions, then settles them on certification
-//! or refusal.
+//! A window's actions: numbered, sent, and settled by the lines that bear them or
+//! by the run's refusal; and the words that come back.
 
 use super::WindowEvent;
 use super::words::{NumberedAction, SentAction, ToRun, send};

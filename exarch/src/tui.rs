@@ -3,7 +3,7 @@
 //! [`enter`] takes the terminal — raw mode, alternate screen, bracketed paste,
 //! mouse capture — and [`run`] is the loop that the user types into.
 //!
-//! The frontend is a [`crate::window`] on the run: it takes the news on its
+//! The frontend is a [`crate::window`] on the run: it takes the events on its
 //! render cadence, and owns its scrollback rather than the host terminal's,
 //! redrawing the whole screen each tick.
 

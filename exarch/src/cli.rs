@@ -85,7 +85,7 @@ pub struct Cli {
     pub words_follow: bool,
 }
 
-/// Model options for the run. Resuming from the menu ignores these options.
+/// Model options for the run. A run resumed from the menu takes none of them from its launch.
 #[derive(Args, Debug, Default)]
 pub struct ModelFlags {
     /// Choose the model that Exarch uses when it starts.

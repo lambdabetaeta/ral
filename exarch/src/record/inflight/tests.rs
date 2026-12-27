@@ -55,7 +55,7 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> SideRow {
 }
 
 // The one construction of an act's row.
-fn desk(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> SideRow {
+fn enquiry(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> SideRow {
     let outcome = if failed {
         Err(String::new())
     } else {
@@ -188,9 +188,9 @@ fn witnessed(restarted: bool) -> String {
         change("opaque", WriteOutcome::Committed, None),
         change("aborted", WriteOutcome::Aborted, None),
         change("failed", WriteOutcome::Failed, None),
-        desk(EnquiryAction::Schedule, Some("check-ci"), false),
-        desk(EnquiryAction::Message, Some("bob"), true),
-        desk(EnquiryAction::Reply, None, true),
+        enquiry(EnquiryAction::Schedule, Some("check-ci"), false),
+        enquiry(EnquiryAction::Message, Some("bob"), true),
+        enquiry(EnquiryAction::Reply, None, true),
     ];
     // Neither of these is a witness.
     let none = [
@@ -220,18 +220,22 @@ fn born(restarted: bool) -> String {
             memory: crate::record::Memory::Amnemon,
         },
         system: "system".into(),
-        rows: vec![desk(EnquiryAction::Spawn, Some("newborn"), false)],
+        rows: vec![enquiry(EnquiryAction::Spawn, Some("newborn"), false)],
     }));
     let lines = [
         local(sibling, [read("not the actor's observation")]),
         birth,
         local(
             sibling,
-            [desk(EnquiryAction::Message, Some("not the actor's"), false)],
+            [enquiry(
+                EnquiryAction::Message,
+                Some("not the actor's"),
+                false,
+            )],
         ),
         rows([
-            desk(EnquiryAction::Pin, Some("plan"), false),
-            desk(EnquiryAction::Reply, None, false),
+            enquiry(EnquiryAction::Pin, Some("plan"), false),
+            enquiry(EnquiryAction::Reply, None, false),
         ]),
     ];
     answer(lines, restarted)
@@ -242,7 +246,7 @@ fn capped() -> String {
     let second = [
         change("last", WriteOutcome::Committed, None),
         read("omitted-witness"),
-        desk(EnquiryAction::Schedule, Some("paper"), false),
+        enquiry(EnquiryAction::Schedule, Some("paper"), false),
     ];
     let first = (0..WITNESS_LIMIT - 1).map(|n| read(&format!("witness-{n}")));
     answer([rows(first), rows(second)], false)

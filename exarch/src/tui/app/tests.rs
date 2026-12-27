@@ -89,7 +89,7 @@ pub(in crate::tui) fn until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
         if done(app) {
             return;
         }
-        let event = app.window.within(WAIT).expect("the awaited news");
+        let event = app.window.within(WAIT).expect("the awaited event");
         let _ = app.hear(event).expect("the run is not lost");
     }
 }

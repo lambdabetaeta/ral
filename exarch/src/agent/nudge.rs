@@ -1,4 +1,4 @@
-//! Unsolicited messages to the model.
+//! The messages that exarch sends the model unasked.
 //!
 //! Two kinds of nudge: a **repair** (`Empty`, `Stopped`,
 //! `Truncated`, a returning agent's un-replied `Complete`) is event-shaped,

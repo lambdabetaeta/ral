@@ -475,7 +475,7 @@ impl Seeded {
         );
         let mut recovered = draft
             .publish()
-            .unwrap_or_else(|_| panic!("the first line publishes"));
+            .unwrap_or_else(|_| panic!("the start line publishes"));
         let context = recovered.contexts.remove(&ROOT).unwrap();
         Self {
             dir,

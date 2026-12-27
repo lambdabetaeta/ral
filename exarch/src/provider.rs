@@ -376,8 +376,8 @@ impl Provider {
         &self.account
     }
 
-    /// Cache the request prefix on Anthropic or a router serving Claude.
-    /// `lasting` requests a one-hour cache
+    /// The mark that caches a request's prefix, on Anthropic's protocol and on a
+    /// router serving Claude. A `lasting` Claude asks for an hour
     /// (<https://platform.claude.com/docs/en/build-with-claude/prompt-caching>,
     /// <https://openrouter.ai/docs/features/prompt-caching>).
     fn cache_mark(&self, lasting: bool) -> Option<CacheControl> {

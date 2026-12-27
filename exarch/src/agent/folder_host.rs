@@ -44,7 +44,7 @@ impl Agent {
         let fleet = Arc::clone(&self.fleet);
         let folder_host = fleet.launch.policy.folder_host.as_ref();
         let mut folder_host = folder_host
-            .expect("taken up where there is a ground")
+            .expect("taken up where there is a folder host")
             .lock_ignore_poison();
         // Certify the withdrawal request before changing any shares.
         fleet.log.certify(post.get())?;

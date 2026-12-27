@@ -1,4 +1,5 @@
-//! A window that falls behind receives the latest live state, not its history.
+//! Each agent's live state, which the log does not record. It is a state and not a
+//! history: a window that falls behind is sent only the latest.
 
 use super::words::{LiveState, TextUpdate, Vitals};
 use crate::record::{AgentId, AgentState, Cause, Commit, Transient};
@@ -74,7 +75,8 @@ impl LiveStates {
         live
     }
 
-    /// Apply a transient event to the live state.
+    /// Apply a transient event to the live state. The match is exhaustive, so a new
+    /// kind of event must say what it does here.
     pub(super) fn hear(&mut self, agent: AgentId, transient: Transient, now: u64) {
         match transient {
             Transient::Token(text) => {

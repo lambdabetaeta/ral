@@ -44,7 +44,7 @@ impl Mirror {
         }
     }
 
-    /// Update the affected block and return any blocks dropped by a clear.
+    /// Step the fold, annotate what changed, and return any blocks dropped by a clear.
     /// A record changes only the tail or one call's block.
     pub(super) fn try_step(
         &mut self,
@@ -96,8 +96,8 @@ impl Mirror {
     /// screen move now, and the ones still to come are born there.
     pub(super) fn set_thinking_level(&mut self, level: Detail) {
         self.thinking = level;
-        for face in self.fold.slots_mut() {
-            face.set_thinking(level);
+        for state in self.fold.slots_mut() {
+            state.set_thinking(level);
         }
         self.touch(0);
     }
@@ -122,8 +122,8 @@ impl Mirror {
             BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
             _ => BlockNote::default(),
         };
-        let face = BlockState::new(&kind, note, self.thinking);
-        (kind, face)
+        let state = BlockState::new(&kind, note, self.thinking);
+        (kind, state)
     }
 
     fn count(&mut self, at: usize, lines: impl Fn(&BlockKind) -> u32) {
@@ -146,8 +146,8 @@ impl Mirror {
             _ => BlockNote::Bare,
         };
         let thinking = self.thinking;
-        if let Some((kind, face)) = self.fold.slot_mut(at) {
-            *face = BlockState::new(kind, note, thinking);
+        if let Some((kind, state)) = self.fold.slot_mut(at) {
+            *state = BlockState::new(kind, note, thinking);
         }
         self.touch(at);
         self.stamp(at);
@@ -168,8 +168,8 @@ impl Mirror {
         if call.tool() == "ral" {
             self.last_ral_cmd = Some(call.cmd().to_owned());
         }
-        if let Some((_, face)) = self.fold.slot_mut(at) {
-            face.stamp(id, floor);
+        if let Some((_, state)) = self.fold.slot_mut(at) {
+            state.stamp(id, floor);
         }
     }
 
@@ -187,7 +187,7 @@ impl Mirror {
         if self
             .fold
             .slot_mut(above)
-            .is_some_and(|(_, face)| face.set_answer_chars(chars))
+            .is_some_and(|(_, state)| state.set_answer_chars(chars))
         {
             self.touch(above);
         }

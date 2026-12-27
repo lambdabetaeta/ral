@@ -520,7 +520,7 @@ mod tests {
             Err(UnmountError::Busy("sleep (pid 7)".into())),
         ];
         let unmount = move |_: &FolderName, _| answers.pop().expect("asked twice");
-        let (_dir, [one, _], mut shares) = in_a_machine("ground-word", |_| Ok(()), unmount);
+        let (_dir, [one, _], mut shares) = in_a_machine("folders-word", |_| Ok(()), unmount);
         let busy = made(&mut shares, &withdraw(0, Survivors::Spare));
         assert!(matches!(busy, FolderOutcome::Busy { folder: 0, by } if by.contains("pid 7")));
         assert_eq!(proofs(&shares), [None]);
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn a_vacated_folder_is_not_shared_again_with_that_machine() {
         let vacate = |_: &FolderName, _| Ok(Withdrawn::Vacated);
-        let (dir, [one, two], mut shares) = in_a_machine("ground-vacated", |_| Ok(()), vacate);
+        let (dir, [one, two], mut shares) = in_a_machine("folders-vacated", |_| Ok(()), vacate);
         assert_eq!(
             made(&mut shares, &withdraw(0, Survivors::Spare)),
             FolderOutcome::Withdrawn(0)
@@ -572,7 +572,7 @@ mod tests {
                 },
             })
         };
-        let (_dir, [_, two], mut shares) = in_a_machine("ground-ended", mount, unmount);
+        let (_dir, [_, two], mut shares) = in_a_machine("folders-ended", mount, unmount);
         let ended = |unseen: Option<&str>, adding| FolderOutcome::Ended {
             why: "no answer".into(),
             unseen: unseen.map(str::to_owned),
@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn a_link_put_where_the_chosen_folder_was_is_not_shared() {
         let remove = |_: &FolderName, _| Ok(Withdrawn::Removed);
-        let (_dir, [one, private], mut shares) = in_a_machine("ground-link", |_| Ok(()), remove);
+        let (_dir, [one, private], mut shares) = in_a_machine("folders-link", |_| Ok(()), remove);
         let sub = one.join("sub");
         std::fs::create_dir(&sub).expect("fixture folder");
         let asked = [withdraw(0, Survivors::Spare), share(&sub)];

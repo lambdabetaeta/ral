@@ -88,7 +88,7 @@ pub(crate) const INVALID_INPUT: &str = "<invalid input>";
 
 /// The identity of an agent node — the trunk and every forked child alike.
 ///
-/// Opaque, and what crosses the protocol: every `exarch-agents` tag and every `Signal`
+/// Opaque, and what the protocol carries: every `exarch-agents` tag and every `Signal`
 /// names a node by this.  It is a routing key, not an authority — an `exarch-agents` tag
 /// resolves by name through the fleet, and the frontend matches an arriving
 /// id against the tab it was handed at that agent's birth.
@@ -1212,7 +1212,8 @@ impl fmt::Display for Checksum {
     }
 }
 
-/// A record's [`Seq`], byte range and [`Checksum`]. The sum detects a stale range.
+/// A record's [`Seq`], byte range and [`Checksum`]. With the sum, a stale range fails
+/// instead of reading a neighbour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Locus {

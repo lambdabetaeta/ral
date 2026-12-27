@@ -344,7 +344,7 @@ impl AgentMailbox {
         let live = guard
             .live_agents
             .get_mut(&id)
-            .expect("the owner has its desk");
+            .expect("the owner has live state");
         live.generation += 1;
         let generation = live.generation;
         drop(guard);

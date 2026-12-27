@@ -39,7 +39,7 @@ fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
             Some(mark),
             Policy::Fold,
             Some(format!(
-                "nudged past {mark}, at the brink past {forced_at}; window {window} tokens"
+                "nudged past {mark}, forced past {forced_at}; window {window} tokens"
             )),
         ),
         ProbeRow::new(

@@ -731,7 +731,7 @@ fn an_opening_is_a_window_once_greeted_and_is_notified_of_all_it_hears_and_of_th
 }
 
 #[test]
-fn a_starting_that_fails_says_why_and_one_given_up_is_ended() {
+fn a_failed_start_says_why_and_one_given_up_is_ended() {
     let (tell, told) = mpsc::channel();
     let notify = move || {
         let _ = tell.send(());

@@ -56,7 +56,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     }
     if replay.written().commit == 0 {
         return Err(invalid(format!(
-            "{} has no published first line",
+            "{} has no published start line",
             ral_core::path::shown(&path)
         )));
     }
@@ -111,7 +111,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
     })) = first.as_ref().map(PhysicalLine::line)
     else {
         return Err(invalid(format!(
-            "{} does not begin with a first line",
+            "{} does not begin with a start line",
             ral_core::path::shown(&path)
         )));
     };

@@ -286,8 +286,8 @@ exarchate's own computer, and there alone: the accounts are kept on that machine
 Each reads the saved keys and sign-ins anew, and so does the exarchate: a key
 withdrawn in one window is dropped at once by that window's exarchate, and by others
 when one of the four is next used in a window on them.
-Plain `exarch` starts a run like any other. With `--vm` or `--at`, it starts the
-machine or reaches the place before opening the window.
+An exarchate that plain `exarch` starts is like any other. With `--vm` or `--at`, the
+machine is started, or the place reached, before the window opens.
 
 Nothing listens on a network: an exarchate has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but

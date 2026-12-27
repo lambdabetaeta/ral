@@ -1,5 +1,6 @@
 //! Exarch's agent search-and-edit builtins: static Rust atoms registered with
-//! `ral-core` before any user or model source compiles. Core does not own them.
+//! `ral-core` before any user or model source compiles. They are the agent's tools,
+//! which do not belong in core.
 
 use crate::card::{Diff, encode_edit, encode_skill, text_for_number};
 use crate::enquiry::{Look, Request};

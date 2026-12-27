@@ -164,7 +164,7 @@ fn unread_surfaces_are_bounded_but_never_an_ending() {
         elapsed_ms: 1,
         outcome: Done::Ok(()),
     };
-    // The first unread delivery is kept even if it exceeds the limit.
+    // With nothing unread, a delivery over the limit is kept whole.
     address.post_surface(0, None, row("x".repeat(64 << 20)));
     address.post_surface(0, None, small());
     address.post_surface(0, None, small());

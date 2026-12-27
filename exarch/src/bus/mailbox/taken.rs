@@ -1,4 +1,4 @@
-//! Items are borrowed exclusively from the mailbox until committed or returned.
+//! [`TakenItems`]: items borrowed exclusively from the mailbox until committed or returned.
 
 use super::super::emitter::rows_of;
 use super::super::live_agent::LiveAgent;
@@ -218,11 +218,11 @@ impl TakenItems<'_> {
             let live = guard
                 .live_agents
                 .get_mut(&owner)
-                .expect("a live owner has its desk");
+                .expect("a live owner has live state");
             let index = live.joins.iter().position(|&join| join == id);
             let _ = live
                 .joins
-                .remove(index.expect("a lent join stays on the desk"));
+                .remove(index.expect("a lent join stays in the live state"));
             drop(units.pop_front());
             Ok(Some(id))
         })

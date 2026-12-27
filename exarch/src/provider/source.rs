@@ -1,7 +1,7 @@
 //! One owner for provider construction.
 //!
 //! [`ProviderSource`] builds live providers from an application's [`ProviderStores`].
-//! A scripted source builds them from scripts without the network.
+//! A scripted source builds them from scripts, without the network. No other code builds one.
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -30,7 +30,7 @@ use crate::app::App;
 /// Lock discipline: the store is locked briefly, never across a network call, a
 /// vault call, a picker frame, or a machine boot. Under its lock only an
 /// account's access and then its sign-in's state are taken; under the catalog's
-/// cache lock, an account's access alone. A credential's standing is a leaf,
+/// cache lock, an account's access alone. A credential's reading is a leaf,
 /// locked for one call and never with either. A UI thread must never hold the
 /// store while waiting on an agent thread, which takes it whenever it builds a
 /// provider.
@@ -42,7 +42,7 @@ pub struct ProviderStores {
 }
 
 impl ProviderStores {
-    /// `ProviderStores` over `store`, with a catalog cached under `app`'s directories.
+    /// Stores over `store`, with a catalog cached under `app`'s directories.
     pub fn new(store: CredentialStore, app: App) -> Self {
         let engine = Pool::new(app);
         let source = LiveSource(Arc::clone(&engine));
@@ -54,7 +54,7 @@ impl ProviderStores {
         }
     }
 
-    /// `ProviderStores` over `store` that keep nothing on disk and fetch no prices.
+    /// Stores over `store` that keep nothing on disk and fetch no prices.
     #[cfg(test)]
     pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
         pricing::never_ask();
@@ -86,7 +86,7 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// Return the deployed provider choice and tuning.
+    /// The choice and tuning that `provider` runs.
     pub fn of(provider: &Provider) -> Self {
         Self {
             choice: provider.choice(),
@@ -95,7 +95,7 @@ impl Pick {
     }
 }
 
-/// The run resolves the account for this transmitted [`Pick`].
+/// The part of a [`Pick`] sent to the run, which finds the account.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Named {
@@ -122,7 +122,7 @@ impl Named {
     }
 }
 
-/// Provider sources for a session.
+/// Where a session's providers come from.
 pub enum ProviderSource {
     /// Live providers backed by the application's stores.
     Live(ProviderStores),

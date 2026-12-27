@@ -154,7 +154,7 @@ impl AgentAddress {
         }
         let unread = (live.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
         let told = live.surfaced.values().any(Option::is_none);
-        // The first unread delivery is kept regardless of size.
+        // With nothing unread, a delivery of any size is kept.
         if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
             if !told {
                 let shown = Forensic::SystemNote {

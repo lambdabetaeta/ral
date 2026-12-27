@@ -291,7 +291,7 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
 }
 
 #[test]
-fn a_starting_that_fails_leaves_the_saved_model() {
+fn a_failed_start_leaves_the_saved_model() {
     let here = Here::new();
     let run = here.ran();
     let saved = run.with_file_name("state.json");

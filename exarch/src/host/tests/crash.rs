@@ -675,7 +675,7 @@ fn certified(run: &OwnDir) -> Cursor {
         assert_eq!(lines as u64, commit, "cursor {commit} in {run}");
         Cursor { commit, end }
     });
-    cursors.next_back().expect("a certified founding")
+    cursors.next_back().expect("a certified start line")
 }
 
 fn copy_run(fixture: &Fixture, name: &str, source: &OwnDir, bytes: &[u8]) -> OwnDir {

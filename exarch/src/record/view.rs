@@ -674,8 +674,8 @@ impl<S> Blocks<S> {
         self.rewind_at(anchor).map(|(at, _)| at)
     }
 
-    /// Find the block containing the first turn at or past the rewind anchor.
-    /// Only a burst can keep members before the cut.
+    /// Where `/rewind anchor` cuts: the block holding the first turn at or past the
+    /// anchor, and how many of its members survive. Only a burst keeps any.
     fn rewind_at(&self, anchor: u64) -> Option<(usize, usize)> {
         self.blocks.iter().enumerate().find_map(|(at, b)| {
             if let BlockKind::Burst(burst) = &b.kind {

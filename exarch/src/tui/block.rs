@@ -40,7 +40,7 @@ pub(super) enum Chrome {
     Legend,
     /// A card of the window's own, framed at the block's width.
     Framed(Card),
-    /// A window event.
+    /// A notice or error of the window's own.
     Event(Event),
 }
 

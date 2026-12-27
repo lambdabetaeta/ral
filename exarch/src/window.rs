@@ -39,7 +39,7 @@ pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
 pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
 type Input = BufReader<Box<dyn io::Read + Send>>;
 
-/// The reader delivers log lines, protocol messages and stream errors.
+/// What the stream brings: a line of the log, or another message.
 enum Incoming {
     Line(Vec<u8>),
     Word(ToWindow),
@@ -111,7 +111,7 @@ fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
     })?)
 }
 
-/// One agent's current state that the log does not record.
+/// What a window holds of one agent that the log does not record.
 pub struct AgentLive {
     /// The unfinished texts, as the run said them last.
     pub answer: String,
@@ -192,7 +192,7 @@ fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: im
     notify();
 }
 
-/// A stream awaiting its greeting. Dropping it abandons the opening.
+/// A stream not yet greeted, and so no window. Dropping it gives up what it starts.
 pub struct Opening {
     actions: ActionSender,
     incoming: Receiver<io::Result<Incoming>>,

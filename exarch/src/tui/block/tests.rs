@@ -6,13 +6,13 @@ use crate::record::{
     Transcript, Voice,
 };
 
-/// The first block a fold makes of `record`, faced with `note`.
-fn faced(record: Record, note: BlockNote) -> Blocks<BlockState> {
+/// The first block a fold makes of `record`, with `note` beside it.
+fn noted(record: Record, note: BlockNote) -> Blocks<BlockState> {
     let mut fold = Blocks::new();
     let at = Locus::placeholder(Seq::new(1, 0));
     let _ = fold.step(&Recorded::new(AgentId::new(0), at, 0, record));
-    if let Some((kind, face)) = fold.slot_mut(0) {
-        *face = BlockState::new(kind, note, Detail::Full);
+    if let Some((kind, state)) = fold.slot_mut(0) {
+        *state = BlockState::new(kind, note, Detail::Full);
     }
     fold
 }
@@ -111,12 +111,12 @@ fn an_acts_text_opens_on_its_dial() {
     assert_eq!((shut.lines().count(), open.lines().count()), (3, 5));
     assert!(!dial(Err(&long)).0);
 
-    let fold = faced(
+    let fold = noted(
         act(EnquiryAction::Spawn, "hunter", Ok(&long)),
         BlockNote::Bare,
     );
-    let (kind, face) = (fold.blocks()[0].kind(), fold.blocks()[0].slot());
-    let rows = face.log_rows(kind, AgentSlot(0)).rows;
+    let (kind, state) = (fold.blocks()[0].kind(), fold.blocks()[0].slot());
+    let rows = state.log_rows(kind, AgentSlot(0)).rows;
     assert!(
         rows.iter().all(|row| !row.plain().contains('…')),
         "{rows:?}"
@@ -152,9 +152,9 @@ fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
         answer_chars: 0,
         floors: HashMap::new(),
     };
-    let group = faced(thinking.into(), note);
-    let (kind, face) = (group.blocks()[0].kind(), group.blocks()[0].slot());
-    let rows = |open| face.draw(kind, READ_W, AgentSlot(0), (open, 0)).rows;
+    let group = noted(thinking.into(), note);
+    let (kind, state) = (group.blocks()[0].kind(), group.blocks()[0].slot());
+    let rows = |open| state.draw(kind, READ_W, AgentSlot(0), (open, 0)).rows;
     let committed = rows("").len();
     let live = rows("and a second");
     assert_eq!(rows("").len(), committed);

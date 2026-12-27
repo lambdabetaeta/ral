@@ -12,7 +12,7 @@
 //! through untouched: this fold projects the protocol subsequence alone.
 //!
 //! A gist replaces covered turns in requests; the original turns can still be read.
-//! Rewound turns remain only in the run log.
+//! Rewound turns leave the tree; only the run log keeps them, for people.
 //! Ids stay monotone down the lineage.
 
 mod copied;

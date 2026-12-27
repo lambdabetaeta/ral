@@ -233,7 +233,7 @@ pub(crate) fn preflight(
     ))
 }
 
-/// The run setting implied by the engine factory and tools.
+/// Where agents with these engines and tools work.
 fn setting(factory: &dyn Factory, tools: &Toolset) -> ShellLocation {
     if tools.is_empty() {
         ShellLocation::Chat
@@ -291,7 +291,7 @@ impl PreparedRun {
         let owner = self
             .owners
             .remove(&FIRST_ID)
-            .expect("a first line has its root");
+            .expect("a start line has its root");
         let dir = self.fleet.launch.run_dir();
         let (run, commit) = Run::start(dir, self.root_scope(), self.publisher().clone(), starting)?;
         let (fleet, feed) = self.fleet.install(run);

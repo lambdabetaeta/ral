@@ -198,7 +198,7 @@ impl Fleet {
                 system: String::new(),
             },
         )
-        .expect("fixture first line");
+        .expect("fixture start line");
         let (fleet, feed) = prepared.install(log);
         *fleet.feed.lock_ignore_poison() = Some(feed);
         let who = fleet

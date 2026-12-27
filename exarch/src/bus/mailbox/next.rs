@@ -186,7 +186,7 @@ impl Guard<'_> {
         let live = self
             .live_agents
             .get_mut(&me.id)
-            .expect("a live owner has its desk");
+            .expect("a live owner has live state");
         live.taken_posts.extend(unit.posts());
         let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
         live.begin(exchange.as_ref());

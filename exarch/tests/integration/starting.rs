@@ -693,7 +693,7 @@ fn a_name_that_cannot_be_printed_is_told_on_stderr() {
 }
 
 #[test]
-fn a_refused_starting_names_exarch_once_on_each_line() {
+fn a_refused_start_names_exarch_once_on_each_line() {
     let home = Home::new();
     let _model = model(&home);
     let done = home
