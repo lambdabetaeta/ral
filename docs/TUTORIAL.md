@@ -419,11 +419,12 @@ Codecs cross between bytes and values:
 | `from-lines` | a list of strings, one per line |
 | `from-json` | a ral value decoded from JSON |
 | `from-jsonl` | a list of values, one per line of JSON |
-| `from-csv` | a list of header-keyed rows, checked as records or maps where used |
+| `from-csv` | `[columns, rows]`: the header's names and the header-keyed rows, checked as records or maps where used |
 | `from-bytes` | a `Bytes` value |
 
 The encoders are `to-line`, `to-string`, `to-lines`, `to-json`, `to-jsonl`,
-`to-csv`, and `to-bytes` — each takes one value and writes its encoded bytes. `to-bytes` is
+`to-csv`, and `to-bytes` — each writes its value's encoded bytes; `to-csv` also takes the
+column names first. `to-bytes` is
 `from-bytes`'s inverse and takes a `Bytes` value; ral has no byte literal, so
 `ints-to-bytes` writes bytes given as numbers, and
 `ints-to-bytes $[[104, 105]] | from-bytes` is how a `Bytes` value is minted.
@@ -433,7 +434,7 @@ returned value is the pipeline's, and `let` binds it:
 
     let branch = git branch --show-current | from-line
     let config = curl -fsS $url | from-json
-    let rows   = curl -fsS $csv-url | from-csv
+    let table  = curl -fsS $csv-url | from-csv
 
 JSON keeps text and numbers apart, and nothing warns you: `to-json [port: 80]`
 writes `"80"`, and `to-json $[[port: 80]]` writes `80`.
@@ -441,19 +442,26 @@ writes `"80"`, and `to-json $[[port: 80]]` writes `80`.
 `from-csv`, like `from-json`, checks data against the shape your script uses.
 A written key reads a row as a record; a computed key reads it as a map:
 
-    let rows = from-csv < servers.csv
-    map { |row| $row[host] } $rows
+    let table = from-csv < servers.csv
+    map { |row| $row[host] } $table[rows]
 
 Cells are text, even when they contain digits. Use `int $row[port]` to parse a
 number; arithmetic directly on that cell fails at `from-csv`, naming the column
-and the line that needed a number. `to-csv` accepts record rows as well as map
-rows:
+and the line that needed a number.
 
-    to-csv [[host: db, port: 5432, enabled: true]] > servers.csv
+`to-csv` takes the column names, then the rows, records or maps, and writes the
+header and those columns of each row in that order. A key not named is left out;
+a row that lacks a named column is refused:
 
-Every row must have the same keys; every cell must be text, a number or a
-boolean. Numbers and booleans are written as `str` writes them, and read back
-as text. An invalid cell names its row index and key before anything is written.
+    to-csv [host, port] [[host: db, port: 5432, enabled: true]] > servers.csv
+
+So a filter keeps the file's column order, and a table with no rows its header:
+
+    to-csv $table[columns] !{filter { |row| return $[$row[host] != db] } $table[rows]}
+
+Every cell must be text, a number or a boolean. Numbers and booleans are written
+as `str` writes them, and read back as text. An invalid cell names its row index
+and key before anything is written.
 
 A value already in hand is not on any pipe. Encode it into one first, or read
 the file directly:

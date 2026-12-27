@@ -117,8 +117,8 @@ A merge is a table, a template, and a loop, done as three visible steps.
 2. Fill **one** letter, read it back, and show it before doing the rest.
 3. Fill the remainder into their own subfolder, and convert to PDF in one deferred pass if the user wants PDFs.
 
-    let rows = from-csv < recipients.csv
-    [count: !{length $rows}, first: $rows[0], columns: !{keys $rows[0]}]
+    let [columns: columns, rows: rows] = from-csv < recipients.csv
+    [count: !{length $rows}, first: $rows[0], columns: $columns]
 
 Name the outputs after the recipient — `letters/Smith-J-reminder.docx` is findable, `letter-07.docx` is not.
 

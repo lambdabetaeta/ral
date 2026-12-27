@@ -7,7 +7,7 @@
 
 let [path, rowkey, colkey, valcol] = args
 
-let rows = from-csv < $path
+let rows = !{from-csv < $path}[rows]
 
 let row-keys = nub !{map { |r| return $r[$rowkey] } $rows}
 let col-keys = nub !{map { |r| return $r[$colkey] } $rows}

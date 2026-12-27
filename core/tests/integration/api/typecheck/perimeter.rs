@@ -26,7 +26,7 @@ fn decoded_data_cannot_be_a_function_or_handle_in_its_unit() {
         ("from-json", "$decoded"),
         ("from-json-at []", "$decoded[delayed]"),
         ("from-jsonl", "$decoded[0]"),
-        ("from-csv", "$decoded[0][delayed]"),
+        ("from-csv", "$decoded[rows][0][delayed]"),
         ("env", "$decoded"),
     ] {
         for usage in [format!("{value} 1"), format!("await {value}")] {
@@ -44,6 +44,25 @@ fn decoded_data_cannot_be_a_function_or_handle_in_its_unit() {
             );
             assert!(usage.contains(blamed(&src, &err)), "{src}: {err:?}");
         }
+    }
+}
+
+#[test]
+fn a_table_used_as_rows_and_rows_without_columns_say_what_to_write() {
+    for (src, write) in [
+        (
+            "for !{from-csv} { |r| echo $r[a] }",
+            "its rows are `$t[rows]`",
+        ),
+        (
+            "let rows = from-csv\nto-csv $rows []",
+            "`to-csv $t[columns] $t[rows]`",
+        ),
+        ("to-csv [[a: x]] []", "`to-csv [name, size] $rows`"),
+    ] {
+        let err = refused(src, "T0010");
+        let hint = err.hint().expect("a hint");
+        assert!(hint.contains(write), "{src}: {hint}");
     }
 }
 

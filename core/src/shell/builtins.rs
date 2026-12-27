@@ -257,7 +257,7 @@ builtin_registry! {
         doc: "to-jsonl <list>  — write each element to the byte channel as to-json encodes it, one per line.",
         call: |args, _mooring, shell| codecs::builtin_to_jsonl(args, shell), },
     ToCsv { names: ["to-csv"], ty: scheme::to_csv,
-        doc: "to-csv <rows>  — encode records or maps with the same keys as CSV to the byte channel, with sorted columns and text, number or boolean cells rendered as `str` renders them; other cells are refused by row index and key.",
+        doc: "to-csv <columns> <rows>  — write CSV to the byte channel: the column names as the header, then those keys of each record or map, in that order; other keys are not written. Cells are text, numbers or booleans, rendered as `str` renders them; a row that lacks a column, a repeated column and rows with no columns are refused.",
         call: |args, _mooring, shell| codecs::builtin_to_csv(args, shell), },
     Ask { names: ["ask"], ty: scheme::ask,
         doc: "ask <prompt>  — prompt at the terminal and return the line typed there after it; stdin is left alone.",
@@ -409,8 +409,8 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
     .with_diagnostic(BuiltinDiagnostic::Decoder),
     BuiltinEntry::boundary(
         Cow::Borrowed("from-csv"),
-        scheme::from_jsonl,
-        "from-csv  — decode channel CSV with text cells into rows checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
+        scheme::from_csv,
+        "from-csv  — decode channel CSV into [columns, rows]: the header's names in the file's order, and the rows, with text cells, checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
         codecs::builtin_from_csv,
     )
     .with_diagnostic(BuiltinDiagnostic::Decoder),

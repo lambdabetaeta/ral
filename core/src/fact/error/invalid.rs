@@ -340,16 +340,10 @@ pub enum CodecFailure {
     },
     #[error("duplicate header column {0:?}")]
     CsvDuplicateHeader(String),
-    #[error("the row at index 0 has no keys, and CSV cannot write a row of no columns")]
+    #[error("no columns are named, and CSV cannot write a row of no columns")]
     CsvNoColumns,
-    #[error(
-        "the row at index {has_row} has the key {key:?}, but the row at index {lacks_row} does not"
-    )]
-    CsvKeys {
-        has_row: Count,
-        lacks_row: Count,
-        key: String,
-    },
+    #[error("the row at index {row} has no column {column:?}")]
+    CsvMissingColumn { row: Count, column: String },
     #[error(
         "the cell `{key}` of the row at index {row} is {found}; a CSV cell is text, a number or a boolean"
     )]
@@ -1060,7 +1054,9 @@ impl GrantFailure {
 impl CodecFailure {
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::CsvKeys { .. } => vec!["CSV cannot leave a field out: give every row every key, as `union $blank $row` does where `$blank` maps each column to ''".into()],
+            Self::CsvMissingColumn { .. } => {
+                vec!["name only columns that every row has, or give every row every column".into()]
+            }
             _ => Vec::new(),
         }
     }

@@ -3,11 +3,14 @@
 # quote is just a byte.  On `bolt,"in stock, loose",100` the fields shift;
 # on a quoted `"100"` awk's `>` degrades to a string compare and `"100" > 10`
 # is false.  Both silently drop every row and exit 0.  Here `from-csv` gives
-# real records and `float` is an explicit coercion that fails on a non-number.
+# the column names, so an unknown one is refused even with no rows, and real
+# records, on which `float` is an explicit coercion that fails on a non-number.
 
 let [path, field, threshold] = args
 
 let limit = float $threshold
-let rows = from-csv < $path
+let table = from-csv < $path
 
-to-csv !{filter { |r| return $[!{float $r[$field]} > $limit] } $rows}
+if $[not !{contains $table[columns] $field}] { fail [status: 1, message: "$path has no column $field"] }
+
+to-csv $table[columns] !{filter { |r| return $[!{float $r[$field]} > $limit] } $table[rows]}

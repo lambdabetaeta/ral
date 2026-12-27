@@ -37,7 +37,7 @@ A bare word, a single-quoted word, or a double-quoted string without a splice is
 
 ## Structural builtins see the whole record
 
-A record's type names the fields a program may read, not the fields a value has. `to-json`, `to-string`, `to-line`, `to-csv` and `==` are `∀α:data`, so a record reaches them at any open row and they observe **every field it has, including those outside the row's named labels**: `let f = { |r| to-json $r; echo $r[a] }` applied to `[a: 'x', secret: 'y']` writes both fields. Compare and encode whole; read by name. Only a boundary that decodes a record into a fixed Rust shape refuses extra keys ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
+A record's type names the fields a program may read, not the fields a value has. `to-json`, `to-string`, `to-line` and `==` are `∀α:data`, so a record reaches them at any open row and they observe **every field it has, including those outside the row's named labels**: `let f = { |r| to-json $r; echo $r[a] }` applied to `[a: 'x', secret: 'y']` writes both fields. Compare and encode whole; read by name. `to-csv` alone writes only the columns it is given. Only a boundary that decodes a record into a fixed Rust shape refuses extra keys ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
 
 ## Tables
 
@@ -58,7 +58,7 @@ Why a table is not always a record: a row slot is a label and a type and nothing
 `from-json`, `from-csv` and `env` take the shape the script uses, checked at that call ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]], [[design/codecs|codecs]]).
 
 - `env : ∀α:nonunit. Returns α`: `!{env}[HOME]` uses a record and checks the field is present; `keys !{env}` uses a map. Values are text, so a numeric use fails at that call.
-- `from-csv : ∀α:nonunit. Returns [α]`: label reads make rows records, computed reads make them maps. Cells are text; a numeric use fails at decode and names the column and the line of use.
+- `from-csv : ∀α:nonunit. Returns [columns: [String], rows: [α]]`: label reads make rows records, computed reads make them maps. Cells are text; a numeric use fails at decode and names the column and the line of use.
 
 ## Evaluation order
 

@@ -1255,7 +1255,7 @@ Codecs make every conversion between values and bytes visible in the source. A d
 | `from-json` | `∀α:nonunit. Returns α` | UTF-8 JSON, checked (§9.4) |
 | `from-jsonl` | `∀α:nonunit. Returns [α]` | one value per line, checked |
 | `from-json-at` | `∀α:nonunit. [String] → Returns α` | the value at a pointer, checked |
-| `from-csv` | `∀α:nonunit. Returns [α]` | rows, checked; the header names each row's keys |
+| `from-csv` | `∀α:nonunit. Returns [columns: [String], rows: [α]]` | the header's names in the file's order, and the rows, checked; the header names each row's keys. An empty file has neither |
 
 **JSON keeps text and numbers apart, and so do the encoders:** `to-json [port: 80]` writes `{"port":"80"}`, and `to-json $[[port: 80]]` writes `{"port":80}`. `null` becomes `()`. A number's spelling decides its kind: without `.`, `e` or `E` it is an `Int`, otherwise a `Float`, so `1` is an `Int` and `1.0` and `1e0` are `Float`s. Nesting has no limit; an integer outside 64 bits, or a number beyond a 64-bit float's range, is an error naming it.
 
@@ -1283,9 +1283,9 @@ An encoder takes its value as an ordinary argument and writes bytes:
 | `to-lines` | `∀α:data. [α] → Command` | each element's text, then a newline |
 | `to-json` | `∀α:data. α → Command` | UTF-8 JSON; `Bytes` become an array of integers, variants tagged objects |
 | `to-jsonl` | `∀α:data. [α] → Command` | each element as `to-json` writes it, then a newline |
-| `to-csv` | `∀α:data. [α] → Command` | records or maps, as UTF-8 CSV |
+| `to-csv` | `∀α:data. [String] → [α] → Command` | the column names, then records or maps, as UTF-8 CSV |
 
-`to-json` and `to-jsonl` refuse, before the run, a value with no faithful JSON form, such as a block, builtin or handle. `to-csv` sorts the keys into the header and writes one row per record or map. Every row must have exactly the first row's keys, at least one of them, and cells that are `String`, `Int`, `Float` or `Bool`, rendered as `str` renders them. A non-scalar cell is refused, naming its zero-based row and key:
+`to-json` and `to-jsonl` refuse, before the run, a value with no faithful JSON form, such as a block, builtin or handle. `to-csv columns rows` writes the column names as the header, then one row per record or map with those keys' cells, in that order. A key the columns do not name is not written. A row that lacks a column is refused, naming the column and the row's zero-based number; a repeated column is refused; no columns and no rows write nothing, and rows with no columns are refused. Cells are `String`, `Int`, `Float` or `Bool`, rendered as `str` renders them. A non-scalar cell is refused, naming its row and key:
 
 ```text
 to-csv: the cell `k` of the row at index 2 is a list; a CSV cell is text, a number or a boolean

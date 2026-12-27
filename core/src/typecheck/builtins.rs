@@ -573,7 +573,7 @@ pub mod scheme {
     scheme!(to_any_bytes<av: Kind::Data>: [Ty::var(av)] -> writes);
     scheme!(to_line<av: Kind::Data>: [Ty::var(av)] -> writes);
     scheme!(to_lines<av: Kind::Data>: [Ty::list(Ty::var(av))] -> writes);
-    scheme!(to_csv<av: Kind::Data>: [Ty::list(Ty::var(av))] -> writes);
+    scheme!(to_csv<av: Kind::Data>: [Ty::list(Ty::string()), Ty::list(Ty::var(av))] -> writes);
 
     // ── Decoders ─────────────────────────────────────────────────────────
     //
@@ -593,9 +593,16 @@ pub mod scheme {
         thunk(fun(tokens, pure(Ty::var(binders.ty(Kind::Nonunit)))))
     }
 
-    /// `from-jsonl`, `from-csv` :: ∀α:nonunit. F \[α\].
+    /// `from-jsonl` :: ∀α:nonunit. F \[α\].
     pub fn from_jsonl(binders: &mut Binders) -> Ty {
         thunk(pure(Ty::list(Ty::var(binders.ty(Kind::Nonunit)))))
+    }
+
+    /// `from-csv` :: ∀α:nonunit. F \[columns: \[String\], rows: \[α\]\].
+    pub fn from_csv(binders: &mut Binders) -> Ty {
+        let columns = Ty::list(Ty::string());
+        let rows = Ty::list(Ty::var(binders.ty(Kind::Nonunit)));
+        thunk(pure(closed_record(&[("columns", columns), ("rows", rows)])))
     }
 
     scheme!(bytes_to_string: [Ty::bytes()] -> Ty::string());

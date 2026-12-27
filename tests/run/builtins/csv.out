@@ -1,15 +1,21 @@
+[b, a]
 2
 1
 4
-a,b
-1,2
-3,4
+b,a
+2,1
+4,3
+b
+2
+4
+b,a
+0 0
 from-csv: line 2 has 1 field, but the header has 2 fields (byte 4, record 1)
 from-csv: line 2 has 3 fields, but the header has 2 fields (byte 4, record 1)
 1
 from-csv: duplicate header column "a"
-to-csv: the row at index 1 has the key "b", but the row at index 0 does not
-to-csv: the row at index 0 has the key "a", but the row at index 1 does not
-to-csv: the row at index 0 has no keys, and CSV cannot write a row of no columns
+to-csv: the row at index 1 has no column "b"
+to-csv: duplicate header column "a"
+to-csv: no columns are named, and CSV cannot write a row of no columns
 to-csv: the cell `a` of the row at index 0 is a record; a CSV cell is text, a number or a boolean
 csv tests done

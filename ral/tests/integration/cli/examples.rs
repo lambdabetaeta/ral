@@ -59,6 +59,25 @@ fn join_csv_decodes_both_unsorted_inputs_and_encodes_only_matches() {
     );
 }
 
+#[test]
+fn csv_filter_refuses_an_unknown_column_of_a_file_with_no_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("head.csv");
+    write_csv(&path, &[["name", "size"]]);
+    let filter = |column| {
+        output(
+            ral_command()
+                .arg(example("csv-filter"))
+                .arg(&path)
+                .args([column, "1"]),
+            "",
+        )
+    };
+    assert_eq!(rows(&filter("size")), [["name", "size"]]);
+    let refused = filter("sise");
+    assert!(refused.stderr.contains("has no column sise"), "{refused:?}");
+}
+
 /// The alarm cancels a probe that never answers; a port that is up ends the
 /// alarm.
 #[cfg(unix)]

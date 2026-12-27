@@ -199,12 +199,7 @@ pub(super) fn builtin_from_csv(
         .iter()
         .map(str::to_owned)
         .collect();
-    let mut seen = std::collections::HashSet::with_capacity(headers.len());
-    for h in &headers {
-        if !seen.insert(h) {
-            return Err(codec("from-csv", CodecFailure::CsvDuplicateHeader(h.clone())).into());
-        }
-    }
+    distinct_columns("from-csv", &headers)?;
     let mut rows = Vec::new();
     for record in rdr.records() {
         let record =
@@ -216,7 +211,20 @@ pub(super) fn builtin_from_csv(
             .zip(record.iter().map(Value::string));
         rows.push(Value::map(fields));
     }
-    site.admitted("from-csv", Value::list(rows))
+    let columns = Value::list(headers.into_iter().map(Value::string).collect());
+    let table = Value::map([
+        ("columns".to_owned(), columns),
+        ("rows".to_owned(), Value::list(rows)),
+    ]);
+    site.admitted("from-csv", table)
+}
+
+fn distinct_columns(operation: &str, columns: &[impl AsRef<str>]) -> Result<(), Error> {
+    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    match columns.iter().map(AsRef::as_ref).find(|c| !seen.insert(*c)) {
+        Some(c) => Err(codec(operation, CodecFailure::CsvDuplicateHeader(c.into()))),
+        None => Ok(()),
+    }
 }
 
 fn csv_position(position: &csv::Position) -> CsvPosition {
@@ -250,44 +258,39 @@ fn csv_failure(error: &csv::Error) -> CsvReadFailure {
 
 /// Records and maps share the key-ordered runtime carrier.
 pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let rows = args[0].as_list("to-csv")?;
+    let columns = args[0]
+        .as_list("to-csv")?
+        .iter()
+        .map(|column| column.as_str("to-csv"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows = args[1].as_list("to-csv")?;
+    distinct_columns("to-csv", &columns)?;
+    if columns.is_empty() {
+        return match rows.iter().next() {
+            Some(_) => Err(codec("to-csv", CodecFailure::CsvNoColumns).into()),
+            None => Ok(Value::UNIT),
+        };
+    }
+    let unwritten = |e: csv::Error| codec("to-csv", CodecFailure::CsvRead(csv_failure(&e)));
     let mut wtr = csv::Writer::from_writer(Vec::new());
-    if let Some(first) = rows.iter().next() {
-        let header = csv_row(first)?;
-        if header.is_empty() {
-            return Err(codec("to-csv", CodecFailure::CsvNoColumns).into());
-        }
-        wtr.write_record(header.keys())
-            .map_err(|e| codec("to-csv", CodecFailure::CsvRead(csv_failure(&e))))?;
-        for (i, row) in rows.iter().enumerate() {
-            let map = csv_row(row)?;
-            let stray = header
-                .keys()
-                .chain(map.keys())
-                .find(|k| header.contains_key(k) != map.contains_key(k));
-            if let Some(key) = stray {
-                let (has, lacks) = if map.contains_key(key) {
-                    (i, 0)
-                } else {
-                    (0, i)
-                };
-                return Err(codec(
+    wtr.write_record(&columns).map_err(unwritten)?;
+    for (i, row) in rows.iter().enumerate() {
+        let map = csv_row(row)?;
+        let cells = columns
+            .iter()
+            .map(|&column| match map.get(column) {
+                Some(value) => csv_cell(value, i, column),
+                None => Err(codec(
                     "to-csv",
-                    CodecFailure::CsvKeys {
-                        has_row: has.into(),
-                        lacks_row: lacks.into(),
-                        key: key.into(),
+                    CodecFailure::CsvMissingColumn {
+                        row: i.into(),
+                        column: column.into(),
                     },
                 )
-                .into());
-            }
-            let cells = map
-                .iter()
-                .map(|(key, value)| csv_cell(value, i, key))
-                .collect::<Settled<Vec<_>>>()?;
-            wtr.write_record(cells)
-                .map_err(|e| codec("to-csv", CodecFailure::CsvRead(csv_failure(&e))))?;
-        }
+                .into()),
+            })
+            .collect::<Settled<Vec<_>>>()?;
+        wtr.write_record(cells).map_err(unwritten)?;
     }
     let bytes = wtr.into_inner().map_err(|e| {
         codec(

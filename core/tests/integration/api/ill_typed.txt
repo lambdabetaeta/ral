@@ -307,7 +307,7 @@ for $l { |x| echo $[$x + 1] }
 ### fails
 let l = !{echo 'a,b
 1,2' | from-csv}
-for $l { |x| echo $[$x[a] + 1] }
+for $l[rows] { |x| echo $[$x[a] + 1] }
 ### runs
 let h = spawn "x" { return { echo 3 } }
 let r = await $h
@@ -440,7 +440,12 @@ ints-to-bytes ['x']
 ### T0010
 to-bytes 'x'
 ### fails
-to-csv $[[1]]
+to-csv ['a'] $[[1]]
+### T0010
+let t = !{echo 'a' | from-csv}
+for $t { |x| echo $x[a] }
+### T0011
+to-csv [[a: x]]
 ### T0010
 intercalate $[1] $[[1]]
 ### T0010

@@ -7,8 +7,8 @@
 
 let [path, field] = args
 
-let rows = from-csv < $path
+let [columns: columns, rows: rows] = from-csv < $path
 
 if !{is-empty $rows} { fail [status: 1, message: "$path has no data rows"] }
 
-to-csv !{reverse !{sort-list-by { |r| float $r[$field] } $rows}}
+to-csv $columns !{reverse !{sort-list-by { |r| float $r[$field] } $rows}}

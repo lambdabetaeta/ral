@@ -2,12 +2,12 @@
 
 Inspect a table before choosing a transformation:
 
-    let rows = from-csv < recipients.csv
-    [rows: !{length $rows}, sample: !{take $[3] $rows}]
+    let [columns: columns, rows: rows] = from-csv < recipients.csv
+    [columns: $columns, rows: !{length $rows}, sample: !{take $[3] $rows}]
 
-The binding keeps the whole table; the turn returns only its size and a
-sample. CSV fields are strings, including numbers. `to-csv` writes columns
-in alphabetical order; use Python or csvkit when their order must be preserved.
+The binding keeps the whole table; the turn returns only its columns, size
+and a sample. CSV fields are strings, including numbers. `to-csv $columns $rows`
+writes the named columns in that order.
 
 After inspecting `draft.md`, convert it to a new Word document and reopen
 the result:

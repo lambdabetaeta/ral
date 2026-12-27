@@ -4,22 +4,22 @@
 # shifts it.  Either way the row vanishes at exit 0.  Here from-csv decodes
 # both, the right table is grouped by the named key, and each left row pairs
 # with every match.  A column the two share besides the key is refused, not
-# overwritten.
+# overwritten; the output keeps the left file's columns, then the right's.
 
 let [lpath, rpath, key] = args
 
-let right = group-by { |r| return $r[$key] } !{from-csv < $rpath}
+let left = from-csv < $lpath
+let right = from-csv < $rpath
 
-let pair = { |l r|
-    let clashes = filter { |c| return $[$c != $key] } !{keys !{intersection $l $r}}
-    if $[not !{is-empty $clashes}] {
-        fail [status: 1, message: "$lpath and $rpath both have a column !{intercalate ', ' $clashes}"]
-    }
-    union $l $r
+let added = filter { |c| return $[$c != $key] } $right[columns]
+let clashes = filter { |c| contains $left[columns] $c } $added
+if $[not !{is-empty $clashes}] {
+    fail [status: 1, message: "$lpath and $rpath both have a column !{intercalate ', ' $clashes}"]
 }
 
+let matches = group-by { |r| return $r[$key] } $right[rows]
 let joined = flat-map { |l|
-    map { |r| pair $l $r } !{get $right $l[$key] []}
-} !{from-csv < $lpath}
+    map { |r| union $l $r } !{get $matches $l[$key] []}
+} $left[rows]
 
-to-csv $joined
+to-csv [...$left[columns], ...$added] $joined
