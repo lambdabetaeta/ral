@@ -255,7 +255,8 @@ fn a_refused_line_cuts_its_root() {
             reason: "injected".into(),
         })
     });
-    assert!(matches!(refused, Err(Unavailable::Ended)));
+    let told = refused.map(drop).unwrap_err().to_string();
+    assert!(told.contains("injected"), "{told}");
     assert!(address.home().is_cancelled() && helper.home().is_cancelled());
     assert!(matches!(
         journal_of(address).emit(Forensic::Cancelled),

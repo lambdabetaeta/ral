@@ -8,7 +8,7 @@ use super::name::Holder;
 use super::publisher::Publisher;
 use super::signal::Reach;
 use crate::app::now_unix_ms;
-use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
+use crate::failure::{RecordingFailure, RecordingStage};
 #[cfg(test)]
 use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
@@ -18,7 +18,6 @@ use crate::record::{
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
-use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope, arm_callback};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
@@ -403,16 +402,12 @@ impl Guard<'_> {
             .iter()
             .filter_map(|&id| self.log.node(id).map(|node| node.root))
             .collect();
-        let refusal = ExarchFailure::Recording(RecordingFailure::Refused(refusal.to_string()));
-        let error = ral_core::error::Error::new(Reason::host(&refusal));
-        let failure = Arc::new(Failure::new(
-            Cause::Refused(error.into()),
-            io::ErrorKind::InvalidData,
-        ));
+        let cause = Cause::Recording(RecordingFailure::Refused(refusal.to_string()));
+        let failure = Arc::new(Failure::new(cause, io::ErrorKind::InvalidData));
         for root in roots {
             self.cut(root, failure.clone());
         }
-        Unavailable::Ended
+        Unavailable::Failed(failure)
     }
 
     /// Cut `root`'s work out of the log, and cancel it.

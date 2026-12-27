@@ -1,5 +1,6 @@
 use super::*;
 use crate::bus::{Publisher, Run, Signal};
+use crate::failure::RecordingFailure;
 use crate::provider::Selected;
 use crate::record::context::Context;
 use crate::record::{
@@ -177,7 +178,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
     };
     assert!(matches!(
         run.write_rows(ROOT, rows_of(NonEmpty::one(settled), []), None),
-        Err(Unavailable::Ended)
+        Err(Unavailable::Failed(_))
     ));
     assert_eq!(before, run.control(ROOT));
     assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end);
@@ -188,7 +189,10 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
     );
     assert_eq!(run.written().unwrap().commit, head.number());
     assert!(!scope.child().is_cancelled());
-    assert!(matches!(root.fault().unwrap().cause(), Cause::Refused(_)));
+    assert!(matches!(
+        root.fault().unwrap().cause(),
+        Cause::Recording(RecordingFailure::Refused(_))
+    ));
     assert!(run.health().is_ok());
     assert!(matches!(capture.drain().as_slice(), [Event::Born(..)]));
 }
@@ -211,10 +215,13 @@ fn a_transcript_needs_its_owners_context_before_writing() {
     assert_eq!(&**context.system(), "next");
     assert!(matches!(
         run.write_rows(ROOT, records(), None),
-        Err(Unavailable::Ended)
+        Err(Unavailable::Failed(_))
     ));
     assert_eq!(run.written().unwrap().commit, commit.number());
-    assert!(matches!(root.fault().unwrap().cause(), Cause::Refused(_)));
+    assert!(matches!(
+        root.fault().unwrap().cause(),
+        Cause::Recording(RecordingFailure::Refused(_))
+    ));
 }
 
 #[test]

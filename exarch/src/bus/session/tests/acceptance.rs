@@ -90,10 +90,12 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         }
         let before = dir.read(RECORD).unwrap();
         let refused = log.record_line(NonEmpty::one(last.clone().into()));
-        assert!(matches!(refused, Err(Unavailable::Ended)), "{case}");
+        let told = refused.expect_err(case).to_string();
+        assert!(told.contains(reason), "{case}: {told}");
+        assert!(told.contains("no line was appended"), "{case}: {told}");
         assert_eq!(dir.read(RECORD).unwrap(), before, "{case}");
         let fault = log.emitter().fault().expect("the refusal cuts the root");
-        assert!(matches!(fault.cause(), Cause::Refused(_)), "{case}");
+        assert_eq!(fault.to_string(), told, "{case}");
 
         let line = Line::Local {
             agent: log.id(),
