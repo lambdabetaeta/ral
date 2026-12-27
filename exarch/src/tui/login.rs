@@ -544,7 +544,7 @@ pub(super) fn input(
                         let result = result.and_then(|(login, replaced)| {
                             // At once, since this window's own reading may hang.
                             drop(jobs.send(Box::new(|app, _| app.window.accounts(None))));
-                            let unread = crate::reread(&store);
+                            let unread = crate::house::HOUSE.reread(&store);
                             Ok((provider::named(&store, &login)?, replaced, unread))
                         });
                         let _ = jobs.send(Box::new(move |app, ctx| {

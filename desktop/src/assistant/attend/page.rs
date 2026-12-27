@@ -1,24 +1,23 @@
-//! The page's side: owns the window on the run, the picture and what waits, and never blocks.
-//! Hears the user's asks, the host's `Done` and the window's news; says `ConversationUpdate`s to
-//! the page.
+//! Owns the window on the exarchate, the picture and what waits. Hears the user's asks and the
+//! window's news; says `ConversationUpdate`s to the page.
 
-use super::words::{Ask, Begun, Done, End, FINISHED, Heard};
+use super::{Ask, End, FINISHED, Heard};
 use crate::product::{Product, RuntimeMode};
 use crate::seam::narration::Picture;
 use crate::wire::{
-    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, Opening, RequestId,
+    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, RequestId, TenureDto,
     tenures,
 };
-use exarch::host::EngineLost;
-use exarch::provider::Pick;
+use exarch::provider::Named;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record};
-use exarch::window::{News, Rewrite, Window};
-use ral_core::own::OwnDir;
+use exarch::window::{News, Opening, Rewrite, Window};
 use std::collections::VecDeque;
-use std::convert::Infallible;
-use std::mem;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
+use std::{io, mem};
+
+/// The one agent that a person speaks to here.
+const ROOT: AgentId = AgentId::new(0);
 
 /// The news taken in before the inbox is looked at again.
 const BATCH: usize = 64;
@@ -35,33 +34,50 @@ const UNREAD: &str = "The assistant ended before it had read this message.";
 const UNSURE: &str = "The conversation broke off, so whether the assistant has read this message \
                       cannot be confirmed. Review what happened before you send it again.";
 
+const KILLED: &str = "The assistant was stopped while it started, perhaps for want of memory, or \
+                      because this program was updated meanwhile. Close other programs, or open \
+                      this one anew, and then send your message again.";
+
+/// Of an exarchate that is gone, or whose shells are.
+fn stopped(live: &Live) -> String {
+    format!(
+        "The assistant stopped, so this conversation cannot go on. Start a new one. (details in {})",
+        live.window.run()
+    )
+}
+
 fn uncertified(what: &str) -> String {
     format!("{what} could not be saved safely to disk, so the conversation has ended.")
 }
 
 enum Run {
-    Starting(Sender<Infallible>),
+    Starting(Box<Opening>),
+    /// What was before the window came is only drawn; with the folders as last told.
+    Drawing(Box<Live>, Vec<TenureDto>),
     Live(Box<Live>),
     Over,
 }
 
-/// The window is declared before `_stay`, whose loss lets the host end.
 struct Live {
     window: Window,
-    root: AgentId,
-    run_dir: OwnDir,
-    product: &'static Product,
-    mode: RuntimeMode,
     picture: Picture,
-    _stay: Sender<Infallible>,
+}
+
+impl Run {
+    fn window(&mut self) -> Option<&mut Live> {
+        match self {
+            Self::Drawing(live, _) | Self::Live(live) => Some(live),
+            Self::Starting(_) | Self::Over => None,
+        }
+    }
 }
 
 pub(super) struct Page<P> {
     publish: P,
+    product: &'static Product,
+    mode: RuntimeMode,
     run: Run,
     ending: Option<End>,
-    /// The host has said its last word.
-    over: bool,
     held: Vec<Ask>,
     /// Changes are answered in the order asked.
     requests: VecDeque<(RequestId, FolderChange)>,
@@ -79,12 +95,13 @@ pub(super) struct Page<P> {
 }
 
 impl<P: FnMut(ConversationUpdate)> Page<P> {
-    pub(super) fn new(publish: P, stay: Sender<Infallible>) -> Self {
+    pub(super) fn new(publish: P, product: &'static Product, mode: RuntimeMode) -> Self {
         Self {
             publish,
-            run: Run::Starting(stay),
+            product,
+            mode,
+            run: Run::Over,
             ending: None,
-            over: false,
             held: Vec::new(),
             requests: VecDeque::new(),
             due: None,
@@ -96,15 +113,21 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    /// Until the host's last word.
+    pub(super) fn begin(&mut self, begun: Result<Opening, String>) {
+        match begun {
+            Ok(opening) => self.run = Run::Starting(Box::new(opening)),
+            Err(why) => self.unbegun(why),
+        }
+    }
+
+    /// Until the exarchate's last word.
     pub(super) fn run(&mut self, heard: &Receiver<Heard>) -> End {
         loop {
-            if self.over
-                && let Some(end) = self.ending
-            {
+            if let (Run::Over, Some(end)) = (&self.run, self.ending) {
                 return end;
             }
             self.take_in(heard);
+            self.greeted();
             self.news();
             self.show_queue();
         }
@@ -121,7 +144,6 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         for heard in first.into_iter().chain(heard.try_iter()) {
             match heard {
                 Heard::Ask(ask) => self.ask(ask),
-                Heard::Done(done) => self.done(done),
                 Heard::News => {}
             }
         }
@@ -155,7 +177,9 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             return;
         }
         match ask {
-            Ask::Say(_) | Ask::Change(..) if matches!(self.run, Run::Starting(_)) => {
+            Ask::Say(_) | Ask::Change(..) | Ask::Accounts(_)
+                if !matches!(self.run, Run::Live(_)) =>
+            {
                 self.held.push(ask);
             }
             Ask::Say(text) => self.message(text),
@@ -163,7 +187,12 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             Ask::Recall => self.recall(),
             Ask::Stop(job) => self.stop(job),
             Ask::Rewind(turn) => self.rewind(turn),
-            Ask::Model(pick) => self.model(&pick),
+            Ask::Model(named) => self.model(named),
+            Ask::Accounts(gone) => {
+                if let Run::Live(live) = &mut self.run {
+                    live.window.accounts(gone);
+                }
+            }
             Ask::End => self.end(End::Wished),
         }
     }
@@ -172,23 +201,23 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let Run::Live(live) = &mut self.run else {
             return;
         };
-        if live.window.rewinding(live.root) {
+        if live.window.rewinding(ROOT) {
             self.back(vec![text], Some(REWINDING));
         } else {
-            live.window.post(live.root, text);
+            live.window.post(ROOT, text);
         }
     }
 
     fn change(&mut self, request: RequestId, change: FolderChange) {
         if let Run::Live(live) = &mut self.run {
             self.requests.push_back((request, change.clone()));
-            live.window.folder(live.root, change.into());
+            live.window.folder(ROOT, change.into());
         }
     }
 
     fn recall(&mut self) {
         if let Run::Live(live) = &mut self.run {
-            live.window.recall(live.root);
+            live.window.recall(ROOT);
         }
         self.take_back();
     }
@@ -198,27 +227,27 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let Run::Live(live) = &mut self.run else {
             return;
         };
-        if live.window.seen().job(live.root) == Some(job.into()) {
-            live.window.stop(live.root);
+        if live.window.seen().job(ROOT) == Some(job.into()) {
+            live.window.stop(ROOT);
         }
     }
 
     fn rewind(&mut self, turn: u64) {
         let refused = match &mut self.run {
-            Run::Live(live) if !live.window.waiting(live.root).is_empty() => WAITING,
-            Run::Live(live) if !live.window.seen().at_rest(live.root) => WORKING,
+            Run::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
+            Run::Live(live) if !live.window.seen().at_rest(ROOT) => WORKING,
             Run::Live(live) => {
-                return live.window.rewrite(live.root, Rewrite::Rewind(turn));
+                return live.window.rewrite(ROOT, Rewrite::Rewind(turn));
             }
-            Run::Starting(_) | Run::Over => STARTING,
+            _ => STARTING,
         };
         self.back(Vec::new(), Some(refused));
     }
 
-    fn model(&mut self, pick: &Pick) {
+    fn model(&mut self, named: Named) {
         match &mut self.run {
-            Run::Live(live) => live.window.model(live.root, pick),
-            Run::Starting(_) | Run::Over => self.back(Vec::new(), Some(UNREADY)),
+            Run::Live(live) => live.window.model(ROOT, named),
+            _ => self.back(Vec::new(), Some(UNREADY)),
         }
     }
 
@@ -231,52 +260,71 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         self.back(texts, None);
     }
 
-    fn done(&mut self, done: Done) {
-        match done {
-            Done::Begun(begun) => self.begun(*begun),
-            Done::Over(ended) => self.over(ended),
+    /// Open the window, once there is one.
+    fn greeted(&mut self) {
+        let opening = match mem::replace(&mut self.run, Run::Over) {
+            Run::Starting(opening) => opening,
+            other => return self.run = other,
+        };
+        match opening.poll() {
+            Err(opening) => self.run = Run::Starting(opening),
+            Ok(Ok(window)) => {
+                let picture = Picture::new(ROOT);
+                self.run = Run::Drawing(Box::new(Live { window, picture }), Vec::new());
+            }
+            // Its program went without a word.
+            Ok(Err(why)) if why.kind() == io::ErrorKind::InvalidData => {
+                self.unbegun(KILLED.into());
+            }
+            Ok(Err(why)) => self.unbegun(why.to_string()),
         }
     }
 
-    fn begun(&mut self, begun: Begun) {
-        let Run::Starting(stay) = mem::replace(&mut self.run, Run::Over) else {
-            return;
+    fn unbegun(&mut self, why: String) {
+        self.fail(why);
+        self.leave(true);
+    }
+
+    /// Say what there is now, and then what was asked meanwhile.
+    fn caught_up(&mut self) {
+        let (mut live, tenures) = match mem::replace(&mut self.run, Run::Over) {
+            Run::Drawing(live, tenures) if self.ending.is_none() && live.window.caught_up() => {
+                (live, tenures)
+            }
+            other => return self.run = other,
         };
-        let Begun {
-            window,
-            root,
-            run_dir,
-            opening,
-            product,
-            mode,
-        } = begun;
-        let live = Live {
-            window,
-            root,
-            run_dir,
-            product,
-            mode,
-            picture: Picture::new(root),
-            _stay: stay,
-        };
-        // One ended while it started is dropped here, for the host waits for its window.
-        if self.ending.is_none() {
-            self.run = Run::Live(Box::new(live));
-            self.say(ConversationUpdate::Opening { opening });
-            // Words in a row are one prompt.
-            let mut asks = Vec::new();
-            for ask in mem::take(&mut self.held) {
-                match (asks.last_mut(), ask) {
-                    (Some(Ask::Say(words)), Ask::Say(more)) => {
-                        words.push('\n');
-                        words.push_str(&more);
-                    }
-                    (_, ask) => asks.push(ask),
+        let (seen, line) = (live.window.seen(), live.window.seen().written().commit);
+        let opening = seen.selected(ROOT).expect("a root has a model").into();
+        let job = seen
+            .job(ROOT)
+            .map(|job| ConversationUpdate::JobBegan { job: job.into() });
+        let said = [
+            ConversationUpdate::Opening { opening },
+            ConversationUpdate::Folders { tenures },
+        ];
+        live.window.sync(line);
+        self.due = Some((
+            line,
+            said.into_iter().chain(job).collect(),
+            uncertified("The conversation's record"),
+        ));
+        self.run = Run::Live(live);
+        // An account that is gone is not to have the first words.
+        self.held
+            .sort_by_key(|ask| !matches!(ask, Ask::Accounts(_)));
+        // Words in a row are one prompt.
+        let mut asks = Vec::new();
+        for ask in mem::take(&mut self.held) {
+            match (asks.last_mut(), ask) {
+                (Some(Ask::Say(words)), Ask::Say(more)) => {
+                    words.push('\n');
+                    words.push_str(&more);
                 }
+                (_, ask) => asks.push(ask),
             }
-            for ask in asks {
-                self.ask(ask);
-            }
+        }
+        for ask in asks {
+            self.ask(ask);
         }
     }
 
@@ -291,26 +339,10 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    fn over(&mut self, ended: Result<(), String>) {
-        self.over = true;
-        if ended.is_err() {
-            self.ending = Some(End::Failed);
-        }
-        // With no end asked for, only a stopped start ends so.
-        let _ = self.ending.get_or_insert(End::Wished);
-        self.leave(true);
-        if let Err(message) = ended {
-            self.events.push(DesktopEvent::Failure { message });
-        }
-        self.flush();
-    }
-
     /// The messages not yet taken up, oldest first.
-    fn waiting(&self) -> Vec<String> {
-        let mut messages = match &self.run {
-            Run::Live(live) => live.window.waiting(live.root),
-            Run::Starting(_) | Run::Over => Vec::new(),
-        };
+    fn waiting(&mut self) -> Vec<String> {
+        let live = self.run.window();
+        let mut messages = live.map_or_default(|live| live.window.waiting(ROOT));
         messages.extend(self.held.iter().filter_map(|held| match held {
             Ask::Say(text) => Some(text.clone()),
             _ => None,
@@ -329,10 +361,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     /// The next news. What follows a line that is due waits for its certificate, or the last news.
     fn next(&mut self) -> Option<News> {
         loop {
-            let Run::Live(live) = &mut self.run else {
-                return None;
-            };
-            let window = &mut live.window;
+            let window = &mut self.run.window()?.window;
             if let Some((_, due, _)) = self.due.take_if(|(line, ..)| window.certified(*line)) {
                 self.tell(due);
                 continue;
@@ -358,6 +387,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             && let Some(news) = self.next()
         {
             self.hear(news);
+            self.caught_up();
             heard += 1;
         }
         self.more = heard == BATCH;
@@ -374,17 +404,24 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     fn hear(&mut self, news: News) {
-        let Run::Live(live) = &mut self.run else {
+        let Some(live) = self.run.window() else {
             return;
         };
+        let gone =
+            |live: &Live| (live.window.present(ROOT)).is_some_and(|now| now.vitals.gone.is_some());
         match news {
             News::Born(agent) => live.picture.born(agent),
             News::Slice(commit) => self.slice(&commit),
             News::Back { texts, lost, .. } => self.back(texts, lost.then_some(UNREAD)),
             News::Declined { why, back, .. } => {
-                let finished = back.is_some() && !live.window.lives(live.root);
+                let finished = back.is_some() && !live.window.lives(ROOT);
                 let why = if finished { FINISHED } else { &why };
                 self.back(back.into_iter().collect(), Some(why));
+            }
+            // Of the end, with which it is not over yet.
+            News::Trouble(message) if gone(live) => {
+                self.events.push(DesktopEvent::Failure { message });
+                self.ending = Some(End::Failed);
             }
             News::Fault(_, message) | News::Trouble(message) => {
                 let event = Event::error(&message);
@@ -401,7 +438,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 self.end(End::Unexplained);
                 self.leave(true);
             }
-            News::Lost(why) => {
+            News::Lost(_) => {
+                let why = stopped(live);
                 self.fail(why);
                 self.leave(false);
             }
@@ -409,8 +447,18 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     fn slice(&mut self, commit: &Commit) {
-        let Run::Live(live) = &mut self.run else {
-            return;
+        let live = match &mut self.run {
+            Run::Live(live) => live,
+            Run::Drawing(live, folders) => {
+                self.events.extend(live.picture.slice(commit));
+                for row in commit.records() {
+                    if let Record::Control(Control::Briefed(brief)) = row.value() {
+                        *folders = tenures(brief, self.mode);
+                    }
+                }
+                return;
+            }
+            Run::Starting(_) | Run::Over => return,
         };
         let drawn = live.picture.slice(commit);
         let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
@@ -418,11 +466,11 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             match row.value() {
                 // The outcome of the change says it, and the run must not end before that.
                 Record::Forensic(Forensic::TeardownFailed { .. })
-                    if commit.agent() == live.root && !self.requests.is_empty() => {}
+                    if commit.agent() == ROOT && !self.requests.is_empty() => {}
                 Record::Forensic(Forensic::TeardownFailed { failure }) => {
                     failed = Some(failure.clone());
                 }
-                _ if commit.agent() != live.root => {}
+                _ if commit.agent() != ROOT => {}
                 // Behind a settlement that is not certified it is not told.
                 Record::Control(Control::JobOpened) if self.due.is_none() => {
                     let job = exarch::record::JobId::from(commit.number()).into();
@@ -434,7 +482,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                     due = Some((said, uncertified("The job's record")));
                 }
                 Record::Control(Control::Briefed(brief)) => {
-                    let tenures = tenures(brief, live.mode);
+                    let tenures = tenures(brief, self.mode);
                     let mut said = vec![ConversationUpdate::Folders { tenures }];
                     let mut what = String::from("The record of the shared folders");
                     if let Some(outcome) = &brief.outcome {
@@ -444,17 +492,17 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                         }
                         said.push(ConversationUpdate::FolderChanged {
                             request,
-                            outcome: FolderOutcome::of(outcome, brief, live.product, live.mode),
+                            outcome: FolderOutcome::of(outcome, brief, self.product, self.mode),
                         });
                     }
                     due = Some((said, uncertified(&what)));
                 }
                 Record::Control(Control::ModelChanged { selected }) => {
-                    let opening = Opening::from(selected);
+                    let opening = selected.into();
                     updates.push(ConversationUpdate::ModelChanged { opening });
                 }
-                Record::Forensic(Forensic::EngineDisconnected { cause }) => {
-                    failed = Some(EngineLost::running(cause, &live.run_dir).to_string());
+                Record::Forensic(Forensic::EngineDisconnected { .. }) => {
+                    failed = Some(stopped(live));
                 }
                 _ => {}
             }
@@ -479,27 +527,29 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         self.end(End::Failed);
     }
 
-    /// End the run; its window is heard out, for words may still come back.
+    /// End the exarchate; its window is heard out, for words may still come back. One that has not
+    /// greeted is given up.
     fn end(&mut self, how: End) {
         if self.ending.is_some() {
             return;
         }
-        // What the run never had comes back at once.
+        // What the exarchate never had comes back at once.
         self.take_back();
         self.ending = Some(how);
-        if let Run::Live(live) = &mut self.run {
-            live.window.quit();
+        match self.run.window() {
+            Some(live) => live.window.quit(),
+            None => self.run = Run::Over,
         }
     }
 
-    /// Drop the window and `_stay`, so that the host may end, and give back what still
-    /// waits. If the window was not `heard_out`, the agent may have read any of it. What was taken
-    /// back and never certified goes last, so that it stands first in the composer.
+    /// Drop the window, and give back what still waits. If it was not `heard_out`, the agent may
+    /// have read any of it. What was taken back and never certified goes last, so that it stands
+    /// first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {
         let mut waiting = self.waiting();
         self.held.clear();
         let mut unsure = match mem::replace(&mut self.run, Run::Over) {
-            Run::Live(live) => live.window.into_uncertified(),
+            Run::Drawing(live, _) | Run::Live(live) => live.window.into_uncertified(),
             Run::Starting(_) | Run::Over => Vec::new(),
         };
         if !heard_out {

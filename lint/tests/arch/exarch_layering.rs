@@ -3,7 +3,7 @@
 
 use ral_lint::{Graph, assert_layered, crate_graph, workspace_root};
 
-const LAYERED: [(&str, &str); 23] = [
+const LAYERED: [(&str, &str); 24] = [
     ("provider", "record"),
     ("record", "bus"),
     ("record", "schedule"),
@@ -22,7 +22,8 @@ const LAYERED: [(&str, &str); 23] = [
     ("port", "headless"),
     ("host", "vm"),
     ("port", "vm"),
-    ("vm", "ground"),
+    ("vm", "house"),
+    ("house", "ground"),
     ("provider", "window"),
     ("record", "window"),
     ("port", "window"),
@@ -48,6 +49,7 @@ fn frontends_reach_agents_through_the_port() {
         ("headless", &["agent", "bus", "host"][..]),
         ("vm", &["agent", "bus"][..]),
         ("ground", &["agent", "bus"][..]),
+        ("house", &["agent", "bus", "host", "port"][..]),
     ] {
         for d in forbidden {
             if let Some(at) = graph[m].get(*d) {
@@ -57,10 +59,12 @@ fn frontends_reach_agents_through_the_port() {
         }
     }
     for (m, deps) in &graph {
-        if !matches!(m.as_str(), "lib" | "ground")
+        if !matches!(m.as_str(), "lib" | "ground" | "house")
             && let Some(at) = deps.get("vm")
         {
-            panic!("module `{m}` depends on `vm` at {at}, but only `lib` and `ground` may");
+            panic!(
+                "module `{m}` depends on `vm` at {at}, but only `lib`, `ground` and `house` may"
+            );
         }
     }
 }

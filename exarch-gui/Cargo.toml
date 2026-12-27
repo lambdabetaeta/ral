@@ -31,12 +31,11 @@ tauri = { workspace = true, optional = true }
 tauri-plugin-dialog = { workspace = true, optional = true }
 
 [dependencies]
-desktop    = { path = "../desktop" }
-exarch     = { path = "../exarch" }
-ral-core   = { path = "../core" }
-vm-manager = { path = "../vm-manager" }
+desktop = { path = "../desktop" }
+exarch = { path = "../exarch" }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 ral-core = { path = "../core", features = ["test-util"] }
 exarch = { path = "../exarch", features = ["test-util"] }

@@ -5,16 +5,7 @@ fn main() -> std::process::ExitCode {
     // A helper or sandbox re-exec child is served and exits here, never
     // reaching the CLI; `ral`'s `main` opens the same way.
     exarch::exit_if_re_exec_child();
-    let code = match exarch::run() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(e) => {
-            ral_core::errln!("{e}");
-            std::process::ExitCode::from(1)
-        }
-    };
-    // A no-op off Windows, where it reverts this session's grant ACEs.
-    ral_core::authority::sandbox::teardown_session();
-    code
+    exarch::run(&exarch::house::HOUSE).into()
 }
 
 // This target's test binary never runs the `main` above, so the ctor makes

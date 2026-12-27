@@ -25,7 +25,7 @@ pub(crate) fn open_url(
     url: String,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let link = link_to_follow(&url, product.name)?;
+    let link = link_to_follow(&url, product.house.name)?;
     app.opener()
         .open_url(link.as_str(), None::<&str>)
         .map_err(|e| format!("Could not open {url}: {e}"))

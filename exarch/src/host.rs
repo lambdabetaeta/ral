@@ -1,22 +1,25 @@
 //! The fleet's owner: launch the human's children, carry their signals, and join them.
 
 use crate::agent::fleet::Fleet;
-pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 #[cfg(feature = "vm")]
 pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
-pub use crate::agent::{
-    EngineLost, Ground, LaunchConfig, LaunchEngine, LocationError, ReapRefusal, Rebind,
-    RebindOutcome, SPAWN_FUEL,
-};
-use crate::bus::{AgentAddress, BusReceiver, FleetBus, Run};
+#[cfg(feature = "vm")]
+pub use crate::agent::{EngineLost, Ground, LocationError, ReapRefusal, Rebind, RebindOutcome};
+pub use crate::agent::{LaunchConfig, LaunchEngine};
+#[cfg(any(test, feature = "test-util"))]
+use crate::bus::AgentAddress;
+use crate::bus::{BusReceiver, FleetBus, Run};
 use crate::port::Port;
-use crate::provider::{Bureau, Provider};
+#[cfg(any(test, feature = "test-util"))]
+use crate::provider::Bureau;
+use crate::provider::Provider;
 pub use crate::record::Stage;
 use crate::record::{
     AgentId, Brief, Decision, Draft, Line, LocalControl, NonEmpty, PostId, Resumed, SeedKind,
     recover::{self, Recovered, Unwritten},
 };
+#[cfg(any(test, feature = "test-util"))]
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause, Scope};
 use ral_core::protocol::RecordedGrants;
@@ -82,6 +85,7 @@ impl Host {
     }
 
     /// Every child the human adopted, in birth order, joined or not.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn children(&self) -> Vec<AgentId> {
         self.fleet
             .human
@@ -91,6 +95,7 @@ impl Host {
             .collect()
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bureau(&self) -> &Arc<Bureau> {
         &self.fleet.launch.policy.bureau
     }
@@ -103,6 +108,7 @@ impl Host {
         Port::new(Arc::clone(&self.fleet.log))
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn run_dir(&self) -> &OwnDir {
         self.fleet.launch.run_dir()
     }

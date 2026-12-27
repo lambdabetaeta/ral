@@ -103,7 +103,7 @@ impl Scratch {
     ///
     /// # Errors
     /// If the cache, scratch, binding or their locks cannot be prepared.
-    pub fn found(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
+    pub(crate) fn found(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
         let root = cache(app)?.make_dir(BINDING)?;
         let (scratch, stem) = {
             let _namespace = lock_namespace(&root)?;
@@ -120,12 +120,13 @@ impl Scratch {
         Ok(scratch)
     }
 
+    #[cfg(test)]
     /// Validate the bound scratch and make a fresh directory at the same spelling.
     ///
     /// # Errors
     /// If the binding is invalid, the scratch is in use, or the old directory
     /// cannot be retired.
-    pub fn resumed(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
+    pub(crate) fn resumed(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
         Self::check_resume(app, run)?.open(lock)
     }
 

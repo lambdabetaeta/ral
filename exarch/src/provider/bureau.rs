@@ -101,15 +101,16 @@ impl Pick {
 /// What of a [`Pick`] crosses to the run, which finds the account.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Named {
-    pub(crate) account: String,
-    pub(crate) model: String,
-    pub(crate) via: Option<Via>,
-    pub(crate) tuning: Tuning,
+pub struct Named {
+    /// Its id.
+    pub account: String,
+    pub model: String,
+    pub via: Option<Via>,
+    pub tuning: Tuning,
 }
 
 impl Named {
-    pub(crate) fn of(pick: &Pick) -> Self {
+    pub fn of(pick: &Pick) -> Self {
         let Choice {
             account,
             model,

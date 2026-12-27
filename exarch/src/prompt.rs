@@ -72,7 +72,7 @@ pub fn assemble_workspace(
     stack: &GrantStack,
     baseline: &Baseline,
     cwd: &CwdPath,
-    folders: &[(&Path, bool)],
+    folders: &[(PathBuf, bool)],
     interactive: bool,
     edit: EditScheme,
 ) -> Result<String, String> {
@@ -82,7 +82,7 @@ pub fn assemble_workspace(
     let roots: Vec<&Path> = if folders.is_empty() {
         vec![cwd.as_path()]
     } else {
-        folders.iter().map(|(path, _)| *path).collect()
+        folders.iter().map(|(path, _)| path.as_path()).collect()
     };
     let workspace = read_agents(&roots, &reader)?;
     let skills = skill::discover_metadata(&skill::roots(cwd.as_path()), &mut reader);
@@ -688,7 +688,7 @@ mod tests {
             &GrantStack::default(),
             &Baseline::default(),
             &cwd,
-            &[(dir_ro.as_path(), true)],
+            &[(dir_ro.clone(), true)],
             true,
             EditScheme::Hash,
         )

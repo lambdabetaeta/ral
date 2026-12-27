@@ -15,7 +15,9 @@ use crate::host::{
     Dialled, Engine, EngineLost, Factory, Host, LaunchEngine, LocationError, ReapRefusal, Reaper,
     undialled,
 };
-use crate::record::{AgentId, Proof, Setting, SharedFolder};
+#[cfg(test)]
+use crate::record::AgentId;
+use crate::record::{Proof, Setting, SharedFolder};
 use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
@@ -29,8 +31,10 @@ use ral_core::environ::EnvVars;
 use ral_core::own::OwnDir;
 use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, to_text, walk_dir, whereabouts};
 use ral_core::process::Scope;
+#[cfg(any(test, feature = "test-util"))]
+use ral_core::protocol::EngineSpec;
 use ral_core::protocol::channel::{Liveness, WireStream};
-use ral_core::protocol::{EngineSpec, FreshSession, Origin};
+use ral_core::protocol::{FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
     BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Hypervisor, MAX_FOLDERS,
@@ -308,7 +312,7 @@ pub fn room_for(count: usize) -> Result<(), String> {
 }
 
 /// The folders a session opens with, in `chosen` order: each admitted by `admit`, clear of those
-/// before it, named apart from them, and read-only where chosen so or wherever `read_only`.
+/// before it, named apart from them, and read-only where chosen so.
 ///
 /// # Errors
 /// Refuses more than a machine shares, and the first folder `admit` or [`Folder::clear_of`]
@@ -316,16 +320,15 @@ pub fn room_for(count: usize) -> Result<(), String> {
 pub fn opening_folders<'a>(
     chosen: impl IntoIterator<Item = (&'a Path, bool), IntoIter: ExactSizeIterator>,
     admit: impl Fn(&Path) -> Result<Folder, String>,
-    read_only: bool,
 ) -> Result<Vec<Tenure>, String> {
     let chosen = chosen.into_iter();
     room_for(chosen.len())?;
     let mut admitted: Vec<Tenure> = Vec::with_capacity(chosen.len());
-    for (path, chosen_read_only) in chosen {
+    for (path, read_only) in chosen {
         let folder = admit(path)?;
         folder.clear_of(admitted.iter().map(|a| (&a.name, &a.folder)))?;
         let name = folder.mint(&admitted.iter().map(|a| &a.name).collect::<Vec<_>>());
-        admitted.push(Tenure::new(name, folder, chosen_read_only || read_only));
+        admitted.push(Tenure::new(name, folder, read_only));
     }
     Ok(admitted)
 }
@@ -554,6 +557,7 @@ fn factory_backend(backend: DialBackend) -> FactoryBackend {
 }
 
 /// A root engine's fresh attach parameters, with its ceiling for the guest to resolve.
+#[cfg(any(test, feature = "test-util"))]
 #[must_use]
 pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
     (
@@ -639,18 +643,23 @@ impl Guest {
     /// exarchate with its mounts and its engine.
     ///
     /// # Errors
-    /// Fails if the control prologue, shares or root cannot be
+    /// Fails if `stop` came first, or the control prologue, shares or root cannot be
     /// set up. Also reports any failures while shutting the machine down.
     pub fn start<T>(
+        stop: &Scope,
         (booted, net): (Booted, Gate),
         ceiling: Grant,
         shared: &Shared,
         begin: impl FnOnce(Mounts, LaunchEngine) -> std::io::Result<(Host, T)>,
     ) -> Result<(Self, T), String> {
         let Booted { machine, control } = booted;
-        let (control, first_serial) = match read_prologue(WireStream::from(control)) {
+        let ready = read_prologue(WireStream::from(control)).map_err(|why| why.to_string());
+        // A boot cannot be stopped, but what follows it shares the folders.
+        let stopped = |_| "stopped while the machine started; nothing was shared".into();
+        let ready = ready.and_then(|pair| stop.poll().map(|()| pair).map_err(stopped));
+        let (control, first_serial) = match ready {
             Ok(pair) => pair,
-            Err(why) => return Err(amid(why.to_string(), finish(machine, &net))),
+            Err(why) => return Err(amid(why, finish(machine, &net))),
         };
         let factory = MachineFactory::new(machine);
         let mounts = Mounts(Arc::clone(&factory.machine));
@@ -677,6 +686,7 @@ impl Guest {
     }
 
     /// The session's one root agent.
+    #[cfg(test)]
     pub fn root(&self) -> AgentId {
         self.host.children()[0]
     }
@@ -687,25 +697,20 @@ impl Guest {
     }
 
     /// Shut down the host fleet, hypervisor, and network proxy in order, and then let go the run's
-    /// `lock`.
-    ///
-    /// # Errors
-    /// Returns every host, machine, and network shutdown failure, one per line.
+    /// `lock`; every failure of these is returned.
     ///
     /// # Panics
     /// Panics if internal teardown failed to release every factory reference.
-    pub fn end(self, lock: RunLock) -> Result<(), String> {
+    pub(crate) fn end(self, lock: RunLock) -> Vec<String> {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, shutdown, and net join.
         let mut failures = host.end();
         failures.extend(finish_guest(factory, &net));
-        if failures.is_empty() {
-            Ok(())
-        } else {
+        if !failures.is_empty() {
             // The machine may still reach the folders, for as long as this process lives.
             std::mem::forget(lock);
-            Err(failures.join("\n"))
         }
+        failures
     }
 }
 
@@ -793,6 +798,7 @@ fn capture(run_dir: &OwnDir, why: &str, console: &GuestConsole) -> Option<()> {
 mod tests {
     use super::*;
     use guest_abi::init::{read_request, write_answer};
+    use ral_core::process::{RootCause, SessionScope};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -825,6 +831,7 @@ mod tests {
         reap_requests: Arc<Mutex<Vec<Serial>>>,
         /// The guest's end of a tunnel, if any, which must outlast the machine.
         tunnel: Arc<Mutex<Option<GuestEnd>>>,
+        mounted: Arc<AtomicBool>,
         shutdown: Arc<AtomicBool>,
         /// Nothing answers its stop.
         stuck: Arc<AtomicBool>,
@@ -856,6 +863,7 @@ mod tests {
             vm_manager::GuestConsole::Unkept
         }
         fn mount(&mut self, _: &FolderName, _: &Share) -> Result<(), MountError> {
+            self.mounted.store(true, Ordering::SeqCst);
             Ok(())
         }
         fn unmount(&mut self, _: &FolderName, _: Survivors) -> Result<Withdrawn, UnmountError> {
@@ -940,7 +948,7 @@ mod tests {
         assert!(port.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
         let lock = RunLock::try_acquire(&run_dir).expect("the run's lock");
-        assert_eq!(guest.end(lock).is_err(), stuck);
+        assert_eq!(!guest.end(lock).is_empty(), stuck);
         assert_eq!(port.selected(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
@@ -994,28 +1002,37 @@ mod tests {
     }
 
     /// A start whose control wire closes after its prologue releases the factory
-    /// and ends the machine.
+    /// and ends the machine, and one given up meanwhile shares nothing with it.
     #[test]
     fn start_failure_shuts_down_the_booted_machine() {
         let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
-        let machine = FakeMachine::default();
-        let (mut control_peer, control) = local_pair().expect("control wire");
-        Serial(0)
-            .write_prologue(&mut control_peer)
-            .expect("control prologue");
-        drop(control_peer);
-        let booted = Booted {
-            machine: Box::new(machine.clone()),
-            control,
-        };
-        let started = Guest::start(
-            (booted, Gate::new(net_config(&run_dir))),
-            Grant::default(),
-            &Shared::new(),
-            |_, _| Err::<(_, ()), _>(std::io::Error::other("no log")),
-        );
-        assert!(started.is_err());
-        assert!(machine.shutdown.load(Ordering::SeqCst));
+        let shared = shared_of(&[Tenure::for_test(run_dir.path())]);
+        for given_up in [false, true] {
+            let machine = FakeMachine::default();
+            let (mut control_peer, control) = local_pair().expect("control wire");
+            Serial(0)
+                .write_prologue(&mut control_peer)
+                .expect("control prologue");
+            drop(control_peer);
+            let booted = Booted {
+                machine: Box::new(machine.clone()),
+                control,
+            };
+            let stop = SessionScope::default();
+            if given_up {
+                stop.cancel(RootCause::Cancelled);
+            }
+            let started = Guest::start(
+                &stop,
+                (booted, Gate::new(net_config(&run_dir))),
+                Grant::default(),
+                &shared,
+                |_, _| Err::<(_, ()), _>(std::io::Error::other("no log")),
+            );
+            assert!(started.is_err());
+            assert_eq!(machine.mounted.load(Ordering::SeqCst), !given_up);
+            assert!(machine.shutdown.load(Ordering::SeqCst));
+        }
     }
 
     #[test]
@@ -1151,7 +1168,7 @@ mod tests {
         assert_eq!(long.mint(&[]).as_str(), "\u{e9}".repeat(100));
     }
 
-    /// Opening folders are named apart in order, forced read-only on demand, and refused past the
+    /// Opening folders are named apart in order, and refused past the
     /// machine's limit or where one meets another.
     #[test]
     fn opening_folders_are_admitted_in_order() {
@@ -1164,25 +1181,19 @@ mod tests {
             std::fs::create_dir_all(at).expect("fixture folder");
         }
         let chosen = [(one.as_path(), false), (two.as_path(), true)];
-        let opened = opening_folders(chosen, Folder::admit, false).expect("two folders");
+        let opened = opening_folders(chosen, Folder::admit).expect("two folders");
         let named: Vec<_> = opened
             .iter()
             .map(|tenure| (tenure.name.as_str(), tenure.read_only))
             .collect();
         assert_eq!(named, [("Work", false), ("Work 2", true)]);
-        let forced = opening_folders(chosen, Folder::admit, true).expect("two folders");
-        assert!(forced.iter().all(|tenure| tenure.read_only));
 
-        let why = opening_folders(
-            [(one.as_path(), false), (dir.path(), false)],
-            Folder::admit,
-            false,
-        )
-        .expect_err("a folder holding another");
+        let why = opening_folders([(one.as_path(), false), (dir.path(), false)], Folder::admit)
+            .expect_err("a folder holding another");
         assert!(why.contains("holds"), "{why}");
         let many = vec![(one.as_path(), false); MAX_FOLDERS + 1];
-        let why = opening_folders(many, |_| panic!("refused before admission"), false)
-            .expect_err("too many");
+        let why =
+            opening_folders(many, |_| panic!("refused before admission")).expect_err("too many");
         assert!(why.starts_with("Nothing was shared"), "{why}");
     }
 

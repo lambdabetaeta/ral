@@ -66,6 +66,7 @@ fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -
             system_size: 0,
             system_files: &[],
             sandbox: &Sandbox::for_test("dangerous"),
+            folder: host.run_dir().path(),
             at: None,
         },
         Some(Provider::scripted("test-model", Script::new()).selected()),

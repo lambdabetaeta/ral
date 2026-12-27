@@ -1,7 +1,7 @@
 //! An exarchate in a process of its own: this binary again with `--serve`, whose stdin and stdout
 //! are the founder's window.
 
-use super::{Ends, News, Window};
+use super::{Ends, News, Opening, Window};
 use crate::app::STDOUT_LOG;
 use crate::boot;
 use crate::failure::one_line;
@@ -15,10 +15,12 @@ use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
 use ral_core::path::open_discard;
 use ral_core::process::{RootCause, SessionScope};
+use ral_core::sync::LockExt as _;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 
 /// What the founder hears: the child's stdout.
 struct Founded {
@@ -43,7 +45,7 @@ pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<E
     let exe = pinned.map_or_else(std::env::current_exe, |pinned| Ok(pinned.to_owned()))?;
     let mut command = site!(Silent::Start, Command::new(exe));
     command
-        .arg("--serve")
+        .arg(crate::SERVE)
         .args(flags)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
@@ -85,6 +87,20 @@ fn keep_to_ourselves() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Begin an exarchate by `flags` in a process of its own, whose failure to begin comes with
+/// [`Opening::poll`]; for the rest as [`Opening::on`].
+///
+/// # Errors
+/// This program cannot be started again.
+pub fn begin(
+    flags: &[OsString],
+    store: &Mutex<CredentialStore>,
+    notify: impl Fn() + Send + 'static,
+) -> io::Result<Opening> {
+    let ends = found(flags, &store.lock_ignore_poison())?;
+    Opening::on(ends, notify)
 }
 
 /// The first window on an exarchate founded by `flags`. A signal ends the wait for its greeting.

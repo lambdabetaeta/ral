@@ -173,8 +173,9 @@ fn a_root_on_another_machine_is_not_rebound() {
 #[test]
 fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
     use crate::bus::{Command, Deed, Read};
-    use crate::ground::{IN_MACHINES, Place, Shares, share_again};
+    use crate::ground::{Place, Shares, share_again};
     use crate::host::Ground;
+    use crate::house::HOUSE;
     use crate::record::{Memory, Setting, SharedFolder};
     use crate::vm::{Folder, Mounts, Tenure, opening_folders};
     use std::sync::Mutex;
@@ -187,7 +188,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let ground = |tenures: Vec<Tenure>| {
         let mounts = Mounts::for_test(|_| Ok(()), |_, _| Ok(vm_manager::Withdrawn::Removed));
         let place = Place::Machine(mounts);
-        let shares = Shares::new(&IN_MACHINES, Some(Profile::Reasonable), place, tenures);
+        let shares = Shares::new(&HOUSE, Profile::Reasonable, place, tenures);
         Some(Mutex::new(Box::new(shares) as Box<dyn Ground>))
     };
     let config = |run: &OwnDir, tenures| LaunchConfig {
@@ -216,7 +217,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
 
     let run = OwnDir::for_test("machine-run").unwrap();
     let chosen = [(&*paths[0], false), (&*paths[1], false), (&*paths[2], true)];
-    let tenures = opening_folders(chosen, Folder::admit, false).unwrap();
+    let tenures = opening_folders(chosen, Folder::admit).unwrap();
     let grants = ral_core::protocol::RecordedGrants::default();
     let (host, _) = Host::start(
         config(&run, tenures),
@@ -268,7 +269,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         if gone {
             std::fs::rename(&paths[2], dir.path().join("moved")).unwrap();
         }
-        let (tenures, left) = share_again(&IN_MACHINES, had, false);
+        let (tenures, left) = share_again(&HOUSE, had, Profile::Reasonable, true);
         let kept = &kept[..tenures.len()];
         assert_eq!((kept.len(), left.len()), if gone { (1, 1) } else { (2, 0) });
         let options = ResumeOptions {
@@ -310,6 +311,6 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     // Where another folder is now, that is not shared.
     let tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
     std::os::unix::fs::symlink(dir.path().join("moved"), &paths[2]).unwrap();
-    let (_, left) = share_again(&IN_MACHINES, tree.replay.shared(), false);
+    let (_, left) = share_again(&HOUSE, tree.replay.shared(), Profile::Reasonable, true);
     assert!(left[0].contains("now leads to"), "{left:?}");
 }

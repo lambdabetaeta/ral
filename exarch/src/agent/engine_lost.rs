@@ -52,12 +52,14 @@ impl EngineLost {
         }
     }
 
+    #[cfg(any(test, feature = "vm"))]
     #[must_use]
     pub fn run_dir(&self) -> &OwnDir {
         &self.run_dir
     }
 
     /// The sentence, then the code and the engine's own account: for a log.
+    #[cfg(any(test, feature = "vm"))]
     #[must_use]
     pub fn logged(&self) -> String {
         format!("{self}\n\n({}) {}", self.cause.code(), self.cause)

@@ -29,6 +29,7 @@ pub(crate) mod spawn;
 pub(crate) mod testkit;
 pub(crate) mod tools;
 
+#[cfg(feature = "vm")]
 pub use crate::failure::{LocationError, ReapRefusal};
 #[cfg(test)]
 pub(crate) use arrival::Prompt;
@@ -38,7 +39,9 @@ pub use build::{LaunchConfig, LaunchEngine};
 pub(crate) use engine::Engine;
 pub use engine_lost::EngineLost;
 pub(crate) use factory::{Dialled, Factory, Reaper, undialled};
-pub use ground::{Ground, Rebind, RebindOutcome};
+#[cfg(feature = "vm")]
+pub use ground::Rebind;
+pub use ground::{Ground, RebindOutcome};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::fleet::Fleet;

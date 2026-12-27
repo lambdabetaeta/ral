@@ -2,37 +2,31 @@ mod admission;
 pub mod grant;
 pub mod prompt;
 
-use desktop::{House, Product, RuntimeMode, Runtimes};
+use desktop::Product;
+use exarch::house::House;
 use exarch::provider::identity::Login;
-use ral_core::egress::NetPolicy;
 use vm_manager::RootfsFlavor;
 
+const NAME: &str = "Synod";
+
 pub const PRODUCT: Product = Product {
-    name: "Synod",
-    tagline: "Work together in your folders.",
-    app: exarch::app::SYNOD,
-    config_file: "providers.ral",
-    config_label: "provider settings",
     house: House {
-        admit: |path| admission::admit_documents(path, "Synod"),
-        host_workspace: |_, shared, scratch| grant::host_stack(shared, scratch),
-        host_prompt: |_, _, _, cwd| prompt::assemble_host(cwd),
+        name: NAME,
+        app: exarch::app::SYNOD,
+        config_file: "providers.ral",
+        config_label: "provider settings",
+        rootfs: RootfsFlavor::Office,
+        only_in_machine: true,
+        admit: |path| admission::admit_documents(path, NAME),
+        workspace: Some(|_, folders, scratch| grant::host_stack(folders, scratch)),
+        takes_base: false,
+        vm_ceiling: |_| Ok(grant::vm_ceiling()),
+        net_policy: |_| exarch::net_policy::load(),
+        prompt: |here, _| here.map_or_else(prompt::assemble_vm, prompt::assemble_host),
     },
-    rootfs: RootfsFlavor::Office,
+    tagline: "Work together in your folders.",
     live_pages: true,
     mid_session_model_switch: false,
-    runtimes: Runtimes::Fixed(RuntimeMode::Vm),
     profiles: &[],
     logins: &[Login::Chatgpt],
-    vm_ceiling: |_| Ok(grant::vm_ceiling()),
-    net_policy: |opts| match opts.runtime {
-        RuntimeMode::Vm => exarch::net_policy::load(),
-        RuntimeMode::Host => Ok(NetPolicy::offline()),
-    },
-    vm_prompt: prompt::assemble_vm,
 };
-
-#[must_use]
-pub fn product() -> &'static Product {
-    &PRODUCT
-}

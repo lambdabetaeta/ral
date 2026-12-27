@@ -3,7 +3,10 @@
 
 pub(crate) mod attach;
 pub(crate) mod found;
+pub use found::begin;
 mod present;
+#[cfg(any(test, feature = "test-util"))]
+mod scripted;
 mod seen;
 mod send;
 pub(crate) mod serve;
@@ -11,26 +14,24 @@ pub(crate) mod socket;
 pub(crate) mod words;
 
 use crate::app::now_unix_ms;
-use crate::card::Card;
 use crate::failure::one_line;
-use crate::host::Host;
 pub use crate::port::{Read, Rewrite};
-use crate::provider::{Named, Pick};
+pub use crate::provider::Named;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token};
-use ral_core::own::OwnDir;
+#[cfg(any(test, feature = "test-util"))]
+pub use scripted::scripted;
 pub use seen::Seen;
 use send::Acts;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 pub use words::Vitals;
 use words::{About, Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, say, shape_of};
 
 /// One stream to a run: what it says, and where to speak.
-pub(crate) type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
+pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
 /// A new stream to the run.
 pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
 type Input = BufReader<Box<dyn io::Read + Send>>;
@@ -86,23 +87,23 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
     }
 }
 
-/// Say hello on a new stream, and read its greeting.
-fn connect(ends: Ends, window: Token) -> io::Result<(Input, Box<dyn Write + Send>, Greeting)> {
-    let (input, mut out) = ends;
+fn hello(out: &mut impl Write, window: Token) {
     let hello = Up::Hello {
         shape: SHAPE,
         window,
     };
     // A stream that is already gone says why when it is read.
-    let _ = say(&mut out, &hello).and_then(|()| out.flush());
-    let mut input = BufReader::new(input);
-    let line = next_line(&mut input)?.ok_or_else(|| {
+    let _ = say(out, &hello).and_then(|()| out.flush());
+}
+
+/// The greeting, as the first of the stream.
+fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
+    greeted(next_line(input)?.ok_or_else(|| {
         broken(
             "the exarchate ended the stream without a greeting: it ended or was killed first, \
                  perhaps for want of memory. `exarch list` says which ones live",
         )
-    })?;
-    Ok((input, out, greeted(line)?))
+    })?)
 }
 
 /// What a window has of one agent beyond its slices.
@@ -169,9 +170,11 @@ enum Stream {
     Lost(String),
 }
 
-/// Read the stream no faster than the window takes it.
+/// Read the stream, from its greeting on, no faster than the window takes it.
 fn read(mut input: Input, heard: SyncSender<io::Result<Heard>>, notify: impl Fn()) {
-    while let Some(next) = hear(&mut input).transpose() {
+    let greeting = greeting(&mut input).map(|greeting| Heard::Word(Down::Greeting(greeting)));
+    let rest = std::iter::from_fn(|| hear(&mut input).transpose());
+    for next in std::iter::once(greeting).chain(rest) {
         let failed = next.is_err();
         if heard.send(next).is_err() || failed {
             break;
@@ -183,6 +186,49 @@ fn read(mut input: Input, heard: SyncSender<io::Result<Heard>>, notify: impl Fn(
     notify();
 }
 
+/// A stream that is not greeted yet, and so no window. To drop it is to give up what it founds.
+pub struct Opening {
+    acts: Acts,
+    heard: Receiver<io::Result<Heard>>,
+}
+
+impl Opening {
+    /// Say hello on `ends`, and call `notify` whenever there is more to hear, the greeting first.
+    ///
+    /// # Errors
+    /// The system gives no thread or no random name.
+    pub fn on((input, mut out): Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let window = Token::mint()?;
+        hello(&mut out, window.clone());
+        let (sender, heard) = mpsc::sync_channel(16);
+        let input = BufReader::new(input);
+        // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
+        let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
+        let acts = Acts::new(window, Some(out));
+        Ok(Self { acts, heard })
+    }
+
+    /// The window, or why there is none; this again while neither is known.
+    ///
+    /// # Errors
+    /// It is not greeted yet.
+    pub fn poll(self: Box<Self>) -> Result<io::Result<Window>, Box<Self>> {
+        match self.heard.try_recv() {
+            Err(TryRecvError::Empty) => Err(self),
+            first => Ok(self.window(first.ok())),
+        }
+    }
+
+    fn window(self, first: Option<io::Result<Heard>>) -> io::Result<Window> {
+        match first.transpose()? {
+            Some(Heard::Word(Down::Greeting(greeting))) => {
+                Ok(Window::new(greeting, self.acts, Stream::Open(self.heard)))
+            }
+            _ => Err(broken("the exarchate did not begin with a greeting")),
+        }
+    }
+}
+
 impl Window {
     /// Say hello on a new stream, and read the greeting.
     ///
@@ -192,15 +238,11 @@ impl Window {
         Self::on(dial()?, || {})
     }
 
-    /// Say hello on `ends` and read the greeting, calling `notify` whenever there is more to hear.
+    /// Say hello on `ends` and wait for the greeting; for the rest as [`Opening::on`].
     pub(crate) fn on(ends: Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let window = Token::mint()?;
-        let (input, out, greeting) = connect(ends, window.clone())?;
-        let (sender, heard) = mpsc::sync_channel(16);
-        // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
-        let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
-        let acts = Acts::new(window, Some(out));
-        Ok(Self::new(greeting, acts, Stream::Open(heard)))
+        let opening = Opening::on(ends, notify)?;
+        let first = opening.heard.recv().ok();
+        opening.window(first)
     }
 
     /// A window before there is a run: it has seen nothing and hears nothing.
@@ -243,6 +285,11 @@ impl Window {
         self.seen
     }
 
+    /// The exarchate's own folder, which holds its log.
+    pub fn run(&self) -> &str {
+        &self.greeting.about.run
+    }
+
     pub(crate) fn about(&self) -> &About {
         &self.greeting.about
     }
@@ -278,7 +325,7 @@ impl Window {
     }
 
     /// Past where the log stood at the greeting, with all of that handed out.
-    pub(crate) fn caught_up(&self) -> bool {
+    pub fn caught_up(&self) -> bool {
         self.seen.written() >= self.greeting.written
             && self.news.is_empty()
             && self
@@ -323,8 +370,8 @@ impl Window {
         self.send(agent, Asking::Rewrite(rewrite));
     }
 
-    pub fn model(&mut self, agent: AgentId, pick: &Pick) {
-        self.send(agent, Asking::Model(Named::of(pick)));
+    pub fn model(&mut self, agent: AgentId, named: Named) {
+        self.send(agent, Asking::Model(named));
     }
 
     /// [`Control::Briefed`](crate::record::Control::Briefed) says what came of it.
@@ -399,7 +446,7 @@ impl Window {
     }
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
-    pub(crate) fn accounts(&mut self, gone: Option<String>) {
+    pub fn accounts(&mut self, gone: Option<String>) {
         let _ = self.acts.say(&Up::Accounts { gone });
     }
 
@@ -533,36 +580,6 @@ impl Window {
     }
 }
 
-/// A window on the run of `host`, for as long as `body` runs. A model switch
-/// that lands is saved in `project`.
-///
-/// `body` must drop it, or have it dropped, before it returns. `notify` is called by the window's
-/// reading thread whenever there is more to hear, and at the end.
-///
-/// # Errors
-/// The window cannot open.
-pub fn over(
-    host: &Host,
-    project: OwnDir,
-    notify: impl Fn() + Send + 'static,
-    body: impl FnOnce(Window),
-) -> io::Result<()> {
-    let about = About {
-        folder: String::new(),
-        run: ral_core::path::shown(host.run_dir().path()),
-        card: Card(Vec::new()),
-        resumed: host.resumed().clone(),
-        alone: None,
-    };
-    // A host with windows of its own keeps its accounts itself.
-    let reread: serve::Reread = Arc::new(|_| crate::wallet::Unread::new());
-    let bureau = Arc::clone(host.bureau());
-    let hub = serve::Hub::new(host.port(), bureau, about, Ok(project), reread);
-    hub.host(host.feed(), |dial| {
-        dial().and_then(|ends| Window::on(ends, notify)).map(body)
-    })
-}
-
 /// `agent`'s slices up to line `line`, over a stream of their own; the line is
 /// certified when this returns.
 ///
@@ -574,7 +591,10 @@ pub(crate) fn transcript(
     line: u64,
     mut each: impl FnMut(Commit) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (mut input, mut out, _) = connect(dial()?, Token::mint()?)?;
+    let (input, mut out) = dial()?;
+    hello(&mut out, Token::mint()?);
+    let mut input = BufReader::new(input);
+    let _ = greeting(&mut input)?;
     say(&mut out, &Up::Sync(line))?;
     out.flush()?;
     let mut ledger = Ledger::new();

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 044fc1dd4
-verified_at_date: 2026-12-26
-anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folders, Ground::change, Shares, Tenure, AgentMailbox::briefed, FolderOutcome, Proof]
+verified_at_commit: eee541e35
+verified_at_date: 2026-12-27
+anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change_folders, Ground::change, Shares, Tenure, AgentMailbox::briefed, FolderOutcome, Proof]
 ---
 
 # A folder change
@@ -10,9 +10,8 @@ anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folde
 
 ## 1. What is asked is a command
 
-- A conversation has two sides, each a thread ([[map/desktop|desktop]]). The page's side holds the window on the run and takes what the user asks; the host's side begins the run and ends it.
-- The page's side sends a change through the window, and it is posted in the root's mailbox (`Verb::Folder`). It keeps the number of each unanswered request (`RequestId`); changes are done in order, so each outcome takes the oldest.
-- What is asked during the start is held, and sent in order once the run has begun.
+- An app is a window on an exarchate in a process of its own ([[design/window|window]]). It sends a change as an act, which is posted in the root's mailbox (`Verb::Folder`). The app keeps the number of each unanswered request (`RequestId`); changes are done in order, so each outcome takes the oldest.
+- What is asked during the start is held, and sent in order once the window has caught up.
 - Stop and Edit give waiting words back, and leave the changes.
 - Where the exarchate shares no folders (in a terminal, without `--vm`), or for any agent but the first, the command is refused and nothing changes.
 
@@ -23,9 +22,9 @@ anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folde
 
 ## 3. The root makes it
 
-- `Agent::change_folders` certifies the asking first, so that a folder asked back is known to have been ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]), then calls `Ground::change`, which the app's `Shares` implement.
+- `Agent::change_folders` certifies the asking first, so that a folder asked back is known to have been ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]), then calls `Ground::change`, which `Shares` implement.
 - A sharing is judged: the count, the product's admission, that the path still leads where it was chosen, disjointness from every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), no meeting with a tenure left `Vacated`, and a minted name.
-- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the product's new stack and prompt, by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder or anything in it. Only a machine's mount or a confining profile holds a folder read-only, so under `dangerous` on this computer none is (`Profile::holds_read_only`). A `gitdir` that leads into a read-only folder, as from a linked worktree, is not writable (`for_workspace`). A command still running makes the change `Busy`; the result of one that has finished goes with the shell, and the brief says so.
+- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the new stack and prompt of its `House` (`Here::over`, by which the first shell was made too), by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder or anything in it. Only a machine's mount or a confining profile holds a folder read-only, so under `dangerous` on this computer none is (`Profile::holds_read_only`). A `gitdir` that leads into a read-only folder, as from a linked worktree, is not writable (`for_workspace`). A command still running makes the change `Busy`; the result of one that has finished goes with the shell, and the brief says so.
 - The `FolderOutcome` is `Shared`, `Withdrawn`, `Refused`, `Busy` (commands left running may hold the folder) or `Ended` (the change could not be confirmed, so the root ends).
 - A withdrawal records its `Proof`; an ending records whether the shells were seen to stop ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
@@ -50,7 +49,7 @@ A rewind is an act of the window. It is refused while a job is open or words wai
 
 ## 7. Ending
 
-The page's side ends the run, on the user's word or on a failure (a `TeardownFailed` that no change's outcome will tell of, an agent whose end went wrong, a lost engine or run, an `Ended` outcome), and hears the window out, for words may still come back. What waits then returns to the composer. It drops the window, which is the host's sign to end run and machine. A panic on either side takes the same way.
+The app ends the exarchate, on the user's word or on a failure (a `TeardownFailed` that no change's outcome will tell of, an agent whose end went wrong, a lost engine or exarchate, an `Ended` outcome), and hears the window out, for words may still come back. What waits then returns to the composer. A panic in the app drops the window, which ends the exarchate too.
 
 ## See also
 

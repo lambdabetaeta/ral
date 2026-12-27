@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261125_hot-shared-folders]
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
-anchors: [PRODUCT, Product, exit_if_re_exec_child, Scratch, SYNOD, Guest, boot_media, secure_host_stack]
+verified_at_commit: eee541e35
+verified_at_date: 2026-12-27
+anchors: [PRODUCT, Product, House, Scratch, SYNOD, Guest, boot_media, secure_host_stack]
 ---
 
 # Synod is a second product over exarch-as-a-library
@@ -20,7 +20,7 @@ Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reu
 
 - the re-exec trampoline, so synod re-execs itself for its sandbox child as ral and exarch do;
 - the provider layer (transport, streaming, retry, usage, credentials; [[decisions/260625_shared-transport|shared-transport]]);
-- the agent host and the port a frontend addresses it through ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]);
+- the whole exarchate, in a process of its own to which the app is a window ([[design/window|window]]);
 - the card vocabulary and the record types frontends draw ([[map/exarch/cards|cards]]);
 - the per-product identity and scratch directory;
 - the language reference text of its prompts;
@@ -28,7 +28,7 @@ Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reu
 
 Synod owns its grant (a fixed ceiling over the guest's `/work` and scratch, each shared folder admitted on the host), its persona and toolbox, and its prompt assembly. It owns no turn loop, no provider code and no renderer.
 
-Session assembly, the window and folder sharing are the `desktop` crate, which synod shares with `exarch-gui`: a product is a value of plain data and functions handed to the shell ([[map/desktop|desktop]]). The two products stay distinct thin crates with their own persona, editing scheme, profiles and policy. The crate graph is [[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]].
+The window is the `desktop` crate, which synod shares with `exarch-gui`: a product is a value of plain data handed to that shell ([[map/desktop|desktop]]), and in it a `House` of data and functions, by which exarch founds its exarchates ([[map/exarch|exarch]]). The two products stay distinct thin crates with their own persona, editing scheme, profiles and policy. The crate graph is [[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]].
 
 ## Rejected
 
@@ -42,8 +42,8 @@ Session assembly, the window and folder sharing are the `desktop` crate, which s
 
 ## Where
 
-- `synod/src/lib.rs`: `PRODUCT`; `synod/src/main.rs`: `exarch::exit_if_re_exec_child`, then `desktop::run`.
+- `synod/src/lib.rs`: `PRODUCT`; `synod/src/main.rs`: `exarch::main`, then `desktop::run`.
 - `desktop/src/product.rs`: `Product`; `desktop/src/lib.rs`: `run`.
-- `exarch/src/app.rs`: `Scratch`, `SYNOD`; `exarch/src/prompt.rs`: `RAL_REFERENCE`, `EDIT_REPLACE`; `exarch/src/policy.rs`: `secure_host_stack`; `exarch/src/net_policy.rs`: `load`; `exarch/src/host.rs`, `exarch/src/port.rs`: the host and port.
-- `exarch/src/vm.rs`: `Guest`, `boot_media`, `available`, `Folder::admit`.
+- `exarch/src/app.rs`: `Scratch`, `SYNOD`; `exarch/src/prompt.rs`: `RAL_REFERENCE`, `EDIT_REPLACE`; `exarch/src/policy.rs`: `secure_host_stack`; `exarch/src/net_policy.rs`: `load`; `exarch/src/window.rs`: `begin`, `Opening`, `Window`.
+- `exarch/src/house.rs`: `House`; `exarch/src/vm.rs`: `Guest`, `boot_media`, `available`, `Folder::admit`.
 - Map: [[map/synod|synod]].

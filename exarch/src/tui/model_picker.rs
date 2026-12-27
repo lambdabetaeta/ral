@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::provider::identity::Account;
 use crate::provider::listing::{Fetches, Listing};
 use crate::provider::models::ProviderEndpoint;
-use crate::provider::{Bureau, Tuning, pricing, unrecorded};
+use crate::provider::{Bureau, Named, Tuning, pricing, unrecorded};
 use crate::record::AgentId;
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
@@ -111,7 +111,7 @@ pub(super) fn input(
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
                 if app.window.founded() {
-                    app.window.model(tab, &pick);
+                    app.window.model(tab, Named::of(&pick));
                 } else {
                     *handoff = Some(Handoff::Found(Box::new(pick)));
                 }

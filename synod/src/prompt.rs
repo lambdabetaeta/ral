@@ -1,6 +1,5 @@
 //! System prompt assembly for `synod` across VM and Host sessions.
 
-use desktop::{Shared, StartOptions};
 use exarch::app::SYNOD;
 use guest_abi::layout::WORK;
 use ral_core::own::UserFile;
@@ -24,7 +23,7 @@ const HOST_TOOLBOX: &str = "This is the user's own computer, not a prepared mach
 ///
 /// # Errors
 /// Fails if reading optional host house rules fails.
-pub fn assemble_vm(_opts: &StartOptions, _shared: &Shared) -> Result<String, String> {
+pub fn assemble_vm() -> Result<String, String> {
     let folders = format!(
         "{}\nEach folder shared with you is a directory of `{WORK}`, named as the user knows it; \
          `{WORK}` itself cannot be written, and outside its folders there is only the scratch \
@@ -121,16 +120,11 @@ fn host_section(os: &str, cwd: &str, scratch_note: &str) -> String {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use desktop::RuntimeMode;
 
     #[test]
     fn only_the_machine_prompt_names_the_installed_toolbox() {
         let toolbox = include_str!("../data/toolbox.md");
-        let opts = |runtime| StartOptions {
-            runtime,
-            profile: None,
-        };
-        let vm = assemble_vm(&opts(RuntimeMode::Vm), &Shared::new()).expect("the VM prompt");
+        let vm = assemble_vm().expect("the VM prompt");
         let cwd = ral_core::test_helper::process_cwd();
         let host = assemble_host(&cwd).expect("the host prompt");
         assert!(vm.contains(toolbox.trim()));

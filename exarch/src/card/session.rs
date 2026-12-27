@@ -13,10 +13,7 @@ pub(crate) fn session_card(s: &SessionInfo<'_>) -> Card {
         meta_field("version", vec![CardSpan::new(Role::Strong, VERSION)]),
         meta_field(
             "cwd",
-            vec![CardSpan::new(
-                Role::Path,
-                ral_core::path::shown(&s.sandbox.cwd),
-            )],
+            vec![CardSpan::new(Role::Path, ral_core::path::shown(s.folder))],
         ),
     ];
     if let Some(at) = s.at {

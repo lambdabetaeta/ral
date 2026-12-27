@@ -31,7 +31,7 @@ pub(crate) const STDERR_LOG: &str = "stderr.log";
 pub(crate) const STDOUT_LOG: &str = "stdout.log";
 
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
-pub struct RunLock {
+pub(crate) struct RunLock {
     _lock: FileLock,
 }
 
@@ -40,7 +40,7 @@ impl RunLock {
     ///
     /// # Errors
     /// `WouldBlock` while another exarch holds it, or a file error.
-    pub fn try_acquire(run: &OwnDir) -> io::Result<Self> {
+    pub(crate) fn try_acquire(run: &OwnDir) -> io::Result<Self> {
         Self::acquire(run, run.open_write(RUN_LOCK)?)
     }
 
@@ -162,7 +162,7 @@ impl App {
     ///
     /// # Errors
     /// The project walk's, an exclusive make's, a directory sync's or the lock's.
-    pub fn new_run(self, cwd: &Path) -> Result<(OwnDir, RunLock), String> {
+    pub(crate) fn new_run(self, cwd: &Path) -> Result<(OwnDir, RunLock), String> {
         let make = || {
             let project = self.project(cwd)?;
             new_run_in(&project, now_secs(), std::process::id())

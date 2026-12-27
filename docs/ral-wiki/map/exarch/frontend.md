@@ -45,4 +45,4 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 ## See also
 
-[[map/exarch/tui|tui]], [[map/repl/frontend|repl frontend]] (the external editor, shared with the TUI), [[map/desktop|desktop]] (a window beside the host of its run).
+[[map/exarch/tui|tui]], [[map/repl/frontend|repl frontend]] (the external editor, shared with the TUI), [[map/desktop|desktop]] (a window in a program of its own).

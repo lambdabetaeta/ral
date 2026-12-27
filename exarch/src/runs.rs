@@ -383,22 +383,23 @@ pub fn sweep_unbegun(app: app::App, cwd: &Path) {
 
 /// The folder of a new run, which goes again if nothing is said in it.
 pub(crate) struct Unbegun {
+    app: app::App,
     cwd: PathBuf,
     run: String,
 }
 
 impl Unbegun {
-    /// The folder `run` of the project at `cwd`.
-    pub(crate) fn of(cwd: &Path, run: &OwnDir) -> Option<Self> {
+    /// The folder `run` of `app`'s project at `cwd`.
+    pub(crate) fn of(app: app::App, cwd: &Path, run: &OwnDir) -> Option<Self> {
         let run = file_name(run.path()).map(shown)?;
         let cwd = cwd.to_owned();
-        Some(Self { cwd, run })
+        Some(Self { app, cwd, run })
     }
 }
 
 impl Drop for Unbegun {
     fn drop(&mut self) {
-        let Ok(Some(project)) = app::EXARCH.existing_project(&self.cwd) else {
+        let Ok(Some(project)) = self.app.existing_project(&self.cwd) else {
             return;
         };
         // One that was never founded has not chosen the model that is saved.
@@ -410,8 +411,7 @@ impl Drop for Unbegun {
             let _ = project.remove(STATE_FILE);
         }
         drop(project);
-        if cleared && let Ok(Some(state)) = OwnDir::xdg_existing(app::EXARCH.name(), XdgKind::State)
-        {
+        if cleared && let Ok(Some(state)) = OwnDir::xdg_existing(self.app.name(), XdgKind::State) {
             let _ = state.remove_empty(&app::project_slug(&self.cwd));
         }
     }

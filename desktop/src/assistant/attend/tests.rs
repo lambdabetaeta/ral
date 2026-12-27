@@ -2,51 +2,34 @@
 //! from the updates that come out.
 
 use super::*;
-use crate::assistant::conversation::Runtime;
-use crate::product::Product;
 use crate::test_fixture::{WORKSPACE, workshop};
-use crate::wire::{FolderChange, JobId, RequestId};
-use exarch::app::{EXARCH, RunLock, Scratch};
-use exarch::ground::{House, Place, Shares};
-use exarch::host::{Host, LaunchConfig, LaunchEngine};
-use exarch::policy::Profile;
+use exarch::app::{EXARCH, Scratch};
+use exarch::ground::{Folder, Here, Place, Shares};
+use exarch::host::{Host, LaunchConfig, LaunchEngine, Stage};
+use exarch::house::{HOUSE, House, Workspace};
+use exarch::policy::{Profile, for_workspace};
 use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
 use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset, Via};
-use exarch::vm::{Mounts, Shared, Tenure};
+use exarch::vm::{Mounts, Tenure};
+use exarch::window::scripted;
 use ral_core::authority::policy::Baseline;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
+use ral_core::test_helper::eventually;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
 use vm_manager::{StopEvidence, UnmountError, Withdrawn};
 
-const HOUSE: House = House {
-    host_workspace: |_, shared, scratch| {
-        let folders: Vec<_> = (shared.values())
-            .map(|s| (s.folder.clone(), s.read_only))
-            .collect();
-        exarch::policy::for_workspace(Profile::Dangerous, &folders, scratch)
-            .map_err(|e| e.to_string())
-    },
-    host_prompt: |_, _, _, _| Ok("system".into()),
-    ..WORKSPACE.house
-};
-static SOUND: Product = Product {
-    house: HOUSE,
-    ..WORKSPACE
-};
 /// Every folder change panics.
-static BROKEN: Product = Product {
-    house: House {
-        host_prompt: |_, _, _, _| panic!("a change panics"),
-        ..HOUSE
-    },
-    ..WORKSPACE
+static BROKEN: House = House {
+    prompt: |_, _| panic!("a change panics"),
+    ..HOUSE
 };
 
 mod random;
@@ -56,60 +39,15 @@ type Asker = Sender<Heard>;
 /// What a test does with the host before the conversation has it.
 type Before = Box<dyn FnOnce(&Host) + Send>;
 
-/// A conversation over the folder at `dir`, on `script`.
-fn begin(
-    product: &'static Product,
-    run: &OwnDir,
-    dir: &Path,
-    script: Script,
-    spare: Vec<Script>,
-    before: Before,
-    mounts: Option<Mounts>,
-) -> Result<(Conversation, Opening), String> {
-    let lock = RunLock::try_acquire(run).unwrap();
-    let scratch = Arc::new(Scratch::found(EXARCH, run, lock).unwrap());
-    let (grants, cwd) = (product.house.host_workspace)(None, &Shared::new(), &scratch)?;
-    let here = Place::Here {
-        scratch: Arc::clone(&scratch),
-        baseline: Baseline::default(),
-    };
-    let place = mounts.map_or(here, Place::Machine);
-    let shares = Shares::new(&product.house, None, place, vec![Tenure::for_test(dir)]);
-    let config = LaunchConfig {
-        tools: Toolset::offered(false),
-        bureau: Arc::new(Bureau::scripted(spare)),
-        ground: Some(Mutex::new(Box::new(shares))),
-        ..LaunchConfig::for_test(run)
-    };
-    let engine = LaunchEngine::home(scratch, cwd, grants, TerminalState::default())
-        .map_err(|e| e.plain())?;
-    let provider = Arc::new(Provider::scripted("test-model", script));
-    let recorded = ral_core::protocol::RecordedGrants::default();
-    let (host, _) = Host::start(config, "system".into(), engine, provider, recorded, None)
-        .map_err(|e| e.to_string())?;
-    before(&host);
-    let opening = Opening {
-        account: "a".into(),
-        label: "a".into(),
-        model: "m".into(),
-        effort: "auto".into(),
-        via: None,
-    };
-    let conversation = Conversation {
-        runtime: Runtime::Host(host),
-        project: run.clone(),
-        product,
-    };
-    Ok((conversation, opening))
-}
-
 struct Play {
-    product: &'static Product,
+    house: &'static House,
     script: Script,
     /// Those of the models switched to.
     spare: Vec<Script>,
     first: Vec<Ask>,
     before: Before,
+    /// Said before the window comes, which is once the log has the second.
+    past: Option<(&'static str, &'static str)>,
     /// The machine that has the folders, though the shell is here.
     mounts: Option<Mounts>,
 }
@@ -124,60 +62,115 @@ struct Outcome {
 
 fn play(script: Script) -> Play {
     Play {
-        product: &SOUND,
+        house: &HOUSE,
         script,
         spare: Vec::new(),
         first: Vec::new(),
         before: Box::new(|_| {}),
+        past: None,
         mounts: None,
     }
 }
 
 impl Play {
+    /// The exarchate in `run`, over the folder at `dir`.
+    fn found(self, run: &OwnDir, dir: &Path) -> Result<(Host, OwnDir), String> {
+        let scratch = Arc::new(Scratch::for_test(EXARCH, "attend").unwrap());
+        let workspace: Workspace = |_, folders, scratch| {
+            for_workspace(Profile::Dangerous, folders, scratch).map_err(|e| e.plain())
+        };
+        let (grants, cwd) = workspace(Profile::Reasonable, &[], &scratch)?;
+        let here = Place::Here(Here {
+            workspace,
+            scratch: Arc::clone(&scratch),
+            baseline: Baseline::default(),
+        });
+        let place = self.mounts.map_or(here, Place::Machine);
+        let shares = Shares::new(
+            self.house,
+            Profile::Reasonable,
+            place,
+            vec![Tenure::for_test(dir)],
+        );
+        let config = LaunchConfig {
+            tools: Toolset::offered(false),
+            bureau: Arc::new(Bureau::scripted(self.spare)),
+            ground: Some(Mutex::new(Box::new(shares))),
+            ..LaunchConfig::for_test(run)
+        };
+        let engine = LaunchEngine::home(scratch, cwd, grants, TerminalState::default())
+            .map_err(|e| e.plain())?;
+        let provider = Arc::new(Provider::scripted("test-model", self.script));
+        let recorded = ral_core::protocol::RecordedGrants::default();
+        let stage = self.past.map(|(words, _)| Stage::Prompt(words.into()));
+        let (host, _) = Host::start(config, "system".into(), engine, provider, recorded, stage)
+            .map_err(|e| e.to_string())?;
+        if let Some((_, there)) = self.past {
+            let log = run.path().join("record.jsonl");
+            let has = || {
+                std::fs::read_to_string(&log)
+                    .is_ok_and(|log| log.contains(there))
+                    .then_some(())
+            };
+            eventually(Duration::from_secs(10), has).unwrap();
+        }
+        (self.before)(&host);
+        Ok((host, run.clone()))
+    }
+
     fn asking(mut self, asks: impl IntoIterator<Item = Ask>) -> Self {
         self.first.extend(asks);
         self
     }
 
-    /// To the joined end; `on` sees each update, and may ask.
-    fn run(self, tag: &str, mut on: impl FnMut(&Value, &Asker)) -> Outcome {
+    /// To the end; `on` sees each update, and may ask.
+    fn run(mut self, tag: &str, on: impl FnMut(&Value, &Asker)) -> Outcome {
         let run = OwnDir::for_test(tag).unwrap();
         let shop = workshop(tag);
         std::fs::write(shop.path().join("a.txt"), "one\n").unwrap();
-        let (page, heard) = mpsc::channel();
-        for ask in self.first {
-            page.send(Heard::Ask(ask)).unwrap();
-        }
-        let mut updates = Vec::new();
+        let first = std::mem::take(&mut self.first);
         let (dir, own) = (shop.path().to_path_buf(), run.clone());
-        let start = move || {
-            begin(
-                self.product,
-                &own,
-                &dir,
-                self.script,
-                self.spare,
-                self.before,
-                self.mounts,
-            )
-        };
-        let end = converse(start, &Stop::default(), &page, &heard, |update| {
+        hear(&run, first, move || self.found(&own, &dir), on)
+    }
+}
+
+/// The conversation with what `found` founds in `run`.
+fn hear(
+    run: &OwnDir,
+    first: Vec<Ask>,
+    found: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
+    mut on: impl FnMut(&Value, &Asker),
+) -> Outcome {
+    let (page, heard) = mpsc::channel();
+    for ask in first {
+        page.send(Heard::Ask(ask)).unwrap();
+    }
+    let mut updates = Vec::new();
+    let news = page.clone();
+    let opening = scripted(found, move || drop(news.send(Heard::News)));
+    let opening = opening.map_err(|why| why.to_string());
+    let end = converse(
+        || opening,
+        &WORKSPACE,
+        RuntimeMode::Host,
+        &heard,
+        |update| {
             let update = serde_json::to_value(update).unwrap();
             on(&update, &page);
             updates.push(update);
-        });
-        let late = words_in(&heard);
-        if !late.is_empty() {
-            updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
-        }
-        let log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
-        let saved = exarch::provider::state::load(&run);
-        Outcome {
-            updates,
-            log,
-            end,
-            saved,
-        }
+        },
+    );
+    let late = words_in(&heard);
+    if !late.is_empty() {
+        updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
+    }
+    let log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
+    let saved = exarch::provider::state::load(run);
+    Outcome {
+        updates,
+        log,
+        end,
+        saved,
     }
 }
 
@@ -257,7 +250,7 @@ fn say(text: &str) -> Ask {
 /// Share `dir`, read-only, as request `number`.
 fn add(number: u64, dir: &TempDir) -> Ask {
     // As the chooser gives it.
-    let path = exarch::vm::Folder::admit(dir.path()).unwrap();
+    let path = Folder::admit(dir.path()).unwrap();
     let path = path.root().as_path();
     let folder = json!({"change": "add", "folder": {"path": path, "read_only": true}});
     let change: FolderChange = serde_json::from_value(folder).unwrap();
@@ -273,13 +266,16 @@ fn take_back(number: u64) -> Ask {
 }
 
 fn switch(model: &str) -> Ask {
-    Ask::Model(Pick::of(&Provider::scripted(model, Script::new())))
+    Ask::Model(Named::of(&Pick::of(&Provider::scripted(
+        model,
+        Script::new(),
+    ))))
 }
 
 fn switch_via(model: &str, via: &Via) -> Ask {
     let mut pick = Pick::of(&Provider::scripted(model, Script::new()));
     pick.choice.via = Some(via.clone());
-    Ask::Model(pick)
+    Ask::Model(Named::of(&pick))
 }
 
 fn job(update: &Value) -> JobId {
@@ -319,6 +315,55 @@ fn a_landed_model_switch_is_saved_in_the_project() {
     let saved = out.saved.map(|state| (state.model, state.via));
     let expected = ("other-model".to_string(), Some(upstream()));
     assert_eq!(saved, Some(expected), "{}", out.log);
+}
+
+#[test]
+fn a_past_is_only_drawn_and_then_comes_what_there_is_now() {
+    let mut play = play(
+        Script::new()
+            .then(Reply::text("one"))
+            .then(Reply::text("two")),
+    )
+    .asking([say("second")]);
+    play.past = Some(("first", "job_settled"));
+    let out = play.run("attend-past", |update, page| {
+        if update["type"] == "job_done" {
+            ask(page, Ask::End);
+        }
+    });
+    assert_eq!(
+        out.kinds(&["opening", "folders", "job_began", "job_done"]),
+        ["opening", "folders", "job_began", "job_done"]
+    );
+    let opening = (out.updates.iter()).position(|update| update["type"] == "opening");
+    let mut before = out.updates[..opening.unwrap()].to_vec();
+    before.retain(|update| update["type"] == "events");
+    let before = json!(before).to_string();
+    assert!(before.contains("first") && before.contains("one") && !before.contains("second"));
+    assert_eq!(out.of("folders")[0]["tenures"].as_array().unwrap().len(), 1);
+    assert!(out.read("second"));
+}
+
+#[test]
+fn a_job_at_work_when_the_window_comes_is_told_and_can_be_stopped() {
+    let (first, go) = gated("one");
+    let mut play = play(Script::new().then(first));
+    play.past = Some(("first", "job_opened"));
+    let out = play.run("attend-at-work", |update, page| {
+        match update["type"].as_str().unwrap() {
+            "job_began" => {
+                ask(page, Ask::Stop(job(update)));
+                let _ = go.send(());
+            }
+            "job_done" => ask(page, Ask::End),
+            _ => {}
+        }
+    });
+    assert_eq!(
+        out.kinds(&["opening", "job_began", "job_done"]),
+        ["opening", "job_began", "job_done"]
+    );
+    assert_eq!(out.end, End::Wished);
 }
 
 fn upstream() -> Via {
@@ -754,36 +799,27 @@ fn an_end_during_the_start_gives_the_words_back_and_ends_the_run() {
 }
 
 #[test]
-fn a_start_that_fails_says_why_and_one_that_was_stopped_says_nothing() {
-    let failing = |stopped: bool| {
-        let (page, heard) = mpsc::channel();
-        page.send(Heard::Ask(say("a"))).unwrap();
-        let stop = Stop::default();
-        if stopped {
-            stop.stop();
-        }
-        let mut updates = Vec::new();
-        let start = || Err("no machine".to_string());
-        let end = converse(start, &stop, &page, &heard, |update| {
-            updates.push(serde_json::to_value(update).unwrap());
-        });
-        let log = String::new();
-        Outcome {
-            updates,
-            log,
-            end,
-            saved: None,
-        }
-    };
-    let failed = failing(false);
+fn a_start_that_fails_says_why_and_gives_the_words_back() {
+    let run = OwnDir::for_test("attend-failed").unwrap();
+    let failed = hear(&run, vec![say("a")], || Err("no machine".into()), |_, _| {});
     assert!(failed.says("no machine"));
     assert_eq!(
         (failed.end, failed.backs()),
         (End::Failed, vec![json!(["a"])])
     );
-    let stopped = failing(true);
-    assert!(!stopped.says("no machine"));
-    assert_eq!(stopped.end, End::Wished);
+}
+
+#[test]
+fn a_panic_as_it_is_founded_says_so_and_words_still_come_back() {
+    let (page, heard) = mpsc::channel();
+    ask(&page, say("a"));
+    let mut said = String::new();
+    let founding = || panic!("no thread");
+    let end = converse(founding, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
+        said += &serde_json::to_string(&update).unwrap();
+    });
+    assert!(said.contains("driver stopped unexpectedly"), "{said}");
+    assert_eq!((end, words_in(&heard)), (End::Failed, vec!["a".into()]));
 }
 
 /// The words that a Stop or an Edit takes back come though the conversation is being ended.
@@ -821,7 +857,7 @@ fn words_on_their_way_back_come_before_the_end() {
 fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were() {
     let extra = workshop("attend-panic-extra");
     let mut play = play(Script::new()).asking([add(1, &extra), say("after")]);
-    play.product = &BROKEN;
+    play.house = &BROKEN;
     let out = play.run("attend-panic", |_, _| {});
     assert!(out.says("a change panics"), "{:?}", out.updates);
     let folders = out.of("folders");

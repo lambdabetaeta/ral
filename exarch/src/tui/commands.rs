@@ -16,6 +16,7 @@ use super::rewind;
 use super::runs;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::founder::NO_MODEL;
+use crate::house::HOUSE;
 use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
@@ -226,7 +227,7 @@ impl Accounts {
         // The exarchate's own reading waits for none of this window's.
         app.window.accounts(None);
         std::thread::spawn(move || {
-            let unread = crate::reread(&holdings.store);
+            let unread = HOUSE.reread(&holdings.store);
             let _ = jobs.send(Box::new(move |app, ctx| {
                 app.tell_unread(unread);
                 if let Ok(bureau) = ctx.bureau

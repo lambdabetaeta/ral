@@ -20,10 +20,21 @@
 - **The stream is taken aside before anything else runs**: the served process moves it off stdin and stdout, so that no child of it holds it and a guest's console, written to stdout, lands in the exarchate's `stdout.log`.
 - **The founder's keys are handed on in the environment**, never on a command line or in the stream: it has taken them out of its own, gives them to that one process, and names them to it, which takes them out again whatever its configuration now declares.
 - **A founding that fails is told in the founder's window**: until the greeting the child's stderr is the founder's to read, and a child that ends before its first byte on stdout ends the stream in those words.
-- **The desktop alone is a window that also hosts.** What it draws and what it asks of the agents go through the window alone. A change of folders is asked through the window like any command; the folders and the machine stay with the run's process, which judges and makes it: a window elsewhere could not admit a folder that is here.
+- **The apps are windows too.** Each founds its exarchate by that same step, its own binary again with `--serve`: so the exarchate has the app's prompts, grants, folders and accounts, and its right to run a machine. The dialog's choices are flags of that command line. A folder is judged where it is opened, in the exarchate's process, and never in the window alone.
+- **What was before a window came is only drawn.** Then the window says once what there is now, the model, the folders and the job at work, and only from there on what happens.
+- **Over is said last, once the agents have ended and the machine they had has stopped**, and before it what went wrong in that, such as a machine that was not seen to stop.
 - **Each window has its own size, tab, scroll and draft**; all see every line. A draft that is left goes into the prompt history of the machine where it was typed.
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
+
+## When an app's exarchate ends
+
+**It ends as soon as its app's end of the stream closes, whatever was said to it**: when a conversation is replaced or ended, when the app quits, and when it crashes or is killed. For an app has no list yet in which to find one that goes on unseen.
+
+- **The app waits for none of this.** Neither its window's closing nor a new conversation waits for the old exarchate, so for a moment two may live, with two machines. Until the old one says that it is over, a command that it was running may still write to its folders, also to one that the new one shares. The words that it had not read come back at once or with its end.
+- **After that nothing in its machine writes to a folder**, since the machine has stopped; where that was not seen, it says so first, and the machine ends with the exarchate's process. On this computer the shells and all that they started have been ended; what a program put outside of its command's group is ended with it only where there is a pid namespace ([[design/sandbox-limits|sandbox-limits]]), so never under `dangerous`, which has no sandbox: a program that made a session of its own there goes on writing.
+- It does not go on by itself when a provider's limit is over, as a terminal's does, since the app does not show that it will.
+- One that is given up before it has greeted was given no word, so it has done nothing; its machine, if it was booting, is ended when the boot is over, without its folders.
 
 ## What plain `exarch` does
 

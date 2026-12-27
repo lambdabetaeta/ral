@@ -35,9 +35,9 @@ Normal dependencies between workspace crates:
 | `netgate` | `guest-abi`, `ral-core` |
 | `exarch` | `ral-core`, `guest-abi`; with `vm`, also `vm-manager`, `netgate` |
 | `ral-vm-image-build-tools` | `guest-abi`, `ral-core` |
-| `desktop` | `exarch`, `ral-core`, `vm-manager`, `netgate`, `guest-abi` |
+| `desktop` | `exarch`, `ral-core` |
 | `synod` | `desktop`, `exarch`, `ral-core`, `vm-manager`, `guest-abi` |
-| `exarch-gui` | `desktop`, `exarch`, `ral-core`, `vm-manager` |
+| `exarch-gui` | `desktop`, `exarch` |
 
 Dev-only edges: `vm-manager → ral-core` for the boot-smoke example, and `test-util` features of `ral-core`, `exarch` and `netgate` for their own and downstream tests. `netgate` never depends on `exarch`.
 

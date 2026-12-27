@@ -1,41 +1,92 @@
-//! One conversation on two threads, each of which waits on its own inbox alone: the page's side,
-//! which never waits on work, and the host's side, which begins the run and ends it.
+//! One conversation, on a thread that waits on its inbox alone, and never on work.
 
-mod host;
 mod page;
-mod words;
 
-use super::conversation::Conversation;
-use super::stop::Stop;
-use crate::wire::{ConversationUpdate, Opening};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::{panic, thread};
-pub(crate) use words::{Ask, End, Heard, words_in};
+use crate::product::{Product, RuntimeMode};
+use crate::wire::{ConversationUpdate, FolderChange, JobId, RequestId};
+use exarch::window::{Named, Opening};
+use page::Page;
+use std::panic;
+use std::sync::mpsc::Receiver;
 
 const PAGE_PANICKED: &str = "The assistant's conversation driver stopped unexpectedly.";
+const FINISHED: &str = "The assistant has finished; this message was not sent.";
 
-/// Both sides of one conversation, to its joined end.
+/// What the user asks.
+pub(crate) enum Ask {
+    Say(String),
+    Change(RequestId, FolderChange),
+    Recall,
+    Stop(JobId),
+    Rewind(u64),
+    Model(Named),
+    /// The accounts have changed, and this one is used no more.
+    Accounts(Option<String>),
+    End,
+}
+
+impl Ask {
+    fn into_words(self) -> Option<String> {
+        match self {
+            Self::Say(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) enum Heard {
+    Ask(Ask),
+    /// The exarchate has said more.
+    News,
+}
+
+/// The words of the asks still in `heard`.
+pub(crate) fn words_in(heard: &Receiver<Heard>) -> Vec<String> {
+    heard
+        .try_iter()
+        .filter_map(|heard| match heard {
+            Heard::Ask(ask) => ask.into_words(),
+            Heard::News => None,
+        })
+        .collect()
+}
+
+/// How a conversation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// The user ended or replaced it.
+    Wished,
+    /// A `Failure` has said why.
+    Failed,
+    /// The assistant stopped, and nothing says why.
+    Unexplained,
+}
+
+impl End {
+    /// Why a message sent after it comes back, unless the user knows.
+    pub(crate) fn why_unsent(self) -> Option<&'static str> {
+        (self != Self::Wished).then_some(FINISHED)
+    }
+}
+
+/// The conversation with the exarchate that `begin` founds, to its end.
 pub(crate) fn converse(
-    begin: impl FnOnce() -> Result<(Conversation, Opening), String> + Send,
-    stop: &Stop,
-    page: &Sender<Heard>,
+    begin: impl FnOnce() -> Result<Opening, String>,
+    product: &'static Product,
+    mode: RuntimeMode,
     heard: &Receiver<Heard>,
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
-    let (stay, stays) = mpsc::channel();
-    thread::scope(|scope| {
-        let host = scope.spawn(move || host::serve(begin, stop, page, &stays));
-        let mut side = page::Page::new(publish, stay);
-        // Asserted: after a panic the run is only quit and heard out.
-        let run = panic::catch_unwind(panic::AssertUnwindSafe(|| side.run(heard)));
-        let end = run.unwrap_or_else(|_| {
-            side.fail(PAGE_PANICKED.into());
-            side.leave(false);
-            side.run(heard)
-        });
-        // Its last word has told of a panic.
-        let _ = host.join();
-        end
+    let mut page = Page::new(publish, product, mode);
+    // Asserted: after a panic the window is only dropped, which ends the exarchate.
+    let run = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        page.begin(begin());
+        page.run(heard)
+    }));
+    run.unwrap_or_else(|_| {
+        page.fail(PAGE_PANICKED.into());
+        page.leave(false);
+        page.run(heard)
     })
 }
 

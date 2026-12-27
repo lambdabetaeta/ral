@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use desktop::{Product, RuntimeMode, StartOptions};
+use exarch::house::House;
 use exarch::policy::Profile;
 use exarch::vm::{Folder, boot_media, boot_with, root_engine};
 use guest_abi::init::Serial;
@@ -32,10 +32,10 @@ use vm_manager::{Booted, FolderName, MountError, Share};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let (product, profile, cases) = match args.next().as_deref() {
-        Some("office") => (&synod::PRODUCT, None, OFFICE),
-        Some("dev") => (&exarch_gui::PRODUCT, None, DEV),
-        Some("open") => (&exarch_gui::PRODUCT, Some(Profile::Dangerous), OPEN),
+    let (house, profile, cases) = match args.next().as_deref() {
+        Some("office") => (&synod::PRODUCT.house, Profile::Reasonable, OFFICE),
+        Some("dev") => (&exarch_gui::PRODUCT.house, Profile::Reasonable, DEV),
+        Some("open") => (&exarch_gui::PRODUCT.house, Profile::Dangerous, OPEN),
         _ => {
             errln!(
                 "usage: guest-acceptance <office|dev|open> [WORDS]\n\
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         errln!("no case has '{words}' in its name");
         return ExitCode::from(2);
     }
-    let failures = accept(product, profile, &cases).unwrap_or_else(|why| vec![why]);
+    let failures = accept(house, profile, &cases).unwrap_or_else(|why| vec![why]);
     for failure in &failures {
         errln!("FAILED: {failure}");
     }
@@ -63,17 +63,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn accept(
-    product: &Product,
-    profile: Option<Profile>,
-    cases: &[&Case],
-) -> Result<Vec<String>, String> {
-    let options = product.normalize_options(StartOptions {
-        runtime: RuntimeMode::Vm,
-        profile,
-    })?;
-    let (spec, session) = root_engine((product.vm_ceiling)(&options)?);
-    let mut policy = (product.net_policy)(&options)?;
+fn accept(house: &House, profile: Profile, cases: &[&Case]) -> Result<Vec<String>, String> {
+    let (spec, session) = root_engine((house.vm_ceiling)(profile)?);
+    let mut policy = (house.net_policy)(profile)?;
     // These cases try the way out, not the product's list.
     for host in [ORIGIN, "github.com"] {
         policy.hosts.insert(Host::parse(host)?);
@@ -107,14 +99,13 @@ fn accept(
     };
     drop(folder);
 
-    let hypervisor =
-        vm_manager::detect(boot_media(product.app, product.rootfs)?).map_err(|why| {
-            format!(
-                "{} boot media or backend: {}",
-                product.name,
-                why.worded(|path| shown(path))
-            )
-        })?;
+    let hypervisor = vm_manager::detect(boot_media(house.app, house.rootfs)?).map_err(|why| {
+        format!(
+            "{} boot media or backend: {}",
+            house.name,
+            why.worded(|path| shown(path))
+        )
+    })?;
     let dialer = Origin::start().map_err(|why| format!("could not start the origin: {why}"))?;
     let net = netgate::Config {
         policy: Arc::new(policy),
@@ -124,7 +115,7 @@ fn accept(
     let (booted, gate) = boot_with(&*hypervisor, net).map_err(|why| {
         format!(
             "could not boot {}: {}",
-            product.name,
+            house.name,
             why.worded(|path| shown(path))
         )
     })?;

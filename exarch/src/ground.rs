@@ -4,28 +4,35 @@ mod brief;
 
 use crate::app::Scratch;
 use crate::host::{Ground, Rebind, RebindOutcome};
+use crate::house::{House, Workspace};
 use crate::policy::Profile;
+use crate::prompt::{self, EditScheme};
+use crate::provider::state::{self, State};
 use crate::record::{Brief, FolderChange, FolderOutcome, Proof, SharedFolder, Survivors};
-use crate::vm::{Folder, Mounts, Shared, Tenure, shared_of};
+pub use crate::vm::Folder;
+use crate::vm::{Mounts, Shared, Tenure, shared_of};
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, FarPath, shown, whereabouts};
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, Withdrawn};
 
-/// What a program decides of its folders.
-pub struct House {
-    pub admit: fn(&Path) -> Result<Folder, String>,
-    #[expect(
-        clippy::type_complexity,
-        reason = "every function field is spelled out alike, none behind an alias"
-    )]
-    pub host_workspace:
-        fn(Option<Profile>, &Shared, &Scratch) -> Result<(GrantStack, CwdPath), String>,
-    pub host_prompt: fn(Option<Profile>, &Shared, &GrantStack, &CwdPath) -> Result<String, String>,
-}
-
 impl House {
+    /// Whether this computer can run its machine, which takes no time to tell.
+    ///
+    /// # Errors
+    /// Why it cannot, worded for the person choosing where to run.
+    pub fn machine(&self) -> Result<(), String> {
+        crate::vm::available(self.app, self.rootfs)
+    }
+
+    /// What was last chosen where an app's whose first folder is `first` would run.
+    pub fn remembered(&self, first: Option<&Path>) -> Option<State> {
+        let first = first.map(self.admit).transpose().ok()?;
+        let project = self.app.existing_project(project_of(first.as_ref()));
+        state::load(&project.ok()??)
+    }
+
     /// Admit the folder at `path`, for a `machine` or else for shells here, whose sandbox keeps
     /// them from what the apps keep.
     ///
@@ -59,24 +66,27 @@ impl House {
     }
 }
 
-/// The house of a program that shares folders with machines alone.
-pub(crate) const IN_MACHINES: House = House {
-    admit: Folder::admit,
-    host_workspace: |_, _, _| Err("folders are shared here with a machine only".into()),
-    host_prompt: |_, _, _, _| Err("folders are shared here with a machine only".into()),
-};
+/// Keys the exarchates begun with no folder: relative, so no folder's project is theirs.
+const NO_FOLDER: &str = "no-folder";
 
-/// The folders `had` of a machine that is gone, each under its name, for the one in its place; and
-/// why any that is gone too, is elsewhere now or is no longer admitted is left out.
+/// Where an app's whose first folder is `first` keeps its log and its model.
+pub(crate) fn project_of(first: Option<&Folder>) -> &Path {
+    first.map_or_else(|| NO_FOLDER.as_ref(), |folder| folder.root().as_path())
+}
+
+/// The folders `had` of an exarchate that is over, each under its name, for the one in its place;
+/// and why any that is gone too, is elsewhere now or is no longer admitted is left out.
 pub(crate) fn share_again(
     house: &House,
     had: Vec<SharedFolder>,
-    read_only: bool,
+    profile: Profile,
+    machine: bool,
 ) -> (Vec<Tenure>, Vec<String>) {
     let again = |had: SharedFolder| -> Result<Tenure, String> {
-        let folder = house.admit_chosen(had.folder.as_ref(), true)?;
+        let folder = house.admit_chosen(had.folder.as_ref(), machine)?;
         let name = FolderName::new(had.name)?;
-        Ok(Tenure::new(name, folder, had.read_only || read_only))
+        let read_only = profile.holds(had.read_only, machine);
+        Ok(Tenure::new(name, folder, read_only))
     };
     let (mut tenures, mut left) = (Vec::new(), Vec::new());
     for had in had {
@@ -90,16 +100,40 @@ pub(crate) fn share_again(
 
 pub enum Place {
     Machine(Mounts),
-    Here {
-        scratch: Arc<Scratch>,
-        /// The host's system reads, beside the stack in judging what the shells can read.
-        baseline: Baseline,
-    },
+    Here(Here),
+}
+
+pub struct Here {
+    pub workspace: Workspace,
+    pub scratch: Arc<Scratch>,
+    /// The host's system reads, beside the stack in judging what the shells can read.
+    pub baseline: Baseline,
+}
+
+impl Here {
+    /// The sandbox of the shells over `shared`, where they start, and the system prompt.
+    pub(crate) fn over(
+        &self,
+        house: &House,
+        profile: Profile,
+        shared: &Shared,
+    ) -> Result<(GrantStack, CwdPath, String), String> {
+        let folders: Vec<_> = (shared.values())
+            .map(|share| (share.folder.clone(), share.read_only))
+            .collect();
+        let (stack, cwd) = (self.workspace)(profile, &folders, &self.scratch)?;
+        let own = || {
+            let edit = EditScheme::Hash;
+            prompt::assemble_workspace(&[], &stack, &self.baseline, &cwd, &folders, true, edit)
+        };
+        let system = (house.prompt)(Some(&cwd), &own)?;
+        Ok((stack, cwd, system))
+    }
 }
 
 pub struct Shares {
     house: &'static House,
-    profile: Option<Profile>,
+    profile: Profile,
     place: Place,
     /// Append-only: places here are the log's.
     tenures: Vec<Tenure>,
@@ -143,7 +177,7 @@ impl Unmade {
 impl Ground for Shares {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
         let sharings = (self.tenures.iter()).map(|t| (self.path_of(t), t.share(), t.withdrawn));
-        let restarts = matches!(self.place, Place::Here { .. });
+        let restarts = matches!(self.place, Place::Here(_));
         Brief {
             brief: brief::brief(sharings, self.changes, restarts),
             folders: self.tenures.iter().map(Tenure::recorded).collect(),
@@ -170,7 +204,7 @@ impl Shares {
     #[must_use]
     pub fn new(
         house: &'static House,
-        profile: Option<Profile>,
+        profile: Profile,
         place: Place,
         tenures: Vec<Tenure>,
     ) -> Self {
@@ -188,7 +222,7 @@ impl Shares {
             Place::Machine(_) => FarPath::from_static(guest_abi::layout::WORK)
                 .join(tenure.name.as_str())
                 .to_string(),
-            Place::Here { .. } => tenure.folder.root().to_string(),
+            Place::Here(_) => tenure.folder.root().to_string(),
         }
     }
 
@@ -211,9 +245,7 @@ impl Shares {
             ));
         }
         let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
-        let machine = matches!(self.place, Place::Machine(_));
-        let read_only = read_only && Profile::holds_read_only(self.profile, machine)
-            || self.profile.is_some_and(Profile::confines_writes);
+        let read_only = self.profile.holds(read_only, machine);
         Ok(Tenure::new(name, folder, read_only))
     }
 
@@ -227,10 +259,10 @@ impl Shares {
                     MountError::Ended { why, stop } => Unmade::Ended { why, stop },
                 })
             }
-            Place::Here { scratch, .. } => {
+            Place::Here(here) => {
                 let mut next = shared_of(&self.tenures);
                 next.insert(tenure.name.clone(), share);
-                (self.rebind(scratch, &next, Survivors::Spare, rebind)).map(drop)
+                (self.rebind(here, &next, Survivors::Spare, rebind)).map(drop)
             }
         };
         match made {
@@ -287,11 +319,11 @@ impl Shares {
                         UnmountError::Ended { why, stop } => Unmade::Ended { why, stop },
                     })
             }
-            Place::Here { scratch, baseline } => {
+            Place::Here(here) => {
                 let mut rest = shared_of(&self.tenures);
                 rest.remove(&current.name);
-                (self.rebind(scratch, &rest, survivors, rebind)).map(|stack| {
-                    if reads(&stack, baseline, current.folder.root().as_path()) {
+                (self.rebind(here, &rest, survivors, rebind)).map(|stack| {
+                    if reads(&stack, &here.baseline, current.folder.root().as_path()) {
                         Proof::Readable
                     } else {
                         Proof::Gone
@@ -312,15 +344,13 @@ impl Shares {
     /// Reboot the root's shell over `shared`, returning the stack it now runs under.
     fn rebind(
         &self,
-        scratch: &Scratch,
+        here: &Here,
         shared: &Shared,
         survivors: Survivors,
         rebind: &mut Rebind<'_>,
     ) -> Result<GrantStack, Unmade> {
-        let (house, profile) = (self.house, self.profile);
-        let (stack, cwd) =
-            (house.host_workspace)(profile, shared, scratch).map_err(Unmade::Refused)?;
-        let system = (house.host_prompt)(profile, shared, &stack, &cwd).map_err(Unmade::Refused)?;
+        let (stack, cwd, system) =
+            (here.over(self.house, self.profile, shared)).map_err(Unmade::Refused)?;
         rebound(rebind(stack.clone(), cwd, system, survivors), stack)
     }
 }
@@ -363,6 +393,7 @@ mod tests {
     use super::*;
     use crate::agent::testkit::tmp as workshop;
     use crate::app::EXARCH;
+    use crate::house::HOUSE;
     use crate::policy::for_workspace;
 
     #[test]
@@ -376,7 +407,7 @@ mod tests {
                 read_only: true,
                 withdrawn: None,
             };
-            let (tenures, left) = share_again(&IN_MACHINES, vec![had], false);
+            let (tenures, left) = share_again(&HOUSE, vec![had], Profile::Reasonable, true);
             assert!(tenures.is_empty() && left[0].contains("a machine may not reach"));
         });
     }
@@ -407,21 +438,17 @@ mod tests {
 
     #[test]
     fn a_dangerous_host_holds_no_folder_read_only() {
-        const OPEN: House = House {
-            admit: Folder::admit,
-            host_workspace: |_, _, scratch| {
-                for_workspace(Profile::Dangerous, &[], scratch).map_err(|e| e.plain())
-            },
-            host_prompt: |_, _, _, _| Ok(String::new()),
-        };
         let dir = workshop("dangerous-read-only");
         let folder = real(dir.path());
         let scratch = Scratch::for_test(EXARCH, "dangerous-read-only").expect("scratch");
-        let place = Place::Here {
+        let place = Place::Here(Here {
+            workspace: |profile, folders, scratch| {
+                for_workspace(profile, folders, scratch).map_err(|e| e.plain())
+            },
             scratch: Arc::new(scratch),
             baseline: Baseline::default(),
-        };
-        let mut shares = Shares::new(&OPEN, Some(Profile::Dangerous), place, Vec::new());
+        });
+        let mut shares = Shares::new(&HOUSE, Profile::Dangerous, place, Vec::new());
         let asked = FolderChange::Share {
             folder: shown(&folder),
             read_only: true,
@@ -457,8 +484,8 @@ mod tests {
         });
         let place = Place::Machine(Mounts::for_test(mount, unmount));
         let shares = Shares::new(
-            &IN_MACHINES,
-            None,
+            &HOUSE,
+            Profile::Reasonable,
             place,
             vec![Tenure::for_test(&folders[0])],
         );
@@ -592,11 +619,7 @@ mod tests {
         assert_eq!(proofs(&shares), [Some(Proof::Gone)]);
         // Nor is it when a conversation starts again with its folders.
         let recorded = [(sub.as_path(), false)];
-        let opened = crate::vm::opening_folders(
-            recorded,
-            |path| IN_MACHINES.admit_chosen(path, false),
-            false,
-        );
+        let opened = crate::vm::opening_folders(recorded, |path| HOUSE.admit_chosen(path, false));
         assert!(opened.is_err_and(|why| why.contains("now leads to")));
     }
 }

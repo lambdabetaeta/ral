@@ -321,15 +321,14 @@ pub struct Launch {
 
     /// Share a host folder into the virtual machine.
     ///
-    /// Give a path, optionally suffixed with `:ro` to share it read-only. Repeat
-    /// this option to share several folders; none may hold another. A resumed
-    /// run has the folders that it had, unless you name others. This option
-    /// requires `--vm`.
+    /// Give a path, with `:ro` after it to share it read-only. A folder whose
+    /// own name ends in `:ro` is given with a `/` after it. Repeat this option
+    /// to share several folders; none may hold another. A resumed run has the
+    /// folders that it had, unless you name others. This option requires `--vm`.
     #[arg(
         long = "folder",
         value_name = "PATH[:ro]",
-        value_parser = parse_folder_spec,
-        requires = "vm"
+        value_parser = parse_folder_spec
     )]
     pub folders: Vec<(std::path::PathBuf, bool)>,
 }
@@ -495,22 +494,19 @@ pub fn load_seed(
     Ok(seed.filter(|s| !s.trim().is_empty()))
 }
 
-/// A `--folder` value, `PATH` or `PATH:ro`, as the path and whether it is shared read-only.
+/// A `--folder` value as the path and whether it is shared read-only.
 ///
 /// # Errors
-/// Fails when the path, before any `:ro`, is empty.
+/// The path is empty.
 fn parse_folder_spec(raw: &str) -> Result<(std::path::PathBuf, bool), String> {
-    if raw.is_empty() {
-        return Err("empty folder path specification".into());
+    let (path, read_only) = match raw.strip_suffix(":ro") {
+        Some(path) => (path, true),
+        None => (raw, false),
+    };
+    if path.is_empty() {
+        return Err("it names no folder".into());
     }
-    if let Some(prefix) = raw.strip_suffix(":ro") {
-        if prefix.is_empty() {
-            return Err("empty folder path before `:ro`".into());
-        }
-        Ok((std::path::PathBuf::from(prefix), true))
-    } else {
-        Ok((std::path::PathBuf::from(raw), false))
-    }
+    Ok((path.into(), read_only))
 }
 
 #[cfg(test)]
@@ -559,7 +555,6 @@ mod tests {
             &["login", "openai"],
             &["logout", "person@example.test", "--all"],
             &["accounts", "openai-codex"],
-            &["--folder", "/a"],
             // What a guest session cannot honour.
             &["--vm", "--folder", ":ro"],
             &["--vm", "--chat"],

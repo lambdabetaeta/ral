@@ -1,19 +1,19 @@
 ---
-generated_at_commit: 7dc6ce83cf80b523dd570076c5e023fbcec185aa
-generated_at_date: 2026-12-26
+generated_at_commit: eee541e35
+generated_at_date: 2026-12-27
 covers_paths: [desktop/]
 ---
 
 # Map: desktop
 
-**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over four layers — wire, assistant, seam, window — plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell runs one assistant, in a machine or on the host, over the folders a person shares. Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
+**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over four layers — wire, assistant, seam, window — plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell is a window on one exarchate, in a process of its own ([[design/window|window]]). Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
 
-The layers depend downward only: wire < assistant < seam < window. `test_fixture.rs` holds the `OFFICE` and `WORKSPACE` products tests run.
+The layers depend downward only: wire < assistant < seam < window. `test_fixture.rs` holds the `WORKSPACE` product tests run.
 
 ## Product
 
-- `lib.rs` exports `Product`, `House`, `RuntimeMode`, `Runtimes`, `Shared` (of `exarch::vm`), `StartOptions`, and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
-- `product.rs`: `Product` (switches `live_pages`, `mid_session_model_switch`; `profiles`, `logins`, `runtimes`, three function pointers `vm_ceiling`, `net_policy`, `vm_prompt`, and its `House`, of `exarch::ground`); `Product::normalize_options` gives every function options whose runtime and profile the product grants.
+- `lib.rs` exports `Product` and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
+- `product.rs`: `Product`: its `House` ([[map/exarch|exarch]]), and what is of the screen: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`; `RuntimeMode` and `StartOptions`.
 
 ## Wire
 
@@ -21,12 +21,9 @@ The layers depend downward only: wire < assistant < seam < window. `test_fixture
 
 ## Assistant
 
-- `assistant/accounts.rs`: `wallet`, exarch's `Wallet` prepared once before any thread; `menu.rs`: cached model listings.
-- `assistant/attend.rs`: `converse`, both sides of one conversation to its joined end, each a thread. `attend/words.rs` is all that crosses between them: `Ask`, `Done`, `Begun`, `Heard`, `End`.
-  - `attend/page.rs`, the page's side: `Page` holds the window on the run ([[design/window|window]]), the picture and what waits; it never blocks on work.
-  - `attend/host.rs`, the host's side: begins the run, holds it open to the window, and ends it.
-- `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Runtime` holds the guest with its `RunLock` or the `Host`, and `Runtime::end` orders shutdown. A conversation may begin with no folder: the assistant then has its scratch alone (in a VM, an empty `/work`), and its run is filed under the relative name `NO_FOLDER`, which is no folder's project. `remembered` reads the model last chosen there, for a draft.
-- `assistant/stop.rs`: `Stop`, a conversation's stop switch.
+- `assistant/accounts.rs`: `list`; `menu.rs`: cached model listings.
+- `assistant/founding.rs`: `begin`, the dialog's choices as the flags of `exarch::window::begin`.
+- `assistant/attend.rs`: `Ask`, `Heard`, `End` and `converse`, one conversation to its end on a thread of its own. `attend/page.rs`: `Page` holds what is `Starting`, `Drawing` or `Live`, the picture and what waits; it never blocks on work.
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].
 
@@ -37,11 +34,11 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Window
 
-- `window/app.rs`: `run`, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command and the single close.
-- `window/state.rs`: `Running`, `Owner`, `Handle` and `Accounts`; a `Handle` leads to the page's side of its conversation.
+- `window/app.rs`: `run`, which reads the accounts before any thread, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command.
+- `window/state.rs`: `Running`, `Handle` and `Accounts`; a `Handle` leads to the thread of its conversation.
 - `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its generation owns the slot, words that come back excepted. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
 - `window/links.rs`: `open_url`, `link_to_follow`.
-- `window/accounts.rs`: key, endpoint and sign-in commands; `window/highlight.rs`: ral highlighting in UTF-16 offsets.
+- `window/accounts.rs`: key, endpoint and sign-in commands, each of which has the exarchate read the accounts anew (`tell`); `window/highlight.rs`: ral highlighting in UTF-16 offsets.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `Sealed`, `configuration`.
 
 ## UI

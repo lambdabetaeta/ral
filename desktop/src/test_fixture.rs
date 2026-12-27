@@ -1,43 +1,17 @@
-use crate::product::{Product, RuntimeMode, Runtimes};
-use exarch::ground::House;
-
-/// An office product, as Synod is: stat-only accounts and no capability profiles.
-pub(crate) const OFFICE: Product = Product {
-    name: "Synod",
-    tagline: "",
-    app: exarch::app::SYNOD,
-    config_file: "providers.ral",
-    config_label: "provider settings",
-    house: House {
-        admit: exarch::vm::Folder::admit,
-        host_workspace: |_, _, _| Err(UNUSED.into()),
-        host_prompt: |_, _, _, _| Err(UNUSED.into()),
-    },
-    rootfs: vm_manager::RootfsFlavor::Office,
-    live_pages: false,
-    mid_session_model_switch: false,
-    runtimes: Runtimes::Fixed(RuntimeMode::Vm),
-    profiles: &[],
-    logins: &[],
-    vm_ceiling: |_| Err(UNUSED.into()),
-    net_policy: |_| Err(UNUSED.into()),
-    vm_prompt: |_, _| Err(UNUSED.into()),
-};
+use crate::product::Product;
+use exarch::house::HOUSE;
 
 /// A workspace product, as exarch-gui is.
 pub(crate) const WORKSPACE: Product = Product {
-    name: "Exarch",
-    app: exarch::app::EXARCH,
-    rootfs: vm_manager::RootfsFlavor::Dev,
-    runtimes: Runtimes::Offered {
-        default: RuntimeMode::Host,
-    },
-    ..OFFICE
+    house: HOUSE,
+    tagline: "",
+    live_pages: false,
+    mid_session_model_switch: false,
+    profiles: &[],
+    logins: &[],
 };
 
-const UNUSED: &str = "a fixture product builds no session";
-
-/// Canonical target avoids symlink ambiguity and overlap with the guest's granted /tmp.
+/// Canonical target avoids symlink ambiguity.
 pub(crate) fn workshop(tag: &str) -> tempfile::TempDir {
     // CARGO_TARGET_TMPDIR is only set for integration tests.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/synod-test");

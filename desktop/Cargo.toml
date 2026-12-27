@@ -21,9 +21,6 @@ linux-gui = [
 [dependencies]
 ral-core   = { path = "../core" }
 exarch     = { path = "../exarch" }
-vm-manager = { path = "../vm-manager" }
-guest-abi  = { path = "../guest-abi" }
-netgate    = { path = "../netgate" }
 serde      = { workspace = true }
 ts-rs      = { workspace = true }
 
@@ -57,3 +54,4 @@ serde_json = { workspace = true }
 ral-core   = { path = "../core", features = ["test-util"] }
 exarch     = { path = "../exarch", features = ["test-util"] }
 tempfile   = { workspace = true }
+vm-manager = { path = "../vm-manager" }

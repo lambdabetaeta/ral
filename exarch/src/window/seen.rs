@@ -82,7 +82,7 @@ impl Seen {
         }
     }
 
-    pub(crate) fn written(&self) -> Cursor {
+    pub fn written(&self) -> Cursor {
         self.ledger.written()
     }
 
@@ -116,7 +116,7 @@ impl Seen {
         Some(self.ledger.control(agent)?.pins())
     }
 
-    pub(crate) fn selected(&self, agent: AgentId) -> Option<&Selected> {
+    pub fn selected(&self, agent: AgentId) -> Option<&Selected> {
         Some(self.ledger.control(agent)?.model().selected())
     }
 

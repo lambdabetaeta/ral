@@ -1,6 +1,6 @@
 //! An office program refuses more than exarch does.
 
-use exarch::vm::Folder;
+use exarch::ground::Folder;
 use ral_core::path::{RealPath, settings_trees, shown, whereabouts};
 use std::path::Path;
 

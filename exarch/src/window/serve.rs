@@ -8,7 +8,9 @@ use super::socket::{Half, Socket, UnixListener};
 use super::words::{
     About, Act, Asking, Down, Greeting, Present, SHAPE, Session, Up, say, shape_of,
 };
-use super::{Dial, Ends, broken, next_line};
+#[cfg(test)]
+use super::{Dial, Ends};
+use super::{broken, next_line};
 use crate::app::now_unix_ms;
 use crate::port::{Asked, BusReceiver, Command, Deed, Port, Reach, Signal};
 use crate::provider::credential::CredentialStore;
@@ -51,7 +53,7 @@ struct State {
     declined: BTreeMap<u64, Vec<(u64, String)>>,
     /// How many windows have been served.
     served: u64,
-    /// Every root has died, or nobody follows the feed any more.
+    /// All has ended.
     over: bool,
 }
 
@@ -86,7 +88,7 @@ fn listen(lent: &Weak<Lent>, listener: &UnixListener) {
 }
 
 /// Runs at the end of its scope, also at a panic.
-struct Finally<F: FnMut()>(F);
+pub(crate) struct Finally<F: FnMut()>(pub(crate) F);
 
 impl<F: FnMut()> Drop for Finally<F> {
     fn drop(&mut self) {
@@ -123,13 +125,17 @@ impl Hub {
 
     /// Follow `feed`, and serve every stream dialled, while `body` runs, which
     /// must drop its windows before it returns.
+    #[cfg(test)]
     pub(crate) fn host<T>(
         self: &Arc<Self>,
         feed: &BusReceiver,
         body: impl FnOnce(&Dial<'_>) -> T,
     ) -> T {
         thread::scope(|scope| {
-            let _follower = scope.spawn(|| self.follow(feed));
+            let _follower = scope.spawn(|| {
+                self.follow(feed);
+                self.over(&[]);
+            });
             let _unfollow = Finally(|| feed.close());
             body(&|| -> io::Result<Ends> {
                 let (from_window, to_run) = io::pipe()?;
@@ -142,8 +148,9 @@ impl Hub {
         })
     }
 
-    /// Serve whoever comes to `socket`, if there is one, while `body` runs, and then end the
-    /// run and let every window hear of it. `body` lends the hub to a thread that it does not join.
+    /// Serve whoever comes to `socket`, if there is one, while `body` runs, which stays until the
+    /// exarchate is [over](Self::over), and then let every window hear of it. `body` lends the hub
+    /// to a thread that it does not join.
     ///
     /// # Errors
     /// The exarchate cannot listen, or `body`'s.
@@ -155,30 +162,33 @@ impl Hub {
         let (back, all_back) = mpsc::channel();
         let hub = Arc::clone(self);
         let lent = Arc::new(Lent { hub, _back: back });
-        if let Some(socket) = socket {
-            (socket.listener())
-                .and_then(|listener| {
-                    let lent = Arc::downgrade(&lent);
-                    thread::Builder::new().spawn(move || listen(&lent, &listener))
-                })
-                .map_err(|why| format!("the exarchate cannot listen for windows: {why}"))?;
+        let listening = socket.map_or(Ok(()), |socket| {
+            let listener = socket.listener()?;
+            let lent = Arc::downgrade(&lent);
+            (thread::Builder::new().spawn(move || listen(&lent, &listener))).map(drop)
+        });
+        if listening.is_err() {
+            self.end_run();
         }
         let done = body(&lent);
-        self.end_run();
-        self.wait_over();
         drop(lent);
         // The hub holds the run's folder, and Windows removes no folder that is held.
         let _ = all_back.recv_timeout(PARTING);
-        done
+        listening
+            .map_err(|why| format!("the exarchate cannot listen for windows: {why}"))
+            .and(done)
     }
 
     pub(crate) fn end_run(&self) {
         self.port.end_run();
     }
 
-    /// Wait until the run is over.
-    pub(crate) fn wait_over(&self) {
-        drop((self.changed).wait_while_ignore_poison(self.state(), |state| !state.over));
+    /// Say the last word, once all has ended, and before it what went wrong in that.
+    pub(crate) fn over(&self, failures: &[String]) {
+        self.change(|state| {
+            state.troubles.extend_from_slice(failures);
+            state.over = true;
+        });
     }
 
     /// The bytes of unfinished text that the hub holds.
@@ -197,8 +207,8 @@ impl Hub {
         changed
     }
 
-    fn follow(&self, feed: &BusReceiver) {
-        let _over = Finally(|| self.change(|state| state.over = true));
+    /// Take in `feed` until every root is dead.
+    pub(crate) fn follow(&self, feed: &BusReceiver) {
         loop {
             let next = match feed.try_recv() {
                 Ok(signal) => Ok(signal),
@@ -294,6 +304,7 @@ impl Hub {
             _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => None,
             _ => return Err(broken("a window must say hello before anything else")),
         };
+        let troubles = self.state().troubles.len();
         say(&mut output, &Down::Greeting(self.greeting()))?;
         output.flush()?;
         let Some(window) = window else {
@@ -309,7 +320,7 @@ impl Hub {
                 certified: Cursor::start(),
             },
             presents: present::Told::default(),
-            troubles: state.troubles.len(),
+            troubles,
         };
         // Before this window can act, and so end an agent.
         let gone = state.presents.gone();
@@ -406,12 +417,16 @@ impl Hub {
             store.lock_ignore_poison().suspend(gone);
         }
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
-        let _reading = thread::spawn(move || {
+        let reading = thread::Builder::new().spawn(move || {
             let unread = reread(&store);
             if let Some(hub) = hub.upgrade() {
                 hub.change(|state| state.troubles.extend(unread));
             }
         });
+        if let Err(why) = reading {
+            let trouble = format!("the accounts could not be read anew: {why}");
+            self.change(|state| state.troubles.push(trouble));
+        }
     }
 
     fn act(&self, window: Token, act: Act) -> Result<Option<u64>, String> {
@@ -558,20 +573,33 @@ mod tests {
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<Lent>| {
-                    let mut window = attach::living(RUN)?.expect("it lives");
-                    assert!(matches!(window.within(WAIT), Some(News::Born(_))));
+                    let mut window = thread::scope(|scope| {
+                        let _following = scope.spawn(|| hub.follow(host.feed()));
+                        let _end = Finally(|| hub.end_run());
+                        let mut window = attach::living(RUN)?.expect("it lives");
+                        assert!(matches!(window.within(WAIT), Some(News::Born(_))));
+                        Ok::<_, String>(window)
+                    })?;
+                    // Every agent is dead, and the exarchate is not over yet.
+                    while let Some(news) = window.within(Duration::from_millis(100)) {
+                        assert!(!matches!(news, News::Over | News::Lost(_)));
+                    }
+                    hub.over(&["it was not seen to stop".into()]);
                     hearing = Some(thread::spawn(move || {
-                        std::iter::from_fn(|| window.within(WAIT))
-                            .find(|news| matches!(news, News::Over | News::Lost(_)))
+                        let mut last = std::iter::from_fn(|| window.within(WAIT))
+                            .filter(|news| !matches!(news, News::Certified | News::Present));
+                        [last.next(), last.next()]
                     }));
                     Ok(())
                 };
-                hub.host(host.feed(), |_| hub.open_to(Some(&socket), come))
-                    .unwrap();
+                hub.open_to(Some(&socket), come).unwrap();
                 // The listening thread lives on, and must not hold the run's folder.
                 assert!(Arc::into_inner(hub).is_some());
                 let end = hearing.expect("it came").join().unwrap();
-                assert!(matches!(end, Some(News::Over)));
+                let [Some(News::Trouble(why)), Some(News::Over)] = end else {
+                    panic!("the end is said last, after what went wrong in it");
+                };
+                assert_eq!(why, "it was not seen to stop");
             }
         );
     }

@@ -1,20 +1,19 @@
-//! Workers join their predecessors before opening; publication requires generation ownership.
+//! Publication requires generation ownership.
 
 use ral_core::path::{shown, spelled, walk_dir};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::state::{Accounts, Handle, Owner, Running};
+use super::state::{Accounts, Handle, Running, owned_by};
 use crate::assistant::attend::{self, Ask, End, Heard};
-use crate::assistant::conversation::Conversation;
-use crate::assistant::stop::Stop;
+use crate::assistant::founding;
 use crate::product::{Product, RuntimeMode, StartOptions};
 use crate::wire::{
-    Choice, ChosenFolder, ConversationEvent, ConversationUpdate, DesktopEvent, FolderChange, JobId,
-    ModelMenu, Opening, PickedFolder, Preparation, ProductBootstrap, ProductCapabilities, Profile,
-    RequestId, SignInServiceInfo,
+    Choice, ChosenFolder, ConversationEvent, ConversationUpdate, FolderChange, JobId, ModelMenu,
+    PickedFolder, ProductBootstrap, ProductCapabilities, Profile, RequestId, SignInServiceInfo,
 };
-use exarch::provider::oauth;
+use exarch::provider::{Tuning, oauth};
+use exarch::window::Named;
 use ral_core::sync::LockExt;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter as _, Manager, State};
@@ -23,7 +22,7 @@ use tauri::{AppHandle, Emitter as _, Manager, State};
 #[derive(Clone)]
 pub(crate) struct Emitter {
     app: AppHandle,
-    slot: Arc<Mutex<Owner>>,
+    slot: Arc<Mutex<Option<Handle>>>,
     generation: u64,
     attempt: String,
 }
@@ -35,14 +34,9 @@ impl Emitter {
     )]
     fn emit(&self, update: ConversationUpdate) {
         let held = self.slot.lock_ignore_poison();
-        if admit(held.owned_by(self.generation).is_some(), &update) {
+        if admit(owned_by(&held, self.generation), &update) {
             publish(&self.app, &self.attempt, update);
         }
-    }
-
-    fn preparing(&self, stage: Preparation) {
-        let events = vec![DesktopEvent::Preparing { stage }];
-        self.emit(ConversationUpdate::Events { events });
     }
 
     /// Gives back the words still asked, clears the slot and publishes the end, in one critical
@@ -59,8 +53,8 @@ impl Emitter {
             let back = ConversationUpdate::Back { texts, why };
             publish(&self.app, &self.attempt, back);
         }
-        if held.owned_by(self.generation).is_some() {
-            *held = Owner::default();
+        if owned_by(&held, self.generation) {
+            *held = None;
             let explained = !matches!(end, End::Unexplained);
             publish(
                 &self.app,
@@ -113,13 +107,14 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
 /// Async: probing for the guest image must not stall the window.
 #[tauri::command(async)]
 pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstrap {
-    let vm_unavailable = exarch::vm::available(product.app, product.rootfs).err();
+    let house = &product.house;
+    let vm_unavailable = house.machine().err();
     ProductBootstrap {
-        product: product.app.name().to_string(),
-        name: product.name.to_string(),
+        product: house.app.name().to_string(),
+        name: house.name.to_string(),
         tagline: product.tagline.to_string(),
-        default_runtime: if vm_unavailable.is_none() {
-            product.runtimes.default_runtime()
+        default_runtime: if house.only_in_machine && vm_unavailable.is_none() {
+            RuntimeMode::Vm
         } else {
             RuntimeMode::Host
         },
@@ -146,7 +141,7 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
         capabilities: ProductCapabilities {
             live_pages: product.live_pages,
             mid_session_model_switch: product.mid_session_model_switch,
-            runtime_choice: product.runtimes.offered(),
+            runtime_choice: !house.only_in_machine,
         },
     }
 }
@@ -169,10 +164,16 @@ pub(crate) fn remembered_model(
     product: State<'_, &'static Product>,
     folder: Option<PathBuf>,
 ) -> Option<Choice> {
-    crate::assistant::conversation::remembered(*product, folder.as_deref())
+    let last = product.house.remembered(folder.as_deref())?;
+    Some(Choice {
+        account: last.provider,
+        model: last.model,
+        effort: None,
+        via: last.via,
+    })
 }
 
-/// Attempt correlates updates; it grants no authority.
+/// Attempt correlates updates; it grants no authority. A conversation that this one replaces ends.
 #[tauri::command]
 pub(crate) fn start_conversation(
     app: AppHandle,
@@ -183,23 +184,41 @@ pub(crate) fn start_conversation(
     options: StartOptions,
     attempt: String,
 ) -> Result<(), String> {
+    static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     let holdings = accounts.resolved()?.clone();
     let product = *product;
-    spawn_conversation(
+    let slot = Arc::clone(&app.state::<Running>().0);
+
+    let emitter = Emitter {
         app,
+        slot: Arc::clone(&slot),
+        generation,
+        attempt: attempt.clone(),
+    };
+    let (page, heard) = mpsc::channel();
+    let handle = Handle {
+        generation,
         attempt,
-        Box::new(move |stop, progress| {
-            Conversation::begin(
-                product, options, &folders, &holdings, choice, stop, progress,
-            )
-        }),
-    )
+        page: page.clone(),
+    };
+    let superseded = slot.lock_ignore_poison().replace(handle);
+    if let Some(old) = superseded {
+        old.end();
+    }
+    std::thread::spawn(move || {
+        let notify = move || drop(page.send(Heard::News));
+        let begin = || founding::begin(options, &folders, &holdings, choice, notify);
+        let publish = |update| emitter.emit(update);
+        let end = attend::converse(begin, product, options.runtime, &heard, publish);
+        emitter.ended(end, &heard);
+    });
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn switch_model(
     state: State<'_, Running>,
-    accounts: State<'_, Accounts>,
     product: State<'_, &'static Product>,
     attempt: String,
     choice: Choice,
@@ -207,16 +226,20 @@ pub(crate) fn switch_model(
     if !product.mid_session_model_switch {
         return Err(format!(
             "{} does not support switching models mid-session.",
-            product.name
+            product.house.name
         ));
     }
-    let holdings = accounts.resolved()?;
-    let pick = crate::assistant::accounts::select_account(&holdings.store, choice, *product)?;
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Model(pick))
+    let named = Named {
+        account: choice.account,
+        model: choice.model,
+        via: choice.via,
+        tuning: Tuning::at(choice.effort.as_deref())?,
+    };
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Model(named))
 }
 
 /// The worker winds down, still publishing to `attempt` until it releases the slot; a start
-/// meanwhile supersedes it, and a close joins it. One already replaced or gone has nothing to end.
+/// meanwhile supersedes it. One already replaced or gone has nothing to end.
 #[tauri::command]
 pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String) {
     if let Ok(handle) = registered(&state.0.lock_ignore_poison(), &attempt) {
@@ -265,9 +288,10 @@ pub(crate) fn rewind(state: State<'_, Running>, attempt: String, turn: u64) -> R
     registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Rewind(turn))
 }
 
-fn registered<'a>(held: &'a Owner, attempt: &str) -> Result<&'a Handle, String> {
+#[allow(clippy::ref_option, reason = "the slot itself, as its lock lends it")]
+fn registered<'a>(held: &'a Option<Handle>, attempt: &str) -> Result<&'a Handle, String> {
     let handle = held
-        .current()
+        .as_ref()
         .ok_or_else(|| "There is no conversation running, so nothing was sent.".to_string())?;
     if handle.attempt != attempt {
         return Err(
@@ -279,77 +303,10 @@ fn registered<'a>(held: &'a Owner, attempt: &str) -> Result<&'a Handle, String> 
     Ok(handle)
 }
 
-/// Begins a conversation from what the window chose.
-type Begin =
-    Box<dyn FnOnce(&Stop, &dyn Fn(Preparation)) -> Result<(Conversation, Opening), String> + Send>;
-
-/// Register atomically; the new worker joins its predecessor outside the owner lock.
-fn spawn_conversation(app: AppHandle, attempt: String, begin: Begin) -> Result<(), String> {
-    static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-
-    let slot = app.state::<Running>().0.clone();
-    let mut held = slot.lock_ignore_poison();
-    let registration = held
-        .open()
-        .ok_or_else(|| "The window is closing; a new conversation cannot start.".to_string())?;
-    let superseded = registration.take();
-
-    let stop = Stop::default();
-    let emitter = Emitter {
-        app,
-        slot: slot.clone(),
-        generation,
-        attempt: attempt.clone(),
-    };
-    let (page, heard) = mpsc::channel();
-    let (thread_stop, thread_page) = (stop.clone(), page.clone());
-    let join = std::thread::spawn(move || {
-        run_conversation(
-            &emitter,
-            superseded,
-            &thread_stop,
-            begin,
-            &thread_page,
-            &heard,
-        );
-    });
-    *registration = Some(Handle {
-        generation,
-        attempt,
-        page,
-        join,
-        stop,
-    });
-    drop(held);
-    Ok(())
-}
-
-/// One conversation, begun once the one before it has ended; its slot is released however it
-/// ends.
-fn run_conversation(
-    emitter: &Emitter,
-    superseded: Option<Handle>,
-    stop: &Stop,
-    begin: Begin,
-    page: &mpsc::Sender<Heard>,
-    heard: &mpsc::Receiver<Heard>,
-) {
-    let begin = || {
-        if let Some(old) = superseded {
-            emitter.preparing(Preparation::FinishingPrevious);
-            let _ = old.stop().join();
-        }
-        emitter.preparing(Preparation::Readying);
-        begin(stop, &|stage| emitter.preparing(stage))
-    };
-    let end = attend::converse(begin, stop, page, heard, |update| emitter.emit(update));
-    emitter.ended(end, heard);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::DesktopEvent;
 
     #[test]
     fn a_successor_hears_only_words_given_back() {

@@ -4,14 +4,14 @@ use super::present::Presents;
 use super::seen::tests::{WAIT, config, folded, held};
 use super::serve::Hub;
 use super::words::About;
-use super::{Dial, News, Window, over as window_over, transcript};
+use super::{Dial, News, Window, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{Account, Bureau, Choice, Pick, Tuning, Via, scripted_service, state};
+use crate::provider::{Account, Bureau, Choice, Named, Pick, Tuning, Via, scripted_service, state};
 use crate::record::recover::{self, Shells};
 use crate::record::{
     AgentId, Cause, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind,
@@ -453,7 +453,7 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
         hub(&host, saved).host(host.feed(), |dial| {
             let mut window = Window::open(dial).unwrap();
             let main = born(&mut window);
-            window.model(main, &pick);
+            window.model(main, Named::of(&pick));
             let news = until(&mut window, |_, news| {
                 matches!(news, News::Slice(slice) if slice.records().iter().any(|row| {
                     matches!(row.value(), Record::Control(Control::ModelChanged { .. }))
@@ -490,7 +490,7 @@ fn the_run_saves_nothing_of_a_failed_switch() {
     hub(&host, Ok(project.clone())).host(host.feed(), |dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        window.model(main, &pick);
+        window.model(main, Named::of(&pick));
         let _ = until(&mut window, |_, news| {
             matches!(news, News::Declined { why, .. } if why.contains("unbuildable"))
                 || matches!(news, News::Slice(slice) if slice.records().iter().any(|row| {
@@ -673,27 +673,53 @@ fn a_helpers_failed_teardown_is_news_and_its_panic_alone_is_not() {
 }
 
 #[test]
-fn a_window_over_a_host_is_notified_of_all_it_hears_and_of_the_end() {
-    let host = testkit::host(testkit::trunk(false));
+fn an_opening_is_a_window_once_greeted_and_is_notified_of_all_it_hears_and_of_the_end() {
     let (tell, told) = mpsc::channel();
     let notify = move || {
         let _ = tell.send(());
     };
-    let project = OwnDir::for_test("window-over-project").unwrap();
-    window_over(&host, project.clone(), notify, |mut window| {
-        loop {
-            told.recv_timeout(WAIT).expect("notified");
-            while let Some(news) = window.within(Duration::ZERO) {
-                match news {
-                    News::Born(_) => window.quit(),
-                    News::Over => return,
-                    News::Lost(why) => panic!("lost: {why}"),
-                    _ => {}
-                }
+    let (begin, begins) = mpsc::channel::<()>();
+    let founding = move || {
+        begins.recv().unwrap();
+        let project = OwnDir::for_test("window-opening").unwrap();
+        Ok((testkit::host(testkit::trunk(false)), project.clone()))
+    };
+    let opening = Box::new(super::scripted(founding, notify).unwrap());
+    let opening = opening.poll().map(drop).unwrap_err();
+    begin.send(()).unwrap();
+    told.recv_timeout(WAIT).expect("told of the greeting");
+    let mut window = opening.poll().map_err(drop).unwrap().unwrap();
+    loop {
+        while let Some(news) = window.within(Duration::ZERO) {
+            match news {
+                News::Born(_) => window.quit(),
+                News::Over => return,
+                News::Lost(why) => panic!("lost: {why}"),
+                _ => {}
             }
         }
-    })
-    .unwrap();
+        told.recv_timeout(WAIT).expect("notified");
+    }
+}
+
+#[test]
+fn a_founding_that_fails_says_why_and_one_given_up_is_ended() {
+    let (tell, told) = mpsc::channel();
+    let notify = move || {
+        let _ = tell.send(());
+    };
+    let opening = super::scripted(|| Err("no machine".into()), notify).unwrap();
+    told.recv_timeout(WAIT).unwrap();
+    let failed = Box::new(opening).poll().map_err(drop).unwrap();
+    assert_eq!(failed.map(drop).unwrap_err().to_string(), "no machine");
+
+    let host = testkit::host(testkit::trunk(false));
+    let fleet = Arc::clone(host.fleet());
+    let project = OwnDir::for_test("window-given-up").unwrap();
+    let own = project.clone();
+    drop(super::scripted(|| Ok((host, own)), || {}).unwrap());
+    let ended = || fleet.log.scope().is_cancelled().then_some(());
+    ral_core::test_helper::eventually(WAIT, ended).expect("it is ended");
 }
 
 #[test]

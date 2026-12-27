@@ -317,7 +317,7 @@ impl From<PolicyProfile> for Profile {
             label,
             summary,
             read_only: profile.confines_writes(),
-            holds_read_only: PolicyProfile::holds_read_only(Some(profile), false),
+            holds_read_only: profile.holds_read_only(false),
         }
     }
 }
@@ -432,18 +432,6 @@ impl From<AgentState> for AgentStateDto {
     }
 }
 
-/// What the window does before any agent exists to have a state.
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Preparation {
-    FinishingPrevious,
-    /// The machine is booting; never said of a conversation on this computer.
-    Booting,
-    /// The rest of a start.
-    Readying,
-}
-
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -472,10 +460,6 @@ pub(crate) enum DesktopEvent {
     /// The status bar holds this state until replaced.
     State {
         state: AgentStateDto,
-    },
-    /// Pre-agent progress; the next state or preparation replaces it.
-    Preparing {
-        stage: Preparation,
     },
     ToolCall {
         tool: String,
@@ -840,7 +824,7 @@ impl FolderOutcome {
         product: &Product,
         runtime: RuntimeMode,
     ) -> Self {
-        let (noun, product_name) = (runtime.noun(), product.name);
+        let (noun, product_name) = (runtime.noun(), product.house.name);
         let message = format!(
             "\u{201c}{name}\u{201d} is in use, and any of the commands running in {noun} may hold it: {survivors}. To stop sharing it, {product_name} must stop every command running in {noun}, not only these. Nothing has changed, and nothing will until you confirm."
         );
@@ -854,7 +838,7 @@ impl FolderOutcome {
         product: &Product,
         runtime: RuntimeMode,
     ) -> Self {
-        let product_name = product.name;
+        let product_name = product.house.name;
         let adding =
             adding.map_or_default(|label| format!(", including `{label}`, which it was adding"));
         let noun = runtime.noun();
@@ -868,8 +852,8 @@ impl FolderOutcome {
             Some(unseen) => format!(
                 "{product_name} could not confirm a change to the shared folders ({why}), so it \
                  tried to stop {noun}, but could not confirm that it stopped ({unseen}). Until it \
-                 has, treat every folder it shared as still within its reach{adding}. Quitting \
-                 {product_name} ends {noun}."
+                 has, treat every folder it shared as still within its reach{adding}. Ending this \
+                 conversation ends {noun}."
             ),
         };
         Self::Ended {
@@ -996,7 +980,7 @@ mod tests {
                 "no answer",
                 unseen,
                 Some("/u/Letters"),
-                &crate::test_fixture::OFFICE,
+                &crate::test_fixture::WORKSPACE,
                 RuntimeMode::Vm,
             ) else {
                 panic!("an ending")
@@ -1009,7 +993,7 @@ mod tests {
             "{message}"
         );
         let (confirmed, message) = ended(Some("no reply"));
-        assert!(!confirmed && message.contains("no reply") && message.contains("Quitting Synod"));
+        assert!(!confirmed && message.contains("no reply") && message.contains("Ending this"));
         assert!(
             message.contains("including `/u/Letters`, which it was adding"),
             "{message}"

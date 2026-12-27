@@ -172,6 +172,7 @@ async function startDraft(picked) {
   const attempt = crypto.randomUUID();
   choice = picked;
   become({ attempt, phase: "starting" });
+  setPreparing(startOptions.runtime === "vm" ? "Starting the machine…" : "Starting the assistant…");
   try {
     await startConversation(draft.map(({ folder }) => ({ ...folder, read_only: confined(folder) })), picked, startOptions, attempt);
     // Accepted messages queue until boot; acceptance is not readiness, and the opening may come first.

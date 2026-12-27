@@ -1,6 +1,5 @@
 //! Capability ceilings and host stacks for `synod`.
 
-use desktop::Shared;
 use exarch::app::Scratch;
 use ral_core::authority::grant::freeze::{GrantResolver, PathBase, WrittenPath, host_absolute};
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
@@ -8,6 +7,7 @@ use ral_core::authority::policy::{Gpu, GrantStack, Net, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 /// What the host stack admits, by bare name so that additions to image directories change nothing.
 const TOOLBOX: &[&str] = &[
@@ -114,7 +114,10 @@ pub fn vm_ceiling() -> Grant {
 ///
 /// # Errors
 /// Fails if resolving any host path or resolving/sealing the capability stack fails.
-pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, CwdPath), String> {
+pub fn host_stack(
+    shared: &[(PathBuf, bool)],
+    scratch: &Scratch,
+) -> Result<(GrantStack, CwdPath), String> {
     let cwd = CwdPath::new(scratch.path().to_path_buf())
         .map_err(|e| format!("synod scratch directory cannot be used as cwd: {e}"))?;
     let resolver =
@@ -124,10 +127,10 @@ pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, Cwd
         WrittenPath::from(&host_absolute(scratch.path()).map_err(|e| e.to_string())?);
     let mut read_places = vec![scratch_place.clone()];
     let mut write_places = vec![scratch_place];
-    for share in shared.values() {
-        let place = WrittenPath::from(&host_absolute(&share.folder).map_err(|e| e.to_string())?);
+    for (folder, read_only) in shared {
+        let place = WrittenPath::from(&host_absolute(folder).map_err(|e| e.to_string())?);
         read_places.push(place.clone());
-        if !share.read_only {
+        if !read_only {
             write_places.push(place);
         }
     }
@@ -254,17 +257,13 @@ mod tests {
 
     #[test]
     fn host_stack_enforces_folders_offline_net_and_withholds_detach_and_own_credentials() {
-        use guest_abi::mounts::FolderName;
-        use vm_manager::Share;
-
         let dir = tempfile::tempdir().unwrap();
         let folders = [("Letters", false), ("Archive", true)];
-        let shared: Shared = (folders.into_iter())
+        let shared: Vec<_> = (folders.into_iter())
             .map(|(name, read_only)| {
                 let folder = dir.path().join(name);
                 std::fs::create_dir(&folder).unwrap();
-                let name = FolderName::new(name.into()).unwrap();
-                (name, Share { folder, read_only })
+                (folder, read_only)
             })
             .collect();
         let scratch = Scratch::for_test(exarch::app::SYNOD, "synod-host-stack").unwrap();
@@ -280,10 +279,10 @@ mod tests {
         let admits = |op, path: &Path| {
             stack.admits_fs(runtime.baseline(), op, &ral_core::test_helper::trace(path))
         };
-        for share in shared.values() {
-            let file = share.folder.join("note.txt");
+        for (folder, read_only) in shared {
+            let file = folder.join("note.txt");
             assert!(admits(FsOp::Read, &file));
-            assert_eq!(admits(FsOp::Write, &file), !share.read_only);
+            assert_eq!(admits(FsOp::Write, &file), !read_only);
         }
     }
 
@@ -291,7 +290,7 @@ mod tests {
     fn with_no_folder_the_host_stack_writes_scratch_and_nothing_beside_it() {
         let scratch = Scratch::for_test(exarch::app::SYNOD, "synod-no-folder").unwrap();
         let beside = scratch.test_sibling("beside").unwrap();
-        let (stack, cwd) = host_stack(&Shared::new(), &scratch).unwrap();
+        let (stack, cwd) = host_stack(&[], &scratch).unwrap();
         assert_eq!(cwd.as_path(), scratch.path());
 
         let runtime = ral_core::test_helper::core_runtime();

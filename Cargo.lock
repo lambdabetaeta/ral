@@ -1493,8 +1493,6 @@ version = "0.12.0"
 dependencies = [
  "block2",
  "exarch",
- "guest-abi",
- "netgate",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
@@ -1947,11 +1945,11 @@ dependencies = [
  "desktop",
  "exarch",
  "ral-core",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
- "vm-manager",
 ]
 
 [[package]]
@@ -6903,6 +6901,7 @@ dependencies = [
  "guest-abi",
  "netgate",
  "ral-core",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

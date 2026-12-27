@@ -7,7 +7,10 @@ use tauri::Manager;
 
 pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>) {
     let accounts = state::Accounts::new(
-        crate::assistant::accounts::prepare(product).map(|store| Holdings::new(store, product.app)),
+        // Before any thread: this scrubs the keys from the environment.
+        (product.house.wallet())
+            .and_then(|wallet| wallet.prepare())
+            .map(|store| Holdings::new(store, product.house.app)),
     );
 
     let mut builder = tauri::Builder::default()
@@ -53,21 +56,8 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
             links::open_url,
             highlight::highlight_ral,
         ])
-        // One close owner waits with bounded grace; repeated requests cannot bypass it.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                if let Some(close) = window.state::<state::Running>().begin_close() {
-                    let window = window.clone();
-                    std::thread::spawn(move || {
-                        close.wait();
-                        let _ = window.destroy();
-                    });
-                }
-            }
-        })
         .run(context)
-        .unwrap_or_else(|e| panic!("{}'s window could not start: {e}", product.name));
+        .unwrap_or_else(|e| panic!("{}'s window could not start: {e}", product.house.name));
 }
 
 /// Declared in tauri.conf.json with `create: false`: macOS fixes the webview's

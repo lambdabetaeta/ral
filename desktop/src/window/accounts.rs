@@ -1,7 +1,8 @@
 //! Account commands use ids, return no keys, and refresh the menu after writes.
 
-use super::state::{Accounts, SignIn};
+use super::state::{Accounts, Running, SignIn};
 use crate::assistant::accounts;
+use crate::assistant::attend::Ask;
 use crate::product::Product;
 use crate::wire::{AccountList, SignInStep};
 use exarch::provider::identity::Login;
@@ -30,8 +31,10 @@ pub(crate) async fn save_key(
     endpoint: String,
     key: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores| {
-        stores.set_key(&account, &endpoint, &key)
+    changed(app, accounts_state, *product, move |stores, tell| {
+        stores.set_key(&account, &endpoint, &key)?;
+        tell(key.trim().is_empty().then_some(account));
+        Ok(())
     })
     .await
 }
@@ -43,8 +46,10 @@ pub(crate) async fn forget_key(
     product: State<'_, &'static Product>,
     account: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores| {
-        stores.forget_key(&account)
+    changed(app, accounts_state, *product, move |stores, tell| {
+        stores.forget_key(&account)?;
+        tell(Some(account));
+        Ok(())
     })
     .await
 }
@@ -59,8 +64,10 @@ pub(crate) async fn save_endpoint(
     protocol: String,
     key: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores| {
-        stores.add_endpoint(&name, &endpoint, &protocol, &key)
+    changed(app, accounts_state, *product, move |stores, tell| {
+        let added = stores.add_endpoint(&name, &endpoint, &protocol, &key);
+        tell(None);
+        added
     })
     .await
 }
@@ -72,11 +79,19 @@ pub(crate) async fn forget_endpoint(
     product: State<'_, &'static Product>,
     account: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores| {
+    changed(app, accounts_state, *product, move |stores, tell| {
         stores.undeclare(&account)?;
+        tell(Some(account.clone()));
         stores.forget_key(&account)
     })
     .await
+}
+
+/// Has the conversation's own program read the accounts anew, and use `gone` no more.
+fn tell(app: &AppHandle, gone: Option<String>) {
+    if let Some(running) = app.state::<Running>().0.lock_ignore_poison().as_ref() {
+        let _ = running.ask(Ask::Accounts(gone));
+    }
 }
 
 /// Make `change` and read the stores again, on a thread that may wait for a vault.
@@ -84,11 +99,13 @@ async fn changed(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     product: &'static Product,
-    change: impl FnOnce(&Writing<'_>) -> Result<(), String> + Send + 'static,
+    change: impl FnOnce(&Writing<'_>, &dyn Fn(Option<String>)) -> Result<(), String> + Send + 'static,
 ) -> Result<AccountList, String> {
     let holdings = accounts_state.resolved()?.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
-        let (done, unread) = accounts::wallet(product)?.change(&holdings.store, change);
+        let (done, unread) = product.house.wallet()?.change(&holdings.store, |stores| {
+            change(stores, &|gone| tell(&app, gone))
+        });
         let list = accounts::list(&holdings.store, product, unread);
         refresh_menu_async(&app, holdings);
         done.map(|()| list)
@@ -112,7 +129,7 @@ pub(crate) fn sign_in(
         let offered: Vec<&str> = (product.logins.iter()).map(|login| login.title()).collect();
         return Err(format!(
             "{} does not sign in to {}; it signs in to {}.",
-            product.name,
+            product.house.name,
             login.title(),
             if offered.is_empty() {
                 "no service".to_string()
@@ -157,7 +174,8 @@ pub(crate) fn sign_in(
         release(&app.state::<SignIn>(), &cancel);
 
         let admitted = outcome.and_then(|(token, replaced)| {
-            accounts::wallet(product)?.refresh(&holdings.store);
+            tell(&app, None);
+            product.house.wallet()?.refresh(&holdings.store);
             let (_, label) = provider::named(&holdings.store, &token)?;
             // Publish the live model listing before announcing sign-in completion.
             refresh_menu_now(&app, &holdings);

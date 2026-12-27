@@ -32,9 +32,7 @@ mod test_fixture;
 mod window;
 mod wire;
 
-pub use exarch::ground::House;
-pub use exarch::vm::Shared;
-pub use product::{Product, RuntimeMode, Runtimes, StartOptions};
+pub use product::Product;
 
 #[cfg(any(
     target_os = "macos",
@@ -60,7 +58,7 @@ pub fn run_unavailable(product: &'static Product) -> std::process::ExitCode {
     };
     ral_core::errln!(
         "{}: this build has no desktop window; {remedy}.",
-        product.name
+        product.house.name
     );
     std::process::ExitCode::FAILURE
 }

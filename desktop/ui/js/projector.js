@@ -72,7 +72,7 @@ function renderNow() {
   const desired = blocks.map(projectBlock);
   const showArmillary = preparing !== null || (thinking && blocks.length > 0);
   if (showArmillary) desired.push(waitingEl);
-  setWaitingLine(preparing && preparationText(preparing));
+  setWaitingLine(preparing);
   const wanted = new Set(desired);
   desired.forEach((el, i) => {
     while (transcriptEl.children[i] && transcriptEl.children[i] !== el && !wanted.has(transcriptEl.children[i])) {
@@ -191,23 +191,6 @@ function stateText(state) {
   }
 }
 
-/** @param {import("./bindings/Preparation.ts").Preparation} stage */
-function preparationText(stage) {
-  switch (stage.kind) {
-    case "finishing_previous":
-      return "Finishing the previous session…";
-    case "booting":
-      return "Starting the machine…";
-    case "readying":
-      return "Getting the assistant ready…";
-    default: {
-      /** @type {never} */
-      const unhandled = stage;
-      return unhandled;
-    }
-  }
-}
-
 /** A rewind changes the composer too, so conversation.js takes it.
  * @param {Exclude<import("./bindings/DesktopEvent.ts").DesktopEvent, { type: "rewound" }>} p */
 export function onDesktopEvent(p) {
@@ -230,9 +213,6 @@ export function onDesktopEvent(p) {
       setPreparing(null);
       setThinking(p.state === "awaiting_model" && !streamingProse);
       setStatus(stateText(p.state));
-      break;
-    case "preparing":
-      setPreparing(p.stage);
       break;
     case "tool_call":
       setThinking(false);

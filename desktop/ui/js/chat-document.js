@@ -30,13 +30,13 @@ export function setThinking(value) {
 }
 
 /** What is being waited for before the assistant has a state.
- * @type {import("./bindings/Preparation.ts").Preparation | null} */
+ * @type {string | null} */
 export let preparing = null;
 
-/** @param {import("./bindings/Preparation.ts").Preparation | null} stage */
-export function setPreparing(stage) {
-  if (preparing === stage) return;
-  preparing = stage;
+/** @param {string | null} what */
+export function setPreparing(what) {
+  if (preparing === what) return;
+  preparing = what;
   changed();
 }
 

@@ -489,7 +489,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### Desktop, synod and the VM stack
 
-- [[map/desktop|desktop]] — `desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over folder, wire, assistant, seam and window layers, plus `desktop/ui/`.
+- [[map/desktop|desktop]] — `desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over wire, assistant, seam and window layers, plus `desktop/ui/`.
 - [[map/synod|synod]] — Synod is the office product over the desktop shell: its crate supplies persona, grants and prompts, and the machine it runs in is mapped under vm.
 - [[map/vm|vm]] — The VM stack is five crates, `guest-abi`, `ral-guest`, `netgate`, `vm-manager` and `vm-image`, layered as the crate-layering decision fixes.
 
