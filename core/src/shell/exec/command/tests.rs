@@ -1007,7 +1007,7 @@ mod process {
     #[cfg(target_os = "macos")]
     mod confined_start {
         use super::{Command, Started};
-        use crate::authority::grant::value::{Grant, Target};
+        use crate::authority::grant::value::{Grant, Side, Target, listed};
         use crate::fact::{Failure, Reason, Unrunnable};
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
