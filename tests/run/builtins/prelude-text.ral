@@ -8,11 +8,11 @@ let assert_eq = { |name expected actual|
     }
 }
 
-# repeat is empty for a count of zero or less, and for an empty string
+# repeat is empty for a count of zero and for an empty string, and refuses a negative count
 assert_eq 'repeat' 'ababab' !{repeat $[3] ab}
 assert_eq 'repeat one' 'ab' !{repeat $[1] ab}
 assert_eq 'repeat zero' '' !{repeat $[0] ab}
-assert_eq 'repeat negative' '' !{repeat $[-2] ab}
+assert_eq 'repeat negative' 'repeat: the count must be at least 0, got -2' !{try { repeat $[-2] ab } { |e| return $e[message] }}
 assert_eq 'repeat empty' '' !{repeat $[4] ''}
 
 # pad-left / pad-right fill to a width and never truncate
@@ -28,6 +28,7 @@ assert_eq 'pad-right zero width' '' !{pad-right $[0] x ''}
 assert_eq 'indent' "  a\n\n  b" !{indent $[2] "a\n\nb"}
 assert_eq 'indent keeps line ends' "  a\r\n\r\n  b\n" !{indent $[2] "a\r\n\r\nb\n"}
 assert_eq 'indent zero' 'a' !{indent $[0] a}
+assert_eq 'indent negative' 'indent: the count must be at least 0, got -1' !{try { indent $[-1] a } { |e| return $e[message] }}
 assert_eq 'indent single' '    x' !{indent $[4] x}
 assert_eq 'indent empty' '' !{indent $[3] ''}
 

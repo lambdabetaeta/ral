@@ -126,7 +126,7 @@ let drop-while = { |pred items|
         } else { return $items }
     }
 }
-# `take` and `drop` refuse a negative count, as `slice` does.
+# A negative count is refused, as `slice` refuses it.
 let _count = { |name n| if $[$n < 0] { _refuse "$name: the count must be at least 0, got $n" } else { return $n } }
 ## Take the first n elements, or all if there are fewer; n must be at least 0.
 let take = { |n items|
@@ -151,12 +151,16 @@ let drop = { |n items|
     }
     _go !{_count 'drop' $n} $items
 }
-## `s` repeated `n` times; empty when `n <= 0`.
-let repeat = { |n s| intercalate '' !{map { |_| return $s } !{range $[0] $n}} }
+## `s` repeated `n` times; n must be at least 0.
+let repeat = { |n s| intercalate '' !{map { |_| return $s } !{range $[0] !{_count 'repeat' $n}}} }
+let _padding = { |w c s|
+    let missing = $[$w - !{length !{chars $s}}]
+    if $[$missing > 0] { repeat $missing $c } else { return '' }
+}
 ## Pad `s` on the left with `c` to width `w`; never truncates.
-let pad-left = { |w c s| return "!{repeat $[$w - !{length !{chars $s}}] $c}$s" }
+let pad-left = { |w c s| return "!{_padding $w $c $s}$s" }
 ## Pad `s` on the right with `c` to width `w`; never truncates.
-let pad-right = { |w c s| return "$s!{repeat $[$w - !{length !{chars $s}}] $c}" }
+let pad-right = { |w c s| return "$s!{_padding $w $c $s}" }
 ## The extension of a path's last component, as an Option: `a.tar.gz` has
 ## `` `some 'gz'``, while `Makefile`, `.bashrc`, `..hidden` and `..` have
 ## `` `none``.  It is what follows the name's last dot when a character other
@@ -167,9 +171,9 @@ let extension = { |p|
     } else { return `none }
 }
 ## Prepend n spaces to every non-empty line, changing nothing else: a final
-## newline and CRLF stay, and a line of only `\r` is empty.
+## newline and CRLF stay, and a line of only `\r` is empty.  n must be at least 0.
 let indent = { |n s|
-    let spaces = repeat $n ' '
+    let spaces = repeat !{_count 'indent' $n} ' '
     return !{re-replace-all '(?m)^\r*[^\r\n]' "$spaces\${0}" $s}
 }
 
