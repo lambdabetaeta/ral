@@ -714,7 +714,7 @@ impl<'s, 't> Parser<'s, 't> {
             "grant" => {
                 let mut form = Form::new("grant", "capabilities, body", 2);
                 self.operand_slot(&mut form)?;
-                let caps = self.parse_options(form, "net: $n")?;
+                let caps = self.parse_options(form, "allow: [read: $r]")?;
                 let body = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Grant { caps, body }

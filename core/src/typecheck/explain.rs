@@ -100,7 +100,7 @@ impl TypeErrorKind {
                 ))
             ),
             Self::TableNotWritten { key, first, .. } => format!(
-                "`{key}` is a table: its keys are written where it is, `{key}: {}`",
+                "`{key}` is a table: its keys are written where it is, as in `{key}: {}`",
                 written_record(*first, "…")
             ),
             Self::OptionsMissing { form, missing, .. } => {
@@ -1206,7 +1206,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             })
         }
         TypeErrorKind::TableNotWritten { key, first, .. } => Some(format!(
-            "write the keys and compute only the values, `{key}: {}`",
+            "write here the keys that the value holds and compute only their values, as `{key}: {}` does",
             written_record(*first, "$v")
         )),
         // The remedy is the shape's own, and the shape's own is where the
@@ -2565,13 +2565,13 @@ mod tests {
         for (first, message, hint) in [
             (
                 Some("choice"),
-                "`outer` is a table: its keys are written where it is, `outer: [choice: …]`",
-                "write the keys and compute only the values, `outer: [choice: $v]`",
+                "`outer` is a table: its keys are written where it is, as in `outer: [choice: …]`",
+                "write here the keys that the value holds and compute only their values, as `outer: [choice: $v]` does",
             ),
             (
                 None,
-                "`outer` is a table: its keys are written where it is, `outer: […]`",
-                "write the keys and compute only the values, `outer: […]`",
+                "`outer` is a table: its keys are written where it is, as in `outer: […]`",
+                "write here the keys that the value holds and compute only their values, as `outer: […]` does",
             ),
         ] {
             let nested = TypeErrorKind::TableNotWritten {
