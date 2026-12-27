@@ -164,7 +164,7 @@ struct Cli {
     ///
     /// This makes the report easier to read but larger. You must also use
     /// `--audit`.
-    #[arg(long, requires = "audit")]
+    #[arg(long)]
     pretty: bool,
 
     /// Check the program without running it.
@@ -287,6 +287,13 @@ impl Cli {
     /// only selects between the two interactive variants, decided after
     /// `-c`/script are ruled out.
     fn into_mode(self) -> Result<Mode, clap::Error> {
+        // Not clap's `requires`: `mode` parses the words before `-cSRC` alone.
+        if self.pretty && !self.audit {
+            return Err(Self::command().error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--pretty requires --audit",
+            ));
+        }
         let login = self.login || is_login_shell_argv0();
 
         let capabilities = self
@@ -420,7 +427,12 @@ mod tests {
         ] {
             assert_eq!(shown(args), mode, "{args:?}");
         }
-        for args in [&["-c"][..], &["--unknown"]] {
+        for args in [
+            &["-c"][..],
+            &["--unknown"],
+            // `--audit` after the source is an argument, attached or not.
+            &["--pretty", "-cx", "--audit"],
+        ] {
             assert!(Cli::mode(args).is_err(), "{args:?}");
         }
     }
