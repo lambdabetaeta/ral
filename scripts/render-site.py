@@ -65,9 +65,9 @@ TS_CONFIG_DIR = GRAMMAR_DIR / ".tsconfig"
 
 # The tour opens on these; everything else follows alphabetically.
 CURATED_ORDER = [
-    "hello", "dedup", "rename-extension", "find-large", "du-by-ext",
-    "kv-to-json", "csv-summary", "atomic-update", "hash-tree", "fanout-fetch",
-    "tail-multi", "safe-eval",
+    "hello", "find-large", "kv-to-json", "pivot", "atomic-update", "half-built",
+    "unchecked-publish", "count-matches", "find-duplicates", "watch-builds",
+    "race-mirrors", "fenced-build",
 ]
 
 # The landing's bash-and-ral pair is an example, not a copied snippet, so the
