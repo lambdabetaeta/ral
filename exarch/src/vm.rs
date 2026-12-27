@@ -38,7 +38,8 @@ use ral_core::protocol::{FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
     BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Hypervisor, MAX_FOLDERS,
-    Machine, MountError, RootfsFlavor, Share, Survivors, UnmountError, Withdrawn, media,
+    Machine, MountError, RootfsFlavor, Share, StopEvidence, Survivors, UnmountError, Withdrawn,
+    media,
 };
 
 /// The media `app` boots a `flavor` guest from, found beside this executable and unpacked into
@@ -759,11 +760,20 @@ fn amid(why: String, teardown: impl IntoIterator<Item = String>) -> String {
 fn unshared(name: &FolderName, share: &Share, error: MountError) -> String {
     match error {
         MountError::Refused(error) => format!("{}.", error.worded(|path| shown(path))),
-        MountError::Ended { why, .. } => format!(
-            "The machine ended while sharing {} as \u{201c}{}\u{201d}: {why}.",
-            shown(&share.folder),
-            name.as_str()
-        ),
+        MountError::Ended { why, stop } => {
+            let unseen = match stop {
+                StopEvidence::Confirmed => String::new(),
+                StopEvidence::Unconfirmed { why } => format!(
+                    " It was told to stop, but nothing has confirmed that it did ({why}): until it \
+                     has, treat every folder it shared as still within its reach."
+                ),
+            };
+            format!(
+                "The machine ended while sharing {} as \u{201c}{}\u{201d}: {why}.{unseen}",
+                shown(&share.folder),
+                name.as_str()
+            )
+        }
     }
 }
 
