@@ -20,7 +20,7 @@ pub(crate) fn list(
     entries.sort_by_key(|entry| entry.login.is_none());
     AccountList {
         accounts: entries.into_iter().map(Account::from).collect(),
-        vault: Keychain::for_app(desktop.product.app).vault().to_string(),
+        vault: Keychain::for_app(desktop.product.app).vault(),
         protocols: identity::protocols()
             .into_iter()
             .map(str::to_string)

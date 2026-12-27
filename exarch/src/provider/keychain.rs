@@ -36,27 +36,6 @@ use std::time::Duration;
 pub(super) const FALLBACK_FILE: &str = "keys.json";
 pub(super) const LOCK_FILE: &str = "accounts.lock";
 
-/// Where this computer's secrets actually land.  The window shows this
-/// verbatim, so both arms read as the end of the sentence "stored in …".
-pub enum Vault {
-    Os(&'static str),
-    /// No credential manager could be reached; this owner-only file instead,
-    /// which has no spelling where the process has no state directory.
-    File(Option<PathBuf>),
-}
-
-impl std::fmt::Display for Vault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Os(name) => f.write_str(name),
-            Self::File(Some(path)) => write!(f, "the file {}", ral_core::path::shown(path)),
-            Self::File(None) => f.write_str(
-                "an owner-only file, but this process has no state directory to put it in",
-            ),
-        }
-    }
-}
-
 /// One app's provider keys, in this computer's credential manager.
 #[derive(Clone, Copy)]
 pub struct Keychain {
@@ -69,13 +48,15 @@ impl Keychain {
         Self { app }
     }
 
-    /// Where this computer keeps the keys, for the window to tell the user.
-    pub fn vault(self) -> Vault {
+    /// Where this computer keeps the keys, as the end of the sentence "stored in …".
+    pub fn vault(self) -> String {
         if Self::has_credential_manager() {
-            Vault::Os(OS_VAULT_NAME)
-        } else {
-            Vault::File(self.fallback_path())
+            return OS_VAULT_NAME.into();
         }
+        self.fallback_path().map_or_else(
+            || "an owner-only file, but this process has no state directory to put it in".into(),
+            |path| format!("the file {}", shown(path)),
+        )
     }
 
     /// The key saved for `service`, or `None` when none is. One that was not saved for this
@@ -88,9 +69,9 @@ impl Keychain {
         let kept = match self.entry(id)? {
             Some(entry) => match entry.get_password() {
                 Err(keyring::Error::NoEntry) => None,
-                kept => Some(
-                    kept.map_err(|e| format!("could not read a key in {}: {e}", self.vault()))?,
-                ),
+                kept => {
+                    Some(kept.map_err(|e| format!("could not read a key in {OS_VAULT_NAME}: {e}"))?)
+                }
             },
             None => self.read_fallback()?.remove(id),
         };
@@ -124,7 +105,7 @@ impl Keychain {
         };
         entry
             .set_password(&kept)
-            .map_err(|e| format!("could not keep the {id} key in {}: {e}", self.vault()))
+            .map_err(|e| format!("could not keep the {id} key in {OS_VAULT_NAME}: {e}"))
     }
 
     /// Forget `id`'s key.  Forgetting one that was never kept is not an
@@ -146,8 +127,7 @@ impl Keychain {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(format!(
-                "could not forget the {id} key in {}: {e}",
-                self.vault()
+                "could not forget the {id} key in {OS_VAULT_NAME}: {e}"
             )),
         }
     }
@@ -166,7 +146,7 @@ impl Keychain {
         }
         keyring::Entry::new(self.app.name(), id)
             .map(Some)
-            .map_err(|e| format!("could not reach {} for the {id} key: {e}", self.vault()))
+            .map_err(|e| format!("could not reach {OS_VAULT_NAME} for the {id} key: {e}"))
     }
 
     fn has_credential_manager() -> bool {

@@ -238,7 +238,7 @@ impl ProvidersOverlay {
     fn new(entries: Vec<Entry>, account_store: AccountStore) -> Self {
         Self {
             entries,
-            vault: account_store.keychain.vault().to_string(),
+            vault: account_store.keychain.vault(),
             cursor: 0,
             mode: Mode::List,
             status: None,
