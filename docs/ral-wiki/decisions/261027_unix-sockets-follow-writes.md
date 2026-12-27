@@ -25,7 +25,7 @@ anchors: [admit_sockets, socket_clauses, Rights::RESOLVE_UNIX, RESOLVER_SOCKET]
 ## Rejected
 
 - **A separate `sockets:` field:** admitting one socket would make an exec-only grant restate fs; the write spelling already names the object.
-- **Every write opens its sockets, `` `any `` too, whatever else is restricted:** the shortest lawful rule, but it leaves tmux and editor sockets reachable from a grant that restricts only exec.
+- **Every write opens its sockets, `` `any `` too, whatever else is restricted:** the shortest rule, and the only one under which nesting stays symmetric and no extension shuts a socket, but it leaves tmux and editor sockets reachable from a grant that restricts only exec.
 - **A seccomp `AF_UNIX` rule for old kernels:** seccomp sees a pointer, not the path, and would refuse every Unix socket, local ones included.
 
 ## Consequences

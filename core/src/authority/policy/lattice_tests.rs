@@ -644,8 +644,9 @@ fn law_10_restriction_attenuates() {
     }
 }
 
-/// A layer nested, or a denial added to one that stands, opens no socket; nor
-/// is one opened that may not be written.
+/// A layer nested, a chain set beside, or a denial added to a layer that stands
+/// opens no socket; peers open what each opens alone, whatever follows; and a
+/// layer replayed over its own ceiling opens no more than it did.
 #[test]
 fn a_nested_layer_or_an_added_denial_opens_no_socket() {
     let (u, mut rng) = (Universe::lay(), Rng(0x0f1e_2d3c_4b5a_6978));
@@ -675,9 +676,20 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
     for _ in 0..10 * ROUNDS {
         let layers: Vec<_> = (0..=rng.below(3)).map(|_| layer(&mut rng)).collect();
         let stack = test_helper::stack(layers.clone());
-        let [mut nested, mut beside] = [stack.clone(), stack.clone()];
-        nested.push(layer(&mut rng));
-        beside.push_peers(vec![layer(&mut rng), layer(&mut rng)]);
+        let ([a, b], later) = ([(); 2].map(|()| layer(&mut rng)), layer(&mut rng));
+        let over = |peers: &[&Layer]| {
+            let mut over = stack.clone();
+            over.push_peers(peers.iter().copied().cloned().collect());
+            over.push(later.clone());
+            over
+        };
+        let [one, other, peers] = [&[&a][..], &[&b], &[&a, &b]].map(over);
+        let both: Vec<_> = (opened(&one).into_iter().zip(opened(&other)))
+            .map(|(one, other)| one && other)
+            .collect();
+        assert_eq!(opened(&peers), both, "{peers:?}");
+        let replayed = stack.clone().meet(peers.slice_from(stack.len()));
+        within(&replayed, &peers);
         let mut denied = layers;
         let more = Grant {
             deny: layer(&mut rng).written().deny,
@@ -686,7 +698,7 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
         let more = more.resolve_extension("test", &test_ctx("/h")).unwrap();
         let at = rng.below(denied.len());
         denied[at] = denied[at].clone().extend(more);
-        for narrowed in [nested, beside, test_helper::stack(denied)] {
+        for narrowed in [one, stack.clone().meet(other), test_helper::stack(denied)] {
             fewer += usize::from(within(&narrowed, &stack));
         }
     }

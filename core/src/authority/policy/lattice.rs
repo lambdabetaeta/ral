@@ -562,17 +562,11 @@ impl GrantStack {
     /// restricts programs, the network or the GPU.  Then no place says which
     /// sockets it means, and it opens none; nor does a grant within it.
     pub(crate) fn shuts_sockets(&self) -> bool {
-        for peers in self.chains().flatten() {
-            let (everywhere, placed): (Vec<_>, Vec<_>) =
-                (peers.iter()).partition(|layer| layer.files.writes_everywhere());
-            if everywhere.into_iter().any(Layer::restricts_beyond_files) {
-                return true;
-            }
-            if !placed.is_empty() {
-                return false;
-            }
-        }
-        false
+        let everywhere = |layer: &&Layer| layer.files.writes_everywhere();
+        // Each peer lies beneath what follows as if alone, so one is enough to go on.
+        (self.chains().flatten())
+            .take_while(|peers| peers.iter().any(|layer| everywhere(&layer)))
+            .any(|peers| (peers.iter().filter(everywhere)).any(Layer::restricts_beyond_files))
     }
 
     /// Whether any layer withholds the network.
