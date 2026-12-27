@@ -1,18 +1,19 @@
 //! Shapes whose depth the parser's nesting cap does not bound, compiled
-//! through the public entry.  N is past what a walk survives on the 2 MB test
-//! thread without it (debug frames run to 13 KB a level), and within what the
-//! returned `Toplevel`'s drop glue survives there.
+//! through the public entry.  N is past what a walk survives on the compile
+//! thread's 64 MB (debug frames run to 13 KB a level), and what drop glue does
+//! on the 2 MB test thread.
 
 use ral_core::Builtins;
 use ral_core::compile::{CompileError, compile_and_typecheck};
 use ral_core::source::FileId;
 use ral_core::typecheck::Unit;
 
-const N: usize = 1_000;
+const N: usize = 20_000;
 
 #[test]
 fn a_term_deeper_than_the_callers_stack_compiles() {
-    let params = (1..=N).map(|i| format!("x{i}")).collect::<Vec<_>>();
+    // Its check is quadratic, so it only passes what the test thread survives.
+    let params = (1..=1_000).map(|i| format!("x{i}")).collect::<Vec<_>>();
     let block = |tail: &str| format!("{{\n{}return {tail}\n}}", "let x = $[1]\n".repeat(N));
     for (shape, src, codes) in [
         ("sum", format!("return $[1{}]", "+1".repeat(N)), None),
@@ -21,10 +22,15 @@ fn a_term_deeper_than_the_callers_stack_compiles() {
             format!("{{ |{}| return 1 }}", params.join(" ")),
             None,
         ),
-        ("failure chain", format!("a{}", " ? a".repeat(N)), None),
+        ("string", format!("return \"{}\"", "$[1]".repeat(N)), None),
+        (
+            "failure chain",
+            format!("true{}", " ? true".repeat(N)),
+            None,
+        ),
         (
             "elsif chain",
-            format!("if true {{ a }}{}", " elsif true { a }".repeat(N)),
+            format!("if true {{ true }}{}", " elsif true { true }".repeat(N)),
             None,
         ),
         ("block", block("$x"), None),

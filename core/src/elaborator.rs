@@ -206,9 +206,9 @@ impl<'a, 's, E> Elaborator<'a, E> {
 
     /// Yield the `Val` the parent consumes: `Return(v)` passes through, and
     /// anything else is bound to a fresh `%varN` pushed onto `binds`.
-    fn hoist(&mut self, comp: Comp, binds: &mut Vec<(Pattern, Comp)>) -> Val {
-        if let CompKind::Return(v) = comp.item {
-            v
+    fn hoist(&mut self, mut comp: Comp, binds: &mut Vec<(Pattern, Comp)>) -> Val {
+        if let CompKind::Return(v) = &mut comp.item {
+            std::mem::replace(v, Val::Unit)
         } else {
             let name = self.gensym();
             binds.push((Pattern::Name(name.clone()), comp));

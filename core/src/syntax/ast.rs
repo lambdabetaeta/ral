@@ -7,7 +7,7 @@
 use crate::data::Finite;
 use crate::path::Abbrev;
 use crate::source::Spanned;
-use crate::syntax::{BinaryOp, Pattern, Redirect};
+use crate::syntax::{BinaryOp, Pattern, Redirect, has_stack, on_term_stack};
 use std::borrow::Cow;
 
 /// Unquoted word, which is its own text.
@@ -308,3 +308,15 @@ pub enum ScopeAst<'a> {
 
 /// A form's written options: each label is syntax, each value a term.
 pub type Options<'a> = Vec<(Cow<'a, str>, Spanned<Ast<'a>>)>;
+
+/// A sum's drop glue recurses along it; with little stack left, on more.
+impl Drop for Ast<'_> {
+    fn drop(&mut self) {
+        if !has_stack()
+            && let Self::Binary(left, ..) | Self::And(left, _) | Self::Or(left, _) = self
+        {
+            let left = std::mem::replace(&mut left.item, Box::new(Self::Unit));
+            on_term_stack(|| drop(left));
+        }
+    }
+}

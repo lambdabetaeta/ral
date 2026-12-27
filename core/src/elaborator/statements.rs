@@ -73,7 +73,7 @@ impl<'s, E> Elaborator<'_, E> {
                 component
                     .iter()
                     .map(|&i| {
-                        let CompKind::Return(Val::Thunk(node)) = take(i).item else {
+                        let CompKind::Return(Val::Thunk(node)) = &take(i).item else {
                             unreachable!("a block or lambda elaborates to Return(Thunk(_))")
                         };
                         (name(i), Arc::clone(node.shape()))

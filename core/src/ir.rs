@@ -9,7 +9,9 @@ use crate::data::{Finite, Str};
 use crate::fact::DecodeFailure;
 use crate::path::Abbrev;
 use crate::source::{SourceOrigin, Span, Spanned};
-use crate::syntax::{BinaryOp, Name, Pattern, Redirects, StderrTarget, StdinSource};
+use crate::syntax::{
+    BinaryOp, Name, Pattern, Redirects, StderrTarget, StdinSource, has_stack, on_term_stack,
+};
 use crate::ty::{Scheme, SiteCell};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -553,6 +555,25 @@ pub enum CompKind {
     Use(Arc<Module>),
 }
 
+/// Drop glue recurses too. With little stack left, the part that makes a flat
+/// form high is dropped on more.
+impl Drop for CompKind {
+    fn drop(&mut self) {
+        if has_stack() {
+            return;
+        }
+        let (Self::Bind { rest: high, .. }
+        | Self::Seq { rest: high, .. }
+        | Self::If { else_: high, .. }
+        | Self::Lam { body: high, .. }) = self
+        else {
+            return;
+        };
+        let high = std::mem::replace(high, Arc::new(Spanned::synthetic(Self::Return(Val::Unit))));
+        on_term_stack(|| drop(high));
+    }
+}
+
 /// A fixed operation on values: no name is looked up and nothing runs inside it;
 /// it may fail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
@@ -988,7 +1009,7 @@ impl<'a> Part<'a> {
             | Self::Definition(..)
             | Self::Scheme(_) => {}
             Self::Comp(_) | Self::Val(_) | Self::Update(_) => {
-                stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || {
+                on_term_stack(|| {
                     let Ok(()) = self.each(&mut |_way, part| {
                         part.mentions(out);
                         Ok::<_, Infallible>(())

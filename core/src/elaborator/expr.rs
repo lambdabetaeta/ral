@@ -7,6 +7,7 @@ use super::{
 
 use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
+use crate::syntax::on_term_stack;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -94,6 +95,10 @@ impl<'s, E> Elaborator<'_, E> {
     /// Elaborate `ast` as a computation, pushing every sub-expression that must
     /// run before its parent into `binds` for the caller to `wrap_binds`.
     pub(super) fn elab_expr(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Comp {
+        on_term_stack(|| self.elab_on_stack(ast, binds))
+    }
+
+    fn elab_on_stack(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Comp {
         match ast {
             Ast::Word(Word::Plain(s) | Word::Path(s)) => {
                 comp!(self, CompKind::Return(Val::String((*s).into())))

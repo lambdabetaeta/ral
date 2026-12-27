@@ -18,7 +18,7 @@ use crate::ir::{
     Toplevel, Val, ValListElem, is_synthetic, public_exports, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::{Name, Pattern, Redirects};
+use crate::syntax::{Name, Pattern, Redirects, on_term_stack};
 use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -111,10 +111,13 @@ pub(super) fn in_span_order(fields: &Fields) -> Vec<&(Name, Spanned<Val>)> {
 }
 
 /// `node` as a binder of `mode` receives it: captured, suspended or as it is.
-pub(super) fn coerced(node: Comp, mode: BindMode, counter: &mut usize) -> Comp {
+pub(super) fn coerced(mut node: Comp, mode: BindMode, counter: &mut usize) -> Comp {
     match mode {
         BindMode::Run => node,
-        BindMode::Suspend => suspended(node),
+        BindMode::Suspend => {
+            suspend(&mut node);
+            node
+        }
         BindMode::Capture => Spanned::with_span(node.span, captured_string(node, counter)),
     }
 }
@@ -132,28 +135,18 @@ fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
 /// `comp` with the tail `T` of its written spine (`to`, `;`, a block forced in
 /// place) replaced by `return {T}`, by `(M to y. T) to x. N ≡ M to y. (T to x. N)`
 /// for `y ∉ fv(N)`, and `force {M} ≡ M`.
-fn suspended(comp: Comp) -> Comp {
-    let Spanned { span, item } = comp;
-    let item = match item {
-        CompKind::Bind {
-            comp,
-            pattern,
-            rest,
-        } => CompKind::Bind {
-            comp,
-            pattern,
-            rest: Arc::new(suspended(Arc::unwrap_or_clone(rest))),
-        },
-        CompKind::Seq { first, rest } => CompKind::Seq {
-            first,
-            rest: Arc::new(suspended(Arc::unwrap_or_clone(rest))),
-        },
-        CompKind::Force(Val::Thunk(block)) => {
-            CompKind::Force(Val::thunk(Arc::new(suspended(Comp::clone(block.shape())))))
+fn suspend(comp: &mut Comp) {
+    match &mut comp.item {
+        CompKind::Bind { rest, .. } | CompKind::Seq { rest, .. } => {
+            on_term_stack(|| suspend(Arc::make_mut(rest)));
         }
-        tail => CompKind::Return(Val::thunk(Arc::new(Spanned::with_span(span, tail)))),
-    };
-    Spanned::with_span(span, item)
+        CompKind::Force(Val::Thunk(block)) => {
+            let mut body = Comp::clone(block.shape());
+            suspend(&mut body);
+            comp.item = CompKind::Force(Val::thunk(Arc::new(body)));
+        }
+        _ => comp.item = CompKind::Return(Val::thunk(Arc::new(comp.clone()))),
+    }
 }
 
 pub(super) fn exec_node(
@@ -524,6 +517,10 @@ impl Generator {
     /// context and the earlier arms decided; elsewhere the synthesised type
     /// meets `expected` at `comp`. Checking yields `expected` itself.
     pub(super) fn comp_in(&mut self, comp: &Comp, expected: Expected<'_>) -> (CompId, Comp) {
+        on_term_stack(|| self.comp_on_stack(comp, expected))
+    }
+
+    fn comp_on_stack(&mut self, comp: &Comp, expected: Expected<'_>) -> (CompId, Comp) {
         self.with_span(comp.span, |this| {
             let (cty, item) = match &comp.item {
                 CompKind::Lam { param, body } => this.lam_in(comp, param, body, expected),

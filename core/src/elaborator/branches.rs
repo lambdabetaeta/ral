@@ -61,9 +61,9 @@ impl<'s, E> Elaborator<'_, E> {
     /// anything effectful would run before the form chose.
     fn elab_arm_val(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Option<Val> {
         let mut hoisted = Vec::new();
-        let comp = self.with_span(arm.span, |this| this.elab_expr(&arm.item, &mut hoisted));
-        match comp.item {
-            CompKind::Return(val) if hoisted.is_empty() => Some(val),
+        let mut comp = self.with_span(arm.span, |this| this.elab_expr(&arm.item, &mut hoisted));
+        match &mut comp.item {
+            CompKind::Return(val) if hoisted.is_empty() => Some(std::mem::replace(val, Val::Unit)),
             _ => {
                 let forced = matches!(&*arm.item, Ast::Force(inner)
                     if matches!(*inner.item, Ast::Block(_) | Ast::Lambda { .. }));

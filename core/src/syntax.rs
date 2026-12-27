@@ -86,3 +86,16 @@ pub(crate) const SPREAD_INTO_VALUE_HINT: &str =
 pub(crate) fn reserved_keyword_message(name: &str) -> String {
     format!("'{name}' is a reserved keyword and cannot be used as a binding name")
 }
+
+/// Runs `walk`, which recurses along a term's height, on a stack grown as it
+/// needs: a block, a sum, a `?` chain or a string is as high as it is long.
+pub(crate) fn on_term_stack<T>(walk: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(RED_ZONE, 2 * 1024 * 1024, walk)
+}
+
+/// Whether a walk may go on where it is.
+pub(crate) fn has_stack() -> bool {
+    stacker::remaining_stack().is_none_or(|left| left > RED_ZONE)
+}
+
+const RED_ZONE: usize = 128 * 1024;

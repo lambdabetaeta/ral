@@ -1685,7 +1685,9 @@ impl<'s, 't> Parser<'s, 't> {
         Ok(match self.parse_atom()? {
             Ast::Word(Word::Path(s)) => Head::Path(s),
             Ast::Word(Word::Plain(s)) if numeral::shape(s).is_none() => Head::Bare(s),
-            Ast::Word(Word::Abbrev(path)) if path.suffix.is_some() => Head::Abbrev(path),
+            Ast::Word(Word::Abbrev(ref path)) if path.suffix.is_some() => {
+                Head::Abbrev(path.clone())
+            }
             other => Head::Value(Box::new(other)),
         })
     }
