@@ -211,10 +211,10 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
 }
 
 #[test]
-fn a_lent_but_untaken_seed_is_imported_not_dispatched_on_unseeded_resume() {
+fn a_seed_taken_but_not_committed_is_imported_not_dispatched_on_unseeded_resume() {
     let fixture = Fixture::new();
     let run = fixture.make_run(FRESH);
-    cut(&fixture, FRESH, Action::Batch, Point::TakeLent, true);
+    cut(&fixture, FRESH, Action::Batch, Point::ItemsTaken, true);
     let crashed = scan(&run);
     let mail = crashed.replay.control(ROOT).mail();
     let [(seed, post)] = mail.pending().collect::<Vec<_>>()[..] else {
@@ -611,7 +611,7 @@ fn a_folder_asked_back_is_not_shared_after_any_cut() {
     let fixture = Fixture::new();
     for point in [
         Point::ActCommitted,
-        Point::TakeLent,
+        Point::ItemsTaken,
         Point::FoldersAsked,
         Point::FoldersChanged,
         Point::RebindCommitted,
@@ -632,7 +632,7 @@ fn a_folder_asked_back_is_not_shared_after_any_cut() {
         };
         let cut_at = asked();
         assert!(
-            cut_at || matches!(point, Point::ActCommitted | Point::TakeLent),
+            cut_at || matches!(point, Point::ActCommitted | Point::ItemsTaken),
             "the asking is certified before anything is done: {point:?}"
         );
         finish(&fixture, name, Action::Rest);

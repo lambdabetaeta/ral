@@ -70,7 +70,7 @@ fn conversation(run: &OwnDir) {
         turn: 2,
         message: genai::chat::ChatMessage::assistant("the answer\n"),
         stop_reason: None,
-        thinker: None,
+        reply_author: None,
     });
     append(
         &mut file,

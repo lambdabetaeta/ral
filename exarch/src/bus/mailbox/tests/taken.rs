@@ -23,9 +23,9 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
-    let mut hand = mailbox.drain();
+    let mut taken_items = mailbox.drain();
     let mut prepared = Vec::new();
-    let steering = hand
+    let steering = taken_items
         .take_steering(log.context_mut(), |unit| {
             let Unit::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
@@ -52,7 +52,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
         .unwrap()
         .expect("the peer still has a lent slot");
     assert_eq!(prepared, [a, b, c]);
-    assert!(hand.front().is_none());
+    assert!(taken_items.front().is_none());
     assert!(!exchange.is_cancelled());
     assert_eq!(address.queued_posts(), [] as [PostId; 0]);
     assert_eq!(journal.sync_count() - syncs, 1);
@@ -87,8 +87,8 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
-    let mut hand = mailbox.drain();
-    let steering = hand
+    let mut taken_items = mailbox.drain();
+    let steering = taken_items
         .take_steering(log.context_mut(), |unit| {
             let Unit::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
@@ -108,8 +108,8 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
         })
         .unwrap();
     assert!(steering.is_none());
-    assert!(hand.front().is_none());
-    drop(hand);
+    assert!(taken_items.front().is_none());
+    drop(taken_items);
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(address.queued_posts(), pending);
     let lines = commits(&journal).split_off(before);
@@ -133,7 +133,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 }
 
 #[test]
-fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place() {
+fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_place() {
     for unwind in [false, true] {
         let (_dir, journal, mut mailbox) = journaled("partial-hand");
         let address = mailbox.address().clone();
@@ -159,9 +159,9 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         assert!(matches!(mailbox.drain().front(), Some(Unit::Join(id)) if *id == join));
 
         let walked = catch_unwind(AssertUnwindSafe(|| {
-            let mut hand = mailbox.drain();
-            assert_eq!(hand.join().unwrap(), Some(join));
-            let _taken = hand
+            let mut taken_items = mailbox.drain();
+            assert_eq!(taken_items.join().unwrap(), Some(join));
+            let _taken = taken_items
                 .take(FollowUp::Nothing, Vec::new(), None)
                 .unwrap()
                 .unwrap();

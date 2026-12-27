@@ -95,21 +95,21 @@ pub(crate) fn bindings(
 }
 
 impl Roles {
-    /// Mint each choice on `bureau` with the launch's `tuning` and
+    /// Mint each choice on `provider_source` with the launch's `tuning` and
     /// `max_tokens`.
     ///
     /// # Errors
     /// As [`ProviderSource::build`], naming the role.
     pub(crate) fn mint(
         choices: Vec<(String, Choice)>,
-        bureau: &ProviderSource,
+        provider_source: &ProviderSource,
         tuning: &Tuning,
         max_tokens: Option<u32>,
     ) -> Result<Self, String> {
         choices
             .into_iter()
             .map(|(name, choice)| {
-                bureau
+                provider_source
                     .build(&choice, tuning, max_tokens, &super::unrecorded())
                     .map(|provider| (name.clone(), provider))
                     .map_err(|why| format!("role '{name}': {why}"))

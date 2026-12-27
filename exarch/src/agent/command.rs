@@ -14,26 +14,26 @@ use crate::record::{
 use ral_core::process::Scope;
 use std::sync::Arc;
 
-/// A committed decision whose resources are applied outside the hand.
+/// A committed decision to apply after releasing `TakenItems`.
 pub(super) enum Decision {
     Clear { fresh: Engine, generation: u64 },
     Close,
     Folder(PostId, FolderChange),
 }
 
-/// Take the command or join at the front of a hand; inputs are the caller's. `within` stops a
+/// Take the front command or join; inputs are the caller's. `within` stops a
 /// wait for an engine.
 pub(super) fn take_front(
-    hand: &mut TakenItems<'_>,
+    taken_items: &mut TakenItems<'_>,
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
     within: Option<&Scope>,
 ) -> Result<Option<Decision>, Unavailable> {
-    let (post, command) = match hand.front() {
+    let (post, command) = match taken_items.front() {
         Some(Unit::Command(post, command)) => (*post, command),
         Some(Unit::Join(_)) => {
-            if let Some(id) = hand.join()? {
+            if let Some(id) = taken_items.join()? {
                 join(body, id);
             }
             return Ok(None);
@@ -49,18 +49,18 @@ pub(super) fn take_front(
             let admit: crate::provider::Admission =
                 Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
             match policy
-                .bureau
+                .provider_source
                 .build(choice, tuning, policy.max_tokens, &admit)
             {
                 Ok(client) => {
                     let follow_up = FollowUp::Model(client.selected().clone());
-                    if take(hand, &mut body.log, follow_up, Vec::new())? {
+                    if take(taken_items, &mut body.log, follow_up, Vec::new())? {
                         body.log.emitter().certify()?;
                         body.client = client;
                     }
                 }
                 Err(error) => refuse(
-                    hand,
+                    taken_items,
                     &mut body.log,
                     format!("could not switch to {}: {error}", choice.model),
                 )?,
@@ -71,7 +71,7 @@ pub(super) fn take_front(
             match body.log.context().rewindable(anchor) {
                 Ok(()) => {
                     let tail = vec![LocalTranscript::Rewound { anchor }.into()];
-                    if take(hand, &mut body.log, FollowUp::Nothing, tail)? {
+                    if take(taken_items, &mut body.log, FollowUp::Nothing, tail)? {
                         body.nudges = body.nudges.reborn();
                         body.gauges.edited();
                     }
@@ -84,7 +84,7 @@ pub(super) fn take_front(
                         _ => String::new(),
                     };
                     refuse(
-                        hand,
+                        taken_items,
                         &mut body.log,
                         format!(
                             "could not rewind to turn {anchor}: {}{earliest}",
@@ -97,19 +97,19 @@ pub(super) fn take_front(
         Command::ContextRead(ContextRead::Context) => {
             let rows = body.log.context().rows();
             let tail = vec![Authored::Present(Display::Context { rows }.into())];
-            take(hand, &mut body.log, FollowUp::Nothing, tail)?;
+            take(taken_items, &mut body.log, FollowUp::Nothing, tail)?;
         }
         Command::ContextRead(ContextRead::Resources) => {
-            let told = match resources::probe(body, state, fleet, hand.address(), within) {
+            let told = match resources::probe(body, state, fleet, taken_items.address(), within) {
                 Ok(card) => Display::Resources { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
             };
             let tail = vec![Authored::Present(told)];
-            take(hand, &mut body.log, FollowUp::Nothing, tail)?;
+            take(taken_items, &mut body.log, FollowUp::Nothing, tail)?;
         }
         Command::ContextRead(ContextRead::Open { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
-            spawn::human_child(fleet, hand, body, memory, name.as_deref(), within)?;
+            spawn::human_child(fleet, taken_items, body, memory, name.as_deref(), within)?;
         }
         Command::ContextRewrite(ContextRewrite::Clear) => {
             let launch = &fleet.launch;
@@ -121,9 +121,10 @@ pub(super) fn take_front(
                     if !matches!(state, EngineState::Live { .. }) {
                         return Err(super::ENGINE_ENDED.into());
                     }
-                    let origin = launch
-                        .recipe()
-                        .fresh(body.log.grants().clone(), hand.address().parent().is_none());
+                    let origin = launch.recipe().fresh(
+                        body.log.grants().clone(),
+                        taken_items.address().parent().is_none(),
+                    );
                     launch
                         .factory
                         .make(origin, within)
@@ -132,45 +133,49 @@ pub(super) fn take_front(
             match prepared {
                 Ok(fresh) => {
                     let generation =
-                        hand.take_by(|owner, post| owner.clear(post, &mut body.log))?;
+                        taken_items.take_by(|owner, post| owner.clear(post, &mut body.log))?;
                     return Ok(generation.map(|generation| Decision::Clear { fresh, generation }));
                 }
-                Err(text) => refuse(hand, &mut body.log, format!("cannot clear: {text}"))?,
+                Err(text) => refuse(taken_items, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
         Command::ContextRewrite(ContextRewrite::Close) => {
-            hand.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
+            taken_items.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
         }
         Command::Folder(change) => {
             // One alone, so that the last to be told of the folders knows what was asked back.
-            if fleet.launch.policy.folder_host.is_some() && hand.address().id() == FIRST_ID {
+            if fleet.launch.policy.folder_host.is_some() && taken_items.address().id() == FIRST_ID {
                 return Ok(Some(Decision::Folder(post, change.clone())));
             }
             let why = "folders are shared with a whole exarchate that an app began: nothing \
                        changed. Ask its first agent there; elsewhere, begin a new one with \
                        `--folder`";
-            refuse(hand, &mut body.log, why.into())?;
+            refuse(taken_items, &mut body.log, why.into())?;
         }
     }
     Ok(None)
 }
 
-/// Whether the command was still lent and is now taken.
+/// Whether the command was still pending and is now committed.
 fn take(
-    hand: &mut TakenItems<'_>,
+    taken_items: &mut TakenItems<'_>,
     log: &mut AgentLog,
     follow_up: FollowUp,
     tail: Vec<Authored>,
 ) -> Result<bool, Unavailable> {
-    Ok(hand
+    Ok(taken_items
         .take(follow_up, tail, Some(log.context_mut()))?
         .is_some())
 }
 
-fn refuse(hand: &mut TakenItems<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {
+fn refuse(
+    taken_items: &mut TakenItems<'_>,
+    log: &mut AgentLog,
+    text: String,
+) -> Result<(), Unavailable> {
     take(
-        hand,
+        taken_items,
         log,
         FollowUp::Nothing,
         vec![Authored::Present(Forensic::Error { text }.into())],

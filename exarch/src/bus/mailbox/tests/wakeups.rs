@@ -99,7 +99,7 @@ fn book(owner: &AgentMailbox, label: &str) -> u64 {
 }
 
 #[test]
-fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
+fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     let booking = book(&root, "tick");
@@ -111,20 +111,21 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
     assert_eq!(posts.len(), 1);
     assert_eq!(booking_of(&address, posts[0]), Some(booking));
     let Next::Take {
-        hand,
+        taken_items,
         exchange: _exchange,
     } = root.next()
     else {
         panic!("expected wakeup")
     };
     assert!(
-        hand.mailbox
+        taken_items
+            .mailbox
             .fire_schedule("tick", booking, 30, Some(40), "overlap".into())
             .unwrap()
     );
     assert_eq!(address.queued_posts(), posts);
     assert!(
-        matches!(take_input(hand, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
+        matches!(take_input(taken_items, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
     );
     assert!(
         root.fire_schedule("tick", booking, 40, None, "last".into())
@@ -173,13 +174,13 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
     assert!(!journal.is_synced(), "the owner certifies the booking");
     let waiting = std::thread::spawn(move || {
         let Next::Take {
-            hand,
+            taken_items,
             exchange: _exchange,
         } = owner.next()
         else {
             panic!("expected the wakeup")
         };
-        let (post, _) = take_input(hand, FollowUp::Job);
+        let (post, _) = take_input(taken_items, FollowUp::Job);
         (owner, post.text)
     });
     // It does so only where it is about to park.

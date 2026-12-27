@@ -36,11 +36,11 @@ enum Work {
 }
 
 pub(super) fn take_input(
-    hand: &mut TakenItems<'_>,
+    taken_items: &mut TakenItems<'_>,
     body: &mut Body,
     state: &EngineState,
 ) -> Result<bool, Unavailable> {
-    let Some(Unit::Input { posts, extra }) = hand.front() else {
+    let Some(Unit::Input { posts, extra }) = taken_items.front() else {
         unreachable!("Next::Take lends an input");
     };
     let context = body.log.context();
@@ -54,10 +54,10 @@ pub(super) fn take_input(
         }
     });
     if tail.is_empty() {
-        hand.take(FollowUp::Nothing, vec![], None)?;
+        taken_items.take(FollowUp::Nothing, vec![], None)?;
         return Ok(false);
     }
-    let taken = hand
+    let taken = taken_items
         .take(FollowUp::Job, tail, Some(body.log.context_mut()))?
         .is_some();
     if taken {
@@ -92,17 +92,26 @@ impl Agent {
             self.mailbox.rest_with(self.asks_at(), background);
             let work = match self.mailbox.next() {
                 Next::Ended => break,
-                Next::Take { mut hand, exchange } => {
-                    crate::crash::hit(crate::crash::Point::TakeLent);
-                    match take_input(&mut hand, &mut self.body, &self.state) {
+                Next::Take {
+                    mut taken_items,
+                    exchange,
+                } => {
+                    crate::crash::hit(crate::crash::Point::ItemsTaken);
+                    match take_input(&mut taken_items, &mut self.body, &self.state) {
                         Ok(true) => Work::Exchange(exchange),
                         Ok(false) => continue,
                         Err(_) => break,
                     }
                 }
-                Next::Command(mut hand) => {
-                    crate::crash::hit(crate::crash::Point::TakeLent);
-                    match take_front(&mut hand, &mut self.body, &self.state, &self.fleet, None) {
+                Next::Command(mut taken_items) => {
+                    crate::crash::hit(crate::crash::Point::ItemsTaken);
+                    match take_front(
+                        &mut taken_items,
+                        &mut self.body,
+                        &self.state,
+                        &self.fleet,
+                        None,
+                    ) {
                         Ok(Some(decision)) => Work::Command(decision),
                         Ok(None) | Err(Unavailable::Ended) => continue,
                         Err(Unavailable::Failed(_)) => break,

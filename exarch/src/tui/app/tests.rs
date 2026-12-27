@@ -36,13 +36,13 @@ pub(in crate::tui) fn serve(
 ) -> Served {
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
-        let bureau = Arc::new(ProviderSource::scripted([]));
+        let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(resumed);
         let project = Err("no project in this fixture".into());
         let save = project;
         let hub = Hub::new(
             port,
-            bureau,
+            provider_source,
             run_info,
             save,
             Arc::new(|_| crate::account_store::Unread::new()),
@@ -177,12 +177,12 @@ fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
 
 /// A scripted provider source and a bare session for command tests.
 pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
-    static BUREAU: ProviderSource =
+    static PROVIDER_SOURCE: ProviderSource =
         ProviderSource::Scripted(std::sync::Mutex::new(std::collections::VecDeque::new()));
     static CWD: std::sync::LazyLock<ral_core::path::CwdPath> =
         std::sync::LazyLock::new(|| ral_core::host::cwd().expect("test process has a cwd"));
     CommandCtx {
-        bureau: Ok(&BUREAU),
+        provider_source: Ok(&PROVIDER_SOURCE),
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
         starter: None,
@@ -415,11 +415,11 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some(job),
                 "Stop is not settlement"
             );
-            let Next::Command(mut hand) = mailbox.next() else {
+            let Next::Command(mut taken_items) = mailbox.next() else {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
-                hand.take(FollowUp::Nothing, vec![], None).unwrap(),
+                taken_items.take(FollowUp::Nothing, vec![], None).unwrap(),
                 Some((
                     _,
                     Unit::Command(
@@ -428,7 +428,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     )
                 ))
             ));
-            drop(hand);
+            drop(taken_items);
             assert!(matches!(
                 mailbox.next(),
                 Next::Settled { stopped: true, .. }
@@ -440,19 +440,20 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
             focused.say("next").unwrap();
             let Next::Take {
-                mut hand,
+                mut taken_items,
                 exchange: next,
             } = mailbox.next()
             else {
                 panic!("a new exchange takes the next prompt");
             };
             let prompt = single_input(
-                hand.take(FollowUp::Nothing, vec![], None)
+                taken_items
+                    .take(FollowUp::Nothing, vec![], None)
                     .unwrap()
                     .unwrap()
                     .1,
             );
-            drop(hand);
+            drop(taken_items);
             assert!(matches!(prompt, (Post { sender: Sender::Human, text }, _) if text == "next"));
             assert!(!next.is_cancelled());
             assert!(child_handle.is_live());
@@ -937,7 +938,7 @@ fn a_stop_reason_is_drawn_from_the_log_and_none_for_a_reply() {
             turn: number,
             message: genai::chat::ChatMessage::assistant("text"),
             stop_reason: Some(reason.into()),
-            thinker: None,
+            reply_author: None,
         });
         app.commit(&Commit::placeholder(root.id(), number, NonEmpty::one(row)));
         text(app, root.id())
@@ -1209,11 +1210,11 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     assert!(app.overlay.is_none(), "Enter closes the overlay");
     let id = root.id();
     until(&mut app, |app| !app.window.log().queued(id).is_empty());
-    let Next::Command(mut hand) = root.mailbox.next() else {
+    let Next::Command(mut taken_items) = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(
-        hand.take(FollowUp::Nothing, vec![], None).unwrap(),
+        taken_items.take(FollowUp::Nothing, vec![], None).unwrap(),
         Some((
             _,
             Unit::Command(

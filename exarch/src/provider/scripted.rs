@@ -24,7 +24,7 @@ fn step(message: ChatMessage, stop_reason: StopReason) -> StepOut {
         usage: Usage::default(),
         stop_reason,
         served: Served::default(),
-        thinker: None,
+        reply_author: None,
     }
 }
 

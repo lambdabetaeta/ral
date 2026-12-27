@@ -15,12 +15,12 @@ fn ask(address: &AgentAddress) -> PostId {
 /// Wait for `mailbox`'s next unit on a thread, and return once that has parked.
 fn parked<T: Send + 'static>(
     mut mailbox: AgentMailbox,
-    lent: impl FnOnce(&mut AgentMailbox) -> T + Send + 'static,
+    take: impl FnOnce(&mut AgentMailbox) -> T + Send + 'static,
 ) -> std::thread::JoinHandle<(AgentMailbox, T)> {
     let run = mailbox.address().run().clone();
     let before = run.waits();
     let waiting = std::thread::spawn(move || {
-        let unit = lent(&mut mailbox);
+        let unit = take(&mut mailbox);
         (mailbox, unit)
     });
     assert!(wait_until(|| run.waits() > before));
@@ -53,8 +53,8 @@ fn a_change_waits_until_every_other_agent_rests() {
     assert_eq!(address.queued_posts(), [change]);
     drop(exchange);
     settled(&mut helper, false);
-    let (_root, lent) = waiting.join().unwrap();
-    assert!(matches!(lent, Command::Folder(_)));
+    let (_root, command) = waiting.join().unwrap();
+    assert!(matches!(command, Command::Folder(_)));
 }
 
 /// It would else keep the wakeups out that hold the job open.
@@ -98,7 +98,7 @@ fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
         cutting
             .inspect(|view| {
                 let live = view.live_agent.expect("the owner is parked");
-                assert!(!live.lent.contains(&post));
+                assert!(!live.taken_posts.contains(&post));
             })
             .unwrap();
         cut(&cutting);

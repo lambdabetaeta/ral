@@ -7,18 +7,18 @@ use ral_core::process::RootCause;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// The live state marks exactly the pending posts in `lent`, and every pending
+/// The live state marks exactly the pending posts in `units`, and every pending
 /// command has its extra.
-fn assert_queue_is_mail(address: &AgentAddress, lent: &VecDeque<Unit>) {
+fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<Unit>) {
     address
         .inspect(|view| {
             let live = view.live_agent.expect("a live owner has its desk");
-            let lent: Vec<_> = lent.iter().flat_map(Unit::posts).collect();
+            let taken_posts: Vec<_> = units.iter().flat_map(Unit::posts).collect();
             let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
             assert!(
-                live.lent
+                live.taken_posts
                     .iter()
-                    .eq(pending.iter().filter(|id| lent.contains(id)))
+                    .eq(pending.iter().filter(|id| taken_posts.contains(id)))
             );
             assert!(live.extras.keys().all(|id| pending.contains(id)));
             assert!(view.mail().pending().all(|(id, post)| {
@@ -42,18 +42,18 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
             .unwrap();
         address.say(&format!("later {round}")).unwrap();
         assert_queue_is_mail(&address, &VecDeque::new());
-        let mut hand = root.drain();
-        assert_queue_is_mail(&address, &hand.units);
+        let mut taken_items = root.drain();
+        assert_queue_is_mail(&address, &taken_items.units);
         if round % 2 == 0 {
-            let _ = hand
+            let _ = taken_items
                 .take(FollowUp::Nothing, Vec::new(), None)
                 .unwrap()
                 .unwrap();
         } else {
             address.recall().unwrap();
         }
-        assert_queue_is_mail(&address, &hand.units);
-        drop(hand);
+        assert_queue_is_mail(&address, &taken_items.units);
+        drop(taken_items);
         drop(drain(&mut root));
         assert_queue_is_mail(&address, &VecDeque::new());
         let replayed = journal.replayed_for_test();
@@ -70,11 +70,11 @@ fn a_join_does_not_split_a_human_run() {
     address.say("first").unwrap();
     address.queue_join(AgentId::new(19));
     address.say("second").unwrap();
-    let Next::Command(mut hand) = root.next() else {
+    let Next::Command(mut taken_items) = root.next() else {
         panic!("expected join")
     };
-    assert_eq!(hand.join().unwrap(), Some(AgentId::new(19)));
-    drop(hand);
+    assert_eq!(taken_items.join().unwrap(), Some(AgentId::new(19)));
+    drop(taken_items);
     assert!(
         matches!(take(&mut root).0, (Post { sender: Sender::Human, text }, _) if text == "first\nsecond")
     );
@@ -109,21 +109,21 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
             },
         )))
         .unwrap();
-    let Next::Command(mut hand) = first.next() else {
+    let Next::Command(mut taken_items) = first.next() else {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
     let reports_to = ReportsTo::Human { returns: false };
     let who = identity(id, "second", scope.child(), reports_to);
     let name = run.hold_name(id, &who.name);
-    let (second, _) = hand
+    let (second, _) = taken_items
         .take_by(|owner, command| {
             let kind = BirthKind::New { command };
             let called = started("second");
             owner.birth((name, who), called, kind, "system".into(), Vec::new())
         })
         .unwrap();
-    drop(hand);
+    drop(taken_items);
     let second = second.address();
     let written = || dir.read(crate::record::RECORD).unwrap();
     let before = written();
@@ -291,10 +291,10 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         ("clear", |root, log, _| {
             let rewrite = Command::ContextRewrite(ContextRewrite::Clear);
             let _ = root.address().act(UserAction::Command(rewrite)).unwrap();
-            let Next::Command(mut hand) = root.next() else {
+            let Next::Command(mut taken_items) = root.next() else {
                 panic!("expected a command")
             };
-            let cleared = hand.take_by(|owner, command| owner.clear(command, log));
+            let cleared = taken_items.take_by(|owner, command| owner.clear(command, log));
             assert!(cleared.unwrap().is_some());
         }),
         ("rebind", |root, log, _| {

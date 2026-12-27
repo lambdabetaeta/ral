@@ -172,7 +172,7 @@ pub(crate) fn preflight(
                 let saved = replay.control(id).model().selected();
                 let chosen = match provider {
                     Some(named) if above.is_none() || saved == named.selected() => named.clone(),
-                    _ => fleet.launch.policy.bureau.reopen(saved)?,
+                    _ => fleet.launch.policy.provider_source.reopen(saved)?,
                 };
                 let grants = started.grants.clone();
                 let engine = match first_engine.take_if(|_| id == first_root) {

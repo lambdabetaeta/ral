@@ -532,10 +532,8 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
             let why = claimed(&good).err().unwrap();
             assert!(why.contains("another exarch holds its lock"), "{why}");
             assert_eq!(resume.runnable(&ProviderSource::scripted([])), Ok(()));
-            let holdings = ProviderStores::offline_for_test(CredentialStore::default());
-            resume
-                .runnable(&ProviderSource::Live(holdings))
-                .unwrap_err();
+            let stores = ProviderStores::offline_for_test(CredentialStore::default());
+            resume.runnable(&ProviderSource::Live(stores)).unwrap_err();
         },
     );
 }

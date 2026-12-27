@@ -18,8 +18,8 @@ pub(crate) fn list_accounts(
     accounts_state: State<'_, Accounts>,
     desktop: State<'_, &'static DesktopApp>,
 ) -> Result<AccountList, String> {
-    let holdings = accounts_state.resolved()?;
-    Ok(accounts::list(&holdings.store, *desktop, Unread::new()))
+    let stores = accounts_state.resolved()?;
+    Ok(accounts::list(&stores.store, *desktop, Unread::new()))
 }
 
 #[tauri::command]
@@ -101,13 +101,16 @@ async fn changed(
     desktop: &'static DesktopApp,
     change: impl FnOnce(&Writing<'_>, &dyn Fn(Option<String>)) -> Result<(), String> + Send + 'static,
 ) -> Result<AccountList, String> {
-    let holdings = accounts_state.resolved()?.clone();
+    let provider_stores = accounts_state.resolved()?.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
-        let (done, unread) = desktop.product.wallet()?.change(&holdings.store, |stores| {
-            change(stores, &|gone| tell(&app, gone))
-        });
-        let list = accounts::list(&holdings.store, desktop, unread);
-        refresh_menu_async(&app, holdings);
+        let (done, unread) = desktop
+            .product
+            .account_store()?
+            .change(&provider_stores.store, |stores| {
+                change(stores, &|gone| tell(&app, gone))
+            });
+        let list = accounts::list(&provider_stores.store, desktop, unread);
+        refresh_menu_async(&app, provider_stores);
         done.map(|()| list)
     });
     made.await.map_err(|why| why.to_string())?
@@ -123,7 +126,7 @@ pub(crate) fn sign_in(
     method: Option<crate::page::messages::SignInMethod>,
     account: Option<String>,
 ) -> Result<(), String> {
-    let holdings = accounts.resolved()?.clone();
+    let stores = accounts.resolved()?.clone();
     let login: Login = service.into();
     if !desktop.logins.contains(&login) {
         let offered: Vec<&str> = (desktop.logins.iter()).map(|login| login.title()).collect();
@@ -175,10 +178,10 @@ pub(crate) fn sign_in(
 
         let admitted = outcome.and_then(|(token, replaced)| {
             tell(&app, None);
-            desktop.product.wallet()?.refresh(&holdings.store);
-            let (_, label) = provider::named(&holdings.store, &token)?;
+            desktop.product.account_store()?.refresh(&stores.store);
+            let (_, label) = provider::named(&stores.store, &token)?;
             // Publish the live model listing before announcing sign-in completion.
-            refresh_menu_now(&app, &holdings);
+            refresh_menu_now(&app, &stores);
             Ok(crate::page::messages::SignInDone::SignedIn { label, replaced })
         });
         let done =
@@ -204,21 +207,21 @@ fn release(state: &SignIn, cancel: &Arc<AtomicBool>) {
     }
 }
 
-pub(crate) fn refresh_menu_now(app: &AppHandle, holdings: &ProviderStores) {
+pub(crate) fn refresh_menu_now(app: &AppHandle, stores: &ProviderStores) {
     let ProviderStores {
         engine,
         store,
         catalog,
-    } = holdings;
+    } = stores;
     // The menu says which models reason.
     engine.await_pricing();
     let menu = crate::assistant::menu::refresh_menu(store, catalog);
     let _ = app.emit(crate::page::ipc::MODELS_REFRESHED, menu);
 }
 
-pub(crate) fn refresh_menu_async(app: &AppHandle, holdings: ProviderStores) {
+pub(crate) fn refresh_menu_async(app: &AppHandle, stores: ProviderStores) {
     let app = app.clone();
-    std::thread::spawn(move || refresh_menu_now(&app, &holdings));
+    std::thread::spawn(move || refresh_menu_now(&app, &stores));
 }
 
 #[cfg(test)]

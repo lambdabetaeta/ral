@@ -29,7 +29,7 @@ pub(super) struct PickerSession {
 
 impl PickerSession {
     /// Fold landed fetches into the picker and start the one it needs next.
-    pub(super) fn poll(&mut self, bureau: &ProviderSource) {
+    pub(super) fn poll(&mut self, provider_source: &ProviderSource) {
         // The picker's copy is for render; `listing` stays authoritative.
         for id in self.listing.pump() {
             if let Some(state) = self.listing.state(&id) {
@@ -46,15 +46,15 @@ impl PickerSession {
         // Seeding the state is also the dedup: the next poll no longer reports
         // this model as needing a fetch.
         if let Some((account, model)) = self.picker.model_needing_endpoints()
-            && let Some(holdings) = bureau.holdings()
+            && let Some(stores) = provider_source.stores()
         {
-            if let Some(list) = holdings.catalog.cached_endpoints(&model) {
+            if let Some(list) = stores.catalog.cached_endpoints(&model) {
                 self.picker
                     .set_endpoints(&model, picker::EndpointsState::Loaded(list));
             } else {
                 self.picker
                     .set_endpoints(&model, picker::EndpointsState::Loading);
-                let (catalog, wanted) = (Arc::clone(&holdings.catalog), model.clone());
+                let (catalog, wanted) = (Arc::clone(&stores.catalog), model.clone());
                 self.endpoints.spawn(model, move || {
                     catalog.endpoints(&account, &wanted, &unrecorded())
                 });
@@ -66,8 +66,12 @@ impl PickerSession {
 /// A picker over `accounts` opened on `tuning`, seeded from whatever is already
 /// listed, with the listing that fetches the rest. `None` when
 /// the provider source is scripted and has no catalog.
-fn open(bureau: &ProviderSource, accounts: Vec<Account>, tuning: &Tuning) -> Option<PickerSession> {
-    let listing = Listing::open(&accounts, &bureau.holdings()?.catalog);
+fn open(
+    provider_source: &ProviderSource,
+    accounts: Vec<Account>,
+    tuning: &Tuning,
+) -> Option<PickerSession> {
+    let listing = Listing::open(&accounts, &provider_source.stores()?.catalog);
     let mut picker = Picker::new(accounts, tuning, pricing::caps_or_default);
     for (id, state) in listing.states() {
         picker.set_models(id, state.clone());
@@ -79,7 +83,7 @@ fn open(bureau: &ProviderSource, accounts: Vec<Account>, tuning: &Tuning) -> Opt
     })
 }
 
-pub(super) fn pick_model(app: &mut App, bureau: &ProviderSource, ctx: &CommandCtx<'_>) {
+pub(super) fn pick_model(app: &mut App, provider_source: &ProviderSource, ctx: &CommandCtx<'_>) {
     // Open on the focused agent's live tuning; without one, on the launch's or the defaults.
     let tab = app.tabs.focused();
     let live = (app.window.log().selected(tab)).filter(|_| app.window.lives(tab));
@@ -87,13 +91,13 @@ pub(super) fn pick_model(app: &mut App, bureau: &ProviderSource, ctx: &CommandCt
         .map(|selected| &selected.tuning)
         .or_else(|| ctx.starter.map(|starter| &starter.tuning));
     let tuning = tuning.cloned().unwrap_or_default();
-    let accounts = bureau.available();
+    let accounts = provider_source.available();
     if accounts.is_empty() {
         let none =
             "no account has a model to pick: /login signs in to a plan, /providers takes a key";
         return app.push_error(tab, none);
     }
-    let Some(session) = open(bureau, accounts, &tuning) else {
+    let Some(session) = open(provider_source, accounts, &tuning) else {
         return;
     };
     app.open(Overlay::Picker(session, tab));

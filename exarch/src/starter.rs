@@ -21,8 +21,8 @@ pub(crate) struct Starter {
     pub(crate) matches: ArgMatches,
     pub(crate) launch: cli::Launch,
     pub(crate) cwd: CwdPath,
-    pub(crate) holdings: ProviderStores,
-    pub(crate) bureau: Arc<ProviderSource>,
+    pub(crate) stores: ProviderStores,
+    pub(crate) provider_source: Arc<ProviderSource>,
     /// Initial tuning for the model picker.
     pub(crate) tuning: Tuning,
 }
@@ -67,7 +67,7 @@ impl Starter {
 
     fn flags_on(&self, choice: &Choice) -> Result<Vec<OsString>, String> {
         let (cap, admit) = (self.launch.on.max_tokens, provider::unrecorded());
-        let _ = (self.bureau).build(choice, &self.tuning, cap, &admit)?;
+        let _ = (self.provider_source).build(choice, &self.tuning, cap, &admit)?;
         let mut flags = cli::again(&self.matches, &["file", "vi", "provider", "model", "via"]);
         flags.push(format!("--provider={}", choice.account.id.as_str()).into());
         flags.push(format!("--model={}", choice.model).into());
@@ -82,7 +82,7 @@ impl Starter {
         } else if let Some(place) = &self.launch.at {
             ral_core::errln!("Reaching the place '{place}'…");
         }
-        start::opened(flags, &self.holdings.store.lock_ignore_poison())
+        start::opened(flags, &self.stores.store.lock_ignore_poison())
     }
 
     /// The exarchate that `--resume` names, or the last used that is fit; attached to if it lives.
@@ -146,7 +146,7 @@ impl Starter {
         let (run, setting) = (self.folder(name)?, self.launch.setting());
         drop(app::RunLock::soon(&run));
         let claimed = runs::claim(app::EXARCH, run, options, &setting)?;
-        claimed.runnable(&self.bureau)?;
+        claimed.runnable(&self.provider_source)?;
         let _ = claimed.sandbox()?;
         let model = cli::model_flags();
         let mut less = vec!["resume", "carry_on", "file", "vi"];

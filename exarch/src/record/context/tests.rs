@@ -40,7 +40,7 @@ fn reply(context: &mut Context, text: &str) {
             turn,
             message: ChatMessage::assistant(text),
             stop_reason: None,
-            thinker: None,
+            reply_author: None,
         },
     )
     .expect("a reply where one is awaited");
@@ -55,7 +55,7 @@ fn call(context: &mut Context, result: &str) {
             turn,
             message: called(None),
             stop_reason: None,
-            thinker: None,
+            reply_author: None,
         },
     )
     .expect("a call where a reply is awaited");
@@ -200,7 +200,7 @@ fn a_gist_carries_when_its_turns_ran() {
                     turn: k,
                     message,
                     stop_reason: None,
-                    thinker: None,
+                    reply_author: None,
                 },
             },
         ));
@@ -355,7 +355,7 @@ fn copied_lines_are_weighed_as_a_fold_would_show_them() {
             turn,
             message,
             stop_reason: None,
-            thinker: None,
+            reply_author: None,
         },
     )
     .expect("a reply");
@@ -471,7 +471,7 @@ fn a_system_prompt_replaces_the_last_folds_and_leaves_an_open_batch_alone() {
             turn,
             message: called(None),
             stop_reason: None,
-            thinker: None,
+            reply_author: None,
         },
     )
     .expect("a call");
@@ -532,7 +532,7 @@ fn looked(context: &mut Context) {
             turn,
             message: called(None),
             stop_reason: None,
-            thinker: None,
+            reply_author: None,
         },
     )
     .expect("a call where a reply is awaited");

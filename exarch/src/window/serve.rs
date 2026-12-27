@@ -38,7 +38,7 @@ pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + 
 pub(crate) struct Hub {
     port: AgentDirectory,
     reread: Reread,
-    bureau: Arc<ProviderSource>,
+    provider_source: Arc<ProviderSource>,
     run_info: RunInfo,
     /// The path to save a model change, or the reason it cannot be saved.
     project: Result<OwnDir, String>,
@@ -101,7 +101,7 @@ impl<F: FnMut()> Drop for Finally<F> {
 impl Hub {
     pub(crate) fn new(
         port: AgentDirectory,
-        bureau: Arc<ProviderSource>,
+        provider_source: Arc<ProviderSource>,
         run_info: RunInfo,
         project: Result<OwnDir, String>,
         reread: Reread,
@@ -117,7 +117,7 @@ impl Hub {
         Arc::new(Self {
             port,
             reread,
-            bureau,
+            provider_source,
             run_info,
             project,
             state: Mutex::new(state),
@@ -414,10 +414,10 @@ impl Hub {
     /// `gone` is dropped before the next word is obeyed; the stores, which may hang, are read
     /// on a thread that nobody joins, and which holds neither the hub nor so the run's folder.
     fn reread_accounts(self: &Arc<Self>, gone: Option<&str>) {
-        let Some(holdings) = self.bureau.holdings() else {
+        let Some(stores) = self.provider_source.stores() else {
             return;
         };
-        let store = Arc::clone(&holdings.store);
+        let store = Arc::clone(&stores.store);
         if let Some(gone) = gone {
             store.lock_ignore_poison().suspend(gone);
         }
@@ -447,7 +447,7 @@ impl Hub {
                 UserAction::Command(Command::ContextRewrite(rewrite))
             }
             SentAction::Model(named) => {
-                UserAction::Command(Command::Model(self.bureau.pick(named)?))
+                UserAction::Command(Command::Model(self.provider_source.pick(named)?))
             }
             SentAction::Folder(change) => UserAction::Command(Command::Folder(change)),
             SentAction::Recall => UserAction::Recall,
@@ -582,10 +582,10 @@ mod tests {
                 // SAFETY: the test has a process of its own.
                 unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
                 let host = testkit::host(testkit::trunk(false));
-                let bureau = Arc::new(ProviderSource::scripted([]));
+                let provider_source = Arc::new(ProviderSource::scripted([]));
                 let run_info = RunInfo::for_test(BTreeMap::new());
                 let none = Err("none".into());
-                let hub = Hub::new(host.port(), bureau, run_info, none, unread());
+                let hub = Hub::new(host.port(), provider_source, run_info, none, unread());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<HubHandle>| {
@@ -627,7 +627,7 @@ mod tests {
         let store = CredentialStore::of(&[]);
         let account = find(&store, "openrouter").unwrap();
         account.save(KEY.into());
-        let holdings = ProviderStores::offline_for_test(store);
+        let stores = ProviderStores::offline_for_test(store);
         let (release, hung) = mpsc::channel::<()>();
         let hung = Mutex::new(hung);
         let reread: Reread = Arc::new(move |_| {
@@ -635,10 +635,10 @@ mod tests {
             Unread::new()
         });
         let host = testkit::host(testkit::trunk(false));
-        let bureau = Arc::new(ProviderSource::Live(holdings));
+        let provider_source = Arc::new(ProviderSource::Live(stores));
         let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
-        let hub = Hub::new(host.port(), bureau, run_info, none, reread);
+        let hub = Hub::new(host.port(), provider_source, run_info, none, reread);
         let began = Instant::now();
         hub.host(host.feed(), |_| {
             let (from_window, mut to_run) = io::pipe().unwrap();
@@ -678,10 +678,10 @@ mod tests {
     #[test]
     fn a_delta_and_its_line_in_one_round_leave_nothing_unfinished() {
         let host = testkit::host(testkit::trunk(false));
-        let bureau = Arc::new(ProviderSource::scripted([]));
+        let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
-        let hub = Hub::new(host.port(), bureau, run_info, none, unread());
+        let hub = Hub::new(host.port(), provider_source, run_info, none, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let id = AgentId::new(0);
         hub.hear(Signal::Born(id, None));
@@ -701,11 +701,11 @@ mod tests {
     #[test]
     fn a_refusal_goes_before_the_certification_that_settles_a_later_act() {
         let host = testkit::host(testkit::trunk(false));
-        let bureau = Arc::new(ProviderSource::scripted([]));
+        let provider_source = Arc::new(ProviderSource::scripted([]));
         let project = Err("no project".into());
         let hub = Hub::new(
             host.port(),
-            bureau,
+            provider_source,
             RunInfo::for_test(BTreeMap::new()),
             project,
             unread(),

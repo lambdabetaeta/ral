@@ -219,32 +219,32 @@ pub(super) enum Accounts {
 
 impl Accounts {
     /// [`Self::show`] once the stores are read anew, here and by the exarchate.
-    fn run(self, app: &mut App, bureau: &ProviderSource, ctx: &CommandCtx<'_>) {
-        let Some(holdings) = bureau.holdings().cloned() else {
-            return self.show(app, bureau, ctx);
+    fn run(self, app: &mut App, provider_source: &ProviderSource, ctx: &CommandCtx<'_>) {
+        let Some(stores) = provider_source.stores().cloned() else {
+            return self.show(app, provider_source, ctx);
         };
         let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
         // The exarchate's own reading waits for none of this window's.
         app.window.accounts(None);
         std::thread::spawn(move || {
-            let unread = EXARCH_PRODUCT.reread(&holdings.store);
+            let unread = EXARCH_PRODUCT.reread(&stores.store);
             let _ = jobs.send(Box::new(move |app, ctx| {
                 app.tell_unread(unread);
-                if let Ok(bureau) = ctx.bureau
+                if let Ok(provider_source) = ctx.provider_source
                     && (self == Self::Limits || app.overlay_gen == opened)
                 {
-                    self.show(app, bureau, ctx);
+                    self.show(app, provider_source, ctx);
                 }
             }));
         });
     }
 
-    fn show(self, app: &mut App, bureau: &ProviderSource, ctx: &CommandCtx<'_>) {
+    fn show(self, app: &mut App, provider_source: &ProviderSource, ctx: &CommandCtx<'_>) {
         match self {
-            Self::Model => pick_model(app, bureau, ctx),
+            Self::Model => pick_model(app, provider_source, ctx),
             Self::Login => login::login(app),
-            Self::Providers => providers::providers(app, bureau),
-            Self::Limits => cmd_limits(app, bureau),
+            Self::Providers => providers::providers(app, provider_source),
+            Self::Limits => cmd_limits(app, provider_source),
         }
     }
 }
@@ -420,9 +420,9 @@ pub(super) fn cmd_focus(app: &mut App, arg: &str) {
 }
 
 /// Fetch allowances in the background and show one card, including per-account errors.
-fn cmd_limits(app: &mut App, bureau: &ProviderSource) {
+fn cmd_limits(app: &mut App, provider_source: &ProviderSource) {
     let id = app.tabs.focused();
-    match bureau.survey_allowances() {
+    match provider_source.survey_allowances() {
         None => app.push_error(
             id,
             "this session replays a scripted provider and surveys no accounts",
@@ -568,8 +568,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),
         Command::Export(path) => cmd_export(app, &path, ctx),
-        Command::Accounts(command) => match ctx.bureau {
-            Ok(bureau) => command.run(app, bureau, ctx),
+        Command::Accounts(command) => match ctx.provider_source {
+            Ok(provider_source) => command.run(app, provider_source, ctx),
             Err(why) => app.push_error(app.tabs.focused(), why),
         },
         Command::Clear => app.post_rewrite(ContextRewrite::Clear),

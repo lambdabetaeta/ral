@@ -231,19 +231,19 @@ pub(super) struct ProvidersOverlay {
     status: Option<Result<String, String>>,
     /// A change is being made, and only a cancel is heard.
     changing: bool,
-    wallet: AccountStore,
+    account_store: AccountStore,
 }
 
 impl ProvidersOverlay {
-    fn new(entries: Vec<Entry>, wallet: AccountStore) -> Self {
+    fn new(entries: Vec<Entry>, account_store: AccountStore) -> Self {
         Self {
             entries,
-            vault: wallet.keychain.vault().to_string(),
+            vault: account_store.keychain.vault().to_string(),
             cursor: 0,
             mode: Mode::List,
             status: None,
             changing: false,
-            wallet,
+            account_store,
         }
     }
 
@@ -550,8 +550,8 @@ impl ProvidersOverlay {
     }
 }
 
-pub(super) fn providers(app: &mut App, bureau: &ProviderSource) {
-    let Some(holdings) = bureau.holdings() else {
+pub(super) fn providers(app: &mut App, provider_source: &ProviderSource) {
+    let Some(stores) = provider_source.stores() else {
         let focused = app.tabs.focused();
         app.push_error(
             focused,
@@ -559,9 +559,12 @@ pub(super) fn providers(app: &mut App, bureau: &ProviderSource) {
         );
         return;
     };
-    let table = entries(&holdings.store.lock_ignore_poison());
-    match crate::product::EXARCH_PRODUCT.wallet() {
-        Ok(wallet) => app.open(Overlay::Providers(ProvidersOverlay::new(table, wallet))),
+    let table = entries(&stores.store.lock_ignore_poison());
+    match crate::product::EXARCH_PRODUCT.account_store() {
+        Ok(account_store) => app.open(Overlay::Providers(ProvidersOverlay::new(
+            table,
+            account_store,
+        ))),
         Err(e) => {
             let focused = app.tabs.focused();
             app.push_error(focused, &e);
@@ -577,7 +580,7 @@ pub(super) fn input(
     app: &mut App,
     ctx: &CommandCtx<'_>,
 ) -> bool {
-    let Some(holdings) = ctx.bureau.ok().and_then(ProviderSource::holdings) else {
+    let Some(stores) = ctx.provider_source.ok().and_then(ProviderSource::stores) else {
         return false;
     };
     if o.changing && !matches!(input, Input::Cancel) {
@@ -602,7 +605,7 @@ pub(super) fn input(
     };
     let (done, id) = change.told();
     let (id, label) = (id.to_owned(), o.label(id));
-    let (wallet, store) = (o.wallet.clone(), Arc::clone(&holdings.store));
+    let (account_store, store) = (o.account_store.clone(), Arc::clone(&stores.store));
     let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
     o.changing = true;
     o.status = Some(Ok(format!("waiting for {}…", o.vault)));
@@ -612,7 +615,7 @@ pub(super) fn input(
             let gone = gone.map(str::to_owned);
             drop(jobs.send(Box::new(move |app, _| app.window.accounts(gone))));
         };
-        let (result, unread) = wallet.change(&store, |stores| change.apply(stores, tell));
+        let (result, unread) = account_store.change(&store, |stores| change.apply(stores, tell));
         let fresh = entries(&store.lock_ignore_poison());
         drop(jobs.send(Box::new(move |app, _| {
             app.tell_unread(unread);
@@ -694,13 +697,13 @@ mod tests {
             }
             let mut host = crate::agent::testkit::host(crate::agent::testkit::trunk(false));
             let (mut app, _served) = app_for_host(&mut host);
-            let bureau =
+            let provider_source =
                 ProviderSource::Live(ProviderStores::offline_for_test(CredentialStore::default()));
             let ctx = CommandCtx {
-                bureau: Ok(&bureau),
+                provider_source: Ok(&provider_source),
                 ..ctx()
             };
-            providers(&mut app, &bureau);
+            providers(&mut app, &provider_source);
             // Nobody writes to it, so that whoever reads it waits.
             let config = dir.path().join("exarch");
             std::fs::create_dir_all(&config).unwrap();

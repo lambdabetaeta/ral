@@ -29,7 +29,7 @@ fn thought_reply(text: &str) -> (ChatMessage, Option<ReplyAuthor>) {
         ContentPart::ReasoningContent("thought".into()),
         ContentPart::Text(text.into()),
     ];
-    let thinker = ReplyAuthor {
+    let reply_author = ReplyAuthor {
         signer: "key".into(),
         model: "claude-opus-5-6".into(),
         sendable: None,
@@ -37,7 +37,7 @@ fn thought_reply(text: &str) -> (ChatMessage, Option<ReplyAuthor>) {
     };
     (
         ChatMessage::assistant(MessageContent::from(parts)),
-        Some(thinker),
+        Some(reply_author),
     )
 }
 
@@ -79,8 +79,10 @@ impl Run {
         {
             self.log.append_steering(text, Voice::Human).unwrap();
         } else if self.rng.bool() {
-            let (message, thinker) = thought_reply(&text);
-            self.log.append_assistant(message, None, thinker).unwrap();
+            let (message, reply_author) = thought_reply(&text);
+            self.log
+                .append_assistant(message, None, reply_author)
+                .unwrap();
         } else {
             let mut call = assistant_with_tool(&format!("call-{step}"));
             if self.rng.bool() {

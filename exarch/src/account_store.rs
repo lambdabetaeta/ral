@@ -36,7 +36,7 @@ pub struct AccountStore {
 
 /// The stores while [`AccountStore::change`] has them written.
 pub struct Writing<'a> {
-    wallet: &'a AccountStore,
+    account_store: &'a AccountStore,
     store: &'a Mutex<CredentialStore>,
 }
 
@@ -176,8 +176,11 @@ impl AccountStore {
         store: &Mutex<CredentialStore>,
         change: impl FnOnce(&Writing<'_>) -> T,
     ) -> (T, Unread) {
-        let wallet = self;
-        let made = change(&Writing { wallet, store });
+        let account_store = self;
+        let made = change(&Writing {
+            account_store,
+            store,
+        });
         (made, self.refresh(store))
     }
 }
@@ -198,7 +201,7 @@ impl Writing<'_> {
             return self.forget_key(id);
         }
         // A key-bearing account's label is its service's name.
-        (self.wallet.keychain).store(id, address, &checked_key(id, key)?)
+        (self.account_store.keychain).store(id, address, &checked_key(id, key)?)
     }
 
     /// Forget the key saved for the account named `id`, which is then used no more. Total: an
@@ -207,7 +210,7 @@ impl Writing<'_> {
     /// # Errors
     /// Returns a plain sentence if the vault would not give the key up.
     pub fn forget_key(&self, id: &str) -> Result<(), String> {
-        self.wallet.keychain.forget(id)?;
+        self.account_store.keychain.forget(id)?;
         self.store.lock_ignore_poison().suspend(id);
         Ok(())
     }
@@ -226,14 +229,14 @@ impl Writing<'_> {
         protocol: &str,
         key: &str,
     ) -> Result<(), String> {
-        let service = declare_endpoint(name, endpoint, protocol, self.wallet.label)?;
+        let service = declare_endpoint(name, endpoint, protocol, self.account_store.label)?;
         let name = service.name.as_str();
         let typed = Some(key)
             .filter(|k| !k.trim().is_empty())
             .map(|k| checked_key(name, k))
             .transpose()?;
 
-        self.wallet.redeclare(|declared| {
+        self.account_store.redeclare(|declared| {
             let declared = &mut declared.services;
             if declared.iter().any(|known| known.name.as_str() == name) {
                 return Err(format!("There is already a service called {name}."));
@@ -244,7 +247,7 @@ impl Writing<'_> {
         })?;
         // Declared now, whatever the vault says.
         typed.map_or(Ok(()), |key| {
-            (self.wallet.keychain).store(name, &service.endpoint, &key)
+            (self.account_store.keychain).store(name, &service.endpoint, &key)
         })
     }
 
@@ -255,14 +258,14 @@ impl Writing<'_> {
     /// Returns a plain sentence if `name` is not declared, as no built-in service is, or if the
     /// file refused the write.
     pub fn undeclare(&self, name: &str) -> Result<(), String> {
-        self.wallet.redeclare(|declared| {
+        self.account_store.redeclare(|declared| {
             let declared = &mut declared.services;
             let before = declared.len();
             declared.retain(|known| known.name.as_str() != name);
             if declared.len() < before {
                 return Ok(());
             }
-            let label = self.wallet.label;
+            let label = self.account_store.label;
             Err(format!(
                 "{name} is not declared in {label}, so it cannot be removed."
             ))
@@ -338,15 +341,18 @@ mod tests {
     #[test]
     fn a_saved_key_is_of_no_use_at_another_address() {
         ral_core::isolated!(a_saved_key_is_of_no_use_at_another_address, || alone(
-            |wallet| {
+            |account_store| {
                 let store = Mutex::default();
-                wallet.add("local", "old", OLD).unwrap();
-                assert_eq!(wallet.reread(&store), (Some("-old".into()), String::new()));
+                account_store.add("local", "old", OLD).unwrap();
+                assert_eq!(
+                    account_store.reread(&store),
+                    (Some("-old".into()), String::new())
+                );
                 let running = find(&store.lock_ignore_poison(), "local").unwrap();
 
                 // Edited by hand.
-                wallet.edit("/old/", "/new/");
-                let (key, why) = wallet.reread(&store);
+                account_store.edit("/old/", "/new/");
+                let (key, why) = account_store.reread(&store);
                 assert_eq!((key, running.tails()), (None, (None, None)));
                 assert!(
                     why.contains("localhost/new/") && why.contains("again"),
@@ -354,16 +360,19 @@ mod tests {
                 );
                 assert!(!why.contains("sk-"), "{why}");
 
-                wallet.type_key(&store, "sk-typed");
-                assert_eq!(wallet.reread(&store), (Some("yped".into()), String::new()));
+                account_store.type_key(&store, "sk-typed");
+                assert_eq!(
+                    account_store.reread(&store),
+                    (Some("yped".into()), String::new())
+                );
 
                 // By a window that has not read the edit; and what was saved before is no more.
                 let stale = Mutex::default();
-                wallet.edit("/new/", "/old/");
-                wallet.reread(&stale);
-                wallet.edit("/old/", "/new/");
-                wallet.type_key(&stale, "sk-stale");
-                assert_eq!(wallet.reread(&store).0, None);
+                account_store.edit("/new/", "/old/");
+                account_store.reread(&stale);
+                account_store.edit("/old/", "/new/");
+                account_store.type_key(&stale, "sk-stale");
+                assert_eq!(account_store.reread(&store).0, None);
             }
         ));
     }
@@ -372,25 +381,25 @@ mod tests {
     fn a_key_that_the_vault_would_not_forget_serves_no_later_service_of_its_name() {
         ral_core::isolated!(
             a_key_that_the_vault_would_not_forget_serves_no_later_service_of_its_name,
-            || alone(|wallet| {
+            || alone(|account_store| {
                 let store = Mutex::default();
-                wallet.add("local", "old", OLD).unwrap();
-                wallet.reread(&store);
+                account_store.add("local", "old", OLD).unwrap();
+                account_store.reread(&store);
                 let running = find(&store.lock_ignore_poison(), "local").unwrap();
-                let kept = std::fs::read(wallet.keys()).unwrap();
-                std::fs::write(wallet.keys(), "{").unwrap();
-                wallet.undeclare(&store, "local").unwrap();
-                assert!(wallet.forget_key(&store, "local").is_err());
+                let kept = std::fs::read(account_store.keys()).unwrap();
+                std::fs::write(account_store.keys(), "{").unwrap();
+                account_store.undeclare(&store, "local").unwrap();
+                assert!(account_store.forget_key(&store, "local").is_err());
                 assert!(running.credential().is_none());
-                std::fs::write(wallet.keys(), &kept).unwrap();
+                std::fs::write(account_store.keys(), &kept).unwrap();
                 // Nor to one that uses it still, where the declarations cannot be read.
-                let config = std::fs::read(wallet.declarations.path()).unwrap();
-                std::fs::write(wallet.declarations.path(), "return [").unwrap();
-                wallet.refresh(&store);
+                let config = std::fs::read(account_store.declarations.path()).unwrap();
+                std::fs::write(account_store.declarations.path(), "return [").unwrap();
+                account_store.refresh(&store);
                 assert!(running.credential().is_none());
-                std::fs::write(wallet.declarations.path(), config).unwrap();
-                wallet.add("local", "new", "").unwrap();
-                assert_eq!(wallet.reread(&store).0, None);
+                std::fs::write(account_store.declarations.path(), config).unwrap();
+                account_store.add("local", "new", "").unwrap();
+                assert_eq!(account_store.reread(&store).0, None);
             })
         );
     }
@@ -399,18 +408,18 @@ mod tests {
     fn a_key_saved_without_its_address_counts_as_none_and_can_be_cleared() {
         ral_core::isolated!(
             a_key_saved_without_its_address_counts_as_none_and_can_be_cleared,
-            || alone(|wallet| {
+            || alone(|account_store| {
                 let store = Mutex::default();
-                wallet.add("local", "old", OLD).unwrap();
-                std::fs::write(wallet.keys(), format!(r#"{{"local": "{OLD}"}}"#)).unwrap();
-                let (key, why) = wallet.reread(&store);
+                account_store.add("local", "old", OLD).unwrap();
+                std::fs::write(account_store.keys(), format!(r#"{{"local": "{OLD}"}}"#)).unwrap();
+                let (key, why) = account_store.reread(&store);
                 assert_eq!(key, None);
                 assert!(
                     why.contains("the key saved for local") && !why.contains(OLD),
                     "{why}"
                 );
-                wallet.forget_key(&store, "local").unwrap();
-                assert_eq!(wallet.reread(&store), (None, String::new()));
+                account_store.forget_key(&store, "local").unwrap();
+                assert_eq!(account_store.reread(&store), (None, String::new()));
             })
         );
     }
@@ -418,8 +427,8 @@ mod tests {
     #[test]
     fn what_cannot_be_read_leaves_its_accounts_as_they_were() {
         ral_core::isolated!(what_cannot_be_read_leaves_its_accounts_as_they_were, || {
-            alone(|wallet| {
-                let config = wallet.declarations.path();
+            alone(|account_store| {
+                let config = account_store.declarations.path();
                 let half = "return [providers: [";
                 std::fs::create_dir_all(config.parent().unwrap()).unwrap();
                 std::fs::write(config, half).unwrap();
@@ -429,26 +438,26 @@ mod tests {
                     // SAFETY: as above.
                     unsafe { std::env::set_var(var, "sk-planted") };
                 }
-                assert!(wallet.swept().is_err());
+                assert!(account_store.swept().is_err());
                 assert_eq!(vars.map(std::env::var_os), [None, None]);
-                assert!(wallet.add("local", "old", "").is_err());
+                assert!(account_store.add("local", "old", "").is_err());
                 assert_eq!(std::fs::read_to_string(config).unwrap(), half);
 
                 std::fs::remove_file(config).unwrap();
                 let store = Mutex::default();
-                wallet.add("local", "old", OLD).unwrap();
-                wallet.reread(&store);
+                account_store.add("local", "old", OLD).unwrap();
+                account_store.reread(&store);
                 std::fs::write(config, half).unwrap();
-                let (key, why) = wallet.reread(&store);
+                let (key, why) = account_store.reread(&store);
                 assert_eq!(key.as_deref(), Some("-old"));
                 assert!(why.starts_with("the services stay as they were: "), "{why}");
-                wallet.type_key(&store, "sk-typed");
-                assert_eq!(wallet.reread(&store).0.as_deref(), Some("-old"));
+                account_store.type_key(&store, "sk-typed");
+                assert_eq!(account_store.reread(&store).0.as_deref(), Some("-old"));
 
                 std::fs::remove_file(config).unwrap();
-                wallet.add("local", "old", "").unwrap();
-                std::fs::write(wallet.keys(), "{").unwrap();
-                let (key, why) = wallet.reread(&store);
+                account_store.add("local", "old", "").unwrap();
+                std::fs::write(account_store.keys(), "{").unwrap();
+                let (key, why) = account_store.reread(&store);
                 assert_eq!(key.as_deref(), Some("-old"));
                 assert_eq!(why.lines().count(), 1, "one vault, one complaint: {why}");
             });
@@ -459,29 +468,29 @@ mod tests {
     fn a_change_is_made_to_the_declarations_as_they_stand() {
         ral_core::isolated!(
             a_change_is_made_to_the_declarations_as_they_stand,
-            || alone(|wallet| {
+            || alone(|account_store| {
                 let store = Mutex::default();
-                wallet.add("second", "old", "").unwrap();
-                wallet.add("first", "old", "").unwrap();
-                let refusal = wallet.add("first", "new", "").unwrap_err();
+                account_store.add("second", "old", "").unwrap();
+                account_store.add("first", "old", "").unwrap();
+                let refusal = account_store.add("first", "new", "").unwrap_err();
                 assert!(
                     refusal.contains("already a service called first"),
                     "{refusal}"
                 );
                 let names = || -> Vec<String> {
-                    let services = wallet.declared().unwrap().into_iter();
+                    let services = account_store.declared().unwrap().into_iter();
                     services
                         .map(|service| service.name.as_str().into())
                         .collect()
                 };
                 assert_eq!(names(), ["first", "second"]);
-                let refusal = wallet.undeclare(&store, "anthropic").unwrap_err();
+                let refusal = account_store.undeclare(&store, "anthropic").unwrap_err();
                 assert!(refusal.contains("cannot be removed"), "{refusal}");
-                wallet.undeclare(&store, "first").unwrap();
+                account_store.undeclare(&store, "first").unwrap();
                 assert_eq!(names(), ["second"]);
 
-                let _held = wallet.keychain.lock().unwrap();
-                let refusal = wallet.add("third", "old", "").unwrap_err();
+                let _held = account_store.keychain.lock().unwrap();
+                let refusal = account_store.add("third", "old", "").unwrap_err();
                 assert!(refusal.contains("another program"), "{refusal}");
             })
         );
@@ -491,16 +500,16 @@ mod tests {
     fn the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells() {
         ral_core::isolated!(
             the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells,
-            || alone(|wallet| {
+            || alone(|account_store| {
                 // SAFETY: as above.
                 unsafe { std::env::set_var("LOCAL_API_KEY", "sk-planted") };
                 let seen = || {
                     let shell = ral_core::environ::EnvVars::new();
                     shell.visible().any(|(name, _)| name == "LOCAL_API_KEY")
                 };
-                drop(wallet.swept().unwrap());
+                drop(account_store.swept().unwrap());
                 assert!(seen(), "it is no key yet");
-                wallet.add("local", "old", "").unwrap();
+                account_store.add("local", "old", "").unwrap();
                 assert!(!seen());
             })
         );
@@ -510,17 +519,18 @@ mod tests {
     fn how_long_exarchates_stay_open_is_written_beside_the_services() {
         ral_core::isolated!(
             how_long_exarchates_stay_open_is_written_beside_the_services,
-            || alone(|wallet| {
-                let keep =
-                    |idle| wallet.keep_open(crate::product::EXARCH_PRODUCT.exarchate_idle, idle);
-                wallet.add("local", "old", "").unwrap();
+            || alone(|account_store| {
+                let keep = |idle| {
+                    account_store.keep_open(crate::product::EXARCH_PRODUCT.exarchate_idle, idle)
+                };
+                account_store.add("local", "old", "").unwrap();
                 assert_eq!(keep(None).unwrap(), "7d");
                 assert!(keep(Some("soon")).is_err());
                 assert_eq!(keep(Some("5m")).unwrap(), "5m");
                 assert_eq!(keep(None).unwrap(), "5m");
                 // As a launch reads it.
-                assert_eq!(wallet.idles().unwrap().1, "5m".parse().ok());
-                assert_eq!(wallet.declared().unwrap().len(), 1);
+                assert_eq!(account_store.idles().unwrap().1, "5m".parse().ok());
+                assert_eq!(account_store.declared().unwrap().len(), 1);
             })
         );
     }
@@ -529,15 +539,15 @@ mod tests {
     fn a_launch_has_the_keys_and_beside_them_the_sign_ins() {
         ral_core::isolated!(
             a_launch_has_the_keys_and_beside_them_the_sign_ins,
-            || alone(|wallet| {
+            || alone(|account_store| {
                 // SAFETY: as above.
                 unsafe { std::env::set_var("OPENAI_API_KEY", "sk-planted") };
-                wallet.add("local", "old", OLD).unwrap();
+                account_store.add("local", "old", OLD).unwrap();
                 let tokens = [Login::Chatgpt, Login::Grok].map(|login| token(login, "same", None));
                 for token in &tokens {
                     assert!(!oauth::save_one(token).unwrap());
                 }
-                let store = wallet.prepare().unwrap();
+                let store = account_store.prepare().unwrap();
                 assert!(std::env::var_os("OPENAI_API_KEY").is_none());
                 let held = |id: &str| find(&store, id).unwrap();
                 assert_eq!(held("openai").tails(), (Some("nted".into()), None));

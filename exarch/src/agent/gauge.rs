@@ -26,7 +26,7 @@ pub(crate) enum Warning {
 /// sentence, which is [`nudge`](crate::agent::nudge)'s to word.
 pub(crate) enum Reminder {
     /// An allowance window on `service` has climbed past a rung.
-    Ration {
+    Allowance {
         service: String,
         label: String,
         pct: u32,
@@ -94,7 +94,7 @@ pub(crate) struct Gauges {
     disk: Latch,
     /// When the disk ceiling was last walked; `None` before the first walk.
     disk_walked: Option<Instant>,
-    ration: ration::ModelReminders,
+    model_reminders: ration::ModelReminders,
     /// That of the last request its provider counted.
     rate: Rate,
     /// The selection under which the last request was heard; after a resume, the
@@ -264,12 +264,11 @@ impl Agent {
             &provider.climb_allowances(ration::USER_HEARS),
         ));
         let resumes = self.resumes_at_reset();
-        climbed.extend(
-            self.body
-                .gauges
-                .ration
-                .climb(account, &provider.allowances(), resumes),
-        );
+        climbed.extend(self.body.gauges.model_reminders.climb(
+            account,
+            &provider.allowances(),
+            resumes,
+        ));
         climbed
     }
 

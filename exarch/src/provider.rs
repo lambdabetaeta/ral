@@ -326,10 +326,12 @@ impl Provider {
         ))
     }
 
-    /// Whether this model would refuse a thought of `thinker` for a request
+    /// Whether this model would refuse a thought of `reply_author` for a request
     /// whose tools have the digest `tools`.
-    pub(crate) fn binds_other_tools(&self, thinker: &ReplyAuthor, tools: &str) -> bool {
-        self.binds_thinking() && identity::is_claude(&thinker.model) && thinker.tools != tools
+    pub(crate) fn binds_other_tools(&self, reply_author: &ReplyAuthor, tools: &str) -> bool {
+        self.binds_thinking()
+            && identity::is_claude(&reply_author.model)
+            && reply_author.tools != tools
     }
 
     #[cfg(test)]

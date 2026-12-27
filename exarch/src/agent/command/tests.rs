@@ -57,12 +57,12 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
-    let Next::Command(mut hand) = session.mailbox.next() else {
+    let Next::Command(mut taken_items) = session.mailbox.next() else {
         panic!("a queued command lends a hand");
     };
     assert!(
         super::take_front(
-            &mut hand,
+            &mut taken_items,
             &mut session.body,
             &session.state,
             &session.fleet,
@@ -71,7 +71,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
         .unwrap()
         .is_none()
     );
-    drop(hand);
+    drop(taken_items);
     let synced = session.emitter().sync_count() - before;
     let tail = crate::bus::commits_after(session.emitter(), Some(posted));
     (post, synced, tail)
@@ -249,7 +249,7 @@ mod rewrite;
 fn minting(scripts: Vec<Script>, max_tokens: Option<u32>) -> Agent {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    launch.policy.bureau = Arc::new(ProviderSource::scripted(scripts));
+    launch.policy.provider_source = Arc::new(ProviderSource::scripted(scripts));
     launch.policy.max_tokens = max_tokens;
     Agent::for_test_with(launch).unwrap()
 }
@@ -326,7 +326,7 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
     assert_eq!(selected.unwrap().max_tokens, Some(731));
 }
 
-/// If `steer` left the open command in the lent items, it would run again.
+/// If `steer` left the open command in the taken items, it would run again.
 #[test]
 fn a_drained_open_command_is_removed_with_its_post() {
     use crate::record::Memory::{Amnemon, Mnemon};
@@ -345,11 +345,11 @@ fn a_drained_open_command_is_removed_with_its_post() {
         let open = Command::ContextRead(ContextRead::Open { memory, name });
         let _post = session.address().act(UserAction::Command(open)).unwrap();
 
-        let mut hand = session.mailbox.drain();
+        let mut taken_items = session.mailbox.drain();
         let mut passes = 0;
-        while hand.front().is_some() && passes < 2 {
+        while taken_items.front().is_some() && passes < 2 {
             super::take_front(
-                &mut hand,
+                &mut taken_items,
                 &mut session.body,
                 &session.state,
                 &session.fleet,
@@ -359,7 +359,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
             passes += 1;
         }
         assert_eq!(passes, 1, "{memory:?}: the hand is drained");
-        drop(hand);
+        drop(taken_items);
         assert_eq!(run.allocate().unwrap().get(), newborn + 1);
         let children = session.fleet.log.roots();
         assert!(children.iter().any(|child| child.id().get() == newborn));

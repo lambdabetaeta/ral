@@ -6,13 +6,13 @@ use crate::record::{
     Transcript, Voice,
 };
 
-/// The first block a fold makes of `record`, faced with `gloss`.
-fn faced(record: Record, gloss: BlockNote) -> Blocks<BlockState> {
+/// The first block a fold makes of `record`, faced with `note`.
+fn faced(record: Record, note: BlockNote) -> Blocks<BlockState> {
     let mut fold = Blocks::new();
     let at = Locus::placeholder(Seq::new(1, 0));
     let _ = fold.step(&Recorded::new(AgentId::new(0), at, 0, record));
     if let Some((kind, face)) = fold.slot_mut(0) {
-        *face = BlockState::new(kind, gloss, Detail::Full);
+        *face = BlockState::new(kind, note, Detail::Full);
     }
     fold
 }
@@ -148,11 +148,11 @@ fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
     let thinking = Display::Thinking {
         text: "first thought\n".into(),
     };
-    let gloss = BlockNote::Burst {
+    let note = BlockNote::Burst {
         answer_chars: 0,
         floors: HashMap::new(),
     };
-    let group = faced(thinking.into(), gloss);
+    let group = faced(thinking.into(), note);
     let (kind, face) = (group.blocks()[0].kind(), group.blocks()[0].slot());
     let rows = |open| face.draw(kind, READ_W, AgentSlot(0), (open, 0)).rows;
     let committed = rows("").len();

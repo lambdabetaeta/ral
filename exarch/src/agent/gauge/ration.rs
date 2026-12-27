@@ -37,7 +37,7 @@ impl ModelReminders {
                     .entry((account.id.clone(), a.scope))
                     .or_default()
                     .climb(MODEL_HEARS, pct)?;
-                Some(Warning::Model(Reminder::Ration {
+                Some(Warning::Model(Reminder::Allowance {
                     service: account.service.name.as_str().to_string(),
                     label: a.label(),
                     pct,

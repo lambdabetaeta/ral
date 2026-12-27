@@ -41,7 +41,7 @@ const SCROLL_STEP: isize = 3;
 /// path — `route_submit` into `pick_model` / `login` — threads one context.
 pub(crate) struct CommandCtx<'a> {
     /// This computer's accounts, or why the window has none.
-    pub(crate) bureau: Result<&'a ProviderSource, &'a str>,
+    pub(crate) provider_source: Result<&'a ProviderSource, &'a str>,
     /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
@@ -628,7 +628,7 @@ impl App {
     /// order: overlay, selection copy, matrix, search, popup, chords, draft.
     pub(super) fn key(&mut self, k: KeyEvent, ctx: &CommandCtx<'_>) -> Option<Handoff> {
         self.reconcile_input_focus();
-        self.release_prompt_grip();
+        self.release_prompt_drag();
         let prefix = self.prefix.take();
         if self.overlay.is_some() {
             return self.overlay_input(&input_of(&k), ctx);
@@ -740,7 +740,7 @@ impl App {
     /// matrix cursor, a modal surface its bytes must not leak past.
     pub fn paste(&mut self, s: &str, ctx: &CommandCtx<'_>) {
         self.reconcile_input_focus();
-        self.release_prompt_grip();
+        self.release_prompt_drag();
         self.prefix = None;
         if self.overlay.is_some() {
             self.overlay_input(&Input::Paste(s.to_owned()), ctx);
@@ -761,8 +761,8 @@ impl App {
         self.gesture.clear();
     }
 
-    /// Typing or pasting may rewrite the draft a prompt grip's anchor indexes.
-    fn release_prompt_grip(&mut self) {
+    /// Typing or pasting may rewrite the draft a prompt drag's anchor indexes.
+    fn release_prompt_drag(&mut self) {
         if matches!(self.mouse_owner, Some(MouseOwner::Prompt(_))) {
             self.mouse_owner = None;
         }
@@ -809,13 +809,13 @@ impl App {
         match me.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.cancel_mouse();
-                let grip = if prompt_live {
+                let drag = if prompt_live {
                     self.prompt_state.press(me)
                 } else {
                     None
                 };
-                let owner = if let Some(grip) = grip {
-                    MouseOwner::Prompt(grip)
+                let owner = if let Some(drag) = drag {
+                    MouseOwner::Prompt(drag)
                 } else {
                     self.gesture
                         .update_hover(me, self.tabs.focused_scrollback());
@@ -827,8 +827,8 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {
                 let release = me.kind == MouseEventKind::Up(MouseButton::Left);
                 let effect = match self.mouse_owner {
-                    Some(MouseOwner::Prompt(grip)) => {
-                        self.prompt_state.drag(grip, me);
+                    Some(MouseOwner::Prompt(drag)) => {
+                        self.prompt_state.drag(drag, me);
                         None
                     }
                     Some(MouseOwner::Transcript) if release => {

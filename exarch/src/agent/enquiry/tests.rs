@@ -163,14 +163,15 @@ fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate:
     let _ = done.send(());
     watchdog.join().expect("the input watchdog joins");
     let Next::Take {
-        mut hand,
+        mut taken_items,
         exchange: _exchange,
     } = next
     else {
         panic!("expected a queued input before timeout");
     };
     single_input(
-        hand.take(FollowUp::Nothing, vec![], None)
+        taken_items
+            .take(FollowUp::Nothing, vec![], None)
             .unwrap()
             .unwrap()
             .1,

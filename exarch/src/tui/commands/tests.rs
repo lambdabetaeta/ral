@@ -57,7 +57,7 @@ fn an_attached_window_leaves_the_run_to_itself_and_has_none_of_its_accounts() {
     let agent = crate::agent::testkit::trunk(false);
     let (mut app, _served) = app_of(&agent);
     let attached = CommandCtx {
-        bureau: Err("the accounts are kept elsewhere"),
+        provider_source: Err("the accounts are kept elsewhere"),
         ..ctx()
     };
     assert_eq!(route_submit("/login".into(), &mut app, &attached), None);

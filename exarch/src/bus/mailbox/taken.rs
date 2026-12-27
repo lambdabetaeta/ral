@@ -24,7 +24,7 @@ pub(crate) enum Unit {
     Join(AgentId),
 }
 
-/// Lent items, exclusively borrowed from the mailbox.
+/// Items borrowed exclusively from the mailbox.
 pub(crate) struct TakenItems<'a> {
     pub(super) mailbox: &'a mut AgentMailbox,
     pub(super) units: VecDeque<Unit>,
@@ -63,18 +63,18 @@ impl Guard<'_> {
         }
         let posts = waiting(control.mail(), live)
             .take_while(|(_, post)| Source::of(&post.sender) != Source::ContextRewrite);
-        let lent: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
+        let taken: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
         let mut units: VecDeque<_> = live.joins.iter().copied().map(Unit::Join).collect();
-        if !lent.is_empty()
+        if !taken.is_empty()
             && let Some(live) = self.live_agents.get_mut(&owner)
         {
-            live.lent.extend(lent.iter().flat_map(Unit::posts));
+            live.taken_posts.extend(taken.iter().flat_map(Unit::posts));
         }
-        units.extend(lent);
+        units.extend(taken);
         units
     }
 
-    /// Return the items and clear all lent marks.
+    /// Return the items and clear `taken_posts`.
     fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
         units.clear();
         let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
@@ -83,11 +83,11 @@ impl Guard<'_> {
         };
         let over = live.exchange.is_some() && control.mail().job().is_none();
         // Writing nothing wakes nobody.
-        if live.lent.is_empty() && !over {
+        if live.taken_posts.is_empty() && !over {
             return;
         }
         let live = self.live_agents.get_mut(&owner).expect("read above");
-        live.lent.clear();
+        live.taken_posts.clear();
         if over {
             live.exchange = None;
         }
@@ -108,8 +108,8 @@ impl Unit {
             .chain(command)
     }
 
-    /// A lent unit's posts, which leave the mail together; none once it no longer holds them.
-    fn lent_posts(&self, mail: &Mail) -> Option<NonEmpty<PostId>> {
+    /// The unit's posts while they are still pending.
+    fn pending_posts(&self, mail: &Mail) -> Option<NonEmpty<PostId>> {
         NonEmpty::collect(self.posts()).filter(|posts| mail.post(posts.first).is_some())
     }
 }
@@ -136,7 +136,7 @@ impl TakenItems<'_> {
                 return Ok(None);
             };
             let mail = guard.log.control(owner).expect("a live owner").mail();
-            let Some(posts) = unit.lent_posts(mail) else {
+            let Some(posts) = unit.pending_posts(mail) else {
                 drop(units.pop_front());
                 return Ok(None);
             };
@@ -193,7 +193,7 @@ impl TakenItems<'_> {
             let mut posts = Vec::new();
             let mut tail = Vec::new();
             for (unit, records) in units.iter().zip(prepared) {
-                if let Some(unit_posts) = unit.lent_posts(mail) {
+                if let Some(unit_posts) = unit.pending_posts(mail) {
                     posts.extend(unit_posts);
                     tail.extend(records);
                 }

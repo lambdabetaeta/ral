@@ -265,7 +265,7 @@ impl AgentLog {
         &mut self,
         message: ChatMessage,
         stop_reason: Option<String>,
-        thinker: Option<ReplyAuthor>,
+        reply_author: Option<ReplyAuthor>,
     ) -> Result<(), Uncommitted> {
         if !self.context.is_awaiting_assistant() {
             return Err(Uncommitted::Refused(
@@ -284,7 +284,7 @@ impl AgentLog {
             turn,
             message,
             stop_reason,
-            thinker,
+            reply_author,
         })
         .map_err(Uncommitted::from)
     }

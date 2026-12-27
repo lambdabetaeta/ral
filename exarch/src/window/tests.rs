@@ -96,20 +96,20 @@ fn scratch(run: &OwnDir) -> Arc<Scratch> {
 }
 
 fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
-    let bureau = Arc::new(ProviderSource::scripted([]));
+    let provider_source = Arc::new(ProviderSource::scripted([]));
     let resumed = host.resumed().clone();
     Hub::new(
         host.port(),
-        bureau,
+        provider_source,
         RunInfo::for_test(resumed),
         project,
         Arc::new(|_| crate::account_store::Unread::new()),
     )
 }
 
-fn start(run: &OwnDir, script: Script, bureau: Vec<Script>) -> Host {
+fn start(run: &OwnDir, script: Script, scripts: Vec<Script>) -> Host {
     Host::start(
-        config(run, Roles::default(), bureau),
+        config(run, Roles::default(), scripts),
         "system".into(),
         LaunchEngine::for_test(scratch(run)),
         scripted("test-model", script),
@@ -413,12 +413,12 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let id = agent.id();
     let feed = testkit::observe(&agent);
     let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
-    let bureau = Arc::new(ProviderSource::scripted([]));
+    let provider_source = Arc::new(ProviderSource::scripted([]));
     let project = Err("no project".into());
     let run_info = RunInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
         port,
-        bureau,
+        provider_source,
         run_info,
         project,
         Arc::new(|_| crate::account_store::Unread::new()),
@@ -556,12 +556,12 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let id = agent.id();
     let feed = testkit::observe(&agent);
     let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
-    let bureau = Arc::new(ProviderSource::scripted([]));
+    let provider_source = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
         port,
-        bureau,
+        provider_source,
         run_info,
         save,
         Arc::new(|_| crate::account_store::Unread::new()),
@@ -756,12 +756,12 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let id = agent.id();
     let feed = testkit::observe(&agent);
     let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
-    let bureau = Arc::new(ProviderSource::scripted([]));
+    let provider_source = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
         port,
-        bureau,
+        provider_source,
         run_info,
         save,
         Arc::new(|_| crate::account_store::Unread::new()),

@@ -96,8 +96,8 @@ impl Host {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn bureau(&self) -> &Arc<ProviderSource> {
-        &self.fleet.launch.policy.bureau
+    pub(crate) fn provider_source(&self) -> &Arc<ProviderSource> {
+        &self.fleet.launch.policy.provider_source
     }
 
     pub(crate) fn feed(&self) -> &BusReceiver {

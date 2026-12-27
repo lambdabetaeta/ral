@@ -20,10 +20,14 @@ fn budget(reset: Option<BudgetReset>) -> Allowance {
 }
 
 /// `(pct, windowed, resumes)` of each reminder.
-fn told_of(ration: &mut ModelReminders, a: &[Allowance], resumes: bool) -> Vec<(u32, bool, bool)> {
-    let warnings = ration.climb(&Account::built_in("openrouter"), a, resumes);
+fn told_of(
+    model_reminders: &mut ModelReminders,
+    a: &[Allowance],
+    resumes: bool,
+) -> Vec<(u32, bool, bool)> {
+    let warnings = model_reminders.climb(&Account::built_in("openrouter"), a, resumes);
     let told = warnings.into_iter().map(|warning| match warning {
-        Warning::Model(Reminder::Ration {
+        Warning::Model(Reminder::Allowance {
             pct,
             windowed,
             resumes,
@@ -36,7 +40,7 @@ fn told_of(ration: &mut ModelReminders, a: &[Allowance], resumes: bool) -> Vec<(
 
 #[test]
 fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
-    let mut ration = ModelReminders::default();
+    let mut model_reminders = ModelReminders::default();
     for (five_hours, week, told) in [
         (0.80, 0.80, vec![]),
         (0.91, 0.91, vec![(91, true, true); 2]),
@@ -44,7 +48,7 @@ fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
         (0.92, 0.96, vec![(96, true, true)]),
     ] {
         let windows = [window(5, five_hours), window(168, week)];
-        assert_eq!(told_of(&mut ration, &windows, true), told);
+        assert_eq!(told_of(&mut model_reminders, &windows, true), told);
     }
     let paused = told_of(&mut ModelReminders::default(), &[window(5, 0.91)], false);
     assert_eq!(paused, [(91, true, false)]);
@@ -54,13 +58,13 @@ fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
 /// apart from the windows.
 #[test]
 fn a_purse_is_told_apart_from_what_renews() {
-    let mut ration = ModelReminders::default();
+    let mut model_reminders = ModelReminders::default();
     let purse = told_of(&mut ModelReminders::default(), &[budget(None)], true);
     assert_eq!(purse, [(96, false, true)]);
     let monthly = [budget(Some(BudgetReset::Monthly)), window(5, 0.96)];
-    let told = told_of(&mut ration, &monthly, true);
+    let told = told_of(&mut model_reminders, &monthly, true);
     assert_eq!(told, [(96, true, true); 2]);
-    assert_eq!(told_of(&mut ration, &monthly, true), []);
+    assert_eq!(told_of(&mut model_reminders, &monthly, true), []);
 }
 
 #[test]

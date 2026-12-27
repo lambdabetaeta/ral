@@ -507,23 +507,24 @@ pub(super) fn input(
                 flow.store(true, Ordering::Relaxed);
             }
             if l.back
-                && let Ok(bureau) = ctx.bureau
+                && let Ok(provider_source) = ctx.provider_source
             {
-                providers::providers(app, bureau);
+                providers::providers(app, provider_source);
             }
             false
         }
         Input::Key(code) => {
             match l.key(*code) {
                 LoginAction::Start(sign_in) => {
-                    let Some(holdings) = ctx.bureau.ok().and_then(ProviderSource::holdings) else {
+                    let Some(stores) = ctx.provider_source.ok().and_then(ProviderSource::stores)
+                    else {
                         l.set_failed("a scripted session keeps no credentials".into());
                         return true;
                     };
                     let cancel = Arc::new(AtomicBool::new(false));
                     l.flow = Some(Arc::clone(&cancel));
                     let jobs = app.jobs.clone();
-                    let store = Arc::clone(&holdings.store);
+                    let store = Arc::clone(&stores.store);
                     std::thread::spawn(move || {
                         let (phase_jobs, flag) = (jobs.clone(), Arc::clone(&cancel));
                         let result = oauth::login_flow(
@@ -551,7 +552,7 @@ pub(super) fn input(
                             if cancel.load(Ordering::Relaxed) {
                                 return;
                             }
-                            let Ok(bureau) = ctx.bureau else { return };
+                            let Ok(provider_source) = ctx.provider_source else { return };
                             match result {
                                 Ok(((id, label), replaced, unread)) => {
                                     let back =
@@ -559,7 +560,7 @@ pub(super) fn input(
                                     app.tell_unread(unread);
                                     note_login(app, &id, &label, replaced);
                                     if back {
-                                        providers::providers(app, bureau);
+                                        providers::providers(app, provider_source);
                                     }
                                 }
                                 Err(e) => {

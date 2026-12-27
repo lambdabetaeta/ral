@@ -94,7 +94,7 @@ impl Play {
         );
         let config = LaunchConfig {
             tools: Toolset::offered(false),
-            bureau: Arc::new(ProviderSource::scripted(self.spare)),
+            provider_source: Arc::new(ProviderSource::scripted(self.spare)),
             folder_host: Some(Mutex::new(Box::new(shares))),
             ..LaunchConfig::for_test(run)
         };

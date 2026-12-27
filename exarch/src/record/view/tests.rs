@@ -379,7 +379,7 @@ fn a_message_gives_its_thoughts_its_prose_and_its_stop() {
         turn: 1,
         message: ChatMessage::assistant(parts),
         stop_reason: reason.map(Into::into),
-        thinker: None,
+        reply_author: None,
     };
     let thought = |text: &str| ContentPart::ReasoningContent(text.into());
     let prose = |text: &str| ContentPart::Text(text.into());

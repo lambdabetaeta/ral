@@ -102,12 +102,12 @@ impl State {
     }
 
     /// Posts that left the mail take their marks and extras with them.
-    fn prune_desks(&mut self) {
+    fn prune_live_agent_posts(&mut self) {
         let log = &self.log;
         for (&agent, live) in &mut self.live_agents {
             let mail = log.control(agent).map(ControlState::mail);
             let pending = |post| mail.is_some_and(|mail| mail.post(post).is_some());
-            live.lent.retain(|&post| pending(post));
+            live.taken_posts.retain(|&post| pending(post));
             live.extras.retain(|&post, _| pending(post));
             live.surfaced.retain(|&post, _| pending(post));
         }
@@ -322,7 +322,7 @@ impl Guard<'_> {
             Ok(appended) => {
                 let run = self.run;
                 let state = &mut **self;
-                state.prune_desks();
+                state.prune_live_agent_posts();
                 for commit in &appended.commits {
                     let (agent, post) = (commit.agent(), PostId::of(commit));
                     if let Some(post) = state.log.post(agent, post)

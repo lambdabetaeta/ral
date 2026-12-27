@@ -1,4 +1,4 @@
-use super::hands::owner_log;
+use super::taken::owner_log;
 use super::*;
 use crate::record::{LocalTranscript, Voice};
 use std::time::Instant;

@@ -8,8 +8,8 @@ use tauri::Manager;
 pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::Wry>) {
     let accounts = state::Accounts::new(
         // Before any thread: this scrubs the keys from the environment.
-        (desktop.product.wallet())
-            .and_then(|wallet| wallet.prepare())
+        (desktop.product.account_store())
+            .and_then(|account_store| account_store.prepare())
             .map(|store| ProviderStores::new(store, desktop.product.app)),
     );
 

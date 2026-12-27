@@ -261,7 +261,7 @@ fn dispatch(
     }
     if c.detach && !c.serve {
         let words = cli::load_seed(c.prompt, c.launch.file)?;
-        let store = product.wallet()?.swept()?;
+        let store = product.account_store()?.swept()?;
         // One that waits for words is not to outlive a starter who goes before they are heard.
         let mut flags = cli::again(matches, &["prompt", "file"]);
         if words.is_some() {
@@ -281,20 +281,23 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let resume = launch.resume.take();
-    let holdings = ProviderStores::new(product::EXARCH_PRODUCT.wallet()?.prepare()?, app::EXARCH);
+    let stores = ProviderStores::new(
+        product::EXARCH_PRODUCT.account_store()?.prepare()?,
+        app::EXARCH,
+    );
     let opened = prepare_provider(
         app::EXARCH,
         &launch.on,
         cwd.as_path(),
-        &holdings,
+        &stores,
         resume.is_some(),
     )?;
     let starter = Starter {
         matches,
         launch,
         cwd,
-        holdings,
-        bureau: opened.bureau,
+        stores,
+        provider_source: opened.provider_source,
         tuning: opened.tuning,
     };
     let mut next_screen = match resume {
@@ -326,8 +329,16 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
             }
             std::mem::take(&mut unsent)
         };
-        let (here, bureau) = (Machine::Here(app::EXARCH), Ok(&*starter.bureau));
-        match watch(&here, Some(&starter), window, bureau, vi, tui::enter, begin)? {
+        let (here, provider_source) = (Machine::Here(app::EXARCH), Ok(&*starter.provider_source));
+        match watch(
+            &here,
+            Some(&starter),
+            window,
+            provider_source,
+            vi,
+            tui::enter,
+            begin,
+        )? {
             tui::Left::For(next) => (next_screen, picked) = (next, None),
             tui::Left::Picked(pick, text) => {
                 next_screen = starter.start_new(Ok(pick.choice.clone()))?;
@@ -400,10 +411,10 @@ fn launch(
         })?;
         c.base = Some(profile.to_string());
     }
-    let wallet = product.wallet()?;
-    let swept = wallet.swept()?;
+    let account_store = product.account_store()?;
+    let swept = account_store.swept()?;
     // Use saved idle limits where the command line does not set them.
-    let (agent_idle, exarchate_idle) = wallet.idles()?;
+    let (agent_idle, exarchate_idle) = account_store.idles()?;
     c.agent_idle = c.agent_idle.or(agent_idle);
     c.exarchate_idle = c.exarchate_idle.or(exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
@@ -468,7 +479,7 @@ fn sandbox(
 /// Process state acquired once per launch.
 struct Process {
     product: &'static Product,
-    holdings: ProviderStores,
+    stores: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
     stop: (SessionScope, AmbientForward),
     /// Taken when serving begins. Closing the window's end cancels `stop`.
@@ -486,7 +497,7 @@ impl Process {
         folder: &Path,
         resumed: bool,
     ) -> Result<LaunchAccounts, String> {
-        prepare_provider(self.product.app, on, folder, &self.holdings, resumed)
+        prepare_provider(self.product.app, on, folder, &self.stores, resumed)
     }
 
     /// Read the vault once. A signal or closed starter pipes cancel the wait.
@@ -500,12 +511,12 @@ impl Process {
             .then(|| window::start::aside(stop.0.clone()))
             .transpose()
             .map_err(|why| format!("could not take the starting window's stream: {why}"))?;
-        let wallet = product.wallet()?;
-        let store = boot::unless_stopped(&stop.0, move || wallet.read(swept))
+        let account_store = product.account_store()?;
+        let store = boot::unless_stopped(&stop.0, move || account_store.read(swept))
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             product,
-            holdings: ProviderStores::new(store, product.app),
+            stores: ProviderStores::new(store, product.app),
             stop,
             starter: Cell::new(starter),
         })
@@ -675,11 +686,11 @@ fn run_name(run: &OwnDir) -> String {
 /// `exarch attach`: a window on a run, until he leaves it or the run is over.
 fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
     let machine = Machine::named(at)?;
-    let bureau = match machine {
+    let provider_source = match machine {
         // Before any thread; a keychain is asked only once a command needs it.
         Machine::Here(_) => (product::EXARCH_PRODUCT
-            .wallet()
-            .and_then(|wallet| wallet.swept()))
+            .account_store()
+            .and_then(|account_store| account_store.swept()))
         .map(|store| ProviderSource::Live(ProviderStores::new(store, app::EXARCH))),
         Machine::At { .. } => Err(ELSEWHERE.into()),
     };
@@ -687,7 +698,7 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
     let dial = || machine.dial(&run);
     let window =
         window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
-    let bureau = bureau.as_ref().map_err(String::as_str);
+    let provider_source = provider_source.as_ref().map_err(String::as_str);
     let screen = || {
         // From here a terminal that closes ends the window, and not the process before it has
         // kept the draft.
@@ -696,7 +707,7 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
         tui::enter()
     };
     let begin = |_: &mut window::Window, _| Vec::new();
-    watch(&machine, None, window, bureau, vi, screen, begin).map(drop)
+    watch(&machine, None, window, provider_source, vi, screen, begin).map(drop)
 }
 
 /// Show `window` until he leaves it or the exarchate is over, and say what becomes of that; for
@@ -705,7 +716,7 @@ fn watch(
     machine: &window::attach::Machine,
     starter: Option<&Starter>,
     window: window::Window,
-    bureau: Result<&ProviderSource, &str>,
+    provider_source: Result<&ProviderSource, &str>,
     vi: bool,
     screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
     begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
@@ -720,7 +731,7 @@ fn watch(
         None => machine.dial(&name),
     };
     let ctx = tui::CommandCtx {
-        bureau,
+        provider_source,
         cwd: &cwd,
         dial: &dial,
         starter,
@@ -834,7 +845,7 @@ fn run_of(
 
 /// The accounts of a launch, and what it is to run on.
 struct LaunchAccounts {
-    bureau: Arc<ProviderSource>,
+    provider_source: Arc<ProviderSource>,
     /// Or why the launch names none, where that is news.
     choice: Result<Choice, Option<String>>,
     tuning: Tuning,
@@ -885,7 +896,9 @@ impl PendingLaunch<'_> {
 
     fn build(&self, choice: &Choice, tuning: &Tuning) -> Result<Arc<Provider>, String> {
         let (cap, admit) = (self.c.on.max_tokens, provider::unrecorded());
-        self.opened.bureau.build(choice, tuning, cap, &admit)
+        self.opened
+            .provider_source
+            .build(choice, tuning, cap, &admit)
     }
 
     /// Ready the frontend, and `open` a new run with its model and its first words, or the one
@@ -962,7 +975,7 @@ impl PendingLaunch<'_> {
         host: impl Fn(&L) -> &Host,
         end: impl FnOnce(L) -> Vec<String>,
     ) -> Result<(), String> {
-        let (run, info, bureau) = (self.run, &self.info, &self.opened.bureau);
+        let (run, info, provider_source) = (self.run, &self.info, &self.opened.provider_source);
         match entered {
             ReadyFrontend::Headless(format) => {
                 let host = host(&living);
@@ -999,7 +1012,7 @@ impl PendingLaunch<'_> {
                 );
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
-                let hub = hub(product, host(&living), info, run, bureau, alone);
+                let hub = hub(product, host(&living), info, run, provider_source, alone);
                 let idle = Idle::After(product.exarchate_idle);
                 if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).port().dissolve_when_idle(idle);
@@ -1057,7 +1070,7 @@ impl PendingLaunch<'_> {
             disk_warn_bytes: self.disk_warn_bytes,
             fuel: agent::SPAWN_FUEL,
             search: self.search,
-            bureau: Arc::clone(&self.opened.bureau),
+            provider_source: Arc::clone(&self.opened.provider_source),
             roles: self.opened.roles.clone(),
         }
     }
@@ -1069,7 +1082,7 @@ fn prepare_provider(
     app: app::App,
     on: &cli::ModelFlags,
     folder: &Path,
-    holdings: &ProviderStores,
+    stores: &ProviderStores,
     resumed: bool,
 ) -> Result<LaunchAccounts, String> {
     let own = resumed && on.model.is_none();
@@ -1080,13 +1093,13 @@ fn prepare_provider(
                 .into(),
         );
     }
-    let available = holdings.store.lock_ignore_poison().available();
+    let available = stores.store.lock_ignore_poison().available();
     let state = app.existing_project(folder)?;
     let saved = state.as_ref().and_then(provider::state::load);
     let tuning = Tuning::at(on.effort.as_deref())?;
     let admit = provider::unrecorded();
     let listing = |account: &provider::Account, need: ListingNeed<'_>| {
-        holdings.catalog.listing(account, need, &admit)
+        stores.catalog.listing(account, need, &admit)
     };
     let opening = if own {
         Opening::Choose(None)
@@ -1107,19 +1120,19 @@ fn prepare_provider(
         &available,
         listing,
     )?;
-    let bureau = Arc::new(ProviderSource::Live(holdings.clone()));
-    let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, on.max_tokens)?;
+    let provider_source = Arc::new(ProviderSource::Live(stores.clone()));
+    let roles = provider::roles::Roles::mint(roles, &provider_source, &tuning, on.max_tokens)?;
     let choice = match opening {
         Opening::Named(choice) => {
             // A wrong name ends the launch before anything is made.
-            let _ = bureau.build(&choice, &tuning, on.max_tokens, &admit)?;
+            let _ = provider_source.build(&choice, &tuning, on.max_tokens, &admit)?;
             Ok(choice)
         }
         Opening::Restored(choice) => Ok(choice),
         Opening::Choose(why) => Err(why),
     };
     Ok(LaunchAccounts {
-        bureau,
+        provider_source,
         choice,
         tuning,
         roles,
@@ -1180,14 +1193,14 @@ fn hub(
     host: &Host,
     info: &SessionInfo<'_>,
     run: &OwnDir,
-    bureau: &Arc<ProviderSource>,
+    provider_source: &Arc<ProviderSource>,
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
     let run_info = run_info(info, run, host.resumed().clone(), alone);
     let project = (product.app.project(info.folder)).map_err(|error| error.to_string());
-    let bureau = Arc::clone(bureau);
+    let provider_source = Arc::clone(provider_source);
     let reread = Arc::new(|store: &_| product.reread(store));
-    window::serve::Hub::new(host.port(), bureau, run_info, project, reread)
+    window::serve::Hub::new(host.port(), provider_source, run_info, project, reread)
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
@@ -1435,7 +1448,7 @@ mod tests {
     fn the_fleet_starts_with_the_parsed_agent_idle() {
         let process = Process {
             product: &crate::product::EXARCH_PRODUCT,
-            holdings: ProviderStores::offline_for_test(CredentialStore::default()),
+            stores: ProviderStores::offline_for_test(CredentialStore::default()),
             stop: crate::signals::stop(),
             starter: std::cell::Cell::default(),
         };
@@ -1452,7 +1465,7 @@ mod tests {
                 run: &scratch.test_sibling("run").unwrap(),
                 info: session_info(&c.launch, &sandbox, sandbox.cwd.as_path(), ""),
                 opened: LaunchAccounts {
-                    bureau: Arc::new(ProviderSource::scripted([])),
+                    provider_source: Arc::new(ProviderSource::scripted([])),
                     choice: Err(None),
                     tuning: Tuning::default(),
                     roles: Roles::default(),

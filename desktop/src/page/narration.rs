@@ -339,7 +339,7 @@ mod tests {
             turn: 1,
             message: serde_json::from_value(message).unwrap(),
             stop_reason: Some(stop_reason.into()),
-            thinker: None,
+            reply_author: None,
         }
         .into()
     }

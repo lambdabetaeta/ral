@@ -9,11 +9,15 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
     let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), &first, None);
     let address = mailbox.address().clone();
     let posted = address.say("human").unwrap();
-    let Next::Take { mut hand, exchange } = mailbox.next() else {
+    let Next::Take {
+        mut taken_items,
+        exchange,
+    } = mailbox.next()
+    else {
         panic!("expected input")
     };
     let turn = log.context().next_id();
-    let (taken, _) = hand
+    let (taken, _) = taken_items
         .take(
             FollowUp::Job,
             vec![
@@ -31,7 +35,7 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
     assert!(
         matches!(taken.values().as_slice(), [Record::Control(Control::JobOpened), Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::UserPrompt { .. })] if posts == &NonEmpty::one(posted))
     );
-    drop(hand);
+    drop(taken_items);
     drop(exchange);
     settled(&mut mailbox, false);
     assert!(
@@ -60,19 +64,25 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
         address.say("racing").unwrap();
         let before = journal.sync_count();
         let written = commits(&journal).len();
-        let Next::Take { mut hand, exchange } = mailbox.next() else {
+        let Next::Take {
+            mut taken_items,
+            exchange,
+        } = mailbox.next()
+        else {
             panic!("expected input")
         };
         if stop_first {
             assert_eq!(address.stop(job).unwrap(), Some(vec!["racing".into()]));
             assert!(
-                hand.take(FollowUp::Job, Vec::new(), None)
+                taken_items
+                    .take(FollowUp::Job, Vec::new(), None)
                     .unwrap()
                     .is_none()
             );
         } else {
             assert!(
-                hand.take(FollowUp::Job, Vec::new(), None)
+                taken_items
+                    .take(FollowUp::Job, Vec::new(), None)
                     .unwrap()
                     .is_some()
             );
@@ -88,7 +98,7 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
                 .any(|row| matches!(row, Record::Control(Control::Withdrawn { .. })))
         });
         assert_eq!(withdrawn, stop_first);
-        drop(hand);
+        drop(taken_items);
         settled(&mut mailbox, true);
     }
 }
@@ -98,11 +108,11 @@ fn lending_a_prompt_does_not_open_a_stoppable_job() {
     let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     address.say("first").unwrap();
-    let Next::Take { hand, .. } = root.next() else {
+    let Next::Take { taken_items, .. } = root.next() else {
         panic!("expected input")
     };
     assert!(!address.stop_current());
-    drop(hand);
+    drop(taken_items);
     assert_eq!(address.queued(), ["first"]);
 }
 
@@ -112,15 +122,15 @@ fn a_failed_job_open_cuts_the_run_without_installing_the_fold() {
     let address = root.address().clone();
     address.say("first").unwrap();
     let Next::Take {
-        mut hand,
+        mut taken_items,
         exchange: _exchange,
     } = root.next()
     else {
         panic!("expected input")
     };
     journal.fail_after(0);
-    assert!(hand.take(FollowUp::Job, Vec::new(), None).is_err());
-    drop(hand);
+    assert!(taken_items.take(FollowUp::Job, Vec::new(), None).is_err());
+    drop(taken_items);
     assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
     assert_eq!(address.queued_posts().len(), 1);
     assert!(matches!(root.next(), Next::Ended));

@@ -1,5 +1,5 @@
 //! The record-to-screen half of the scrollback: a [`Mirror`] steps the view
-//! fold and glosses each block as it lands with what only the stream around
+//! fold and annotates each block as it lands with what only the stream around
 //! it can tell — prose's ink, a burst's grain and per-call context floors —
 //! in the block's own [`BlockState`].  Grouping and ownership are the
 //! fold's; the live scrollback and the `exarch export` renderer both read the
@@ -118,11 +118,11 @@ impl Mirror {
 
     /// A block no record holds yet, to draw at the tail.
     pub(super) fn fresh(&self, kind: BlockKind) -> (BlockKind, BlockState) {
-        let gloss = match &kind {
+        let note = match &kind {
             BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
             _ => BlockNote::default(),
         };
-        let face = BlockState::new(&kind, gloss, self.thinking);
+        let face = BlockState::new(&kind, note, self.thinking);
         (kind, face)
     }
 
@@ -137,7 +137,7 @@ impl Mirror {
         let Some(block) = self.fold.blocks().get(at) else {
             return;
         };
-        let gloss = match block.kind() {
+        let note = match block.kind() {
             BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
             BlockKind::Burst(_) => BlockNote::Burst {
                 answer_chars: 0,
@@ -147,7 +147,7 @@ impl Mirror {
         };
         let thinking = self.thinking;
         if let Some((kind, face)) = self.fold.slot_mut(at) {
-            *face = BlockState::new(kind, gloss, thinking);
+            *face = BlockState::new(kind, note, thinking);
         }
         self.touch(at);
         self.stamp(at);

@@ -89,19 +89,25 @@ fn drive_clear(
     use crate::agent::command::{Decision, take_front};
 
     let decision = {
-        let Next::Command(mut hand) = agent.mailbox.next() else {
+        let Next::Command(mut taken_items) = agent.mailbox.next() else {
             panic!("the queued clear command must be lent");
         };
         assert!(matches!(
-            hand.front(),
+            taken_items.front(),
             Some(Unit::Command(
                 _,
                 Command::ContextRewrite(ContextRewrite::Clear)
             ))
         ));
-        after_lend(hand.address(), &agent.body);
-        take_front(&mut hand, &mut agent.body, &agent.state, &agent.fleet, None)
-            .map_err(|why| why.to_string())?
+        after_lend(taken_items.address(), &agent.body);
+        take_front(
+            &mut taken_items,
+            &mut agent.body,
+            &agent.state,
+            &agent.fleet,
+            None,
+        )
+        .map_err(|why| why.to_string())?
     };
     match decision {
         Some(Decision::Clear { fresh, generation }) => agent.apply_clear(fresh, generation),
@@ -673,13 +679,17 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         .filter(|r| matches!(r, Record::Transcript(Transcript::Cleared)))
         .count();
     assert_eq!(cleared, 1);
-    let mut hand = session.mailbox.drain();
+    let mut taken_items = session.mailbox.drain();
     drop(
-        hand.take(FollowUp::Nothing, Vec::new(), None)
+        taken_items
+            .take(FollowUp::Nothing, Vec::new(), None)
             .unwrap()
             .unwrap(),
     );
-    assert!(hand.front().is_none(), "the old engine's post is fenced");
+    assert!(
+        taken_items.front().is_none(),
+        "the old engine's post is fenced"
+    );
 }
 
 /// `/clear` reboots through the same location and recipe, so the fresh engine

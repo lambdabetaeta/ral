@@ -55,9 +55,9 @@ pub fn scripted(
             resumed: host.resumed().clone(),
             alone: None,
         };
-        let bureau = Arc::clone(host.bureau());
+        let provider_source = Arc::clone(host.provider_source());
         let reread = Arc::new(|_: &_| Unread::new());
-        let hub = Hub::new(host.port(), bureau, run_info, Ok(project), reread);
+        let hub = Hub::new(host.port(), provider_source, run_info, Ok(project), reread);
         thread::scope(|scope| {
             let _window = scope.spawn(|| {
                 drop(hub.serve(from_window, to_window));

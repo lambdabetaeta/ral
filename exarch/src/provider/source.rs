@@ -266,7 +266,7 @@ impl ProviderSource {
     /// Every account this session can authenticate as.
     pub fn available(&self) -> Vec<Account> {
         match self {
-            Self::Live(holdings) => holdings.store.lock_ignore_poison().available(),
+            Self::Live(stores) => stores.store.lock_ignore_poison().available(),
             Self::Scripted(_) => Vec::new(),
         }
     }
@@ -284,7 +284,7 @@ impl ProviderSource {
             tuning,
         } = named;
         let account = match self {
-            Self::Live(holdings) => accounts::find(&holdings.store.lock_ignore_poison(), &id)?,
+            Self::Live(stores) => accounts::find(&stores.store.lock_ignore_poison(), &id)?,
             Self::Scripted(_) => std::iter::once(scripted_service())
                 .chain(built_in_services())
                 .map(Account::of_service)
@@ -320,8 +320,8 @@ impl ProviderSource {
             model,
             via,
         } = choice;
-        let holdings = match self {
-            Self::Live(holdings) => holdings,
+        let stores = match self {
+            Self::Live(stores) => stores,
             Self::Scripted(scripts) => {
                 let script = next_script(scripts, model)?;
                 let label = identity::label(account, &[]);
@@ -333,28 +333,28 @@ impl ProviderSource {
                 }));
             }
         };
-        let available = holdings.store.lock_ignore_poison().available();
+        let available = stores.store.lock_ignore_poison().available();
         let label = identity::label(account, &available);
         if !account.is_available() {
             return Err(format!("{label} has no resolved credential"));
         }
-        let listing = holdings
+        let listing = stores
             .catalog
             .listing(account, ListingNeed::Containing(model), admit)
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
         // For the window and the mask.
-        holdings.engine.await_pricing();
+        stores.engine.await_pricing();
         let listed = window_of(&listing, model, &label, pricing::context_window)?;
         let context_window = match via {
             None => listed,
             Some(via) => window_via(account, &label, model, via, listed, || {
-                holdings.catalog.endpoints(account, model, admit)
+                stores.catalog.endpoints(account, model, admit)
             })?,
         };
         let caps = pricing::caps_or_default(model);
         let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
         Ok(Arc::new(Provider {
-            backend: Backend::Live(Arc::clone(&holdings.engine)),
+            backend: Backend::Live(Arc::clone(&stores.engine)),
             account: account.clone(),
             selected,
         }))
@@ -369,7 +369,7 @@ impl ProviderSource {
     pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
         let account = self.account_for(saved)?;
         let backend = match self {
-            Self::Live(holdings) => Backend::Live(Arc::clone(&holdings.engine)),
+            Self::Live(stores) => Backend::Live(Arc::clone(&stores.engine)),
             Self::Scripted(scripts) => Backend::Scripted(next_script(scripts, &saved.model)?),
         };
         Ok(Arc::new(Provider {
@@ -385,26 +385,26 @@ impl ProviderSource {
     /// If the recorded account is unknown, is on another service, or has no resolved credential.
     pub(crate) fn account_for(&self, saved: &Selected) -> Result<Account, String> {
         match self {
-            Self::Live(holdings) => recorded_account(&holdings.store.lock_ignore_poison(), saved),
+            Self::Live(stores) => recorded_account(&stores.store.lock_ignore_poison(), saved),
             Self::Scripted(_) => Ok(Account::of_service(scripted_service())),
         }
     }
 
     /// The shared credentials and catalog; `None` for a scripted source.
-    pub fn holdings(&self) -> Option<&ProviderStores> {
+    pub fn stores(&self) -> Option<&ProviderStores> {
         match self {
-            Self::Live(holdings) => Some(holdings),
+            Self::Live(stores) => Some(stores),
             Self::Scripted(_) => None,
         }
     }
 
     /// Start fetching allowances for available accounts. `None` for a scripted source.
     pub fn survey_allowances(&self) -> Option<AllowanceFetches> {
-        let Self::Live(holdings) = self else {
+        let Self::Live(stores) = self else {
             return None;
         };
-        let accounts = holdings.store.lock_ignore_poison().available();
-        let engine = Arc::clone(&holdings.engine);
+        let accounts = stores.store.lock_ignore_poison().available();
+        let engine = Arc::clone(&stores.engine);
         Some(AllowanceFetches::open(
             &accounts,
             move |account, credential| {
@@ -445,21 +445,21 @@ mod tests {
         store.declare(account.clone());
         account.save("sk-test".into());
         let saved = recorded(&account);
-        let bureau = ProviderSource::Live(ProviderStores::offline_for_test(store));
-        let provider = bureau.reopen(&saved).unwrap();
+        let provider_source = ProviderSource::Live(ProviderStores::offline_for_test(store));
+        let provider = provider_source.reopen(&saved).unwrap();
         assert_eq!(provider.selected(), &saved);
         assert_eq!(provider.account(), &account);
         assert_eq!(account.listing(), None);
-        let catalog = &bureau.holdings().unwrap().catalog;
+        let catalog = &provider_source.stores().unwrap().catalog;
         assert_eq!(catalog.cached_endpoints(&saved.model), None);
     }
 
     #[test]
-    fn a_scripted_bureau_reopens_on_its_next_script() {
+    fn a_scripted_source_reopens_on_its_next_script() {
         let saved = recorded(&Account::of_service(scripted_service()));
-        let bureau = ProviderSource::scripted([Script::new()]);
-        assert_eq!(bureau.reopen(&saved).unwrap().selected(), &saved);
-        let spent = bureau.reopen(&saved).err().unwrap();
+        let provider_source = ProviderSource::scripted([Script::new()]);
+        assert_eq!(provider_source.reopen(&saved).unwrap().selected(), &saved);
+        let spent = provider_source.reopen(&saved).err().unwrap();
         assert!(spent.contains("no script left"), "{spent}");
     }
 

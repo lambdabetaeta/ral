@@ -19,14 +19,14 @@ struct Plain {
 
 impl Plain {
     fn block(&mut self, block: &Block<BlockState>, agent: AgentSlot) -> io::Result<()> {
-        let Drawn { rows, stance, .. } = block.slot().log_rows(block.kind(), agent);
-        for row in self.above.collapse(stance, &rows) {
+        let Drawn { rows, spacing, .. } = block.slot().log_rows(block.kind(), agent);
+        for row in self.above.collapse(spacing, &rows) {
             for span in &row.clone().into_line().spans {
                 self.out.write_all(span.content.as_bytes())?;
             }
             self.out.write_all(b"\n")?;
         }
-        self.above = Above::foot(stance, &rows).unwrap_or(self.above);
+        self.above = Above::foot(spacing, &rows).unwrap_or(self.above);
         Ok(())
     }
 }

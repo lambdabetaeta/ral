@@ -438,7 +438,7 @@ fn an_overflow_by_old_thoughts_is_relieved() {
         set_provider(&mut session, scripted(model, script));
         let policy = &session.fleet.launch.policy;
         let tools = (session.body.client).tools_digest(policy.tools, policy.search);
-        let thinker = crate::provider::ReplyAuthor {
+        let reply_author = crate::provider::ReplyAuthor {
             signer: "key".into(),
             model: model.into(),
             tools,
@@ -451,7 +451,8 @@ fn an_overflow_by_old_thoughts_is_relieved() {
         ]);
         let log = &mut session.body.log;
         log.append_user("think".into(), Voice::Human).unwrap();
-        log.append_assistant(thought, None, Some(thinker)).unwrap();
+        log.append_assistant(thought, None, Some(reply_author))
+            .unwrap();
         let before = session.body.log.context().bytes_now(&session.body.client);
         let outcome = deliberate(&mut session, "go");
         assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");

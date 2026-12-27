@@ -31,7 +31,7 @@ impl Context {
             Node::Turn(turn) => {
                 let mut messages = resident_messages(turn.records());
                 for message in &mut messages {
-                    provider.screen(message, turn.thinker(), turn.id <= folded);
+                    provider.screen(message, turn.reply_author(), turn.id <= folded);
                 }
                 messages
             }
@@ -61,8 +61,8 @@ impl Context {
         self.tree
             .turns()
             .filter(|turn| turn.id > self.tree.folded())
-            .filter_map(super::Turn::thinker)
-            .any(|thinker| provider.binds_other_tools(thinker, tools))
+            .filter_map(super::Turn::reply_author)
+            .any(|reply_author| provider.binds_other_tools(reply_author, tools))
     }
 
     /// The bytes a request carrying `messages` renders.

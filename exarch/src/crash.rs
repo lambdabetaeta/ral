@@ -29,7 +29,7 @@ pub(crate) enum Point {
     #[strum(serialize = "act.committed")]
     ActCommitted,
     #[strum(serialize = "take.lent")]
-    TakeLent,
+    ItemsTaken,
     #[strum(serialize = "dispatch.synced")]
     DispatchSynced,
     #[strum(serialize = "batch.result_1")]

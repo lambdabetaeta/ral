@@ -987,13 +987,13 @@ mod tests {
                         ContextRewrite::Clear,
                     )))
                     .unwrap();
-                let Next::Command(mut hand) = mailbox.next() else {
+                let Next::Command(mut taken_items) = mailbox.next() else {
                     panic!("expected the clear command")
                 };
                 registry.ring("last", &address);
-                let cleared = hand.take_by(|owner, _| owner.clear(post, &mut log));
+                let cleared = taken_items.take_by(|owner, _| owner.clear(post, &mut log));
                 assert!(cleared.unwrap().is_some());
-                drop(hand);
+                drop(taken_items);
             } else {
                 registry.ring("last", &address);
                 assert!(remove(&mut registry, &mailbox, "last"));

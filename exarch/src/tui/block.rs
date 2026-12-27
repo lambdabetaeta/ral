@@ -95,11 +95,11 @@ enum Shape<'a> {
 }
 
 impl<'a> Shape<'a> {
-    fn of(kind: &'a BlockKind, gloss: &'a BlockNote) -> Self {
+    fn of(kind: &'a BlockKind, note: &'a BlockNote) -> Self {
         use BlockKind as K;
         match kind {
             K::Burst(burst) => {
-                let (answer_chars, floors) = match gloss {
+                let (answer_chars, floors) = match note {
                     BlockNote::Burst {
                         answer_chars,
                         floors,
@@ -114,7 +114,7 @@ impl<'a> Shape<'a> {
             }
             K::Answer { text } => Self::Prose {
                 src: text,
-                fidelity: match gloss {
+                fidelity: match note {
                     BlockNote::Prose(fidelity) => *fidelity,
                     _ => Fidelity::default(),
                 },
@@ -142,7 +142,7 @@ impl<'a> Shape<'a> {
                 framed: true,
             },
             K::Turn { .. } => Self::Nothing,
-            K::Aside => match gloss {
+            K::Aside => match note {
                 BlockNote::Chrome(Chrome::Prompt(text)) => Self::Prompt(text),
                 BlockNote::Chrome(Chrome::Event(event)) => Self::Event(event),
                 BlockNote::Chrome(Chrome::Opening(card)) => Self::Opening(card),
@@ -154,7 +154,7 @@ impl<'a> Shape<'a> {
     }
 
     /// How this block sits against the one above it.
-    fn stance(&self) -> BlockSpacing {
+    fn spacing(&self) -> BlockSpacing {
         match self {
             Self::Event(_) => BlockSpacing::Event,
             Self::Tool(_) => BlockSpacing::Script,
@@ -367,8 +367,8 @@ impl Above {
     /// The transcript's collapse rule, read by the screen, the live tail and
     /// the export alike: a block's opening blanks collapse against a blank row,
     /// and an event's or a one-line card's against work too.
-    pub(super) fn collapse(self, stance: BlockSpacing, rows: &[Row]) -> &[Row] {
-        let joins = matches!(stance, BlockSpacing::Event | BlockSpacing::Line);
+    pub(super) fn collapse(self, spacing: BlockSpacing, rows: &[Row]) -> &[Row] {
+        let joins = matches!(spacing, BlockSpacing::Event | BlockSpacing::Line);
         if self == Self::Blank || joins && self == Self::Work {
             &rows[rows.iter().take_while(|r| r.is_blank()).count()..]
         } else {
@@ -378,8 +378,8 @@ impl Above {
 
     /// The boundary after a block, or `None` if it has no rows.
     /// Collapsing leading rows does not affect it.
-    pub(super) fn foot(stance: BlockSpacing, rows: &[Row]) -> Option<Self> {
-        rows.last().map(|last| match stance {
+    pub(super) fn foot(spacing: BlockSpacing, rows: &[Row]) -> Option<Self> {
+        rows.last().map(|last| match spacing {
             _ if last.is_blank() => Self::Blank,
             BlockSpacing::Script | BlockSpacing::Event => Self::Work,
             BlockSpacing::Apart | BlockSpacing::Line => Self::Other,
@@ -393,13 +393,13 @@ pub(super) struct Drawn {
     /// Visual rows the `∴` part holds; the rest are the `▸` part's.  `0` for
     /// every block that has only the one part.
     pub(super) thinking: usize,
-    pub(super) stance: BlockSpacing,
+    pub(super) spacing: BlockSpacing,
 }
 
 /// How one fold block faces the reader — the slot this frontend keeps in it.
 #[derive(Default)]
 pub(super) struct BlockState {
-    gloss: BlockNote,
+    note: BlockNote,
     /// A dial per [`Part`], by `part as usize`; `None` where the kind has none.
     dials: [Option<Dial>; 2],
 }
@@ -407,7 +407,7 @@ pub(super) struct BlockState {
 impl BlockState {
     /// The initial state of a block of `kind`, its deliberation born at
     /// `thinking`.
-    pub(super) fn new(kind: &BlockKind, gloss: BlockNote, thinking: Detail) -> Self {
+    pub(super) fn new(kind: &BlockKind, note: BlockNote, thinking: Detail) -> Self {
         let run = |at, floor| Some(Dial { at, floor });
         let dials = match kind {
             BlockKind::Burst(_) => [
@@ -423,12 +423,12 @@ impl BlockState {
             }
             _ => [None, None],
         };
-        Self { gloss, dials }
+        Self { note, dials }
     }
 
     pub(super) fn aside(chrome: Chrome) -> Self {
         Self {
-            gloss: BlockNote::Chrome(chrome),
+            note: BlockNote::Chrome(chrome),
             ..Self::default()
         }
     }
@@ -436,7 +436,7 @@ impl BlockState {
     /// Weigh a burst's deliberation against the prose it became, reporting
     /// whether that moved it.
     pub(super) fn set_answer_chars(&mut self, chars: u32) -> bool {
-        let BlockNote::Burst { answer_chars, .. } = &mut self.gloss else {
+        let BlockNote::Burst { answer_chars, .. } = &mut self.note else {
             return false;
         };
         let moved = *answer_chars != chars;
@@ -446,7 +446,7 @@ impl BlockState {
 
     /// Stamp `call` with the context floor it was made under, once.
     pub(super) fn stamp(&mut self, call: BlockId, floor: u8) {
-        if let BlockNote::Burst { floors, .. } = &mut self.gloss {
+        if let BlockNote::Burst { floors, .. } = &mut self.note {
             let _ = floors.entry(call).or_insert(floor);
         }
     }
@@ -517,13 +517,13 @@ impl BlockState {
         let tail = head.split_off(split);
         let mut rows = Vec::new();
         let thinking = lay_rows(&mut rows, head, width, false, None);
-        let shape = Shape::of(kind, &self.gloss);
+        let shape = Shape::of(kind, &self.note);
         let prompt = matches!(shape, Shape::Prompt(_));
         let _ = lay_rows(&mut rows, tail, width, prompt, None);
         Drawn {
             rows,
             thinking,
-            stance: shape.stance(),
+            spacing: shape.spacing(),
         }
     }
 
@@ -540,7 +540,7 @@ impl BlockState {
         (open, said): (&str, u32),
     ) -> (Vec<Row>, usize) {
         let content = content_w(width);
-        let shape = Shape::of(kind, &self.gloss);
+        let shape = Shape::of(kind, &self.note);
         if let Shape::Burst {
             burst,
             answer_chars,

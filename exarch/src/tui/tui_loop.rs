@@ -255,8 +255,10 @@ fn ui_loop(
             })?;
             dirty = true;
         }
-        if let (Some(Overlay::Picker(s, _)), Ok(bureau)) = (&mut tui.app.overlay, ctx.bureau) {
-            s.poll(bureau);
+        if let (Some(Overlay::Picker(s, _)), Ok(provider_source)) =
+            (&mut tui.app.overlay, ctx.provider_source)
+        {
+            s.poll(provider_source);
         }
         dirty |= taken > 0;
         let now_waiting = tui.app.focused_waiting();

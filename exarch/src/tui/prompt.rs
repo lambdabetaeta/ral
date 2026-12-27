@@ -305,8 +305,8 @@ impl PromptState {
     }
 
     /// Extend a claimed press's selection to `event`, a drag or the release.
-    pub(super) fn drag(&mut self, grip: PromptDrag, event: MouseEvent) {
-        if let PromptDrag(Some(anchor)) = grip
+    pub(super) fn drag(&mut self, drag: PromptDrag, event: MouseEvent) {
+        if let PromptDrag(Some(anchor)) = drag
             && self.editor.drag(anchor, event)
         {
             self.refresh_menu();

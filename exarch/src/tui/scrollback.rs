@@ -51,10 +51,10 @@ impl LaidBlock {
         let Drawn {
             mut rows,
             thinking,
-            stance,
+            spacing,
         } = drawn;
-        let foot = Above::foot(stance, &rows);
-        let trimmed = rows.len() - above.collapse(stance, &rows).len();
+        let foot = Above::foot(spacing, &rows);
+        let trimmed = rows.len() - above.collapse(spacing, &rows).len();
         rows.drain(..trimmed);
         Self {
             foot,
@@ -424,7 +424,7 @@ impl Scrollback {
         let foot = |b| {
             let drawn = || {
                 let drawn = self.draw(b);
-                Above::foot(drawn.stance, &drawn.rows)
+                Above::foot(drawn.spacing, &drawn.rows)
             };
             self.kept.get(&b).map_or_else(drawn, |laid| laid.foot)
         };

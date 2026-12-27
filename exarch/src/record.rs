@@ -499,7 +499,7 @@ pub enum Transcript {
         message: ChatMessage,
         stop_reason: Option<String>,
         /// `None` where no signed thought can be in it.
-        thinker: Option<ReplyAuthor>,
+        reply_author: Option<ReplyAuthor>,
     },
     /// The call about to enter `run_shell`.
     ToolDispatched {
@@ -904,8 +904,8 @@ pub enum LocalTranscript {
         #[serde(with = "message")]
         message: ChatMessage,
         stop_reason: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        thinker: Option<ReplyAuthor>,
+        #[serde(rename = "thinker", skip_serializing_if = "Option::is_none")]
+        reply_author: Option<ReplyAuthor>,
     },
     ToolDispatched {
         id: String,
@@ -1016,12 +1016,12 @@ impl From<LocalTranscript> for Transcript {
                 turn,
                 message,
                 stop_reason,
-                thinker,
+                reply_author,
             } => Self::AssistantMessage {
                 turn,
                 message,
                 stop_reason,
-                thinker,
+                reply_author,
             },
             LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
             LocalTranscript::ToolResult(result) => Self::ToolResult(result),

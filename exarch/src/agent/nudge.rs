@@ -44,13 +44,13 @@ const BUDGET: u32 = 3;
 impl Reminder {
     fn cause(&self) -> String {
         match self {
-            Self::Ration { pct, .. } => format!("usage {pct}%"),
+            Self::Allowance { pct, .. } => format!("usage {pct}%"),
         }
     }
 
     fn body(&self) -> String {
         match self {
-            Self::Ration {
+            Self::Allowance {
                 service,
                 label,
                 pct,

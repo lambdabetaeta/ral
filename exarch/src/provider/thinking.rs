@@ -22,18 +22,18 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 impl Provider {
-    /// Leave in `message`, written by `thinker`, only what this model takes:
+    /// Leave in `message`, written by `reply_author`, only what this model takes:
     /// a line for each picture it cannot see, and the thoughts it takes back; and
     /// stand a stub in for an assistant's message with nothing substantive.
     /// `moved` says that what came before the message has changed.
     pub(crate) fn screen(
         &self,
         message: &mut ChatMessage,
-        thinker: Option<&ReplyAuthor>,
+        reply_author: Option<&ReplyAuthor>,
         moved: bool,
     ) {
         // Whoever reads them: the others are signed over less than was sent.
-        if let Some(kept) = thinker.and_then(|thinker| thinker.sendable) {
+        if let Some(kept) = reply_author.and_then(|reply_author| reply_author.sendable) {
             keep_thoughts(message, kept);
         }
         if !self.selected.sees {
@@ -43,14 +43,14 @@ impl Provider {
                 }
             }
         }
-        if !thinker.is_some_and(|by| self.is(by)) {
+        if !reply_author.is_some_and(|by| self.is(by)) {
             drop_server_blocks(message);
         }
         if self.binds_thinking() {
-            if moved || !thinker.is_some_and(|by| is_claude(&by.model)) {
+            if moved || !reply_author.is_some_and(|by| is_claude(&by.model)) {
                 keep_thoughts(message, 0);
             }
-        } else if !thinker.is_some_and(|by| self.is(by)) {
+        } else if !reply_author.is_some_and(|by| self.is(by)) {
             unsign(message);
         }
         if message.role != ChatRole::Assistant {
@@ -72,9 +72,10 @@ impl Provider {
         }
     }
 
-    fn is(&self, thinker: &ReplyAuthor) -> bool {
+    fn is(&self, reply_author: &ReplyAuthor) -> bool {
         let held = self.account.credential();
-        thinker.model == self.model() && held.is_some_and(|held| held.signer == thinker.signer)
+        reply_author.model == self.model()
+            && held.is_some_and(|held| held.signer == reply_author.signer)
     }
 }
 

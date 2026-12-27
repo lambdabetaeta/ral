@@ -151,9 +151,9 @@ pub(crate) fn list_models(
     app: AppHandle,
     accounts: State<'_, Accounts>,
 ) -> Result<ModelMenu, String> {
-    let holdings = accounts.resolved()?;
-    let instant = crate::assistant::menu::menu(&holdings.store);
-    super::accounts::refresh_menu_async(&app, holdings.clone());
+    let stores = accounts.resolved()?;
+    let instant = crate::assistant::menu::menu(&stores.store);
+    super::accounts::refresh_menu_async(&app, stores.clone());
     Ok(instant)
 }
 
@@ -183,8 +183,8 @@ pub(crate) fn start_conversation(
     options: StartOptions,
     attempt: String,
 ) -> Result<(), String> {
-    converse(app, options.runtime, attempt, move |holdings, notify| {
-        starting::begin(options, &folders, holdings, choice, notify)
+    converse(app, options.runtime, attempt, move |stores, notify| {
+        starting::begin(options, &folders, stores, choice, notify)
     })
 }
 
@@ -197,8 +197,8 @@ pub(crate) fn open_conversation(
     attempt: String,
 ) -> Result<(), String> {
     let machine = options.runtime == RuntimeMode::Vm;
-    converse(app, options.runtime, attempt, move |holdings, notify| {
-        window::reopen(&run, machine, &holdings.store, notify)
+    converse(app, options.runtime, attempt, move |stores, notify| {
+        window::reopen(&run, machine, &stores.store, notify)
     })
 }
 
@@ -211,7 +211,7 @@ fn converse(
     + Send
     + 'static,
 ) -> Result<(), String> {
-    let holdings = app.state::<Accounts>().resolved()?.clone();
+    let stores = app.state::<Accounts>().resolved()?.clone();
     let desktop = *app.state::<&'static DesktopApp>();
     let slot = Arc::clone(&app.state::<Running>().0);
 
@@ -233,7 +233,7 @@ fn converse(
     std::thread::spawn(move || {
         let notify = move || drop(page.send(Incoming::WindowEvent));
         let publish = |update| emitter.emit(update);
-        let begin = || begin(&holdings, Box::new(notify));
+        let begin = || begin(&stores, Box::new(notify));
         let end = attend::converse(begin, desktop, runtime, &incoming, publish);
         emitter.ended(end, &incoming);
     });
@@ -274,7 +274,7 @@ pub(crate) fn keep_open(
     idle: Option<String>,
 ) -> Result<String, String> {
     let product = &desktop.product;
-    (product.wallet()?).keep_open(product.exarchate_idle, idle.as_deref())
+    (product.account_store()?).keep_open(product.exarchate_idle, idle.as_deref())
 }
 
 #[tauri::command]

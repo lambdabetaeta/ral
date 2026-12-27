@@ -17,7 +17,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 
 The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
-- `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether the feed has it, its lent marks and `Extra`s, and `View`, a borrow of one agent's node, folds and live state.
+- `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether the feed has it, its `taken_posts` and `Extra`s, and `View`, a borrow of one agent's node, folds and live state.
 - `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `Extra`, `Command` and `Refused`; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/taken.rs`: `TakenItems` holds lent `Unit`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
@@ -31,7 +31,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/attend.rs`: `Agent::run`, `Work`, `take_input`, `exchange`, `report` and `end_after_work`.
 - `agent/arrival.rs`: `prepare`, `admit` and `vet`, for prompts and completion notices.
 - `agent/deliberate.rs`: `deliberate`, `round_trip` (provider admission), `run_batch` and `answer`; `agent/outcome.rs`: `Outcome` and `Fault`.
-- `agent/nudge.rs`: `Nudges`, `Facts`, `BUDGET`, `REPLY_MESSAGE`. `agent/gauge.rs`: `Gauges` and the conditions its measurements climb (`gauge/judge.rs` decides what to do about the context, `gauge/ration.rs` the ration gauge). `agent/digest.rs`: caps on model-visible results.
+- `agent/nudge.rs`: `Nudges`, `Facts`, `BUDGET`, `REPLY_MESSAGE`. `agent/gauge.rs`: `Gauges` and the conditions its measurements climb (`gauge/judge.rs` decides what to do about the context, `gauge/ration.rs` the allowance gauge and `ModelReminders`). `agent/digest.rs`: caps on model-visible results.
 - `agent/command.rs`: `take_front` and `Decision`, the attending loop's command projection.
 - `agent/folder_host.rs`: `FolderHost`, the folders as the agent layer knows them, `Rebind`, `RebindOutcome` and `Agent::change_folders`.
 - `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::protocol::probe::{RetainedCgroupRow, WorkerState}`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, `Grants`, the prompt's builtin index filtered by grants.

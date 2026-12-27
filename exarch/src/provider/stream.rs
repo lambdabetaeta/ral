@@ -31,7 +31,7 @@ pub struct StepOut {
     pub stop_reason: StopReason,
     pub served: Served,
     /// Whose thoughts are in it; `None` where it holds no signed one.
-    pub thinker: Option<ReplyAuthor>,
+    pub reply_author: Option<ReplyAuthor>,
 }
 
 /// Who answered a call, as far as the backend says: the response's generation
@@ -280,7 +280,7 @@ impl Provider {
                 Ok((end, reason)) => {
                     let mut step = step_out_from_end(model, end, reason, served, billing, lasting);
                     step.usage.searched = frames.searched.load(Ordering::Relaxed);
-                    step.thinker = Some(ReplyAuthor {
+                    step.reply_author = Some(ReplyAuthor {
                         signer: credential.signer.clone(),
                         model: model.to_owned(),
                         tools: offered.clone(),
@@ -325,7 +325,7 @@ fn step_out_from_end(
             generation: response_id.or(served.generation),
             ..served
         },
-        thinker: None,
+        reply_author: None,
     }
 }
 

@@ -66,7 +66,7 @@ impl Machine {
         };
         let place = config::place(&name)?;
         // An ssh client told to send them would send the providers' keys.
-        crate::product::EXARCH_PRODUCT.wallet()?.swept()?;
+        crate::product::EXARCH_PRODUCT.account_store()?.swept()?;
         Ok(Self::At { name, place })
     }
 

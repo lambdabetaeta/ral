@@ -58,14 +58,17 @@ impl Product {
     ///
     /// # Errors
     /// The host names no configuration directory.
-    pub fn wallet(&self) -> Result<AccountStore, String> {
+    pub fn account_store(&self) -> Result<AccountStore, String> {
         AccountStore::of(self.app, self.config_file, self.config_label)
             .map_err(|why| why.to_string())
     }
 
     /// [`AccountStore::refresh`] of `store`.
     pub(crate) fn reread(&self, store: &Mutex<CredentialStore>) -> Unread {
-        (self.wallet()).map_or_else(|why| [why].into(), |wallet| wallet.refresh(store))
+        (self.account_store()).map_or_else(
+            |why| [why].into(),
+            |account_store| account_store.refresh(store),
+        )
     }
 }
 

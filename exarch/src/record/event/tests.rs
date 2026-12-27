@@ -65,7 +65,7 @@ fn stopped(reason: &str) -> Record {
         turn: 1,
         message: ChatMessage::assistant(""),
         stop_reason: Some(reason.into()),
-        thinker: None,
+        reply_author: None,
     }
     .into()
 }

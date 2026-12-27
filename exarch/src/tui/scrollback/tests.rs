@@ -84,7 +84,7 @@ fn the_message_that_completes_an_answer_does_not_change_the_picture() {
                 turn: 1,
                 message,
                 stop_reason: None,
-                thinker: None,
+                reply_author: None,
             }),
         );
         let recorded = sb.render_window(READ_W, 60, ("", "")).lines;

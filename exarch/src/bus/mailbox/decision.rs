@@ -32,12 +32,12 @@ fn shown(row: SideRow) -> NonEmpty<LocalRow> {
 
 impl Guard<'_> {
     /// Refuse unless `agent`'s `TakenItems` holds `post`.
-    fn in_hand(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
-        let lent = self
+    fn require_taken_post(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
+        let taken = self
             .live_agents
             .get(&agent)
-            .is_some_and(|live| live.lent.contains(&post));
-        lent.then_some(()).ok_or(Unavailable::Ended)
+            .is_some_and(|live| live.taken_posts.contains(&post));
+        taken.then_some(()).ok_or(Unavailable::Ended)
     }
 
     /// The homes of those of `agents` whose owners live.
@@ -79,7 +79,7 @@ impl Guard<'_> {
         let id = actor.id();
         let _ = self.live_agent(id)?;
         if let Some(take) = take {
-            self.in_hand(id, take)?;
+            self.require_taken_post(id, take)?;
         }
         let closed = self.log.subtree(id);
         let (text, extra) = self.report(&actor.who, Status::Failed(cause.clone()))?;
@@ -203,7 +203,7 @@ impl AgentMailbox {
             let mut guard = self.run().lock()?;
             let _ = guard.live_agent(self.id())?;
             if let Some(command) = birth.command() {
-                guard.in_hand(self.id(), command)?;
+                guard.require_taken_post(self.id(), command)?;
             }
             let born = guard
                 .append(Line::Decision(Decision::Birth(birth)), None, None)?
@@ -329,7 +329,7 @@ impl AgentMailbox {
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
             let _ = guard.live_agent(self.id())?;
-            guard.in_hand(self.id(), take)?;
+            guard.require_taken_post(self.id(), take)?;
             if self.parent().is_some() && guard.view(&self.who)?.mail().answering() {
                 let taken = LocalControl::Taken {
                     posts: NonEmpty::one(take),

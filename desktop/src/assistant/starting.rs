@@ -12,11 +12,11 @@ use std::ffi::OsString;
 pub(crate) fn begin(
     options: StartOptions,
     folders: &[ChosenFolder],
-    holdings: &ProviderStores,
+    stores: &ProviderStores,
     choice: Choice,
     notify: impl Fn() + Send + 'static,
 ) -> Result<Opening, String> {
-    let known = holdings.store.lock_ignore_poison().available();
+    let known = stores.store.lock_ignore_poison().available();
     if resolve_account(&choice.account, &known).is_none() {
         return Err(
             "The account of the chosen model is not set up on this computer. Under Accounts, sign \
@@ -24,7 +24,7 @@ pub(crate) fn begin(
                 .into(),
         );
     }
-    window::begin(&flags(options, folders, choice), &holdings.store, notify)
+    window::begin(&flags(options, folders, choice), &stores.store, notify)
         .map_err(|why| format!("The assistant could not be started: {why}"))
 }
 

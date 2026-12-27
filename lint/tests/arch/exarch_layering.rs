@@ -53,7 +53,11 @@ fn frontends_reach_agents_through_the_agent_directory() {
     ] {
         for d in forbidden {
             if let Some(at) = graph[m].get(*d) {
-                let through = if m == "tui" { "window" } else { "agent_directory" };
+                let through = if m == "tui" {
+                    "window"
+                } else {
+                    "agent_directory"
+                };
                 panic!("`{m}` names `{d}` directly at {at}: reach agents through `{through}`");
             }
         }

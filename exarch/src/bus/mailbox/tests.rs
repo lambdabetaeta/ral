@@ -18,13 +18,13 @@ use std::sync::{Barrier, mpsc};
 mod acceptance;
 mod admission;
 mod folders;
-mod hands;
 mod idle;
 mod jobs;
 mod queue;
 mod reports;
 mod rest;
 mod sync;
+mod taken;
 mod wakeups;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -151,13 +151,22 @@ fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {
         .unwrap()
 }
 
-fn take_input(mut hand: TakenItems<'_>, follow_up: FollowUp) -> (Post, Option<Extra>) {
-    input(hand.take(follow_up, Vec::new(), None).unwrap().unwrap().1)
+fn take_input(mut taken_items: TakenItems<'_>, follow_up: FollowUp) -> (Post, Option<Extra>) {
+    input(
+        taken_items
+            .take(follow_up, Vec::new(), None)
+            .unwrap()
+            .unwrap()
+            .1,
+    )
 }
 
 fn take_with(mailbox: &mut AgentMailbox, follow_up: FollowUp) -> ((Post, Option<Extra>), Lease) {
     match mailbox.next() {
-        Next::Take { hand, exchange } => (take_input(hand, follow_up), exchange),
+        Next::Take {
+            taken_items,
+            exchange,
+        } => (take_input(taken_items, follow_up), exchange),
         _ => panic!("expected input and its exchange"),
     }
 }
@@ -167,10 +176,10 @@ fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<Extra>), Lease) {
 }
 
 fn next_command(mailbox: &mut AgentMailbox) -> Command {
-    let Next::Command(mut hand) = mailbox.next() else {
+    let Next::Command(mut taken_items) = mailbox.next() else {
         panic!("expected a command")
     };
-    let (_, Unit::Command(_, command)) = hand
+    let (_, Unit::Command(_, command)) = taken_items
         .take(FollowUp::Nothing, Vec::new(), None)
         .unwrap()
         .unwrap()
@@ -193,12 +202,15 @@ enum Taken {
 }
 
 fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
-    let mut hand = mailbox.drain();
+    let mut taken_items = mailbox.drain();
     let mut taken = Vec::new();
-    while let Some(unit) = hand.front() {
+    while let Some(unit) = taken_items.front() {
         if matches!(unit, Unit::Join(_)) {
-            let _ = hand.join().unwrap().expect("a queued join");
-        } else if let Some((_, unit)) = hand.take(FollowUp::Nothing, Vec::new(), None).unwrap() {
+            let _ = taken_items.join().unwrap().expect("a queued join");
+        } else if let Some((_, unit)) = taken_items
+            .take(FollowUp::Nothing, Vec::new(), None)
+            .unwrap()
+        {
             taken.push(match unit {
                 Unit::Command(_, command) => Taken::Command(command),
                 unit => Taken::Input(input(unit).0),

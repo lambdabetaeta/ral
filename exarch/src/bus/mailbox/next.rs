@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 pub(crate) enum Next<'a> {
     /// A lent input and the exchange it would open.
     Take {
-        hand: TakenItems<'a>,
+        taken_items: TakenItems<'a>,
         exchange: Lease,
     },
     /// A lent command or join.
@@ -187,7 +187,7 @@ impl Guard<'_> {
             .live_agents
             .get_mut(&me.id)
             .expect("a live owner has its desk");
-        live.lent.extend(unit.posts());
+        live.taken_posts.extend(unit.posts());
         let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
         live.begin(exchange.as_ref());
         live.bars = matches!(unit, Unit::Command(_, Command::Folder(_)));
@@ -211,13 +211,16 @@ impl AgentMailbox {
                 Step::Lend(unit) => {
                     let exchange = guard.lend(me, &unit);
                     drop(guard);
-                    let hand = TakenItems {
+                    let taken_items = TakenItems {
                         mailbox: self,
                         units: VecDeque::from([*unit]),
                     };
                     return match exchange {
-                        Some(exchange) => Next::Take { hand, exchange },
-                        None => Next::Command(hand),
+                        Some(exchange) => Next::Take {
+                            taken_items,
+                            exchange,
+                        },
+                        None => Next::Command(taken_items),
                     };
                 }
                 Step::Fired => return Next::Fired,

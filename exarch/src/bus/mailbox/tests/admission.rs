@@ -84,14 +84,14 @@ fn a_parent_message_racing_expiry_is_taken_or_refused() {
                 root.message(&address, "racing", |_| row("message"))
             });
             start.wait();
-            let lent = match helper.next() {
-                Next::Take { hand, .. } => {
-                    matches!(take_input(hand, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
+            let was_taken = match helper.next() {
+                Next::Take { taken_items, .. } => {
+                    matches!(take_input(taken_items, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
                 }
                 Next::Ended => false,
                 _ => panic!("expected input or end"),
             };
-            assert_eq!(lent, posting.join().unwrap().is_ok());
+            assert_eq!(was_taken, posting.join().unwrap().is_ok());
         });
     }
 }

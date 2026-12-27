@@ -157,7 +157,7 @@ fn pin_reminder_fires_once_per_register_change() {
 #[test]
 fn a_reminder_spends_no_budget_and_reaches_only_a_steered_trunk() {
     let log = fresh_log();
-    let reminder = Reminder::Ration {
+    let reminder = Reminder::Allowance {
         service: "openrouter".into(),
         label: "5 hours".into(),
         pct: 91,

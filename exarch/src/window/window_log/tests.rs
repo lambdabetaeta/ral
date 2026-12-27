@@ -104,12 +104,12 @@ pub(in crate::window) fn held(reply: Reply) -> (Reply, mpsc::Receiver<()>, mpsc:
     (reply, hears, release)
 }
 
-pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>) -> LaunchConfig {
+pub(in crate::window) fn config(run: &OwnDir, roles: Roles, scripts: Vec<Script>) -> LaunchConfig {
     LaunchConfig {
         tools: Toolset::offered(false),
         fuel: 1,
         roles,
-        bureau: Arc::new(ProviderSource::scripted(bureau)),
+        provider_source: Arc::new(ProviderSource::scripted(scripts)),
         ..LaunchConfig::for_test(run)
     }
 }

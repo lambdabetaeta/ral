@@ -278,7 +278,7 @@ pub(crate) fn quiesce_rows(
             turn: context.next_id(),
             message,
             stop_reason: None,
-            thinker: None,
+            reply_author: None,
         })
     };
     let (unrun, marker) = match reason {

@@ -258,7 +258,7 @@ impl Agent {
             usage,
             stop_reason,
             served,
-            thinker,
+            reply_author,
         } = step;
         // The committed message, not the streamed prose, is the outcome's source of
         // truth: a provider may return final text with no `Answer` deltas.
@@ -271,7 +271,7 @@ impl Agent {
         self.body.log.append_assistant(
             assistant_message,
             Some(stop_reason.raw().to_string()),
-            thinker,
+            reply_author,
         )?;
         let ends = match stop_reason {
             // The caller's `Forensic::ProviderError` is the cut's one record.
@@ -336,10 +336,10 @@ impl Agent {
     }
 
     fn steer(&mut self, exchange: &Scope) -> Result<(), Fault> {
-        let mut hand = self.mailbox.drain();
-        while let Some(unit) = hand.front() {
+        let mut taken_items = self.mailbox.drain();
+        while let Some(unit) = taken_items.front() {
             if let Unit::Input { .. } = unit {
-                let taken = hand.take_steering(self.body.log.context_mut(), |unit| {
+                let taken = taken_items.take_steering(self.body.log.context_mut(), |unit| {
                     let Unit::Input { posts, extra } = unit else {
                         unreachable!("only inputs prepare steering");
                     };
@@ -359,8 +359,13 @@ impl Agent {
                 }));
             } else {
                 let within = Some(exchange);
-                let rewrite =
-                    take_front(&mut hand, &mut self.body, &self.state, &self.fleet, within)?;
+                let rewrite = take_front(
+                    &mut taken_items,
+                    &mut self.body,
+                    &self.state,
+                    &self.fleet,
+                    within,
+                )?;
                 assert!(rewrite.is_none(), "steering lends no rewrites");
             }
         }

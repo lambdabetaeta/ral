@@ -124,11 +124,12 @@ impl Turn {
         }
     }
 
-    fn thinker(&self) -> Option<&ReplyAuthor> {
-        let Transcript::AssistantMessage { thinker, .. } = self.records().first()?.value() else {
+    fn reply_author(&self) -> Option<&ReplyAuthor> {
+        let Transcript::AssistantMessage { reply_author, .. } = self.records().first()?.value()
+        else {
             return None;
         };
-        thinker.as_ref()
+        reply_author.as_ref()
     }
 }
 

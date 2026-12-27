@@ -37,7 +37,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         turn: 2,
         message: ChatMessage::assistant(ids.iter().map(|id| tool_call(id)).collect::<Vec<_>>()),
         stop_reason: None,
-        thinker: None,
+        reply_author: None,
     };
     let dispatched = |id: &str| LocalTranscript::ToolDispatched { id: id.into() };
     let result = |id: &str| {

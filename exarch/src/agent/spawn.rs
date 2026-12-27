@@ -253,7 +253,7 @@ pub(crate) fn helper(
 
 pub(super) fn human_child(
     fleet: &Arc<Fleet>,
-    hand: &mut TakenItems<'_>,
+    taken_items: &mut TakenItems<'_>,
     body: &mut Body,
     memory: Memory,
     requested: Option<&str>,
@@ -270,7 +270,7 @@ pub(super) fn human_child(
         });
     let refused = match prepared {
         Ok((name, child)) => {
-            let born = hand.take_by(|actor, command| {
+            let born = taken_items.take_by(|actor, command| {
                 let kind = match memory {
                     Memory::Amnemon => BirthKind::New { command },
                     Memory::Mnemon => BirthKind::Branch { command },
@@ -297,7 +297,7 @@ pub(super) fn human_child(
     let failure = Forensic::Error {
         text: format!("could not open a session: {refused}"),
     };
-    drop(hand.take(FollowUp::Nothing, vec![SideRow::from(failure).into()], None)?);
+    drop(taken_items.take(FollowUp::Nothing, vec![SideRow::from(failure).into()], None)?);
     Ok(())
 }
 

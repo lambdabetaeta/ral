@@ -10,7 +10,8 @@ pub(in crate::bus) fn waiting<'a>(
     mail: &'a Mail,
     live: &'a LiveAgent,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {
-    mail.pending().filter(|(id, _)| !live.lent.contains(id))
+    mail.pending()
+        .filter(|(id, _)| !live.taken_posts.contains(id))
 }
 
 impl AgentAddress {

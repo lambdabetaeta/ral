@@ -48,14 +48,17 @@ fn a_message_waiting_and_then_the_job_it_opens_hold_it() {
     address.say("work").unwrap();
     assert!(!dissolves(&root), "a message waits");
     let Next::Take {
-        mut hand,
+        mut taken_items,
         exchange: _exchange,
     } = root.next()
     else {
         panic!("it is taken up")
     };
-    let _ = hand.take(FollowUp::Job, Vec::new(), None).unwrap().unwrap();
-    drop(hand);
+    let _ = taken_items
+        .take(FollowUp::Job, Vec::new(), None)
+        .unwrap()
+        .unwrap();
+    drop(taken_items);
     assert!(!dissolves(&root), "a job is open");
     assert!(matches!(root.next(), Next::Settled { .. }));
     assert!(dissolves(&root));
@@ -98,17 +101,17 @@ fn work_that_opens_no_job_starts_the_count_as_it_is_put_down() {
     let address = root.address().clone();
     address.say("a command, say").unwrap();
     let Next::Take {
-        mut hand,
+        mut taken_items,
         exchange: _exchange,
     } = root.next()
     else {
         panic!("it is taken up")
     };
-    let _ = hand
+    let _ = taken_items
         .take(FollowUp::Nothing, Vec::new(), None)
         .unwrap()
         .unwrap();
-    drop(hand);
+    drop(taken_items);
     starts_the_count(address.run(), || {
         address.ring("on".into(), ScheduleId::new(0));
         assert!(matches!(root.next(), Next::Fired));
@@ -140,9 +143,11 @@ fn a_resting_agent_is_not_held_by_what_it_would_not_take_up() {
     let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "task", LATER);
     // Its task is taken, so that it rests.
-    let mut hand = helper.drain();
-    let _ = hand.take(FollowUp::Nothing, Vec::new(), None).unwrap();
-    drop(hand);
+    let mut taken_items = helper.drain();
+    let _ = taken_items
+        .take(FollowUp::Nothing, Vec::new(), None)
+        .unwrap();
+    drop(taken_items);
     helper.address().post_surface(0, None, Vec::new());
     assert!(dissolves(&root), "it would not take that up");
 
