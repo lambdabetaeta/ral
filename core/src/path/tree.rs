@@ -24,7 +24,7 @@ use crate::path::{
 use crate::process::{Cancellation, Scope, SessionScope};
 use crate::site::site;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path};
 
 /// Total bytes of every regular file under `root`, links not followed (a
@@ -749,12 +749,8 @@ pub(crate) fn read_text(region: &ReadRegion, path: &LexicalPath) -> io::Result<S
 /// A regular file whole: a pipe or a device, read unasked, need never end, nor
 /// a file with holes fit in memory.
 fn slurp(file: &Located<Reading>) -> io::Result<Vec<u8>> {
-    if (file.stat()).is_some_and(|stat| stat.kind != Kind::File || stat.len >= 64 << 20) {
-        return Err(io::Error::other("it is not a regular file under 64 MiB"));
-    }
-    let mut bytes = Vec::new();
-    file.read()?.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    crate::io::read_bounded(file.read_regular()?, crate::io::TEXT_LIMIT)?
+        .ok_or_else(crate::io::too_large)
 }
 
 /// The names of `path` beneath its root.

@@ -346,3 +346,21 @@ fn a_rewrite_lands_only_on_the_text_it_read() {
         "no sibling is left"
     );
 }
+
+/// Only the file that the write was staged for is looked at.
+#[cfg(unix)]
+#[test]
+fn a_rewrite_through_a_link_turned_meanwhile_is_refused() {
+    let (_dir, root) = scratch();
+    let [link, a, b] = ["link", "a", "b"].map(|name| root.join(name));
+    std::fs::write(&a, "old").unwrap();
+    std::fs::write(&b, "old").unwrap();
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let mut shell = core_shell();
+    let staged = locate_output(text(&link), &mut shell).unwrap().unwrap();
+    let mut holds = || shell.still_holds(text(&link), b"old", Some(staged.trace()));
+    holds().unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    assert!(holds().is_err());
+}

@@ -12,6 +12,26 @@ pub fn read_bounded(reader: impl Read, limit: usize) -> io::Result<Option<Vec<u8
     Ok((bytes.len() <= limit).then_some(bytes))
 }
 
+/// The most that ral reads of a source, a profile or another file of text whole.
+pub(crate) const TEXT_LIMIT: usize = 64 << 20;
+
+/// Read UTF-8 text of up to [`TEXT_LIMIT`] bytes: a file with holes may be of
+/// any size.
+///
+/// # Errors
+/// `FileTooLarge` past the limit; `InvalidData` for other bytes; the read's.
+pub(crate) fn read_text(reader: impl Read) -> io::Result<String> {
+    let bytes = read_bounded(reader, TEXT_LIMIT)?.ok_or_else(too_large)?;
+    io::read_to_string(&*bytes)
+}
+
+pub(crate) fn too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        crate::fact::PathIoLeaf::TooLarge,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::read_bounded;

@@ -543,9 +543,12 @@ fn what_is_read_unasked_is_a_regular_file_of_some_size() {
     huge.unwrap().set_len(1 << 40).unwrap();
     let read = |path: &Path| read_text(&open(), &lexical(path)).map_err(|e| e.to_string());
     assert_eq!(read(&root.join(".ignore")).unwrap(), "x");
-    for refused in [Path::new("/dev/null"), &root.join("huge")] {
+    for (refused, says) in [
+        (Path::new("/dev/null"), "not a regular file"),
+        (&root.join("huge"), "larger than 64 MiB"),
+    ] {
         let why = read(refused).unwrap_err();
-        assert!(why.contains("not a regular file"), "{why}");
+        assert!(why.contains(says), "{why}");
     }
 }
 

@@ -240,6 +240,8 @@ pub enum PathIoLeaf {
     NotHeld,
     #[error("not a regular file")]
     NotRegular,
+    #[error("it is larger than 64 MiB, the most that ral reads whole")]
+    TooLarge,
     #[error("a symbolic link has no file data of its own")]
     LinkHasNoData,
     #[error("a filesystem root is not an entry in a parent directory")]

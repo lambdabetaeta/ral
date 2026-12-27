@@ -50,7 +50,7 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 **Rules the walk's callers must keep:**
 
 - **A refusal names the spelling, never the target.** Refusal messages and denial records name the request's `LexicalPath::shown()`, not `Trace::real()`: resolving a link in a read-withheld directory must not reveal its target. Pinned by `a_refused_link_does_not_disclose_its_target_in_errors_or_audit` (`core/tests/integration/api/paths.rs`).
-- **A leaf absent at the walk is created exclusively.** What was judged was an absence; a file that has appeared since was not judged, so the write fails with `AlreadyExists` rather than truncating it. Pinned by `a_leaf_absent_at_the_walk_is_created_exclusively` (`core/src/path/handle/tests/unix.rs`).
+- **A leaf absent at the walk is created exclusively.** What was judged was an absence; a file that has appeared since was not judged, so the write fails with `AlreadyExists` rather than truncating it. A staged `>` alone replaces such a file: it is renamed over the name when its body has ended, whatever is there by then, since `>` is no lock and concurrent writers race (SPEC §9.6). Pinned by `a_leaf_absent_at_the_walk_is_created_exclusively` (`core/src/path/handle/tests/unix.rs`).
 - **A DOS device name is refused** before any region is consulted (`check_device_name`); a write onto a pinned launcher binary is refused before the stack is folded ([[invariants/no-write-reaches-a-pinned-binary|no-write-reaches-a-pinned-binary]]).
 
 ## Use through the handle

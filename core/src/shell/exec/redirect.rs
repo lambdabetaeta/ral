@@ -530,7 +530,9 @@ impl Shell {
         drop(writer);
         // In this process no other edit comes between the look and the rename.
         let _turn = EDITS.lock_ignore_poison();
-        let written = (written.map_err(Break::from)).and_then(|()| self.still_holds(path, seen));
+        let target = write.as_ref().map(|write| write.handle.trace());
+        let written =
+            (written.map_err(Break::from)).and_then(|()| self.still_holds(path, seen, target));
         let fate = if written.is_ok() {
             Fate::Commit
         } else {
@@ -541,12 +543,14 @@ impl Shell {
         settled
     }
 
-    fn still_holds(&mut self, path: &str, seen: &[u8]) -> Settled<()> {
+    /// Whether `path` still leads to `target`, and that to the text `seen`.
+    fn still_holds(&mut self, path: &str, seen: &[u8], target: Option<&Trace>) -> Settled<()> {
         let rp = self.resolve(path);
         let located = self.locate::<Reading>(&rp)?;
         let look = || {
             // A FIFO put in the file's place would be waited for.
-            if located.stat().is_some_and(|stat| stat.kind == Kind::File)
+            if target.is_none_or(|target| target.real() == located.trace().real())
+                && located.stat().is_some_and(|stat| stat.kind == Kind::File)
                 && crate::io::read_bounded(located.read()?, seen.len())?
                     .is_some_and(|now| now == seen)
             {

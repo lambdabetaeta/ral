@@ -343,7 +343,7 @@ fn read_source(located: &Located<Reading>, path: &Path) -> Result<String, Error>
     let reader = located
         .read_regular()
         .map_err(|error| failed(IoOperation::Open, error))?;
-    std::io::read_to_string(reader).map_err(|error| failed(IoOperation::Read, error))
+    crate::io::read_text(reader).map_err(|error| failed(IoOperation::Read, error))
 }
 
 /// Preserve the written origin, using resolved identity for cycle detection.
@@ -518,6 +518,16 @@ mod tests {
             let (error, _) = unlinked(&mut crate::test_helper::core_shell(), path);
             assert!(error.to_string().contains("not a regular file"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_module_of_any_size_is_not_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("holes.ral");
+        let holes = std::fs::File::create(&path).unwrap();
+        holes.set_len(crate::io::TEXT_LIMIT as u64 + 1).unwrap();
+        let (error, _) = unlinked(&mut crate::test_helper::core_shell(), &path);
+        assert!(error.to_string().contains("larger than 64 MiB"), "{error}");
     }
 
     #[test]

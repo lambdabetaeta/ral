@@ -1189,10 +1189,8 @@ pub fn read_named(path: &Path) -> Result<String, OwnError> {
 /// # Errors
 /// As [`read_named`].
 pub fn read_named_source(path: &Path) -> Result<(RealPath, String), OwnError> {
-    let (mut file, real) = opened_named(path)?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)
-        .map_err(|e| io_at(OwnAct::Read, path, e))?;
+    let (file, real) = opened_named(path)?;
+    let text = crate::io::read_text(file).map_err(|e| io_at(OwnAct::Read, path, e))?;
     Ok((real, text))
 }
 
