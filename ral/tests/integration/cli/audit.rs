@@ -3,7 +3,7 @@
 
 #![cfg(unix)]
 
-use crate::common::{Output, Scratch, output, ral, ral_bin};
+use crate::common::{Output, Scratch, mkfifo, output, ral, ral_bin};
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -23,6 +23,23 @@ fn an_audited_programs_lost_output_fails_it_and_publishes_nothing() {
         assert_eq!(out.status, status, "{flags:?}");
         assert!(out.stderr.contains("File too large"), "{flags:?}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "old", "{flags:?}");
+    }
+}
+
+/// Its last words too, which no later write of its own can miss.
+#[test]
+fn an_audited_programs_lost_last_words_fail_it() {
+    let dir = Scratch::new("audit_last_words");
+    mkfifo(&dir.join("fifo"));
+    for line in [
+        // An unfinished line that the run's own output does not take ...
+        "trap '' XFSZ; ulimit -f 0; \"$0\" --audit -c '^printf x' > full",
+        // ... and a redirect whose reader has gone.
+        ": < fifo & \"$0\" --audit -c '!{ ^sleep 0.3; ^printf x } > fifo'",
+    ] {
+        let mut sh = Command::new("/bin/sh");
+        let sh = sh.args(["-c", line]).arg(ral_bin()).current_dir(&dir.0);
+        assert_ne!(output(sh, "").status, 0, "{line}");
     }
 }
 

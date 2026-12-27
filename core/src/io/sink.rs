@@ -205,10 +205,24 @@ impl From<Cancellation> for WriteFault {
     }
 }
 
+/// Why a write that may block failed. On Windows an aborted write may have
+/// delivered an unknown prefix: report cancellation or error, never retry.
+#[cfg_attr(unix, allow(unused_variables, reason = "Unix waits in slices"))]
+fn fault(scope: &Scope, e: io::Error) -> WriteFault {
+    #[cfg(windows)]
+    if super::aborted(&e) {
+        return match scope.poll() {
+            Err(stop) => WriteFault::Stopped(stop),
+            Ok(()) => WriteFault::Io(io::Error::other(crate::fact::IoCause::new(
+                crate::fact::IoLeaf::WriteAbortedUnknownPrefix((&e).into()),
+            ))),
+        };
+    }
+    e.into()
+}
+
 /// Poll the current scope before each chunk. Check for a dead edge after
-/// each attempt so the sentinel can receive the write. On Windows an aborted
-/// write may have delivered an unknown prefix: report cancellation or error
-/// without retrying.
+/// each attempt so the sentinel can receive the write.
 fn write_sliced(
     w: &os_pipe::PipeWriter,
     edge: &Edge,
@@ -221,14 +235,7 @@ fn write_sliced(
         match try_chunk(w, scope, bytes) {
             Ok(Some(n)) => bytes = &bytes[n..],
             Ok(None) => {}
-            #[cfg(windows)]
-            Err(e) if super::aborted(&e) => {
-                scope.poll()?;
-                return Err(WriteFault::Io(io::Error::other(crate::fact::IoCause::new(
-                    crate::fact::IoLeaf::WriteAbortedUnknownPrefix((&e).into()),
-                ))));
-            }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(fault(scope, e)),
         }
         if edge.is_dead() {
             stage.cancel(CancelCause::ReaderGone);
@@ -321,7 +328,7 @@ impl Sink {
         if let Self::Watch { line, pending } = self {
             let tail = std::mem::take(&mut *pending.lock_ignore_poison());
             if !tail.is_empty() {
-                blocking(scope, || line(&tail))?;
+                blocking(scope, || line(&tail)).map_err(|e| fault(scope, e))?;
             }
         }
         Ok(())
@@ -360,9 +367,19 @@ impl Sink {
     /// `Tee`.
     pub(crate) fn write_under(&mut self, scope: &Scope, bytes: &[u8]) -> Result<(), WriteFault> {
         match self {
-            Self::Stdout => Ok(blocking(scope, || io::stdout().write_all(bytes))?),
-            Self::Stderr => Ok(blocking(scope, || io::stderr().write_all(bytes))?),
-            Self::File(f) => Ok(blocking(scope, || (&**f).write_all(bytes))?),
+            // Flushed, or an unfinished line's failure would find nobody to tell.
+            Self::Stdout => blocking(scope, || {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(bytes)?;
+                stdout.flush()
+            })
+            .map_err(|e| fault(scope, e)),
+            Self::Stderr => {
+                blocking(scope, || io::stderr().write_all(bytes)).map_err(|e| fault(scope, e))
+            }
+            Self::File(f) => {
+                blocking(scope, || (&**f).write_all(bytes)).map_err(|e| fault(scope, e))
+            }
             Self::Buffer(b) | Self::Prompt(b) => {
                 b.append(bytes);
                 Ok(())
@@ -376,7 +393,9 @@ impl Sink {
                 edge,
                 stage,
             } => write_sliced(writer, edge, stage, scope, bytes),
-            Self::Watch { line, pending } => Ok(write_lines(line, pending, scope, bytes)?),
+            Self::Watch { line, pending } => {
+                write_lines(line, pending, scope, bytes).map_err(|e| fault(scope, e))
+            }
         }
     }
 
@@ -424,6 +443,15 @@ impl Sink {
         match self {
             Self::Stdout | Self::Watch { .. } => true,
             Self::Tee(a, b) => a.is_stdout() || b.is_stdout(),
+            _ => false,
+        }
+    }
+
+    /// Whether any branch writes a redirect's target.
+    pub(crate) fn is_file(&self) -> bool {
+        match self {
+            Self::File(_) => true,
+            Self::Tee(a, b) => a.is_file() || b.is_file(),
             _ => false,
         }
     }

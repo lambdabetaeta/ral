@@ -388,6 +388,11 @@ fn deliver(
     buf: &[u8],
     read: Option<usize>,
 ) -> ControlFlow<Result<(), Lost>> {
+    let mut keep = |fault| {
+        if refused.is_ok() {
+            *refused = Err(fault);
+        }
+    };
     match read {
         None => ControlFlow::Continue(()),
         Some(0) => ControlFlow::Break(Ok(())),
@@ -395,11 +400,15 @@ fn deliver(
             Err(WriteFault::BrokenPipe) if sink.is_stdout() => {
                 ControlFlow::Break(Err(Lost::Reader))
             }
-            Err(WriteFault::BrokenPipe) => ControlFlow::Break(Ok(())),
-            Err(WriteFault::Io(e)) => {
-                if refused.is_ok() {
-                    *refused = Err(e);
+            Err(WriteFault::BrokenPipe) => {
+                // A redirect's FIFO: the program may have written its last.
+                if sink.is_file() {
+                    keep(io::ErrorKind::BrokenPipe.into());
                 }
+                ControlFlow::Break(Ok(()))
+            }
+            Err(WriteFault::Io(e)) => {
+                keep(e);
                 ControlFlow::Continue(())
             }
             // The scope tells of its own stop.
@@ -641,8 +650,14 @@ impl DrainThread {
     }
 }
 
+/// The first panic, else a lost reader, which stops the run, else the first loss.
 fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
-    first.and_then(|first| next.map(|next| first.and(next)))
+    first.and_then(|first| {
+        next.map(|next| match (first, next) {
+            (Err(Lost::Reader), _) | (_, Err(Lost::Reader)) => Err(Lost::Reader),
+            (first, next) => first.and(next),
+        })
+    })
 }
 
 impl Drains {
@@ -679,10 +694,7 @@ impl Drains {
                 thread::sleep(POLL_SLICE);
             }
         }
-        self.0
-            .into_iter()
-            .filter_map(|drain| drain.thread.join().ok())
-            .fold(Ok(()), Result::and)
+        self.joined()
     }
 
     /// Deliver each pipe's finite prefix, release the sinks and close the readers.
@@ -699,6 +711,10 @@ impl Drains {
             }
             thread::sleep(POLL_SLICE);
         }
+        self.joined()
+    }
+
+    fn joined(self) -> Result<(), Lost> {
         self.0
             .into_iter()
             .map(|drain| drain.thread.join())
