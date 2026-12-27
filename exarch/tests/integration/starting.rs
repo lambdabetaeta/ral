@@ -105,6 +105,20 @@ impl Drop for Home {
                 self.quit(state, folder);
             }
         }
+        #[cfg(unix)]
+        open_folders(self.path());
+    }
+}
+
+/// `TempDir` cannot remove a folder of mode 0, as a confined `mv` leaves of a masked one.
+#[cfg(unix)]
+fn open_folders(dir: &Path) {
+    let owner = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    let _ = std::fs::set_permissions(dir, owner);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            open_folders(&entry.path());
+        }
     }
 }
 
