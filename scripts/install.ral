@@ -13,7 +13,7 @@ if $[not !{is-file "$repo_root/ral/Cargo.toml"}] {
 cargo +stable install --force --locked --path "$repo_root/ral"
 cargo +stable install --force --locked --path "$repo_root/exarch"
 
-let cargo_home = try { return !{env}[CARGO_HOME] } { |_| return ~/.cargo }
+let cargo_home = get !{env} CARGO_HOME ~/.cargo
 let ral_bin    = "$cargo_home/bin/ral"
 
 # ral-sh is a name, not a binary: the POSIX bridge lives in ral and keys on
@@ -24,13 +24,7 @@ if $[!{is-file '/bin/sh'}] {
 
 let kernel     = uname -s
 
-# Ad-hoc signing is a macOS ritual, so this step is a no-op everywhere else,
-# and `attempt` is what keeps that no-op quiet.  A script ends with the status
-# of its last statement, and an `if` whose condition was false ran nothing and
-# so has no status of its own to report — unwrapped, the gate below would end
-# every Windows and Linux install in a failure the install did not have.
-attempt {
-    if $[$kernel == 'Darwin' && !{is-file $ral_bin}] {
-        codesign -s - $ral_bin
-    }
+# Ad-hoc sign on macOS; -f replaces any signature the binary already has.
+if $[$kernel == 'Darwin' && !{is-file $ral_bin}] {
+    codesign -s - -f $ral_bin
 }

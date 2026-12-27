@@ -29,10 +29,6 @@
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
-let has = { |x list|
-    fold { |acc y| if $acc { return true } else { return $[$y == $x] } } false $list
-}
-
 # `uname` spellings to artifact-name spellings.
 let norm_os = { |s|
     if $[$s == 'Darwin'] { return 'macos' } else { return !{lower $s} }
@@ -46,24 +42,26 @@ let flags = ['--linux', '--macos', '--all', '--local',
              '--dry-run']
 let known = [...$flags, '-h', '--help']
 
+let argv = args
+
 # Before the unknown-argument check, so `--help --whatever` still prints help.
-if $[!{has '-h' !{args}} || !{has '--help' !{args}}] {
+if $[!{elem '-h' $argv} || !{elem '--help' $argv}] {
     let usage = map { |f| return "[$f]" } $flags
     echo 'build-release.ral' ...$usage
     exit 0
 }
 
-for !{args} { |a|
-    if $[not !{has $a $known}] { warn "!{styled red "unknown argument: $a"}"; exit 2 }
+for $argv { |a|
+    if $[not !{elem $a $known}] { warn "!{styled red "unknown argument: $a"}"; exit 2 }
 }
 
-let dry_run      = has '--dry-run'      !{args}
-let want_local   = has '--local'        !{args}
-let want_linux   = has '--linux'        !{args}
-let want_macos   = has '--macos'        !{args}
-let want_all     = has '--all'          !{args}
-let want_clean_builds = $[!{has '--clean-builds' !{args}} || !{has '--clean' !{args}}]
-let want_clean_images = $[!{has '--clean-images' !{args}} || !{has '--clean' !{args}}]
+let dry_run      = elem '--dry-run'      $argv
+let want_local   = elem '--local'        $argv
+let want_linux   = elem '--linux'        $argv
+let want_macos   = elem '--macos'        $argv
+let want_all     = elem '--all'          $argv
+let want_clean_builds = $[!{elem '--clean-builds' $argv} || !{elem '--clean' $argv}]
+let want_clean_images = $[!{elem '--clean-images' $argv} || !{elem '--clean' $argv}]
 let want_clean        = $[$want_clean_builds || $want_clean_images]
 
 let any_target  = $[$want_linux || $want_macos]
@@ -211,14 +209,13 @@ let main = {
         for !{list-dir $artifact_dir} { |e|
             if !{re-match '\.tar\.gz$' $e[name]} {
                 let path = "$artifact_dir/$e[name]"
-                let line =
-                  try {
-                    return !{sha256sum $path | from-string}
-                  } { |_|
-                    return !{shasum -a 256 $path | from-string}
-                  }
-                let hash = !{words $line}[0]
-                to-string "$hash\n" > "$path.sha256"
+                # macOS may have only shasum.
+                let [hash, ..._] = if !{passes { which sha256sum > /dev/null }} {
+                    sha256sum $path | from-words
+                } else {
+                    shasum -a 256 $path | from-words
+                }
+                to-line $hash > "$path.sha256"
             }
         }
         ls -1 $artifact_dir

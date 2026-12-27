@@ -5,29 +5,23 @@
 
 let here      = dirname $SCRIPT
 let repo_root = resolve-path "$here/.."
-let bin       = "$repo_root/target/release/ral"
 
 cargo build --release -p ral
 
-let benches = [
-    [id: #'B1'#, file: "$repo_root/bench/B1.ral"],
-    [id: #'B2'#, file: "$repo_root/bench/B2.ral"],
-    [id: #'B3'#, file: "$repo_root/bench/B3.ral"],
-    [id: #'B4'#, file: "$repo_root/bench/B4.ral"],
-    [id: #'B5'#, file: "$repo_root/bench/B5.ral"],
-    [id: #'B6'#, file: "$repo_root/bench/B6.ral"],
-    [id: #'B7'#, file: "$repo_root/bench/B7.ral"],
-    [id: #'B8'#, file: "$repo_root/bench/B8.ral"],
-]
+let benches = [B1, B2, B3, B4, B5, B6, B7, B8]
 
-let run_one = { |b|
-    let out = temp-file
-    hyperfine --warmup 3 --runs 15 --export-json $out "$bin $b[file]" > /dev/null
-    let report  = from-json < $out
-    let result  = $report[results][0]
-    let median  = round $[$result[median] * 1000.0] $[2]
-    let stddev  = round $[$result[stddev] * 1000.0] $[2]
-    return [id: $b[id], median: $median, stddev: $stddev]
+let run_one = { |id|
+    with-temp-file { |out|
+        # hyperfine splits each command at spaces; relative paths have none.
+        within [dir: $repo_root] {
+            hyperfine --warmup 3 --runs 15 --export-json $out "target/release/ral bench/$(id).ral" > /dev/null
+        }
+        let report = from-json < $out
+        let result = $report[results][0]
+        let median = round $[$result[median] * 1000.0] $[2]
+        let stddev = round $[$result[stddev] * 1000.0] $[2]
+        return [id: $id, median: $median, stddev: $stddev]
+    }
 }
 
 let rows = map $run_one $benches
