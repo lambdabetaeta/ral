@@ -7,7 +7,8 @@
 FROM rust:trixie
 
 # musl-tools: the C half of the musl target.  clang: assembles psm for the
-# other arch without a cross toolchain (`just check`).  bubblewrap: the sandbox
+# other arch without a cross toolchain (`just check-x86`,
+# `just check-arm64`).  bubblewrap: the sandbox
 # itself; without it envelope tests skip, which reads like a pass, unless
 # RAL_REQUIRE_SANDBOX is set.
 RUN apt-get update \

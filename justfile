@@ -33,7 +33,9 @@ test-unit:
     cargo test --workspace --lib --bins --features {{features}},ral-core/test-util,exarch/test-util
 
 # Rewrite the run corpus's goldens (tests/run/**/*.out) from current output.
-bless $RAL_BLESS='1':
+bless: (_bless '1')
+
+_bless $RAL_BLESS:
     cargo test -p ral --features {{features}} --test integration -- corpus::run
 
 # Rustfmt, clippy, and the source's structural laws.
