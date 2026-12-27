@@ -225,8 +225,5 @@ impl Drop for Session {
         if let Some(notice) = teardown_notice(&workers) {
             errln!("{notice}");
         }
-        // Windows-only, no-op elsewhere: reverts this session's AppContainer
-        // grant ACEs and deletes its profile.
-        ral_core::authority::sandbox::teardown_session();
     }
 }
