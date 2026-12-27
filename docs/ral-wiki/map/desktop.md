@@ -39,7 +39,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 - `window/state.rs`: `Running`, `Handle` and `Accounts`; a `Handle` leads to the thread of its conversation.
 - `window/conversation.rs`: the commands (`bootstrap`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Request` there, and `Emitter`, which publishes only while its attempt has the slot, words that come back excepted. `converse` gives the slot to what `start_conversation` or `open_conversation` begins, and has the one before it left. `list_conversations`, `close_conversation`, `remove_conversation` and `keep_open` go to `exarch::runs`, `exarch::window` and the `AccountStore`, and need no conversation. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
 - `window/links.rs`: `open_url`, `link_to_follow`.
-- `window/accounts.rs`: key, endpoint and sign-in commands, each of which has the exarchate read the accounts anew (`tell`); `window/highlight.rs`: ral highlighting in UTF-16 offsets.
+- `window/accounts.rs`: key, endpoint and sign-in commands, each of which has the exarchate read the accounts anew (`tell`); `window/highlight.rs`: ral source cut into coloured slices.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `Sealed`, `configuration`.
 
 ## UI

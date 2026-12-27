@@ -12,43 +12,20 @@ use super::text::fold_styled_lines;
 use ral_core::syntax::highlight::{Class, classify};
 use ratatui::{
     style::{Color, Style},
-    text::{Line, Span},
+    text::Line,
 };
 
-/// Highlight `src` as one styled line per source line.
+/// Highlight `src` as one styled line per source line; a trailing newline makes
+/// no last empty one, as with [`str::lines`], so no panel gains a stray row.
 ///
-/// The lexer emits neither whitespace nor comments, so the gap before each
-/// token renders as default ink.  A lex error — the common mid-stream case,
-/// an unterminated string or an unbalanced brace — colours nothing at all
-/// rather than guess.
+/// Source that does not lex — the common mid-stream case, an unterminated string
+/// or an unbalanced brace — is coloured nowhere rather than guessed at.
 pub(super) fn highlight_ral(src: &str) -> Vec<Line<'static>> {
-    into_lines(highlighted_spans(src, &classify(src)))
-}
-
-fn default_ink() -> Style {
-    Style::default().fg(Color::White)
-}
-
-/// Emit each classified range in its `style` and the gap before it as
-/// default ink.  Ranges are ordered and non-overlapping, and `classify` is
-/// total over non-zero-width tokens, so the concatenation is `src` exactly.
-fn highlighted_spans(src: &str, classes: &[(std::ops::Range<usize>, Class)]) -> Vec<Span<'static>> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut cursor = 0usize;
-    for (range, class) in classes {
-        if range.start > cursor {
-            spans.push(Span::styled(
-                src[cursor..range.start].to_string(),
-                default_ink(),
-            ));
-        }
-        spans.push(Span::styled(src[range.clone()].to_string(), style(*class)));
-        cursor = range.end;
-    }
-    if cursor < src.len() {
-        spans.push(Span::styled(src[cursor..].to_string(), default_ink()));
-    }
-    spans
+    let slices = classify(src).into_iter();
+    fold_styled_lines(
+        slices.map(|(text, class)| (text.to_owned(), style(class))),
+        false,
+    )
 }
 
 /// The style one [`Class`] wears.
@@ -59,18 +36,9 @@ fn style(class: Class) -> Style {
         Class::Tag => CODE_TAG,
         Class::Variable => CODE_VARIABLE,
         Class::Punct => SLATE,
-        Class::Plain => return default_ink(),
+        Class::Plain => Color::White,
     };
     Style::default().fg(fg)
-}
-
-/// Split the span stream on embedded `\n`, mirroring [`str::lines`]: a
-/// trailing newline yields no final empty line, so no panel gains a stray row.
-fn into_lines(spans: Vec<Span<'static>>) -> Vec<Line<'static>> {
-    fold_styled_lines(
-        spans.into_iter().map(|s| (s.content.into_owned(), s.style)),
-        false,
-    )
 }
 
 #[cfg(test)]

@@ -11,7 +11,9 @@ export async function highlightRal(el) {
   const src = el.textContent ?? "";
   const tokens = cache.get(src) ?? await fetchTokens(src);
   if (el.textContent !== src) return;
-  el.replaceChildren(tokensToNodes(src, tokens));
+  // One by one: a call takes only so many arguments.
+  el.replaceChildren();
+  for (const token of tokens) el.append(tokenNode(token));
 }
 
 /** @param {string} src */
@@ -25,18 +27,11 @@ async function fetchTokens(src) {
   return tokens;
 }
 
-/** @param {string} src @param {import("./bindings/RalToken.ts").RalToken[]} tokens */
-function tokensToNodes(src, tokens) {
-  const frag = document.createDocumentFragment();
-  let at = 0;
-  for (const tok of tokens) {
-    if (tok.start > at) frag.appendChild(document.createTextNode(src.slice(at, tok.start)));
-    const span = document.createElement("span");
-    span.className = `tok-${tok.class}`;
-    span.appendChild(document.createTextNode(src.slice(tok.start, tok.end)));
-    frag.appendChild(span);
-    at = tok.end;
-  }
-  if (at < src.length) frag.appendChild(document.createTextNode(src.slice(at)));
-  return frag;
+/** @param {import("./bindings/RalToken.ts").RalToken} token */
+function tokenNode({ text, class: name }) {
+  if (name === null) return text;
+  const span = document.createElement("span");
+  span.className = `tok-${name}`;
+  span.textContent = text;
+  return span;
 }

@@ -145,7 +145,7 @@ pub(super) fn window_around(
 }
 
 /// Fold `(text, style)` fragments into `Line`s, splitting on `\n` — shared by
-/// [`super::line::render_text`] and `into_lines` in `highlight.rs`, whose one difference is
+/// [`super::line::render_text`] and `highlight_ral` in `highlight.rs`, whose one difference is
 /// `keep_trailing_blank`: set, a stream ending mid-line still closes with the
 /// line in progress; cleared, it mirrors [`str::lines`] and drops it.
 pub(super) fn fold_styled_lines(

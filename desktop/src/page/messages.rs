@@ -918,13 +918,12 @@ impl FolderOutcome {
     }
 }
 
-/// Offsets are UTF-16 code units for JavaScript slicing, never lexer byte offsets.
+/// A slice of ral source, `class` naming how it is coloured, if it is.
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct RalToken {
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) class: String,
+    pub(crate) text: String,
+    pub(crate) class: Option<&'static str>,
 }
 
 #[derive(Clone, Serialize, TS)]
