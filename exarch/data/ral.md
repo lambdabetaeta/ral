@@ -240,7 +240,7 @@ Read with `from-X < PATH`, write with `to-X $v > PATH`:
     let cfg   = from-json < $file      # record
     to-string $report >  $file         # write (atomic)
     to-string $report >> $file         # append
-    to-json   $cfg    >  $file         # JSON write
+    to-json   $cfg    >  $file         # JSON write, ending in a newline
 
 CSV is a table, `[columns, rows]`; `to-csv` takes the column names, then the rows, and writes those keys in that order:
 

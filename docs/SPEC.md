@@ -1281,8 +1281,8 @@ An encoder takes its value as an ordinary argument and writes bytes:
 | `to-string` | `∀α:data. α → Command` | any data (no block or handle at any depth), as its ral text |
 | `to-line` | `∀α:data. α → Command` | the same, then a newline |
 | `to-lines` | `∀α:data. [α] → Command` | each element's text, then a newline |
-| `to-json` | `∀α:data. α → Command` | UTF-8 JSON; `Bytes` become an array of integers, variants tagged objects |
-| `to-jsonl` | `∀α:data. [α] → Command` | each element as `to-json` writes it, then a newline |
+| `to-json` | `∀α:data. α → Command` | UTF-8 JSON, then a newline; `Bytes` become an array of integers, variants tagged objects |
+| `to-jsonl` | `∀α:data. [α] → Command` | each element as compact JSON, then a newline |
 | `to-csv` | `∀α:data. [String] → [α] → Command` | the column names, then records or maps, as UTF-8 CSV |
 
 `to-json` and `to-jsonl` refuse, before the run, a value with no faithful JSON form, such as a block, builtin or handle. `to-csv columns rows` writes the column names as the header, then one row per record or map with those keys' cells, in that order. A key the columns do not name is not written. A row that lacks a column is refused, naming the column and the row's zero-based number; a repeated column is refused; no columns and no rows write nothing, and rows with no columns are refused. Cells are `String`, `Int`, `Float` or `Bool`, rendered as `str` renders them. A non-scalar cell is refused, naming its row and key:
@@ -1333,7 +1333,7 @@ One rule says where a line ends:
 
 `from-lines`, `from-jsonl` and the string function `lines` build lists by this rule; `fold-lines` passes one line at a time to its step, and the prelude's `map-lines`, `filter-lines`, `each-line` and `line-count` use it too (§15.6). Capture (§5.3), `from-line` and `ask` do not split: they remove at most one terminator from the end of what they read, so `"a\r\n\r\n"` becomes `"a\r\n"` and `"a\r"` stays.
 
-ral writes `LF` alone: `to-line`, `to-lines`, `to-jsonl` and `echo` never write `CRLF`. `to-lines` terminates every element, so `to-lines []` writes nothing, `to-lines [""]` writes one `LF`, and `from-lines` inverts `to-lines` on every list of strings in which no element contains `LF` or ends with `CR`.
+ral writes `LF` alone: `to-line`, `to-lines`, `to-json`, `to-jsonl` and `echo` never write `CRLF`. `to-lines` terminates every element, so `to-lines []` writes nothing, `to-lines [""]` writes one `LF`, and `from-lines` inverts `to-lines` on every list of strings in which no element contains `LF` or ends with `CR`.
 
 ### 9.6 Redirects
 

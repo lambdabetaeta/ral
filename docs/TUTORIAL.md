@@ -424,7 +424,7 @@ Codecs cross between bytes and values:
 
 The encoders are `to-line`, `to-string`, `to-lines`, `to-json`, `to-jsonl`,
 `to-csv`, and `to-bytes` — each writes its value's encoded bytes; `to-csv` also takes the
-column names first. `to-bytes` is
+column names first. `to-json` ends its output with a newline, which a capture drops. `to-bytes` is
 `from-bytes`'s inverse and takes a `Bytes` value; ral has no byte literal, so
 `ints-to-bytes` writes bytes given as numbers, and
 `ints-to-bytes $[[104, 105]] | from-bytes` is how a `Bytes` value is minted.

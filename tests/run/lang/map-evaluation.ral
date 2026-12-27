@@ -2,7 +2,7 @@
 let mark = { |label value| echo $label; return $value }
 let k = 'a'
 let m = ["!{mark key z}": !{mark value $[1]}, ...!{mark spread $[[:, a: 2]]}, "!{mark last b}": !{mark final $[3]}]
-to-json $m; echo
+to-json $m
 
 # The duplicate's value and later spread run before the duplicate is refused.
 try {
@@ -41,9 +41,9 @@ try {
 # A later entry replaces an earlier one, written or spread. Iteration is sorted.
 let a = $[[:, a: 1, b: 10, c: 100]]
 let b = $[[:, a: 2, b: 20, d: 200]]
-to-json $[[...$a, ...$b, $k: 3]]; echo
-to-json $[[$k: 3, ...$a, ...$b]]; echo
-to-json $[[...$a, $k: 3, ...$b]]; echo
+to-json $[[...$a, ...$b, $k: 3]]
+to-json $[[$k: 3, ...$a, ...$b]]
+to-json $[[...$a, $k: 3, ...$b]]
 
 # Capture and function/block values survive the operand boundary.
 let captured = [$k: !{echo hello}]

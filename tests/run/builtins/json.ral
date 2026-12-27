@@ -59,6 +59,9 @@ echo !{to-string 'hi'}
 echo !{to-line $[1]}
 echo !{to-lines ['a', 'b']}
 echo !{to-json $[[a: 1]]}
+# to-json ends its line; a capture drops the newline
+let piped = to-json $[1] | from-string
+echo !{str $[$piped == "1\n"]} !{str $[!{to-json $[1]} == '1']}
 echo !{to-jsonl $[[[a: 1]]]}
 echo !{to-csv [a] [[:, a: '1']]}
 to-lines $[[1, 2]] | grep .

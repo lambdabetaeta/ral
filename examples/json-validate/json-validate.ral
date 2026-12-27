@@ -7,4 +7,4 @@
 
 let [path] = args
 let doc = from-json < $path
-to-line !{to-json $doc}
+to-json $doc

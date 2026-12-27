@@ -6,4 +6,4 @@
 
 let [path, dotted] = args
 let leaf = from-json-at !{re-split '\.' $dotted} < $path
-to-line !{to-json $leaf}
+to-json $leaf

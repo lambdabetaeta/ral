@@ -32,7 +32,7 @@
 - Exactly one `\r` belongs to the terminator: `a\r\r\n` is the line `a\r`. A lone `\r` is text. The final line need not be terminated, and each line strips its own terminator.
 - *Line readers* — `from-lines`, `from-jsonl`, `fold-lines`, `lines` and the prelude filters over them — split through one reader generic over its byte source, so stdin and a string agree by construction.
 - *One-terminator strippers* — capture, `from-line`, `ask` and the REPL's captured display text — remove at most one terminator: `a\r\n\r\n` becomes `a\r\n`.
-- *Writers* — `to-line`, `to-lines`, `to-jsonl`, `echo` — emit `\n` only. Reading accepts both endings; ral's own output has one spelling.
+- *Writers* — `to-line`, `to-lines`, `to-json`, `to-jsonl`, `echo` — emit `\n` only. Reading accepts both endings; ral's own output has one spelling.
 - `from-lines ∘ to-lines` is the identity on lists whose elements contain no `\n` and do not end in `\r`.
 
 ## Strict UTF-8

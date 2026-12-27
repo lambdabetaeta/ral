@@ -384,12 +384,12 @@ fn value_to_json(v: &Value) -> Result<String, CodecFailure> {
 }
 
 pub(super) fn builtin_to_json(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let json = value_to_json(&args[0]).map_err(|e| codec("to-json", e))?;
+    let mut json = value_to_json(&args[0]).map_err(|e| codec("to-json", e))?;
+    json.push('\n');
     write_encoded(json.as_bytes(), shell)
 }
 
-/// JSON Lines: each element as `to-json` writes it, compact and so free of
-/// LF, then a `\n`.  Every element encodes before any byte is written.
+/// JSON Lines: each element's compact JSON, so free of LF, then a `\n`.  Every element encodes before any byte is written.
 pub(super) fn builtin_to_jsonl(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let mut text = String::new();
     for (i, item) in args[0].as_list("to-jsonl")?.iter().enumerate() {

@@ -16,4 +16,4 @@ let settings = fold { |acc line|
     return [...$acc, $key: !{re-replace-all $quoted '${1}${2}' $value}]
 } [:] !{filter { |l| re-match '^\s*[^#=\s][^=]*=' $l } !{from-lines < $path}}
 
-to-line !{to-json $settings}
+to-json $settings
