@@ -136,8 +136,8 @@ fn a_contained_launch_started_under_a_stop_makes_no_child() {
     let root = tempfile::tempdir().unwrap();
     let projection = SandboxProjection {
         fs: FsProjection::Restricted(rules(&[root.path().to_str().unwrap()], &[], &[])),
-        net: Some(crate::authority::policy::Net::Offline),
-        gpu: None,
+        offline: true,
+        gpu_withheld: false,
         exec: ExecProjection::default(),
     };
     let _session = SessionGuard;
@@ -293,8 +293,8 @@ impl Tree {
 fn projection(read: &[&str], deny: &[&str]) -> crate::authority::sandbox::SandboxProjection {
     crate::authority::sandbox::SandboxProjection {
         fs: crate::authority::sandbox::FsProjection::Restricted(rules(read, &[], deny)),
-        net: Some(crate::authority::policy::Net::Offline),
-        gpu: None,
+        offline: true,
+        gpu_withheld: false,
         exec: crate::authority::sandbox::ExecProjection::default(),
     }
 }
@@ -673,8 +673,8 @@ fn a_read_write_folder_every_sandbox_may_write_admits_a_create() {
         let allow = tree.real("W");
         let writable = SandboxProjection {
             fs: FsProjection::Restricted(rules(&[&allow], &[&allow], &[])),
-            net: Some(crate::authority::policy::Net::Offline),
-            gpu: None,
+            offline: true,
+            gpu_withheld: false,
             exec: ExecProjection::default(),
         };
         let launch = confined(&writable, &w, "echo ok>made.txt").unwrap();

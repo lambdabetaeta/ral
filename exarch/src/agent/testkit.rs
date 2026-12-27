@@ -70,10 +70,7 @@ fn dressed_runtime(
 fn boot_dressed(
     session: &ral_core::protocol::FreshSession,
     shell: &mut Shell,
-) -> Result<
-    Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
-    ral_core::error::Error,
-> {
+) -> Result<Option<ral_core::authority::policy::Layer>, ral_core::error::Error> {
     let ceiling = crate::boot::boot_engine(session, shell)?;
     if let Some(dress) = DRESS.take() {
         dress(shell);

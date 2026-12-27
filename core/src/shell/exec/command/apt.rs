@@ -3,7 +3,7 @@
 
 use super::{Command, Origin, Prepared, Program, Request};
 use crate::authority::guard::Denial;
-use crate::authority::policy::{Admitted, Net};
+use crate::authority::policy::Admitted;
 use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{CountRule, Failure, InvalidCause, InvalidFailure, Reason};
@@ -108,7 +108,7 @@ fn install(
         .admit(mooring, shell)
     };
     let (typed, dpkg, apt_get) = (judge(name)?, judge("dpkg")?, judge("apt-get")?);
-    if shell.dynamic_env.grants.net() == Some(Net::Offline) {
+    if shell.dynamic_env.grants.offline() {
         return Err(shell.exec_refused(Denial::offline(name.to_owned()), mooring));
     }
     let origin = CommandOrigin::External;
@@ -183,7 +183,7 @@ fn as_root(
         &mut launch,
         Identity::Root,
         Ownership::Kept,
-        shell.dynamic_env.grants.net(),
+        shell.dynamic_env.grants.offline(),
         shown,
         args,
     )?;

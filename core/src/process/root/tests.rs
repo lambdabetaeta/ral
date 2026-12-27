@@ -324,7 +324,7 @@ fn ral_opens_in_a_guest_what_a_command_could_open() {
             ("/bin/echo more >> mine", "newmore\n"),
             ("/bin/echo last > made", "last\n"),
             (
-                "grant [exec: [allow: [`absolute /bin/cat]]] { /bin/cat mine | /bin/cat } > made",
+                "grant [allow: [run: [`absolute /bin/cat]]] { /bin/cat mine | /bin/cat } > made",
                 "newmore\n",
             ),
         ] {

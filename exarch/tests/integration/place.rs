@@ -848,7 +848,7 @@ fn a_place_over_ssh_gets_no_key_and_keeps_its_own_ceiling() {
     let house = ssh.dir.path().join("house.ral");
     let allowed = "[`absolute '/', `scratch '.']";
     let writes = format!("[`absolute '{}', `scratch '.']", work.display());
-    let source = format!("return [fs: [read: {allowed}, write: {writes}]]\n");
+    let source = format!("return [allow: [read: {allowed}, write: {writes}]]\n");
     std::fs::write(&house, source).unwrap();
     ssh.force(&format!("{EXARCH} place --restrict {}", house.display()));
     let held = launch();

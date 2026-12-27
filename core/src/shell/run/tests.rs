@@ -1,5 +1,5 @@
 use super::*;
-use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use crate::authority::grant::value::{Grant, Side, Target, Whole, listed};
 use crate::fact::Observed;
 use crate::process::cancel::TestClock;
 use crate::process::{CancelCause, RootCause};
@@ -341,11 +341,14 @@ fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
     for program in [Program::Source(src.clone()), Program::Check(src)] {
         let mut shell = core_shell();
         shell.push_session_capabilities(layer(Grant {
-            fs: Some(FsTable {
-                deny: vec![absolute(&path)],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(&path)]),
+                ..Side::default()
+            },
         }));
         let report = shell.run(trailed(program));
         let RunReport::Static { trail, .. } = &report else {
@@ -869,20 +872,26 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
 /// The block's frame leaves by position, not by count.
 #[test]
 fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
-    let offline = Some(crate::authority::policy::Net::Offline);
+    let offline = || Grant {
+        deny: Side {
+            net: Some(vec![Whole::Any]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    };
     let mut runtime = core_runtime();
     install_act(&mut runtime, "narrow", move |_, shell| {
-        shell.push_session_capabilities(layer(Grant {
-            net: offline,
-            ..Grant::default()
-        }));
+        shell.push_session_capabilities(layer(offline()));
     });
     let mut shell = shell_on(runtime);
     let before = shell.dynamic_env.grants.len();
-    let (verdict, _) = played(&mut shell, captured("grant [net: `offline] { narrow }"));
+    let (verdict, _) = played(
+        &mut shell,
+        captured("grant [deny: [net: [`any]]] { narrow }"),
+    );
     assert_eq!(verdict, "()");
     assert_eq!(shell.dynamic_env.grants.len(), before + 1);
-    assert_eq!(shell.dynamic_env.grants.net(), offline);
+    assert!(shell.dynamic_env.grants.offline());
 }
 
 #[test]
@@ -915,14 +924,11 @@ fn a_trailed_run_reports_the_deputy_prefixes_of_its_session_stack() {
     let prefix = absolute(dir.as_path());
     let mut shell = core_shell();
     shell.push_session_capabilities(layer(Grant {
-        exec: Some(ExecTable {
-            allow: vec![Target::Dir(prefix.clone())],
-            ..ExecTable::default()
-        }),
-        fs: Some(FsTable {
-            write: vec![prefix],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            write: listed([prefix.clone()]),
+            run: listed([Target::Dir(prefix)]),
+            ..Side::default()
+        },
         ..Grant::default()
     }));
     let RunReport::Ran { trail, .. } = shell.run(Run {
@@ -1293,8 +1299,7 @@ fn temp_acquires_refuse_rm_denial_before_creation_or_body() {
                 let mut shell = fresh_shell();
                 let mut refused = |body: &str| {
                     let src = format!(
-                        "grant [exec: [allow: []], fs: [read: [`absolute {path}], \
-                         write: [`absolute {path}]]] {{ {body} }}"
+                        "grant [allow: [read: [`absolute {path}], write: [`absolute {path}], run: []]] {{ {body} }}"
                     );
                     match shell.run(captured(src)) {
                         RunReport::Ran {

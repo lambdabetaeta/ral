@@ -1,5 +1,5 @@
 use super::*;
-use crate::authority::grant::value::{ExecTable, Grant, Target};
+use crate::authority::grant::value::{Grant, Side, Target, Whole, listed};
 use crate::compile::{CompileError, compile_and_typecheck, no_modules};
 use crate::fact::{Check, Observed, Resource};
 use crate::host::test_support::with_vars_cleared;
@@ -83,10 +83,10 @@ fn under<R>(shell: &mut Shell, grant: Grant, f: impl FnOnce(&mut Shell) -> R) ->
 
 fn only_beneath(dir: &std::path::Path) -> Grant {
     Grant {
-        exec: Some(ExecTable {
-            allow: vec![Target::Dir(absolute(dir))],
-            deny: Vec::new(),
-        }),
+        allow: Side {
+            run: listed([Target::Dir(absolute(dir))]),
+            ..Side::default()
+        },
         ..Grant::default()
     }
 }
@@ -127,10 +127,16 @@ fn a_narrower_exec_refuses_whatever_apt_stands_first_in_path() {
 }
 
 /// The program that a run of `apt install tree` was refused for.
-fn refused_for(exec: ExecTable) -> String {
+fn refused_for(run: Target, not_run: Option<Target>) -> String {
     let grant = Grant {
-        exec: Some(exec),
-        ..Grant::default()
+        allow: Side {
+            run: listed([run]),
+            ..Side::default()
+        },
+        deny: Side {
+            run: listed(not_run),
+            ..Side::default()
+        },
     };
     let error = under(&mut core_shell(), grant, |shell| {
         call(shell, &["install", "tree"])
@@ -147,16 +153,13 @@ fn refused_for(exec: ExecTable) -> String {
 #[test]
 fn an_install_asks_for_each_program_it_runs() {
     for program in ["apt", "dpkg", "apt-get"] {
-        let denied = refused_for(ExecTable {
-            allow: vec![Target::Dir(absolute("/usr/bin"))],
-            deny: vec![Target::Name(program.into())],
-        });
+        let denied = refused_for(
+            Target::Dir(absolute("/usr/bin")),
+            Some(Target::Name(program.into())),
+        );
         assert_eq!(denied, program);
     }
-    let only_apt = refused_for(ExecTable {
-        allow: vec![Target::File(absolute("/usr/bin/apt"))],
-        deny: Vec::new(),
-    });
+    let only_apt = refused_for(Target::File(absolute("/usr/bin/apt")), None);
     assert_eq!(only_apt, "dpkg");
 }
 
@@ -164,7 +167,10 @@ fn an_install_asks_for_each_program_it_runs() {
 fn an_offline_grant_refuses_and_records_it() {
     let mut shell = core_shell();
     let offline = Grant {
-        net: Some(Net::Offline),
+        deny: Side {
+            net: Some(vec![Whole::Any]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let scope = shell.local.audit.open(CapturePolicy::default());

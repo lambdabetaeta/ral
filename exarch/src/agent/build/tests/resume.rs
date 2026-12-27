@@ -373,7 +373,7 @@ fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
     let (_files, paths) = two_dirs();
     let parent = founded(&dir, "resume-helper-grants");
     let grant = format!(
-        "`restrict [fs: [read: [`absolute '{}']]]",
+        "`restrict [allow: [read: [`absolute '{}']]]",
         ral_core::path::shown(paths[0].parent().unwrap())
     );
     let helper = marshalled_child(&parent, "narrow", &grant);

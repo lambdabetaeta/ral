@@ -3,6 +3,8 @@
 
 use exarch::app::{EXARCH, SYNOD, Scratch};
 use exarch::policy::{Profile, Read, Sandbox, for_invocation};
+use ral_core::authority::grant::freeze::WrittenPath;
+use ral_core::authority::grant::value::Item;
 use ral_core::authority::policy::GrantStack;
 use ral_core::environ::EnvVars;
 use ral_core::path::{LeafMode, Reading, Resolver, Writing, XdgKind, locate, shown};
@@ -12,7 +14,7 @@ use ral_core::test_access::check_file;
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
 
-const HERE: &str = "return [fs: [read: [`cwd .], write: [`cwd .]]]\n";
+const HERE: &str = "return [allow: [read: [`cwd .], write: [`cwd .]]]\n";
 
 fn dir(name: &str) -> Scratch {
     Scratch::for_test(EXARCH, name).unwrap()
@@ -47,7 +49,9 @@ fn compose(
     let own = Some(Path::new(&own));
     let sandbox = Sandbox {
         base: profile.into(),
-        extend: Read::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?.pop(),
+        extend: Read::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?
+            .pop()
+            .map(Box::new),
         restrict: Read::all(restricts, "--restrict", &cwd)?,
         cwd,
     };
@@ -88,10 +92,9 @@ impl Session {
     /// How many layers exclude `path`.
     fn vetoes(&self, path: &Path) -> usize {
         let layers = self.stack.layers();
-        let denies = layers.filter_map(|layer| Some(layer.written().grant.fs?.deny));
-        denies
-            .filter(|deny| deny.iter().any(|at| shown(&at.payload) == shown(path)))
-            .count()
+        let names = |at: &Item<WrittenPath>| matches!(at, Item::One(at) if shown(&at.payload) == shown(path));
+        let denies = layers.filter_map(|layer| layer.written().deny.read);
+        denies.filter(|deny| deny.iter().any(names)).count()
     }
 }
 
@@ -112,9 +115,9 @@ fn state_file(app: exarch::app::App, name: &str) -> PathBuf {
 #[test]
 fn an_extension_adds_to_the_profile_but_never_survives_a_restriction() {
     let dir = dir("extend-then-restrict");
-    let source = "return [exec: [allow: [`name rustc, `name ls]]]\n";
+    let source = "return [allow: [run: [`name rustc, `name ls]]]\n";
     let extend = file(&dir, "ext.ral", source);
-    let restrict = file(&dir, "restrict.ral", "return [exec: [allow: [`name ls]]]\n");
+    let restrict = file(&dir, "restrict.ral", "return [allow: [run: [`name ls]]]\n");
     let [rustc, ls] = ["rustc", "ls"].map(on_path);
 
     let mut restricted = compose(&dir, "minimal", Some(&extend), &[restrict]).unwrap();
@@ -160,11 +163,10 @@ fn a_command_that_links_into_its_package_runs() {
 #[test]
 fn two_restrictions_meet_in_either_order() {
     let dir = dir("restrict-commutes");
-    let a =
-        "return [fs: [read: [`cwd .], write: [`cwd .]], exec: [allow: [`name git, `name ls]]]\n";
+    let a = "return [allow: [read: [`cwd .], write: [`cwd .], run: [`name git, `name ls]]]\n";
     let a = file(&dir, "a.ral", a);
     // `rustc`, not `cat`: an all-in-one coreutils makes `cat` and `ls` one file.
-    let b = "return [exec: [allow: [`name ls, `name rustc]], net: `offline]\n";
+    let b = "return [allow: [run: [`name ls, `name rustc]], deny: [net: [`any]]]\n";
     let b = file(&dir, "b.ral", b);
     let [ls, git, rustc] = ["ls", "git", "rustc"].map(on_path);
     for files in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
@@ -174,7 +176,7 @@ fn two_restrictions_meet_in_either_order() {
             let refusal = session.runs(one_sided).unwrap_err();
             assert!(refusal.contains(one_sided), "{refusal}");
         }
-        assert!(session.stack.net().is_some());
+        assert!(session.stack.offline());
         assert_eq!([&a, &b].map(|file| session.vetoes(file)), [1, 1]);
     }
 }
@@ -195,13 +197,13 @@ fn restrictions_mean_the_same_in_every_order() {
             .iter()
             .map(|p| format!("`absolute '{p}'"))
             .collect();
-        let source = format!("return [exec: [allow: [{}]]]\n", allow.join(", "));
+        let source = format!("return [allow: [run: [{}]]]\n", allow.join(", "));
         file(&dir, name, &source)
     };
     let extend = exec("extend.ral", &[&kept, &dropped]);
     let runs = exec("runs.ral", &[&kept]);
-    let blind = file(&dir, "blind.ral", "return [fs: [read: []]]\n");
-    let offline = file(&dir, "offline.ral", "return [net: `offline]\n");
+    let blind = file(&dir, "blind.ral", "return [allow: [read: []]]\n");
+    let offline = file(&dir, "offline.ral", "return [deny: [net: [`any]]]\n");
     for order in [
         [&runs, &blind, &offline],
         [&runs, &offline, &blind],
@@ -242,7 +244,7 @@ fn only_a_restriction_of_fs_puts_its_own_file_out_of_reach() {
     session.writes(&restrict).unwrap_err();
     session.writes(&sibling).unwrap();
 
-    let exec_only = file(&dir, "exec.ral", "return [exec: [allow: [`name ls]]]\n");
+    let exec_only = file(&dir, "exec.ral", "return [allow: [run: [`name ls]]]\n");
     assert!(dangerous(&dir, None, &[exec_only]).stack.fs_is_top());
 }
 
@@ -285,12 +287,12 @@ fn dangerous_stays_ambient_until_something_restricts_it() {
     assert!(!dangerous(&dir, None, &[]).stack.is_restrictive());
 
     let parent = shown(Path::new(&own).parent().unwrap());
-    let admits_own = format!("return [exec: [allow: [`dir `absolute {parent}]]]\n");
+    let admits_own = format!("return [allow: [run: [`dir `absolute {parent}]]]\n");
     for (extends, source, confines_exec, confines_fs) in [
-        (true, "return [exec: [allow: [`name ls]]]\n", false, false),
-        (true, "return [fs: [read: [`cwd .]]]\n", false, false),
-        (true, "return [exec: [deny: [`name rustc]]]\n", true, false),
-        (true, "return [fs: [deny: [`cwd secret]]]\n", false, true),
+        (true, "return [allow: [run: [`name ls]]]\n", false, false),
+        (true, "return [allow: [read: [`cwd .]]]\n", false, false),
+        (true, "return [deny: [run: [`name rustc]]]\n", true, false),
+        (true, "return [deny: [read: [`cwd secret]]]\n", false, true),
         (false, &admits_own, true, false),
         (false, HERE, false, true),
     ] {

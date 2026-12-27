@@ -2,13 +2,13 @@
 
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
-use crate::authority::policy::Resolved;
+use crate::authority::policy::Layer;
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::shell::runtime::Shell;
 
 /// Resolve a named host profile in the receiving shell's environment.
-pub type ProfileResolver = fn(&str, &GrantResolver) -> Result<Grant<Resolved>, Error>;
+pub type ProfileResolver = fn(&str, &GrantResolver) -> Result<Layer, Error>;
 
 /// A spawn's grant, as it crosses to a child that has not yet resolved it.
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
@@ -17,7 +17,7 @@ pub enum SpawnGrant {
     Inherit,
     /// A named profile supplied by the host.
     Profile(String),
-    Restrict(Grant),
+    Restrict(Box<Grant>),
 }
 
 impl SpawnGrant {
@@ -29,9 +29,9 @@ impl SpawnGrant {
         &self,
         resolve_profile: ProfileResolver,
         resolver: &GrantResolver,
-    ) -> Result<Grant<Resolved>, Error> {
+    ) -> Result<Layer, Error> {
         match self {
-            Self::Inherit => Ok(Grant::<Resolved>::root()),
+            Self::Inherit => Ok(Layer::root()),
             Self::Profile(name) => resolve_profile(name, resolver),
             Self::Restrict(grant) => grant.resolve("grant", resolver),
         }
@@ -57,10 +57,10 @@ impl SpawnGrant {
 mod tests {
     use super::*;
     use crate::authority::grant::freeze::PathBase;
-    use crate::authority::grant::value::FsTable;
-    use crate::authority::policy::{FsOp, Net};
+    use crate::authority::grant::value::{Side, Whole, listed};
+    use crate::authority::policy::{FsAllow, FsOp};
 
-    fn tight_only(profile: &str, _: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+    fn tight_only(profile: &str, _: &GrantResolver) -> Result<Layer, Error> {
         if profile == "tight" {
             Ok(offline())
         } else {
@@ -71,11 +71,15 @@ mod tests {
         }
     }
 
-    fn offline() -> Grant<Resolved> {
-        Grant::<Resolved> {
-            net: Some(Net::Offline),
-            ..Grant::<Resolved>::root()
-        }
+    fn offline() -> Layer {
+        let deny = Side {
+            net: Some(vec![Whole::Any]),
+            ..Side::default()
+        };
+        crate::test_helper::layer(Grant {
+            deny,
+            ..Grant::default()
+        })
     }
 
     /// A restriction is resolved where it arrives; a profile by the host.
@@ -85,16 +89,18 @@ mod tests {
         let resolver = GrantResolver::at(crate::environ::EnvVars::new(), cwd);
         let resolve = |grant: SpawnGrant| grant.resolve(tight_only, &resolver);
         let here = Grant {
-            fs: Some(FsTable {
-                read: vec![PathBase::Cwd.path(".")],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([PathBase::Cwd.path(".")]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
-        let layer = resolve(SpawnGrant::Restrict(here)).unwrap();
-        let read = layer.fs().expect("an fs policy").allows(FsOp::Read);
+        let layer = resolve(SpawnGrant::Restrict(Box::new(here))).unwrap();
+        let read = layer.files.allows(FsOp::Read);
         assert_eq!(
-            read.map(|at| at.written.as_str()).collect::<Vec<_>>(),
+            read.filter_map(FsAllow::stated)
+                .map(|at| at.written.as_str())
+                .collect::<Vec<_>>(),
             ["/work/proj"]
         );
         assert_eq!(
@@ -102,9 +108,6 @@ mod tests {
             offline()
         );
         assert!(resolve(SpawnGrant::Profile("loose".into())).is_err());
-        assert_eq!(
-            resolve(SpawnGrant::Inherit).unwrap(),
-            Grant::<Resolved>::root()
-        );
+        assert_eq!(resolve(SpawnGrant::Inherit).unwrap(), Layer::root());
     }
 }

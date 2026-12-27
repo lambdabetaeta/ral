@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::authority::policy::{Grant, GrantStack, Resolved};
+use crate::authority::policy::{GrantStack, Layer};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
@@ -21,7 +21,7 @@ pub(crate) mod probe;
 
 /// Boot a fresh session, whose environment `shell` already has, and return the
 /// host's optional ceiling layer.
-pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Option<Grant<Resolved>>, Error>;
+pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Option<Layer>, Error>;
 
 /// An engine definition compiled into its host binary and selected by tag.
 pub struct EngineDefinition {
@@ -246,8 +246,7 @@ impl Scopes {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::Grant;
-    use crate::authority::policy::{Gpu, Net};
+    use crate::authority::grant::value::{Grant, Side, Whole};
     use crate::carrier::testkit::{BARE, attach, definition};
     use crate::fact::ProtocolData;
     use crate::path::EnginePath;
@@ -274,16 +273,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fresh_sessions_ceiling_is_reheld() {
-        use crate::authority::grant::value::FsTable;
         use crate::data::json;
 
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let ceiling = stack([layer(Grant {
-            fs: Some(FsTable {
-                deny: vec![crate::test_helper::absolute(tmp.path())],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: crate::authority::grant::value::listed([]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: crate::authority::grant::value::listed([crate::test_helper::absolute(
+                    tmp.path(),
+                )]),
+                ..Side::default()
+            },
         })]);
         let received: GrantStack = json::from_datum_slice(&json::to_datum_vec(ceiling)).unwrap();
         assert_eq!(received.held_ids(), [None]);
@@ -360,11 +363,17 @@ mod tests {
     #[test]
     fn only_narrowings_above_the_launch_ceiling_are_recorded() {
         let ceiling = layer(Grant {
-            net: Some(Net::Offline),
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         });
         let narrowing = layer(Grant {
-            gpu: Some(Gpu::Withheld),
+            deny: Side {
+                gpu: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         });
         let mut request = fresh(|session| session.ceiling = stack([ceiling]));
@@ -385,7 +394,10 @@ mod tests {
     #[test]
     fn a_machines_ceiling_holds_over_every_origin_and_is_no_narrowing() {
         let offline = layer(Grant {
-            net: Some(Net::Offline),
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         });
         let house = stack([offline.clone()]);

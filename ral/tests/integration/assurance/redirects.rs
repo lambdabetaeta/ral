@@ -14,7 +14,7 @@ fn redirect(d: &Scratch, flags: &[&str], op: &str, name: &str) -> Output {
     std::fs::write(
         &profile,
         format!(
-            "return [fs: [read: [], write: [{}], deny: [{}]]]\n",
+            "return [allow: [write: [{}]], deny: [read: [{}]]]\n",
             places(&[&d.join("work")]),
             places(&[&d.join("work/secret")])
         ),
@@ -90,7 +90,7 @@ fn a_write_under_a_symlinked_prefix_creates_a_file_that_was_absent() {
     let out = common::run(
         "redirect_prefix",
         &format!(
-            "grant [fs: [write: [{}]]] {{ to-string hi > '{}' }}; echo ok",
+            "grant [allow: [write: [{}]]] {{ to-string hi > '{}' }}; echo ok",
             places(&[&link]),
             link.join("new").display()
         ),

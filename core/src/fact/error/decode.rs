@@ -24,6 +24,21 @@ impl DecodeFailure {
             cause: Box::new(cause),
         }
     }
+
+    /// This refusal of a tag, where `tag` too would have done.
+    #[must_use]
+    pub(crate) fn or_tag(mut self, tag: &str) -> Self {
+        if self.path.is_empty()
+            && let DecodeCause::UnknownTag { offered: tags, .. }
+            | DecodeCause::Shape {
+                expected: Expected::Tags(tags),
+                ..
+            } = &mut *self.cause
+        {
+            tags.push(tag.into());
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]

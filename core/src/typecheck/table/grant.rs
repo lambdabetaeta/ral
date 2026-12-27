@@ -1,111 +1,72 @@
-//! The grant tables: `grant`'s options, which are also the capability
-//! profile's keyset, and the two nested tables `exec` and `fs` hold.
+//! The grant tables: `grant`'s two sides, which are also the capability
+//! profile's keyset.
 //!
-//! The vocabularies follow `EditorVerb`, `ShellVerb`, `Net`, `Gpu`, `Selector`,
-//! and `PathBase`.
+//! The vocabularies follow `EditorVerb`, `ShellVerb`, `Selector`, and
+//! `PathBase`.
 
 use super::{Holds, Key, Table, Vocab};
 use crate::authority::grant::freeze::{PathBase, Selector};
-use crate::authority::policy::{EditorVerb, Gpu, Net, ShellVerb};
+use crate::authority::policy::{EditorVerb, ShellVerb};
 use crate::fact::Vocabulary;
 use crate::ty::{Binders, Ty};
 use crate::typecheck::error::Reason;
 use strum::VariantArray;
 
-/// `grant`'s options.
+/// `grant`'s options: two sides, over the same subjects.
 ///
-/// `net`, `gpu`, `editor` and `shell` hold closed variants. `exec` and `fs`
-/// are written tables whose lists hold closed variants for exec targets and paths.
-/// `Grant::decode` checks the structure; `Grant::resolve` checks path and executable spellings.
+/// `Grant::decode` checks the structure; `Grant::resolve` checks path and
+/// executable spellings.
 pub(super) static GRANT: Table = Table {
     form: "grant",
     keys: &[
-        Key {
-            label: "exec",
-            holds: Holds::Table(&EXEC),
-            blank: None,
-        },
-        Key {
-            label: "fs",
-            holds: Holds::Table(&FS),
-            blank: None,
-        },
-        Key {
-            label: "net",
-            holds: Holds::Tag(&NET),
-            blank: None,
-        },
-        Key {
-            label: "gpu",
-            holds: Holds::Tag(&GPU),
-            blank: None,
-        },
-        Key {
-            label: "editor",
-            holds: Holds::Tags(&EDITOR),
-            blank: None,
-        },
-        Key {
-            label: "shell",
-            holds: Holds::Tags(&SHELL),
-            blank: None,
-        },
+        key("allow", Holds::Table(&ALLOW)),
+        key("deny", Holds::Table(&DENY)),
     ],
     total: false,
 };
 
-static EXEC: Table = Table {
-    form: "grant exec",
-    keys: &[
-        Key {
-            label: "allow",
-            holds: Holds::Tags(&EXEC_TARGET),
-            blank: None,
-        },
-        Key {
-            label: "deny",
-            holds: Holds::Tags(&EXEC_TARGET),
-            blank: None,
-        },
-    ],
-    total: false,
-};
+static ALLOW: Table = side("grant allow");
+static DENY: Table = side("grant deny");
 
-static FS: Table = Table {
-    form: "grant fs",
-    keys: &[
-        Key {
-            label: "read",
-            holds: Holds::Tags(&WRITTEN_PATH),
-            blank: None,
-        },
-        Key {
-            label: "write",
-            holds: Holds::Tags(&WRITTEN_PATH),
-            blank: None,
-        },
-        Key {
-            label: "deny",
-            holds: Holds::Tags(&WRITTEN_PATH),
-            blank: None,
-        },
-    ],
-    total: false,
-};
+const fn side(form: &'static str) -> Table {
+    Table {
+        form,
+        keys: &SUBJECTS,
+        total: false,
+    }
+}
 
-pub(crate) static WRITTEN_PATH: Vocab = Vocab {
+static SUBJECTS: [Key; 7] = [
+    key("read", Holds::Tags(&PLACE)),
+    key("write", Holds::Tags(&PLACE)),
+    key("run", Holds::Tags(&PROGRAM)),
+    key("net", Holds::Tags(&NET)),
+    key("gpu", Holds::Tags(&GPU)),
+    key("editor", Holds::Tags(&EDITOR)),
+    key("shell", Holds::Tags(&SHELL)),
+];
+
+const fn key(label: &'static str, holds: Holds) -> Key {
+    Key {
+        label,
+        holds,
+        blank: None,
+    }
+}
+
+static PLACE: Vocab = Vocab {
     id: Vocabulary::WrittenPath,
-    row: written_path_row,
-    untagged: "a place is a tagged path: write `` `absolute /tmp `` or `` `cwd src `` for a path under the working directory",
-    payload: "a place's payload is a path: `` `absolute /tmp ``, `` `cwd src ``",
+    row: |b| with_any(written_path_row(b)),
+    untagged: "`read` and `write` take places: write `` `absolute /tmp ``, `` `cwd src `` for a path under the working directory; `allow` also takes `` `any ``",
+    payload: "a place's payload is a path: `` `absolute /tmp ``, `` `cwd src ``; `` `any `` takes none",
     within: &[],
 };
 
-pub(crate) static EXEC_TARGET: Vocab = Vocab {
+static PROGRAM: Vocab = Vocab {
     id: Vocabulary::ExecTarget,
-    row: exec_target_row,
-    untagged: "an exec target is tagged: write `` `name git `` for a command found on the PATH, `` `bundled `` for the tools built into ral, or a place such as `` `absolute /bin/sh `` or `` `cwd tools/build ``",
-    payload: "`` `name `` takes a command name and a place takes a path: `` `name git ``, `` `cwd tools/build ``; `` `dir `` takes a place or a selector with no payload of its own, and `` `bundled `` takes none",
+    row: |b| with_any(exec_target_row(b)),
+    untagged: "`run` takes tagged targets: write `` `name git `` for a command found on the PATH, `` `bundled `` for the tools built into ral, a place such as `` `absolute /bin/sh `` or `` `cwd tools/build ``; `allow` also takes `` `any ``",
+    payload: "`` `name `` takes a command name and a place takes a path: `` `name git ``, `` `cwd tools/build ``; `` `dir `` takes a place or a selector with no payload of its own, and `` `bundled `` and `` `any `` take none",
     within: &[("dir", Reason::Vocabulary(&DIR_TARGET))],
 };
 
@@ -117,39 +78,45 @@ pub(crate) static DIR_TARGET: Vocab = Vocab {
     within: &[],
 };
 
-pub(crate) static NET: Vocab = Vocab {
+static NET: Vocab = Vocab {
     id: Vocabulary::Net,
-    row: nullary::<Net>,
-    untagged: "a grant only narrows: omit `net` to inherit, or write `` net: `offline ``",
-    payload: "`` `offline `` takes no payload",
+    row: |_| with_any(Vec::new()),
+    untagged: "`net` takes a list: `` deny: [net: [`any]] `` withholds the network",
+    payload: "`` `any `` takes no payload",
     within: &[],
 };
 
-pub(crate) static GPU: Vocab = Vocab {
+static GPU: Vocab = Vocab {
     id: Vocabulary::Gpu,
-    row: nullary::<Gpu>,
-    untagged: "a grant only narrows: omit `gpu` to inherit, or write `` gpu: `withheld ``",
-    payload: "`` `withheld `` takes no payload",
+    row: |_| with_any(Vec::new()),
+    untagged: "`gpu` takes a list: `` deny: [gpu: [`any]] `` withholds the GPU",
+    payload: "`` `any `` takes no payload",
     within: &[],
 };
 
-pub(crate) static EDITOR: Vocab = Vocab {
+static EDITOR: Vocab = Vocab {
     id: Vocabulary::Editor,
-    row: nullary::<EditorVerb>,
-    untagged: "`editor` takes the list of verbs it permits, such as `` editor: [`read] ``; omit it to inherit",
+    row: |b| with_any(nullary::<EditorVerb>(b)),
+    untagged: "`editor` takes a list of verbs, such as `` editor: [`read] ``, or `` `any ``",
     payload: "a verb takes no payload",
     within: &[],
 };
 
-pub(crate) static SHELL: Vocab = Vocab {
+static SHELL: Vocab = Vocab {
     id: Vocabulary::Shell,
-    row: nullary::<ShellVerb>,
-    untagged: "`shell` takes the list of verbs it permits, such as `` shell: [`chdir] ``; omit it to inherit",
+    row: |b| with_any(nullary::<ShellVerb>(b)),
+    untagged: "`shell` takes a list of verbs, such as `` shell: [`chdir] ``, or `` `any ``",
     payload: "a verb takes no payload",
     within: &[],
 };
 
 type Tags = Vec<(String, Ty)>;
+
+fn with_any(rest: Tags) -> Tags {
+    std::iter::once(("any".to_owned(), Ty::unit()))
+        .chain(rest)
+        .collect()
+}
 
 fn nullary<V: VariantArray + Copy + Into<&'static str>>(_: &mut Binders) -> Tags {
     V::VARIANTS

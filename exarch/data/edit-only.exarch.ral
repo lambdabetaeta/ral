@@ -1,5 +1,5 @@
 # `edit-only` bake-in.  Same shape as `read-only` for reads and
-# exec, but the agent may edit the project tree — writes go to the
+# programs, but the agent may edit the project tree — writes go to the
 # working directory (plus session scratch for tooling).
 #
 # Use when the agent's job is to edit the project tree — apply patches,
@@ -15,13 +15,11 @@
 # other programs' sockets.
 
 return [
-  gpu: `withheld,  # no GPU; `reasonable` and `dangerous` leave it on
-
-  # Reads as broad as `reasonable`: the agent should be able to read
-  # the full project tree, system caches, tool configs.  All the
-  # usual toolchain caches stay readable so e.g. `cargo metadata`
-  # can resolve without rebuilding.
-  fs: [
+  allow: [
+    # Reads as broad as `reasonable`: the agent should be able to read
+    # the full project tree, system caches, tool configs.  All the
+    # usual toolchain caches stay readable so e.g. `cargo metadata`
+    # can resolve without rebuilding.
     read: [
       `cwd .,                # the project tree the agent is editing
       `scratch .,            # the session's own scratch (`$EXARCH_SCRATCH`)
@@ -51,6 +49,7 @@ return [
       `home .gitignore_global,
       `xdg-config git,
     ],
+
     # Writes go to the working tree (the folder being edited) plus
     # ephemeral scratch directories.  Unlike `read-only`, `cwd .` is
     # writable so the agent can apply edits.
@@ -59,42 +58,30 @@ return [
       `scratch .,
     ],
 
-    # Same credential denies as `reasonable` — gh, op, gcloud tokens
-    # should never be readable, even in an editing session.
-    # exarch's and synod's own credential files are denied in
-    # composition (`policy::for_invocation`), not here.
-    deny: [
-      `xdg-config gh,
-      `xdg-config op,
-      `xdg-config gcloud,
-    ],
-  ],
-
-  # Exec mirrors `reasonable` — the agent has the same toolset.
-  # Unlike `read-only`, the write set includes `cwd .` so file
-  # mutations succeed.
-  #
-  # And unlike either, no directory this profile can *write* is
-  # admitted here: `reasonable`'s `dir `cwd .` and `dir `scratch .`
-  # admits are absent.  A directory that is both writable and
-  # exec-admitted makes every deny below advisory — `cp $(which git)
-  # ./g` and run `./g`, a copy no name veto and no `#"/git$"` regex
-  # ever sees.  An editing agent runs tools, not the tree it edits, so
-  # the admits cost nothing here and their absence is what lets the
-  # denies mean something.
-  #
-  # That holds only where `` `cwd . `` covers no admitted directory.
-  # Launched from `~`, it covers `` `dir `xdg-bin . ``, which is then
-  # both writable and runnable, and the `git` veto below is advisory.
-  # To see which folders a launch leaves so, run from the directory in
-  # question:
-  #
-  #     ral --audit --capabilities edit-only.exarch.ral -c true
-  #
-  # and read the `deputy` checks of the trail it prints; each names a
-  # prefix that is both writable and runnable.
-  exec: [
-    allow: [
+    # `run` mirrors `reasonable` — the agent has the same toolset.
+    # Unlike `read-only`, the write set includes `cwd .` so file
+    # mutations succeed.
+    #
+    # And unlike either, no directory this profile can *write* is
+    # admitted here: `reasonable`'s `dir `cwd .` and `dir `scratch .`
+    # admits are absent.  A directory that is both writable and
+    # runnable makes every deny below advisory — `cp $(which git)
+    # ./g` and run `./g`, a copy no name veto and no `#"/git$"` regex
+    # ever sees.  An editing agent runs tools, not the tree it edits, so
+    # the admits cost nothing here and their absence is what lets the
+    # denies mean something.
+    #
+    # That holds only where `` `cwd . `` covers no admitted directory.
+    # Launched from `~`, it covers `` `dir `xdg-bin . ``, which is then
+    # both writable and runnable, and the `git` veto below is advisory.
+    # To see which folders a launch leaves so, run from the directory in
+    # question:
+    #
+    #     ral --audit --capabilities edit-only.exarch.ral -c true
+    #
+    # and read the `deputy` checks of the trail it prints; each names a
+    # prefix that is both writable and runnable.
+    run: [
       `dir `xdg-bin .,
       `dir `system,    # the platform's tool roots (table: core/src/authority/grant/toolchains.rs)
       `dir `homebrew,  # the Homebrew prefixes present (same table)
@@ -204,7 +191,18 @@ return [
       `name lsof,
       `name pgrep,
     ],
-    deny: [
+  ],
+  deny: [
+    # Same credential denies as `reasonable` — gh, op, gcloud tokens
+    # should never be readable, even in an editing session.
+    # exarch's and synod's own credential files are denied in
+    # composition (`policy::for_invocation`), not here.
+    read: [
+      `xdg-config gh,
+      `xdg-config op,
+      `xdg-config gcloud,
+    ],
+    run: [
       # Shells.  `cmd`/`powershell`/`pwsh` are the Windows analogues of
       # bash/zsh — `system` admits them unconditionally via
       # `%SystemRoot%\System32` and the PowerShell home, so they get the
@@ -226,5 +224,6 @@ return [
       # `gh` remains admitted for PR review and issue fetching.
       `name git,
     ],
+    gpu: [`any],  # no GPU; `reasonable` and `dangerous` leave it on
   ],
 ]

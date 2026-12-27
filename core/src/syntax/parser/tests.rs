@@ -864,8 +864,8 @@ fn a_control_operator_reads_its_operands() {
             "(guard {(a)} {|r| (b)} {|r end| (c)})",
         ),
         (
-            "grant [exec: [allow: []]] { b }",
-            "(grant [exec: [allow: []]] {(b)})",
+            "grant [allow: [run: []]] { b }",
+            "(grant [allow: [run: []]] {(b)})",
         ),
         ("exits [1] { b } { |n| c }", "(exits [1] {(b)} {|n| (c)})"),
         ("audit { b }", "(audit {(b)})"),

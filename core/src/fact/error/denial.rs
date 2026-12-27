@@ -31,11 +31,16 @@ pub enum Denial {
         op: FsOp,
         cause: FsRefusal,
     },
-    #[error("{}", withheld(.who, *.flag))]
-    Flag { who: String, flag: Flag },
+    #[error("{}", withheld(.who, *.flag, *.denied))]
+    Flag {
+        who: String,
+        flag: Flag,
+        /// Some layer's `deny` lists it.
+        denied: bool,
+    },
     #[error(
-        "command {requested:?} denied by active grant: installing needs the network, and the grant sets {}",
-        crate::text::code("net: `offline")
+        "command {requested:?} denied by active grant: installing needs the network, which the grant's {} withholds",
+        crate::text::code("net")
     )]
     Offline { requested: String },
     #[error("path {requested:?} names the reserved DOS device {device:?}, not a filesystem object")]
@@ -45,10 +50,10 @@ pub enum Denial {
 fn unrun(requested: &str, cause: &Withholding<ExecExclusion>) -> String {
     match cause {
         Withholding::MissingAllowance(SingleOrNested::Single) => {
-            "nothing in the grant's exec `allow` list lets it run".into()
+            "nothing in the grant's `allow: [run: …]` lets it run".into()
         }
         Withholding::MissingAllowance(SingleOrNested::Nested) => {
-            "some layer's exec `allow` list does not let it run".into()
+            "some layer's `allow: [run: …]` does not let it run".into()
         }
         Withholding::Excluded { scope, matched_by } => describe_exclusion(
             *matched_by,
@@ -73,9 +78,11 @@ fn unread(requested: &str, subject: &ExecReadSubject, cause: &Withholding<String
         Withholding::MissingAllowance(_) => {
             format!("{subject} may run, but it is not readable under the active grant")
         }
-        Withholding::Excluded { scope, matched_by } => {
-            describe_exclusion(*matched_by, &subject, &format!("the fs deny {scope:?}"))
-        }
+        Withholding::Excluded { scope, matched_by } => describe_exclusion(
+            *matched_by,
+            &subject,
+            &format!("`deny: [read: …]` of {scope:?}"),
+        ),
     };
     format!("{lead}{cause}")
 }
@@ -91,7 +98,11 @@ fn unreached(requested: &str, op: FsOp, cause: &FsRefusal) -> String {
             describe_exclusion(
                 *matched_by,
                 &format!("{requested:?}"),
-                &format!("{scope:?}"),
+                &format!(
+                    "`deny: [{}: …]` of {:?}",
+                    <&str>::from(scope.list),
+                    scope.place
+                ),
             )
         ),
         FsRefusal::Pinned(binary) => format!(
@@ -103,12 +114,14 @@ fn unreached(requested: &str, op: FsOp, cause: &FsRefusal) -> String {
     }
 }
 
-fn withheld(who: &str, flag: Flag) -> String {
+fn withheld(who: &str, flag: Flag, denied: bool) -> String {
+    let key = flag.key();
     match flag {
         Flag::Shell(ShellVerb::Detach) => {
             format!("{who}: an active grant withholds it, so nothing here may outlive this session")
         }
-        _ => format!("denied: {who} requires {}", flag.key()),
+        _ if denied => format!("denied: a grant's `deny: [{key}]` withholds {who}"),
+        _ => format!("denied: {who} requires `allow: [{key}]`"),
     }
 }
 
@@ -126,9 +139,16 @@ pub enum SingleOrNested {
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum FsRefusal {
-    Withheld(Withholding<String>),
+    Withheld(Withholding<FsExclusion>),
     Pinned(PinnedBinary),
     ProcessMemory,
+}
+
+/// A place that a grant's `deny` names, and the list that names it.
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+pub struct FsExclusion {
+    pub list: FsOp,
+    pub place: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
@@ -175,7 +195,11 @@ impl Denial {
         }
     }
 
-    pub(crate) fn fs_withheld(requested: String, op: FsOp, cause: Withholding<String>) -> Self {
+    pub(crate) fn fs_withheld(
+        requested: String,
+        op: FsOp,
+        cause: Withholding<FsExclusion>,
+    ) -> Self {
         Self::Fs {
             requested,
             op,
@@ -199,8 +223,8 @@ impl Denial {
         }
     }
 
-    pub(crate) fn flag(who: String, flag: Flag) -> Self {
-        Self::Flag { who, flag }
+    pub(crate) fn flag(who: String, flag: Flag, denied: bool) -> Self {
+        Self::Flag { who, flag, denied }
     }
 
     #[cfg(seccomp)]
@@ -256,7 +280,7 @@ impl Denial {
                 ]);
                 match cause {
                     FsRefusal::Withheld(Withholding::Excluded { scope, .. }) => {
-                        fields.insert("deny".into(), scope.clone());
+                        fields.insert("deny".into(), scope.place.clone());
                     }
                     FsRefusal::Pinned(binary) => {
                         fields.insert("pinned".into(), <&str>::from(*binary).to_owned());
@@ -298,19 +322,19 @@ impl Denial {
                 return vec![format!(
                     "`{requested}` is built into ral, so no file or directory admits it: add \
                      `` `name {requested} ``, or `` `bundled `` for every built-in tool, to the \
-                     grant's exec `allow` list"
+                     grant's `allow: [run: …]`"
                 )];
             }
             Self::ExecRun { cause, .. } => match cause {
                 Withholding::MissingAllowance(SingleOrNested::Single) => {
-                    "add it to the grant's exec `allow` list: `` `name git `` for a command name, `` `absolute /path/to/it `` for a file, or `` `dir `absolute /path `` for its directory"
+                    "add it to the grant's `allow: [run: …]`: `` `name git `` for a command name, `` `absolute /path/to/it `` for a file, or `` `dir `absolute /path `` for its directory"
                 }
                 Withholding::MissingAllowance(SingleOrNested::Nested) => NESTED,
                 Withholding::Excluded { .. } => EXCLUSION,
             },
             Self::ExecRead { cause, .. } => match cause {
                 Withholding::MissingAllowance(SingleOrNested::Single) => {
-                    "running a program reads it: add it to the grant's fs `read` list"
+                    "running a program reads it: add it to the grant's `allow: [read: …]`"
                 }
                 Withholding::MissingAllowance(SingleOrNested::Nested) => NESTED,
                 Withholding::Excluded { .. } => EXCLUSION,
@@ -321,8 +345,10 @@ impl Denial {
                 }
                 FsRefusal::Withheld(Withholding::MissingAllowance(SingleOrNested::Single)) => {
                     match op {
-                        FsOp::Read => "add it to the grant's fs `read` or `write` list",
-                        FsOp::Write => "add it to the grant's fs `write` list",
+                        FsOp::Read => {
+                            "add it to the grant's `allow: [read: …]` or `allow: [write: …]`"
+                        }
+                        FsOp::Write => "add it to the grant's `allow: [write: …]`",
                     }
                 }
                 FsRefusal::Withheld(Withholding::Excluded { .. }) => EXCLUSION,
@@ -331,14 +357,15 @@ impl Denial {
                 }
                 FsRefusal::ProcessMemory => return Vec::new(),
             },
-            Self::Flag { flag, .. } => match flag {
+            Self::Flag { flag, denied, .. } => match flag {
                 Flag::Shell(ShellVerb::Detach) => {
                     "Would `spawn` do, since it ends when the session does?"
                 }
+                _ if *denied => EXCLUSION,
                 Flag::Shell(ShellVerb::Chdir) | Flag::Editor(_) => return Vec::new(),
             },
             Self::Offline { .. } => {
-                "nothing inside can lift it: install outside the grant that sets `net`, or ask whoever wrote it"
+                "nothing inside can lift it: install outside the grant that withholds `net`, or ask whoever wrote it"
             }
             Self::Device { device, .. } if crate::path::is_dos_nul(device) => {
                 r"use \\.\NUL to name the Windows null device explicitly"

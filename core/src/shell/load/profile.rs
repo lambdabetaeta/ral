@@ -34,9 +34,8 @@ pub fn load_capabilities_from_str(
     let prefix = format!("capability file {origin}");
     let value = super::evaluate_closed(mooring, shell, source, origin, Some(options))
         .map_err(|e| e.with_context(&prefix))?;
-    let data = FOValue::try_from(&value).map_err(|opaque| {
-        Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(&prefix)
-    })?;
+    let data = FOValue::try_from(&value)
+        .map_err(|opaque| Error::invalid(&prefix, InvalidCause::NonData(opaque)))?;
     Ok(read_profile(&data, &prefix)?)
 }
 
@@ -116,7 +115,8 @@ pub fn apply_session_profiles(
 mod tests {
     use super::*;
     use crate::authority::grant::freeze::GrantResolver;
-    use crate::authority::policy::{ExecAllow, FsOp, Resolved};
+    use crate::authority::grant::value::Side;
+    use crate::authority::policy::{ExecAllow, FsAllow, FsOp, Layer};
     use crate::environ::EnvVars;
 
     fn shell() -> Shell {
@@ -137,13 +137,13 @@ mod tests {
         let layer = load_capabilities_from_str(
             &Mooring::adrift(),
             &mut shell,
-            "return [exec: [allow: [`name ls]]]",
+            "return [allow: [run: [`name ls]]]",
             &SourceOrigin::named("<test:minimal>"),
         )
         .unwrap()
         .resolve("test", &resolver())
         .unwrap();
-        let exec = layer.exec().expect("exec dimension present");
+        let exec = &layer.run;
         assert!(
             exec.0.allows().any(|a| matches!(
                 a,
@@ -152,15 +152,14 @@ mod tests {
             "{exec:?}"
         );
         assert!(exec.0.denies().next().is_none(), "{exec:?}");
-        // `None` is no opinion, so an unmentioned dimension inherits the caller.
-        let grant = layer.written().grant;
-        assert!(
-            grant.fs.is_none()
-                && grant.net.is_none()
-                && grant.gpu.is_none()
-                && grant.editor.is_none()
-                && grant.shell.is_none()
-        );
+        // An unmentioned subject is `any`, so it inherits the caller.
+        let grant = layer.written();
+        assert_eq!(grant.deny, Side::default());
+        let unnamed = Side {
+            run: None,
+            ..grant.allow
+        };
+        assert_eq!(unnamed, Side::default());
     }
 
     #[test]
@@ -193,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn an_extension_can_exclude_from_an_unrestricted_axis() {
+    fn an_extension_can_exclude_from_an_unrestricted_subject() {
         let mut shell = shell();
         let mut load = |source: &str| {
             let origin = SourceOrigin::named("<test:extension>");
@@ -202,15 +201,11 @@ mod tests {
                 .resolve_extension("test", &resolver())
                 .unwrap()
         };
-        let positive = Grant::<Resolved>::root().extend(load("return [exec: [allow: [`name ls]]]"));
+        let positive = Layer::root().extend(load("return [allow: [run: [`name ls]]]"));
         assert!(!positive.is_restrictive(), "{positive:?}");
-        let excluding = Grant::<Resolved>::root().extend(load("return [exec: [deny: [`name rm]]]"));
+        let excluding = Layer::root().extend(load("return [deny: [run: [`name rm]]]"));
         assert!(excluding.is_restrictive(), "{excluding:?}");
-        assert!(
-            excluding
-                .exec()
-                .is_some_and(|e| e.0.allows().any(|a| matches!(a, ExecAllow::Any)))
-        );
+        assert!((excluding.run.0.allows()).any(|a| matches!(a, ExecAllow::Any)));
     }
 
     fn load_compile_report(source: &str, label: &str) -> String {
@@ -267,19 +262,21 @@ mod tests {
     /// absent or not; elsewhere its absence is said.
     #[test]
     fn a_denied_absent_capability_file_is_refused_not_reported_absent() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         use crate::test_helper::absolute;
 
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("secret")).unwrap();
         let denying = crate::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&root)],
-                deny: vec![absolute(root.join("secret"))],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(&root)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(root.join("secret"))]),
+                ..Side::default()
+            },
         });
         let load = |shell: &mut Shell, name: &str| {
             let path = root.join(name);
@@ -303,7 +300,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let profile_dir = tempfile::tempdir().unwrap();
         let profile_path = profile_dir.path().join("profile.ral");
-        std::fs::write(&profile_path, "return [fs: [read: [`home data]]]").unwrap();
+        std::fs::write(&profile_path, "return [allow: [read: [`home data]]]").unwrap();
 
         let mut shell = shell();
         shell
@@ -314,9 +311,10 @@ mod tests {
 
         let expected = home.path().join("data");
         let pushed = shell.dynamic_env.grants.layers().last().unwrap();
-        let fs = pushed.fs().expect("fs dimension present");
+        let fs = &pushed.files;
         assert!(
             fs.allows(FsOp::Read)
+                .filter_map(FsAllow::stated)
                 .any(|gp| Path::new(gp.written.as_str()) == expected)
         );
     }

@@ -122,5 +122,5 @@ pub fn check_fields(payload: &Value) -> Value {
 
 /// `body` under a grant that runs `/bin/cat` alone.
 pub fn under_grant(body: &str) -> String {
-    format!("grant [exec: [allow: [`absolute /bin/cat]]] {{ {body} }}")
+    format!("grant [allow: [run: [`absolute /bin/cat]]] {{ {body} }}")
 }

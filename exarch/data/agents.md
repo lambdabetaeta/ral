@@ -37,7 +37,7 @@ Files are shared. Give concurrent editors non-overlapping write grants when star
     exarch-agents `start [
       prompt: #'Fix the issues in $review[reply][issues] affecting src/solver/. Reply [changed: [Str], summary: Str].'#,
       name: #'solver-edit'#, type: `amnemon,
-      grant: `restrict [fs: [read: [`cwd #'.'#], write: [`cwd #'src/solver/'#]]],
+      grant: `restrict [allow: [read: [`cwd #'.'#], write: [`cwd #'src/solver/'#]]],
       model: `inherit
     ]
 

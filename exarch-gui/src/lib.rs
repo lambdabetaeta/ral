@@ -38,7 +38,7 @@ fn naming_files(prompt: String) -> String {
 mod tests {
     use super::*;
     use exarch::app::{EXARCH, Scratch};
-    use ral_core::authority::policy::{Flag, FsOp, Net, ShellVerb};
+    use ral_core::authority::policy::{Flag, FsOp, ShellVerb};
 
     #[test]
     fn every_profile_builds_its_ceiling_policy_and_stack() {
@@ -72,7 +72,7 @@ mod tests {
                 );
             }
             if id == Profile::Confined {
-                assert_eq!(grants.net(), Some(Net::Offline));
+                assert!(grants.offline());
             }
             let trace = ral_core::test_helper::trace(repo.join("file.rs"));
             assert!(grants.admits_fs(runtime_floor.baseline(), FsOp::Read, &trace));

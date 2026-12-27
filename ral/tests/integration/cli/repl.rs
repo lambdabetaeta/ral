@@ -159,7 +159,7 @@ fn rc_umask_and_limits_reach_children() {
         &env,
         &format!(
             "/bin/sh -c 'echo $(umask) $(ulimit -n)'\necho x > '{}'\n\
-             grant [exec: [allow: [`absolute /bin/sh]]] {{ /bin/sh -c 'echo core $(ulimit -c)' }}\n",
+             grant [allow: [run: [`absolute /bin/sh]]] {{ /bin/sh -c 'echo core $(ulimit -c)' }}\n",
             file.display()
         ),
     );

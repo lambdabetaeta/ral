@@ -6,7 +6,7 @@ pub(crate) fn remove_the_exclusion() -> &'static str {
      imposes it"
 }
 
-/// The fs list a fix adds to.
+/// The file list a fix adds to.
 #[derive(Clone, Copy)]
 pub(crate) enum FsList {
     #[cfg(unix)]
@@ -15,20 +15,20 @@ pub(crate) enum FsList {
     Either,
 }
 
-/// Let the grant's fs `list` name `what`.
+/// Let the grant's `allow` name `what` in `list`.
 pub(crate) fn add_to_fs(what: &str, list: FsList) -> String {
     let list = match list {
         #[cfg(unix)]
-        FsList::Read => "`read`",
+        FsList::Read => "`allow: [read: …]`",
         #[cfg(windows)]
-        FsList::Either => "`read` or `write`",
+        FsList::Either => "`allow: [read: …]` or `allow: [write: …]`",
     };
-    format!("add {what} to the grant's fs {list} list")
+    format!("add {what} to the grant's {list}")
 }
 
-/// Let the grant's exec `allow` list name the program, in any key's form.
+/// Let the grant's `allow: [run: …]` name the program, in any key's form.
 #[cfg(unix)]
 pub(crate) fn add_to_exec() -> &'static str {
-    "add it to the grant's exec `allow` list: `` `name git `` for a command name, \
+    "add it to the grant's `allow: [run: …]`: `` `name git `` for a command name, \
      `` `absolute /path/to/it `` for a file, or `` `dir `absolute /path `` for its directory"
 }

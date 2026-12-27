@@ -596,7 +596,8 @@ mod tests {
     }
 
     fn restriction() -> FOValue {
-        record_map(vec![("net".into(), tag("offline", None))])
+        let net = vec![tag("any", None)].encode();
+        record_map(vec![("deny".into(), record_map(vec![("net".into(), net)]))])
     }
 
     fn text(text: &str) -> FOValue {
@@ -809,7 +810,7 @@ mod tests {
                 unknown_tag(label, &offered)
             );
         }
-        let keys = ["exec", "fs", "net", "gpu", "editor", "shell"];
+        let keys = ["allow", "deny"];
         let shape = DecodeCause::Shape {
             expected: Expected::Record(keys.map(Into::into).into()),
             found: Found::of(&text("everything")),

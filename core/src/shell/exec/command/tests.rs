@@ -2,8 +2,8 @@
 
 mod lookup {
     use super::super::*;
-    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-    use crate::authority::policy::{Admitted, Baseline, GrantStack, Resolved};
+    use crate::authority::grant::value::{Grant, Side, Target, listed};
+    use crate::authority::policy::{Admitted, Baseline, GrantStack};
     use crate::fact::{Check, FailureCode as _, Observed, Resource};
     use crate::path::LexicalPath;
     use crate::shell::runtime::CapturePolicy;
@@ -82,8 +82,14 @@ mod lookup {
 
     fn exec(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
         Grant {
-            exec: Some(ExecTable { allow, deny }),
-            ..Grant::default()
+            allow: Side {
+                run: listed(allow),
+                ..Side::default()
+            },
+            deny: Side {
+                run: listed(deny),
+                ..Side::default()
+            },
         }
     }
 
@@ -357,12 +363,15 @@ mod lookup {
     #[test]
     fn a_refused_path_is_refused_alike_absent_looping_and_present() {
         let withheld = Grant {
-            fs: Some(FsTable::default()),
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         for (grant, words) in [
             (withheld, "not readable"),
-            (exec(vec![], vec![]), "exec `allow` list"),
+            (exec(vec![], vec![]), "`allow: [run: …]`"),
         ] {
             let (tmp, []) = dirs([]);
             let source = tmp.path().join(plant(tmp.path(), "zzhidden"));
@@ -405,11 +414,10 @@ mod lookup {
         assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
     }
 
-    fn run_from(dir: &Path, excluded: Vec<Target>) -> crate::authority::policy::Grant<Resolved> {
-        layer(Grant {
-            fs: Some(FsTable::default()),
-            ..exec(vec![dir_key(dir)], excluded)
-        })
+    fn run_from(dir: &Path, excluded: Vec<Target>) -> crate::authority::policy::Layer {
+        let mut grant = exec(vec![dir_key(dir)], excluded);
+        grant.allow.read = listed([]);
+        layer(grant)
     }
 
     /// A name in no directory the grant runs from, whether absent or found
@@ -999,7 +1007,7 @@ mod process {
     #[cfg(target_os = "macos")]
     mod confined_start {
         use super::{Command, Started};
-        use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+        use crate::authority::grant::value::{Grant, Target};
         use crate::fact::{Failure, Reason, Unrunnable};
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
@@ -1022,16 +1030,16 @@ mod process {
         /// `exec`, with `between` run after the launch is built.
         fn launched(
             script: &Path,
-            exec: Option<ExecTable>,
+            run: Option<Target>,
             between: impl FnOnce(),
         ) -> (String, Settled<Started>) {
             let mut shell = crate::test_helper::core_shell();
             let layer = crate::test_helper::layer(Grant {
-                exec,
-                fs: Some(FsTable {
-                    read: vec![absolute(script.parent().unwrap())],
-                    ..FsTable::default()
-                }),
+                allow: Side {
+                    read: listed([absolute(script.parent().unwrap())]),
+                    run: run.and_then(|run| listed([run])),
+                    ..Side::default()
+                },
                 ..Grant::default()
             });
             shell.with_layer(layer, |shell| {
@@ -1064,12 +1072,8 @@ mod process {
         }
 
         /// [`launched`], which must not start: the error.
-        fn started(
-            script: &Path,
-            exec: Option<ExecTable>,
-            between: impl FnOnce(),
-        ) -> (String, Error) {
-            let (shown, settled) = launched(script, exec, between);
+        fn started(script: &Path, run: Option<Target>, between: impl FnOnce()) -> (String, Error) {
+            let (shown, settled) = launched(script, run, between);
             let Err(Break::Error(error)) = settled else {
                 panic!("the confined launch must not start");
             };
@@ -1133,11 +1137,8 @@ mod process {
         #[test]
         fn a_refused_interpreters_hint_names_the_one_read_before_the_spawn() {
             let (_dir, script) = script("#!/bin/sh\n");
-            let exec = ExecTable {
-                allow: vec![Target::File(absolute(&script))],
-                ..ExecTable::default()
-            };
-            let (shown, error) = started(&script, Some(exec), || {
+            let run = Target::File(absolute(&script));
+            let (shown, error) = started(&script, Some(run), || {
                 plant_program(&script, "#!/usr/bin/false\n");
             });
             assert_eq!(

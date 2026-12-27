@@ -115,7 +115,7 @@ fn audit_without_a_script_or_command_is_rejected() {
 
 #[test]
 fn a_withheld_verb_is_a_check_in_the_trail() {
-    let out = ral(&["--audit", "-c", "grant [shell: []] { cd / }"]);
+    let out = ral(&["--audit", "-c", "grant [allow: [shell: []]] { cd / }"]);
     let trail = &report(&out)["trail"];
     let check = &trail[0]["what"]["payload"];
     assert_eq!(

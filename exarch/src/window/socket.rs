@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn no_confined_command_connects_to_the_socket() {
         use ral_core::authority::grant::freeze::GrantResolver;
-        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::authority::grant::value::{Grant, Side, listed};
         use ral_core::test_helper::confinement::{self, Output, denied, probe};
         use ral_core::test_helper::{absolute, layer, stack};
 
@@ -373,11 +373,11 @@ mod tests {
             let control = Output::from(ambient);
 
             let everything = Grant {
-                fs: Some(FsTable {
-                    read: vec![absolute(state.path()), absolute(&exe)],
-                    write: vec![absolute(state.path())],
-                    ..FsTable::default()
-                }),
+                allow: Side {
+                    read: listed([absolute(state.path()), absolute(&exe)]),
+                    write: listed([absolute(state.path())]),
+                    ..Side::default()
+                },
                 ..Grant::default()
             };
             let granted = stack([layer(everything)]);

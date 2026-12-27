@@ -574,13 +574,13 @@ print("%PDF")
     ),
     (
         "law 7: guard refuses pdfinfo",
-        "grant [fs: [deny: [`absolute '/usr/bin/pdfinfo']]] { pdfinfo -v }",
+        "grant [deny: [read: [`absolute '/usr/bin/pdfinfo']]] { pdfinfo -v }",
         Expect::PdfinfoReadDenial,
     ),
     (
         "law 7: kernel refuses pdfinfo descendant",
         r#"
-grant [fs: [deny: [`absolute '/usr/bin/pdfinfo']]] {
+grant [deny: [read: [`absolute '/usr/bin/pdfinfo']]] {
     python3 << #'
 import errno, subprocess
 
@@ -767,7 +767,7 @@ python3 -m venv A/venv
     (
         "narrowed development grant refuses a git descendant",
         r#"
-grant [exec: [allow: [`name python3]]] {
+grant [allow: [run: [`name python3]]] {
     python3 << #'
 import errno, subprocess
 
@@ -903,8 +903,8 @@ open("/tmp/acceptance-" + sys.argv[1], "w").close()
 '# > /tmp/acceptance-ids.py
 python3 /tmp/acceptance-ids.py direct
 python3 /tmp/acceptance-ids.py staged | cat
-grant [exec: [allow: [`name python3]]] { python3 /tmp/acceptance-ids.py granted }
-grant [net: `offline] { python3 /tmp/acceptance-ids.py offline }
+grant [allow: [run: [`name python3]]] { python3 /tmp/acceptance-ids.py granted }
+grant [deny: [net: [`any]]] { python3 /tmp/acceptance-ids.py offline }
 let survivor = detach 'acceptance' python3 [/tmp/acceptance-ids.py, detached]
 retry $[100] { sleep 0.1; rm /tmp/acceptance-detached }
 rm /tmp/acceptance-direct /tmp/acceptance-staged /tmp/acceptance-granted /tmp/acceptance-offline
@@ -1064,7 +1064,7 @@ print(
     (
         "an offline command finds no proxy",
         r#"
-grant [net: `offline] {
+grant [deny: [net: [`any]]] {
     python3 << #'
 import errno, socket
 

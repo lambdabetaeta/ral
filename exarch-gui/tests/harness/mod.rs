@@ -137,7 +137,7 @@ impl Stream {
         static WINDOWS: AtomicU32 = AtomicU32::new(0);
         let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
         stream.say(&format!(
-            r#"{{"hello":{{"shape":11,"window":"{window:032x}"}}}}"#
+            r#"{{"hello":{{"shape":12,"window":"{window:032x}"}}}}"#
         ));
         stream
     }

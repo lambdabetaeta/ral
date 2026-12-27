@@ -3,8 +3,8 @@ use super::{
     unexpected_profile,
 };
 use crate::authority::grant::freeze::{GrantResolver, PathBase};
-use crate::authority::grant::value::FsTable;
-use crate::authority::policy::{Baseline, FsOp, Grant, Net, Resolved};
+use crate::authority::grant::value::{Grant, Side, Whole, listed};
+use crate::authority::policy::{Baseline, FsOp, Layer};
 use crate::fact::{DecodeCause, Expected, Found, ValueShape};
 use crate::marshal;
 use crate::shell::grant::SpawnGrant;
@@ -95,13 +95,13 @@ fn child_under(
 }
 
 fn cwd_grant() -> SpawnGrant {
-    SpawnGrant::Restrict(crate::authority::grant::value::Grant {
-        fs: Some(FsTable {
-            read: vec![PathBase::Cwd.path(".")],
-            ..FsTable::default()
-        }),
-        ..Default::default()
-    })
+    SpawnGrant::Restrict(Box::new(Grant {
+        allow: Side {
+            read: listed([PathBase::Cwd.path(".")]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    }))
 }
 
 #[test]
@@ -155,18 +155,22 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
 #[test]
 fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
     #[allow(clippy::unnecessary_wraps, reason = "ProfileResolver signature")]
-    fn resolve(name: &str, resolver: &GrantResolver) -> Result<Grant<Resolved>, crate::Error> {
+    fn resolve(name: &str, resolver: &GrantResolver) -> Result<Layer, crate::Error> {
         assert_eq!(name, "confined");
         assert_eq!(resolver.cwd(), &process_cwd());
         assert_eq!(resolver.scratch(), Some(SCRATCH));
-        Ok(Grant {
-            net: Some(Net::Offline),
-            ..Grant::root()
-        })
+        let offline = Grant {
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        offline.resolve("confined", resolver)
     }
     let child = child_under(&full(), &SpawnGrant::Profile("confined".into()), resolve);
     let layer = child.dynamic_env.grants.layers().last().unwrap();
-    assert_eq!(layer.net, Some(Net::Offline));
+    assert!(layer.written().deny.net.is_some());
 }
 
 fn reads(grants: &crate::authority::policy::GrantStack, path: &Path) -> bool {
@@ -301,7 +305,6 @@ fn a_nonunicode_cwd_crosses_losslessly() {
 #[cfg(unix)]
 mod holds {
     use super::*;
-    use crate::authority::grant::value::Grant;
     use crate::data::json::{JsonDocument, decode_structural};
     use crate::marshal::wire::Wire;
     use crate::test_helper::{absolute, layer};
@@ -310,12 +313,14 @@ mod holds {
     fn granted(read: &Path, deny: &[&Path]) -> Shell {
         let mut parent = fresh_shell();
         parent.dynamic_env.grants.push(layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(read)],
-                deny: deny.iter().map(absolute).collect(),
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(read)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed(deny.iter().map(absolute)),
+                ..Side::default()
+            },
         }));
         parent
     }

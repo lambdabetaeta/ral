@@ -1,7 +1,7 @@
 //! What `Shell::with_layer` projects of a grant, against the in-process exec
 //! guard, which judges a file a test lays on disk in a tempdir.
 
-use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use ral_core::authority::grant::value::{Grant, Side, Target, listed};
 use ral_core::test_access::{
     KernelExecRule, check_file, exec_projection_files, exec_projection_restricts,
     exec_projection_rules,
@@ -41,17 +41,17 @@ fn sandbox_projection_does_not_leak_outer_raw_prefix() {
 
     let mut shell = ral_core::test_helper::core_shell();
     let outer = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(&link)],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute(&link)]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let inner = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(&inner_dir)],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute(&inner_dir)]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
 
@@ -63,15 +63,18 @@ fn sandbox_projection_does_not_leak_outer_raw_prefix() {
     assert!(read.contains(&inner_dir.to_string_lossy().into_owned()));
 }
 
-/// `exec` beside a read of everything, so the stack projects on every host.
-fn with_fs(exec: ExecTable) -> Grant {
+/// `run` and `not_run` beside a read of everything, so the stack projects on every host.
+fn with_fs(run: Vec<Target>, not_run: Vec<Target>) -> Grant {
     Grant {
-        exec: Some(exec),
-        fs: Some(FsTable {
-            read: vec![absolute("/")],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute("/")]),
+            run: listed(run),
+            ..Side::default()
+        },
+        deny: Side {
+            run: listed(not_run),
+            ..Side::default()
+        },
     }
 }
 
@@ -82,14 +85,8 @@ fn with_fs(exec: ExecTable) -> Grant {
 #[test]
 fn sandbox_projection_admits_a_path_key_covered_by_a_sibling_dir() {
     let (_tmp, tree) = laid(&["/bin/git"]);
-    let outer = with_fs(ExecTable {
-        allow: vec![dir(&tree, "/bin")],
-        ..ExecTable::default()
-    });
-    let inner = with_fs(ExecTable {
-        allow: vec![path(&tree, "/bin/git")],
-        ..ExecTable::default()
-    });
+    let outer = with_fs(vec![dir(&tree, "/bin")], vec![]);
+    let inner = with_fs(vec![path(&tree, "/bin/git")], vec![]);
     let git = tree.at("/bin/git");
 
     let mut shell = ral_core::test_helper::core_shell();
@@ -148,45 +145,30 @@ fn exec_projection_never_out_permits_the_guard() {
         "/opt/bin/tool",
         "/evil",
     ]);
-    let allow_dir = |d: &str| ExecTable {
-        allow: vec![dir(&tree, d)],
-        ..ExecTable::default()
-    };
-    let cases: Vec<(ExecTable, ExecTable, Vec<&str>)> = vec![
+    let allow_dir = |d: &str| with_fs(vec![dir(&tree, d)], vec![]);
+    let cases: Vec<(Grant, Grant, Vec<&str>)> = vec![
         // A path key admitted by inner, covered only by outer's allow dir.
         (
             allow_dir("/bin"),
-            ExecTable {
-                allow: vec![path(&tree, "/bin/git")],
-                ..ExecTable::default()
-            },
+            with_fs(vec![path(&tree, "/bin/git")], vec![]),
             vec!["/bin/git", "/bin/ls", "/evil"],
         ),
         // A path key's deny carves a hole in a shared allow dir.
         (
             allow_dir("/bin"),
-            ExecTable {
-                allow: vec![dir(&tree, "/bin")],
-                deny: vec![path(&tree, "/bin/sudo")],
-            },
+            with_fs(vec![dir(&tree, "/bin")], vec![path(&tree, "/bin/sudo")]),
             vec!["/bin/ls", "/bin/sudo"],
         ),
         // A bare deny vetoes its name wherever it lands under the allow dir.
         (
             allow_dir("/bin"),
-            ExecTable {
-                allow: vec![dir(&tree, "/bin")],
-                deny: vec![name("bash")],
-            },
+            with_fs(vec![dir(&tree, "/bin")], vec![name("bash")]),
             vec!["/bin/ls", "/bin/bash", "/bin/nested/bash"],
         ),
         // A path key's deny must veto a file both dirs would admit.
         (
             allow_dir("/bin"),
-            ExecTable {
-                allow: vec![dir(&tree, "/bin")],
-                deny: vec![path(&tree, "/bin/bash")],
-            },
+            with_fs(vec![dir(&tree, "/bin")], vec![path(&tree, "/bin/bash")]),
             vec!["/bin/ls", "/bin/bash"],
         ),
         // Disjoint allow dirs meet to nothing.
@@ -197,9 +179,7 @@ fn exec_projection_never_out_permits_the_guard() {
         ),
     ];
 
-    for (outer_exec, inner_exec, probes) in cases {
-        let outer = with_fs(outer_exec);
-        let inner = with_fs(inner_exec);
+    for (outer, inner, probes) in cases {
         let mut shell = ral_core::test_helper::core_shell();
         let projection = shell.with_layer(layer(outer.clone()), |sh| {
             sh.with_layer(layer(inner.clone()), |sh| sh.sandbox_projection().unwrap())
@@ -228,10 +208,10 @@ fn exec_projection_never_out_permits_the_guard() {
 fn exec_only_grant_still_projects() {
     let mut shell = ral_core::test_helper::fresh_shell();
     let caps = Grant {
-        exec: Some(ExecTable {
-            allow: vec![Target::File(absolute("/bin/sh"))],
-            ..ExecTable::default()
-        }),
+        allow: Side {
+            run: listed([Target::File(absolute("/bin/sh"))]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     shell.with_layer(layer(caps), |shell| {

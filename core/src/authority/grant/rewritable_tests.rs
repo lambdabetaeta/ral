@@ -1,8 +1,8 @@
 //! A grant read again after its own programs have been at what they may write.
 
 use super::freeze::{GrantResolver, PathBase, WrittenPath};
-use super::value::{ExecTable, ExtendedGrant, FsTable, Grant, Target};
-use crate::authority::policy::{Baseline, FsOp, GrantStack, Program, Resolved};
+use super::value::{Grant, Side, Target, listed};
+use crate::authority::policy::{Baseline, FsOp, GrantStack, Layer, Program};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::path::CwdPath;
@@ -82,7 +82,7 @@ impl World {
         GrantResolver::at(env, cwd)
     }
 
-    fn resolve(&self, grant: &Grant) -> Result<Grant<Resolved>, Error> {
+    fn resolve(&self, grant: &Grant) -> Result<Layer, Error> {
         grant.resolve("test", &self.resolver(&["work/.venv/bin", "out/sys"]))
     }
 
@@ -126,24 +126,29 @@ fn project() -> Vec<WrittenPath> {
     vec![cwd(".")]
 }
 
-fn fs(read: Vec<WrittenPath>, write: Vec<WrittenPath>, deny: Vec<WrittenPath>) -> FsTable {
-    FsTable { read, write, deny }
+fn fs(read: Vec<WrittenPath>, write: Vec<WrittenPath>, deny: Vec<WrittenPath>) -> Grant {
+    Grant {
+        allow: Side {
+            read: listed(read),
+            write: listed(write),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny),
+            ..Side::default()
+        },
+    }
 }
 
-fn allow(allow: Vec<Target>) -> ExecTable {
-    ExecTable {
-        allow,
-        deny: vec![],
-    }
+/// `grant`, running `targets`.
+fn running(mut grant: Grant, targets: Vec<Target>) -> Grant {
+    grant.allow.run = listed(targets);
+    grant
 }
 
 /// A grant that writes the project and runs `targets`.
 fn building(targets: Vec<Target>) -> Grant {
-    Grant {
-        fs: Some(fs(vec![], project(), vec![])),
-        exec: Some(allow(targets)),
-        ..Grant::default()
-    }
+    running(fs(vec![], project(), vec![]), targets)
 }
 
 fn select(name: &str) -> Target {
@@ -171,10 +176,7 @@ fn a_linked_place_is_refused_whoever_reads_it() {
         (vec![cwd("data")], project()),
         (vec![], vec![cwd("."), cwd("data")]),
     ] {
-        let grant = Grant {
-            fs: Some(fs(read, write, vec![])),
-            ..Grant::default()
-        };
+        let grant = fs(read, write, vec![]);
         let resolver = world.resolver(&[]);
         for _ in 0..2 {
             world.refused(&grant, &resolver, "work/data", "secret");
@@ -235,7 +237,7 @@ fn a_denied_name_denies_what_is_first_on_path_and_what_is_first_outside_the_writ
         Target::Dir(cwd(".")),
         Target::Dir(absolute(world.tree.path("out"))),
     ]);
-    grant.exec.as_mut().unwrap().deny = vec![jq()];
+    grant.deny.run = listed([jq()]);
     let resolver = world.resolver(&["work/sub", "out/sys", "out/x"]);
     let held = stack([grant.resolve("test", &resolver).unwrap()]);
     for dir in ["work/sub", "out/sys"] {
@@ -252,7 +254,7 @@ fn a_denied_name_that_a_link_leads_is_refused() {
     let tool = format!("jq{}", std::env::consts::EXE_SUFFIX);
     world.link(&format!("work/bin/{tool}"), "secret/key");
     let mut grant = building(vec![]);
-    grant.exec.as_mut().unwrap().deny = vec![jq()];
+    grant.deny.run = listed([jq()]);
     let resolver = world.resolver(&["work/bin", "out/sys"]);
     world.refused(&grant, &resolver, &format!("work/bin/{tool}"), "secret/key");
     // What is denied as another file, or by its very name, is denied already.
@@ -266,14 +268,11 @@ fn a_denied_name_that_a_link_leads_is_refused() {
 fn a_denial_that_a_link_leads_is_refused() {
     let world = World::new();
     world.link("work/secrets", "out/x/f");
-    let grant = Grant {
-        fs: Some(fs(
-            vec![absolute(world.tree.path("out"))],
-            project(),
-            vec![cwd("secrets")],
-        )),
-        ..Grant::default()
-    };
+    let grant = fs(
+        vec![absolute(world.tree.path("out"))],
+        project(),
+        vec![cwd("secrets")],
+    );
     let resolver = world.resolver(&[]);
     world.refused(&grant, &resolver, "work/secrets", "out/x/f");
 }
@@ -287,25 +286,17 @@ fn a_led_entry_stands_where_an_entry_that_is_not_led_says_as_much() {
     let beside = |name: &str| absolute(world.tree.path(name));
     for grant in [
         // Lets write.
-        Grant {
-            fs: Some(fs(vec![cwd("inside")], project(), vec![])),
-            exec: Some(allow(vec![Target::Dir(cwd("inside"))])),
-            ..Grant::default()
-        },
+        running(
+            fs(vec![cwd("inside")], project(), vec![]),
+            vec![Target::Dir(cwd("inside"))],
+        ),
         // Allows the same.
-        Grant {
-            fs: Some(fs(vec![cwd("outside"), beside("out/x")], project(), vec![])),
-            exec: Some(allow(vec![
-                Target::Dir(cwd("outside")),
-                Target::Dir(beside("out")),
-            ])),
-            ..Grant::default()
-        },
+        running(
+            fs(vec![cwd("outside"), beside("out/x")], project(), vec![]),
+            vec![Target::Dir(cwd("outside")), Target::Dir(beside("out"))],
+        ),
         // Denies the same.
-        Grant {
-            fs: Some(fs(vec![], project(), vec![cwd("file"), beside("out/x")])),
-            ..Grant::default()
-        },
+        fs(vec![], project(), vec![cwd("file"), beside("out/x")]),
     ] {
         world
             .resolve(&grant)
@@ -317,27 +308,15 @@ fn a_led_entry_stands_where_an_entry_that_is_not_led_says_as_much() {
 fn an_extension_is_resolved_with_what_it_extends() {
     let world = World::new();
     world.link("work/data", "secret");
-    let base = Grant {
-        fs: Some(fs(vec![cwd("data")], vec![], vec![])),
-        ..Grant::default()
-    };
-    let writing = Grant {
-        fs: Some(fs(vec![], project(), vec![])),
-        ..Grant::default()
-    };
-    let naming = |extension: Grant| ExtendedGrant {
-        grant: base.clone(),
-        extension: Some(extension),
-    };
+    let base = fs(vec![cwd("data")], vec![], vec![]);
+    let writing = fs(vec![], project(), vec![]);
     let resolver = world.resolver(&[]);
-    assert!(
-        naming(writing.clone())
-            .resolve(["test"; 2], &resolver)
-            .is_err()
-    );
+    let naming =
+        |extension: &Grant| base.resolve_extended("test", Some(("test", extension)), &resolver);
+    assert!(naming(&writing).is_err());
     let mut saying = writing;
-    saying.fs.as_mut().unwrap().read = vec![absolute(world.tree.path("secret"))];
-    let layer = naming(saying).resolve(["test"; 2], &resolver).unwrap();
+    saying.allow.read = listed([absolute(world.tree.path("secret"))]);
+    let layer = naming(&saying).unwrap();
     assert!(world.reads(&stack([layer]), "secret/key"));
 }
 
@@ -346,10 +325,7 @@ fn two_led_entries_do_not_excuse_each_other() {
     let world = World::new();
     world.link("work/one", "secret");
     world.link("work/two", "secret");
-    let grant = Grant {
-        fs: Some(fs(vec![cwd("one"), cwd("two")], project(), vec![])),
-        ..Grant::default()
-    };
+    let grant = fs(vec![cwd("one"), cwd("two")], project(), vec![]);
     let resolver = world.resolver(&[]);
     world.refused(&grant, &resolver, "work/one", "secret");
 }
@@ -358,10 +334,7 @@ fn two_led_entries_do_not_excuse_each_other() {
 fn a_link_that_climbs_out_or_leaves_by_a_written_folder_is_led() {
     let world = World::new();
     let resolver = world.resolver(&[]);
-    let reading = |place: WrittenPath| Grant {
-        fs: Some(fs(vec![place], project(), vec![])),
-        ..Grant::default()
-    };
+    let reading = |place: WrittenPath| fs(vec![place], project(), vec![]);
     world.link("work/up", "");
     world.refused(&reading(cwd("up")), &resolver, "work/up", "");
 
@@ -392,12 +365,8 @@ fn a_grant_that_leaves_writing_unrestricted_is_led_by_nothing() {
         let all = absolute(world.tree.path("out/all"));
         Some(fs(vec![], vec![cwd("."), all], vec![]))
     });
-    for fs in [None, everywhere].into_iter().chain(linked) {
-        let grant = Grant {
-            fs,
-            exec: Some(allow(vec![jq()])),
-            ..Grant::default()
-        };
+    for files in [None, everywhere].into_iter().chain(linked) {
+        let grant = running(files.unwrap_or_default(), vec![jq()]);
         let resolver = world.resolver(&["work/.venv/bin"]);
         let held = stack([grant.resolve("test", &resolver).unwrap()]);
         assert!(world.runs(&held, &tool));
@@ -443,20 +412,14 @@ fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
         write.push(cwd("."));
         let deny = pick(&mut below, &places[1..]);
         let dirs = pick(&mut below, &places).into_iter().map(Target::Dir);
-        let mut exec = allow(dirs.collect());
-        exec.allow.extend((below(2) == 0).then(jq));
-        exec.allow.extend((below(4) == 0).then(|| select("path")));
+        let mut allowed: Vec<_> = dirs.collect();
+        allowed.extend((below(2) == 0).then(jq));
+        allowed.extend((below(4) == 0).then(|| select("path")));
         let denied = pick(&mut below, &places[1..]);
-        exec.deny = denied.into_iter().map(Target::Dir).collect();
-        let grant = Grant {
-            fs: Some(fs(read, write, deny)),
-            exec: Some(exec),
-            ..Grant::default()
-        };
         // What it may write by name is inside its writing, so not asked about.
-        let written: Vec<_> = (grant.fs.iter())
-            .flat_map(|fs: &FsTable| &fs.write)
-            .collect();
+        let written = write.clone();
+        let mut grant = running(fs(read, write, deny), allowed);
+        grant.deny.run = listed(denied.into_iter().map(Target::Dir));
         let beyond: Vec<_> = (outside.iter())
             .filter(|file| {
                 let file = world.tree.path(file);
@@ -496,17 +459,10 @@ fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
 fn that_every_program_runs_excuses_no_folder() {
     let world = World::new();
     world.link("work/bin", "secret");
-    let grant = ExtendedGrant {
-        grant: Grant {
-            exec: None,
-            ..building(vec![])
-        },
-        extension: Some(Grant {
-            exec: Some(allow(vec![Target::Dir(cwd("bin"))])),
-            ..Grant::default()
-        }),
-    };
-    assert!(grant.resolve(["test"; 2], &world.resolver(&[])).is_err());
+    let base = fs(vec![], project(), vec![]);
+    let extension = running(Grant::default(), vec![Target::Dir(cwd("bin"))]);
+    let resolved = base.resolve_extended("test", Some(("test", &extension)), &world.resolver(&[]));
+    assert!(resolved.is_err());
 }
 
 /// A link outside the project to a file in it, which a program may remove.
@@ -526,10 +482,7 @@ fn a_denied_link_that_a_link_leads_to_is_judged_too() {
     let world = World::new();
     world.link("out/x/slink", "secret/key");
     world.link("work/to", "out/x");
-    let grant = |deny| Grant {
-        fs: Some(fs(vec![], project(), deny)),
-        ..Grant::default()
-    };
+    let grant = |deny| fs(vec![], project(), deny);
     let (led, key) = (cwd("to/slink"), absolute(world.tree.path("secret/key")));
     let resolver = world.resolver(&[]);
     let refused = grant(vec![led.clone(), key]);
@@ -556,10 +509,7 @@ fn a_git_directory_that_a_pointer_names_is_allowed_and_not_denied() {
     )
     .unwrap();
     let git = |sub: &str| PathBase::Gitdir.path(sub);
-    let grant = |deny| Grant {
-        fs: Some(fs(vec![git(".")], project(), deny)),
-        ..Grant::default()
-    };
+    let grant = |deny| fs(vec![git(".")], project(), deny);
     let resolver = world.resolver(&[]);
     let held = stack([grant(vec![]).resolve("test", &resolver).unwrap()]);
     assert!(world.reads(&held, "out/store/gitdir"));
@@ -583,10 +533,7 @@ fn a_git_directory_above_what_is_written_is_not_denied_by_name() {
     let world = World::new();
     std::fs::create_dir_all(world.tree.path("work/.git")).unwrap();
     std::fs::create_dir_all(world.tree.path("work/sub/deep")).unwrap();
-    let grant = Grant {
-        fs: Some(fs(vec![], project(), vec![PathBase::Gitdir.path("config")])),
-        ..Grant::default()
-    };
+    let grant = fs(vec![], project(), vec![PathBase::Gitdir.path("config")]);
     assert!(grant.resolve("test", &world.resolver(&[])).is_ok());
     let inner = CwdPath::new(world.tree.path("work/sub")).unwrap();
     let resolver = GrantResolver::at(EnvVars::new(), inner);
@@ -602,10 +549,7 @@ fn an_outer_repository_denied_by_its_path_stays_denied_when_the_inner_one_goes()
         std::fs::create_dir_all(world.tree.path(dir)).unwrap();
         std::fs::write(world.tree.path(dir).join("config"), "").unwrap();
     }
-    let grant = |deny| Grant {
-        fs: Some(fs(vec![], vec![cwd("."), PathBase::Gitdir.path(".")], deny)),
-        ..Grant::default()
-    };
+    let grant = |deny| fs(vec![], vec![cwd("."), PathBase::Gitdir.path(".")], deny);
     let outer = || vec![absolute(world.tree.path("work/.git"))];
     let inner = CwdPath::new(world.tree.path("work/sub")).unwrap();
     let resolver = GrantResolver::at(EnvVars::new(), inner);
@@ -630,7 +574,7 @@ fn an_absent_program_excuses_nothing_beneath_it() {
         let targets = vec![Target::File(cwd("tool")), none(other)];
         let allowing = building(targets.clone());
         let mut denying = building(vec![]);
-        denying.exec.as_mut().unwrap().deny = targets;
+        denying.deny.run = listed(targets);
         for grant in [allowing, denying] {
             assert_eq!(
                 grant.resolve("test", &resolver).is_ok(),
@@ -646,10 +590,7 @@ fn an_absent_program_excuses_nothing_beneath_it() {
 #[test]
 fn a_denial_that_leaves_the_git_directory_does_not_follow_it() {
     let world = World::new();
-    let reading = |deny| Grant {
-        fs: Some(fs(vec![absolute(world.tree.path("out"))], project(), deny)),
-        ..Grant::default()
-    };
+    let reading = |deny| fs(vec![absolute(world.tree.path("out"))], project(), deny);
     let resolver = world.resolver(&[]);
     let inside = reading(vec![PathBase::Gitdir.path("config")]);
     let beside = reading(vec![PathBase::Gitdir.path("../out/x")]);
@@ -671,14 +612,11 @@ fn a_denied_git_directory_keeps_the_route_of_its_link() {
     world.link("work/way", "out/store");
     world.link("home/.git", "work/way");
     let home = CwdPath::new(world.tree.path("home")).unwrap();
-    let grant = Grant {
-        fs: Some(fs(
-            vec![],
-            vec![absolute(world.tree.path("work"))],
-            vec![PathBase::Gitdir.path("config")],
-        )),
-        ..Grant::default()
-    };
+    let grant = fs(
+        vec![],
+        vec![absolute(world.tree.path("work"))],
+        vec![PathBase::Gitdir.path("config")],
+    );
     let resolver = GrantResolver::at(EnvVars::new(), home);
     world.refused(&grant, &resolver, "work/way", "out/store/config");
 }
@@ -694,7 +632,7 @@ fn a_denied_name_that_the_project_links_within_itself_refuses_nothing() {
     world.executable("work/sub/kept");
     world.link(&tool, "work/js");
     let mut grant = building(vec![Target::Dir(cwd("."))]);
-    grant.exec.as_mut().unwrap().deny = vec![jq()];
+    grant.deny.run = listed([jq()]);
     let resolver = world.resolver(&["work/bin", "out/sys"]);
     let held = stack([grant.resolve("test", &resolver).unwrap()]);
     assert!(!world.runs(&held, &tool) && world.runs(&held, "work/sub/kept"));
@@ -707,10 +645,7 @@ fn a_layer_is_led_by_what_the_layers_above_it_let_be_written() {
     world.link("work/bin", "out/x");
     let above = stack([world.resolve(&building(vec![])).unwrap()]);
     let resolver = world.resolver(&[]);
-    let grant = Grant {
-        exec: Some(allow(vec![Target::Dir(cwd("bin"))])),
-        ..Grant::default()
-    };
+    let grant = running(Grant::default(), vec![Target::Dir(cwd("bin"))]);
     assert!(grant.resolve("test", &resolver).is_ok());
     world.refused(&grant, &resolver.under(&above), "work/bin", "out/x");
 }
@@ -722,10 +657,7 @@ fn a_peer_is_led_by_what_its_peers_let_be_written() {
     let world = World::new();
     world.link("work/bin", "out/x");
     let writes = building(vec![]);
-    let runs = |dir| Grant {
-        exec: Some(allow(vec![Target::Dir(dir)])),
-        ..Grant::default()
-    };
+    let runs = |dir| running(Grant::default(), vec![Target::Dir(dir)]);
     let resolver = world.resolver(&[]);
     for flip in [false, true] {
         let stand = |other| {
@@ -736,9 +668,29 @@ fn a_peer_is_led_by_what_its_peers_let_be_written() {
             resolver.peers(peers).is_ok()
         };
         assert!(!stand(runs(cwd("bin"))) && stand(runs(absolute(world.tree.path("out/x")))));
-        assert!(stand(Grant {
-            fs: Some(fs(vec![cwd("bin")], vec![], vec![])),
-            ..Grant::default()
-        }));
+        assert!(stand(fs(vec![cwd("bin")], vec![], vec![])));
+    }
+}
+
+/// Nor does a peer that only denies writing hide from another what a third lets
+/// be written, before it or after.
+#[test]
+fn a_peer_that_denies_writing_changes_nothing_that_its_peers_are_led_by() {
+    let world = World::new();
+    world.link("work/bin", "out/x");
+    let denies = Grant {
+        deny: Side {
+            write: listed([absolute(world.tree.path("work"))]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    };
+    let [writes, runs] = [
+        building(vec![]),
+        running(Grant::default(), vec![Target::Dir(cwd("bin"))]),
+    ];
+    for order in [[&writes, &denies, &runs], [&writes, &runs, &denies]] {
+        let peers = order.map(|grant| ("peer".into(), grant.clone())).into();
+        assert!(world.resolver(&[]).peers(peers).is_err(), "{order:?}");
     }
 }

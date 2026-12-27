@@ -273,7 +273,7 @@ fn a_session_that_withholds_the_editor_gives_no_plugin_the_line() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
         dir.path().join("read-only.ral"),
-        "return [editor: [`read]]\n",
+        "return [allow: [editor: [`read]]]\n",
     )
     .unwrap();
     let adds = [

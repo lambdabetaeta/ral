@@ -51,7 +51,7 @@ fn a_deny_on_a_dangling_link_holds_at_its_target() {
     std::os::unix::fs::symlink("absent", dir.join("dlink")).unwrap();
     for target in ["dlink", "absent"] {
         let body = format!(
-            "grant [fs: [read: [`absolute /], write: [`cwd .], deny: [`cwd dlink]]] {{ echo pwn > {target} }}"
+            "grant [allow: [read: [`absolute /], write: [`cwd .]], deny: [read: [`cwd dlink]]] {{ echo pwn > {target} }}"
         );
         assert!(run_in(&dir, &body).is_err(), "> {target} must be refused");
     }
@@ -127,8 +127,7 @@ fn a_deny_holds_a_retargeted_link_and_its_old_target_not_the_new_one() {
         std::fs::remove_file(dir.join("dlink")).ok();
         std::os::unix::fs::symlink("tgt", dir.join("dlink")).unwrap();
         let body = format!(
-            "grant [fs: [read: [`absolute /], write: [`cwd .], \
-             deny: [`cwd dlink, `cwd tgt]]] {{ ./retarget.sh; {op} }}"
+            "grant [allow: [read: [`absolute /], write: [`cwd .]], deny: [read: [`cwd dlink, `cwd tgt]]] {{ ./retarget.sh; {op} }}"
         );
         run_in(&dir, &body)
     };
@@ -308,7 +307,9 @@ fn a_quoted_abbreviation_that_names_nothing_says_it_is_text() {
 fn a_denied_absent_name_is_refused_not_reported_absent() {
     let (_tmp, dir) = fixture();
     let refused = |deny: &str, body: &str| {
-        let body = format!("grant [fs: [read: [`absolute /], deny: [`cwd {deny}]]] {{ {body} }}");
+        let body = format!(
+            "grant [allow: [read: [`absolute /]], deny: [read: [`cwd {deny}]]] {{ {body} }}"
+        );
         let message = run_in(&dir, &body).expect_err("a denied name must be refused");
         let message = message.to_string();
         assert!(
@@ -337,7 +338,7 @@ fn a_walk_failing_under_a_denied_tree_is_refused_by_the_grant() {
     std::fs::write(dir.join("denied/sub/f"), "").unwrap();
     let run = |body: &str| {
         let body =
-            format!("grant [fs: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {body} }}");
+            format!("grant [allow: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {body} }}");
         let err = run_in(&dir, &body).expect_err("the walk must fail");
         err.to_string()
     };
@@ -352,7 +353,7 @@ fn a_walk_failing_under_a_denied_tree_is_refused_by_the_grant() {
     ] {
         assert_fs_denial(
             &dir,
-            &format!("grant [fs: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {body} }}"),
+            &format!("grant [allow: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {body} }}"),
         );
     }
     let message = run("from-string < allowed/nosuch/f");
@@ -413,9 +414,9 @@ fn a_loop_diagnostic_is_judged_at_the_failed_link() {
     symlink("../denied/relative", dir.join("allowed/bad-link")).unwrap();
 
     for policy in [
-        "read: [`cwd allowed], write: [`cwd allowed]",
-        "read: [`cwd .], write: [`cwd .], deny: [`cwd denied]",
-        "read: [`cwd allowed/ok], write: [`cwd allowed/ok]",
+        "allow: [read: [`cwd allowed], write: [`cwd allowed]]",
+        "allow: [read: [`cwd .], write: [`cwd .]], deny: [read: [`cwd denied]]",
+        "allow: [read: [`cwd allowed/ok], write: [`cwd allowed/ok]]",
     ] {
         for (op, path) in [
             ("exists", "denied/relative"),
@@ -423,13 +424,13 @@ fn a_loop_diagnostic_is_judged_at_the_failed_link() {
             ("from-string <", "allowed/out"),
             ("echo x >", "allowed/out"),
         ] {
-            let body = format!("grant [fs: [{policy}]] {{ {op} {path}/child }}");
+            let body = format!("grant [{policy}] {{ {op} {path}/child }}");
             assert_fs_denial(&dir, &body);
         }
     }
     for (op, path) in [("exists", "allowed/loop"), ("echo x >", "denied/in")] {
         let body = format!(
-            "grant [fs: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {op} {path}/child }}"
+            "grant [allow: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {op} {path}/child }}"
         );
         let error = run_in(&dir, &body).expect_err("an admitted loop must remain an error");
         let at = ral_core::text::quote_native(dir.join("allowed/loop").as_os_str());
@@ -439,13 +440,13 @@ fn a_loop_diagnostic_is_judged_at_the_failed_link() {
     assert_eq!(
         shown(
             &dir,
-            "grant [fs: [read: [`cwd allowed], deny: [`cwd denied]]] { from-string < denied/link }"
+            "grant [allow: [read: [`cwd allowed]], deny: [read: [`cwd denied]]] { from-string < denied/link }"
         ),
         "allowed"
     );
     assert_fs_denial(
         &dir,
-        "grant [fs: [read: [`cwd allowed]]] { from-string < allowed/bad-link }",
+        "grant [allow: [read: [`cwd allowed]]] { from-string < allowed/bad-link }",
     );
 }
 
@@ -470,7 +471,10 @@ fn a_refused_link_does_not_disclose_its_target_in_errors_or_audit() {
     symlink("undisclosed-loop", dir.join("hidden/undisclosed-loop")).unwrap();
 
     let mut audited = Vec::new();
-    for policy in ["read: []", "read: [`cwd .], deny: [`cwd hidden]"] {
+    for policy in [
+        "allow: [read: []]",
+        "allow: [read: [`cwd .]], deny: [read: [`cwd hidden]]",
+    ] {
         for operation in [
             "from-string < hidden/file",
             "from-string < hidden/absolute",
@@ -484,7 +488,7 @@ fn a_refused_link_does_not_disclose_its_target_in_errors_or_audit() {
             "./hidden/file",
             "./hidden/loop/child",
         ] {
-            let body = format!("grant [fs: [{policy}]] {{ {operation} }}");
+            let body = format!("grant [{policy}] {{ {operation} }}");
             let error = run_in(&dir, &body).expect_err("the access must be refused");
             let diagnostic = format!("{error:?}");
             assert!(diagnostic.contains("hidden/"), "{body}: {diagnostic}");
@@ -506,12 +510,12 @@ fn within_dir_is_refused_under_a_deny_and_enters_the_real_position_under_an_allo
     std::os::unix::fs::symlink("deep/dir", dir.join("link")).unwrap();
     for spelling in ["deep/dir", "link"] {
         let body = format!(
-            "grant [fs: [read: [`absolute /], deny: [`cwd deep/dir]]] \
+            "grant [allow: [read: [`absolute /]], deny: [read: [`cwd deep/dir]]] \
              {{ within [dir: {spelling}] {{ cwd }} }}"
         );
         assert!(run_in(&dir, &body).is_err(), "{spelling} must be refused");
     }
-    let body = "grant [fs: [read: [`cwd deep]]] { within [dir: link] { cwd } }";
+    let body = "grant [allow: [read: [`cwd deep]]] { within [dir: link] { cwd } }";
     assert_eq!(
         shown(&dir, body),
         dir.join("deep/dir").display().to_string()
@@ -528,7 +532,9 @@ fn list_dir_judges_a_linked_entry_as_the_link() {
     std::fs::write(dir.join("secret"), "s").unwrap();
     std::os::unix::fs::symlink("../secret", dir.join("deep/link")).unwrap();
     let under = |deny: &str, body: &str| {
-        let body = format!("grant [fs: [read: [`absolute /], deny: [`cwd {deny}]]] {{ {body} }}");
+        let body = format!(
+            "grant [allow: [read: [`absolute /]], deny: [read: [`cwd {deny}]]] {{ {body} }}"
+        );
         shown(&dir, &body)
     };
     assert_eq!(under("secret", "length !{list-dir deep}"), "2");
@@ -555,15 +561,15 @@ fn a_grant_opens_no_process_memory() {
             format!("/bin/true >> '{name}'"),
             format!("is-file '{name}'"),
         ] {
-            let refused = run_in(&dir, &format!("grant [net: `offline] {{ {body} }}"));
+            let refused = run_in(&dir, &format!("grant [deny: [net: [`any]]] {{ {body} }}"));
             let refused = refused.expect_err(&body).to_string();
             assert!(refused.contains("a process's memory"), "{body}: {refused}");
             run_in(&dir, &body).expect(&body);
         }
     }
-    let status = "grant [net: `offline] { from-string < /proc/self/status }";
+    let status = "grant [deny: [net: [`any]]] { from-string < /proc/self/status }";
     assert!(shown(&dir, status).starts_with("Name:"));
-    let own = "grant [net: `offline] { to-string mine > mem; to-string ' too' >> mem; from-string < mem }";
+    let own = "grant [deny: [net: [`any]]] { to-string mine > mem; to-string ' too' >> mem; from-string < mem }";
     assert_eq!(shown(&dir, own), "mine too");
 }
 

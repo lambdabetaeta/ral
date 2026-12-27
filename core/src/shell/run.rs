@@ -4,7 +4,7 @@
 //! shell's streams, scope, call-site register, and worker parent on drop,
 //! including during unwind.
 
-use crate::authority::policy::Grant;
+use crate::authority::policy::Layer;
 use crate::diagnostic::Rejection;
 use crate::fact::{IoOperation, IoSubject, Reason, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
@@ -127,7 +127,7 @@ impl Shell {
             aside.env = Env::new();
             aside.dynamic_env.handlers.clear();
             // The compiler reads modules, so it too stands under the layer.
-            aside.with_layer(Grant::deny_all(), |aside| aside.run_here(under, req))
+            aside.with_layer(Layer::default(), |aside| aside.run_here(under, req))
         })
     }
 

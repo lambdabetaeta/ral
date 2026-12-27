@@ -1,6 +1,6 @@
 //! The capability model: authority as data.
 //!
-//! A [`Grant<Resolved>`] is typed authority per effect, resolved where it was
+//! A [`Layer`] is typed authority per effect, resolved where it was
 //! decoded, a [`GrantStack`] their dynamic composition, and every question
 //! over a stack a fold of its layers by `meet`: [`exec`]'s table of rules
 //! about programs, [`fs`]'s table per op, [`deputy`]'s overlap of the two.  The model reads no session and
@@ -18,7 +18,7 @@ mod table;
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod lattice_tests;
 
-pub use crate::authority::grant::value::{Grant, Resolved};
+pub use crate::authority::grant::value::Grant;
 pub use deputy::deputy_prefixes;
 pub(crate) use deputy::{refuse_led, replaceable};
 #[cfg(any(seccomp, target_os = "macos", all(unix, feature = "test-util")))]
@@ -32,9 +32,9 @@ pub(crate) use exec::{ExecAllow, ExecDeny, KernelRules, Veto};
 pub(crate) use fs::Verdict;
 pub use fs::{Baseline, FsOp, LocateError, ReadRegion, Refused, Ungoverned};
 pub(crate) use fs::{FsAllow, FsLayer, FsRules, region};
-pub(crate) use lattice::Axis;
+pub(crate) use lattice::Power;
 pub use lattice::{
-    EditorVerb, Evidence, Extension, Extent, Flag, Gpu, GrantPath, GrantStack, Join, Meet, Net,
+    EditorVerb, Evidence, Extension, Extent, Flag, GrantPath, GrantStack, Join, Layer, Meet,
     ShellVerb,
 };
 pub use table::Withheld;

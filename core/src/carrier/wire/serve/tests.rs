@@ -589,7 +589,7 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
             ),
             ("ls", "denied by active grant"),
             (&format!("{SLEEP} 0"), "denied by active grant"),
-            ("cd /", "cd requires shell"),
+            ("cd /", "cd requires `allow: [shell: [`chdir]]`"),
             (
                 &format!("detach 'x' '{SLEEP}' ['0']"),
                 "an active grant withholds it",

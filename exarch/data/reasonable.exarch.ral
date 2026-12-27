@@ -1,14 +1,14 @@
 # `reasonable` bake-in.  Coreutils + a curated everyday-tooling set
 # (shells, version control, net fetch, search/inspect, scripting,
 # archives), plus directory-based allowance (`dir` targets in
-# `exec`) for the system and package-manager tool roots (the selectors
+# `run`) for the system and package-manager tool roots (the selectors
 # of `core/src/authority/grant/toolchains.rs`), plus
 # everything already on `$PATH` via the `path` selector, so
 # build drivers (cargo, make, cc, npm, …) work out of the box and
 # user-installed tooling is automatically visible.
 # In spirit similar to Claude Code's default tool set.  The OS
-# sandbox (Seatbelt fs/net rules) still does the real work — a
-# permissive exec list paired with a strict fs grant means the
+# sandbox (Seatbelt file and network rules) still does the real work — a
+# permissive `run` list paired with strict files means the
 # agent can run cargo but can't write outside cwd / read your SSH
 # keys / open arbitrary network endpoints.
 #
@@ -19,50 +19,50 @@
 # other programs' sockets.
 
 return [
-  # Build-toolchain caches, user-installed toolchains, and the
-  # project tree itself.  The OS sandbox layer's readable system
-  # paths (CommandLineTools, Homebrew, /etc/alternatives, …)
-  # are added separately, and the tool roots that may run come from the
-  # `dir` selectors below (the table in `core/src/authority/grant/toolchains.rs`),
-  # which running reads make readable too; this section covers what
-  # neither can bake in.
-  #
-  # Places are frozen when the grant is decoded:
-  #   * `home SUB` — SUB under the home directory.
-  #   * `xdg-NAME SUB` — SUB under an XDG basedir, honouring `XDG_*_HOME`
-  #     env vars with the Linux defaults universally.
-  #   * `cwd SUB` — SUB under the working directory at session start.
-  #   * `scratch SUB` — SUB under the session's own scratch directory, the one
-  #     `$EXARCH_SCRATCH` names; the host makes it before any profile freezes.
-  #   * `gitdir SUB` — SUB under the git directory of the repository the cwd is in.
-  #     Where `.git` is a *file* or a link naming that directory, the directory
-  #     must name this working tree back (a linked worktree's `gitdir` file, or
-  #     `core.worktree` in a `--separate-git-dir` config) — the entry itself
-  #     sits in the tree this grant makes writable, so on its own it would
-  #     choose the grant.  One nothing claims refuses the session.
-  #     A run working in its scratch finds only a git directory within it.
-  #
-  # `absolute P` names an absolute path; `.` as SUB is the anchor itself.
-  #
-  # Tool-specific caches and registries (~/.cargo/registry,
-  # ~/.gradle/caches, ~/.m2/repository, …) are scoped to the cache
-  # subpath rather than the tool root, since the root usually holds
-  # adjacent credential files: ~/.cargo/credentials.toml is the
-  # crates.io publish token, ~/.gradle/gradle.properties and
-  # ~/.m2/settings.xml hold repository credentials.
-  #
-  # The XDG basedirs are all readable so tools find their configs,
-  # data files, and binaries — but none is writable.  Among the reasons:
-  #
-  #   * `xdg-bin` is on the human's `$PATH`. A program dropped there
-  #     outlives the session and is run tomorrow by the user, with the
-  #     user's authority — not this projection's.
-  #
-  #   * `xdg-config` holds credentials for many tools (gh, op,
-  #     gcloud OAuth tokens, …).  Read is accepted as a
-  #     data-exfiltration risk; write would let an agent rewrite
-  #     those configs.
-  fs: [
+  allow: [
+    # Build-toolchain caches, user-installed toolchains, and the
+    # project tree itself.  The OS sandbox layer's readable system
+    # paths (CommandLineTools, Homebrew, /etc/alternatives, …)
+    # are added separately, and the tool roots that may run come from the
+    # `dir` selectors below (the table in `core/src/authority/grant/toolchains.rs`),
+    # which running reads make readable too; this section covers what
+    # neither can bake in.
+    #
+    # Places are frozen when the grant is decoded:
+    #   * `home SUB` — SUB under the home directory.
+    #   * `xdg-NAME SUB` — SUB under an XDG basedir, honouring `XDG_*_HOME`
+    #     env vars with the Linux defaults universally.
+    #   * `cwd SUB` — SUB under the working directory at session start.
+    #   * `scratch SUB` — SUB under the session's own scratch directory, the one
+    #     `$EXARCH_SCRATCH` names; the host makes it before any profile freezes.
+    #   * `gitdir SUB` — SUB under the git directory of the repository the cwd is in.
+    #     Where `.git` is a *file* or a link naming that directory, the directory
+    #     must name this working tree back (a linked worktree's `gitdir` file, or
+    #     `core.worktree` in a `--separate-git-dir` config) — the entry itself
+    #     sits in the tree this grant makes writable, so on its own it would
+    #     choose the grant.  One nothing claims refuses the session.
+    #     A run working in its scratch finds only a git directory within it.
+    #
+    # `absolute P` names an absolute path; `.` as SUB is the anchor itself.
+    #
+    # Tool-specific caches and registries (~/.cargo/registry,
+    # ~/.gradle/caches, ~/.m2/repository, …) are scoped to the cache
+    # subpath rather than the tool root, since the root usually holds
+    # adjacent credential files: ~/.cargo/credentials.toml is the
+    # crates.io publish token, ~/.gradle/gradle.properties and
+    # ~/.m2/settings.xml hold repository credentials.
+    #
+    # The XDG basedirs are all readable so tools find their configs,
+    # data files, and binaries — but none is writable.  Among the reasons:
+    #
+    #   * `xdg-bin` is on the human's `$PATH`. A program dropped there
+    #     outlives the session and is run tomorrow by the user, with the
+    #     user's authority — not this projection's.
+    #
+    #   * `xdg-config` holds credentials for many tools (gh, op,
+    #     gcloud OAuth tokens, …).  Read is accepted as a
+    #     data-exfiltration risk; write would let an agent rewrite
+    #     those configs.
     read: [
       `cwd .,                # the project tree the agent is working in
       `gitdir .,             # the actual git directory (handles worktrees)
@@ -96,6 +96,7 @@ return [
       `home .gitignore_global,  # path `core.excludesfile` points at by default
       `xdg-config git,
     ],
+
     # A session writes no cache that the user's own tools read: hygiene,
     # not a barrier.  Sessions never contaminate each other or the user's
     # caches.  Every cache a session writes lives in its scratch,
@@ -125,29 +126,11 @@ return [
       `gitdir .,
     ],
 
-    # Per-tool credential subdirs of `xdg-config`.  The broad `xdg-config`
-    # read above is intentional (tools mysteriously break without their
-    # config), but a few well-known dirs hold OAuth tokens or session
-    # secrets the agent should never see, even read-only.  `~/.dotnet`
-    # runs, and so is read, whenever `$PATH` holds it; its `corefx`
-    # subtree is .NET's certificate store.  These are overlaid as denies;
-    # same shape as `.exarch.ral`'s self-deny.  exarch's and synod's own
-    # credential files are denied in composition
-    # (`policy::for_invocation`), not here.
-    deny: [
-      `xdg-config gh,      # gh CLI — hosts.yml has the GitHub OAuth token
-      `xdg-config op,      # 1Password CLI session
-      `xdg-config gcloud,  # Google Cloud SDK OAuth
-      `home .dotnet/corefx,  # PKCS#12 files with private keys
-    ],
-  ],
-
-  # Directory-based exec admittance.  A `dir` target is a subpath
-  # prefix: any binary whose resolved absolute path lies inside the
-  # directory is admitted.  Allowances only add; specificity decides
-  # nothing.  An exclusion beats every allowance, however specific.
-  exec: [
-    allow: [
+    # Directory-based admittance.  A `dir` target is a subpath
+    # prefix: any binary whose resolved absolute path lies inside the
+    # directory is admitted.  Allowances only add; specificity decides
+    # nothing.  An exclusion beats every allowance, however specific.
+    run: [
       # Admit every binary on PATH.  Expands at freeze time: each `:`
       # separator in `$PATH` becomes a `dir` entry.
       `dir `path,
@@ -158,7 +141,7 @@ return [
       `dir `absolute /usr/local/bin,
       `dir `absolute /usr/local/sbin,
       # These three are writable as well as admitted — a general agent
-      # builds and runs what it built.  The fs and net grants are what
+      # builds and runs what it built.  The files and the network are what
       # confine this profile; use `edit-only` or `read-only`, where no
       # admitted directory is writable, when the boundary has to hold
       # against the agent rather than steer it (wiki:
@@ -249,7 +232,7 @@ return [
       `name sh,
 
       # Version control.  What git can and cannot do here follows from the
-      # fs reads above (~/.gitconfig yes, ~/.ssh and ~/.gnupg no); cargo
+      # reads above (~/.gitconfig yes, ~/.ssh and ~/.gnupg no); cargo
       # fetches git dependencies through this binary — see PROFILES.md.
       `name git,
       `name gh,
@@ -295,6 +278,23 @@ return [
       `name ps,
       `name lsof,
       `name pgrep,
+    ],
+  ],
+  deny: [
+    # Per-tool credential subdirs of `xdg-config`.  The broad `xdg-config`
+    # read above is intentional (tools mysteriously break without their
+    # config), but a few well-known dirs hold OAuth tokens or session
+    # secrets the agent should never see, even read-only.  `~/.dotnet`
+    # runs, and so is read, whenever `$PATH` holds it; its `corefx`
+    # subtree is .NET's certificate store.  These are overlaid as denies;
+    # same shape as `.exarch.ral`'s self-deny.  exarch's and synod's own
+    # credential files are denied in composition
+    # (`policy::for_invocation`), not here.
+    read: [
+      `xdg-config gh,      # gh CLI — hosts.yml has the GitHub OAuth token
+      `xdg-config op,      # 1Password CLI session
+      `xdg-config gcloud,  # Google Cloud SDK OAuth
+      `home .dotnet/corefx,  # PKCS#12 files with private keys
     ],
   ],
 ]

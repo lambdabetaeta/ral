@@ -14,7 +14,7 @@ fn a_confined_stage_reads_its_upstream_and_feeds_its_downstream() {
     let proof = ral_core::require_confinement!();
     let o = run(
         "confined_stdio",
-        "let x = /bin/echo piped | grant [fs: [read: [`absolute /tmp]]] { /bin/cat } | cat; echo \"<$x>\"",
+        "let x = /bin/echo piped | grant [allow: [read: [`absolute /tmp]]] { /bin/cat } | cat; echo \"<$x>\"",
     );
     admitted(&proof, &o, "<piped>");
 }
@@ -26,7 +26,7 @@ fn a_confined_stage_rolled_back_at_once_does_not_outlive_its_launch() {
     let o = run_with_timeout(
         "confined_rollback",
         &[],
-        "grant [net: `offline] { /bin/sleep 30 | ral-no-such-command }",
+        "grant [deny: [net: [`any]]] { /bin/sleep 30 | ral-no-such-command }",
         WAIT,
     )
     .expect("the confined sleep outlived its pipeline's failed launch");
@@ -58,7 +58,7 @@ fn a_cancelled_confined_pipeline_stage_gets_its_grace_signal() {
         "confined_grace",
         &[],
         &format!(
-            "let job = watch \"tests\" {{ grant [fs: [read: [{all}], write: [{all}]]] {{ {} | cat }}; return () }}\n\
+            "let job = watch \"tests\" {{ grant [allow: [read: [{all}], write: [{all}]]] {{ {} | cat }}; return () }}\n\
              cat {}\ncancel $job\n",
             d.join("stage").display(),
             gate.display(),
@@ -90,7 +90,7 @@ fn a_struck_frame_signals_an_enveloped_stage_member_once() {
         .args([
             "-c",
             &format!(
-                "grant [fs: [read: [{all}], write: [{all}]]] {{ !{{ sh -c 'trap \"echo x >> {}\" INT TERM; : > {}; while :; do sleep 0.05; done' }} | cat }}",
+                "grant [allow: [read: [{all}], write: [{all}]]] {{ !{{ sh -c 'trap \"echo x >> {}\" INT TERM; : > {}; while :; do sleep 0.05; done' }} | cat }}",
                 hits.display(),
                 ready.display(),
             ),
@@ -119,7 +119,7 @@ fn an_exec_name_is_decoded_on_the_path_scoped_around_its_grant() {
     let d = Scratch::new("confined_path");
     executable(&d.join("git"), "#!/bin/sh\necho spoofed\n");
     let grant = format!(
-        "grant [exec: [allow: [`name git, `absolute /bin/sh]], fs: [read: [{}]]]",
+        "grant [allow: [read: [{}], run: [`name git, `absolute /bin/sh]]]",
         places(&[&d.0])
     );
     let path = format!("within [env: [:, PATH: '{}']]", d.0.display());

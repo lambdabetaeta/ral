@@ -66,8 +66,7 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 fn boot_repl(
     _: &FreshSession,
     shell: &mut ral_core::Shell,
-) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
-{
+) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     shell.set_interactive(true);
     let terminal = ral_core::Value::from(shell.terminal().record());
@@ -90,8 +89,7 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 fn boot_batch(
     session: &FreshSession,
     shell: &mut ral_core::Shell,
-) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
-{
+) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
     let config = BatchConfig::decode(&session.host_config).map_err(|cause| {
         Error::new(ral_core::fact::Reason::Protocol(Box::new(
             ral_core::fact::ProtocolFailure::Decode {
@@ -116,7 +114,7 @@ fn boot_batch(
 fn no_child_engines(
     _grant: &str,
     _resolver: &ral_core::authority::grant::freeze::GrantResolver,
-) -> Result<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>, Error> {
+) -> Result<ral_core::authority::policy::Layer, Error> {
     Err(Error::new(ral_core::fact::Reason::State(Box::new(
         ral_core::fact::StateFailure::NoChildEngines,
     ))))

@@ -199,10 +199,12 @@ pub enum GrantFailure {
     },
     #[error("`` `name `` takes a bare command name, not {}", quote_word(.0))]
     BareNameRequired(String),
-    #[error("{}, so as an exec target it names a binary that cannot exist", directory(.0))]
+    #[error("{}, so as a run target it names a binary that cannot exist", directory(.0))]
     ProgramIsDirectory(Target),
     #[error("'{}' is the filesystem root, and excluding the root excludes every path", .0.payload)]
     RootExclusion(WrittenPath),
+    #[error("`` `any `` holds every file and every program, so `deny` does not take it")]
+    AnyExcluded,
     #[error("ral cannot resolve '{}', which the grant names: {cause}", .path.payload)]
     Unwalkable {
         #[datum("place")]
@@ -485,10 +487,10 @@ impl Vocabulary {
     pub(crate) fn noun(self) -> &'static str {
         match self {
             Self::WrittenPath => "place",
-            Self::ExecTarget => "exec target",
+            Self::ExecTarget => "run target",
             Self::DirTarget => "place or a selector",
-            Self::Net => "net mode",
-            Self::Gpu => "GPU mode",
+            Self::Net => "network",
+            Self::Gpu => "GPU",
             Self::Editor | Self::Shell => "verb",
             Self::Setting => "setting",
             Self::PluginAdds => "plugin tag",
@@ -496,15 +498,16 @@ impl Vocabulary {
     }
 
     pub(crate) fn miss(self, tag: &str) -> Option<String> {
-        const FS_TAKES: &str = "fs lists take places such as `` `absolute `` or `` `cwd ``";
+        const FILES_TAKE: &str =
+            "`read` and `write` take places such as `` `absolute `` or `` `cwd ``";
         match self {
             Self::WrittenPath => match tag {
                 "name" | "bundled" | "dir" => Some(format!(
-                    "`` `{tag} `` belongs in an exec list; {FS_TAKES}"
+                    "`` `{tag} `` belongs in a `run` list; {FILES_TAKE}"
                 )),
                 _ if tag.parse::<Selector>().is_ok() => Some(format!(
-                    "`` `{tag} `` names directories to run programs from, so it belongs in an exec list \
-                     as `` `dir `{tag} ``; {FS_TAKES}"
+                    "`` `{tag} `` names directories to run programs from, so it belongs in a `run` list \
+                     as `` `dir `{tag} ``; {FILES_TAKE}"
                 )),
                 _ => None,
             },
@@ -1009,7 +1012,7 @@ impl GrantFailure {
             } => vocabulary.miss(tag).into_iter().collect(),
             Self::BareNameRequired(_) => vec!["for a path write `` `absolute /path `` or `` `cwd relative/path ``; for a directory of programs, `` `dir `absolute /path ``".into()],
             Self::ProgramIsDirectory(Target::File(path)) if path.base == PathBase::Absolute && path.payload == "/" => vec![
-                "To run every program leave `exec` out; for every program beneath a directory write `dir` before the path.".into()
+                "To run every program write `` run: [`any] ``; for every program beneath a directory write `dir` before the path.".into()
             ],
             Self::ProgramIsDirectory(Target::File(path)) => vec![format!(
                 "did you mean {}?", code(&Target::Dir(path.clone()).to_string())
@@ -1046,9 +1049,8 @@ impl GrantFailure {
                 };
                 vec![hint]
             }
-            Self::RootExclusion(_) => vec![
-                "To withhold every path, grant none: leave the fs `read` and `write` lists empty."
-                    .into(),
+            Self::RootExclusion(_) | Self::AnyExcluded => vec![
+                "Name what to deny. A grant that opens no file says `allow: [read: []]`, one that writes none `` allow: [read: [`any]] ``, one that runs nothing `allow: [run: []]`; an extension only adds, so it cannot say so.".into(),
             ],
             _ => Vec::new(),
         }

@@ -23,9 +23,10 @@ own: no `--extend` on the command line means no personal rules, and
 
 - `… denied by grant` names a path; `… denied by active grant` names a command.
 - An OS-sandbox hint lists the kernel's lines, then says which part of a grant
-  withholds what: `fs` a path, `exec` a program, `net` the network, `gpu` the
-  GPU. A pathname socket needs a stated fs write, e.g.
-  `` fs: [write: [`absolute /path/to/socket]] ``; an fs deny still wins.
+  withholds what: `read` or `write` a path, `run` a program, `net` the network,
+  `gpu` the GPU. A pathname socket needs a stated write, e.g.
+  `` allow: [write: [`absolute /path/to/socket]] ``, which `` `any `` is not; a deny
+  still wins.
   Linux Landlock ABI < 9 does not enforce this pathname-socket limit.
   A service withheld by the base profile cannot be opened by a grant.
 - The sandbox matches resolved paths. A file reached through a symlink, such as
@@ -37,27 +38,28 @@ own: no `--extend` on the command line means no personal rules, and
 ## The file
 
 A `.exarch.ral` file ends in a record written out, as below. Every key is
-optional; an omitted key changes nothing. Write nested `fs:` and `exec:`
-tables too: bind or compute their values, not the tables themselves.
+optional; an omitted key changes nothing. Write the `allow:` and `deny:`
+tables out too: bind or compute their lists, not the tables themselves.
 `return $profile`, spread profiles, and decoded whole profiles are refused before
 anything runs. `return ()` states nothing; an empty file is refused, and a
 final `let` is not a profile. See SPEC §21.5 for the host-file rule.
 
 ```ral
 return [
-  fs: [
-    read:  [`home dotfiles/git],     # places readable
-    write: [`home builds],           # places writable (and so readable)
-    deny:  [`home .aws],             # exclusions: win over every allowance
+  allow: [
+    read:   [`home dotfiles/git],    # places readable
+    write:  [`home builds],          # places writable (and so readable)
+    run:    [`name rg, `dir `homebrew, `absolute /opt/tool/bin/tool],
+    editor: [`read],                 # line-editor verbs: `read `write `tui
+    shell:  [`chdir],                # session verbs: `chdir `detach
   ],
-  exec: [
-    allow: [`name rg, `dir `homebrew, `absolute /opt/tool/bin/tool],
-    deny:  [`name curl],
+  deny: [                            # wins over every allowance
+    read:  [`home .aws],             # neither read, written nor run there
+    write: [`home builds/keep],      # read there, never written
+    run:   [`name curl],
+    net:   [`any],                   # withhold the network
+    gpu:   [`any],                   # withhold the GPU
   ],
-  net: `offline,                     # withhold the network
-  gpu: `withheld,                    # withhold the GPU
-  editor: [`read],                   # line-editor verbs: `read `write `tui
-  shell: [`chdir],                   # session verbs: `chdir `detach
 ]
 ```
 
@@ -69,31 +71,32 @@ Places, frozen at launch: `` `home SUB ``, `` `xdg-config SUB `` (likewise
 `env`. Prefer an anchored place to `absolute`, so the file travels between
 machines.
 
-Exec targets: `` `name git `` (as `PATH` finds it at launch), `` `bundled ``
+What `run` takes: `` `name git `` (as `PATH` finds it at launch), `` `bundled ``
 (every tool built into ral, and no host file), a place naming one file,
 or `` `dir PLACE `` and `` `dir SELECTOR `` for every program under a
 directory. Selectors name tool roots: `system`, `homebrew`, `path` (each `PATH`
 entry), and per-ecosystem ones such as `rustup`, `cargo`, `nvm`, `uv`, `pyenv`,
-`ghcup`, `opam`, `nix`. Whatever may run may also be read.
+`ghcup`, `opam`, `nix`. Whatever may run may also be read. `` `any `` in an `allow`
+list is every file, program or verb; `deny` takes it for `net`, `gpu` and verbs.
 
 ## Semantics that matter
 
 - **Additive.** An extension's allowances join the base's; they never remove
-  anything. Its exclusions (`fs.deny`, `exec.deny`) are added too and always win.
+  anything. What it denies is added too and always wins.
 - **The base's exclusions stay.** Credential denies (`gh`, `op`, `gcloud`
   configs, exarch's own credentials, exarch's binary) cannot be undone by any
   extension; do not re-state them.
-- **Vetoes only withhold.** `` net: `offline `` and `` gpu: `withheld `` in a base
-  cannot be restored by an extension, and one in an extension takes the network
+- **A deny is final.** `` deny: [net: [`any]] `` or `` deny: [gpu: [`any]] `` in a base
+  cannot be undone by an extension, and one in an extension takes the network
   or the GPU away. `confined`, `minimal`, `read-only` and `edit-only` withhold
   the GPU; `reasonable` and `dangerous` do not. Windows cannot withhold it, and
   the prompt says so. Verb lists (`editor`, `shell`) join by union.
-- **Silence permits.** An axis neither the base nor the extension names stays
-  unrestricted. `--restrict` files apply after the extension and only narrow.
+- **Silence permits.** A subject that the base's `allow` does not name stays
+  unrestricted, whatever the extension adds: naming more never takes away. `--restrict` files apply after the extension and only narrow.
 - **One extension.** Exarch takes a single `--extend` file per launch.
 - **Writes end up run.** Caches are already redirected into scratch; never
   propose writing to `xdg-config`, `xdg-bin`, shell rc files or dotfiles. A
-  writable directory that is also in `exec` lets the agent plant a program.
+  writable directory that is also in `run` lets the agent plant a program.
 
 ## Choosing a base
 
@@ -121,7 +124,7 @@ do not reach for `dangerous` to fix one denial.
 ## Checking a rule
 
 A grant only narrows, so you may try a record's syntax in your own shell
-safely: `grant [fs: [read: [`home dotfiles/git]]] { echo ok }`. The user can
+safely: `grant [allow: [read: [`home dotfiles/git]]] { echo ok }`. The user can
 check the file itself with `ral --norc --capabilities FILE -c 'echo ok'`, and
 exarch refuses to launch on a malformed `--extend`, naming the file and the fault.
 
@@ -129,11 +132,11 @@ exarch refuses to launch on a malformed `--extend`, naming the file and the faul
 
 On macOS, `~/.config/git/config` links into `~/dotfiles`, so `git` fails with
 "Operation not permitted" although `reasonable` reads `xdg-config`. The hint
-lists `/Users/me/dotfiles/git/.config/git/config` under `fs.read`.
+lists `/Users/me/dotfiles/git/.config/git/config` under `read`.
 
 ```ral
 return [
-  fs: [
+  allow: [
     read: [
       `home dotfiles/git,   # ~/.config/git links here
     ],

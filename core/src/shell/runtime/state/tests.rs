@@ -90,11 +90,11 @@ fn at_site_restores_the_site_on_unwind() {
 
 #[test]
 fn with_layer_pops_its_layer_on_unwind() {
-    use crate::authority::policy::{Grant, Resolved};
+    use crate::authority::policy::Layer;
     let mut shell = crate::test_helper::core_shell();
     let depth = shell.dynamic_env.grants.len();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        shell.with_layer(Grant::<Resolved>::root(), |shell| {
+        shell.with_layer(Layer::root(), |shell| {
             assert_eq!(
                 shell.dynamic_env.grants.len(),
                 depth + 1,

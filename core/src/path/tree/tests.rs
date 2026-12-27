@@ -1,7 +1,7 @@
 //! Tree walking, ignore rules, and grant filtering.
 
 use super::*;
-use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::grant::value::{Grant, Side, listed};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::path::shown;
 use crate::process::{CancelCause, SessionScope};
@@ -48,12 +48,14 @@ pub(super) fn open() -> ReadRegion {
 /// A grant that reads under `allow` but for `deny`.
 fn reading(allow: &Path, deny: &[&Path]) -> ReadRegion {
     let grant = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(allow)],
-            deny: deny.iter().map(absolute).collect(),
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute(allow)]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny.iter().map(absolute)),
+            ..Side::default()
+        },
     };
     stack([layer(grant)]).read_region(&Baseline::default())
 }

@@ -1,5 +1,5 @@
 # `read-only` bake-in.  Same shape as `reasonable` for reads and
-# exec, but the agent cannot modify the project tree — writes are
+# programs, but the agent cannot modify the project tree — writes are
 # restricted to scratch directories only.
 #
 # Use when the agent's job is to investigate, review, or report on a
@@ -16,13 +16,11 @@
 # other programs' sockets.
 
 return [
-  gpu: `withheld,  # no GPU; `reasonable` and `dangerous` leave it on
-
-  # Reads as broad as `reasonable`: the agent should be able to read
-  # the full project tree, system caches, tool configs.  All the
-  # usual toolchain caches stay readable so e.g. `cargo metadata`
-  # can resolve without rebuilding.
-  fs: [
+  allow: [
+    # Reads as broad as `reasonable`: the agent should be able to read
+    # the full project tree, system caches, tool configs.  All the
+    # usual toolchain caches stay readable so e.g. `cargo metadata`
+    # can resolve without rebuilding.
     read: [
       `cwd .,                # the project tree the agent is reviewing
       `scratch .,            # the session's own scratch (`$EXARCH_SCRATCH`)
@@ -62,26 +60,13 @@ return [
       `scratch .,
     ],
 
-    # Same credential carve-outs as `reasonable`: these are present in
-    # `xdg-config` (read above) but the contents are OAuth tokens and
-    # session secrets the agent should never see, even read-only.
-    # exarch's and synod's own credential files are denied in
-    # composition (`policy::for_invocation`), not here.
-    deny: [
-      `xdg-config gh,      # gh CLI — hosts.yml has the GitHub OAuth token
-      `xdg-config op,      # 1Password CLI session
-      `xdg-config gcloud,  # Google Cloud SDK OAuth
-    ],
-  ],
-
-  # Exec mirrors `reasonable` — the agent has the same toolset.  No
-  # write capability means `rm`, `mv`, `cp`, `mkdir`, `touch`,
-  # `truncate` and friends are still admitted as commands but fail at
-  # the fs guard when their target lies under `cwd .`.  This is
-  # intentional: the agent can attempt the action and observe the
-  # denial, rather than having "tool not found" surprise.
-  exec: [
-    allow: [
+    # `run` mirrors `reasonable` — the agent has the same toolset.  No
+    # write capability means `rm`, `mv`, `cp`, `mkdir`, `touch`,
+    # `truncate` and friends are still admitted as commands but fail at
+    # the file guard when their target lies under `cwd .`.  This is
+    # intentional: the agent can attempt the action and observe the
+    # denial, rather than having "tool not found" surprise.
+    run: [
       `dir `xdg-bin .,
       `dir `system,    # the platform's tool roots (table: core/src/authority/grant/toolchains.rs)
       `dir `homebrew,  # the Homebrew prefixes present (same table)
@@ -148,7 +133,7 @@ return [
       # Version control.  `git` is admitted; review work needs
       # `git log`, `git diff`, `git show`.  Writes go to scratch only,
       # so `git commit` (which writes objects into `cwd .`'s `.git`) fails by
-      # fs guard — the agent can read history but not rewrite it.  See
+      # file guard — the agent can read history but not rewrite it.  See
       # `reasonable` for the credential-helper analysis.
       `name git,
       `name gh,
@@ -195,7 +180,19 @@ return [
       `name lsof,
       `name pgrep,
     ],
-    deny: [
+  ],
+  deny: [
+    # Same credential carve-outs as `reasonable`: these are present in
+    # `xdg-config` (read above) but the contents are OAuth tokens and
+    # session secrets the agent should never see, even read-only.
+    # exarch's and synod's own credential files are denied in
+    # composition (`policy::for_invocation`), not here.
+    read: [
+      `xdg-config gh,      # gh CLI — hosts.yml has the GitHub OAuth token
+      `xdg-config op,      # 1Password CLI session
+      `xdg-config gcloud,  # Google Cloud SDK OAuth
+    ],
+    run: [
       # Scratch is this profile's only writable directory, and a dir that is
       # both writable and runnable makes the name denies below advisory: a
       # copy of `bash` under another name escapes them.
@@ -213,5 +210,6 @@ return [
       `name powershell,
       `name pwsh,
     ],
+    gpu: [`any],  # no GPU; `reasonable` and `dangerous` leave it on
   ],
 ]

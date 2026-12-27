@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt as _;
 
 /// `body` under a grant that writes in the working directory alone.
 fn confined(body: &str) -> String {
-    format!("grant [fs: [read: [`absolute '/'], write: [`cwd .]]] {{ {body} }}")
+    format!("grant [allow: [read: [`absolute '/'], write: [`cwd .]]] {{ {body} }}")
 }
 
 /// Save what a program holds: the device of each standard stream that is a
@@ -533,7 +533,7 @@ fn a_line_that_no_command_read_refuses_the_next_once() {
         ),
         (
             format!(
-                "grant [fs: [read: [`absolute '/'], write: [`cwd .], deny: [`absolute /dev/tty]]] {{ {waits} }}"
+                "grant [allow: [read: [`absolute '/'], write: [`cwd .]], deny: [read: [`absolute /dev/tty]]] {{ {waits} }}"
             ),
             "mkdir lost\r",
             true,

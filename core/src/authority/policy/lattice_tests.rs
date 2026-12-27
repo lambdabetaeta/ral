@@ -2,9 +2,10 @@
 
 use super::exec::tests::Rng;
 use super::exec::{ExecRules, Subject};
+use super::fs::FsAllow;
 use super::*;
-use crate::authority::grant::freeze::GrantResolver;
-use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
+use crate::authority::grant::value::{Grant, Item, Side, Target, Whole, listed};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::path::{self, Excluded, GrantSpelling, Trace};
@@ -34,21 +35,44 @@ fn name(s: &str) -> Target {
 
 fn exec_of(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
     Grant {
-        exec: Some(ExecTable { allow, deny }),
-        ..Grant::default()
+        allow: Side {
+            run: listed(allow),
+            ..Side::default()
+        },
+        deny: Side {
+            run: listed(deny),
+            ..Side::default()
+        },
     }
 }
 
-fn fs_of(fs: FsTable) -> Grant {
+/// A grant of files: `read` and `write` allowed, `deny` excluded from both.
+fn files(read: Vec<WrittenPath>, write: Vec<WrittenPath>, deny: Vec<WrittenPath>) -> Grant {
     Grant {
-        fs: Some(fs),
-        ..Grant::default()
+        allow: Side {
+            read: listed(read),
+            write: listed(write),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny),
+            ..Side::default()
+        },
     }
+}
+
+/// `grant`, its programs `any` beside what it lists.
+fn with_every(mut grant: Grant) -> Grant {
+    grant.allow.run.get_or_insert_default().push(Item::Any);
+    grant
 }
 
 fn shell_of(verbs: &[ShellVerb]) -> Grant {
     Grant {
-        shell: Some(verbs.iter().copied().collect()),
+        allow: Side {
+            shell: listed(verbs.iter().copied()),
+            ..Side::default()
+        },
         ..Grant::default()
     }
 }
@@ -73,7 +97,7 @@ fn test_ctx(home: &str) -> GrantResolver {
     GrantResolver::at(EnvVars::from_pairs([("HOME", home)]).unwrap(), cwd.unwrap())
 }
 
-fn decode(entries: Vec<(&str, Value)>) -> Result<super::Grant<Resolved>, Error> {
+fn decode(entries: Vec<(&str, Value)>) -> Result<Layer, Error> {
     decode_capability_map(&map(entries), "test", &test_ctx("/h"))
 }
 
@@ -83,13 +107,13 @@ fn decode(entries: Vec<(&str, Value)>) -> Result<super::Grant<Resolved>, Error> 
 fn a_grant_value_refuses_what_a_grant_cannot_say() {
     let fs_read = |tag, payload| {
         let read = Value::list(vec![tagged(tag, payload)]);
-        ("fs", map(vec![("read", read)]))
+        ("allow", map(vec![("read", read)]))
     };
     let number = || Value::list(vec![Value::int(5)]);
     for (entry, needles) in [
         (("detach", Value::bool(false)), &["detach"][..]),
         (
-            ("exec", map(vec![("every", Value::bool(true))])),
+            ("allow", map(vec![("every", Value::bool(true))])),
             &["every"],
         ),
         (
@@ -99,8 +123,14 @@ fn a_grant_value_refuses_what_a_grant_cannot_say() {
         (fs_read("absolute", "proj"), &["proj", "`` `cwd proj ``"]),
         (fs_read("absolute", "./a"), &["./a"]),
         (fs_read("absolute", "../b"), &["../b"]),
-        (("editor", number()), &["expected one of the tags"]),
-        (("shell", number()), &["expected one of the tags"]),
+        (
+            ("allow", map(vec![("editor", number())])),
+            &["expected one of the tags"],
+        ),
+        (
+            ("allow", map(vec![("shell", number())])),
+            &["expected one of the tags"],
+        ),
     ] {
         let report = decode(vec![entry]).unwrap_err().plain();
         for needle in needles {
@@ -131,15 +161,17 @@ fn decode_rewrites_places_to_concrete_paths() {
     ]
     .map(|(tag, payload)| tagged(tag, payload));
     let layer = crate::host::test_support::with_vars_cleared(&overrides, || {
-        decode(vec![
-            ("exec", map(vec![("allow", Value::list(vec![bin]))])),
-            ("fs", map(vec![("read", Value::list(reads.into()))])),
-        ])
+        let allow = map(vec![
+            ("run", Value::list(vec![bin])),
+            ("read", Value::list(reads.into())),
+        ]);
+        decode(vec![("allow", allow)])
     })
     .unwrap();
-    let ExecTable { allow, .. } = layer.written().grant.exec.unwrap();
-    assert_eq!(allow, [Target::Dir(absolute("/h/.local/bin"))]);
-    let reads: Vec<_> = (layer.fs().unwrap().allows(FsOp::Read))
+    let bin_dir = Target::Dir(absolute("/h/.local/bin"));
+    assert_eq!(layer.written().allow.run, listed([bin_dir]));
+    let reads: Vec<_> = (layer.files.allows(FsOp::Read))
+        .filter_map(FsAllow::stated)
         .map(|prefix| prefix.written.as_str())
         .collect();
     assert_eq!(
@@ -160,9 +192,9 @@ fn decode_rewrites_places_to_concrete_paths() {
 fn two_spellings_of_one_place_are_one_exec_key() {
     let absolute = Tree::nowhere().at("/tools/x");
     let keys = [tagged("cwd", "tools/x"), tagged("absolute", &absolute)];
-    let exec = map(vec![("allow", Value::list(keys.into()))]);
-    let layer = decode(vec![("exec", exec)]).unwrap();
-    assert_eq!(layer.exec().unwrap().0.allows().count(), 1, "{layer:?}");
+    let run = map(vec![("run", Value::list(keys.into()))]);
+    let layer = decode(vec![("allow", run)]).unwrap();
+    assert_eq!(layer.run.0.allows().count(), 1, "{layer:?}");
 }
 
 /// The root spelling is the allowance everywhere on every host, made with no
@@ -171,19 +203,20 @@ fn two_spellings_of_one_place_are_one_exec_key() {
 fn the_root_key_resolves_with_no_walk() {
     use crate::test_access::walk_steps;
     let ctx = test_ctx("/h");
-    let fs = |list: &str| {
+    let on = |side: &str| {
         let root = Value::list(vec![tagged("absolute", "/")]);
-        let fs = map(vec![("fs", map(vec![(list, root)]))]);
-        decode_capability_map(&fs, "test", &ctx)
+        let value = map(vec![(side, map(vec![("read", root)]))]);
+        decode_capability_map(&value, "test", &ctx)
     };
     let before = walk_steps();
-    let read = fs("read").unwrap();
+    let read = on("allow").unwrap();
     assert_eq!(walk_steps(), before);
-    let reads: Vec<_> = (read.fs().unwrap().allows(FsOp::Read))
+    let reads: Vec<_> = (read.files.allows(FsOp::Read))
+        .filter_map(FsAllow::stated)
         .map(|prefix| &prefix.real)
         .collect();
     assert_eq!(reads, [&Extent::default()]);
-    assert!(fs("deny").is_err());
+    assert!(on("deny").is_err());
     #[cfg(unix)]
     {
         drop(test_helper::located("/"));
@@ -193,34 +226,26 @@ fn the_root_key_resolves_with_no_walk() {
 
 // ── Activation ────────────────────────────────────────────────────────────
 
-/// Activation reads denotations: a layer whose every axis denotes `t`
+/// Activation reads denotations: a layer whose every subject denotes `t`
 /// restricts nothing.
 #[test]
 fn a_layer_restricts_unless_every_axis_denotes_top() {
-    let root = || super::Grant::<Resolved>::root();
-    let extending = |grant| root().extend(Extension::of(layer(grant)));
-    let writes_root = |deny| {
-        fs_of(FsTable {
-            write: vec![absolute("/")],
-            deny,
-            ..FsTable::default()
-        })
+    let root = || Layer::root();
+    let extending = |grant: Grant| {
+        let extension = grant.resolve_extension("test", &test_ctx("/h"));
+        root().extend(extension.unwrap())
     };
+    let writes_root = |deny| files(vec![], vec![absolute("/")], deny);
     let bad = || Target::Dir(absolute(at("/bad")));
-    let verbs = Grant {
-        editor: Some(EditorVerb::VARIANTS.iter().copied().collect()),
-        ..shell_of(ShellVerb::VARIANTS)
-    };
+    let mut verbs = shell_of(ShellVerb::VARIANTS);
+    verbs.allow.editor = listed(EditorVerb::VARIANTS.iter().copied());
     for neutral in [
         root(),
         layer(verbs),
         layer(writes_root(vec![])),
-        layer(exec_of(vec![name("git")], vec![])).with_every(),
+        layer(with_every(exec_of(vec![name("git")], vec![]))),
         extending(exec_of(vec![name("git")], vec![])),
-        extending(fs_of(FsTable {
-            read: vec![absolute(at("/work"))],
-            ..FsTable::default()
-        })),
+        extending(files(vec![absolute(at("/work"))], vec![], vec![])),
     ] {
         assert!(!neutral.is_restrictive(), "{neutral:?}");
         let stack = test_helper::stack([neutral]);
@@ -231,14 +256,20 @@ fn a_layer_restricts_unless_every_axis_denotes_top() {
         layer(shell_of(&[ShellVerb::Chdir])),
         layer(writes_root(vec![absolute(at("/bad"))])),
         layer(exec_of(vec![], vec![])),
-        layer(exec_of(vec![], vec![bad()])).with_every(),
+        layer(with_every(exec_of(vec![], vec![bad()]))),
         extending(exec_of(vec![], vec![bad()])),
         layer(Grant {
-            net: Some(Net::Offline),
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         }),
         layer(Grant {
-            gpu: Some(Gpu::Withheld),
+            deny: Side {
+                gpu: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         }),
     ] {
@@ -247,18 +278,17 @@ fn a_layer_restricts_unless_every_axis_denotes_top() {
     }
 }
 
-/// `deny_all`, resolved as any grant is, withholds every axis.
 #[test]
-fn deny_all_withholds_every_verb() {
-    let nothing = Grant::deny_all().resolve("test", &test_ctx("/h")).unwrap();
-    assert_eq!(nothing.exec(), Some(&ExecRules::default()));
-    assert_eq!(nothing.fs(), Some(&FsLayer::default()));
+fn the_default_layer_withholds_every_verb() {
+    let nothing = Layer::default();
+    assert_eq!(nothing.run, ExecRules::default());
+    assert_eq!(nothing.files, FsLayer::default());
     let stack = test_helper::stack([nothing]);
     for flag in every_flag() {
         assert!(!stack.permits(flag), "{}", flag.key());
     }
-    assert_eq!(stack.net(), Some(Net::Offline));
-    assert_eq!(stack.gpu(), Some(Gpu::Withheld));
+    assert!(stack.offline());
+    assert!(stack.gpu_withheld());
 }
 
 /// Absence is not denial: only a verb set that omits `detach` withholds it,
@@ -267,7 +297,7 @@ fn deny_all_withholds_every_verb() {
 fn detach_is_permitted_until_some_layer_withholds_it() {
     let mut stack = GrantStack::root();
     for (grant, permitted) in [
-        (fs_of(FsTable::default()), true),
+        (files(vec![], vec![], vec![]), true),
         (shell_of(&[ShellVerb::Chdir]), false),
         (shell_of(ShellVerb::VARIANTS), false),
     ] {
@@ -285,10 +315,8 @@ fn a_root_reached_through_a_symlink_denotes_top() {
     std::os::unix::fs::symlink("/", tmp.path().join("root-alias")).unwrap();
     std::fs::create_dir(tmp.path().join("work")).unwrap();
     for (dir, top) in [("root-alias", true), ("work", false)] {
-        let writing = layer(fs_of(FsTable {
-            write: vec![absolute(tmp.path().join(dir))],
-            ..FsTable::default()
-        }));
+        let written = vec![absolute(tmp.path().join(dir))];
+        let writing = layer(files(vec![], written, vec![]));
         assert_eq!(test_helper::stack([writing]).fs_is_top(), top, "{dir}");
     }
 }
@@ -359,49 +387,46 @@ impl Universe {
     }
 
     /// Keys drawn as allowed, excluded, or both; allowed twice as often.
-    fn exec(&self, rng: &mut Rng) -> Option<ExecTable> {
+    fn programs(&self, rng: &mut Rng) -> Option<[Vec<Target>; 2]> {
         let dirs = self.dirs.iter().map(|d| (3, Target::Dir(absolute(d))));
         let files = (self.files.iter()).map(|(f, _)| (4, Target::File(absolute(f))));
         let names = ["x", "ls", "cat"].map(|n| (3, name(n)));
-        let mut table = ExecTable::default();
+        let [mut allow, mut deny] = [Vec::new(), Vec::new()];
         for (rarity, key) in dirs.chain(files).chain(names) {
             if one_in(rng, rarity) {
                 let said = rng.below(4);
                 if said != 0 {
-                    table.allow.push(key.clone());
+                    allow.push(key.clone());
                 }
                 if said < 2 {
-                    table.deny.push(key);
+                    deny.push(key);
                 }
             }
         }
-        (!one_in(rng, 3)).then_some(table)
+        (!one_in(rng, 3)).then_some([allow, deny])
     }
 
-    fn fs(&self, rng: &mut Rng) -> Option<FsTable> {
+    fn places(&self, rng: &mut Rng) -> Option<Grant> {
         let mut pick = |rarity| {
             let dirs = self.dirs.iter().filter(|_| one_in(rng, rarity));
             dirs.map(absolute).collect::<Vec<_>>()
         };
-        let table = FsTable {
-            read: pick(3),
-            write: pick(3),
-            deny: pick(5),
-        };
-        (!one_in(rng, 3)).then_some(table)
+        let grant = files(pick(3), pick(3), pick(5));
+        (!one_in(rng, 3)).then_some(grant)
     }
 
-    fn grant(&self, rng: &mut Rng) -> super::Grant<Resolved> {
-        let grant = layer(Grant {
-            exec: self.exec(rng),
-            fs: self.fs(rng),
-            ..Grant::default()
-        });
-        if grant.fs.is_some() {
-            grant.extend(self.writes_denied(rng))
-        } else {
+    fn written(&self, rng: &mut Rng) -> Grant {
+        let programs = self.programs(rng);
+        let mut grant = self.places(rng).map_or_else(Grant::default, |mut grant| {
+            let names = self.dirs.iter().chain(self.files.iter().map(|(f, _)| f));
+            grant.deny.write = listed(names.filter(|_| one_in(rng, 6)).map(absolute));
             grant
+        });
+        if let Some([allow, deny]) = programs {
+            grant.allow.run = listed(allow);
+            grant.deny.run = listed(deny);
         }
+        grant
     }
 
     /// Some directories and files denied for writing alone.
@@ -415,12 +440,12 @@ impl Universe {
     }
 
     /// A layer, one time in four beside every program.
-    fn layer(&self, rng: &mut Rng) -> super::Grant<Resolved> {
-        let layer = self.grant(rng);
-        if layer.exec.is_some() && one_in(rng, 4) {
-            layer.with_every()
+    fn layer(&self, rng: &mut Rng) -> Layer {
+        let grant = self.written(rng);
+        if grant.allow.run.is_some() && one_in(rng, 4) {
+            layer(with_every(grant))
         } else {
-            layer
+            layer(grant)
         }
     }
 
@@ -434,17 +459,15 @@ fn one_in(rng: &mut Rng, n: usize) -> bool {
 }
 
 fn runs(stack: &GrantStack, subject: Subject<'_>) -> Evidence {
-    rules(stack.layers()).map_or(Evidence::ALLOW, |r| r.0.evidence(subject))
+    rules(stack).0.evidence(subject)
 }
 
 /// The evidence `layer` gives of running, reading and writing `access`; an
 /// omitted axis is `t`.
-fn judged(layer: &super::Grant<Resolved>, access: &Trace) -> [Evidence; 3] {
+fn judged(layer: &Layer, access: &Trace) -> [Evidence; 3] {
     let stack = test_helper::stack([layer.clone()]);
     let subject = path::Subject::Access(access);
-    let fs = |op| {
-        region(&stack, op, &Baseline::default()).map_or(Evidence::ALLOW, |r| r.evidence(subject))
-    };
+    let fs = |op| region(&stack, op, &Baseline::default()).evidence(subject);
     [
         runs(&stack, Subject::Program(subject)),
         fs(FsOp::Read),
@@ -460,14 +483,13 @@ fn judged(layer: &super::Grant<Resolved>, access: &Trace) -> [Evidence; 3] {
 fn an_extension_joins_the_evidence_of_every_judgment() {
     let (u, mut rng) = (Universe::lay(), Rng(0x1357_9bdf_2468_ace0));
     for _ in 0..ROUNDS {
-        let (base, extension) = (u.layer(&mut rng), u.grant(&mut rng));
-        // An axis an extension omits states nothing.
-        let stated = super::Grant::<Resolved> {
-            exec: Some(extension.exec.clone().unwrap_or_default()),
-            fs: Some(extension.fs.clone().unwrap_or_default()),
-            ..extension.clone()
-        };
-        let extended = (base.clone()).extend(Extension::of(extension.clone()));
+        let (base, extension) = (u.layer(&mut rng), u.written(&mut rng));
+        let resolved = extension
+            .resolve_extension("test", &test_ctx("/h"))
+            .unwrap();
+        // A subject an extension omits states nothing.
+        let stated = Layer::default().extend(resolved.clone());
+        let extended = base.clone().extend(resolved);
         for (f, access) in &u.files {
             let [b, s] = [&base, &stated].map(|layer| judged(layer, access));
             let joined = [0, 1, 2].map(|judgment| b[judgment].join(s[judgment]));
@@ -482,31 +504,48 @@ fn an_extension_joins_the_evidence_of_every_judgment() {
 
 #[test]
 fn an_extension_unions_verbs_and_keeps_either_veto() {
-    fn verbs<V: VariantArray + Ord + Copy>(rng: &mut Rng) -> Option<BTreeSet<V>> {
-        let listed = V::VARIANTS.iter().copied().filter(|_| one_in(rng, 2));
-        let listed = listed.collect();
-        (!one_in(rng, 3)).then_some(listed)
+    fn verbs<V: VariantArray + Copy>(rng: &mut Rng) -> Option<Vec<Item<V>>> {
+        let some: Vec<V> = (V::VARIANTS.iter().copied())
+            .filter(|_| one_in(rng, 2))
+            .collect();
+        (!one_in(rng, 3)).then(|| some.into_iter().map(Item::One).collect())
+    }
+    fn names<V: Copy + PartialEq>(list: Option<&[Item<V>]>, v: V) -> bool {
+        (list.unwrap_or_default().iter()).any(|item| matches!(item, Item::One(w) if *w == v))
     }
     let mut rng = Rng(0x2468_ace0_1357_9bdf);
     for _ in 0..ROUNDS {
         let [base, extension] = [(); 2].map(|()| Grant {
-            shell: verbs(&mut rng),
-            editor: verbs(&mut rng),
-            net: one_in(&mut rng, 2).then_some(Net::Offline),
-            gpu: one_in(&mut rng, 2).then_some(Gpu::Withheld),
-            ..Grant::default()
+            allow: Side {
+                shell: verbs(&mut rng),
+                editor: verbs(&mut rng),
+                ..Side::default()
+            },
+            deny: Side {
+                net: one_in(&mut rng, 2).then(|| vec![Whole::Any]),
+                gpu: one_in(&mut rng, 2).then(|| vec![Whole::Any]),
+                ..Side::default()
+            },
         });
-        let extended = layer(base.clone()).extend(Extension::of(layer(extension.clone())));
+        let resolved = extension
+            .resolve_extension("test", &test_ctx("/h"))
+            .unwrap();
+        let extended = layer(base.clone()).extend(resolved);
         let [b, e] = [layer(base.clone()), extended].map(|l| test_helper::stack([l]));
         for flag in every_flag() {
             let listed = match flag {
-                Flag::Editor(v) => extension.editor.as_ref().is_some_and(|s| s.contains(&v)),
-                Flag::Shell(v) => extension.shell.as_ref().is_some_and(|s| s.contains(&v)),
+                Flag::Editor(v) => names(extension.allow.editor.as_deref(), v),
+                Flag::Shell(v) => names(extension.allow.shell.as_deref(), v),
             };
             assert_eq!(e.permits(flag), b.permits(flag) || listed, "{flag:?}");
         }
-        assert_eq!(e.net(), base.net.or(extension.net));
-        assert_eq!(e.gpu(), base.gpu.or(extension.gpu));
+        let [net, gpu] = [
+            (&base.deny.net, &extension.deny.net),
+            (&base.deny.gpu, &extension.deny.gpu),
+        ]
+        .map(|(b, e)| b.is_some() || e.is_some());
+        assert_eq!(e.offline(), net);
+        assert_eq!(e.gpu_withheld(), gpu);
     }
 }
 
@@ -518,12 +557,12 @@ fn a_write_denial_takes_writing_alone() {
     let mut taken = 0;
     for _ in 0..ROUNDS {
         let base = u.layer(&mut rng);
-        if base.fs.is_none() {
+        if base.files.is_any() {
             continue;
         }
         let denied = u.writes_denied(&mut rng);
         let denying = base.clone().extend(denied.clone());
-        let alone = super::Grant::<Resolved>::root().extend(denied);
+        let alone = Layer::root().extend(denied);
         for (f, access) in &u.files {
             let [before, after] = [&base, &denying].map(|layer| judged(layer, access));
             assert_eq!(after[..2], before[..2], "{f}\n{denying:?}");
@@ -552,7 +591,7 @@ fn a_stack_reads_what_it_runs_and_what_it_writes() {
         let reads = region(&stack, FsOp::Read, &baseline);
         for (f, access) in &u.files {
             let subject = path::Subject::Access(access);
-            let readable = (reads.as_ref()).is_none_or(|r| r.evidence(subject).permits());
+            let readable = reads.evidence(subject).permits();
             let read = stack.read(&baseline, access);
             assert_eq!(read.is_ok(), readable, "{f}\nstack = {stack:?}");
             if let Err(Withheld::Excluded { scope, matched_by }) = read {
@@ -626,7 +665,7 @@ fn peers_mean_the_meet_of_each_alone() {
         let beneath = u.stack(&mut rng);
         let [a, b, c] = [(); 3].map(|()| u.layer(&mut rng));
         let later = one_in(&mut rng, 2).then(|| u.layer(&mut rng));
-        let under = |peers: &[&super::Grant<Resolved>]| {
+        let under = |peers: &[&Layer]| {
             let mut stack = beneath.clone();
             stack.push_peers(peers.iter().copied().cloned().collect());
             let ceiling = stack.clone();
@@ -674,13 +713,11 @@ fn a_bundled_tool_reads_ral_s_binary() {
         stack.admit(&baseline, Program::Tool("ls")).is_ok()
     };
     let excluding = |deny: &[&Path]| {
-        fs_of(FsTable {
-            read: vec![absolute("/")],
-            deny: deny.iter().map(absolute).collect(),
-            ..FsTable::default()
-        })
+        let denied = deny.iter().map(absolute).collect();
+        files(vec![absolute("/")], vec![], denied)
     };
-    assert!(admits(fs_of(FsTable::default())), "ral is merely not read");
+    let no_files = files(vec![], vec![], vec![]);
+    assert!(admits(no_files), "ral is merely not read");
     assert!(!admits(excluding(&[folder])));
     let beside = tempfile::tempdir_in(folder).unwrap();
     let link = beside.path().join("ral-linked");
@@ -704,10 +741,8 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
     let prog = Tree::lay(tmp.path(), ["/opt/t"]).path("/opt/t");
     let everywhere = exec_of(vec![Target::Dir(absolute("/"))], vec![]);
     let baseline = Baseline::default();
-    let reads_nothing = Grant {
-        fs: Some(FsTable::default()),
-        ..everywhere.clone()
-    };
+    let mut reads_nothing = everywhere.clone();
+    reads_nothing.allow.read = listed([]);
     for grant in [everywhere, reads_nothing] {
         let stack = test_helper::stack([layer(grant)]);
         assert!(stack.admit(&baseline, file(&prog)).is_ok());
@@ -719,6 +754,8 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
 
 mod datum {
     use super::super::exec::{ExecAllow, ExecDeny, Veto};
+    use super::super::fs::FsAllow;
+    use super::super::lattice::Powers;
     use super::*;
     use crate::data::FOValue;
     use crate::data::datum::{Datum, record_map, tag};
@@ -734,10 +771,10 @@ mod datum {
         GrantPath::<Excluded>::walk(GrantSpelling::from_path(p).unwrap()).unwrap()
     }
 
-    fn with_fs(fs: FsLayer) -> super::super::Grant<Resolved> {
-        super::super::Grant::<Resolved> {
-            fs: Some(fs),
-            ..super::super::Grant::<Resolved>::root()
+    fn with_fs(fs: FsLayer) -> Layer {
+        Layer {
+            files: fs,
+            ..Layer::root()
         }
     }
 
@@ -745,7 +782,7 @@ mod datum {
     /// still narrows.
     #[test]
     fn a_stack_received_with_no_peers_at_a_depth_keeps_the_layers_above() {
-        let nothing = with_fs(FsLayer::new([], [], []));
+        let nothing = with_fs(FsLayer::new([], [], [], []));
         let wire = vec![vec![vec![], vec![nothing.clone()]], vec![vec![]]].encode();
         let received = GrantStack::decode(&wire).unwrap();
         assert_eq!(received, GrantStack::of_chain(vec![vec![nothing]]));
@@ -758,32 +795,52 @@ mod datum {
     fn a_fresh_sessions_ceiling_round_trips() {
         let (read, both) = (allowing(&at("/read-only")), allowing(&at("/both")));
         let secret = excluding(&at("/both/secret"));
-        let mut populated = GrantStack::of_chain(vec![vec![super::super::Grant::<Resolved> {
-            exec: Some(ExecRules::new(
-                [
-                    ExecAllow::Any,
-                    ExecAllow::Tool("cat".into()),
-                    ExecAllow::Dir(both.clone()),
-                ],
-                [
-                    ExecDeny::Name(Veto::of("Git")),
-                    ExecDeny::File(secret.clone()),
-                ],
-            )),
-            editor: Some([EditorVerb::Read].into()),
-            shell: Some([ShellVerb::Chdir].into()),
-            ..with_fs(
-                FsLayer::new([read, both.clone()], [both], [secret])
-                    .join(FsLayer::denying_writes([excluding(&at("/both/kept"))])),
-            )
+        let programs = ExecRules::new(
+            [
+                ExecAllow::Any,
+                ExecAllow::Tool("cat".into()),
+                ExecAllow::Dir(both.clone()),
+            ],
+            [
+                ExecDeny::Name(Veto::of("Git")),
+                ExecDeny::File(secret.clone()),
+            ],
+        );
+        let held = [
+            Power::Net,
+            Power::Gpu,
+            Power::Verb(Flag::Editor(EditorVerb::Read)),
+            Power::Verb(Flag::Shell(ShellVerb::Chdir)),
+        ];
+        let places = FsLayer::new(
+            [read, both.clone()].map(FsAllow::Prefix),
+            [FsAllow::Prefix(both)],
+            [secret],
+            [excluding(&at("/both/kept"))],
+        );
+        let mut populated = GrantStack::of_chain(vec![vec![Layer {
+            run: programs,
+            powers: Powers::new(held, []),
+            ..with_fs(places)
         }]]);
-        let peers = ["/a", "/b"].map(|p| with_fs(FsLayer::new([allowing(&at(p))], [], [])));
+        let peers = ["/a", "/b"].map(|p| {
+            with_fs(FsLayer::new(
+                [FsAllow::Prefix(allowing(&at(p)))],
+                [],
+                [],
+                [],
+            ))
+        });
         populated.push_peers(peers.into());
-        let offline = GrantStack::of_chain(vec![vec![super::super::Grant::<Resolved> {
-            net: Some(Net::Offline),
-            gpu: Some(Gpu::Withheld),
-            ..super::super::Grant::<Resolved>::root()
-        }]]);
+        let withheld = Grant {
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                gpu: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        let offline = GrantStack::of_chain(vec![vec![layer(withheld)]]);
         let cwd = crate::path::EnginePath::Host(std::env::temp_dir());
         let session = crate::protocol::FreshSession {
             ceiling: populated.meet(offline),
@@ -791,7 +848,7 @@ mod datum {
         };
         round_trip(&session);
         let json = String::from_utf8(crate::data::json::to_datum_vec(session)).unwrap();
-        for word in [r#""offline""#, r#""withheld""#, r#""chdir""#] {
+        for word in [r#""net""#, r#""gpu""#, r#""chdir""#] {
             assert!(json.contains(word), "{word}: {json}");
         }
     }
@@ -836,11 +893,12 @@ mod datum {
     #[test]
     fn a_prefix_both_read_and_written_is_written() {
         let prefix = allowing(&at("/work"));
-        let listed = || vec![prefix.clone()].encode();
+        let listed = || vec![FsAllow::Prefix(prefix.clone())].encode();
         let both = FsLayer::decode(&fs_wire(listed(), listed(), none())).unwrap();
-        let written = FsLayer::new([], [prefix.clone()], []);
+        let written = FsLayer::new([], [FsAllow::Prefix(prefix.clone())], [], []);
         assert_eq!(both.written(), written.written());
-        assert_eq!(both.allows(FsOp::Write).collect::<Vec<_>>(), [&prefix]);
+        let allowed = both.allows(FsOp::Write).collect::<Vec<_>>();
+        assert_eq!(allowed, [&FsAllow::Prefix(prefix)]);
     }
 
     /// A malformed fs axis is refused where it is malformed.
@@ -870,10 +928,15 @@ mod datum {
         type Case = (FOValue, Vec<Projection>, fn(&DecodeCause) -> bool);
         let cases: [Case; 3] = [
             (
-                fs_wire(none(), vec![relative].encode(), none()),
+                fs_wire(
+                    none(),
+                    vec![tag("prefix", Some(relative.encode()))].encode(),
+                    none(),
+                ),
                 vec![
                     field("write"),
                     index(0),
+                    Projection::Payload("prefix".into()),
                     field("real"),
                     field("position"),
                     Projection::Payload("some".into()),
@@ -892,9 +955,9 @@ mod datum {
             ),
         ];
         for (wire, within, cause) in cases {
-            let wire = vec![vec![vec![record_map(vec![("fs".into(), wire)])]]].encode();
+            let wire = vec![vec![vec![record_map(vec![("files".into(), wire)])]]].encode();
             let failure = GrantStack::decode(&wire).unwrap_err();
-            let path = [index(0), index(0), index(0), field("fs")]
+            let path = [index(0), index(0), index(0), field("files")]
                 .into_iter()
                 .chain(within);
             assert_eq!(failure.path, path.collect::<Vec<_>>());

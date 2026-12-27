@@ -914,7 +914,7 @@ mod tests {
     #[test]
     fn a_vocabulary_refines_a_clash_at_its_declared_depth() {
         use crate::fact::Vocabulary::{DirTarget, ExecTarget};
-        let grant = |allow: &str| format!("grant [exec: [allow: {allow}]] {{ return 1 }}");
+        let grant = |allow: &str| format!("grant [allow: [run: {allow}]] {{ return 1 }}");
         let within = |x: &str, body: String| format!("let f = {{ |{x}| {body} }}");
         let cyclic = |rhs: &str| {
             let y = format!("let y = if true {{ return $x }} else {{ return {rhs} }}");

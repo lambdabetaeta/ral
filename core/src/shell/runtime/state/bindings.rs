@@ -274,7 +274,7 @@ mod tests {
              let even = {{ |n| if $[$n == 0] {{ return true }} else {{ odd $[$n - 1] }} }}\n\
              let odd = {{ |n| if $[$n == 0] {{ return false }} else {{ even $[$n - 1] }} }}\n\
              let imported = use '{}'\n\
-             grant [exec: [allow: []]] {{ let local = 1 }}",
+             grant [allow: [run: []]] {{ let local = 1 }}",
             module.display()
         );
         top_level(&mut shell, &source).unwrap();

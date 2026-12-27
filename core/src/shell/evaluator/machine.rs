@@ -1329,7 +1329,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_argless_path_head_that_is_no_program_offers_itself_as_text() {
-        use crate::authority::grant::value::{ExecTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("plain");
         std::fs::write(&file, "").unwrap();
@@ -1341,7 +1341,10 @@ mod tests {
                         .dynamic_env
                         .grants
                         .push(crate::test_helper::layer(Grant {
-                            exec: Some(ExecTable::default()),
+                            allow: Side {
+                                run: listed([]),
+                                ..Side::default()
+                            },
                             ..Grant::default()
                         }));
                 }

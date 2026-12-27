@@ -298,7 +298,7 @@ impl GrantSpelling {
     /// keeping OS namespace heads (`\\?\`, `\\.\`) as frozen. Unlike
     /// [`Self::shown`], it never simplifies a head.
     ///
-    /// [`Datum`] carries the native surface on the wire for `Grant<Resolved>`;
+    /// [`Datum`] carries the native surface on the wire for `Layer`;
     /// this is the spelling a person reads and writes.
     pub(crate) fn slashed(&self) -> Cow<'_, str> {
         show::fold_for(&self.surface, PathRules::HOST)

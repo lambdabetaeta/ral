@@ -1,6 +1,6 @@
 //! Live enforcement requires a successful confined launch and a control.
 
-use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::grant::value::{Grant, Side, listed};
 use crate::authority::policy::GrantStack;
 use crate::fact::ExitCode as _;
 use crate::protocol::Run;
@@ -123,10 +123,10 @@ pub fn confinement() -> Result<Confining, Unconfined> {
             const MARKER: &str = "ral-confinement-probe";
             let dir = tempfile::tempdir().expect("create a confinement probe directory");
             let grant = Grant {
-                fs: Some(FsTable {
-                    read: vec![super::absolute(dir.path())],
-                    ..FsTable::default()
-                }),
+                allow: Side {
+                    read: listed([super::absolute(dir.path())]),
+                    ..Side::default()
+                },
                 ..Grant::default()
             };
             #[cfg(not(windows))]

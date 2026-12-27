@@ -1,5 +1,5 @@
 use super::*;
-use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::grant::value::{Grant, Side, listed};
 use crate::fact::Reason;
 use crate::path::utf8;
 use crate::shell::runtime::{Break, CapturePolicy};
@@ -187,12 +187,14 @@ fn a_path_folding_to_the_discard_device_is_the_file_it_walks_to() {
 
     // Under a grant the walk's end is judged.
     let grant = layer(Grant {
-        fs: Some(FsTable {
-            write: vec![absolute(text(&root))],
-            deny: vec![absolute(text(&file))],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            write: listed([absolute(text(&root))]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed([absolute(text(&file))]),
+            ..Side::default()
+        },
     });
     let (result, _) = shell.with_layer(grant, |shell| {
         let spelled = redirects
@@ -225,12 +227,15 @@ fn a_refused_stderr_leaves_stdouts_file_untouched() {
     std::fs::write(&denied, "secret\n").unwrap();
     let written_path = |path: &Path| absolute(text(path));
     let grant = layer(Grant {
-        fs: Some(FsTable {
-            read: vec![written_path(&root)],
-            write: vec![written_path(&root)],
-            deny: vec![written_path(&denied)],
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([written_path(&root)]),
+            write: listed([written_path(&root)]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed([written_path(&denied)]),
+            ..Side::default()
+        },
     });
     let redirects = outputs(
         (WriteMode::Stream, text(&open)),

@@ -157,14 +157,14 @@ fn a_helpers_inherited_bindings_outlive_the_idle_lease_its_own_do_not() {
 
 #[test]
 fn a_root_runs_under_its_launch_grants() {
-    use ral_core::authority::grant::value::{FsTable, Grant};
+    use ral_core::authority::grant::value::{Grant, Side, listed};
     let cwd = ral_core::host::cwd().unwrap();
     let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
-        shell: Some(std::collections::BTreeSet::new()),
-        fs: Some(FsTable {
-            read: vec![absolute(cwd.as_path())],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute(cwd.as_path())]),
+            shell: listed(std::collections::BTreeSet::new()),
+            ..Side::default()
+        },
         ..Grant::default()
     })]);
     let mut session = Agent::for_test_with(TestLaunch {
@@ -206,7 +206,7 @@ fn a_root_runs_under_its_launch_grants() {
 
 #[test]
 fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
-    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use ral_core::authority::grant::value::{Grant, Side, Target, listed};
     use ral_core::path::shown;
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("a");
@@ -220,14 +220,11 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     let a_path = absolute(&a);
     let b_path = absolute(&b);
     let mut grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
-        exec: Some(ExecTable {
-            allow: vec![Target::File(a_path.clone()), Target::File(b_path.clone())],
-            ..ExecTable::default()
-        }),
-        fs: Some(FsTable {
-            read: vec![here.clone()],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([here.clone()]),
+            run: listed([Target::File(a_path.clone()), Target::File(b_path.clone())]),
+            ..Side::default()
+        },
         ..Grant::default()
     })]);
     let parent = Agent::for_test_with(TestLaunch {
@@ -240,9 +237,9 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         Grants::of(&grants)
     );
     let c = format!(
-        "`restrict [exec: [allow: [`absolute '{}']], fs: [read: [`cwd ., `absolute '{}']]]",
-        shown(&a),
-        shown(&b)
+        "`restrict [allow: [read: [`cwd ., `absolute '{}'], run: [`absolute '{}']]]",
+        shown(&b),
+        shown(&a)
     );
     let mut child = marshalled_child(&parent, "child", &c);
     let scratch = parent
@@ -250,16 +247,15 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         .read(None, |t| t.env_var(crate::app::SCRATCH_VAR));
     let printed = PathBuf::from(scratch.unwrap().unwrap()).join("output");
     grants.push(ral_core::test_helper::layer(Grant {
-        exec: Some(ExecTable {
-            allow: vec![Target::File(a_path)],
-            ..ExecTable::default()
-        }),
-        fs: Some(FsTable {
-            read: vec![here, b_path],
-            deny: vec![absolute(printed)],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([here, b_path]),
+            run: listed([Target::File(a_path)]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed([absolute(printed)]),
+            ..Side::default()
+        },
     }));
     assert_eq!(
         child.engine().read(None, |t| t.grants()).unwrap(),
@@ -271,9 +267,12 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
             .contains("child-readable-b")
     );
     assert!(view_text(&mut child, &ungranted).is_err());
-    let grandchild = marshalled_child(&child, "grandchild", "`restrict [shell: []]");
+    let grandchild = marshalled_child(&child, "grandchild", "`restrict [allow: [shell: []]]");
     grants.push(ral_core::test_helper::layer(Grant {
-        shell: Some(std::collections::BTreeSet::new()),
+        allow: Side {
+            shell: listed(std::collections::BTreeSet::new()),
+            ..Side::default()
+        },
         ..Grant::default()
     }));
     assert_eq!(
@@ -287,7 +286,7 @@ fn a_helper_kept_off_the_network_is_offered_no_hosted_search() {
     for (grant, offered) in [
         ("`inherit", true),
         ("`confined", false),
-        ("`restrict [net: `offline]", false),
+        ("`restrict [deny: [net: [`any]]]", false),
     ] {
         let parent = Agent::for_test_with(TestLaunch::new("system")).unwrap();
         assert!(parent.may_search());
@@ -376,7 +375,10 @@ fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
         5,
     );
     assert!(!cd.failed, "{}", cd.text);
-    let grant = format!("`restrict [fs: [read: [`absolute '{}']]]", dir(&files[0]));
+    let grant = format!(
+        "`restrict [allow: [read: [`absolute '{}']]]",
+        dir(&files[0])
+    );
     marshalled_child(parent, "helper", &grant)
 }
 

@@ -257,7 +257,7 @@ fn a_key_on_a_scripts_captured_command_ends_the_script() {
 #[test]
 fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
     let _proof = ral_core::require_confinement!();
-    const JOB: &str = "grant [fs: [read: [`absolute '/']]] { \
+    const JOB: &str = "grant [allow: [read: [`absolute '/']]] { \
         sh -c #'stty -echo; read x; echo got$x >&2; exec sleep 30'# }";
     for (job, key) in [
         (JOB.to_owned(), CTRL_C),
@@ -319,7 +319,7 @@ fn a_confined_command_opens_no_terminal_by_name() {
         let mut session = PtySession::spawn();
         let job = format!("^perl '{}' '{}'", probe.display(), session.name());
         session.send_line(&if confined {
-            format!("grant [fs: [read: [`absolute '/']]] {{ {job} }}")
+            format!("grant [allow: [read: [`absolute '/']]] {{ {job} }}")
         } else {
             job
         });

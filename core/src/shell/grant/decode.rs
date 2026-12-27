@@ -2,11 +2,11 @@
 
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
-use crate::authority::policy::Resolved;
+use crate::authority::policy::Layer;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::error::Error;
-use crate::fact::{InvalidCause, InvalidFailure, Projection, Reason};
+use crate::fact::{InvalidCause, InvalidFailure, Reason};
 use crate::shell::runtime::Value;
 
 /// A written grant read from first-order data.
@@ -15,12 +15,8 @@ use crate::shell::runtime::Value;
 /// An [`Error`] naming where the data is not a grant.
 pub fn read_grant(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
     Grant::decode(value).map_err(|failure| {
-        let context = match failure.path.first() {
-            Some(Projection::Field(axis)) => format!("{err_prefix} {axis}"),
-            _ => err_prefix.to_owned(),
-        };
-        let invalid = InvalidFailure::decoding("grant".into(), failure);
-        Error::new(Reason::Invalid(Box::new(invalid))).with_context(context)
+        let invalid = InvalidFailure::decoding(err_prefix.into(), failure);
+        Error::new(Reason::Invalid(Box::new(invalid)))
     })
 }
 
@@ -43,10 +39,9 @@ pub(crate) fn decode_capability_map(
     value: &Value,
     err_prefix: &str,
     resolver: &GrantResolver,
-) -> Result<Grant<Resolved>, Error> {
-    let data = FOValue::try_from(value).map_err(|opaque| {
-        Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(err_prefix)
-    })?;
+) -> Result<Layer, Error> {
+    let data = FOValue::try_from(value)
+        .map_err(|opaque| Error::invalid(err_prefix, InvalidCause::NonData(opaque)))?;
     read_grant(&data, err_prefix)?.resolve(err_prefix, resolver)
 }
 
@@ -56,8 +51,10 @@ mod tests {
     use super::*;
     use crate::authority::grant::freeze::PathBase;
     use crate::authority::grant::name_rules;
+    use crate::authority::grant::value::listed;
+    use crate::authority::policy::FsAllow;
     #[cfg(unix)]
-    use crate::authority::policy::{Baseline, EditorVerb, ExecDenial, Net, Program, Withheld};
+    use crate::authority::policy::{Baseline, EditorVerb, ExecDenial, Program, Withheld};
     use crate::authority::policy::{
         ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Rule, Veto,
     };
@@ -66,8 +63,6 @@ mod tests {
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
     use crate::typecheck::table::{Form as TableForm, Holds, Table, declared};
-    #[cfg(unix)]
-    use std::collections::BTreeSet;
     use std::path::Path;
     #[cfg(unix)]
     use std::path::PathBuf;
@@ -97,9 +92,9 @@ mod tests {
         Value::list(items.into())
     }
 
-    /// `[axis: [key: [items]]]`
-    fn on<const N: usize>(axis: &str, key: &str, items: [Value; N]) -> Value {
-        rec([(axis, rec([(key, list(items))]))])
+    /// `[side: [key: [items]]]`
+    fn on<const N: usize>(side: &str, key: &str, items: [Value; N]) -> Value {
+        rec([(side, rec([(key, list(items))]))])
     }
 
     fn resolver_at(cwd: &Path, env: &[(&str, &Path)]) -> GrantResolver {
@@ -111,7 +106,7 @@ mod tests {
     }
 
     /// At `/work` with home `/h`, on a drive under Windows.
-    fn decode(value: &Value) -> Result<Grant<Resolved>, Error> {
+    fn decode(value: &Value) -> Result<Layer, Error> {
         let (home, cwd) = if cfg!(windows) {
             (r"C:\h", r"C:\work")
         } else {
@@ -130,7 +125,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn decode_in(root: &Path, value: &Value) -> Result<Grant<Resolved>, Error> {
+    fn decode_in(root: &Path, value: &Value) -> Result<Layer, Error> {
         decode_capability_map(value, "test", &resolver_at(root, &[("HOME", root)]))
     }
 
@@ -154,25 +149,23 @@ mod tests {
     // ── refusals ──
 
     /// What the types of a grant do not say is refused at its place, and any
-    /// other misfit too, in a grant that a host sends. The axis is report
-    /// context, not the reason.
+    /// other misfit too, in a grant that a host sends.
     #[test]
     fn a_refusal_names_its_place_and_its_cause() {
-        for (value, axis, says) in [
+        for (value, side, says) in [
             (
-                on("exec", "allow", [dir(tagged("cwd", "/x"))]),
-                "exec",
-                "field \"allow\": element 0: tag \"dir\": tag \"cwd\": `` `cwd `` takes a relative path, not /x; for /x write `` `absolute /x ``",
+                on("allow", "run", [dir(tagged("cwd", "/x"))]),
+                "allow",
+                "field \"run\": element 0: tag \"dir\": tag \"cwd\": `` `cwd `` takes a relative path, not /x; for /x write `` `absolute /x ``",
             ),
             (
-                rec([("net", Value::bool(true))]),
-                "net",
-                "expected one of the tags \"offline\", got the boolean true",
+                rec([("deny", rec([("net", Value::bool(true))]))]),
+                "deny",
+                "field \"net\": expected a list, got the boolean true",
             ),
         ] {
             let refused = decode(&value).unwrap_err();
-            assert_eq!(refused.describe(), format!("grant: field {axis:?}: {says}"));
-            assert_eq!(refused.context(), Some(&*format!("test {axis}")));
+            assert_eq!(refused.describe(), format!("test: field {side:?}: {says}"));
         }
     }
 
@@ -182,13 +175,18 @@ mod tests {
     fn a_quoted_abbreviation_is_refused_under_every_key() {
         for (path, place) in [("~/.ssh", "`home .ssh"), ("xdg:config/x", "`xdg-config x")] {
             for tag in ["absolute", "cwd"] {
-                for (axis, key) in [("fs", "read"), ("fs", "write"), ("fs", "deny")] {
-                    let refused = decode(&on(axis, key, [tagged(tag, path)])).unwrap_err();
+                for (side, key) in [
+                    ("allow", "read"),
+                    ("allow", "write"),
+                    ("deny", "read"),
+                    ("deny", "write"),
+                ] {
+                    let refused = decode(&on(side, key, [tagged(tag, path)])).unwrap_err();
                     assert!(refused.describe().contains(place), "{key} {tag}: {refused}");
                 }
                 for key in ["allow", "deny"] {
                     for target in [tagged(tag, path), dir(tagged(tag, path))] {
-                        let refused = decode(&on("exec", key, [target])).unwrap_err();
+                        let refused = decode(&on(key, "run", [target])).unwrap_err();
                         assert!(refused.describe().contains(place), "{key} {tag}: {refused}");
                     }
                 }
@@ -209,7 +207,7 @@ mod tests {
             "C:tool.exe",
             r"a\b",
         ] {
-            let refused = decode(&on("exec", "allow", [tagged("name", name)])).unwrap_err();
+            let refused = decode(&on("allow", "run", [tagged("name", name)])).unwrap_err();
             assert!(
                 refused.describe().contains("bare command name"),
                 "{name}: {refused}"
@@ -224,7 +222,7 @@ mod tests {
             (tmp.path(), "is a directory"),
             (Path::new("/"), "is the filesystem root, a directory"),
         ] {
-            let refused = decode(&on("exec", "allow", [absolute(path)])).unwrap_err();
+            let refused = decode(&on("allow", "run", [absolute(path)])).unwrap_err();
             assert!(refused.describe().contains(why), "{refused}");
             let advice = refused.reason.advice().concat();
             assert!(advice.contains("`dir"), "{advice}");
@@ -235,7 +233,7 @@ mod tests {
     /// reads back, and a key none declares is refused in its table's words.
     #[test]
     fn decode_knows_the_keys_grant_declares() {
-        use crate::authority::grant::value::{ExecTable, FsTable, Target};
+        use crate::authority::grant::value::{Side, Target, Whole};
         fn keys(value: &Value) -> Vec<&str> {
             value.as_map("test").unwrap().keys().collect()
         }
@@ -244,18 +242,19 @@ mod tests {
             labels.sort_unstable();
             labels
         }
-        let path = || vec![PathBase::Cwd.path(".")];
-        let grant: Grant = Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::Name("git".into())],
-                deny: vec![Target::Name("sh".into())],
-            }),
-            fs: Some(FsTable {
-                read: path(),
-                write: path(),
-                deny: path(),
-            }),
-            ..Grant::deny_all()
+        let path = || listed([PathBase::Cwd.path(".")]);
+        let side = |program: &str| Side {
+            read: path(),
+            write: path(),
+            run: listed([Target::Name(program.into())]),
+            net: Some(vec![Whole::Any]),
+            gpu: Some(vec![Whole::Any]),
+            editor: listed([]),
+            shell: listed([]),
+        };
+        let grant = Grant {
+            allow: side("git"),
+            deny: side("sh"),
         };
         let written = Value::from(grant.encode());
         assert!(decode(&written).is_ok());
@@ -279,27 +278,31 @@ mod tests {
     // ── exec ──
 
     #[test]
-    fn an_extension_of_the_top_admits_every_program_less_its_exclusions() {
+    fn a_denial_alone_admits_every_program_less_its_exclusions() {
         let any = |rules: &ExecRules| rules.0.allows().any(|a| *a == ExecAllow::Any);
-        let veto = on("exec", "deny", [tagged("name", "ral-no-such-tool")]);
-        assert!(!any(decode(&veto).unwrap().exec().unwrap()));
+        let veto = on("deny", "run", [tagged("name", "ral-no-such-tool")]);
+        assert!(any(&decode(&veto).unwrap().run));
         let grant = read_grant(&FOValue::try_from(&veto).unwrap(), "test").unwrap();
         let resolver = resolver_at(&std::env::temp_dir(), &[]);
         let extension = grant.resolve_extension("test", &resolver).unwrap();
-        let carved = Grant::<Resolved>::root().extend(extension);
-        let rules = carved.exec().expect("an exec axis");
+        let carved = Layer::root().extend(extension);
+        let rules = &carved.run;
         assert!(any(rules) && vetoes(rules, "ral-no-such-tool"), "{rules:?}");
-        assert!(carved.fs().is_none());
+        assert!(carved.files.is_any());
     }
 
     /// A name in both lists is allowed and vetoed, and the veto refuses.
     #[test]
     fn a_target_in_both_lists_is_both() {
         let both = || list([tagged("name", "ls")]);
-        let layer = decode(&rec([("exec", rec([("allow", both()), ("deny", both())]))])).unwrap();
-        let rules = layer.exec().unwrap();
+        let value = rec([
+            ("allow", rec([("run", both())])),
+            ("deny", rec([("run", both())])),
+        ]);
+        let layer = decode(&value).unwrap();
+        let rules = layer.run;
         assert!(rules.0.allows().next().is_some(), "{rules:?}");
-        assert!(vetoes(rules, "ls"), "{rules:?}");
+        assert!(vetoes(&rules, "ls"), "{rules:?}");
     }
 
     /// A bare name is a tool the platform bundles, else the file the `PATH`
@@ -355,7 +358,10 @@ mod tests {
         }
         let grant = |allow| {
             let deny = list([tagged("name", "zz-lost")]);
-            let value = rec([("exec", rec([("allow", list([allow])), ("deny", deny)]))]);
+            let value = rec([
+                ("allow", rec([("run", list([allow]))])),
+                ("deny", rec([("run", deny)])),
+            ]);
             let resolver = resolver_at(&root, &[("PATH", &first)]);
             stack([decode_capability_map(&value, "test", &resolver).unwrap()])
         };
@@ -389,36 +395,37 @@ mod tests {
         let cwd = || tagged("cwd", "src");
         let value = rec([
             (
-                "fs",
-                rec([("read", list([cwd(), cwd(), tagged("home", ".cache")]))]),
+                "allow",
+                rec([
+                    ("read", list([cwd(), cwd(), tagged("home", ".cache")])),
+                    ("run", list([cwd(), dir(tagged("absolute", "/opt"))])),
+                    ("editor", list([bare("read"), bare("tui")])),
+                    ("shell", list([])),
+                ]),
             ),
-            (
-                "exec",
-                rec([("allow", list([cwd(), dir(tagged("absolute", "/opt"))]))]),
-            ),
-            ("editor", list([bare("read"), bare("tui")])),
-            ("shell", list([])),
-            ("net", bare("offline")),
+            ("deny", rec([("net", list([bare("any")]))])),
         ]);
         let layer = decode(&value).unwrap();
-        let read = layer.fs().unwrap().allows(FsOp::Read);
+        let read = layer.files.allows(FsOp::Read);
         assert_eq!(
-            read.map(|place| place.written.as_str()).collect::<Vec<_>>(),
+            read.filter_map(FsAllow::stated)
+                .map(|place| place.written.as_str())
+                .collect::<Vec<_>>(),
             ["/h/.cache", "/work/src"]
         );
-        let programs = layer.exec().unwrap().0.allows().map(|allow| match allow {
+        let programs = layer.run.0.allows().map(|allow| match allow {
             ExecAllow::Dir(dir) => format!("dir {}", dir.written.as_str()),
             ExecAllow::File { file, .. } => file.written.as_str().to_owned(),
             other => panic!("{other:?}"),
         });
         assert_eq!(programs.collect::<Vec<_>>(), ["dir /opt", "/work/src"]);
-        assert_eq!(layer.net, Some(Net::Offline));
-        let written = layer.written().grant;
+        let written = layer.written();
+        assert!(written.deny.net.is_some());
         assert_eq!(
-            written.editor,
-            Some([EditorVerb::Read, EditorVerb::Tui].into())
+            written.allow.editor,
+            listed([EditorVerb::Read, EditorVerb::Tui])
         );
-        assert_eq!(written.shell, Some(BTreeSet::new()));
+        assert_eq!(written.allow.shell, listed([]));
     }
 
     /// An empty table, or one of places dead on this host, admits nothing: it
@@ -427,13 +434,13 @@ mod tests {
     fn a_table_of_no_live_place_admits_nothing() {
         let foreign = if cfg!(windows) { "/x" } else { r"C:\x" };
         for value in [
-            on("fs", "read", [tagged("absolute", foreign)]),
-            rec([("fs", rec([]))]),
+            on("allow", "read", [tagged("absolute", foreign)]),
+            on("allow", "read", []),
         ] {
-            assert_eq!(decode(&value).unwrap().fs(), Some(&FsLayer::default()));
+            assert_eq!(decode(&value).unwrap().files, FsLayer::default());
         }
-        let layer = decode(&rec([("exec", rec([]))])).unwrap();
-        assert_eq!(layer.exec().expect("an exec layer").0.allows().count(), 0);
+        let layer = decode(&on("allow", "run", [])).unwrap();
+        assert_eq!(layer.run.0.allows().count(), 0);
     }
 
     /// The root allowed is everywhere, on every host; denied, by its name or
@@ -442,20 +449,19 @@ mod tests {
     fn the_root_is_everywhere_and_no_exclusion() {
         let root = || tagged("absolute", "/");
         let everywhere = GrantPath::everywhere();
-        let layer = decode(&on("fs", "read", [root()])).unwrap();
+        let layer = decode(&on("allow", "read", [root()])).unwrap();
         assert!(
             layer
-                .fs()
-                .unwrap()
+                .files
                 .allows(FsOp::Read)
-                .any(|a| *a == everywhere)
+                .any(|a| *a == FsAllow::Prefix(everywhere.clone()))
         );
-        let layer = decode(&on("exec", "allow", [dir(root())])).unwrap();
+        let layer = decode(&on("allow", "run", [dir(root())])).unwrap();
         let everywhere = ExecAllow::Dir(GrantPath::everywhere());
-        assert!(layer.exec().unwrap().0.allows().any(|a| *a == everywhere));
+        assert!(layer.run.0.allows().any(|a| *a == everywhere));
         for deny in [
-            on("fs", "deny", [root()]),
-            on("exec", "deny", [dir(root())]),
+            on("deny", "read", [root()]),
+            on("deny", "run", [dir(root())]),
         ] {
             let refused = decode(&deny).unwrap_err();
             assert!(refused.describe().contains("filesystem root"), "{refused}");
@@ -464,7 +470,7 @@ mod tests {
         {
             let (_tmp, tree) = tree();
             std::os::unix::fs::symlink("/", tree.join("alias")).unwrap();
-            let deny = on("fs", "deny", [absolute(tree.join("alias"))]);
+            let deny = on("deny", "read", [absolute(tree.join("alias"))]);
             let refused = decode_in(&tree, &deny).unwrap_err();
             assert!(refused.describe().contains("filesystem root"), "{refused}");
         }
@@ -486,10 +492,10 @@ mod tests {
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o000)).unwrap();
         let lists = rec([
-            ("read", list([absolute(&root)])),
-            ("deny", list([absolute(&secret)])),
+            ("allow", rec([("read", list([absolute(&root)]))])),
+            ("deny", rec([("read", list([absolute(&secret)]))])),
         ]);
-        let decoded = decode_in(&root, &rec([("fs", lists)]));
+        let decoded = decode_in(&root, &lists);
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o700)).unwrap();
         let grants = stack([decoded.expect("an unenterable directory is no refusal")]);
         let baseline = Baseline::default();
@@ -501,7 +507,7 @@ mod tests {
     }
 
     /// A spelling whose walk fails, neither absent nor unenterable, refuses
-    /// the layer and names the spelling, whichever axis wrote it.
+    /// the layer and names the spelling, whichever subject wrote it.
     #[cfg(unix)]
     #[test]
     fn a_spelling_whose_walk_fails_refuses_the_layer_naming_it() {
@@ -509,9 +515,9 @@ mod tests {
         std::os::unix::fs::symlink("cycle", root.join("cycle")).unwrap();
         let looped = root.join("cycle/x");
         for value in [
-            on("fs", "read", [absolute(&looped)]),
-            on("fs", "deny", [absolute(&looped)]),
-            on("exec", "allow", [dir(absolute(&looped))]),
+            on("allow", "read", [absolute(&looped)]),
+            on("deny", "read", [absolute(&looped)]),
+            on("allow", "run", [dir(absolute(&looped))]),
         ] {
             let refused = decode_in(&root, &value).unwrap_err();
             assert!(
@@ -537,7 +543,7 @@ mod tests {
         let base = home.join("base");
         let read = || {
             let env = [("HOME", &*home), ("XDG_CONFIG_HOME", &*base)];
-            let value = on("fs", "read", [tagged("xdg-config", ".")]);
+            let value = on("allow", "read", [tagged("xdg-config", ".")]);
             decode_capability_map(&value, "test", &resolver_at(&root, &env))
         };
         symlink(&inside, &base).unwrap();

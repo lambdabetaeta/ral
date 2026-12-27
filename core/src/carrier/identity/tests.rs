@@ -167,16 +167,18 @@ fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
 // ── Probes ────────────────────────────────────────────────────────────
 
 /// A layer that withholds the net and reads one folder.
-fn granted() -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
-    use crate::authority::grant::value::{FsTable, Grant};
+fn granted() -> crate::authority::policy::Layer {
+    use crate::authority::grant::value::{Grant, Side, Whole, listed};
     use crate::test_helper::{Tree, absolute};
     crate::test_helper::layer(Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(Tree::nowhere().at("/ral-probe/work"))],
-            ..FsTable::default()
-        }),
-        net: Some(crate::authority::policy::Net::Offline),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute(Tree::nowhere().at("/ral-probe/work"))]),
+            ..Side::default()
+        },
+        deny: Side {
+            net: Some(vec![Whole::Any]),
+            ..Side::default()
+        },
     })
 }
 

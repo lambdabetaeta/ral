@@ -1,4 +1,5 @@
 use super::*;
+use crate::authority::grant::value::{Grant, Side, listed};
 use crate::authority::sandbox::carriers::{linkers, system_script};
 use crate::authority::sandbox::interpreter_hint;
 use crate::test_helper::{Tree, copy_program, plant_program, real};
@@ -434,10 +435,10 @@ fn a_confined_child_cannot_signal_a_host_process() {
 /// under it.
 fn folded(
     exec: Option<(&[&Path], &[&Path])>,
-    fs: Option<FsTable>,
+    files: Option<Grant>,
     program: &Path,
 ) -> (SandboxProjection, Admitted) {
-    use crate::authority::grant::value::{ExecTable, Target};
+    use crate::authority::grant::value::{Target, listed};
     let key = |p: &Path| {
         if p.is_dir() {
             Target::Dir(absolute(p))
@@ -445,20 +446,13 @@ fn folded(
             Target::File(absolute(p))
         }
     };
-    let exec = exec.map(|(allow, deny)| ExecTable {
-        allow: ["/bin", "/usr/bin"]
-            .map(Path::new)
-            .iter()
-            .chain(allow)
-            .map(|p| key(p))
-            .collect(),
-        deny: deny.iter().map(|p| key(p)).collect(),
-    });
-    let stack = crate::test_helper::stack([crate::test_helper::layer(Grant {
-        exec,
-        fs,
-        ..Grant::default()
-    })]);
+    let mut grant = files.unwrap_or_default();
+    if let Some((allow, deny)) = exec {
+        let system = ["/bin", "/usr/bin"].map(Path::new);
+        grant.allow.run = listed(system.iter().chain(allow).map(|p| key(p)));
+        grant.deny.run = listed(deny.iter().map(|p| key(p)));
+    }
+    let stack = crate::test_helper::stack([crate::test_helper::layer(grant)]);
     let baseline = host_system_reads();
     let program = Program::file(program).expect("the program exists");
     let admitted = stack
@@ -468,11 +462,16 @@ fn folded(
     (projection.expect("a restricted stack projects"), admitted)
 }
 
-fn reading(paths: &[&Path], deny: &[&Path]) -> FsTable {
-    FsTable {
-        read: paths.iter().map(absolute).collect(),
-        deny: deny.iter().map(absolute).collect(),
-        ..FsTable::default()
+fn reading(paths: &[&Path], deny: &[&Path]) -> Grant {
+    Grant {
+        allow: Side {
+            read: listed(paths.iter().map(absolute)),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny.iter().map(absolute)),
+            ..Side::default()
+        },
     }
 }
 
@@ -553,7 +552,7 @@ fn a_script_whose_interpreter_is_unread_is_absent_and_the_hint_names_the_read() 
     );
     let hint = interpreter_hint(&unread, &interp).unwrap_or_default();
     assert!(
-        hint.contains("lies outside the grant's fs read set"),
+        hint.contains("lies outside what the grant allows to be read"),
         "{hint}"
     );
     assert!(hint.contains(interp.to_str().unwrap()), "{hint}");

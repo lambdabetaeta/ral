@@ -26,8 +26,9 @@
 
 use super::Polar;
 use super::toolchains::{self, Toolchain};
+use super::value::Item;
 use crate::authority::policy::{
-    Extent, FsLayer, FsOp, Grant, GrantPath, GrantStack, ReadRegion, Resolved, Ungoverned,
+    Extent, FsAllow, FsLayer, FsOp, Grant, GrantPath, GrantStack, Layer, ReadRegion, Ungoverned,
     replaceable,
 };
 use crate::data::FOValue;
@@ -326,14 +327,14 @@ impl GrantResolver {
         Ok(self)
     }
 
-    /// This resolver, told the places that a grant's `fs`, base first, lets be
-    /// written: none where writing is unrestricted, as no folder is then safer.
-    pub(crate) fn writing(&self, fs: &[Option<FsLayer>]) -> Self {
-        let written = || fs.iter().flatten().flat_map(|fs| fs.allows(FsOp::Write));
-        let places: Vec<_> = written().filter_map(|at| at.real.real().cloned()).collect();
-        let free = |at: &Extent| at.real().is_none() && replaceable(&at.passed, &places).is_none();
+    /// This resolver, told the places that a grant lets be written: none where
+    /// writing is unrestricted, as no folder is then safer.
+    pub(crate) fn writing(&self, files: &FsLayer) -> Self {
+        let written = || files.allows(FsOp::Write);
+        let places: Vec<_> = written().filter_map(FsAllow::real).cloned().collect();
+        let led = |at: &GrantPath<Extent>| replaceable(&at.real.passed, &places).is_some();
         let mut resolver = self.clone();
-        if fs[0].is_some() && !written().any(|at| free(&at.real)) {
+        if !written().any(|at| at.real().is_none() && !at.stated().is_some_and(led)) {
             resolver.rewritable.extend(places);
         }
         resolver
@@ -348,18 +349,23 @@ impl GrantResolver {
         resolver
     }
 
-    /// Resolve `grants`, each after its prefix in errors, that will hold together. One that says
-    /// nothing of `fs` writes what the others let it, so it comes after them.
+    /// Resolve `grants`, each after its prefix in errors, that will hold together. One that writes
+    /// `any` file writes what the others let it, so it comes after them.
     ///
     /// # Errors
     /// As [`Grant::resolve`].
-    pub fn peers(&self, mut grants: Vec<(String, Grant)>) -> Result<Vec<Grant<Resolved>>, Error> {
-        grants.sort_by_key(|(_, grant)| grant.fs.is_none());
+    pub fn peers(&self, mut grants: Vec<(String, Grant)>) -> Result<Vec<Layer>, Error> {
+        let silent = |grant: &Grant| {
+            (grant.filled().allow.write).is_some_and(|write| write.contains(&Item::Any))
+        };
+        grants.sort_by_key(|(_, grant)| silent(grant));
         let mut others = GrantStack::default();
         (grants.iter())
             .map(|(prefix, grant)| {
-                let silent = grant.fs.is_none().then(|| self.under(&others));
-                let layer = grant.resolve(prefix, silent.as_ref().unwrap_or(self))?;
+                if silent(grant) {
+                    return grant.resolve(prefix, &self.under(&others));
+                }
+                let layer = grant.resolve(prefix, self)?;
                 others.push(layer.clone());
                 Ok(layer)
             })

@@ -19,12 +19,12 @@ fn a_script_sees_its_real_path_whatever_confines_it() {
     );
     std::fs::write(d.join("sibling"), "SIBLING\n").unwrap();
     let probe = probe.display();
-    let read = format!("fs: [read: [{}]]", common::places(&[&d.0]));
+    let read = format!("read: [{}]", common::places(&[&d.0]));
     for script in [
         format!("{probe}"),
-        format!("grant [{read}] {{ {probe} }}"),
+        format!("grant [allow: [{read}]] {{ {probe} }}"),
         format!(
-            "grant [{read}, exec: [allow: [`absolute '{probe}', `absolute /bin/sh]]] {{ {probe} }}"
+            "grant [allow: [{read}, run: [`absolute '{probe}', `absolute /bin/sh]]] {{ {probe} }}"
         ),
     ] {
         let out = common::run("script_name", &script);

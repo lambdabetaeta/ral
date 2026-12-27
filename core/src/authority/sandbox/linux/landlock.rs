@@ -356,10 +356,8 @@ fn admit_sockets(
     let writes: BTreeSet<_> = lists
         .write
         .iter()
-        .filter_map(|allow| match allow {
-            FsAllow::Prefix(prefix) => Some(prefix.real.real().unwrap_or(&root)),
-            FsAllow::RunPlace(_) => None,
-        })
+        .filter_map(FsAllow::stated)
+        .map(|prefix| prefix.real.real().unwrap_or(&root))
         .collect();
     let denied: Vec<RealPath> = (lists.exclusion_positions().into_iter())
         .filter(|&(from, _)| from == FsOp::Write || !matches!(view, View::Wrapper { .. }))

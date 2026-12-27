@@ -4,7 +4,7 @@
 
 use ral_core::authority::grant::freeze::{GrantResolver, Selector};
 use ral_core::authority::grant::toolchains::Toolchain;
-use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use ral_core::authority::grant::value::{Grant, Side, Target, listed};
 use ral_core::authority::policy::GrantStack;
 use ral_core::environ::EnvVars;
 use ral_core::test_helper::confinement::{Output, admitted, denied, run};
@@ -59,22 +59,22 @@ fn exercise(root: &Path) {
     ral_core::require_landlock!(1);
     let under = |name: &str| absolute(root.join(name));
     let caps = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(root)],
-            ..FsTable::default()
-        }),
-        exec: Some(ExecTable {
-            allow: vec![
+        allow: Side {
+            read: listed([absolute(root)]),
+            run: listed([
                 Target::File(absolute("/bin/sh")),
                 Target::Dir(absolute(root)),
-            ],
-            deny: vec![
+            ]),
+            ..Side::default()
+        },
+        deny: Side {
+            run: listed([
                 Target::Dir(under("holding/excluded")),
                 Target::File(under("holding/blocked")),
                 Target::File(under("listed/blocked")),
-            ],
-        }),
-        ..Grant::default()
+            ]),
+            ..Side::default()
+        },
     };
     let grants = stack([layer(caps)]);
     let launch = |name: &str| {
@@ -112,13 +112,14 @@ const GITS: [&str; 2] = ["/usr/bin/git", "/usr/lib/git-core/git"];
 
 fn running(allow: &[Target], deny: &[&str]) -> Grant {
     Grant {
-        exec: Some(ExecTable {
-            allow: allow.to_vec(),
-            deny: (deny.iter())
-                .map(|name| Target::Name((*name).into()))
-                .collect(),
-        }),
-        ..Grant::default()
+        allow: Side {
+            run: listed(allow.to_vec()),
+            ..Side::default()
+        },
+        deny: Side {
+            run: listed((deny.iter()).map(|name| Target::Name((*name).into()))),
+            ..Side::default()
+        },
     }
 }
 

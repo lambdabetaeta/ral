@@ -24,8 +24,7 @@ fn a_bare_name_deny_stops_a_grandchild_the_guard_never_sees() {
         ral(&[
             "-c",
             &format!(
-                "grant [fs: [read: [`absolute '{at}']], \
-                 exec: [allow: [`dir `absolute /bin, `dir `absolute '{at}'], deny: [`name cat]]] \
+                "grant [allow: [read: [`absolute '{at}'], run: [`dir `absolute /bin, `dir `absolute '{at}']], deny: [run: [`name cat]]] \
                  {{ /bin/sh -c '{command}' }}"
             ),
         ])
@@ -49,8 +48,7 @@ fn a_write_prefix_covering_an_admitted_dir_can_author_in_it() {
     let out = ral(&[
         "-c",
         &format!(
-            "grant [fs: [read: [{all}], write: [{all}]], \
-             exec: [allow: [`dir `absolute /bin, `dir `absolute '{tools}']]] \
+            "grant [allow: [read: [{all}], write: [{all}], run: [`dir `absolute /bin, `dir `absolute '{tools}']]] \
              {{ /bin/sh -c 'echo x > {tools}/planted && echo ok' }}"
         ),
     ]);

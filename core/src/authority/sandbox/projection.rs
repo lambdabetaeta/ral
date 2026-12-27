@@ -2,8 +2,8 @@
 //! Launch support joins as allowances subject to all exclusions.
 
 use crate::authority::policy::{
-    Admitted, Baseline, ExecRules, FsAllow, FsLayer, FsOp, FsRules, Gpu, GrantPath, GrantStack,
-    Join, KernelRules, Net, region, rules,
+    Admitted, Baseline, FsAllow, FsLayer, FsOp, FsRules, GrantPath, GrantStack, Join, KernelRules,
+    region, rules,
 };
 #[cfg(seccomp)]
 use crate::authority::policy::{ExecDeny, Extent, KernelAllow, Meet};
@@ -193,6 +193,7 @@ impl ExecProjection {
         let read = KernelRules::new(
             lists.read.iter().map(|allow| {
                 KernelAllow::Dir(match allow {
+                    FsAllow::Any => Extent::default(),
                     FsAllow::Prefix(prefix) => prefix.real.clone(),
                     FsAllow::RunPlace(position) => Extent {
                         position: Some(position.clone()),
@@ -227,17 +228,15 @@ impl ExecProjection {
 /// [`SandboxProjection::of`] after meet-folding the whole stack.
 ///
 /// The platform backends `authority::sandbox::{linux, macos, windows}` render it,
-/// in the launching process. Unlike a [`Grant<Resolved>`](crate::authority::policy::Grant<crate::authority::policy::Resolved>),
+/// in the launching process. Unlike a [`Layer`](crate::authority::policy::Layer),
 /// no further composition can widen it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-util"), derive(Default))]
 pub struct SandboxProjection {
     pub fs: FsProjection,
-    /// The stack's network veto; `None` is online.
-    pub net: Option<Net>,
-    /// The stack's GPU veto, where this host can withhold the GPU; `None`
-    /// leaves it in reach.
-    pub gpu: Option<Gpu>,
+    pub offline: bool,
+    /// False too where this host cannot withhold the GPU.
+    pub gpu_withheld: bool,
     pub(crate) exec: ExecProjection,
     /// Where Landlock looks for no denied name but in the table's other
     /// directories.
@@ -251,8 +250,8 @@ impl SandboxProjection {
     pub(crate) fn confines(grants: &GrantStack) -> bool {
         use crate::authority::sandbox::{EXEC_ENFORCED, WITHHOLDS_GPU};
         !grants.fs_is_top()
-            || grants.net().is_some()
-            || (WITHHOLDS_GPU && grants.gpu().is_some())
+            || grants.offline()
+            || (WITHHOLDS_GPU && grants.gpu_withheld())
             || (EXEC_ENFORCED && !grants.exec_is_top())
     }
 
@@ -285,29 +284,29 @@ impl SandboxProjection {
         if !Self::confines(grants) {
             return None;
         }
-        // Both regions are present exactly when a layer supplies an fs axis.
-        let regions = region(grants, FsOp::Read, baseline)
-            .zip(region(grants, FsOp::Write, baseline))
-            .filter(|_| !grants.fs_is_top());
-        let net = grants.net();
-        let gpu = grants
-            .gpu()
-            .filter(|_| crate::authority::sandbox::WITHHOLDS_GPU);
+        let regions = (!grants.fs_is_top())
+            .then(|| [FsOp::Read, FsOp::Write].map(|op| region(grants, op, baseline)));
+
+        let offline = grants.offline();
+        // `any` states no place.  Online its sockets are open all the same,
+        // as if it stated `/`; offline it opens none.
+        let socketed = |at: &FsAllow| match at {
+            FsAllow::Any if !offline => FsAllow::Prefix(GrantPath::everywhere()),
+            at => at.clone(),
+        };
 
         // Attenuated exec is worth an OS sandbox exactly where a backend
         // carries the rules into the kernel, which is the backends' fact to
         // state and `authority::sandbox::EXEC_ENFORCED`'s to answer.  The in-process guard
         // runs on every platform regardless; the kernel layer is what sees the
         // re-execs it cannot (`sh -c`).
-        let kernel = rules(grants.layers())
-            .filter(|_| !grants.exec_is_top() && crate::authority::sandbox::EXEC_ENFORCED)
-            .as_ref()
-            .map(ExecRules::for_kernel);
+        let kernel = (!grants.exec_is_top() && crate::authority::sandbox::EXEC_ENFORCED)
+            .then(|| rules(grants).for_kernel());
 
         #[cfg(unix)]
         let live = live_support(
             kernel.as_ref(),
-            regions.as_ref().map(|(read, _)| read),
+            regions.as_ref().map(|[read, _]| read),
             admitted,
         );
         // No kernel exec layer to carry support for.
@@ -317,14 +316,14 @@ impl SandboxProjection {
             ExecProjection::Restricted(kernel.with_support(&live))
         });
         let fs = match regions {
-            Some((read, write)) => {
+            Some([read, write]) => {
                 let read = read.join(FsRules::new(
                     live.iter().map(|s| FsAllow::RunPlace(s.clone())),
                     [],
                 ));
                 FsProjection::Restricted(FsLists {
                     read: read.live().cloned().collect(),
-                    write: write.live().cloned().collect(),
+                    write: write.live().map(socketed).collect(),
                     // Every layer's, as said: one denied both ways is listed twice.
                     deny: (grants.fs().flat_map(FsLayer::denies))
                         .map(|(from, deny)| (from, deny.clone()))
@@ -343,8 +342,8 @@ impl SandboxProjection {
         };
         Some(Self {
             fs,
-            net,
-            gpu,
+            offline,
+            gpu_withheld: crate::authority::sandbox::WITHHOLDS_GPU && grants.gpu_withheld(),
             exec,
             #[cfg(target_os = "linux")]
             unsearched: crate::authority::policy::unsearched(grants),
@@ -358,6 +357,7 @@ fn objects(scopes: &[FsAllow]) -> Result<Vec<Object>, ProjectionFailure> {
     let universal = RealPath::universal();
     let none: &[RealPath] = &[];
     let named = scopes.iter().map(|scope| match scope {
+        FsAllow::Any => (&universal, None, none),
         FsAllow::Prefix(GrantPath { written, real }) => {
             let position = real.real().unwrap_or(&universal);
             (position, Some(written), real.passed.as_slice())
@@ -543,8 +543,8 @@ mod rendered_tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::ExecProjection;
-    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-    use crate::authority::policy::{Baseline, Gpu};
+    use crate::authority::grant::value::{Grant, Item, Side, Target, Whole, listed};
+    use crate::authority::policy::Baseline;
     #[cfg(target_os = "linux")]
     use crate::path::GrantSpelling;
     use crate::path::utf8;
@@ -553,14 +553,11 @@ mod tests {
 
     fn authored(read: Option<&str>, run: Option<&str>) -> Grant {
         Grant {
-            fs: read.map(|w| FsTable {
-                read: vec![absolute(w)],
-                ..FsTable::default()
-            }),
-            exec: run.map(|dir| ExecTable {
-                allow: vec![Target::Dir(absolute(dir))],
-                ..ExecTable::default()
-            }),
+            allow: Side {
+                read: read.and_then(|w| listed([absolute(w)])),
+                run: run.and_then(|dir| listed([Target::Dir(absolute(dir))])),
+                ..Side::default()
+            },
             ..Grant::default()
         }
     }
@@ -569,22 +566,18 @@ mod tests {
         project_layer(layer(base))
     }
 
-    fn project_layer(
-        base: crate::authority::policy::Grant<crate::authority::policy::Resolved>,
-    ) -> super::SandboxProjection {
+    fn project_layer(base: crate::authority::policy::Layer) -> super::SandboxProjection {
         crate::test_helper::core_shell()
             .with_layer(base, |sh| sh.sandbox_projection().expect("restricted"))
     }
 
     #[cfg(target_os = "linux")]
-    fn running(
-        allow: &[Target],
-    ) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
+    fn running(allow: &[Target]) -> crate::authority::policy::Layer {
         layer(Grant {
-            exec: Some(ExecTable {
-                allow: allow.to_vec(),
-                ..ExecTable::default()
-            }),
+            allow: Side {
+                run: listed(allow.to_vec()),
+                ..Side::default()
+            },
             ..Grant::default()
         })
     }
@@ -624,12 +617,15 @@ mod tests {
     fn a_sliced_ceiling_keeps_a_library_searched() {
         use crate::authority::grant::freeze::Selector;
         use crate::authority::grant::toolchains::Toolchain;
-        use crate::authority::policy::{Meet, Net, unsearched};
+        use crate::authority::policy::{Meet, unsearched};
         use crate::test_helper::real;
         let system = running(&[Target::Select(Selector::Toolchain(Toolchain::System))]);
         let named = running(&[Target::Dir(absolute("/usr"))]);
         let narrowing = layer(Grant {
-            net: Some(Net::Offline),
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         });
         for [first, second] in [[named.clone(), system.clone()], [system.clone(), named]] {
@@ -658,17 +654,19 @@ mod tests {
         let tree = crate::test_helper::Tree::lay(tmp.path(), &["/w/a/f", "/w/secret/f", "/x/f"]);
         let at = |p: &str| absolute(tree.path(p));
         let grants = stack([layer(Grant {
-            fs: Some(FsTable {
-                read: vec![at("/w"), at("/w/secret/f")],
-                deny: vec![at("/w/secret")],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([at("/w"), at("/w/secret/f")]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([at("/w/secret")]),
+                ..Side::default()
+            },
         })]);
         let baseline = Baseline::default();
         let projection = super::SandboxProjection::of(&grants, &baseline, None).unwrap();
         let lists = projection.fs.lists().expect("fs restricted");
-        let table = super::region(&grants, super::FsOp::Read, &baseline).unwrap();
+        let table = super::region(&grants, super::FsOp::Read, &baseline);
         assert!(
             table.live().count() < table.allows().count(),
             "a dead allowance"
@@ -696,12 +694,14 @@ mod tests {
         };
         let baseline: Baseline = [walked("/sys"), walked("/etc")].into_iter().collect();
         let grants = stack([layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(tree.path("/w"))],
-                deny: vec![absolute(tree.path("/etc"))],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(tree.path("/w"))]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(tree.path("/etc"))]),
+                ..Side::default()
+            },
         })]);
         let projection = super::SandboxProjection::of(&grants, &baseline, None).unwrap();
         let lists = projection.fs.lists().expect("fs restricted");
@@ -715,8 +715,9 @@ mod tests {
     /// still reach the read region.
     #[test]
     fn exec_that_denotes_top_is_unrestricted_and_its_places_still_read() {
-        let every = layer(authored(Some("/ral-test/w"), Some("/ral-test/bin"))).with_every();
-        let projection = project_layer(every);
+        let mut grant = authored(Some("/ral-test/w"), Some("/ral-test/bin"));
+        grant.allow.run.get_or_insert_default().push(Item::Any);
+        let projection = project(grant);
         assert_eq!(projection.exec, ExecProjection::Unrestricted);
         let read = fs_read_paths(&projection.fs).expect("fs restricted");
         assert!(read.iter().any(|p| p == "/ral-test/bin"), "{read:?}");
@@ -726,15 +727,18 @@ mod tests {
     #[test]
     fn a_withheld_gpu_alone_engages_the_sandbox() {
         let withheld = Grant {
-            gpu: Some(Gpu::Withheld),
+            deny: Side {
+                gpu: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let engaged = super::SandboxProjection {
-            gpu: Some(Gpu::Withheld),
+            gpu_withheld: true,
             ..super::SandboxProjection::default()
         };
         assert_eq!(project(withheld), engaged);
-        assert_eq!(project(authored(Some("/ral-test/w"), None)).gpu, None);
+        assert!(!project(authored(Some("/ral-test/w"), None)).gpu_withheld);
     }
 
     /// Support reads a system script's interpreter where the fs grant names
@@ -746,15 +750,11 @@ mod tests {
             eprintln!("skipping: this host has no system script");
             return;
         };
-        let only_script = ExecTable {
-            allow: vec![Target::File(absolute(script.as_path()))],
-            ..ExecTable::default()
-        };
-        for exec in [None, Some(only_script)] {
-            let stack = stack([layer(Grant {
-                exec,
-                ..authored(Some("/ral-test/w"), None)
-            })]);
+        let only_script = Target::File(absolute(script.as_path()));
+        for run in [None, Some(only_script)] {
+            let mut grant = authored(Some("/ral-test/w"), None);
+            grant.allow.run = run.and_then(|run| listed([run]));
+            let stack = stack([layer(grant)]);
             let baseline = Baseline::of_host().expect("the host baseline resolves");
             let program =
                 crate::authority::policy::Program::file(script.as_path()).expect("a script");
@@ -788,20 +788,20 @@ mod tests {
                 paths.collect::<Vec<_>>()
             };
             let grants = stack([layer(Grant {
-                exec: Some(ExecTable {
-                    deny: deny(exec).into_iter().map(Target::File).collect(),
-                    ..ExecTable::default()
-                }),
-                fs: Some(FsTable {
-                    deny: deny(fs),
-                    ..FsTable::default()
-                }),
-                ..Grant::default()
+                allow: Side {
+                    read: listed([]),
+                    run: listed([]),
+                    ..Side::default()
+                },
+                deny: Side {
+                    read: listed(deny(fs)),
+                    run: listed(deny(exec).into_iter().map(Target::File)),
+                    ..Side::default()
+                },
             })]);
-            let kernel = super::rules(grants.layers()).map(|exec| exec.for_kernel());
+            let kernel = super::rules(&grants).for_kernel();
             let read = super::region(&grants, super::FsOp::Read, &Baseline::default());
-            super::live_support(kernel.as_ref(), read.as_ref(), Some(&admitted))
-                .contains(&interpreter)
+            super::live_support(Some(&kernel), Some(&read), Some(&admitted)).contains(&interpreter)
         };
         assert!(carried(&[], &[]), "control");
         for denied in [&script, &interpreter] {
@@ -819,7 +819,10 @@ mod windows_tests {
     #[test]
     fn a_withheld_gpu_engages_nothing_on_windows() {
         let layer = crate::test_helper::layer(crate::authority::grant::value::Grant {
-            gpu: Some(crate::authority::policy::Gpu::Withheld),
+            deny: crate::authority::grant::value::Side {
+                gpu: Some(vec![crate::authority::grant::value::Whole::Any]),
+                ..Default::default()
+            },
             ..Default::default()
         });
         let projection =

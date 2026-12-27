@@ -1,12 +1,12 @@
-//! How a grant's axes become the layer they denote.
+//! How a grant becomes the layer that it denotes.
 
 use super::freeze::{GrantResolver, Placed, Selector, WrittenPath, grant_error, root_program};
 use super::paths::Polar;
 use super::toolchains::{LIBRARIES, Toolchain};
-use super::value::{ExecTable, ExtendedGrant, FsTable, Grant, Target};
+use super::value::{Grant, Item, Target};
 use crate::authority::policy::{
-    ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsLayer, GrantPath, Resolved, Rule, Veto,
-    refuse_led, replaceable,
+    ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsAllow, FsLayer, GrantPath, Join, Layer,
+    Rule, Veto, refuse_led, replaceable,
 };
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
@@ -16,64 +16,24 @@ use crate::path::{
 };
 use std::ops::ControlFlow;
 
-impl ExtendedGrant {
-    /// Resolve this grant against the receiving environment. An omitted axis
-    /// inherits. Foreign absolute paths add no rules; an unmatched exec name
-    /// adds no allowance but can still be vetoed.
+/// A grant, after its prefix in errors.
+type Part<'a> = (&'a str, &'a Grant);
+
+impl Grant {
+    /// Resolve this grant against the receiving environment. A subject that
+    /// `allow` does not name is `any`. Foreign absolute paths add no rules; an
+    /// unmatched `run` name adds no allowance but can still be vetoed.
     ///
     /// # Errors
     /// A spelling that will not resolve, or whose walk fails, at the path
-    /// of the value that wrote it and in the context of its axis, after the
-    /// prefix of its part; a path that [`refuse_led`] refuses.
-    pub fn resolve(
-        &self,
-        err_prefixes: [&str; 2],
-        resolver: &GrantResolver,
-    ) -> Result<Grant<Resolved>, Error> {
-        let within = |prefix: &str, axis: &'static str| {
-            let context = format!("{prefix} {axis}");
-            move |error: Error| {
-                error
-                    .at(Projection::Field(axis.into()))
-                    .with_context(context)
-            }
-        };
-        let written = || std::iter::once(&self.grant).chain(&self.extension);
-        let parts = || err_prefixes.iter().zip(written());
-        let mut fs = Vec::new();
-        for (prefix, part) in parts() {
-            let layer = part.fs.as_ref().map(|fs| fs.layer(resolver)).transpose();
-            fs.push(layer.map_err(within(prefix, "fs"))?);
-        }
-        let resolver = resolver.writing(&fs);
-        let layers = parts().zip(fs).map(|((prefix, part), fs)| {
-            let exec = |exec: &ExecTable| exec.rules(&resolver).map_err(within(prefix, "exec"));
-            part.try_map(exec, |_| Ok(fs.unwrap_or_default()))
-        });
-        let layer = layers.reduce(|base, more| Ok(base?.extend(Extension::of(more?))));
-        let layer = layer.transpose()?.unwrap_or_default();
-        let whole = err_prefixes[..written().count()].join(" with ");
-        refuse_led(&layer, &resolver.rewritable)
-            .map_err(|(axis, why)| within(&whole, axis)(grant_error(why)))?;
-        Ok(layer)
-    }
-}
-
-impl Grant {
-    /// [`ExtendedGrant::resolve`] of this grant alone.
-    ///
-    /// # Errors
-    /// As there.
-    pub fn resolve(
-        &self,
-        err_prefix: &str,
-        resolver: &GrantResolver,
-    ) -> Result<Grant<Resolved>, Error> {
-        let (grant, extension) = (self.clone(), None);
-        ExtendedGrant { grant, extension }.resolve([err_prefix, ""], resolver)
+    /// of the value that wrote it, after the prefix; a path that [`refuse_led`]
+    /// refuses.
+    pub fn resolve(&self, err_prefix: &str, resolver: &GrantResolver) -> Result<Layer, Error> {
+        resolved(&[(err_prefix, &self.filled())], resolver)
     }
 
-    /// Resolve this grant for use as an extension. An omitted axis adds nothing.
+    /// Resolve this grant for use as an extension: a subject that it does not
+    /// name gains nothing.
     ///
     /// # Errors
     /// As [`Self::resolve`].
@@ -82,43 +42,108 @@ impl Grant {
         err_prefix: &str,
         resolver: &GrantResolver,
     ) -> Result<Extension, Error> {
-        self.resolve(err_prefix, resolver).map(Extension::of)
+        resolved(&[(err_prefix, self)], resolver).map(Extension::of)
     }
-}
 
-impl ExecTable {
-    fn rules(&self, resolver: &GrantResolver) -> Result<ExecRules, Error> {
-        let allow = targets::<Trace>(&self.allow, resolver)
-            .map_err(|e| e.at(Projection::Field("allow".into())))?;
-        let deny = targets::<Excluded>(&self.deny, resolver)
-            .map_err(|e| e.at(Projection::Field("deny".into())))?;
+    /// [`resolve`](Self::resolve) this grant with what extends it, as one: each
+    /// is held against what the two together let be written.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    pub fn resolve_extended(
+        &self,
+        err_prefix: &str,
+        extension: Option<(&str, &Self)>,
+        resolver: &GrantResolver,
+    ) -> Result<Layer, Error> {
+        let base = self.filled();
+        let parts: Vec<_> = std::iter::once((err_prefix, &base))
+            .chain(extension)
+            .collect();
+        resolved(&parts, resolver)
+    }
+
+    fn files(&self, resolver: &GrantResolver) -> Result<FsLayer, Error> {
+        let allow = |key, list| {
+            entries(["allow", key], list, Some(&FsAllow::Any), |path| {
+                Ok(granted::<Trace>(path, resolver)?.map(FsAllow::Prefix))
+            })
+        };
+        let deny = |key, list| {
+            entries(["deny", key], list, None, |path| {
+                granted::<Excluded>(path, resolver)
+            })
+        };
+        Ok(FsLayer::new(
+            allow("read", self.allow.read.as_deref())?,
+            allow("write", self.allow.write.as_deref())?,
+            deny("read", self.deny.read.as_deref())?,
+            deny("write", self.deny.write.as_deref())?,
+        ))
+    }
+
+    fn programs(&self, resolver: &GrantResolver) -> Result<ExecRules, Error> {
+        let any = Rule::Allow(ExecAllow::Any);
+        let allow = entries(
+            ["allow", "run"],
+            self.allow.run.as_deref(),
+            Some(&any),
+            |target| target.rules::<Trace>(resolver),
+        )?;
+        let deny = entries(["deny", "run"], self.deny.run.as_deref(), None, |target| {
+            target.rules::<Excluded>(resolver)
+        })?;
         Ok(allow.into_iter().chain(deny).collect())
     }
 }
 
-impl FsTable {
-    fn layer(&self, resolver: &GrantResolver) -> Result<FsLayer, Error> {
-        let read = paths::<Trace>(&self.read, resolver)
-            .map_err(|e| e.at(Projection::Field("read".into())))?;
-        let write = paths::<Trace>(&self.write, resolver)
-            .map_err(|e| e.at(Projection::Field("write".into())))?;
-        let deny = paths::<Excluded>(&self.deny, resolver)
-            .map_err(|e| e.at(Projection::Field("deny".into())))?;
-        Ok(FsLayer::new(read, write, deny))
-    }
+/// The union of `parts` on every list.
+fn resolved(parts: &[Part], resolver: &GrantResolver) -> Result<Layer, Error> {
+    let files = union(parts, |grant| grant.files(resolver))?;
+    let resolver = resolver.writing(&files);
+    let layer = Layer {
+        files,
+        run: union(parts, |grant| grant.programs(&resolver))?,
+        powers: union(parts, |grant| Ok(grant.powers()))?,
+    };
+    refuse_led(&layer, &resolver.rewritable).map_err(|(side, why)| {
+        let whole: Vec<_> = parts.iter().map(|(prefix, _)| *prefix).collect();
+        (grant_error(why).at(Projection::Field(side.into()))).of(&whole.join(" with "))
+    })?;
+    Ok(layer)
 }
 
-fn paths<W: Polar>(
-    list: &[WrittenPath],
-    resolver: &GrantResolver,
-) -> Result<Vec<GrantPath<W::Grant>>, Error> {
-    (list.iter().enumerate())
-        .filter_map(|(index, path)| {
-            granted::<W>(path, resolver)
-                .map_err(|e| e.at(Projection::Index(index.into())))
-                .transpose()
-        })
-        .collect()
+fn union<T: Join + Default>(
+    parts: &[Part],
+    of: impl Fn(&Grant) -> Result<T, Error>,
+) -> Result<T, Error> {
+    (parts.iter()).try_fold(T::default(), |all, (prefix, grant)| {
+        Ok(all.join(of(grant).map_err(|e| e.of(prefix))?))
+    })
+}
+
+/// What the entries of the list at `[side, key]` resolve to, `any` to `any`,
+/// which is refused where that is `None`.
+fn entries<T, R: Clone, I: IntoIterator<Item = R>>(
+    [side, key]: [&str; 2],
+    list: Option<&[Item<T>]>,
+    any: Option<&R>,
+    one: impl Fn(&T) -> Result<I, Error>,
+) -> Result<Vec<R>, Error> {
+    let mut all = Vec::new();
+    for (index, item) in list.unwrap_or_default().iter().enumerate() {
+        let entry = match item {
+            Item::Any => (any.map(|any| vec![any.clone()]))
+                .ok_or_else(|| grant_error(GrantFailure::AnyExcluded)),
+            Item::One(item) => one(item).map(|entry| entry.into_iter().collect()),
+        };
+        all.extend(entry.map_err(|e| {
+            (e.at(Projection::Index(index.into())))
+                .at(Projection::Field(key.into()))
+                .at(Projection::Field(side.into()))
+        })?);
+    }
+    Ok(all)
 }
 
 fn granted<W: Polar>(
@@ -129,17 +154,6 @@ fn granted<W: Polar>(
         .walked::<W>(path)
         .and_then(|placed| placed.map(Placed::grant).transpose())
         .map_err(|e| e.at(Projection::Payload(path.base.tag().to_owned())))
-}
-
-fn targets<W: Keyed>(list: &[Target], resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
-    let rules = (list.iter().enumerate())
-        .map(|(index, target)| {
-            target
-                .rules::<W>(resolver)
-                .map_err(|e| e.at(Projection::Index(index.into())))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rules.into_iter().flatten().collect())
 }
 
 impl Target {

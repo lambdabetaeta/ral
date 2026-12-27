@@ -7,7 +7,7 @@ pub mod subprocess;
 pub(crate) mod terminal;
 
 use crate::authority::grant::freeze::{PathBase, WrittenPath};
-use crate::authority::grant::value::Grant;
+use crate::authority::grant::value::{Grant, Side, listed};
 #[cfg(test)]
 use crate::data::datum::Datum;
 #[cfg(test)]
@@ -181,26 +181,31 @@ pub fn plugins_source(list: &str) -> String {
 ///
 /// # Panics
 /// If a spelling cannot be resolved.
-pub fn layer(grant: Grant) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
+pub fn layer(grant: Grant) -> crate::authority::policy::Layer {
     decoded(grant).expect("a test grant resolves")
 }
 
-/// An extension that takes writing `places` away and leaves reading them: a
-/// denial that no grant spells yet.
+/// An extension that takes writing `places` away and leaves reading them.
 ///
 /// # Panics
 /// If a place cannot be walked.
 pub fn writes_denied(places: &[&std::path::Path]) -> crate::authority::policy::Extension {
-    use crate::authority::policy::{Extension, FsLayer, Grant, GrantPath};
-    use crate::path::{Excluded, GrantSpelling, utf8};
-    let walk = |place: &&std::path::Path| {
-        let spelling = GrantSpelling::from_surface(utf8(place).expect("a test place is UTF-8"));
-        GrantPath::<Excluded>::walked(spelling).expect("a test place walks")
+    let deny = Side {
+        write: listed(places.iter().map(absolute)),
+        ..Side::default()
     };
-    Extension::of(Grant {
-        fs: Some(FsLayer::denying_writes(places.iter().map(walk))),
-        ..Grant::root()
-    })
+    let grant = Grant {
+        deny,
+        ..Grant::default()
+    };
+    grant
+        .resolve_extension("test grant", &resolver())
+        .expect("a test place walks")
+}
+
+/// A resolver at [`process_cwd`] with no environment overrides.
+fn resolver() -> crate::authority::grant::freeze::GrantResolver {
+    crate::authority::grant::freeze::GrantResolver::at(EnvVars::new(), process_cwd())
 }
 
 /// Resolve `grant` at [`process_cwd`] using the host's `PATH`.
@@ -211,14 +216,8 @@ pub fn writes_denied(places: &[&std::path::Path]) -> crate::authority::policy::E
     clippy::needless_pass_by_value,
     reason = "tests write the grant in place"
 )]
-pub fn decoded(
-    grant: Grant,
-) -> Result<crate::authority::policy::Grant<crate::authority::policy::Resolved>, crate::error::Error>
-{
-    grant.resolve(
-        "test grant",
-        &crate::authority::grant::freeze::GrantResolver::at(EnvVars::new(), process_cwd()),
-    )
+pub fn decoded(grant: Grant) -> Result<crate::authority::policy::Layer, crate::error::Error> {
+    grant.resolve("test grant", &resolver())
 }
 
 /// An `absolute` grant path, preserving the payload for classification by the resolver.
@@ -231,9 +230,7 @@ pub fn absolute(path: impl AsRef<Path>) -> WrittenPath {
 
 /// The stack of `layers` over the ambient root.
 pub fn stack(
-    layers: impl IntoIterator<
-        Item = crate::authority::policy::Grant<crate::authority::policy::Resolved>,
-    >,
+    layers: impl IntoIterator<Item = crate::authority::policy::Layer>,
 ) -> crate::authority::policy::GrantStack {
     let mut stack = crate::authority::policy::GrantStack::root();
     layers.into_iter().for_each(|layer| stack.push(layer));

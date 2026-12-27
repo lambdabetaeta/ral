@@ -5,7 +5,7 @@ use ral_core::test_helper::confinement::{denied, run};
 use ral_core::test_helper::stack;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::authority::grant::value::{Grant, Side, listed};
 #[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
 use ral_core::fact::ExitCode as _;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -31,7 +31,7 @@ fn a_same_map_deny_holds_inside_a_write_prefix_at_the_shell_boundary() {
         run(
             stack([]),
             &format!(
-                "grant [fs: [read: [`absolute '{root}'], write: [`absolute '{root}'], deny: [`absolute '{}']]] {{ echo changed > '{}'; echo ok }}",
+                "grant [allow: [read: [`absolute '{root}'], write: [`absolute '{root}']], deny: [read: [`absolute '{}']]] {{ echo changed > '{}'; echo ok }}",
                 secret.display(),
                 path.display(),
             ),
@@ -60,11 +60,11 @@ fn paired(proof: &Confining, body: impl Fn(&std::path::Path) -> String, read: bo
     let readable = if read { work.as_path() } else { tree.path() };
     let launch = |path: &std::path::Path| {
         let caps = Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(readable)],
-                write: vec![absolute(&work)],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([absolute(readable)]),
+                write: listed([absolute(&work)]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         run(stack([layer(caps)]), &body(path))
@@ -91,10 +91,10 @@ fn a_system_reads_file_reads_alike_in_process_and_in_a_child() {
     let proof = ral_core::require_confinement!();
     let tree = tempfile::tempdir().unwrap();
     let caps = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(tree.path())],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute(tree.path())]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let grants = stack([layer(caps)]);
@@ -173,15 +173,18 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     std::fs::write(directory.join("key"), "DIRECTORY-SECRET").unwrap();
     std::fs::write(work.join("ok"), "ALLOWED-BYTES").unwrap();
     let grants = stack([layer(Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(&work)],
-            deny: [&secret, &directory, &absent.join(".env")]
-                .into_iter()
-                .map(absolute)
-                .collect(),
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute(&work)]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(
+                [&secret, &directory, &absent.join(".env")]
+                    .into_iter()
+                    .map(absolute),
+            ),
+            ..Side::default()
+        },
     })]);
     std::fs::copy(&secret, work.join("copy")).unwrap();
     std::fs::rename(&secret, work.join("x")).unwrap();
@@ -245,11 +248,11 @@ fn writes(proof: &Confining, wrap: impl Fn(&str) -> String, grant_body: bool) {
     let inside = work.join("inside");
     let outside = tree.path().join("outside");
     let caps = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(tree.path())],
-            write: vec![absolute(&work)],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute(tree.path())]),
+            write: listed([absolute(&work)]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let launch = |path: &std::path::Path| {
@@ -261,7 +264,7 @@ fn writes(proof: &Confining, wrap: impl Fn(&str) -> String, grant_body: bool) {
             run(
                 stack([]),
                 &format!(
-                    "grant [fs: [read: [`absolute '{t}'], write: [`absolute '{w}']]] {{ {source} }}",
+                    "grant [allow: [read: [`absolute '{t}'], write: [`absolute '{w}']]] {{ {source} }}",
                     t = tree.path().display(),
                     w = work.display(),
                 ),
@@ -367,12 +370,15 @@ fn a_write_denial_holds_against_every_way_of_writing_in_a_confined_command() {
     }
     std::fs::write(root.join("probe.sh"), PROBE).unwrap();
     let caps = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(&root)],
-            write: vec![absolute(&work)],
-            deny: vec![absolute(f.join("secret")), absolute(&dir)],
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute(&root)]),
+            write: listed([absolute(&work)]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed([absolute(f.join("secret")), absolute(&dir)]),
+            ..Side::default()
+        },
     };
     let ceiling = layer(caps).extend(writes_denied(&[&f, &one, &dir.join("ro")]));
     let out = run(
@@ -404,11 +410,11 @@ fn a_write_denial_holds_under_either_name_of_its_folder() {
     for (granted, denied_as) in [(&alias, &work), (&work, &alias)] {
         std::fs::write(work.join("F/old"), "OLD\n").unwrap();
         let caps = Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&root)],
-                write: vec![absolute(granted), absolute(&work)],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([absolute(&root)]),
+                write: listed([absolute(granted), absolute(&work)]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let ceiling = layer(caps).extend(writes_denied(&[&denied_as.join("F")]));
@@ -442,16 +448,16 @@ fn a_write_denial_survives_nesting_and_the_way_to_a_child() {
     std::fs::write(f.join("old"), "OLD\n").unwrap();
     let w = root.display();
     let caps = Grant {
-        fs: Some(FsTable {
-            write: vec![absolute(&root)],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            write: listed([absolute(&root)]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let attempt = format!("/bin/sh -c 'true > {w}/F/old; true > {w}/F/new; echo tried'");
     for body in [
         attempt.clone(),
-        format!("grant [fs: [write: [`absolute '{w}/F']]] {{ {attempt} }}"),
+        format!("grant [allow: [write: [`absolute '{w}/F']]] {{ {attempt} }}"),
         format!("let h = spawn {{ {attempt} }}; await $h"),
         format!("{attempt} | /bin/cat"),
         format!("echo x > '{w}/F/old'"),

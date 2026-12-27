@@ -1,18 +1,17 @@
-//! First-order grant syntax and the stages of a grant.
+//! The written shape of a grant: the same subjects under `allow` and `deny`.
 
 use super::freeze::{PathBase, Selector, WrittenPath};
-use crate::authority::policy::{EditorVerb, ExecRules, FsLayer, Gpu, Net, ShellVerb};
+use crate::authority::policy::{EditorVerb, ShellVerb};
 use crate::data::FOValue;
 use crate::data::datum::{
-    Datum, bare, carried, exact_keys, optional_field, payload, record_map, tag, tagged, unknown_tag,
+    Datum, bare, carried, exact_keys, optional_field, payload, record_map, tag, tagged,
+    unknown_tag, untag,
 };
 use crate::data::print::{PrintParams, pretty_print};
 use crate::fact::DecodeFailure;
 use std::collections::BTreeSet;
-use std::convert::Infallible;
-use std::fmt::Debug;
 
-/// An exec target as a grant writes it.
+/// An run target as a grant writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A bare command name: `` `name git ``.
@@ -27,147 +26,115 @@ pub enum Target {
     Select(Selector),
 }
 
-/// `exec: [allow: [...], deny: [...]]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExecTable {
-    pub allow: Vec<Target>,
-    pub deny: Vec<Target>,
-}
-
-/// `fs: [read: [...], write: [...], deny: [...]]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FsTable {
-    pub read: Vec<WrittenPath>,
-    pub write: Vec<WrittenPath>,
-    pub deny: Vec<WrittenPath>,
-}
-
-/// The stage of a grant's two axes that name paths.
-pub trait Stage {
-    type Exec: Clone + Debug + Eq + Datum;
-    type Fs: Clone + Debug + Eq + Datum;
-}
-
-/// A grant as written, with unresolved paths and selectors.
+/// An entry of a grant's list: `` `any ``, which holds the whole subject and
+/// names no place, or one `T`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Written {}
-
-impl Stage for Written {
-    type Exec = ExecTable;
-    type Fs = FsTable;
+pub enum Item<T> {
+    Any,
+    One(T),
 }
 
-/// A grant resolved.
-///
-/// Allowances name resolved positions; exclusions also retain object evidence.
-/// Decoding preserves the traces; `rehold` reacquires their handles.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resolved {}
-
-impl Stage for Resolved {
-    type Exec = ExecRules;
-    type Fs = FsLayer;
+/// `items` as a grant lists them.
+pub fn listed<T>(items: impl IntoIterator<Item = T>) -> Option<Vec<Item<T>>> {
+    Some(items.into_iter().map(Item::One).collect())
 }
 
-/// What a grant says of each axis, `None` where it has no opinion.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
-pub struct Grant<S: Stage = Written> {
-    #[datum(optional)]
-    pub exec: Option<S::Exec>,
-    #[datum(optional)]
-    pub fs: Option<S::Fs>,
-    #[datum(optional)]
-    pub net: Option<Net>,
-    #[datum(optional)]
-    pub gpu: Option<Gpu>,
-    #[datum(optional)]
-    pub editor: Option<BTreeSet<EditorVerb>>,
-    #[datum(optional)]
-    pub shell: Option<BTreeSet<ShellVerb>>,
+/// `keys` as a grant lists them, each once and in order, `None` as `any`.
+pub(crate) fn items<K: Ord, T: From<K>>(keys: impl Iterator<Item = Option<K>>) -> Vec<Item<T>> {
+    let keys: BTreeSet<_> = keys.collect();
+    let item = |key: Option<K>| key.map_or(Item::Any, |key| Item::One(key.into()));
+    keys.into_iter().map(item).collect()
 }
 
-impl<S: Stage> Default for Grant<S> {
-    fn default() -> Self {
-        Self {
-            exec: None,
-            fs: None,
-            net: None,
-            gpu: None,
-            editor: None,
-            shell: None,
+/// `list` as a side of a grant says it: left out where it is `silence`.
+pub(crate) fn said<T: PartialEq>(list: Vec<T>, silence: &[T]) -> Option<Vec<T>> {
+    (list != silence).then_some(list)
+}
+
+/// The one word of a subject that has no parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+pub enum Whole {
+    Any,
+}
+
+/// One side of a grant.  A key left out says nothing of its subject; `read` and
+/// `write` are one subject, the files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Datum)]
+pub struct Side {
+    #[datum(optional)]
+    pub read: Option<Vec<Item<WrittenPath>>>,
+    #[datum(optional)]
+    pub write: Option<Vec<Item<WrittenPath>>>,
+    #[datum(optional)]
+    pub run: Option<Vec<Item<Target>>>,
+    #[datum(optional)]
+    pub net: Option<Vec<Whole>>,
+    #[datum(optional)]
+    pub gpu: Option<Vec<Whole>>,
+    #[datum(optional)]
+    pub editor: Option<Vec<Item<EditorVerb>>>,
+    #[datum(optional)]
+    pub shell: Option<Vec<Item<ShellVerb>>>,
+}
+
+/// A grant as written, with unresolved paths and selectors: `allow` is
+/// complete about each subject that it names, `deny` only takes away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Grant {
+    pub allow: Side,
+    pub deny: Side,
+}
+
+impl Grant {
+    /// This grant with `any` for each subject that `allow` does not name: all
+    /// that tells a grant from an extension.
+    pub(crate) fn filled(&self) -> Self {
+        fn any<T>() -> Vec<Item<T>> {
+            vec![Item::Any]
         }
-    }
-}
-
-impl<S: Stage> Grant<S> {
-    /// This grant with `exec` and `fs` carried to stage `T`; the other axes
-    /// are as they are.
-    ///
-    /// # Errors
-    /// What `exec` or `fs` refuses, `exec` first.
-    pub fn try_map<T: Stage, X>(
-        &self,
-        exec: impl FnOnce(&S::Exec) -> Result<T::Exec, X>,
-        fs: impl FnOnce(&S::Fs) -> Result<T::Fs, X>,
-    ) -> Result<Grant<T>, X> {
-        Ok(Grant {
-            exec: self.exec.as_ref().map(exec).transpose()?,
-            fs: self.fs.as_ref().map(fs).transpose()?,
-            net: self.net,
-            gpu: self.gpu,
-            editor: self.editor.clone(),
-            shell: self.shell.clone(),
-        })
-    }
-
-    /// [`try_map`](Self::try_map) where neither refuses.
-    pub fn map<T: Stage>(
-        &self,
-        exec: impl FnOnce(&S::Exec) -> T::Exec,
-        fs: impl FnOnce(&S::Fs) -> T::Fs,
-    ) -> Grant<T> {
-        let Ok(grant) = self.try_map(|e| Ok::<_, Infallible>(exec(e)), |f| Ok(fs(f)));
+        let mut grant = self.clone();
+        let allow = &mut grant.allow;
+        if allow.read.is_none() {
+            allow.write.get_or_insert_with(any);
+        }
+        allow.run.get_or_insert_with(any);
+        allow.net.get_or_insert_with(|| vec![Whole::Any]);
+        allow.gpu.get_or_insert_with(|| vec![Whole::Any]);
+        allow.editor.get_or_insert_with(any);
+        allow.shell.get_or_insert_with(any);
         grant
     }
+}
 
-    /// Every axis pinned to its least: pushed as a layer, it withholds all
-    /// positive authority.
-    pub fn deny_all() -> Self
-    where
-        S::Exec: Default,
-        S::Fs: Default,
-    {
-        Self {
-            exec: Some(S::Exec::default()),
-            fs: Some(S::Fs::default()),
-            net: Some(Net::Offline),
-            gpu: Some(Gpu::Withheld),
-            editor: Some(BTreeSet::new()),
-            shell: Some(BTreeSet::new()),
-        }
+/// A side that says nothing is left out.
+impl Datum for Grant {
+    fn encode(self) -> FOValue {
+        let said = [("allow", self.allow), ("deny", self.deny)].into_iter();
+        let said = said.filter(|(_, side)| *side != Side::default());
+        record_map(
+            said.map(|(key, side)| (key.into(), side.encode()))
+                .collect(),
+        )
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["allow", "deny"])?;
+        let side = |key| optional_field(v, key).map(Option::unwrap_or_default);
+        Ok(Self {
+            allow: side("allow")?,
+            deny: side("deny")?,
+        })
     }
 }
 
-/// Resolving `grant` and extending it by the resolved `extension`, if present,
-/// recovers the layer on the same host.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
-pub struct ExtendedGrant {
-    pub grant: Grant,
-    pub extension: Option<Grant>,
-}
-
-impl std::fmt::Display for ExtendedGrant {
+impl std::fmt::Display for Grant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // `grant`'s bracket is the form's: the empty grant is `[]`.
-        let grant = match self.grant.clone().encode() {
+        let grant = match self.clone().encode() {
             FOValue::Map { entries } if entries.is_empty() => "[]".into(),
             grant => printed(&grant),
         };
-        write!(f, "grant {grant}")?;
-        match &self.extension {
-            None => Ok(()),
-            Some(extension) => write!(f, " extended by {}", printed(&extension.clone().encode())),
-        }
+        write!(f, "grant {grant}")
     }
 }
 
@@ -239,54 +206,19 @@ fn decode_dir(v: &FOValue) -> Result<Target, DecodeFailure> {
     }
 }
 
-/// An empty table retains its first key so it prints as a record.
-fn table<T: Datum, const N: usize>(lists: [(&str, Vec<T>); N]) -> FOValue {
-    let first = lists[0].0;
-    let mut listed: Vec<_> = (lists.into_iter())
-        .filter(|(_, items)| !items.is_empty())
-        .map(|(key, items)| (key.to_owned(), items.encode()))
-        .collect();
-    if listed.is_empty() {
-        listed.push((first.to_owned(), Vec::<T>::new().encode()));
-    }
-    record_map(listed)
-}
-
-/// The list at `key`, empty where the table leaves it out.
-fn list<T: Datum>(table: &FOValue, key: &str) -> Result<Vec<T>, DecodeFailure> {
-    Ok(optional_field(table, key)?.unwrap_or_default())
-}
-
-impl Datum for ExecTable {
+impl<T: Datum> Datum for Item<T> {
     fn encode(self) -> FOValue {
-        table([("allow", self.allow), ("deny", self.deny)])
+        match self {
+            Self::Any => Whole::Any.encode(),
+            Self::One(one) => one.encode(),
+        }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["allow", "deny"])?;
-        Ok(Self {
-            allow: list(v, "allow")?,
-            deny: list(v, "deny")?,
-        })
-    }
-}
-
-impl Datum for FsTable {
-    fn encode(self) -> FOValue {
-        table([
-            ("read", self.read),
-            ("write", self.write),
-            ("deny", self.deny),
-        ])
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["read", "write", "deny"])?;
-        Ok(Self {
-            read: list(v, "read")?,
-            write: list(v, "write")?,
-            deny: list(v, "deny")?,
-        })
+        match untag(v) {
+            Some(("any", _)) => Whole::decode(v).map(|Whole::Any| Self::Any),
+            _ => T::decode(v).map(Self::One).map_err(|why| why.or_tag("any")),
+        }
     }
 }
 
@@ -296,7 +228,7 @@ mod tests {
     use super::*;
     use crate::authority::grant::freeze::GrantResolver;
     use crate::authority::grant::toolchains::Toolchain;
-    use crate::authority::policy::{EditorVerb, Gpu, Net, ShellVerb};
+    use crate::authority::policy::{EditorVerb, Layer, ShellVerb};
     use crate::environ::EnvVars;
     use crate::test_helper::{Tree, absolute};
     use strum::VariantArray;
@@ -365,101 +297,66 @@ mod tests {
             ]
         }
 
-        fn resolve(&self, grant: &Grant) -> Grant<Resolved> {
+        fn resolve(&self, grant: &Grant) -> Layer {
             grant
                 .resolve("property", &self.resolver)
                 .unwrap_or_else(|e| panic!("resolving {grant:?}: {e}"))
         }
 
-        fn decode(&self, value: &FOValue) -> Grant<Resolved> {
+        #[cfg(windows)]
+        fn decode(&self, value: &FOValue) -> Layer {
             let grant = Grant::decode(value).unwrap_or_else(|e| panic!("{value:?} decodes: {e}"));
             self.resolve(&grant)
         }
 
-        fn rebuilt(&self, written: &ExtendedGrant) -> Grant<Resolved> {
-            let grant = self.resolve(&written.grant);
-            match &written.extension {
-                None => grant,
-                Some(extension) => grant.extend(
-                    extension
-                        .resolve_extension("property", &self.resolver)
-                        .unwrap(),
-                ),
-            }
-        }
-
+        /// Every subject of either side absent, empty or drawn.  `any` is
+        /// left out of a denial of places or programs, which refuses it.
         fn grant(&self, rng: &mut fastrand::Rng) -> Grant {
-            let some = |rng: &mut fastrand::Rng| rng.usize(..3) != 0;
-            let draw = |rng: &mut fastrand::Rng, items: Vec<WrittenPath>| -> Vec<WrittenPath> {
-                items.into_iter().filter(|_| rng.usize(..3) == 0).collect()
-            };
             let (dirs, files) = (self.dirs(), self.files());
-            let unrooted = || dirs[1..].iter().chain(&files).cloned().collect::<Vec<_>>();
-            let targets = |rng: &mut fastrand::Rng, dirs: &[WrittenPath]| {
+            let places: Vec<_> = dirs.iter().chain(&files).cloned().collect();
+            let targets = |dirs: &[WrittenPath]| {
                 let names = ["tool", "Tool", "OTHER", "ls", "ral-no-such-tool"];
-                let names = names.into_iter().filter(|_| rng.usize(..3) == 0);
-                let names: Vec<_> = names.map(|n| Target::Name(n.into())).collect();
-                let files = draw(rng, files.clone()).into_iter().map(Target::File);
-                let dirs = draw(rng, dirs.to_vec()).into_iter().map(Target::Dir);
-                let bundled = (rng.usize(..3) == 0).then_some(Target::Bundled);
+                let names = names.into_iter().map(|n| Target::Name(n.into()));
                 let selectors = [Selector::Path, Selector::Toolchain(Toolchain::System)];
-                let selectors = selectors.into_iter().filter(|_| rng.usize(..3) == 0);
-                (names.into_iter().chain(bundled).chain(files).chain(dirs))
+                (names.chain([Target::Bundled]))
+                    .chain(files.iter().cloned().map(Target::File))
+                    .chain(dirs.iter().cloned().map(Target::Dir))
                     .chain(selectors.map(Target::Select))
-                    .collect()
+                    .collect::<Vec<_>>()
+            };
+            let side = |rng: &mut fastrand::Rng, any: bool| {
+                // The root is first, so a denial skips it.
+                let skip = usize::from(!any);
+                Side {
+                    read: drawn(rng, &places[skip..], any),
+                    write: drawn(rng, &places[skip..], any),
+                    run: drawn(rng, &targets(&dirs[skip..]), any),
+                    net: whole(rng),
+                    gpu: whole(rng),
+                    editor: drawn(rng, EditorVerb::VARIANTS, true),
+                    shell: drawn(rng, ShellVerb::VARIANTS, true),
+                }
             };
             Grant {
-                exec: some(rng).then(|| ExecTable {
-                    allow: targets(rng, &dirs),
-                    deny: targets(rng, &dirs[1..]),
-                }),
-                fs: some(rng).then(|| FsTable {
-                    read: draw(rng, dirs.iter().chain(&files).cloned().collect()),
-                    write: draw(rng, dirs.iter().chain(&files).cloned().collect()),
-                    deny: draw(rng, unrooted()),
-                }),
-                net: rng.bool().then_some(Net::Offline),
-                gpu: rng.bool().then_some(Gpu::Withheld),
-                editor: some(rng).then(|| subset(rng, EditorVerb::VARIANTS)),
-                shell: some(rng).then(|| subset(rng, ShellVerb::VARIANTS)),
+                allow: side(rng, true),
+                deny: side(rng, false),
             }
         }
     }
 
-    fn subset<V: Copy + Ord>(rng: &mut fastrand::Rng, all: &[V]) -> BTreeSet<V> {
-        all.iter().copied().filter(|_| rng.bool()).collect()
+    fn drawn<T: Clone>(rng: &mut fastrand::Rng, all: &[T], any: bool) -> Option<Vec<Item<T>>> {
+        (rng.usize(..3) != 0).then(|| {
+            let some = all.iter().filter(|_| rng.usize(..4) == 0).cloned();
+            let mut list: Vec<_> = some.map(Item::One).collect();
+            if any && rng.usize(..6) == 0 {
+                list.push(Item::Any);
+            }
+            list
+        })
     }
 
-    /// `grant` with every list its tables leave out written out empty.
-    fn explicit(grant: &FOValue) -> FOValue {
-        let FOValue::Map { entries } = grant else {
-            panic!("a grant is a record: {grant:?}");
-        };
-        let lists = |axis: &str| match axis {
-            "exec" => &["allow", "deny"][..],
-            "fs" => &["read", "write", "deny"],
-            _ => &[],
-        };
-        let entries = entries.iter().map(|(axis, value)| match value {
-            FOValue::Map { entries: table } => {
-                let missing = (lists(axis).iter())
-                    .filter(|key| !table.iter().any(|(k, _)| k == *key))
-                    .map(|key| {
-                        (
-                            (*key).to_owned(),
-                            FOValue::List {
-                                items: Vec::new().into(),
-                            },
-                        )
-                    });
-                let table = table.iter().cloned().chain(missing).collect();
-                (axis.clone(), FOValue::Map { entries: table })
-            }
-            value => (axis.clone(), value.clone()),
-        });
-        FOValue::Map {
-            entries: entries.collect(),
-        }
+    fn whole(rng: &mut fastrand::Rng) -> Option<Vec<Whole>> {
+        [None, Some(vec![]), Some(vec![Whole::Any])][rng.usize(..3)].clone()
     }
 
     #[cfg(windows)]
@@ -477,67 +374,77 @@ mod tests {
 
         for (path, expected) in [(verbatim.clone(), verbatim), (plain, slashed)] {
             let layer = host.resolve(&Grant {
-                fs: Some(FsTable {
-                    deny: vec![path],
-                    ..FsTable::default()
-                }),
+                deny: Side {
+                    read: listed([path]),
+                    ..Side::default()
+                },
                 ..Grant::default()
             });
-            let grant = layer.written().grant;
-            assert_eq!(grant.fs.as_ref().unwrap().deny, [expected]);
+            let grant = layer.written();
+            assert_eq!(grant.deny.read, listed([expected]));
             assert_eq!(host.decode(&grant.encode()), layer);
         }
     }
 
-    /// `decode ∘ encode = id` on grants as written, a list left out is read as
-    /// an empty one, and a layer, extended or not, is written as a grant that
-    /// resolves back to it.
+    /// `decode ∘ encode = id` on grants as written, and a layer, extended or
+    /// not, is written as a grant that resolves back to it.
     #[test]
     fn a_layer_resolves_back_from_its_written_form() {
         let host = Host::new();
         let mut rng = fastrand::Rng::with_seed(0x6772_616e);
-        for _ in 0..30 {
+        for _ in 0..100 {
             let (base, extension) = (host.grant(&mut rng), host.grant(&mut rng));
-            let encoded = base.clone().encode();
-            assert_eq!(Grant::decode(&encoded).as_ref(), Ok(&base));
+            assert_eq!(Grant::decode(&base.clone().encode()).as_ref(), Ok(&base));
             let layer = host.resolve(&base);
-            assert_eq!(host.decode(&explicit(&encoded)), layer, "{base:?}");
-            let written = layer.written();
-            assert_eq!(written.extension, None, "{base:?}");
-            assert_eq!(host.rebuilt(&written), layer, "{base:?}");
+            assert_eq!(host.resolve(&layer.written()), layer, "{base:?}");
 
-            let extended =
-                layer.extend(extension.resolve_extension("test", &host.resolver).unwrap());
+            let extended = base
+                .resolve_extended("test", Some(("test", &extension)), &host.resolver)
+                .unwrap_or_else(|e| panic!("{base:?} extended by {extension:?}: {e}"));
             assert_eq!(
-                host.rebuilt(&extended.written()),
+                host.resolve(&extended.written()),
                 extended,
                 "{base:?} extended by {extension:?}"
             );
         }
     }
 
-    /// Everywhere less a path is a plain grant; every program less one is not.
     #[test]
-    fn an_exec_axis_admitting_every_program_is_written_as_an_extension() {
+    fn read_left_out_beside_write_is_not_any() {
         let host = Host::new();
-        let exec = Grant {
-            exec: Some(ExecTable {
-                deny: vec![Target::File(host.files()[0].clone())],
-                ..ExecTable::default()
-            }),
+        assert_eq!(host.resolve(&Grant::default()), Layer::root());
+        let writing = Grant {
+            allow: Side {
+                write: listed([PathBase::Cwd.path("src")]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
-        let fs = Grant {
-            fs: Some(FsTable {
-                deny: vec![PathBase::Cwd.path("notes")],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+        let mut reading_all = writing.clone();
+        reading_all.allow.read = Some(vec![Item::Any]);
+        assert_ne!(host.resolve(&writing), host.resolve(&reading_all));
+    }
+
+    /// Every program, or every file, less one is a plain grant.
+    #[test]
+    fn a_denial_alone_is_written_as_a_plain_grant() {
+        let host = Host::new();
+        let run = Side {
+            run: listed([Target::File(host.files()[0].clone())]),
+            ..Side::default()
         };
-        for (denying, extends) in [(exec, true), (fs, false)] {
-            let denying = denying.resolve_extension("test", &host.resolver).unwrap();
-            let written = Grant::<Resolved>::root().extend(denying).written();
-            assert_eq!(written.extension.is_some(), extends, "{written:?}");
+        let read = Side {
+            read: listed([PathBase::Cwd.path("notes")]),
+            ..Side::default()
+        };
+        for deny in [run, read] {
+            let layer = host.resolve(&Grant {
+                deny,
+                ..Grant::default()
+            });
+            let written = layer.written();
+            assert_eq!(written.allow, Side::default(), "{written:?}");
+            assert_eq!(host.resolve(&written), layer);
         }
     }
 }

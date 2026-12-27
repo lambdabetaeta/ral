@@ -155,7 +155,7 @@ fn a_missing_program_starts_no_stage() {
         "/bin/echo a | ral-no-such-command !{ touch F; return b }",
         "^false | ral-no-such-command",
         "^false | ral-no-such-command 2>&1",
-        "grant [exec: [allow: [`absolute /bin/echo]]] { echo x > F | /bin/cat 2>&1 }",
+        "grant [allow: [run: [`absolute /bin/echo]]] { echo x > F | /bin/cat 2>&1 }",
     ] {
         let mark = fresh_tmp_path("ral_pipeline", "mark");
         let o = run(&script.replace('F', &mark.display().to_string()));

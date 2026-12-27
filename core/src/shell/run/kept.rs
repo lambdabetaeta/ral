@@ -6,8 +6,8 @@
 //! [`Shell::narrow`] puts them out of reach of all that reads less.
 
 use crate::authority::grant::freeze::PathBase;
-use crate::authority::grant::value::{FsTable, Grant};
-use crate::authority::policy::{self, Extension, FsOp, GrantStack, Resolved};
+use crate::authority::grant::value::{Grant, Side, listed};
+use crate::authority::policy::{Extension, FsOp, GrantStack, Layer};
 use crate::error::Error;
 use crate::path::{Dir, EntryName, LeafMode, Located, Visibility, Writing, utf8, walk};
 use crate::shell::runtime::Shell;
@@ -32,10 +32,11 @@ impl Shell {
     ///
     /// # Errors
     /// As [`Self::less_kept`].
-    pub(crate) fn narrow(&mut self, layer: policy::Grant<Resolved>) -> Result<(), Error> {
-        let layer = match layer.fs() {
-            Some(_) => layer.extend(self.less_kept()?),
-            None => layer,
+    pub(crate) fn narrow(&mut self, layer: Layer) -> Result<(), Error> {
+        let layer = if layer.files.is_any() {
+            layer
+        } else {
+            layer.extend(self.less_kept()?)
         };
         self.push_session_capabilities(layer);
         Ok(())
@@ -51,7 +52,7 @@ impl Shell {
         let confines = !recorded.fs_is_top();
         self.meet_session_capabilities(recorded);
         if confines && folder.is_none_or(|dir| self.admits_fs(FsOp::Read, dir.trace())) {
-            self.push_session_capabilities(policy::Grant::root().extend(less));
+            self.push_session_capabilities(Layer::root().extend(less));
         }
         Ok(())
     }
@@ -64,12 +65,11 @@ impl Shell {
         // A deny masks from a program only what is there when it starts.
         let _ = self.kept();
         let folder = self.scratch().map(|_| PathBase::Scratch.path(FOLDER));
-        let fs = FsTable {
-            deny: folder.into_iter().collect(),
-            ..FsTable::default()
-        };
         Grant {
-            fs: Some(fs),
+            deny: Side {
+                read: listed(folder),
+                ..Side::default()
+            },
             ..Grant::default()
         }
         .resolve_extension("grant", &self.grant_resolver())
@@ -103,8 +103,7 @@ impl Shell {
 mod tests {
     use super::utf8;
     use crate::authority::grant::freeze::PathBase;
-    use crate::authority::grant::value::{FsTable, Grant};
-    use crate::authority::policy::Net;
+    use crate::authority::grant::value::{Grant, Side, Whole, listed};
     use crate::path::Reading;
     use crate::shell::grant::SpawnGrant;
     use crate::shell::runtime::Shell;
@@ -140,7 +139,7 @@ mod tests {
     #[test]
     fn nothing_is_kept_where_the_grant_does_not_let_the_session_write() {
         let (scratch, mut shell) = scratched();
-        let nothing = crate::authority::policy::Grant::deny_all();
+        let nothing = crate::authority::policy::Layer::default();
         let kept = shell.with_layer(nothing, |shell| shell.keep(b"text"));
         assert_eq!((kept, entries(scratch.path())), (None, 0));
     }
@@ -157,19 +156,22 @@ mod tests {
         assert_eq!(looks(&mut shell), (true, true));
         let here = PathBase::Absolute.path(utf8(scratch.path()).unwrap());
         let files = Grant {
-            fs: Some(FsTable {
-                read: vec![here.clone()],
-                write: vec![here],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([here.clone()]),
+                write: listed([here]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let offline = Grant {
-            net: Some(Net::Offline),
+            deny: Side {
+                net: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         for (grant, reaches) in [(files, false), (offline, true)] {
-            let image = shell.marshal(&SpawnGrant::Restrict(grant.clone()));
+            let image = shell.marshal(&SpawnGrant::Restrict(Box::new(grant.clone())));
             let runtime = Arc::clone(&shell.session.runtime);
             let mut child =
                 Shell::child_of(runtime, &image, |_, _| unreachable!("no profile")).unwrap();
@@ -188,7 +190,7 @@ mod tests {
         let mut shell = core_shell();
         shell.set_scratch("not/absolute");
         let before = shell.dynamic_env.grants.len();
-        let nothing = crate::authority::policy::Grant::deny_all();
+        let nothing = crate::authority::policy::Layer::default();
         let error = shell.narrow(nothing).unwrap_err();
         assert!(
             format!("{error:?}").contains("nothing ran under"),

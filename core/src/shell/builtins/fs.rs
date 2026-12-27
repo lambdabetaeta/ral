@@ -86,7 +86,7 @@ fn require_rm(ctx: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
     would_run("rm", mooring, shell).map_err(|refusal| {
         refusal.map_error(|error| {
             error.with_hint(format!(
-                "`{ctx}` makes only what it can remove, so it needs `rm`, bundled or on `PATH`, and admitted by the active grant (`` `name rm `` in its exec allow-list)"
+                "`{ctx}` makes only what it can remove, so it needs `rm`, bundled or on `PATH`, and admitted by the active grant (`` `name rm `` in its `allow: [run: …]`)"
             ))
         })
     })
@@ -416,16 +416,18 @@ mod tests {
     /// read as empty.
     #[test]
     fn a_denied_head_is_refused_not_empty() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         use crate::test_helper::absolute;
         let (_tmp, root, mut shell) = laid(&["secret"], &["secret/a.txt"], &[]);
         let grant = crate::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&root)],
-                deny: vec![absolute(root.join("secret"))],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(&root)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(root.join("secret"))]),
+                ..Side::default()
+            },
         });
         let denied = shell.with_layer(grant, |shell| {
             builtin_glob(&[Value::string("secret/*")], shell)

@@ -5,7 +5,7 @@ mod values;
 
 use super::{Marshalled, read};
 use crate::authority::grant::freeze::GrantResolver;
-use crate::authority::policy::{Grant, Resolved};
+use crate::authority::policy::Layer;
 use crate::fact::{DecodeCause, DecodeFailure, Projection, ProtocolData, ProtocolFailure, Reason};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Image, Shell, Value};
@@ -14,7 +14,7 @@ use crate::ty::{Binders, CompTy, Grade, Kind, Ty};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
-fn unexpected_profile(_: &str, _: &GrantResolver) -> Result<Grant<Resolved>, crate::Error> {
+fn unexpected_profile(_: &str, _: &GrantResolver) -> Result<Layer, crate::Error> {
     panic!("the spawn grant does not name a profile")
 }
 

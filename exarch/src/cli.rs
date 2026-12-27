@@ -225,7 +225,7 @@ pub struct Launch {
     /// Repeat this option to apply more restrictions; their order does not
     /// matter. Each means what it would mean alone on the starting permission
     /// set, and the agent may do only what every one of them allows. A program
-    /// named under `exec` becomes readable for its own file, not for the others.
+    /// named under `run` becomes readable for its own file, not for the others.
     /// Exarch also denies the agent access to each restriction file, so the
     /// agent cannot change its own permissions.
     #[arg(long = "restrict", value_name = "FILE")]

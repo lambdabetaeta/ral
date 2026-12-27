@@ -953,19 +953,22 @@ fn scoped_cleanup_empties_the_held_tree_not_a_rewalked_name() {
 
 #[test]
 fn a_substituted_scoped_directory_needs_its_own_cleanup_judgment() {
-    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::test_helper::absolute;
 
     let dir = laid(&["excluded/kept=excluded tree"]);
     dir.set_mode("excluded", 0o700);
     let [victim, path, displaced] = ["excluded", "scoped", "displaced"].map(|rel| dir.join(rel));
     let layer = crate::test_helper::layer(Grant {
-        fs: Some(FsTable {
-            read: vec![absolute("/")],
-            write: vec![absolute("/")],
-            deny: vec![absolute(&victim)],
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute("/")]),
+            write: listed([absolute("/")]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed([absolute(&victim)]),
+            ..Side::default()
+        },
     });
     crate::test_helper::core_shell().with_layer(layer, |shell| {
         let target = shell

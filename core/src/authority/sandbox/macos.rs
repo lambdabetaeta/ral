@@ -5,12 +5,12 @@
 //! warrant, which enters it through [`apply_profile`] before becoming the
 //! target — a host binary, or a bundled tool in-process — which inherits the
 //! confinement.  The parent ral process is never confined; authorising a
-//! binary through `exec:` already shifts trust to that binary.
+//! binary through `run:` already shifts trust to that binary.
 //!
 //! The network veto applies to all IP sockets.
 
 use super::{ExecProjection, FsProjection, RenderedLists, SandboxProjection};
-use crate::authority::policy::{ExecDeny, FsOp, Gpu, KernelAllow, Net};
+use crate::authority::policy::{ExecDeny, FsOp, KernelAllow};
 use crate::fact::{LaunchFailure, OsFailure, ProjectionFailure, SeatbeltFailure};
 use crate::path::{
     Excluded, LeafMode, LexicalPath, Object, Rendered, join_slash, render_excluded, render_real,
@@ -105,8 +105,8 @@ struct Profile {
     fs_denies: Vec<String>,
     /// Directory names frozen in their parents, and ral's own file locked.
     pins: Vec<String>,
-    net: Option<Net>,
-    gpu: Option<Gpu>,
+    offline: bool,
+    gpu_withheld: bool,
 }
 
 impl fmt::Display for Profile {
@@ -117,8 +117,8 @@ impl fmt::Display for Profile {
             exec_ancestors,
             fs_denies,
             pins,
-            net,
-            gpu,
+            offline,
+            gpu_withheld,
         } = self;
         f.write_str(BASE_PROFILE)?;
         for line in [fs_allows, exec_rules, exec_ancestors, fs_denies, pins]
@@ -127,10 +127,10 @@ impl fmt::Display for Profile {
         {
             write!(f, "\n{line}")?;
         }
-        if net.is_none() {
+        if !offline {
             write!(f, "\n{NET_PROFILE}")?;
         }
-        if gpu.is_none() {
+        if !gpu_withheld {
             write!(f, "\n{GPU_PROFILE}")?;
         }
         Ok(())
@@ -139,8 +139,8 @@ impl fmt::Display for Profile {
 
 pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, LaunchFailure> {
     let mut profile = Profile {
-        net: policy.net,
-        gpu: policy.gpu,
+        offline: policy.offline,
+        gpu_withheld: policy.gpu_withheld,
         ..Profile::default()
     };
     let fs = policy
@@ -148,7 +148,12 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
         .rendered()
         .map_err(|e| LaunchFailure::Seatbelt(SeatbeltFailure::Profile(e)))?;
     match &fs {
-        FsProjection::Restricted(lists) => emit_fs_restricted(&mut profile, lists),
+        FsProjection::Restricted(lists) => {
+            // Where some layer states a place, `any` is met only by one that states everywhere.
+            let writes = policy.fs.lists().map_or(&[][..], |lists| &lists.write);
+            let stated = writes.iter().any(|at| at.stated().is_some());
+            emit_fs_restricted(&mut profile, lists, stated);
+        }
         FsProjection::Unrestricted => {
             // Pass fs through, so an exec-only grant can enter the sandbox
             // for exec gating without clamping the agent's cwd or HOME.
@@ -158,7 +163,7 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
         }
     }
 
-    if policy.gpu.is_none() {
+    if !policy.gpu_withheld {
         emit_gpu_caches(&mut profile.fs_allows, gpu_caches());
     }
 
@@ -211,7 +216,9 @@ fn emit_pins<'a>(pins: &mut Vec<String>, dirs: impl IntoIterator<Item = &'a Rend
 /// twin; its surface's walk may stat directories and read links, never list
 /// those directories.  The read region carries what exec runs and what a
 /// launch needs beyond it, so exec's own clauses read nothing.
-fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
+///
+/// A write that some grant `stated` opens the sockets beneath it, as `any` does not.
+fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists, stated: bool) {
     let objects = || lists.read.iter().chain(&lists.write);
     // Each write prefix is among `read` too.
     let mut readable: Vec<&Rendered> = objects().flat_map(Object::names).collect();
@@ -233,7 +240,9 @@ fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
     }
     for prefix in lists.write.iter().flat_map(Object::names) {
         lines.push(Clause::allow("file-write*", Filter::Subpath(prefix)).to_string());
-        lines.extend(socket_clauses(true, prefix));
+        if stated {
+            lines.extend(socket_clauses(true, prefix));
+        }
     }
     // Seatbelt starts a program it may not read, so running reads is said here.
     profile.fs_denies.push(match readable.as_slice() {
@@ -439,7 +448,7 @@ const WITHHELD_SERVICES: [(&str, &str); 3] = [
     (
         "com.apple.coreservices.launchservicesd",
         "launchservicesd spawns `/usr/bin/open`'s target as a child of launchd, outside \
-             this profile: an escape, and for a URL an egress channel under `` net: `offline ``",
+             this profile: an escape, and for a URL an egress channel under `` deny: [net: [`any]] ``",
     ),
     (
         "com.apple.pasteboard",
@@ -541,7 +550,7 @@ mod tests {
         RESOLVER_SOCKET, TERMINALS, WITHHELD_SERVICES, build_profile, gpu_caches,
     };
     use crate::authority::policy::{
-        ExecAllow, ExecDeny, ExecRules, FsAllow, FsOp, Gpu, GrantPath, Net, Rule,
+        ExecAllow, ExecDeny, ExecRules, FsAllow, FsOp, GrantPath, Rule,
     };
     use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
     use crate::path::{Excluded, GrantSpelling, Trace, render_real};
@@ -690,8 +699,8 @@ mod tests {
             exec_ancestors: section("exec-ancestors"),
             fs_denies: section("fs-denies"),
             pins: section("pins"),
-            net: None,
-            gpu: Some(Gpu::Withheld),
+            offline: false,
+            gpu_withheld: true,
         }
         .to_string();
         let sections = profile
@@ -1108,7 +1117,7 @@ mod tests {
     #[test]
     fn mac_profile_denies_network_when_disabled() {
         let profile = build_profile(&SandboxProjection {
-            net: Some(Net::Offline),
+            offline: true,
             ..SandboxProjection::default()
         })
         .unwrap();
@@ -1119,7 +1128,7 @@ mod tests {
             );
         }
         let open = build_profile(&SandboxProjection {
-            net: None,
+            offline: false,
             ..SandboxProjection::default()
         })
         .unwrap();
@@ -1133,7 +1142,7 @@ mod tests {
     fn mac_write_prefix_admits_unix_connections_binding_and_listening() {
         let policy = SandboxProjection {
             fs: writing(&["/ral-test/write"]),
-            net: Some(Net::Offline),
+            offline: true,
             ..SandboxProjection::default()
         };
         let profile = build_profile(&policy).unwrap();
@@ -1154,7 +1163,7 @@ mod tests {
         ] {
             let policy = SandboxProjection {
                 fs,
-                net: Some(Net::Offline),
+                offline: true,
                 ..SandboxProjection::default()
             };
             let profile = rules(&build_profile(&policy).unwrap());
@@ -1207,7 +1216,7 @@ mod tests {
                 deny: frozen(&["/ral-test/write/denied"]),
                 ..FsLists::default()
             }),
-            net: Some(Net::Offline),
+            offline: true,
             ..SandboxProjection::default()
         };
         let profile = build_profile(&policy).unwrap();
@@ -1268,7 +1277,7 @@ mod tests {
     fn mac_profile_names_every_mach_service() {
         let closed = rules(
             &build_profile(&SandboxProjection {
-                net: Some(Net::Offline),
+                offline: true,
                 ..SandboxProjection::default()
             })
             .unwrap(),
@@ -1284,7 +1293,7 @@ mod tests {
             );
         }
         let open = build_profile(&SandboxProjection {
-            net: None,
+            offline: false,
             ..SandboxProjection::default()
         })
         .unwrap();
@@ -1307,7 +1316,7 @@ mod tests {
     fn mac_profile_withholds_the_gpu_when_withheld() {
         let closed = rules(
             &build_profile(&SandboxProjection {
-                gpu: Some(Gpu::Withheld),
+                gpu_withheld: true,
                 ..SandboxProjection::default()
             })
             .unwrap(),
@@ -1338,7 +1347,7 @@ mod tests {
         assert!(!caches.is_empty(), "this host names a user cache directory");
         let open = build_profile(&SandboxProjection::default()).unwrap();
         let closed = build_profile(&SandboxProjection {
-            gpu: Some(Gpu::Withheld),
+            gpu_withheld: true,
             ..SandboxProjection::default()
         })
         .unwrap();
@@ -1418,8 +1427,8 @@ mod tests {
                 deny: frozen(&["/tmp/work/.exarch.toml"]),
                 ..FsLists::default()
             }),
-            net: None,
-            gpu: None,
+            offline: false,
+            gpu_withheld: false,
             exec: ExecProjection::default(),
         };
         let profile = build_profile(&policy).unwrap();
@@ -1448,8 +1457,8 @@ mod tests {
                 deny: frozen(&["/tmp/work/.ssh/id_rsa"]),
                 ..FsLists::default()
             }),
-            net: None,
-            gpu: None,
+            offline: false,
+            gpu_withheld: false,
             exec: ExecProjection::default(),
         };
         let profile = build_profile(&policy).unwrap();
@@ -1511,8 +1520,8 @@ mod tests {
                 deny: frozen(&[&deny]),
                 ..FsLists::default()
             }),
-            net: None,
-            gpu: None,
+            offline: false,
+            gpu_withheld: false,
             exec: ExecProjection::default(),
         };
         let profile = build_profile(&policy).unwrap();

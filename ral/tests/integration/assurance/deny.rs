@@ -25,7 +25,7 @@ fn under(read: &Path, write: &Path, deny: &[&Path], body: &str) -> common::Outpu
     common::run(
         "deny_spelling",
         &format!(
-            "grant [fs: [read: [`absolute '{}'], write: [`absolute '{}'], deny: [{}]]] {{ {body} }}",
+            "grant [allow: [read: [`absolute '{}'], write: [`absolute '{}']], deny: [read: [{}]]] {{ {body} }}",
             read.display(),
             write.display(),
             common::places(deny),
@@ -51,7 +51,7 @@ fn an_absent_deny_refuses_a_case_variant_create() {
         let out = write_under_deny(&d.0, deny, &d.join(made));
         denied_by_grant(&proof, &control, &out, "key");
         let said = format!(
-            "is excluded by {:?} after case or Unicode folding",
+            "is excluded by `deny: [read: …]` of {:?} after case or Unicode folding",
             ral_core::path::shown(d.join(deny))
         );
         assert!(out.stderr.contains(&said), "{said}: {out:?}");
@@ -160,7 +160,7 @@ const MARKER: &str = "host-created-secret";
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn grant(root: &Path, body: &str) -> String {
     format!(
-        "grant [fs: [read: [`absolute '{}'], write: [], deny: [`absolute '{}']]] {{ {body} }}",
+        "grant [allow: [read: [`absolute '{}']], deny: [read: [`absolute '{}']]] {{ {body} }}",
         root.display(),
         root.join(".env").display(),
     )

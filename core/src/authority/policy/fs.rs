@@ -8,14 +8,14 @@
 use super::exec::{ExecRules, nest};
 use super::lattice::{Extent, GrantPath, Peers};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
-use super::{Grant, GrantStack, Join, Meet, Resolved};
-use crate::authority::grant::freeze::{WrittenPath, position};
-use crate::authority::grant::value::FsTable;
+use super::{GrantStack, Join, Layer, Meet};
+use crate::authority::grant::freeze::position;
+use crate::authority::grant::value::{Grant, Item, Side, items, said};
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::path::{
-    Depth, DirEntry, Excluded, GrantSpelling, Handle, LexicalPath, Located, MatchedBy, ObjectId,
-    Op, Reading, RealPath, Subject, Trace, Writing, failure_trace,
+    Depth, DirEntry, Excluded, Handle, LexicalPath, Located, MatchedBy, ObjectId, Op, Reading,
+    RealPath, Subject, Trace, Writing, failure_trace,
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -35,12 +35,14 @@ pub enum FsOp {
 /// Authority for [`Handle::judged`], minted by the filesystem judgments or [`Ungoverned`].
 pub struct Verdict<O: Op>(PhantomData<O>);
 
-/// An allowance of an fs table: a prefix as the author wrote it and resolved,
-/// or a place exec runs.  Both are positions, so a place reads as a prefix
-/// whether exec runs it as a file or a directory, and containment is
+/// An allowance of an fs table: `any`, a prefix as the author wrote it and
+/// resolved, or a place exec runs.  The last two are positions, so a place reads
+/// as a prefix whether exec runs it as a file or a directory, and containment is
 /// transitive across every pair.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub enum FsAllow {
+    /// Every file, and no stated place: written, it opens no socket.
+    Any,
     Prefix(GrantPath<Extent>),
     RunPlace(RealPath),
 }
@@ -48,44 +50,58 @@ pub enum FsAllow {
 /// Only the read table includes exec run places.
 pub(crate) type FsRules = Table<FsAllow, GrantPath<Excluded>>;
 
-/// A layer's fs opinion: the prefixes it reads and those it writes and so reads;
-/// what it excludes from reading and so writing, and what from writing alone.
+/// A layer's files: the places it reads and those it writes and so reads; what
+/// it excludes from reading and so writing, and what from writing alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
 pub struct FsLayer {
-    read: BTreeSet<GrantPath<Extent>>,
-    write: BTreeSet<GrantPath<Extent>>,
+    read: BTreeSet<FsAllow>,
+    write: BTreeSet<FsAllow>,
     denies: BTreeSet<GrantPath<Excluded>>,
     write_denies: BTreeSet<GrantPath<Excluded>>,
 }
 
 impl FsLayer {
     pub(crate) fn new(
-        read: impl IntoIterator<Item = GrantPath<Extent>>,
-        write: impl IntoIterator<Item = GrantPath<Extent>>,
+        read: impl IntoIterator<Item = FsAllow>,
+        write: impl IntoIterator<Item = FsAllow>,
         deny: impl IntoIterator<Item = GrantPath<Excluded>>,
+        deny_write: impl IntoIterator<Item = GrantPath<Excluded>>,
     ) -> Self {
         Self {
             read: read.into_iter().collect(),
             write: write.into_iter().collect(),
             denies: deny.into_iter().collect(),
-            write_denies: BTreeSet::new(),
+            write_denies: deny_write.into_iter().collect(),
         }
         .canonical()
     }
 
-    /// A layer that only takes writing `places` away.
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn denying_writes(places: impl IntoIterator<Item = GrantPath<Excluded>>) -> Self {
-        Self {
-            write_denies: places.into_iter().collect(),
-            ..Self::default()
-        }
+    /// `any`, read and written.
+    pub(crate) fn any() -> Self {
+        Self::new([], [FsAllow::Any], [], [])
     }
 
-    /// What is written is not listed as read too.  A place denied both ways
+    pub(crate) fn is_any(&self) -> bool {
+        *self == Self::any()
+    }
+
+    /// Denotes `t`.  Writing reads, so writing everywhere reads everywhere too;
+    /// everywhere is what a spelling that walked to the root also is.
+    pub(crate) fn is_top(&self) -> bool {
+        self.denies().next().is_none() && self.write.iter().any(|at| at.real().is_none())
+    }
+
+    /// `any` absorbs what is allowed beside it, whose sockets it does not open;
+    /// what is written is not listed as read too.  A place denied both ways
     /// stays in both sets, or the second denial could reopen a socket.
     fn canonical(mut self) -> Self {
-        self.read.retain(|place| !self.write.contains(place));
+        for places in [&mut self.read, &mut self.write] {
+            if places.contains(&FsAllow::Any) {
+                *places = [FsAllow::Any].into();
+            }
+        }
+        let every = self.write.contains(&FsAllow::Any);
+        (self.read).retain(|place| !every && !self.write.contains(place));
         self
     }
 
@@ -96,8 +112,8 @@ impl FsLayer {
         }
     }
 
-    /// Prefixes granted for `op`: those written are read too.
-    pub(crate) fn allows(&self, op: FsOp) -> impl Iterator<Item = &GrantPath<Extent>> {
+    /// What is granted for `op`: what is written is read too.
+    pub(crate) fn allows(&self, op: FsOp) -> impl Iterator<Item = &FsAllow> {
         let read = (op == FsOp::Read).then_some(&self.read);
         self.write.iter().chain(read.into_iter().flatten())
     }
@@ -110,50 +126,48 @@ impl FsLayer {
 
     fn table(&self, op: FsOp) -> FsRules {
         FsRules::new(
-            self.allows(op).cloned().map(FsAllow::Prefix),
+            self.allows(op).cloned(),
             (self.denies())
                 .filter(|&(from, _)| from <= op)
                 .map(|(_, deny)| deny.clone()),
         )
     }
 
-    /// The lists a grant writes, resolved: what it reads beyond what it
-    /// writes, what it writes, and what it excludes.
-    ///
-    /// # Panics
-    /// On a write denial, which no grant spells yet.
-    pub(super) fn written(&self) -> FsTable {
-        fn places<'a>(written: impl IntoIterator<Item = &'a GrantSpelling>) -> Vec<WrittenPath> {
-            written.into_iter().map(WrittenPath::from).collect()
-        }
-        assert!(
-            self.write_denies.is_empty(),
-            "no grant spells a write denial"
-        );
-        let read: BTreeSet<_> = self.read.iter().map(|p| &p.written).collect();
-        let write: BTreeSet<_> = self.write.iter().map(|p| &p.written).collect();
-        let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.written).collect();
+    /// The files of the grant that this is, resolved.
+    pub(super) fn written(&self) -> Grant {
+        let allowed =
+            |set: &BTreeSet<FsAllow>| items(set.iter().map(|at| at.stated().map(|at| &at.written)));
+        let denied = |set: &BTreeSet<GrantPath<Excluded>>| {
+            said(items(set.iter().map(|at| Some(&at.written))), &[])
+        };
+        let (mut read, write) = (allowed(&self.read), allowed(&self.write));
         // An extension may resolve the same spelling to a different position.
-        FsTable {
-            read: places(read.difference(&write).copied()),
-            write: places(write),
-            deny: places(denies),
+        read.retain(|at| !write.contains(at));
+        Grant {
+            allow: Side {
+                // An empty list still names its subject.
+                read: (write.is_empty() || !read.is_empty()).then_some(read),
+                write: said(write, &[Item::Any]).filter(|write| !write.is_empty()),
+                ..Side::default()
+            },
+            deny: Side {
+                read: denied(&self.denies),
+                write: denied(&self.write_denies),
+                ..Side::default()
+            },
         }
     }
 }
 
-impl Grant<Resolved> {
-    /// This grant without the places it writes in `folder`.
+impl Layer {
+    /// This layer without the places it writes in `folder`.
     ///
     /// # Errors
     /// The walk of `folder`.
     pub fn unwritten_in(mut self, folder: &Path) -> Result<Self, Error> {
         let folder = position(folder)?;
-        if let Some(fs) = &mut self.fs {
-            let within = |at: &RealPath| folder.contains(at);
-            fs.write
-                .retain(|place| !place.real.real().is_some_and(within));
-        }
+        let within = |at: &RealPath| folder.contains(at);
+        (self.files.write).retain(|allow| !allow.real().is_some_and(within));
         Ok(self)
     }
 }
@@ -168,26 +182,19 @@ impl Join for FsLayer {
     }
 }
 
-impl super::Axis for FsLayer {
-    /// An extension over the omitted `t`: everywhere, less its exclusions.
-    fn join_top(mut self) -> Option<Self> {
-        self.denies().next()?;
-        self.write.insert(GrantPath::everywhere());
-        Some(self.canonical())
-    }
-
-    /// Writing reads, so writing everywhere reads everywhere too; everywhere
-    /// is what a spelling that walked to the root also is.
-    fn is_top(&self) -> bool {
-        self.denies().next().is_none()
-            && (self.write.iter()).any(|place| place.real.real().is_none())
-    }
-}
-
 impl FsAllow {
+    /// The place that a grant states, which `any` does not.
+    pub(crate) fn stated(&self) -> Option<&GrantPath<Extent>> {
+        match self {
+            Self::Prefix(prefix) => Some(prefix),
+            Self::Any | Self::RunPlace(_) => None,
+        }
+    }
+
     /// The position this allowance holds from; `None` for everywhere.
     pub(crate) fn real(&self) -> Option<&RealPath> {
         match self {
+            Self::Any => None,
             Self::Prefix(prefix) => prefix.real.real(),
             Self::RunPlace(place) => Some(place),
         }
@@ -202,6 +209,7 @@ impl Allows for FsAllow {
 
     fn contains(&self, subject: Subject<'_>) -> bool {
         match self {
+            Self::Any => true,
             Self::Prefix(prefix) => prefix.real.contains(subject),
             Self::RunPlace(place) => subject.beneath(place),
         }
@@ -209,6 +217,7 @@ impl Allows for FsAllow {
 
     fn own(&self) -> Subject<'_> {
         match self {
+            Self::Any => Subject::Everywhere,
             Self::Prefix(prefix) => prefix.real.own(),
             Self::RunPlace(position) => Subject::Position(position),
         }
@@ -268,56 +277,48 @@ impl Baseline {
     }
 }
 
-fn chain_region(chain: &[Peers], op: FsOp) -> Option<FsRules> {
-    match op {
-        FsOp::Write => chain
-            .iter()
-            .flatten()
-            .filter_map(Grant::<Resolved>::fs)
-            .map(|fs| fs.table(FsOp::Write))
-            .reduce(Meet::meet),
-        FsOp::Read => {
-            let last = (chain.iter()).rposition(|peers| peers.iter().any(|l| l.fs().is_some()))?;
-            chain[..=last]
-                .iter()
-                .scan(vec![None], |runs, peers| {
-                    let paired = nest(runs, peers);
-                    let reads = (paired.iter())
-                        .filter_map(|(layer, runs)| {
-                            let places = runs.iter().flat_map(ExecRules::places);
-                            Some(layer.fs()?.table(FsOp::Read).join(Table::new(places, [])))
-                        })
-                        .reduce(Meet::meet);
-                    *runs = paired.into_iter().map(|(_, runs)| runs).collect();
-                    Some(reads)
-                })
-                .flatten()
-                .reduce(Meet::meet)
-        }
+/// Every file, by `any`: the unit of the meet.
+pub(super) fn any() -> FsRules {
+    FsRules::new([FsAllow::Any], [])
+}
+
+fn chain_region(chain: &[Peers], op: FsOp) -> FsRules {
+    if op == FsOp::Write {
+        let writes = chain.iter().flatten().map(|layer| layer.files.table(op));
+        return writes.fold(any(), Meet::meet);
     }
+    let (mut reads, mut runs) = (any(), vec![ExecRules::any()]);
+    let speaks = |layer: &&Layer| !layer.files.is_any();
+    let last = chain
+        .iter()
+        .rposition(|peers| peers.iter().any(|l| speaks(&l)));
+    for peers in &chain[..last.map_or(0, |last| last + 1)] {
+        let paired = nest(&runs, peers);
+        for (layer, runs) in paired.iter().filter(|(layer, _)| speaks(layer)) {
+            let places = Table::new(runs.places(), []);
+            reads = reads.meet(layer.files.table(op).join(places));
+        }
+        runs = paired.into_iter().map(|(_, runs)| runs).collect();
+    }
+    reads
 }
 
 /// The stack's table for `op`: meet the fs regions of its independent chains.
-/// For `Read` only, pair each fs opinion with its chain's running exec meet
-/// and join the [`Baseline`] after the meet; exclusions still apply to it.
-/// `None` means no layer supplied an fs opinion, so the guard is unrestricted
-/// and the projection needs no fs rules.
-pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Option<FsRules> {
-    let met = grants
-        .chains()
-        .filter_map(|chain| chain_region(chain, op))
-        .reduce(Meet::meet)?;
-    Some(match op {
+/// For `Read` only, pair each layer that speaks of files with its chain's
+/// running exec meet and join the [`Baseline`] after the meet; exclusions still
+/// apply to it.
+pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> FsRules {
+    let met = (grants.chains()).fold(any(), |met, chain| met.meet(chain_region(chain, op)));
+    match op {
         FsOp::Read => met.join(Table::new(baseline.allows().cloned(), [])),
         FsOp::Write => met,
-    })
+    }
 }
 
 /// The read region folded once, for a walk that judges many objects.
 #[derive(Clone, Debug)]
 pub struct ReadRegion {
-    /// `None` where no layer held an fs opinion.
-    rules: Option<FsRules>,
+    rules: FsRules,
     /// Whether some layer restricts: then no process's memory is read.
     restrictive: bool,
 }
@@ -332,7 +333,7 @@ impl Ungoverned {
 
     pub fn region() -> ReadRegion {
         ReadRegion {
-            rules: None,
+            rules: any(),
             restrictive: false,
         }
     }
@@ -344,7 +345,7 @@ impl Ungoverned {
 
 impl ReadRegion {
     fn withheld(&self, s: Subject<'_>) -> Result<(), Withheld<GrantPath<Excluded>>> {
-        self.rules.as_ref().map_or(Ok(()), |rules| rules.admits(s))
+        self.rules.admits(s)
     }
 
     /// Judge `h` for reading.
@@ -381,7 +382,7 @@ impl ReadRegion {
     /// exclusion inside it is not looked at, so this may say yes too often, never no.
     pub fn reaches(&self, folder: &Trace) -> bool {
         self.withheld(Subject::Access(folder)).is_ok()
-            || (self.rules.iter().flat_map(FsRules::live))
+            || (self.rules.live())
                 .any(|allow| allow.real().is_some_and(|at| folder.real().contains(at)))
     }
 
@@ -437,7 +438,7 @@ impl GrantStack {
 
     /// The places that may be written; `None` where every one may.
     pub(crate) fn written(&self) -> Option<Vec<RealPath>> {
-        let region = region(self, FsOp::Write, &Baseline::default())?;
+        let region = region(self, FsOp::Write, &Baseline::default());
         region.live().map(|allow| allow.real().cloned()).collect()
     }
 
@@ -538,7 +539,7 @@ impl GrantStack {
         baseline: &Baseline,
         trace: &Trace,
     ) -> Result<(), Withheld<GrantPath<Excluded>>> {
-        region(self, FsOp::Write, baseline).map_or(Ok(()), |r| r.admits(Subject::Access(trace)))
+        region(self, FsOp::Write, baseline).admits(Subject::Access(trace))
     }
 
     /// Whether only an exclusion withholds the read of `trace`, which is all a
@@ -548,9 +549,7 @@ impl GrantStack {
         baseline: &Baseline,
         trace: &Trace,
     ) -> Result<(), Withheld<GrantPath<Excluded>>> {
-        let withheld =
-            region(self, FsOp::Read, baseline).and_then(|r| r.withheld(Subject::Access(trace)));
-        match withheld {
+        match region(self, FsOp::Read, baseline).withheld(Subject::Access(trace)) {
             Some(excluded @ Withheld::Excluded { .. }) => Err(excluded),
             _ => Ok(()),
         }
@@ -561,7 +560,7 @@ impl GrantStack {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{ExecTable, Grant, Target};
+    use crate::authority::grant::value::{Grant, Target, listed};
     use crate::authority::policy::{ExecDenial, Program};
     use crate::path::{Dir, GrantSpelling, Located, utf8};
     use crate::test_helper::{Tree, absolute, layer, located, stack, trace};
@@ -731,26 +730,41 @@ mod tests {
         assert!(!permits(&frozen, &trace(surface.join("f"))));
     }
 
-    fn grant(exec: Option<ExecTable>, fs: Option<FsTable>) -> Grant<Resolved> {
-        layer(Grant {
-            exec,
-            fs,
-            ..Grant::default()
-        })
+    /// `files`, `any` where `None`, running `run`.
+    fn grant(run: Option<Vec<Target>>, files: Option<Grant>) -> Layer {
+        let mut grant = files.unwrap_or_default();
+        grant.allow.run = run.and_then(listed);
+        layer(grant)
     }
 
-    fn runs(path: &Path) -> ExecTable {
-        ExecTable {
-            allow: vec![Target::File(absolute(path))],
-            ..ExecTable::default()
+    fn runs(path: &Path) -> Vec<Target> {
+        vec![Target::File(absolute(path))]
+    }
+
+    fn files(allow: Side, deny: Vec<crate::authority::grant::freeze::WrittenPath>) -> Grant {
+        Grant {
+            allow,
+            deny: Side {
+                read: listed(deny),
+                ..Side::default()
+            },
         }
     }
 
-    fn reading(path: &Path) -> FsTable {
-        FsTable {
-            read: vec![absolute(path)],
-            ..FsTable::default()
-        }
+    fn reading(path: &Path) -> Grant {
+        let allow = Side {
+            read: listed([absolute(path)]),
+            ..Side::default()
+        };
+        files(allow, vec![])
+    }
+
+    fn no_files() -> Grant {
+        let allow = Side {
+            read: listed([]),
+            ..Side::default()
+        };
+        files(allow, vec![])
     }
 
     /// The system reads join every read region, yield to its exclusions, and
@@ -767,14 +781,13 @@ mod tests {
             .into_iter()
             .collect();
         let work = absolute(tree.path("/work"));
-        let stack = stack([grant(
-            None,
-            Some(FsTable {
-                read: vec![work.clone()],
-                write: vec![work],
-                deny: vec![absolute(tree.path("/secret"))],
-            }),
-        )]);
+        let allow = Side {
+            read: listed([work.clone()]),
+            write: listed([work]),
+            ..Side::default()
+        };
+        let secret = vec![absolute(tree.path("/secret"))];
+        let stack = stack([grant(None, Some(files(allow, secret)))]);
         for (p, named, floor) in [
             ("/work/f", true, true),
             ("/system/prog", false, true),
@@ -802,12 +815,13 @@ mod tests {
     #[test]
     fn a_reading_layer_does_not_write_and_a_writing_layer_reads() {
         let (work, file) = (Tree::nowhere().path("/work"), at("/work/f"));
-        let writing = FsTable {
-            write: vec![absolute(&work)],
-            ..FsTable::default()
+        let allow = Side {
+            write: listed([absolute(&work)]),
+            ..Side::default()
         };
-        for (fs, writes) in [(reading(&work), false), (writing, true)] {
-            let stack = stack([grant(None, Some(fs))]);
+        let writing = files(allow, vec![]);
+        for (held, writes) in [(reading(&work), false), (writing, true)] {
+            let stack = stack([grant(None, Some(held))]);
             assert!(stack.read(&Baseline::default(), &file).is_ok());
             assert_eq!(stack.write(&Baseline::default(), &file).is_ok(), writes);
         }
@@ -818,8 +832,8 @@ mod tests {
     #[test]
     fn pairing_looks_down_the_stack() {
         let running = || grant(Some(runs(&Tree::nowhere().path("/x/prog"))), None);
-        let reads_nothing = || grant(None, Some(FsTable::default()));
-        let runs_nothing = || grant(Some(ExecTable::default()), None);
+        let reads_nothing = || grant(None, Some(no_files()));
+        let runs_nothing = || grant(Some(vec![]), None);
         for (layers, readable) in [
             (vec![running(), reads_nothing()], true),
             (vec![running(), reads_nothing(), runs_nothing()], true),
@@ -833,13 +847,9 @@ mod tests {
     /// `root` read but for the `denied` names of it.
     fn reading_all_but(root: &Path, denied: &[&str]) -> GrantStack {
         let deny = denied.iter().map(|name| absolute(root.join(name)));
-        stack([grant(
-            None,
-            Some(FsTable {
-                deny: deny.collect(),
-                ..reading(root)
-            }),
-        )])
+        let mut held = reading(root);
+        held.deny.read = listed(deny);
+        stack([grant(None, Some(held))])
     }
 
     /// A walk failing under a denied name is refused, not reported absent,
@@ -949,7 +959,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         link_dir(Path::new("/proc/self/mem"), &tmp.path().join(".ignore"));
         let offline = Grant {
-            net: Some(crate::authority::policy::Net::Offline),
+            deny: Side {
+                net: Some(vec![crate::authority::grant::value::Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         for (grants, reads) in [(GrantStack::root(), true), (stack([layer(offline)]), false)] {
@@ -977,19 +990,18 @@ mod tests {
     }
 
     #[test]
-    fn write_meets_only_the_fs_opinions() {
+    fn any_is_the_unit_of_the_meet_of_writes() {
         let tree = Tree::nowhere();
         let writes = |write, deny| {
-            let fs = FsTable {
-                write: vec![absolute(tree.path(write))],
-                deny: vec![absolute(tree.path(deny))],
-                ..FsTable::default()
+            let allow = Side {
+                write: listed([absolute(tree.path(write))]),
+                ..Side::default()
             };
-            grant(None, Some(fs))
+            grant(None, Some(files(allow, vec![absolute(tree.path(deny))])))
         };
         let write = |grants: &GrantStack| region(grants, FsOp::Write, &Baseline::default());
         let exec = grant(Some(runs(&tree.path("/w/run"))), None);
-        assert_eq!(write(&stack([exec.clone()])), None);
+        assert_eq!(write(&stack([exec.clone()])), any());
 
         let grants = stack([
             writes("/w", "/w/sub/secret"),
@@ -997,10 +1009,10 @@ mod tests {
             writes("/w/sub", "/private"),
         ]);
         let denies = [lit("/w/sub/secret"), lit("/private")];
-        assert_eq!(write(&grants), Some(table(&[lit("/w/sub")], &denies)));
+        assert_eq!(write(&grants), table(&[lit("/w/sub")], &denies));
 
-        let empty = stack([grant(None, Some(FsTable::default()))]);
-        assert_eq!(write(&grants.meet(empty)), Some(table(&[], &denies)));
+        let empty = stack([grant(None, Some(no_files()))]);
+        assert_eq!(write(&grants.meet(empty)), table(&[], &denies));
     }
 
     /// Whether `grants` read `target`, the in-process guard and the sandbox
@@ -1024,7 +1036,7 @@ mod tests {
     fn grant_stack_meet_denies_cross_chain_exec_to_fs_widening_in_both_directions() {
         let secret = Tree::nowhere().path("/secret");
         let exec = grant(Some(runs(&secret)), None);
-        let fs = grant(None, Some(FsTable::default()));
+        let fs = grant(None, Some(no_files()));
         // Within one chain, an outer exec allowance feeds an inner fs layer.
         assert!(reads(&stack([exec.clone(), fs.clone()]), &secret));
         let [exec, fs] = [exec, fs].map(|layer| GrantStack::of_chain(vec![vec![layer]]));
@@ -1039,11 +1051,8 @@ mod tests {
         let [tool, secret] = ["/opt/tool", "/secret"].map(|p| tree.path(p));
 
         // An exec seed in the narrowing grants no read across the cut.
-        let empty_exec = || grant(Some(ExecTable::default()), None);
-        let birth = stack([
-            empty_exec(),
-            grant(Some(runs(&secret)), Some(FsTable::default())),
-        ]);
+        let empty_exec = || grant(Some(vec![]), None);
+        let birth = stack([empty_exec(), grant(Some(runs(&secret)), Some(no_files()))]);
         assert!(!reads(&birth, &secret));
         let reborn = stack([empty_exec()]).meet(birth.slice_from(2));
         assert!(!reads(&reborn, &secret));
@@ -1056,7 +1065,7 @@ mod tests {
         assert_eq!(seen(&birth), [true, true]);
         let recorded = birth.slice_from(2);
         assert_eq!(seen(&stack([same]).meet(recorded.clone())), [true, true]);
-        let withdrawn = grant(Some(ExecTable::default()), Some(reading(&work)));
+        let withdrawn = grant(Some(vec![]), Some(reading(&work)));
         assert_eq!(seen(&stack([withdrawn]).meet(recorded)), [false, true]);
     }
 

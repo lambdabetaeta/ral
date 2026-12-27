@@ -447,59 +447,55 @@ fn a_missing_keys_hint_pastes_cleanly() {
 /// written in the form, bound before it, or written in a profile.
 #[test]
 fn a_grants_clash_is_worded_in_its_vocabulary() {
-    let place = "`` `cwdd `` is not a place; a place is one of `` `absolute ``, `` `cwd ``, ";
+    let place =
+        "`` `cwdd `` is not a place; a place is one of `` `any ``, `` `absolute ``, `` `cwd ``, ";
     let profile = Unit::Host(declared(Form::Grant));
     for (unit, src, code, message) in [
         (
             Unit::Script,
-            "let t = [`cwdd .]\ngrant [fs: [read: $t]] { return $[1] }",
+            "let t = [`cwdd .]\ngrant [allow: [read: $t]] { return $[1] }",
             "T0020",
             place,
         ),
-        (profile, "return [fs: [read: [`cwdd .]]]", "T0020", place),
+        (profile, "return [allow: [read: [`cwdd .]]]", "T0020", place),
         (
             Unit::Script,
-            "grant [gpu: true] { return $[1] }",
+            "grant [deny: [gpu: true]] { return $[1] }",
             "T0010",
-            "expected a GPU mode, got a Bool",
+            "expected a list of GPUs, got a Bool",
         ),
         (
             Unit::Script,
-            "grant [editor: [`wirte]] { return $[1] }",
+            "grant [allow: [editor: [`wirte]]] { return $[1] }",
             "T0020",
             "`` `wirte `` is not a verb",
         ),
         (
             Unit::Script,
-            "let t = $[[`cwd 1]]\ngrant [fs: [read: $t]] { return $[1] }",
+            "let t = $[[`cwd 1]]\ngrant [allow: [read: $t]] { return $[1] }",
+            "T0010",
+            "",
+        ),
+        (profile, "return [allow: [run: [`name false]]]", "T0010", ""),
+        (
+            profile,
+            "return [allow: [run: [`bundled]], deny: [run: [`bundled 'ls']]]",
             "T0010",
             "",
         ),
         (
             profile,
-            "return [exec: [allow: [`name false]]]",
-            "T0010",
-            "",
-        ),
-        (
-            profile,
-            "return [exec: [allow: [`bundled], deny: [`bundled 'ls']]]",
-            "T0010",
-            "",
-        ),
-        (
-            profile,
-            "return [exec: [allow: [`dir `bundled]]]",
+            "return [allow: [run: [`dir `bundled]]]",
             "T0020",
             "`` `bundled `` is not a place or a selector",
         ),
         (
             Unit::Script,
-            "grant [exec: ()] { return $[1] }",
+            "grant [allow: ()] { return $[1] }",
             "T0079",
-            "`exec` is a table",
+            "`allow` is a table",
         ),
-        (profile, "return [fs: ()]", "T0079", "`fs` is a table"),
+        (profile, "return [deny: ()]", "T0079", "`deny` is a table"),
         (
             profile,
             "return [detach: true]",
@@ -520,7 +516,7 @@ fn a_grants_clash_is_worded_in_its_vocabulary() {
 /// The equation that meets the closed row refuses `cwdd`, in either order.
 #[test]
 fn a_grants_list_is_checked_in_either_statement_order() {
-    let form = "grant [exec: [allow: $t]] { return $[1] }";
+    let form = "grant [allow: [run: $t]] { return $[1] }";
     let fix = "let _ = [$t, [`cwdd .]]";
     for (first, second, code, at) in [
         (form, fix, "T0021", "[`cwdd .]"),

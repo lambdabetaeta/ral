@@ -13,14 +13,14 @@
 //! A redirected `endpoint` aims the agent's own traffic at an arbitrary server, so
 //! the file is an exfiltration channel to whoever can write it. Hence two defences:
 //! it lives at the XDG config home, never the working tree the sandboxed agent can
-//! write, and it evaluates under [`Grant::deny_all`] — with `exec` denied
+//! write, and it evaluates under the default [`Layer`] — with `exec` denied
 //! there is no route to the network, so the in-process guard suffices.
 
 use crate::bus::Idle;
 use crate::place::Place;
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Service, ServiceName, built_in};
-use ral_core::authority::grant::value::Grant;
+use ral_core::authority::policy::Layer;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::data::print::{PrintParams, pretty_print};
@@ -261,7 +261,7 @@ pub(crate) fn read_optional_file(file: &UserFile, label: &str) -> Result<Option<
     file.read().map_err(|e| format!("{label}: {e}"))
 }
 
-/// What a trusted `source` returns, evaluated under a [`Grant::deny_all`] layer
+/// What a trusted `source` returns, evaluated under a the default [`Layer`] layer
 /// in a throwaway shell: a value to compute, with no effect to reach and no
 /// binding to leak. `words` says what went wrong. Shared with
 /// [`crate::net_policy::load`].
@@ -279,11 +279,8 @@ pub(crate) fn evaluate_trusted(
         .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
-    let nothing = shell
-        .resolve_grant(&Grant::deny_all(), "deny_all")
-        .map_err(|e| e.with_context(format!("{label} {origin}")).plain())?;
     shell
-        .with_layer(nothing, |sh| {
+        .with_layer(Layer::default(), |sh| {
             ral_core::shell::load::evaluate_closed(&mooring, sh, &source, origin, None)
         })
         .map_err(|e| match e {

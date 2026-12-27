@@ -374,8 +374,8 @@ mod tests {
         let projection = SandboxProjection {
             fs: super::super::FsProjection::Unrestricted,
             exec: ExecProjection::default(),
-            net: Some(crate::authority::policy::Net::Offline),
-            gpu: None,
+            offline: true,
+            gpu_withheld: false,
         };
         let mut warrant = file(b"/bin/echo", b"echo", &["warrant-arrived"]);
         warrant.confinement = Confinement(super::super::macos::build_profile(&projection).unwrap());

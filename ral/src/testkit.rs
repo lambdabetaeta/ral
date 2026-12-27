@@ -68,10 +68,7 @@ pub(crate) fn engine_at(
     fn boot_dressed(
         _: &ral_core::protocol::FreshSession,
         shell: &mut ral_core::Shell,
-    ) -> Result<
-        Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
-        ral_core::error::Error,
-    > {
+    ) -> Result<Option<ral_core::authority::policy::Layer>, ral_core::error::Error> {
         if let Some(dress) = DRESS.take() {
             dress(shell);
         }

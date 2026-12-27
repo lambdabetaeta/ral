@@ -96,8 +96,7 @@ pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 pub fn boot_engine(
     session: &FreshSession,
     shell: &mut Shell,
-) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
-{
+) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
     let Some(scratch) = session.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::RootMissingScratch,
@@ -136,8 +135,7 @@ pub fn boot_engine(
 pub(crate) fn boot_at_place(
     session: &FreshSession,
     shell: &mut Shell,
-) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
-{
+) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
     let mut stack = ral_core::authority::policy::GrantStack::default();
     if let Some(ceiling) = boot_engine(session, shell)? {
         stack.push(ceiling);
@@ -239,7 +237,7 @@ mod tests {
     use crate::app::SCRATCH_VAR;
     use ral_core::Shell;
     use ral_core::authority::grant::freeze::PathBase;
-    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use ral_core::authority::grant::value::{Grant, Side, Target, listed};
     use ral_core::authority::policy::FsOp;
     use ral_core::data::datum::Datum;
     use ral_core::environ::EnvVars;
@@ -318,10 +316,10 @@ mod tests {
         let cwd = tmp.join("work");
         std::fs::create_dir(&cwd).expect("the root's cwd");
         let here = Grant {
-            fs: Some(FsTable {
-                read: vec![PathBase::Cwd.path(".")],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([PathBase::Cwd.path(".")]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let (mut shell, session) = rooted(&cwd, here);
@@ -340,7 +338,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fresh_session_resolves_its_ceiling_in_the_effective_environment() {
-        use ral_core::authority::grant::value::ExtendedGrant;
         use ral_core::carrier::{IdentityTransport, Transport as _};
         use ral_core::engine::EngineDefinition;
         use ral_core::error::Error;
@@ -351,10 +348,7 @@ mod tests {
         fn boot_checked(
             session: &FreshSession,
             shell: &mut Shell,
-        ) -> Result<
-            Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
-            Error,
-        > {
+        ) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
             let ral_core::path::EnginePath::Host(cwd) = &session.cwd else {
                 panic!("the fixture attaches on the host");
             };
@@ -396,15 +390,12 @@ mod tests {
         )
         .expect("an executable fixture");
         let ceiling: Grant = Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::Name("root-ceiling-tool".into())],
-                ..ExecTable::default()
-            }),
-            fs: Some(FsTable {
-                read: vec![PathBase::Home.path(".")],
-                write: vec![PathBase::Scratch.path(".")],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([PathBase::Home.path(".")]),
+                write: listed([PathBase::Scratch.path(".")]),
+                run: listed([Target::Name("root-ceiling-tool".into())]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let at = EnginePath::Host(tree.path("/work"));
@@ -430,15 +421,12 @@ mod tests {
         assert_eq!(transport.env_var("HOME"), Ok(Some(tree.at("/root-home"))));
         assert_eq!(transport.env_var("PATH"), Ok(Some(tree.at("/root-bin"))));
         let expected = Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::Name("root-ceiling-tool".into())],
-                ..ExecTable::default()
-            }),
-            fs: Some(FsTable {
-                read: vec![PathBase::Absolute.path(tree.at("/root-home"))],
-                write: vec![PathBase::Absolute.path(tree.at("/scratch"))],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([PathBase::Absolute.path(tree.at("/root-home"))]),
+                write: listed([PathBase::Absolute.path(tree.at("/scratch"))]),
+                run: listed([Target::Name("root-ceiling-tool".into())]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         assert_eq!(
@@ -446,10 +434,7 @@ mod tests {
                 .grants()
                 .expect("the ceiling probe answers")
                 .layers,
-            [ExtendedGrant {
-                grant: expected,
-                extension: None,
-            }],
+            [expected],
             "the home is the session's, not the process's"
         );
     }
@@ -461,10 +446,10 @@ mod tests {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let dir = ral_core::path::utf8(tmp.path()).expect("a test path is Unicode");
         let program = Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::File(PathBase::Absolute.path(dir))],
-                ..ExecTable::default()
-            }),
+            allow: Side {
+                run: listed([Target::File(PathBase::Absolute.path(dir))]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let (mut shell, session) = rooted(tmp.path(), program);

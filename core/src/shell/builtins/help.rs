@@ -50,13 +50,13 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     (
         "grant",
         "grant [capabilities] { body }  — run a block with reduced authority.\n\n\
-         A grant may contain `exec`, `fs`, `net`, `gpu`, `editor`, and `shell`. Omitted fields inherit their surrounding authority. A written field restricts it, nested grants intersect, and no grant can restore authority withheld outside it. `grant [] { body }` changes nothing. Work spawned inside inherits the active grant.\n\n\
-         The outer brackets are syntax, not a collection literal: write the option names there, with no bound bundle or spread (`grant $caps { ... }` is a parse error). Option values may be computed; a misspelled option is a static error. `[]` is the empty option set; `[:]`, an empty map, is refused. The capability fields also describe a restricted sub-environment's grant record.\n\n\
-         `exec` is `[allow: targets, deny: targets]`; once present, only allowed targets may run and any deny wins. A target is a bare command (`name git), every tool built into ral and no host file (`bundled), one executable at a place (`cwd tools/lint), or every executable under a place or selector (`dir `cwd tools, `dir `path, `dir `system, or a package manager such as `dir `rustup or `dir `homebrew). There is no argument filtering.\n\n\
-         `fs` is `[read: places, write: places, deny: places]`; `write` also permits reading, and `deny` wins. A present `fs` table grants no unlisted reads or writes. Places are tagged anchors: `absolute /path, `cwd relative, `home relative, `tempdir relative, `scratch relative, `gitdir relative, and `xdg-config relative, `xdg-data relative, `xdg-cache relative, `xdg-state relative, or `xdg-bin relative. Relative anchors and symlinks are resolved when the grant begins.\n\n\
-         Write `net: `offline` to deny child networking, and `gpu: `withheld` to deny it the GPU (Linux and macOS; Windows cannot withhold the GPU, and there the field changes nothing). `editor` is a list drawn from `read, `write, and `tui. `shell` is a list drawn from `chdir and `detach. Lists are sets. An empty written list withholds every verb in that dimension; `shell: [`chdir]` withholds `detach`.\n\n\
-         Allow named commands and system executables, exclude `rm` and `.git`, and write only under `build`:\n  grant [\n    exec: [allow: [`name git, `name rg, `dir `system], deny: [`name rm]],\n    fs: [read: [`cwd .], write: [`cwd build], deny: [`cwd .git]],\n    net: `offline,\n    gpu: `withheld,\n    editor: [`read, `write, `tui],\n    shell: [`chdir],\n  ] {\n    rg TODO src\n  }\n\n\
-         Compute a path while keeping the option names explicit; `.` names an anchor itself:\n  let subtree = 'src'\n  grant [fs: [read: [`cwd $subtree]], net: `offline] {\n    from-string < \"$subtree/lib.rs\"\n  }",
+         A grant is `[allow: subjects, deny: subjects]`, the same subjects on both sides: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`. `allow` is complete about each subject that it names and silent about the others, which stay as they were, as if it listed `` `any `` (`read` and `write` are one subject, the files). `deny` only takes away, and wins. Nested grants intersect, and no grant can restore authority withheld outside it. `grant [] { body }` changes nothing. Work spawned inside inherits the active grant.\n\n\
+         The outer brackets are syntax, not a collection literal: write `allow` and `deny` there, with no bound bundle or spread (`grant $caps { ... }` is a parse error). Lists may be computed; a misspelled key is a static error. `[]` is the empty option set; `[:]`, an empty map, is refused. The capability fields also describe a restricted sub-environment's grant record.\n\n\
+         `run` lists programs: a bare command (`name git), every tool built into ral and no host file (`bundled), one executable at a place (`cwd tools/lint), every executable under a place or selector (`dir `cwd tools, `dir `path, `dir `system, or a package manager such as `dir `rustup or `dir `homebrew), or `any. There is no argument filtering.\n\n\
+         `read` and `write` list places; writing also permits reading, and denying to read also denies writing and running there, while `deny: [write: …]` stops writing alone. An `allow` that names either grants no unlisted reads or writes. Places are tagged anchors: `absolute /path, `cwd relative, `home relative, `tempdir relative, `scratch relative, `gitdir relative, and `xdg-config relative, `xdg-data relative, `xdg-cache relative, `xdg-state relative, or `xdg-bin relative. Relative anchors and symlinks are resolved when the grant begins. `deny` takes no `any for files or programs.\n\n\
+         `net` and `gpu` list `any or nothing: `deny: [net: [`any]]` denies child networking, `deny: [gpu: [`any]]` the GPU (Linux and macOS; Windows cannot withhold the GPU, and there it changes nothing). `editor` lists verbs from `read, `write, `tui, and `shell` from `chdir, `detach, or `any. `allow: [shell: [`chdir]]` withholds `detach`.\n\n\
+         Allow named commands and system executables, exclude `rm` and `.git`, and write only under `build`:\n  grant [\n    allow: [\n      read: [`cwd .],\n      write: [`cwd build],\n      run: [`name git, `name rg, `dir `system],\n      editor: [`read, `write, `tui],\n      shell: [`chdir],\n    ],\n    deny: [read: [`cwd .git], run: [`name rm], net: [`any], gpu: [`any]],\n  ] {\n    rg TODO src\n  }\n\n\
+         Compute a path while keeping the key names explicit; `.` names an anchor itself:\n  let subtree = 'src'\n  grant [allow: [read: [`cwd $subtree]], deny: [net: [`any]]] {\n    from-string < \"$subtree/lib.rs\"\n  }",
     ),
     (
         "guard",
@@ -492,7 +492,7 @@ mod tests {
     /// its name on `PATH` and by its path.
     #[test]
     fn explain_names_a_refused_candidate_whether_or_not_it_exists() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         let tmp = tempfile::tempdir().unwrap();
         let root = crate::test_helper::real(tmp.path());
         let dir = root.as_path().join("withheld");
@@ -507,7 +507,10 @@ mod tests {
             );
         }
         let layer = crate::test_helper::layer(Grant {
-            fs: Some(FsTable::default()),
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
             ..Grant::default()
         });
         shell.with_layer(layer, |shell| {

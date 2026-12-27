@@ -90,7 +90,7 @@ fn launch(source: &str) -> Output {
 fn confining(body: &str) -> String {
     let exe = std::env::current_exe().unwrap();
     format!(
-        "grant [fs: [read: [`absolute '{}']]] {{ {body} }}",
+        "grant [allow: [read: [`absolute '{}']]] {{ {body} }}",
         exe.parent().unwrap().display()
     )
 }

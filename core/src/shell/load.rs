@@ -507,16 +507,19 @@ mod tests {
 
     #[test]
     fn a_denied_module_keeps_its_reason_and_advice() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.ral");
         let mut shell = crate::test_helper::core_shell();
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                deny: vec![crate::test_helper::absolute(&path)],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([crate::test_helper::absolute(&path)]),
+                ..Side::default()
+            },
         }));
         let (error, report) = unlinked(&mut shell, &path);
         assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
@@ -572,7 +575,7 @@ mod tests {
 
     #[test]
     fn checking_already_read_root_text_does_not_request_root_read_authority() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         use crate::test_helper::absolute;
 
         let dir = tempfile::tempdir().unwrap();
@@ -581,11 +584,14 @@ mod tests {
         let origin = SourceOrigin::File(SourceFile::new(path.clone()).unwrap());
         let mut shell = crate::test_helper::core_shell();
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                deny: vec![absolute(&path)],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(&path)]),
+                ..Side::default()
+            },
         }));
         check_source("return 1", &origin, &Env::new(), &mut shell, None)
             .expect("root text is already held");

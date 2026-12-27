@@ -24,8 +24,6 @@ use super::linux::{
 use super::warrant::{Confinement as WarrantConfinement, FdPlan, Slots, Warrant};
 use super::{Denials, SandboxProjection};
 use crate::Role;
-#[cfg(seccomp)]
-use crate::authority::policy::Net;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::data::datum::Datum;
 use crate::error::Error;
@@ -259,7 +257,7 @@ impl Confinement {
         launch: &mut crate::process::Launch,
         identity: Identity,
         ownership: Ownership,
-        net: Option<Net>,
+        offline: bool,
         shown: &str,
         args: &[Cow<'_, str>],
     ) -> Result<(), Error> {
@@ -270,9 +268,10 @@ impl Confinement {
                 .map(crate::syntax::quote::quote_word)
                 .collect::<Vec<_>>()
                 .join(" ");
-            let network = match net {
-                None => Network::Shared,
-                Some(Net::Offline) => Network::Isolated,
+            let network = if offline {
+                Network::Isolated
+            } else {
+                Network::Shared
             };
             let deny =
                 super::confinement_programs().map_err(|e| refused(LaunchFailure::Filter(e)))?;
@@ -1064,8 +1063,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lib);
         assert!(refused(&out), "{out:?}");
         assert!(
-            hint.contains("lies outside the grant's fs read set")
-                && hint.contains("fs: [read: [`absolute ")
+            hint.contains("lies outside what the grant allows to be read")
+                && hint.contains("allow: [read: [`absolute ")
                 && hint.contains(&interp.display().to_string()),
             "{hint}"
         );
@@ -1073,20 +1072,17 @@ mod tests {
 
     #[test]
     fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
-        use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+        use crate::authority::grant::value::{Grant, Side, Target, listed};
         use crate::test_helper::{absolute, layer, stack};
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run");
         plant_program(&script, "#!/bin/sh\n");
         let grants = stack([layer(Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::File(absolute(&script))],
-                ..ExecTable::default()
-            }),
-            fs: Some(FsTable {
-                read: vec![absolute(tmp.path())],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([absolute(tmp.path())]),
+                run: listed([Target::File(absolute(&script))]),
+                ..Side::default()
+            },
             ..Grant::default()
         })]);
         let baseline = host_system_reads();
@@ -1129,17 +1125,17 @@ mod tests {
     /// `exec` as given: it starts, through the live support alone.
     fn start_system_script(
         script: &Path,
-        exec: Option<crate::authority::grant::value::ExecTable>,
+        run: Option<crate::authority::grant::value::Target>,
     ) -> Result<std::process::Output, crate::process::Unstarted> {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         use crate::test_helper::{absolute, layer, stack};
         let work = scratch("support");
         let caps = Grant {
-            exec,
-            fs: Some(FsTable {
-                read: vec![absolute(&work)],
-                ..FsTable::default()
-            }),
+            allow: Side {
+                read: listed([absolute(&work)]),
+                run: run.and_then(|run| listed([run])),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let stack = stack([layer(caps)]);
@@ -1162,21 +1158,17 @@ mod tests {
     /// omits it.
     #[test]
     fn a_trusted_script_starts_through_its_interpreters_support() {
-        use crate::authority::grant::value::{ExecTable, Target};
+        use crate::authority::grant::value::Target;
         let Some(script) = system_script_elsewhere() else {
             eprintln!("skipping: no system script under /usr/bin");
             return;
         };
         let dir = crate::test_helper::absolute(script.parent().expect("a directory"));
-        let supplied = ExecTable {
-            allow: vec![Target::Dir(dir)],
-            ..ExecTable::default()
-        };
-        for exec in [Some(supplied), None] {
-            let out = start_system_script(&script, exec.clone());
+        for run in [Some(Target::Dir(dir)), None] {
+            let out = start_system_script(&script, run.clone());
             assert!(
                 out.is_ok(),
-                "exec {exec:?}: the script did not start: {out:?}"
+                "run {run:?}: the script did not start: {out:?}"
             );
         }
     }
@@ -1184,7 +1176,7 @@ mod tests {
     /// Excluding the Git shim's unused candidate leaves the shim runnable.
     #[test]
     fn an_excluded_shim_candidate_the_stub_does_not_use_refuses_nothing() {
-        use crate::authority::grant::value::{ExecTable, Grant, Target};
+        use crate::authority::grant::value::{Grant, Side, Target, listed};
         use crate::test_helper::{absolute, layer, stack};
         let stub = Path::new("/usr/bin/git");
         let used = std::process::Command::new("xcrun")
@@ -1202,13 +1194,15 @@ mod tests {
             eprintln!("skipping: the stub has one candidate here");
             return;
         };
-        let exec = ExecTable {
-            allow: vec![Target::Dir(absolute("/usr/bin"))],
-            deny: vec![Target::File(absolute(&unused))],
-        };
         let caps = Grant {
-            exec: Some(exec),
-            ..Grant::default()
+            allow: Side {
+                run: listed([Target::Dir(absolute("/usr/bin"))]),
+                ..Side::default()
+            },
+            deny: Side {
+                run: listed([Target::File(absolute(&unused))]),
+                ..Side::default()
+            },
         };
         let stack = stack([layer(caps)]);
         let baseline = host_system_reads();

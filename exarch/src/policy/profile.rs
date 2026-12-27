@@ -12,8 +12,8 @@
 
 use crate::failure::{ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::GrantResolver;
-use ral_core::authority::grant::value::{ExtendedGrant, Grant};
-use ral_core::authority::policy::Resolved;
+use ral_core::authority::grant::value::Grant;
+use ral_core::authority::policy::Layer;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
@@ -168,13 +168,12 @@ pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
 /// against `resolver`.
 pub(super) fn resolve(
     profile: Profile,
-    extension: Option<Grant>,
-    named: &str,
+    extension: Option<(&str, &Grant)>,
     resolver: &GrantResolver,
-) -> Result<Grant<Resolved>, Error> {
+) -> Result<Layer, Error> {
     let grant = profile_grant(profile)?;
     let prefix = format!("capability file <built-in:{profile}>");
-    ExtendedGrant { grant, extension }.resolve([&prefix, named], resolver)
+    grant.resolve_extended(&prefix, extension, resolver)
 }
 
 #[cfg(test)]
@@ -182,7 +181,7 @@ pub(super) fn resolve(
 mod tests {
     use super::*;
     use ral_core::authority::grant::freeze::WrittenPath;
-    use ral_core::authority::grant::value::{ExecTable, Target};
+    use ral_core::authority::grant::value::{Item, Target};
     use ral_core::environ::EnvVars;
     use ral_core::path::GrantSpelling;
 
@@ -191,17 +190,25 @@ mod tests {
         WrittenPath::from(&GrantSpelling::from_surface(path))
     }
 
-    /// The exec target a grant writes for the directory `path`.
+    /// The run target a grant writes for the directory `path`.
     fn dir_key(path: &str) -> Target {
         Target::Dir(absolute(path))
     }
 
-    /// The exec `layer` writes.
-    fn exec_of(layer: &Grant<Resolved>) -> ExecTable {
-        let written = layer.written();
-        let extended = || written.extension.and_then(|extension| extension.exec);
-        let exec = written.grant.exec.or_else(extended);
-        exec.expect("the layer declares exec")
+    /// The programs `layer` writes under one side.
+    fn programs(side: Option<Vec<Item<Target>>>) -> Vec<Target> {
+        let one = |item| match item {
+            Item::One(target) => Some(target),
+            Item::Any => None,
+        };
+        side.into_iter().flatten().filter_map(one).collect()
+    }
+
+    /// The programs `layer` allows.
+    fn exec_of(layer: &ral_core::authority::policy::Layer) -> Vec<Target> {
+        let run = layer.written().allow.run;
+        assert!(run.is_some(), "the layer names programs");
+        programs(run)
     }
 
     /// The scratch every resolver here names; nothing is made in it.
@@ -219,8 +226,8 @@ mod tests {
         ral_core::host::home().expect("the profiles name places under HOME")
     }
 
-    fn layer(profile: Profile, resolver: &GrantResolver) -> Grant<Resolved> {
-        resolve(profile, None, "", resolver).unwrap_or_else(|e| panic!("{profile}: {e:?}"))
+    fn layer(profile: Profile, resolver: &GrantResolver) -> ral_core::authority::policy::Layer {
+        resolve(profile, None, resolver).unwrap_or_else(|e| panic!("{profile}: {e:?}"))
     }
 
     fn exec_profiles() -> impl Iterator<Item = Profile> {
@@ -233,7 +240,7 @@ mod tests {
     fn every_profile_resolves_on_every_host_and_dangerous_is_root() {
         let resolver = resolver_at(std::env::temp_dir());
         for &profile in Profile::VARIANTS {
-            let top = layer(profile, &resolver) == Grant::<Resolved>::root();
+            let top = layer(profile, &resolver) == ral_core::authority::policy::Layer::root();
             assert_eq!(top, profile == Profile::Dangerous, "{profile}");
         }
     }
@@ -243,10 +250,10 @@ mod tests {
     #[test]
     fn reasonable_lists_every_selector() {
         use ral_core::authority::grant::freeze::Selector;
-        let exec = profile_grant(Profile::Reasonable).unwrap().exec.unwrap();
+        let exec = programs(profile_grant(Profile::Reasonable).unwrap().allow.run);
         for name in Selector::names() {
             let selector = Target::Select(name.parse().unwrap());
-            assert!(exec.allow.contains(&selector), "{name}");
+            assert!(exec.contains(&selector), "{name}");
         }
     }
 
@@ -266,7 +273,7 @@ mod tests {
                     }
                     root => dir_key(root),
                 };
-                assert!(exec.allow.contains(&key), "{profile}: {root:?}");
+                assert!(exec.contains(&key), "{profile}: {root:?}");
             }
         }
     }
@@ -277,10 +284,11 @@ mod tests {
     fn every_spawnable_profile_settles_the_bundled_tools() {
         let resolver = resolver_at(std::env::temp_dir());
         for profile in exec_profiles().filter(|profile| profile.spawnable()) {
-            let exec = exec_of(&layer(profile, &resolver));
+            let layer = layer(profile, &resolver);
+            let (allow, deny) = (exec_of(&layer), programs(layer.written().deny.run));
             let settled = |tool: &&str| {
                 let key = Target::Name((*tool).into());
-                exec.allow.contains(&key) || exec.deny.contains(&key)
+                allow.contains(&key) || deny.contains(&key)
             };
             let unsettled = ral_core::uutils::bundled_tools().filter(|tool| !settled(tool));
             assert_eq!(unsettled.collect::<Vec<_>>(), [""; 0], "{profile}");
@@ -300,23 +308,34 @@ mod tests {
     mod unix {
         use super::*;
         use ral_core::authority::grant::freeze::PathBase;
-        use ral_core::authority::grant::value::FsTable;
-        use ral_core::authority::policy::{Flag, Net, ShellVerb};
+        use ral_core::authority::grant::value::{Side, listed};
+        use ral_core::authority::policy::{Flag, ShellVerb};
         use ral_core::path::XdgKind;
         use ral_core::test_helper::{Tree, core_shell, stack, trace};
         use std::path::Path;
 
-        /// The fs `layer` writes.
-        fn fs_of(layer: &Grant<Resolved>) -> FsTable {
-            layer.written().grant.fs.expect("the layer declares fs")
+        /// What a list of places writes.
+        fn places(list: Option<Vec<Item<WrittenPath>>>) -> Vec<WrittenPath> {
+            let one = |item| match item {
+                Item::One(place) => Some(place),
+                Item::Any => None,
+            };
+            list.into_iter().flatten().filter_map(one).collect()
         }
 
-        /// What `fs` reads: writing reads too.
-        fn reads(fs: &FsTable) -> Vec<&WrittenPath> {
-            fs.read.iter().chain(&fs.write).collect()
+        /// What `grant` reads: writing reads too.
+        fn reads(grant: &Grant) -> Vec<WrittenPath> {
+            let allow = &grant.allow;
+            places(allow.read.clone())
+                .into_iter()
+                .chain(places(allow.write.clone()))
+                .collect()
         }
 
-        fn extend(profile: Grant<Resolved>, source: &str) -> Grant<Resolved> {
+        fn extend(
+            profile: ral_core::authority::policy::Layer,
+            source: &str,
+        ) -> ral_core::authority::policy::Layer {
             let extension = ral_core::shell::load::profile::load_capabilities_from_str(
                 &ral_core::shell::runtime::Mooring::adrift(),
                 &mut core_shell(),
@@ -344,7 +363,7 @@ mod tests {
         }
 
         /// Whether `layer` admits running the file whose real path is `real`.
-        fn admits(layer: &Grant<Resolved>, real: &str) -> bool {
+        fn admits(layer: &ral_core::authority::policy::Layer, real: &str) -> bool {
             core_shell().with_layer(layer.clone(), |shell| {
                 ral_core::test_access::admits_file(shell, real)
             })
@@ -399,8 +418,12 @@ mod tests {
             let apt_get = Target::Name("apt-get".into());
             for &profile in Profile::VARIANTS {
                 let grant = profile_grant(profile).unwrap();
-                let runs = !(grant.exec).is_some_and(|exec| exec.deny.contains(&apt_get));
-                assert_eq!(profile.installs(), runs && grant.net.is_none(), "{profile}");
+                let runs = !programs(grant.deny.run).contains(&apt_get);
+                assert_eq!(
+                    profile.installs(),
+                    runs && grant.deny.net.is_none(),
+                    "{profile}"
+                );
             }
         }
 
@@ -409,9 +432,9 @@ mod tests {
         #[test]
         fn confined_is_offline_reads_no_home_and_names_no_host_program() {
             let confined = layer(Profile::Confined, &resolver_at("/work/proj"));
-            assert_eq!(confined.written().grant.net, Some(Net::Offline));
+            assert!(confined.written().deny.net.is_some());
             let bundled: Vec<_> = ral_core::uutils::bundleable_tools().collect();
-            for target in exec_of(&confined).allow {
+            for target in exec_of(&confined) {
                 match target {
                     Target::Name(name) => assert!(bundled.contains(&&*name), "{name}"),
                     Target::File(file) => panic!("{file:?} is a host program"),
@@ -419,7 +442,7 @@ mod tests {
                 }
             }
             let home = host_home();
-            for place in reads(&fs_of(&confined)) {
+            for place in reads(&confined.written()) {
                 assert!(!Path::new(&*place.payload).starts_with(&home), "{place:?}");
             }
         }
@@ -436,17 +459,18 @@ mod tests {
                 (Profile::Confined, true, true),
             ] {
                 let layer = layer(profile, &resolver);
-                let fs = fs_of(&layer);
+                let written = layer.written();
+                let write = places(written.allow.write.clone());
                 let cwd = absolute("/work/proj");
-                assert!(reads(&fs).contains(&&cwd), "{profile}");
-                assert_eq!(fs.write.contains(&cwd), writes_cwd, "{profile}");
-                assert!(fs.write.contains(&absolute(&scratch)), "{profile}");
-                let gpu = layer.written().grant.gpu;
+                assert!(reads(&written).contains(&cwd), "{profile}");
+                assert_eq!(write.contains(&cwd), writes_cwd, "{profile}");
+                assert!(write.contains(&absolute(&scratch)), "{profile}");
+                let gpu = written.deny.gpu;
                 assert_eq!(gpu.is_some(), withholds_gpu, "{profile}");
                 // The user's own tools read their caches.
-                assert!(!fs.write.contains(&xdg(XdgKind::Cache, ".")), "{profile}");
+                assert!(!write.contains(&xdg(XdgKind::Cache, ".")), "{profile}");
                 if matches!(profile, Profile::Reasonable | Profile::Minimal) {
-                    let allow = exec_of(&layer).allow;
+                    let allow = exec_of(&layer);
                     for place in ["/work/proj", &scratch] {
                         assert!(allow.contains(&dir_key(place)), "{profile}: {place}");
                     }
@@ -463,7 +487,7 @@ mod tests {
             assert!(admits(&minimal, &tree.at("/configure")));
             let reasonable = exec_of(&layer(Profile::Reasonable, &resolver_at("/")));
             let bin = Target::Dir(xdg(XdgKind::Bin, "."));
-            assert!(reasonable.allow.contains(&bin));
+            assert!(reasonable.contains(&bin));
         }
 
         /// A commit works without `--extend`; a push or a signature needs
@@ -481,16 +505,19 @@ mod tests {
             let extended = extend(minimal, GIT_EXTENSION);
             let config = resolved(&PathBase::Home.path(".gitconfig"));
             for layer in [&reasonable, &read_only, &extended] {
-                assert!(reads(&fs_of(layer)).contains(&&config));
+                assert!(reads(&layer.written()).contains(&config));
                 if let Some(git) = host_git() {
-                    assert!(exec_of(layer).allow.contains(&Target::Name("git".into())));
+                    assert!(exec_of(layer).contains(&Target::Name("git".into())));
                     assert!(admits(layer, &git));
                 }
             }
             // An extension only adds: `reasonable` still withholds credentials.
-            let fs = fs_of(&extend(reasonable, GIT_EXTENSION));
+            let denied_places = places(extend(reasonable, GIT_EXTENSION).written().deny.read);
             for denied in ["gh", "op", "gcloud"] {
-                assert!(fs.deny.contains(&xdg(XdgKind::Config, denied)), "{denied}");
+                assert!(
+                    denied_places.contains(&xdg(XdgKind::Config, denied)),
+                    "{denied}"
+                );
             }
         }
 
@@ -499,11 +526,11 @@ mod tests {
             let minimal = layer(Profile::Minimal, &resolver_at("/work"));
             let tool = object(&Path::new(&host_home()).join("unlisted-tool"));
             assert!(!admits(&minimal, &tool));
-            let home = "return [exec: [allow: [`dir `home .]]]";
+            let home = "return [allow: [run: [`dir `home .]]]";
             assert!(admits(&extend(minimal.clone(), home), &tool));
             for source in [
-                "return [exec: [allow: [`absolute /usr/bin/bash]]]",
-                "return [exec: [allow: [`dir `absolute /usr/bin]]]",
+                "return [allow: [run: [`absolute /usr/bin/bash]]]",
+                "return [allow: [run: [`dir `absolute /usr/bin]]]",
             ] {
                 let extended = extend(minimal.clone(), source);
                 assert!(!admits(&extended, "/usr/bin/bash"), "{source}");
@@ -513,12 +540,15 @@ mod tests {
         #[test]
         fn verbs_join_by_union() {
             let profile = ral_core::test_helper::layer(Grant {
-                shell: Some([ShellVerb::Chdir].into()),
+                allow: Side {
+                    shell: listed([ShellVerb::Chdir]),
+                    ..Side::default()
+                },
                 ..Grant::default()
             });
             let detach = Flag::Shell(ShellVerb::Detach);
             assert!(!stack([profile.clone()]).permits(detach));
-            let extended = extend(profile, "return [shell: [`detach]]");
+            let extended = extend(profile, "return [allow: [shell: [`detach]]]");
             assert!(stack([extended]).permits(detach));
         }
 
@@ -526,10 +556,10 @@ mod tests {
         #[test]
         fn an_extensions_program_is_readable_under_an_fs_only_profile() {
             let profile = ral_core::test_helper::layer(Grant {
-                fs: Some(FsTable {
-                    read: vec![PathBase::Absolute.path("/work")],
-                    ..FsTable::default()
-                }),
+                allow: Side {
+                    read: listed([PathBase::Absolute.path("/work")]),
+                    ..Side::default()
+                },
                 ..Grant::default()
             });
             let dir = tempfile::tempdir().unwrap();
@@ -537,7 +567,7 @@ mod tests {
             std::fs::write(&tool, "#!/bin/sh\n").unwrap();
             let tool = object(&tool);
             assert!(!admits(&profile, &tool));
-            let source = format!("return [exec: [allow: [`absolute {tool}]]]");
+            let source = format!("return [allow: [run: [`absolute {tool}]]]");
             assert!(admits(&extend(profile, &source), &tool));
         }
     }

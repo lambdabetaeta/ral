@@ -614,14 +614,17 @@ fn a_host_that_refuses_dev_gets_the_same_shape_by_hand() {
 }
 
 /// `policy` on a host with a GPU, as discovery would find it.
-fn with_gpu(policy: SandboxProjection, gpu: Option<Gpu>) -> Vec<String> {
+fn with_gpu(policy: SandboxProjection, gpu_withheld: bool) -> Vec<String> {
     let nodes = GpuNodes {
         dri: true,
         render: vec!["/dev/dri/renderD128".into()],
         nodes: vec!["/dev/nvidia0".into(), "/dev/nvidiactl".into()],
         devices: vec!["/sys/devices/pci0000:00/0000:00:02.0".into()],
     };
-    let policy = SandboxProjection { gpu, ..policy };
+    let policy = SandboxProjection {
+        gpu_withheld,
+        ..policy
+    };
     rendered(&policy, None, Ownership::Kept, &WHOLE, &nodes).expect("renders")
 }
 
@@ -636,7 +639,7 @@ fn mentions(args: &[String], parts: &[&str]) -> bool {
 fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
     let (_tmp, dir) = tmp();
     let policy = || restricted(&[], &[&dir], &[]);
-    let on = with_gpu(policy(), None);
+    let on = with_gpu(policy(), false);
     let dev = position_of(&on, &["--dev", "/dev"]).expect("the envelope's /dev");
     for (op, node) in [
         ("--dev-bind-try", "/dev/dri/renderD128"),
@@ -648,7 +651,7 @@ fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
         assert!(at.is_some_and(|at| dev < at), "{node}: {on:?}");
     }
     assert!(!mentions(&on, &["card"]), "{on:?}");
-    let off = with_gpu(policy(), Some(Gpu::Withheld));
+    let off = with_gpu(policy(), true);
     assert!(
         !mentions(&off, &["renderD", "nvidia", "/sys/class/drm"]),
         "{off:?}"
@@ -658,12 +661,12 @@ fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
 /// Over the host's `/dev` and `/sys`, a withheld GPU is masked; left on, it is untouched.
 #[test]
 fn an_unrestricted_wrapper_masks_a_withheld_gpu() {
-    let on = with_gpu(unrestricted(), None);
+    let on = with_gpu(unrestricted(), false);
     assert!(
         !mentions(&on, &["nvidia", "/dev/dri", "/sys/class", "/sys/devices"]),
         "{on:?}"
     );
-    let off = with_gpu(unrestricted(), Some(Gpu::Withheld));
+    let off = with_gpu(unrestricted(), true);
     let root = position_of(&off, &["--dev-bind", "/", "/"]);
     assert!(root.is_some(), "{off:?}");
     for mask in [

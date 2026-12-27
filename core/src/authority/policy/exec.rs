@@ -4,10 +4,10 @@
 use super::fs::{Baseline, FsAllow};
 use super::lattice::{Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld};
-use super::{Grant, GrantStack, Join, Meet, Resolved};
+use super::{GrantStack, Join, Layer, Meet};
 use crate::authority::grant::freeze::Selector;
 use crate::authority::grant::toolchains::Toolchain;
-use crate::authority::grant::value::{ExecTable, Target};
+use crate::authority::grant::value::{Item, Target, items, said};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
@@ -52,7 +52,7 @@ impl GrantStack {
         baseline: &Baseline,
         program: Program,
     ) -> Result<Admitted, ExecDenial> {
-        run_withheld(rules(self.layers()).as_ref(), program.subject())?;
+        run_withheld(&rules(self), program.subject())?;
         let program = match program {
             Program::Tool(name) => {
                 self.tool_read(baseline).map_err(ExecDenial::Read)?;
@@ -73,10 +73,7 @@ impl GrantStack {
     /// [`admit`](Self::admit) of a name a walk reached no object at: the same
     /// two judgments at the name's transcript, minting nothing.
     pub(crate) fn admit_name(&self, baseline: &Baseline, trace: &Trace) -> Result<(), ExecDenial> {
-        run_withheld(
-            rules(self.layers()).as_ref(),
-            Subject::Program(path::Subject::Access(trace)),
-        )?;
+        run_withheld(&rules(self), Subject::Program(path::Subject::Access(trace)))?;
         self.read(baseline, trace).map_err(ExecDenial::Read)
     }
 
@@ -88,12 +85,9 @@ impl GrantStack {
     }
 }
 
-/// Why a supplied exec table withholds `subject`'s run, before what running
-/// it reads is asked.
-fn run_withheld(rules: Option<&ExecRules>, subject: Subject<'_>) -> Result<(), ExecDenial> {
-    rules.map_or(Ok(()), |rules| {
-        rules.0.admits(subject).map_err(ExecDenial::Run)
-    })
+/// Why `rules` withholds `subject`'s run, before what running it reads is asked.
+fn run_withheld(rules: &ExecRules, subject: Subject<'_>) -> Result<(), ExecDenial> {
+    rules.0.admits(subject).map_err(ExecDenial::Run)
 }
 
 /// What a grant judges, and what the launcher runs.
@@ -185,8 +179,8 @@ impl ExecAllow {
         }
     }
 
-    /// The key a grant writes, resolved; `None` for every program, which no
-    /// grant writes.
+    /// The key a grant writes, resolved; `None` for every program, which is
+    /// `any` and no key.
     fn key(&self) -> Option<Key<'_>> {
         match self {
             Self::Any => None,
@@ -262,7 +256,7 @@ impl ExecDeny {
     }
 
     pub(crate) fn target(&self) -> Target {
-        self.key().target()
+        self.key().into()
     }
 
     /// The key a grant writes, resolved.
@@ -279,7 +273,7 @@ impl ExecDeny {
 /// As a grant writes it, resolved: `` `dir `absolute '/opt' ``.
 impl std::fmt::Display for ExecDeny {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.key().target(), f)
+        std::fmt::Display::fmt(&self.target(), f)
     }
 }
 
@@ -294,22 +288,16 @@ enum Key<'a> {
     System,
 }
 
-impl Key<'_> {
-    fn target(&self) -> Target {
-        match *self {
-            Self::Name(name) => Target::Name(name.to_owned()),
-            Self::Bundled => Target::Bundled,
-            Self::File(written) => Target::File(written.into()),
-            Self::Dir(written) => Target::Dir(written.into()),
-            Self::System => Target::Select(Selector::Toolchain(Toolchain::System)),
+impl From<Key<'_>> for Target {
+    fn from(key: Key<'_>) -> Self {
+        match key {
+            Key::Name(name) => Self::Name(name.to_owned()),
+            Key::Bundled => Self::Bundled,
+            Key::File(written) => Self::File(written.into()),
+            Key::Dir(written) => Self::Dir(written.into()),
+            Key::System => Self::Select(Selector::Toolchain(Toolchain::System)),
         }
     }
-}
-
-/// `keys` as a grant lists them: a set, in order.
-fn listed<'a>(keys: impl Iterator<Item = Key<'a>>) -> Vec<Target> {
-    let keys: BTreeSet<_> = keys.collect();
-    keys.iter().map(Key::target).collect()
 }
 
 impl Allows for ExecAllow {
@@ -413,7 +401,7 @@ impl Denies<KernelAllow> for ExecDeny {
 
 /// Exec authority, as a function from programs to evidence.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
-pub struct ExecRules(pub(crate) Table<ExecAllow, ExecDeny>);
+pub(crate) struct ExecRules(pub(crate) Table<ExecAllow, ExecDeny>);
 
 impl Join for ExecRules {
     fn join(self, other: Self) -> Self {
@@ -506,31 +494,21 @@ impl ExecRules {
         self.0.rehold_with(ExecDeny::rehold);
     }
 
-    /// The table a grant writes, resolved: every rule but every program,
-    /// which only an extension makes.
-    pub(super) fn written(&self) -> ExecTable {
-        ExecTable {
-            allow: listed(self.0.allows().filter_map(ExecAllow::key)),
-            deny: listed(self.0.denies().map(ExecDeny::key)),
-        }
+    /// What each side of a grant lists, resolved.
+    pub(super) fn written(&self) -> [Option<Vec<Item<Target>>>; 2] {
+        let allow = items(self.0.allows().map(ExecAllow::key));
+        let deny = items(self.0.denies().map(|deny| Some(deny.key())));
+        [said(allow, &[Item::Any]), said(deny, &[])]
     }
 
-    /// Whether this table runs every program.
-    pub(super) fn runs_every(&self) -> bool {
-        self.0.allows().any(|a| matches!(a, ExecAllow::Any))
-    }
-}
-
-impl super::Axis for ExecRules {
-    /// An extension over the omitted `t`: every program,
-    /// less its exclusions.
-    fn join_top(self) -> Option<Self> {
-        (self.0.allows().next().is_some() || self.0.denies().next().is_some())
-            .then(|| self.join(Self::new([ExecAllow::Any], [])))
+    /// Every program, by `any`: the unit of the meet.
+    pub(super) fn any() -> Self {
+        Self::new([ExecAllow::Any], [])
     }
 
-    fn is_top(&self) -> bool {
-        self.runs_every() && self.0.denies().next().is_none()
+    /// Denotes `t`.
+    pub(crate) fn is_top(&self) -> bool {
+        self.0.allows().any(|a| *a == ExecAllow::Any) && self.0.denies().next().is_none()
     }
 }
 
@@ -564,23 +542,16 @@ impl KernelRules {
     }
 }
 
-/// The exec authority of `layers`; `None` when no layer holds an exec opinion.
-pub(crate) fn rules<'a>(
-    layers: impl IntoIterator<Item = &'a Grant<Resolved>>,
-) -> Option<ExecRules> {
-    layers
-        .into_iter()
-        .filter_map(Grant::<Resolved>::exec)
-        .cloned()
-        .reduce(Meet::meet)
+/// The exec authority of `stack`.
+pub(crate) fn rules(stack: &GrantStack) -> ExecRules {
+    (stack.layers()).fold(ExecRules::any(), |met, layer| met.meet(layer.run.clone()))
 }
 
 /// The libraries of `stack` that none of its layers holds by a [`Dir`](ExecAllow::Dir).
 #[cfg(target_os = "linux")]
 pub(crate) fn unsearched(stack: &GrantStack) -> Vec<RealPath> {
-    let tables = stack.layers().filter_map(Grant::<Resolved>::exec);
     let (mut libraries, mut searched) = (Vec::new(), Vec::new());
-    for allow in tables.flat_map(|table| table.0.allows()) {
+    for allow in stack.layers().flat_map(|layer| layer.run.0.allows()) {
         match allow {
             ExecAllow::Library(dir) => libraries.extend(dir.real.real().cloned()),
             ExecAllow::Dir(dir) => searched.push(&dir.real),
@@ -591,18 +562,12 @@ pub(crate) fn unsearched(stack: &GrantStack) -> Vec<RealPath> {
     libraries
 }
 
-/// Each of `peers` over each exec meet in `beneath`, with the meet it makes
-/// there; `None` where nothing yet holds an exec opinion.
-pub(super) fn nest<'a>(
-    beneath: &[Option<ExecRules>],
-    peers: &'a [Grant<Resolved>],
-) -> Vec<(&'a Grant<Resolved>, Option<ExecRules>)> {
+/// Each of `peers` over each exec meet in `beneath`, with the meet it makes there.
+pub(super) fn nest<'a>(beneath: &[ExecRules], peers: &'a [Layer]) -> Vec<(&'a Layer, ExecRules)> {
     (beneath.iter())
         .flat_map(|held| {
-            peers.iter().map(move |layer| {
-                let runs = held.iter().chain(layer.exec()).cloned();
-                (layer, runs.reduce(Meet::meet))
-            })
+            let meet = |layer: &'a Layer| (layer, held.clone().meet(layer.run.clone()));
+            peers.iter().map(meet)
         })
         .collect()
 }
@@ -612,7 +577,7 @@ pub(super) fn nest<'a>(
 pub(super) mod tests {
     use super::*;
     use crate::authority::grant::name_rules;
-    use crate::authority::grant::value::Grant;
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::authority::policy::Evidence;
     use crate::path::utf8;
     use crate::test_helper::{Tree, absolute, decoded, real as walked, trace};
@@ -1043,15 +1008,20 @@ pub(super) mod tests {
 
     fn exec(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
         Grant {
-            exec: Some(ExecTable { allow, deny }),
-            ..Grant::default()
+            allow: Side {
+                run: listed(allow),
+                ..Side::default()
+            },
+            deny: Side {
+                run: listed(deny),
+                ..Side::default()
+            },
         }
     }
 
     /// The rules a grant makes of its keys, each walked.
     fn granting(allow: Vec<Target>, deny: Vec<Target>) -> ExecRules {
-        let layer = crate::test_helper::layer(exec(allow, deny));
-        layer.exec().cloned().expect("an exec grant")
+        crate::test_helper::layer(exec(allow, deny)).run
     }
 
     /// An exclusion is frozen where its name was walked, and holds what it

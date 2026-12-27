@@ -123,7 +123,7 @@ fn check_and_run_deny_the_same_module_read_and_stamp_its_use() {
     std::fs::write(
         dir.join("profile.ral"),
         format!(
-            "return [fs: [read: [{}], deny: [{}]]]\n",
+            "return [allow: [read: [{}]], deny: [read: [{}]]]\n",
             common::places(&[&dir.0]),
             common::places(&[&dir.join("denied.ral")]),
         ),
@@ -188,7 +188,7 @@ fn a_profile_is_evaluated_even_for_a_check_and_under_the_recursion_limit() {
         "echo profile-boot\n\
          let f = { |n| if $[$n <= 0] { return $[0] } else { let prev = f $[$n - 1]; return $[$n + $prev] } }\n\
          let total = f $[100]\n\
-         return [net: `offline]\n",
+         return [deny: [net: [`any]]]\n",
     )
     .unwrap();
     for (limit, status) in [("4096", 0), ("64", 125)] {

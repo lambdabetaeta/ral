@@ -359,11 +359,11 @@ mod tests {
         assert!(error.witness().is_some());
         assert_eq!(asked, 1, "the updater must not have run");
 
-        let read_only = format!("grant [editor: [`read]] {{ {BUMP} }}");
+        let read_only = format!("grant [allow: [editor: [`read]]] {{ {BUMP} }}");
         let (result, asked) = run_before(stored(FOValue::Unit), line_run(&read_only));
         let said = raised(result).describe();
         assert!(
-            said.contains("_ed-state requires editor: [`write]"),
+            said.contains("_ed-state requires `allow: [editor: [`write]]`"),
             "{said}"
         );
         assert_eq!(asked, 0, "the host must not have been asked");

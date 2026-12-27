@@ -505,9 +505,9 @@ mod tests {
             assert_eq!(unwritten(&Spanned::new(at, CompKind::Return(value))), found);
         }
         let grant = Unit::Host(declared(Form::Grant));
-        let src = "let c = [allow: []]; return [exec: [...$c, allow: []]]";
-        let at = "[...$c, allow: []]";
-        refuses(grant, &[(src, "T0079", "`exec` is a table", at)]);
+        let src = "let c = [run: []]; return [allow: [...$c, run: []]]";
+        let at = "[...$c, run: []]";
+        refuses(grant, &[(src, "T0079", "`allow` is a table", at)]);
         let error = &check(grant, core_schemes(), src).unwrap_err()[0];
         assert_eq!(error.kind.render_label(), "a computed value hides its keys");
         assert!(!error.to_string().contains('%'), "{error}");

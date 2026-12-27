@@ -18,7 +18,7 @@ const LOADER_VARS: &[(&str, &str)] = &[
 #[cfg(all(feature = "coreutils", target_os = "macos"))]
 const MARKER: &str = "RAL_LOADER_PROBE=present";
 #[cfg(all(feature = "coreutils", target_os = "macos"))]
-const FULL_VERBS: &str = "editor: [`read, `write, `tui], shell: [`chdir, `detach]";
+const FULL_VERBS: &str = "allow: [editor: [`read, `write, `tui], shell: [`chdir, `detach]]";
 
 #[cfg(all(feature = "coreutils", target_os = "macos"))]
 pub(crate) fn fixture() {
@@ -73,7 +73,7 @@ fn loader_overrides_never_reach_a_confined_child() {
     stripped(
         &proof,
         &format!(
-            "grant [fs: [read: [`absolute '{}']]] {{ printenv }}",
+            "grant [allow: [read: [`absolute '{}']]] {{ printenv }}",
             dir.path().display()
         ),
     );
@@ -91,7 +91,7 @@ fn within_overrides_never_reach_a_confined_child() {
     let out = stripped(
         &proof,
         &format!(
-            "within [env: [:, {vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [shell: [`chdir]] {{ printenv }} }}"
+            "within [env: [:, {vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [allow: [shell: [`chdir]]] {{ printenv }} }}"
         ),
     );
     admitted(&proof, &out, "RAL_LOADER_WITHIN=present");
@@ -101,7 +101,7 @@ fn within_overrides_never_reach_a_confined_child() {
 #[test]
 fn a_withheld_verb_strips_loader_overrides() {
     let proof = ral_core::require_confinement!();
-    stripped(&proof, "grant [shell: [`chdir]] { printenv }");
+    stripped(&proof, "grant [allow: [shell: [`chdir]]] { printenv }");
 }
 
 #[cfg(all(feature = "coreutils", target_os = "macos"))]
@@ -111,14 +111,14 @@ fn neutral_layers_around_a_restriction_keep_stripping() {
     let dir = tempfile::tempdir().unwrap();
     for neutral in [
         "",
-        "editor: [`read, `write, `tui]",
-        "shell: [`chdir, `detach]",
+        "allow: [editor: [`read, `write, `tui]]",
+        "allow: [shell: [`chdir, `detach]]",
         FULL_VERBS,
     ] {
         stripped(
             &proof,
             &format!(
-                "grant [{neutral}] {{ grant [fs: [read: [`absolute '{}']]] {{ grant [{neutral}] {{ printenv }} }} }}",
+                "grant [{neutral}] {{ grant [allow: [read: [`absolute '{}']]] {{ grant [{neutral}] {{ printenv }} }} }}",
                 dir.path().display(),
             ),
         );
@@ -131,8 +131,8 @@ fn a_neutral_policy_leaves_loader_overrides_alone() {
     let proof = ral_core::require_confinement!();
     for neutral in [
         "",
-        "editor: [`read, `write, `tui]",
-        "shell: [`chdir, `detach]",
+        "allow: [editor: [`read, `write, `tui]]",
+        "allow: [shell: [`chdir, `detach]]",
         FULL_VERBS,
     ] {
         let out = child_env(&format!("grant [{neutral}] {{ printenv }}"));
@@ -161,7 +161,7 @@ fn within_overrides_never_reach_a_confined_child() {
     let out = run(
         stack([]),
         &format!(
-            "within [env: [:, {vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [shell: [`chdir]] {{ /usr/bin/printenv }} }}"
+            "within [env: [:, {vars}, RAL_LOADER_WITHIN: 'present']] {{ grant [allow: [shell: [`chdir]]] {{ /usr/bin/printenv }} }}"
         ),
     );
     admitted(&proof, &out, "RAL_LOADER_WITHIN=present");

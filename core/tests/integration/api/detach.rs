@@ -196,7 +196,8 @@ fn a_detach_that_starts_nothing_says_why() {
     ral_core::test_helper::plant_program(&script, "#!/nonexistent/ral-test-interpreter\n");
     for (source, says) in [
         (
-            "grant [shell: [`chdir]] { detach #'a long sleep'# /bin/sleep ['300'] }".to_owned(),
+            "grant [allow: [shell: [`chdir]]] { detach #'a long sleep'# /bin/sleep ['300'] }"
+                .to_owned(),
             "withholds",
         ),
         (
@@ -228,7 +229,7 @@ fn a_detach_of_a_missing_program_leaves_one_record_carrying_its_failure() {
 #[test]
 fn a_denied_detach_leaves_one_check_without_args() {
     let source = "let go = { |v| detach #'a sleep'# /bin/sleep $v }; \
-                  grant [exec: [allow: []]] { go ['300'] }";
+                  grant [allow: [run: []]] { go ['300'] }";
     let (result, events) = crate::common::run_recorded(&mut with_detach(), source, true);
     let message = result.expect_err("the grant runs nothing").to_string();
     assert!(message.contains("denied by active grant"), "{message}");

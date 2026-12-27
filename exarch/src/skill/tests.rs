@@ -123,7 +123,7 @@ fn shared_roots_follow_project_then_personal_precedence() {
 /// it refuses, and a root it does not read, are not found.
 #[test]
 fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
-    use ral_core::authority::grant::value::{FsTable, Grant};
+    use ral_core::authority::grant::value::{Grant, Side, listed as items};
     use ral_core::test_helper::absolute;
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
@@ -139,15 +139,17 @@ fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
         write_skill(&dir, "", "---\ndescription: d\n---\n");
     }
     let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(&work)],
-            deny: vec![
+        allow: Side {
+            read: items([absolute(&work)]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: items([
                 absolute(work.join(".exarch/skills/beta")),
                 absolute(work.join(".agents/skills/hidden")),
-            ],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+            ]),
+            ..Side::default()
+        },
     })]);
     let roots = roots_in(&work, Some(&config), Some(&config));
     let all = discover(&grants, &work, |boot| discover_all(&roots, boot));

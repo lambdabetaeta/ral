@@ -1,7 +1,7 @@
 //! Record shapes returned by [`crate::fact::Probe`].
 
-use crate::authority::grant::value::ExtendedGrant;
-use crate::authority::policy::{Grant, GrantStack, Resolved};
+use crate::authority::grant::value::Grant;
+use crate::authority::policy::{GrantStack, Layer};
 use crate::authority::sandbox;
 use crate::data::datum::Datum;
 
@@ -9,14 +9,14 @@ pub use crate::fact::{WorkerRow, WorkerState};
 pub use crate::process::domain::RetainedCgroupRow;
 
 /// What `Probe::Grants` answers: each layer a reader needs
-/// ([`Grant::<Resolved>::is_shown`]), oldest first, in written form, and which
+/// ([`Layer::is_shown`]), oldest first, in written form, and which
 /// restrictions the answering host cannot hold in full.
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Grants {
-    pub layers: Vec<ExtendedGrant>,
+    pub layers: Vec<Grant>,
     /// Some layer withholds the GPU, but this host cannot (Windows).
     pub gpu_unheld: bool,
-    /// Some layer restricts `exec`, but this host holds it only where ral starts
+    /// Some layer restricts `run`, but this host holds it only where ral starts
     /// a program, not in the kernel for that program's descendants (Windows).
     /// Where the kernel holds `exec`, this is false even if a name veto under an
     /// every-program allowance or beneath a directory the program can write
@@ -31,9 +31,9 @@ impl Grants {
             layers: stack
                 .layers()
                 .filter(|layer| layer.is_shown())
-                .map(Grant::<Resolved>::written)
+                .map(Layer::written)
                 .collect(),
-            gpu_unheld: stack.gpu().is_some() && !sandbox::WITHHOLDS_GPU,
+            gpu_unheld: stack.gpu_withheld() && !sandbox::WITHHOLDS_GPU,
             exec_spawn_only: !stack.exec_is_top() && !sandbox::EXEC_ENFORCED,
         }
     }
@@ -59,8 +59,8 @@ pub struct PathEntry {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-    use crate::authority::policy::{EditorVerb, Gpu};
+    use crate::authority::grant::value::{Grant, Item, Side, Target, Whole, listed};
+    use crate::authority::policy::EditorVerb;
     use crate::data::datum::Datum;
     use crate::test_helper::{absolute, layer, stack};
 
@@ -68,12 +68,14 @@ mod tests {
     fn a_stack_decodes_without_walking() {
         let tmp = tempfile::tempdir().unwrap();
         let stack = stack([layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(tmp.path())],
-                deny: vec![absolute(tmp.path().join("secret"))],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(tmp.path())]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(tmp.path().join("secret"))]),
+                ..Side::default()
+            },
         })]);
         let encoded = stack.clone().encode();
         let before = crate::path::steps_taken();
@@ -90,20 +92,23 @@ mod tests {
         use strum::VariantArray;
         let tmp = tempfile::tempdir().unwrap();
         let every_verb = layer(Grant {
-            editor: Some(EditorVerb::VARIANTS.iter().copied().collect()),
+            allow: Side {
+                editor: listed(EditorVerb::VARIANTS.iter().copied()),
+                ..Side::default()
+            },
             ..Grant::default()
         });
         let runs = Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::Dir(absolute(tmp.path()))],
-                ..ExecTable::default()
-            }),
+            allow: Side {
+                run: listed([Target::Dir(absolute(tmp.path()))]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let cwd = crate::test_helper::process_cwd();
         let resolver = GrantResolver::at(crate::environ::EnvVars::new(), cwd);
         let runs = runs.resolve_extension("test", &resolver).unwrap();
-        let runs = crate::authority::policy::Grant::<Resolved>::root().extend(runs);
+        let runs = crate::authority::policy::Layer::root().extend(runs);
         assert!(!every_verb.is_restrictive() && !runs.is_restrictive());
         let grants = Grants::of(&stack([every_verb, runs.clone()]));
         assert_eq!(grants.layers, [runs.written()]);
@@ -113,23 +118,29 @@ mod tests {
     fn an_exclusion_only_exec_restricts_it() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let layer = layer(Grant {
-            exec: Some(ExecTable {
-                deny: vec![Target::File(absolute(tmp.path()))],
-                ..ExecTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                run: Some(vec![Item::Any]),
+                ..Side::default()
+            },
+            deny: Side {
+                run: listed([Target::File(absolute(tmp.path()))]),
+                ..Side::default()
+            },
         });
-        let stack = stack([layer.with_every()]);
+        let stack = stack([layer]);
         assert!(!stack.exec_is_top());
         let grants = Grants::of(&stack);
-        assert!(grants.layers[0].grant.exec.is_none());
+        assert!(grants.layers[0].allow.run.is_none());
         assert_eq!(grants.exec_spawn_only, !sandbox::EXEC_ENFORCED);
     }
 
     #[test]
     fn a_gpu_veto_is_unheld_only_where_the_host_cannot_withhold_it() {
         let stack = stack([layer(Grant {
-            gpu: Some(Gpu::Withheld),
+            deny: Side {
+                gpu: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
             ..Grant::default()
         })]);
         assert_eq!(Grants::of(&stack).gpu_unheld, !sandbox::WITHHOLDS_GPU);

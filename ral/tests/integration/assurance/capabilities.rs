@@ -38,14 +38,14 @@ fn profiles_compose_by_the_meet_of_their_layers() {
     ral_core::require_landlock!(1);
     let proof = ral_core::require_confinement!();
     let (ls, cat) = ("ls .; echo caps-ran", "cat Cargo.toml; echo caps-ran");
-    let both = ["[exec: [deny: [`name ls]]]", "[exec: [deny: [`name cat]]]"];
+    let both = ["[deny: [run: [`name ls]]]", "[deny: [run: [`name cat]]]"];
     let control = profiled(&both, "echo caps-ran");
     for script in [ls, cat] {
         common::denied_by_active_grant(&proof, &control, &profiled(&both, script), "caps-ran");
     }
     let mut one_sided = [
-        "[exec: [allow: [`name ls, `name cat]]]",
-        "[exec: [allow: [`name ls]]]",
+        "[allow: [run: [`name ls, `name cat]]]",
+        "[allow: [run: [`name ls]]]",
     ];
     for _ in 0..2 {
         let control = profiled(&one_sided, ls);
@@ -63,8 +63,8 @@ fn profiles_mean_the_same_in_every_order() {
     let at = dir.join("read-me");
     std::fs::write(&at, "caps-read\n").unwrap();
     let place = common::places(&[&at]);
-    let runs = format!("[exec: [allow: [`name cat, {place}]]]");
-    let (blind, offline) = ("[fs: [read: []]]", "[net: `offline]");
+    let runs = format!("[allow: [run: [`name cat, {place}]]]");
+    let (blind, offline) = ("[allow: [read: []]]", "[deny: [net: [`any]]]");
     let script = format!("echo booted; echo !{{from-string < '{}'}}", at.display());
     for order in [
         [&*runs, blind, offline],
@@ -96,7 +96,7 @@ fn confined_ral_walks_to_a_granted_file() {
     let out = ral(&[
         "-c",
         &format!(
-            "within [dir: '{at}'] {{ grant [fs: [read: [{}]]] {{ {} -c 'cat < {at}/f.txt' }} }}",
+            "within [dir: '{at}'] {{ grant [allow: [read: [{}]]] {{ {} -c 'cat < {at}/f.txt' }} }}",
             common::places(&[&d.0, bin.parent().unwrap()]),
             bin.display()
         ),
@@ -119,13 +119,13 @@ fn confined_ral_can_read_a_link_but_not_its_target_directory() {
     let control = ral(&[
         "-c",
         &format!(
-            "within [dir: '{leaf}'] {{ grant [fs: [read: [`absolute '{leaf}', `absolute '{bin_dir}']]] {{ {bin_s} -c 'cat < {leaf}/f.txt' }} }}"
+            "within [dir: '{leaf}'] {{ grant [allow: [read: [`absolute '{leaf}', `absolute '{bin_dir}']]] {{ {bin_s} -c 'cat < {leaf}/f.txt' }} }}"
         ),
     ]);
     let listed = ral(&[
         "-c",
         &format!(
-            "within [dir: '{leaf}'] {{ grant [fs: [read: [`absolute '{leaf}', `absolute '{bin_dir}']]] {{ /bin/ls {}/real }} }}",
+            "within [dir: '{leaf}'] {{ grant [allow: [read: [`absolute '{leaf}', `absolute '{bin_dir}']]] {{ /bin/ls {}/real }} }}",
             d.display()
         ),
     ]);
@@ -166,7 +166,7 @@ fn a_denys_ancestors_cannot_be_renamed_and_their_entries_stay_mutable() {
         ral(&[
             "-c",
             &format!(
-                "grant [fs: [read: [{all}], write: [{all}], deny: [`absolute '{}/.ssh/id_rsa']]] {{ sh -c '{body}' }}",
+                "grant [allow: [read: [{all}], write: [{all}]], deny: [read: [`absolute '{}/.ssh/id_rsa']]] {{ sh -c '{body}' }}",
                 d.0.display()
             ),
         ])
@@ -212,7 +212,7 @@ fn a_bwrap_the_grant_can_write_is_not_run() {
     let here = common::places(&[&d.0]);
     // Passed over, it is still guarded: another grant may run it.
     let script = format!(
-        "grant [fs: [read: [{here}], write: [{here}]]] {{ /bin/sh -c '/bin/cp /bin/false bin/other && echo ran; /bin/cp /bin/false bin/bwrap || :' }}"
+        "grant [allow: [read: [{here}], write: [{here}]]] {{ /bin/sh -c '/bin/cp /bin/false bin/other && echo ran; /bin/cp /bin/false bin/bwrap || :' }}"
     );
     let started = |path: &std::ffi::OsStr| {
         let mut cmd = common::ral_command();
@@ -254,15 +254,15 @@ fn an_unread_interpreter_is_refused_naming_the_read_it_needs() {
     let out = ral(&[
         "-c",
         &format!(
-            "grant [fs: [read: [{}]]] {{ {} }}",
+            "grant [allow: [read: [{}]]] {{ {} }}",
             common::places(&[&d.join("work")]),
             script.display()
         ),
     ]);
     assert!(out.status != 0 && out.stdout.is_empty(), "{out:?}");
     for part in [
-        "lies outside the grant's fs read set",
-        "to the grant's fs `read` list",
+        "lies outside what the grant allows to be read",
+        "to the grant's `allow: [read: …]`",
         &ral_core::path::shown(&interp),
     ] {
         assert!(out.stderr.contains(part), "{part}: {out:?}");
@@ -281,7 +281,7 @@ fn a_confined_command_forks_and_macos_budgets_its_processes() {
         "brake",
         &[],
         &format!(
-            "grant [fs: [read: [`absolute '{d_s}']]] {{ /bin/bash -c 'echo $(ulimit -Su) $(ulimit -Hu); \
+            "grant [allow: [read: [`absolute '{d_s}']]] {{ /bin/bash -c 'echo $(ulimit -Su) $(ulimit -Hu); \
              i=0; while [ $i -lt 50 ]; do /usr/bin/true & i=$((i+1)); done; wait; echo forked' }}"
         ),
         std::time::Duration::from_secs(30),
@@ -350,7 +350,7 @@ fn free_limits() -> [u64; 2] {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const FULL_VERBS: &str = "editor: [`read, `write, `tui], shell: [`chdir, `detach]";
+const FULL_VERBS: &str = "allow: [editor: [`read, `write, `tui], shell: [`chdir, `detach]]";
 
 /// A neutral policy launches ambient: the child keeps the user's own limits.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -372,12 +372,12 @@ fn neutral_layers_around_a_restriction_launch_confined_and_keep_the_macos_budget
     let d_s = d.to_string_lossy().into_owned();
     let wrapped = child_limits(&proof, "brake_wrapped", |probe| {
         format!(
-            "grant [{FULL_VERBS}] {{ grant [fs: [read: [`absolute '{d_s}']]] {{ \
+            "grant [{FULL_VERBS}] {{ grant [allow: [read: [`absolute '{d_s}']]] {{ \
              grant [{FULL_VERBS}] {{ {probe} }} }} }}"
         )
     });
     let verb = child_limits(&proof, "brake_verb", |probe| {
-        format!("grant [shell: [`chdir]] {{ {probe} }}")
+        format!("grant [allow: [shell: [`chdir]]] {{ {probe} }}")
     });
     std::fs::remove_dir_all(&d).ok();
     #[cfg(target_os = "macos")]
@@ -436,8 +436,7 @@ fn under_exec_deny(bin: &std::path::Path, deny: &str, body: &str) -> common::Out
     ral(&[
         "-c",
         &format!(
-            "grant [fs: [read: [`absolute '{root}'], write: [`absolute '{b}']], \
-             exec: [allow: [`dir `absolute '{b}', `dir `absolute /bin, `name mkdir, `name cp], deny: [{deny}]]] {{ {body} }}"
+            "grant [allow: [read: [`absolute '{root}'], write: [`absolute '{b}'], run: [`dir `absolute '{b}', `dir `absolute /bin, `name mkdir, `name cp]], deny: [run: [{deny}]]] {{ {body} }}"
         ),
     ])
 }
@@ -524,7 +523,7 @@ fn an_allow_beneath_a_deny_never_reaches_the_backend() {
         common::run(
             "caps_beneath",
             &format!(
-                "grant [fs: [read: [{allows}], write: [{allows}], deny: [`absolute '{}']]] \
+                "grant [allow: [read: [{allows}], write: [{allows}]], deny: [read: [`absolute '{}']]] \
                  {{ sh -c 'cat {}' }}",
                 d.join("Secrets").display(),
                 file.display()

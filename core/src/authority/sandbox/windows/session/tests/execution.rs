@@ -2,7 +2,7 @@ use super::{
     SessionGuard, Tree, cmd, confined, projection, rules, spawn_after_confinement,
     with_scoped_state,
 };
-use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::grant::value::{Grant, Side, listed};
 use crate::authority::policy::{Baseline, FsOp};
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::fact::{DaclFailure, LaunchFailure, Reason, RedirectedTargetKind};
@@ -66,8 +66,8 @@ fn read_write_and_excluded_arms_execute_under_a_carved_directory() {
         );
         let grant = SandboxProjection {
             fs: FsProjection::Restricted(rules(&[&read], &[&write], &[&exclude])),
-            net: Some(crate::authority::policy::Net::Offline),
-            gpu: None,
+            offline: true,
+            gpu_withheld: false,
             exec: ExecProjection::default(),
         };
         let control = run(&grant, &root, r"type R\key.txt");
@@ -108,8 +108,8 @@ fn a_write_denied_folder_is_read_and_not_written() {
         lists.deny[0].0 = FsOp::Write;
         let grant = SandboxProjection {
             fs: FsProjection::Restricted(lists),
-            net: Some(crate::authority::policy::Net::Offline),
-            gpu: None,
+            offline: true,
+            gpu_withheld: false,
             exec: ExecProjection::default(),
         };
         let control = run(&grant, &root, r"type W\F\key.txt");
@@ -130,17 +130,14 @@ fn a_write_denied_folder_is_read_and_not_written() {
     });
 }
 
-fn fs_layer(
-    read: &[&Path],
-    write: &[&Path],
-) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
-    let freeze = |paths: &[&Path]| paths.iter().map(absolute).collect();
+fn fs_layer(read: &[&Path], write: &[&Path]) -> crate::authority::policy::Layer {
+    let places = |paths: &[&Path]| listed(paths.iter().map(absolute));
     layer(Grant {
-        fs: Some(FsTable {
-            read: freeze(read),
-            write: freeze(write),
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: places(read),
+            write: places(write),
+            ..Side::default()
+        },
         ..Grant::default()
     })
 }
@@ -258,7 +255,7 @@ fn a_spawn_keeps_every_sid_owner_alive_through_teardown() {
         let tree = Tree::new();
         let a = tree.at("A");
         let mut grant = projection(&[&tree.real("A")], &[]);
-        grant.net = None;
+        grant.offline = false;
         admitted(&proof, &run(&grant, &a, "type ok.txt"), "secret");
 
         let launch = confined(&grant, &a, "type ok.txt").unwrap();

@@ -477,7 +477,7 @@ impl Agent {
     /// network.
     pub(super) fn may_search(&self) -> bool {
         self.fleet.launch.policy.search
-            && (self.body.log.grants().open()).is_ok_and(|held| held.net().is_none())
+            && (self.body.log.grants().open()).is_ok_and(|held| !held.offline())
     }
 
     /// A Claude refuses a thought signed under other tools than the request

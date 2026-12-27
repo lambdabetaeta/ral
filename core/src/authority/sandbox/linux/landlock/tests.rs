@@ -698,10 +698,48 @@ fn only_stated_socket_writes_are_lowered_onto_the_bind_roots() {
         })
     };
     assert!(socket_positions(&fs(vec![]), view).is_empty());
+    assert!(socket_positions(&fs(vec![FsAllow::Any]), view).is_empty());
     assert_eq!(
         socket_positions(&fs(vec![everywhere.clone()]), view),
         BTreeSet::from([real(tmp.path())])
     );
+}
+
+/// `any` file leaves the sockets open online, but those that a mask hides; with
+/// the network denied, only a stated write opens one.
+#[test]
+fn any_file_opens_sockets_online_alone() {
+    use crate::authority::grant::value::{Grant, Side, Whole, listed};
+    use crate::authority::policy::Baseline;
+    use crate::authority::sandbox::SandboxProjection;
+    use crate::test_helper::{absolute, layer, stack};
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = Tree::lay(tmp.path(), ["/denied/", "/stated/"]);
+    let shown = Shown {
+        roots: vec![real(tmp.path())],
+        ..unmasked()
+    };
+    let sockets = |write: Option<&str>, offline: bool| {
+        let grants = stack([layer(Grant {
+            allow: Side {
+                write: write.and_then(|at| listed([absolute(tree.path(at))])),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(tree.path("/denied"))]),
+                net: offline.then(|| vec![Whole::Any]),
+                ..Side::default()
+            },
+        })]);
+        let projection = SandboxProjection::of(&grants, &Baseline::default(), None).unwrap();
+        socket_positions(&projection.fs, wrapper_view(&shown))
+    };
+    assert_eq!(sockets(None, false), BTreeSet::from([real(tmp.path())]));
+    assert!(sockets(None, true).is_empty());
+    for offline in [false, true] {
+        let stated = BTreeSet::from([real(tree.path("/stated"))]);
+        assert_eq!(sockets(Some("/stated"), offline), stated);
+    }
 }
 
 /// Under bwrap a mask hides a denied folder's sockets and a read-only bind does
@@ -709,7 +747,7 @@ fn only_stated_socket_writes_are_lowered_onto_the_bind_roots() {
 /// folder outright as well, in its layer or another, admits none again.
 #[test]
 fn a_write_denial_keeps_a_bind_wrapper_from_admitting_sockets() {
-    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::authority::policy::Baseline;
     use crate::authority::sandbox::SandboxProjection;
     use crate::test_helper::{absolute, layer, stack, writes_denied};
@@ -722,19 +760,19 @@ fn a_write_denial_keeps_a_bind_wrapper_from_admitting_sockets() {
     let folder = tree.path("/blocked/denied");
     let writing = |deny: &[&Path]| {
         layer(Grant {
-            fs: Some(FsTable {
-                write: ["/blocked", "/clear"]
-                    .map(|p| absolute(tree.path(p)))
-                    .into(),
-                deny: deny.iter().map(absolute).collect(),
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                write: listed(["/blocked", "/clear"].map(|p| absolute(tree.path(p)))),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed(deny.iter().map(absolute)),
+                ..Side::default()
+            },
         })
     };
     let [free, denied] = [&[][..], &[&*folder]].map(writing);
     let unwritten =
-        |layer: crate::authority::policy::Grant<_>| layer.extend(writes_denied(&[&folder]));
+        |layer: crate::authority::policy::Layer| layer.extend(writes_denied(&[&folder]));
     let clear: &[&str] = &["/clear"];
     for (layers, admitted) in [
         (vec![denied.clone()], &["/blocked", "/clear"][..]),

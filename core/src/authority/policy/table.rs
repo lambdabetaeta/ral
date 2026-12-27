@@ -5,8 +5,9 @@
 //! allowance contains it as stored, and negative evidence where some exclusion
 //! matches it under any spelling of its name.  Nothing is ranked: an exclusion
 //! beats every allowance, and only [`Evidence::permits`] closes a gap.  The fs
-//! [`FsRules`](super::fs::FsRules) and the table inside
-//! [`ExecRules`](super::exec::ExecRules) are its two instances.
+//! [`FsRules`](super::fs::FsRules), the table inside
+//! [`ExecRules`](super::exec::ExecRules) and
+//! [`Powers`](super::lattice::Powers) are its instances.
 
 use super::{Evidence, Join, Meet};
 use crate::data::datum::Datum;

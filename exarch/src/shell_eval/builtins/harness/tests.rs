@@ -420,7 +420,14 @@ mod typed_boundaries {
             tag(
                 "restrict",
                 Some(FOValue::Map {
-                    entries: vec![("net".into(), tag("offline", None))].into(),
+                    entries: vec![(
+                        "deny".into(),
+                        ral_core::data::datum::record_map(vec![(
+                            "net".into(),
+                            vec![tag("any", None)].encode(),
+                        )]),
+                    )]
+                    .into(),
                 }),
             ),
         ] {
@@ -543,7 +550,7 @@ mod typed_boundaries {
         let shell = shell();
         let inherit_hint =
             "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
-        let restrict_hint = "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional";
+        let restrict_hint = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, gpu, editor, shell";
 
         for (grant, expected_hint) in [
             (tag("dangerous", None), Some(inherit_hint)),
@@ -573,7 +580,7 @@ mod typed_boundaries {
         .field("grant")
         .payload("start");
         let non_map_restrict = DecodeFailure::new(DecodeCause::Shape {
-            expected: Expected::Record(vec!["exec".into()]),
+            expected: Expected::Record(vec!["allow".into()]),
             found: Found::Int(7),
         })
         .payload("restrict")

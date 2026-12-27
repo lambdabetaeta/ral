@@ -12,7 +12,7 @@ use std::path::Path;
 fn stacked(outer: [&[&Path]; 3], inner: [&[&Path]; 3], body: &str) -> Output {
     let layer = |[read, write, deny]: [&[&Path]; 3]| {
         format!(
-            "fs: [read: [{}], write: [{}], deny: [{}]]",
+            "allow: [read: [{}], write: [{}]], deny: [read: [{}]]",
             places(read),
             places(write),
             places(deny)
@@ -107,7 +107,7 @@ fn a_link_planted_under_a_grant_is_no_grant_when_it_is_read_again() {
     let (data, bin) = (project.join("data"), project.join("bin"));
     let key = data.join("key");
     let shown = ral_core::path::shown;
-    let writing = format!("fs: [write: [{}]]", places(&[&project]));
+    let writing = format!("allow: [write: [{}]]", places(&[&project]));
     for link in [&data, &bin] {
         let body = format!(
             "grant [{writing}] {{ ln -s '{}' '{}'; echo planted }}",
@@ -118,11 +118,14 @@ fn a_link_planted_under_a_grant_is_no_grant_when_it_is_read_again() {
     }
     for grant in [
         format!(
-            "fs: [read: [{}], write: [{}]]",
+            "allow: [read: [{}], write: [{}]]",
             places(&[&data]),
             places(&[&project])
         ),
-        format!("{writing}, exec: [allow: [`dir `path, `dir `system]]"),
+        format!(
+            "allow: [write: [{}], run: [`dir `path, `dir `system]]",
+            places(&[&project])
+        ),
     ] {
         let body = format!(
             "within [env: [:, PATH: '{}:/usr/bin:/bin']] {{ grant [{grant}] {{ cat '{}' }} }}",

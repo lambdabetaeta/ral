@@ -99,7 +99,7 @@ fn an_extension_is_resumed_as_it_was_read() {
     let here = Here::new();
     let file = here.home.path().join("extension.ral");
     let extend = |folder: &str| {
-        std::fs::write(&file, format!("return [fs: [write: [`cwd {folder}]]]\n")).unwrap();
+        std::fs::write(&file, format!("return [allow: [write: [`cwd {folder}]]]\n")).unwrap();
     };
     std::fs::create_dir(here.home.path().join("work/bed")).unwrap();
     extend("bed");
@@ -125,7 +125,7 @@ fn a_resumed_one_follows_no_link_that_its_agent_could_have_made() {
     let home = here.home.path().canonicalize().unwrap();
     let (data, file) = (home.join("work/data"), home.join("extension.ral"));
     let extend = |folder: &str| {
-        std::fs::write(&file, format!("return [fs: [read: [{folder}]]]\n")).unwrap();
+        std::fs::write(&file, format!("return [allow: [read: [{folder}]]]\n")).unwrap();
     };
     std::fs::create_dir(&data).unwrap();
     extend("`cwd data");
@@ -169,7 +169,7 @@ fn an_agent_that_could_move_a_link_to_the_logs_does_not_start() {
     std::fs::create_dir_all(home.join("disk/state")).unwrap();
     std::os::unix::fs::symlink(home.join("disk/state"), home.join(".local/state")).unwrap();
     let start = |write: &str| {
-        let source = format!("return [fs: [write: [{write}]]]\n");
+        let source = format!("return [allow: [write: [{write}]]]\n");
         std::fs::write(home.join("e.ral"), source).unwrap();
         here.base(&["--base", "minimal", "--extend", "../e.ral"])
     };
@@ -193,7 +193,7 @@ fn the_folder_that_the_logs_are_in_is_the_one_denied() {
     let extension = home.join("e.ral");
     std::fs::write(
         &extension,
-        "return [fs: [write: [`home disk, `home state]]]\n",
+        "return [allow: [write: [`home disk, `home state]]]\n",
     )
     .unwrap();
     std::fs::create_dir(home.join("state")).unwrap();
@@ -232,7 +232,10 @@ fn no_confined_agent_changes_a_log() {
     std::fs::create_dir(&inside).unwrap();
     std::fs::write(home.join("forger.sh"), FORGER).unwrap();
     let extension = home.join("extension.ral");
-    let opened = format!("return [fs: [write: [`absolute '{}']]]\n", inside.display());
+    let opened = format!(
+        "return [allow: [write: [`absolute '{}']]]\n",
+        inside.display()
+    );
     std::fs::write(&extension, opened).unwrap();
     let extend = ["--extend", extension.to_str().unwrap()];
     for (cwd, flags, leaf) in [

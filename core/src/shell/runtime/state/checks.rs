@@ -2,7 +2,7 @@
 
 use crate::authority::guard::{Denial, check_device_name, check_flag, fs_denial};
 use crate::authority::policy::{
-    Baseline, Flag, FsOp, Grant, GrantStack, LocateError, Meet as _, Refused, Resolved,
+    Baseline, Flag, FsOp, GrantStack, Layer, LocateError, Meet as _, Refused,
 };
 use crate::authority::sandbox::SandboxProjection;
 use crate::fact::{IoOperation, IoSubject, Reason};
@@ -186,7 +186,7 @@ impl Shell {
     }
 
     /// Run `f` with the caller's authority intersected with `layer`, removing it on unwind too.
-    pub fn with_layer<R>(&mut self, layer: Grant<Resolved>, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn with_layer<R>(&mut self, layer: Layer, f: impl FnOnce(&mut Self) -> R) -> R {
         let at = self.dynamic_env.grants.len();
         self.dynamic_env.grants.push(layer);
         self.audit_deputy_prefixes();
@@ -199,7 +199,7 @@ impl Shell {
     }
 
     /// Push a layer for the remainder of the session.
-    pub fn push_session_capabilities(&mut self, layer: Grant<Resolved>) {
+    pub fn push_session_capabilities(&mut self, layer: Layer) {
         self.dynamic_env.grants.push(layer);
         self.audit_deputy_prefixes();
     }
@@ -263,7 +263,7 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::path::Reading;
     use crate::test_helper::{absolute, layer};
 
@@ -284,12 +284,14 @@ mod tests {
         let rp = LexicalPath::absolute(&spelling).unwrap();
         assert!(!rp.is_direct_discard(), "{}", spelling.display());
         let layer = layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&root)],
-                deny: vec![absolute(root.join("secret"))],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(&root)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(root.join("secret"))]),
+                ..Side::default()
+            },
         });
         let mut shell = crate::test_helper::core_shell();
         let refused = shell.with_layer(layer, |sh| sh.locate::<Reading>(&rp).err());
@@ -312,12 +314,14 @@ mod tests {
         std::os::unix::fs::symlink(secret.join("cycle"), secret.join("cycle")).unwrap();
 
         let policy = Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                deny: vec![absolute(&secret)],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute("/")]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(&secret)]),
+                ..Side::default()
+            },
         };
 
         for (name, target, hidden_leaf) in [

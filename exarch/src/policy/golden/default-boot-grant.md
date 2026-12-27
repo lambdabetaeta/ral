@@ -1,11 +1,32 @@
 A denied call raises, at runtime, `… denied by active grant` for a command, and for a path `… denied by grant` if it is excluded or `grant does not allow …` if nothing allows it. Abandon the approach; do not work around it. Do not retry under a different name (e.g. `unlink` for `rm`), do not chain alternatives that achieve the same effect (e.g. `find -delete`, `tee` to a write-denied path), do not seek the capability through a side channel.
 
-Every command runs under all the grants below, oldest first. They meet: each narrows only what it names, and none restores what another withholds. A `deny` wins over every allowance, however specific, in every grant. Whatever a grant lets run by path, directory or name, or lets be written, may be read. `grant G extended by F` is `G` with `F`'s allowances added and `F`'s exclusions kept; where `G` leaves out `exec`, every program runs, less those exclusions. Wherever exec is restricted, one grant excludes the agent's own binary: you cannot start the agent as a process.
+Every command runs under all the grants below, oldest first. They meet: none restores what another withholds. `allow` is complete about each subject that it names and silent about the others, which stay as they were (`` `any ``); `read` and `write` are one subject, the files, so a grant that allows only reads writes nothing. `deny` only takes away, and wins over every allowance, however specific, in every grant: `deny: [read: …]` also stops writing and running there, `deny: [write: …]` stops writing alone. Whatever a grant lets run by path, directory or name, or lets be written, may be read. Wherever `run` is restricted, one grant denies the agent's own binary: you cannot start the agent as a process.
 
 ```ral
 grant [
-  exec: [
-    allow: [
+  allow: [
+    read: [
+      `absolute '/fixture/home/.bundle',
+      `absolute '/fixture/home/.cabal',
+      `absolute '/fixture/home/.cache',
+      `absolute '/fixture/home/.cargo/git',
+      `absolute '/fixture/home/.cargo/registry',
+      `absolute '/fixture/home/.config',
+      `absolute '/fixture/home/.config/git',
+      `absolute '/fixture/home/.gem',
+      `absolute '/fixture/home/.gitconfig',
+      `absolute '/fixture/home/.gitignore_global',
+      `absolute '/fixture/home/.gradle/caches',
+      `absolute '/fixture/home/.local/bin',
+      `absolute '/fixture/home/.local/share',
+      `absolute '/fixture/home/.local/state',
+      `absolute '/fixture/home/.m2/repository',
+      `absolute '/fixture/home/.npm',
+      `absolute '/fixture/home/.stack',
+      `absolute '/fixture/home/Library/Caches',
+      `absolute '/fixture/home/go'
+    ],
+    run: [
       `name 'awk',
       `name 'base64',
       `name 'basename',
@@ -95,42 +116,19 @@ grant [
       `dir `absolute '/fixture/scratch',
       `dir `absolute '/fixture/work',
       `dir `system
-    ]
+    ],
+    write: [`absolute '/fixture/scratch', `absolute '/fixture/work']
   ],
-  fs: [
-    deny: [
+  deny: [
+    read: [
       `absolute '/fixture/home/.config/gcloud',
       `absolute '/fixture/home/.config/gh',
       `absolute '/fixture/home/.config/op',
       `absolute '/fixture/home/.dotnet/corefx'
-    ],
-    read: [
-      `absolute '/fixture/home/.bundle',
-      `absolute '/fixture/home/.cabal',
-      `absolute '/fixture/home/.cache',
-      `absolute '/fixture/home/.cargo/git',
-      `absolute '/fixture/home/.cargo/registry',
-      `absolute '/fixture/home/.config',
-      `absolute '/fixture/home/.config/git',
-      `absolute '/fixture/home/.gem',
-      `absolute '/fixture/home/.gitconfig',
-      `absolute '/fixture/home/.gitignore_global',
-      `absolute '/fixture/home/.gradle/caches',
-      `absolute '/fixture/home/.local/bin',
-      `absolute '/fixture/home/.local/share',
-      `absolute '/fixture/home/.local/state',
-      `absolute '/fixture/home/.m2/repository',
-      `absolute '/fixture/home/.npm',
-      `absolute '/fixture/home/.stack',
-      `absolute '/fixture/home/Library/Caches',
-      `absolute '/fixture/home/go'
-    ],
-    write: [`absolute '/fixture/scratch', `absolute '/fixture/work']
+    ]
   ]
 ]
-grant [
-  fs: [deny: [`absolute '/fixture/home/.local/state/exarch/credentials.json'], write: [`absolute '/']]
-]
-grant [] extended by [exec: [deny: [`absolute '/fixture/bin/exarch']]]
+grant [deny: [read: [`absolute '/fixture/home/.local/state/exarch/credentials.json']]]
+grant [deny: [run: [`absolute '/fixture/bin/exarch']]]
 ```
 

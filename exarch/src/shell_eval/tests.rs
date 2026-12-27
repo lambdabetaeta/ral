@@ -5,7 +5,7 @@ use super::*;
 use crate::bus::{Emitter, FleetBus, Run};
 use crate::card::{Change, Row, Tag};
 use crate::record::{AgentId, Decision, Display, Record, Started};
-use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::Read;
@@ -47,12 +47,14 @@ fn under(grant: Grant) -> IdentityTransport {
 /// Everything readable but `denied`.
 fn reading_all_but(denied: impl AsRef<Path>) -> Grant {
     Grant {
-        fs: Some(FsTable {
-            read: vec![absolute("/")],
-            deny: vec![absolute(denied)],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([absolute("/")]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed([absolute(denied)]),
+            ..Side::default()
+        },
     }
 }
 
@@ -367,11 +369,11 @@ fn timeout_kills_external_subprocess_tree() {
 fn timeout_kills_sandboxed_subprocess_tree() {
     let proof = ral_core::require_confinement!();
     let engine = under(Grant {
-        fs: Some(FsTable {
-            read: vec![absolute("/")],
-            write: vec![absolute("/")],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute("/")]),
+            write: listed([absolute("/")]),
+            ..Side::default()
+        },
         ..Grant::default()
     });
     let control = run_once(&engine, "/bin/sh -c 'echo ok'");
@@ -889,7 +891,7 @@ fn user_json_renders_a_deep_reply_on_a_small_stack() {
 #[cfg(target_os = "linux")]
 mod self_layer {
     use super::*;
-    use ral_core::authority::grant::value::{ExecTable, Target};
+    use ral_core::authority::grant::value::{Side, Target, listed};
     use ral_core::authority::policy::GrantStack;
     use ral_core::environ::EnvVars;
 
@@ -912,7 +914,7 @@ mod self_layer {
         std::fs::write(
             &extend,
             format!(
-                "return [exec: [allow: [`dir `absolute {}]], fs: [read: [`absolute {root}], write: [`absolute {root}]]]\n",
+                "return [allow: [read: [`absolute {root}], write: [`absolute {root}], run: [`dir `absolute {}]]]\n",
                 ral_core::path::shown(exe.parent().expect("a directory"))
             ),
         )
@@ -970,7 +972,8 @@ mod self_layer {
             base: "reasonable".into(),
             extend: (crate::policy::Read::all(std::slice::from_ref(&f.extend), "--extend", &cwd))
                 .expect("the extension loads")
-                .pop(),
+                .pop()
+                .map(Box::new),
             restrict: vec![],
             cwd,
         };
@@ -1019,15 +1022,15 @@ mod self_layer {
         let exe_dir = std::path::Path::new(&f.exe).parent().expect("a directory");
         // `/bin` for the control's shell: only the self layer refuses exarch.
         let restriction = Grant {
-            exec: Some(ExecTable {
-                allow: vec![dir(&exe_dir.to_string_lossy()), dir("/bin")],
-                ..ExecTable::default()
-            }),
+            allow: Side {
+                run: listed([dir(&exe_dir.to_string_lossy()), dir("/bin")]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         for grant in [
             ral_core::SpawnGrant::Profile("reasonable".into()),
-            ral_core::SpawnGrant::Restrict(restriction),
+            ral_core::SpawnGrant::Restrict(Box::new(restriction)),
         ] {
             let layer = grant
                 .resolve(crate::policy::resolve_profile, &resolver)
@@ -1067,11 +1070,11 @@ fn what_was_printed_is_not_for_one_that_reads_less() {
         format!("/bin/cat '{kept}'"),
     ];
     let everything = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute("/")],
-            write: vec![absolute(scratch.path())],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed([absolute("/")]),
+            write: listed([absolute(scratch.path())]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let layer = ral_core::test_helper::layer(everything);
@@ -1079,7 +1082,7 @@ fn what_was_printed_is_not_for_one_that_reads_less() {
     for way in ways {
         assert_eq!(run_once(&owner, &way).exit, 0);
         assert_ne!(run_once(&less, &way).exit, 0, "resumed: {way}");
-        let block = format!("grant [fs: [read: [`absolute '/']]] {{ {way} }}");
+        let block = format!("grant [allow: [read: [`absolute '/']]] {{ {way} }}");
         assert_ne!(run_once(&owner, &block).exit, 0, "{block}");
     }
     let own = run_once(&less, &print);

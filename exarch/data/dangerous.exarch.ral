@@ -1,5 +1,5 @@
-# `dangerous` bake-in.  The profile itself attenuates nothing: every
-# field defaults to the lattice top (None / unset).  Use only when
+# `dangerous` bake-in.  The profile itself attenuates nothing: it
+# names no subject, so each is `any`.  Use only when
 # something else is the trust boundary (e.g. a Docker container).
 #
 # Exarch still layers its own exclusions on top: its binary is never

@@ -2,7 +2,7 @@
 //! behind `Workspace`, and the grant section.
 
 use super::*;
-use ral_core::authority::grant::value::{ExtendedGrant, Grant};
+use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use std::fs;
 
@@ -136,10 +136,7 @@ fn a_stack_without_layers_is_ambient_and_describes_none() {
         exec_spawn_only: false,
     };
     let ambient = grant_section(&grants(Vec::new()));
-    let empty = ExtendedGrant {
-        grant: Grant::default(),
-        extension: None,
-    };
+    let empty = Grant::default();
     let described = grant_section(&grants(vec![empty]));
     assert!(described.contains("\ngrant []\n") && !ambient.contains("grant ["));
     let legend = GRANT_LEGEND.trim_end();

@@ -62,7 +62,7 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::fact::{IoSubject, Observed, Reason, Resource};
     use crate::path::shown;
     use crate::shell::runtime::CapturePolicy;
@@ -124,12 +124,14 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         let policy = layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&allowed), absolute(&denied)],
-                deny: vec![absolute(&denied)],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(&allowed), absolute(&denied)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(&denied)]),
+                ..Side::default()
+            },
         });
         #[allow(unused_mut, reason = "a link is made on Unix alone")]
         let mut refusals = vec![(shown(&denied), false), (shown(&outside), true)];

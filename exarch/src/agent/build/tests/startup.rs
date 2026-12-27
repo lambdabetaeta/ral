@@ -78,10 +78,17 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
 #[cfg(unix)]
 #[test]
 fn a_guest_root_carries_its_ceiling_unresolved() {
-    use ral_core::authority::grant::value::Grant;
+    use ral_core::authority::grant::value::{Grant, Side, listed};
     use ral_core::data::datum::Datum;
     let factory = FakeFactory::new([Guest::Closes]);
-    let ceiling = Grant::deny_all();
+    let ceiling = Grant {
+        allow: Side {
+            read: listed([]),
+            run: listed([]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    };
     let engine = LaunchEngine::far(
         factory,
         FarPath::from_static("/work"),

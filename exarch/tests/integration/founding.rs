@@ -139,7 +139,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":11,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":12,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {

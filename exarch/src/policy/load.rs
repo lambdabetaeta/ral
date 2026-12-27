@@ -20,7 +20,7 @@ pub struct Sandbox {
     pub cwd: CwdPath,
     /// The name of a built-in profile.
     pub base: String,
-    pub extend: Option<Read>,
+    pub extend: Option<Box<Read>>,
     pub restrict: Vec<Read>,
 }
 
@@ -125,7 +125,7 @@ mod tests {
     fn policy_source_failure_keeps_its_compile_report_through_plain() {
         let mut shell = ral_core::test_helper::core_shell();
         let origin = SourceOrigin::named("<broken-policy>");
-        for (source, code) in [("let = ", "P0001"), ("return [net: 1]", "T0010")] {
+        for (source, code) in [("let = ", "P0001"), ("return [deny: [net: 1]]", "T0010")] {
             let error = load("--restrict", || {
                 ral_core::shell::load::profile::load_capabilities_from_str(
                     &Mooring::adrift(),

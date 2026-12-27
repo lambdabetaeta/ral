@@ -9,7 +9,7 @@ pub use spawn::{ProfileResolver, SpawnGrant};
 
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
-use crate::authority::policy::Resolved;
+use crate::authority::policy::Layer;
 use crate::error::Error;
 use crate::shell::runtime::Shell;
 
@@ -27,7 +27,7 @@ impl Shell {
     ///
     /// # Errors
     /// As [`Grant::resolve`].
-    pub fn resolve_grant(&self, grant: &Grant, err_prefix: &str) -> Result<Grant<Resolved>, Error> {
+    pub fn resolve_grant(&self, grant: &Grant, err_prefix: &str) -> Result<Layer, Error> {
         grant.resolve(err_prefix, &self.grant_resolver())
     }
 }
@@ -62,7 +62,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_nested_gitdir_reads_only_what_the_grants_around_it_do() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         use crate::test_helper::{Tree, absolute, layer, real};
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), ["/work/", "/linked/", "/store/", "/bare/"]);
@@ -79,15 +79,14 @@ mod tests {
             (&linked, tree.root(), Some(".git"), Some("cannot be read")),
         ] {
             let around = Grant {
-                fs: Some(FsTable {
-                    read: vec![absolute(read)],
-                    deny: deny
-                        .map(|name| absolute(cwd.join(name)))
-                        .into_iter()
-                        .collect(),
-                    ..FsTable::default()
-                }),
-                ..Grant::default()
+                allow: Side {
+                    read: listed([absolute(read)]),
+                    ..Side::default()
+                },
+                deny: Side {
+                    read: listed(deny.map(|name| absolute(cwd.join(name)))),
+                    ..Side::default()
+                },
             };
             let mut shell = crate::test_helper::core_shell();
             shell.seed_cwd(CwdPath::new(cwd.clone()).unwrap());

@@ -5,8 +5,8 @@ use super::{
     pin_bwrap,
 };
 use crate::Role;
-use crate::authority::grant::value::{FsTable, Grant};
-use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Gpu, Program};
+use crate::authority::grant::value::{Grant, Side, Whole, listed};
+use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Program};
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, GrantPath, Rule};
 use crate::authority::sandbox::launch::{Image, admitted, wrapped};
 use crate::authority::sandbox::warrant::{FdPlan, FdSlot, Slots};
@@ -83,14 +83,17 @@ fn restricted(
     write: &[&std::path::Path],
     deny: &[&std::path::Path],
 ) -> SandboxProjection {
-    let places = |paths: &[&std::path::Path]| paths.iter().map(absolute).collect();
+    let places = |paths: &[&std::path::Path]| paths.iter().map(absolute).collect::<Vec<_>>();
     let caps = Grant {
-        fs: Some(FsTable {
-            read: places(read),
-            write: places(write),
-            deny: places(deny),
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed(places(read)),
+            write: listed(places(write)),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(places(deny)),
+            ..Side::default()
+        },
     };
     let stack = crate::test_helper::stack([crate::test_helper::layer(caps)]);
     SandboxProjection::of(&stack, &host_system_reads(), None).expect("an fs grant projects")
@@ -102,13 +105,13 @@ fn writing_but(
     write: &[&std::path::Path],
     unwritable: &[&std::path::Path],
 ) -> SandboxProjection {
-    let places = |paths: &[&std::path::Path]| paths.iter().map(absolute).collect();
+    let places = |paths: &[&std::path::Path]| paths.iter().map(absolute).collect::<Vec<_>>();
     let caps = Grant {
-        fs: Some(FsTable {
-            read: places(read),
-            write: places(write),
-            ..FsTable::default()
-        }),
+        allow: Side {
+            read: listed(places(read)),
+            write: listed(places(write)),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let layer =
@@ -134,7 +137,10 @@ fn start_granted<R>(
     use crate::shell::exec::command::Command;
     let mut shell = crate::test_helper::core_shell();
     let layer = crate::test_helper::layer(Grant {
-        gpu: Some(crate::authority::policy::Gpu::Withheld),
+        deny: Side {
+            gpu: Some(vec![Whole::Any]),
+            ..Side::default()
+        },
         ..Grant::default()
     });
     shell.with_layer(layer, |shell| {
@@ -284,8 +290,8 @@ fn emitted(stdout: &str, marker: &str) -> bool {
 fn exec_policy(exec: ExecProjection) -> SandboxProjection {
     SandboxProjection {
         fs: FsProjection::Unrestricted,
-        net: None,
-        gpu: None,
+        offline: false,
+        gpu_withheld: false,
         exec,
         unsearched: Vec::new(),
     }

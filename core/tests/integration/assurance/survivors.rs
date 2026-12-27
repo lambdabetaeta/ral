@@ -2,7 +2,7 @@
 
 //! Direct filesystem operations and a survivor released only after its host exits.
 
-use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_shell};
 use ral_core::source::SourceOrigin;
@@ -104,12 +104,15 @@ pub(crate) fn fixture() {
 fn writable(root: &Path, deny: &[&Path]) -> Grant {
     let root = absolute(root);
     Grant {
-        fs: Some(FsTable {
-            read: vec![root.clone(), absolute(std::env::current_exe().unwrap())],
-            write: vec![root],
-            deny: deny.iter().map(absolute).collect(),
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed([root.clone(), absolute(std::env::current_exe().unwrap())]),
+            write: listed([root]),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny.iter().map(absolute)),
+            ..Side::default()
+        },
     }
 }
 
@@ -135,7 +138,7 @@ fn within(args: &[&str], command: &str) -> String {
 #[cfg(seccomp)]
 #[test]
 fn an_admitted_loader_runs_an_unadmitted_file() {
-    use ral_core::authority::grant::value::{ExecTable, Target};
+    use ral_core::authority::grant::value::{Target, listed};
 
     #[cfg(target_arch = "x86_64")]
     const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
@@ -149,16 +152,11 @@ fn an_admitted_loader_runs_an_unadmitted_file() {
     // Use the already-required shell: a copied echo may dispatch by executable name.
     // Dynamic: ld.so re-execs a static program by path, which the grant rightly denies.
     ral_core::test_helper::copy_program(Path::new("/bin/sh"), &target);
-    let caps = Grant {
-        exec: Some(ExecTable {
-            allow: vec![
-                Target::File(absolute(LOADER)),
-                Target::File(absolute("/bin/sh")),
-            ],
-            ..ExecTable::default()
-        }),
-        ..writable(tree.path(), &[])
-    };
+    let mut caps = writable(tree.path(), &[]);
+    caps.allow.run = listed([
+        Target::File(absolute(LOADER)),
+        Target::File(absolute("/bin/sh")),
+    ]);
     let grants = stack([layer(caps)]);
     let target = target.display();
     let launch = |command: &str| run(grants.clone(), command);

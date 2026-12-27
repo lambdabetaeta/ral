@@ -503,7 +503,7 @@ impl Command<Call<'_>> {
             launch.launch_mut(),
             Identity::Work,
             ownership,
-            shell.dynamic_env.grants.net(),
+            shell.dynamic_env.grants.offline(),
             &shown,
             &args,
         )?;

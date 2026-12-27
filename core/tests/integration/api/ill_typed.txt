@@ -228,42 +228,42 @@ let xs = !{ to-lines $[[1, 2]] | map-lines { |l| if $[$l == '1'] { echo '"x"' | 
 sort-list $xs
 ### fails
 let n = !{echo '["x"]' | from-json}
-grant [net: $n] { echo hi }
+grant [deny: [net: $n]] { echo hi }
 ### T0079
 let n = !{echo '["x"]' | from-json}
-grant [fs: $n] { echo hi }
+grant [allow: $n] { echo hi }
 ### T0079
 let n = !{echo '{"read":[3]}' | from-json}
-grant [fs: $n] { echo hi }
+grant [allow: $n] { echo hi }
 ### T0079
 let n = !{echo '{"red":["/"]}' | from-json}
-grant [fs: $n] { echo hi }
+grant [allow: $n] { echo hi }
 ### T0079
 let n = !{echo '{"git":"x"}' | from-json}
-grant [exec: $n] { echo hi }
+grant [allow: $n] { echo hi }
 ### fails
 let n = !{echo '["/no/../x","~nobodyx/","relative"]' | from-json}
-grant [fs: [read: $n]] { echo hi }
+grant [allow: [read: $n]] { echo hi }
 ### T0076
 let n = !{echo '["/bin"]' | from-json}
-grant [fs: [read: $n], exec: [echo: `foo]] { echo hi }
+grant [allow: [read: $n, echo: `foo]] { echo hi }
 ### T0076
-grant [exec: [git: [`dir 'x']]] { echo hi }
+grant [allow: [git: [`dir 'x']]] { echo hi }
 ### T0079
-grant [exec: [:]] { echo hi }
-### T0010
-grant [net: $[[`host 3]]] { echo hi }
+grant [allow: [:]] { echo hi }
+### T0020
+grant [deny: [net: $[[`host 3]]]] { echo hi }
 ### T0076
 within [shell: $[[a: 1]]] { echo hi }
 ### T0079
-let f = { |o| grant [fs: $o] { echo hi } }
+let f = { |o| grant [allow: $o] { echo hi } }
 f $[[read: ['/'], extra: 3]]
 ### T0079
-let f = { |o| grant [fs: [...$o, read: ['/']]] { echo hi } }
+let f = { |o| grant [allow: [...$o, read: ['/']]] { echo hi } }
 f $[[write: ['/'], extra: 3]]
 ### T0079
 let o = !{echo '{"write":["/"],"extra":3}' | from-json}
-grant [fs: [...$o, read: ['/']]] { echo hi }
+grant [allow: [...$o, read: ['/']]] { echo hi }
 ### T0011
 let f = { |g| $g $[1] $[2] }
 f { |x| return $x }
@@ -474,11 +474,11 @@ within [handler: $[3]] { echo hi }
 ### T0010
 within [handlers: [foo: $upper]] { foo a }
 ### T0020
-grant [net: `foo] { echo hi }
+grant [deny: [net: [`foo]]] { echo hi }
 ### T0010
-grant [fs: [read: ['/']]] { echo hi }
+grant [allow: [read: ['/']]] { echo hi }
 ### T0010
-grant [exec: [allow: ['git']]] { echo hi }
+grant [allow: [run: ['git']]] { echo hi }
 ### T0010
 let m = $[[:, ...[1]]]
 echo $m

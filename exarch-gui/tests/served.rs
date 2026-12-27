@@ -133,7 +133,7 @@ fn a_folder_that_is_a_file_or_holds_another_or_a_restriction_is_refused_and_leav
         assert!(told.contains(why), "{told}");
     }
     let rules = home.at("rules.ral");
-    std::fs::write(&rules, "return [fs: [write: []]]\n").unwrap();
+    std::fs::write(&rules, "return [allow: [write: []]]\n").unwrap();
     let told = refused(serve(&home, &[format!("--restrict={}", rules.display())]));
     assert!(told.contains("no --restrict"), "{told}");
     assert_eq!(home.runs("exarch"), Vec::<PathBuf>::new());

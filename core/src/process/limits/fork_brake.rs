@@ -35,8 +35,8 @@ pub(super) fn hint() -> Option<String> {
         "this command ran with a process limit of {}: seven eighths of the least of \
          kern.maxprocperuid ({ceiling}), the soft limit ({}) and the hard limit ({}). Exit \
          status 128 can accompany a refused fork, but does not prove one. If the command \
-         reported that it could not fork, reduce concurrent processes and retry; widening fs \
-         or exec grants does not raise this limit.",
+         reported that it could not fork, reduce concurrent processes and retry; a wider \
+         grant does not raise this limit.",
         seven_eighths(ceiling, inherited),
         show(inherited.current),
         show(inherited.maximum),

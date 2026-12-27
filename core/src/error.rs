@@ -233,6 +233,15 @@ impl Error {
         self
     }
 
+    /// An invalid input as `operation`'s, whatever named it first.
+    #[must_use]
+    pub(crate) fn of(mut self, operation: &str) -> Self {
+        if let Reason::Invalid(failure) = &mut self.reason {
+            failure.operation = operation.into();
+        }
+        self
+    }
+
     /// Project I/O at its source boundary, preserving custom path/owned causes.
     pub fn io(operation: IoOperation, subject: IoSubject, error: &io::Error) -> Self {
         Self::new(Reason::Io(Box::new(IoFailure {

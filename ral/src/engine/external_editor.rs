@@ -301,9 +301,7 @@ fn edit_with(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use ral_core::authority::grant::value::ExecTable;
-    use ral_core::authority::grant::value::{FsTable, Grant};
+    use ral_core::authority::grant::value::{Grant, Side, listed};
     use ral_core::external_editor::{DraftFailure, MAX_DRAFT_BYTES};
     use ral_core::test_helper::{absolute, layer};
     use std::path::{Path, PathBuf};
@@ -319,7 +317,10 @@ mod tests {
     /// A grant of no fs access.
     fn no_fs() -> Grant {
         Grant {
-            fs: Some(FsTable::default()),
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
             ..Grant::default()
         }
     }
@@ -327,12 +328,15 @@ mod tests {
     /// A grant of all fs access less `denied`.
     fn all_but(denied: &Path) -> Grant {
         Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                write: vec![absolute("/")],
-                deny: vec![absolute(denied)],
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute("/")]),
+                write: listed([absolute("/")]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(denied)]),
+                ..Side::default()
+            },
         }
     }
 
@@ -482,7 +486,10 @@ mod tests {
     fn only_a_successful_childs_file_is_returned() {
         use ral_core::fact::FailureCode as _;
         let no_exec = Grant {
-            exec: Some(ExecTable::default()),
+            allow: Side {
+                run: listed([]),
+                ..Side::default()
+            },
             ..Grant::default()
         };
         let refused = said(run_child("exit 0", no_exec));
@@ -511,12 +518,15 @@ mod tests {
 
         // The draft is writable; the marker outside the workspace is not.
         let confined = Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                write: vec![absolute(ral_core::host::temp_dir())],
-                deny: vec![absolute(&marker)],
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute("/")]),
+                write: listed([absolute(ral_core::host::temp_dir())]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(&marker)]),
+                ..Side::default()
+            },
         };
         assert!(run_child(&script, confined).is_err());
         assert!(!marker.exists(), "the editor escaped its grant");

@@ -1,5 +1,5 @@
 use super::{check_exec, check_flag, fs_denial};
-use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use crate::authority::grant::value::{Grant, Side, Target, listed};
 use crate::authority::policy::{
     Baseline, EditorVerb, ExecDenial, Flag, FsOp, GrantStack, Program, Refused, ShellVerb, Withheld,
 };
@@ -13,17 +13,30 @@ fn stack(layers: impl IntoIterator<Item = Grant>) -> GrantStack {
     crate::test_helper::stack(layers.into_iter().map(layer))
 }
 
-fn fs(fs: FsTable) -> Grant {
+/// Reading `read` but not `deny`.
+fn reading(read: &[&Path], deny: &[&str]) -> Grant {
     Grant {
-        fs: Some(fs),
-        ..Grant::default()
+        allow: Side {
+            read: listed(read.iter().map(absolute)),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny.iter().map(absolute)),
+            ..Side::default()
+        },
     }
 }
 
 fn exec(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
     Grant {
-        exec: Some(ExecTable { allow, deny }),
-        ..Grant::default()
+        allow: Side {
+            run: listed(allow),
+            ..Side::default()
+        },
+        deny: Side {
+            run: listed(deny),
+            ..Side::default()
+        },
     }
 }
 
@@ -98,7 +111,7 @@ mod exec_words {
             one.to_string()
         );
         let two = refusal(&stack([outer, only]), "t", &tree.at("/x/t"));
-        let told = "some layer's exec `allow` list does not let it run";
+        let told = "some layer's `allow: [run: …]` does not let it run";
         assert!(two.to_string().contains(told), "{}", two.to_string());
         assert!(two.advice()[0].contains("enclosing grant"));
     }
@@ -125,19 +138,11 @@ mod exec_words {
         use crate::authority::sandbox::{SandboxProjection, interpreter_hint};
         let (_tmp, tree) = laid(&["/x/sh"]);
         let sh = tree.at("/x/sh");
-        let reads = |deny| FsTable {
-            read: vec![absolute(tree.path("/x"))],
-            deny,
-            ..FsTable::default()
-        };
-        let by_exec = Grant {
-            fs: Some(reads(vec![])),
-            ..exec(
-                vec![dir(tree.path("/x"))],
-                vec![Target::File(absolute(&sh))],
-            )
-        };
-        for grant in [by_exec, fs(reads(vec![absolute(&sh)]))] {
+        let x = tree.path("/x");
+        let mut by_exec = reading(&[&x], &[]);
+        by_exec.allow.run = listed([dir(&x)]);
+        by_exec.deny.run = listed([Target::File(absolute(&sh))]);
+        for grant in [by_exec, reading(&[&x], &[&sh])] {
             let grants = stack([grant]);
             let refused = refusal(&grants, "t", &sh);
             let guard = &refused.advice()[0];
@@ -195,7 +200,7 @@ mod exec_words {
     fn an_unreadable_program_is_refused_for_what_it_reads() {
         let (_tmp, tree) = laid(&["/x/t"]);
         let runs = exec(vec![dir(tree.path("/x"))], vec![]);
-        let grants = stack([fs(FsTable::default()), runs]);
+        let grants = stack([reading(&[], &[]), runs]);
         let denial = refusal(&grants, "t", &tree.at("/x/t"));
         let told = "may run, but it is not readable";
         assert!(denial.to_string().contains(told), "{}", denial.to_string());
@@ -207,11 +212,8 @@ mod exec_words {
     fn a_bundled_tool_names_ral_when_its_binary_is_excluded() {
         crate::authority::sandbox::pin();
         let own = std::env::current_exe().unwrap();
-        let grants = stack([fs(FsTable {
-            read: vec![absolute("/")],
-            deny: vec![absolute(own.parent().unwrap())],
-            ..FsTable::default()
-        })]);
+        let above = crate::path::utf8(own.parent().unwrap()).unwrap();
+        let grants = stack([reading(&[Path::new("/")], &[above])]);
         let baseline = Baseline::of_host().unwrap();
         let Err(denial) = check_exec(&grants, &baseline, "ls", Program::Tool("ls")) else {
             panic!("an fs exclusion over ral's binary refuses a bundled tool");
@@ -240,11 +242,8 @@ fn a_case_variant_spelling_meets_the_deny() {
         );
         return;
     }
-    let grants = stack([fs(FsTable {
-        read: vec![absolute(&root)],
-        deny: vec![absolute(&secret)],
-        ..FsTable::default()
-    })]);
+    let hidden = crate::path::utf8(&secret).unwrap();
+    let grants = stack([reading(&[&root], &[hidden])]);
     let access = trace(root.join("SECRET/key"));
     assert_eq!(access.real().as_path(), secret.join("key"));
     assert!(!grants.admits_fs(&Baseline::default(), FsOp::Read, &access));
@@ -257,14 +256,12 @@ fn an_fs_refusal_records_its_op_its_path_and_what_withheld_it() {
     crate::authority::sandbox::pin();
     let (_tmp, tree) = laid(&["/secret"]);
     std::fs::hard_link(tree.path("/secret"), tree.path("/alias")).unwrap();
-    let grants = stack([fs(FsTable {
-        read: vec![absolute(tree.root())],
-        write: vec![absolute(tree.root())],
-        deny: vec![absolute(tree.path("/secret"))],
-    })]);
+    let mut writing = reading(&[tree.root()], &[&tree.at("/secret")]);
+    writing.allow.write = listed([absolute(tree.root())]);
+    let grants = stack([writing]);
     let own = std::env::current_exe().unwrap();
     let (none, host) = (Baseline::default(), Baseline::of_host().unwrap());
-    let nothing = stack([fs(FsTable::default())]);
+    let nothing = stack([reading(&[], &[])]);
     let secret = tree.at("/secret");
     for (grants, baseline, op, at, by) in [
         (&nothing, &none, FsOp::Read, Path::new("/nowhere/x"), None),
@@ -323,7 +320,10 @@ fn an_fs_refusal_records_its_op_its_path_and_what_withheld_it() {
 #[test]
 fn a_flag_refusal_names_its_verb_to_the_audit() {
     let grants = stack([Grant {
-        shell: Some([ShellVerb::Chdir].into()),
+        allow: Side {
+            shell: listed([ShellVerb::Chdir]),
+            ..Side::default()
+        },
         ..Grant::default()
     }]);
     assert_eq!(
@@ -340,4 +340,19 @@ fn a_flag_refusal_names_its_verb_to_the_audit() {
     assert_eq!(check.resource, Resource::Shell);
     assert_eq!(check.fields["verb"], "detach");
     assert!(!refused.missing_allowance());
+}
+
+#[test]
+fn a_denied_verb_is_refused_by_the_list_that_denies_it() {
+    let grants = stack([Grant {
+        deny: Side {
+            shell: listed([ShellVerb::Chdir]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    }]);
+    let refused = check_flag(&grants, Flag::Shell(ShellVerb::Chdir), "who").unwrap_err();
+    let said = format!("{refused} {:?}", refused.advice());
+    assert!(said.contains("`deny: [shell: [`chdir]]`"), "{said}");
+    assert!(!said.contains("requires `allow:"), "{said}");
 }

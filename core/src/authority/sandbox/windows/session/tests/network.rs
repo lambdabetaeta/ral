@@ -7,7 +7,7 @@ fn only_online_projections_attach_network_capability_sids() {
         let tree = Tree::new();
         let mut grant = projection(&[&tree.real("A")], &[]);
         for (online, expected) in [(false, 0), (true, 2), (false, 0), (true, 2)] {
-            grant.net = (!online).then_some(crate::authority::policy::Net::Offline);
+            grant.offline = !online;
             let caps = super::super::confine(
                 &grant,
                 None,

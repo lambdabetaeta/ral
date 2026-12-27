@@ -83,11 +83,11 @@ impl Denials {
             "the command failed while an OS sandbox (AppContainer) was active. On Windows a blocked \
              filesystem access surfaces only as an access-denied error on the command, with no kernel \
              log naming the path, so the exact path cannot be shown here. If the command needs a file \
-             or directory the active grant's fs allow-list does not admit, {}. {} {} A \
-             `` net: `offline `` grant likewise withholds the network capability, so a command that \
+             or directory the active grant does not allow to be read or written, {}. {} {} A \
+             `` deny: [net: [`any]] `` grant likewise withholds the network capability, so a command that \
              needs a socket will fail the same way.",
             remedy::add_to_fs("it", FsList::Either),
-            written_as("grant [ fs: [read: [`absolute …]] ] { … }"),
+            written_as("grant [ allow: [read: [`absolute …]] ] { … }"),
             if_excluded(),
         ))
     }
@@ -128,7 +128,7 @@ pub(crate) fn interpreter_hint(
     match (exec, read) {
         (Some(Withheld::Excluded { scope, .. }), _) => Some(excluded(code(&scope.to_string()))),
         (_, Some(Withheld::Excluded { scope, .. })) => Some(excluded(format!(
-            "the fs deny {}",
+            "`deny: [read: …]` of {}",
             code(&scope.to_string())
         ))),
         (Some(Withheld::MissingAllowance), _) => Some(format!(
@@ -137,15 +137,15 @@ pub(crate) fn interpreter_hint(
              own; {}. {}",
             remedy::add_to_exec(),
             written_as(&format!(
-                "grant [ exec: [allow: [`absolute {shown}]] ] {{ … }}"
+                "grant [ allow: [run: [`absolute {shown}]] ] {{ … }}"
             )),
         )),
         (None, Some(Withheld::MissingAllowance)) => Some(format!(
-            "its interpreter {shown} lies outside the grant's fs read set, and a confined \
+            "its interpreter {shown} lies outside what the grant allows to be read, and a confined \
              command cannot start what it cannot read: {}. {}",
             remedy::add_to_fs("it (or a parent directory)", FsList::Read),
             written_as(&format!(
-                "grant [ fs: [read: [`absolute {shown}]] ] {{ … }}"
+                "grant [ allow: [read: [`absolute {shown}]] ] {{ … }}"
             )),
         )),
         (None, None) => None,
@@ -227,10 +227,10 @@ mod tests {
         assert_eq!(
             interpreter_hint(&unread, &interp),
             Some(format!(
-                "its interpreter {shown} lies outside the grant's fs read set, and a confined \
+                "its interpreter {shown} lies outside what the grant allows to be read, and a confined \
                  command cannot start what it cannot read: add it (or a parent directory) to \
-                 the grant's fs `read` list. Widen the grant where the host configures its ceiling \
-                 (in ral, the `` grant [ fs: [read: [`absolute {shown}]] ] {{ … }} `` block)."
+                 the grant's `allow: [read: …]`. Widen the grant where the host configures its ceiling \
+                 (in ral, the `` grant [ allow: [read: [`absolute {shown}]] ] {{ … }} `` block)."
             ))
         );
         assert_eq!(
@@ -260,7 +260,7 @@ mod tests {
         let excluded = excluded.expect("fs excludes it");
         let deny = code(&crate::path::shown(&interp));
         assert!(
-            excluded.contains(&format!("is excluded by the fs deny {deny}"))
+            excluded.contains(&format!("is excluded by `deny: [read: …]` of {deny}"))
                 && excluded.ends_with(remedy::remove_the_exclusion()),
             "{excluded}"
         );

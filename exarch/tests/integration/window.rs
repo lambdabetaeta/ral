@@ -493,8 +493,7 @@ fn no_confined_command_connects_to_the_socket_of_a_run_here() {
         state.display(),
         kept.display()
     );
-    let source =
-        format!("return [fs: [read: {all}, write: {all}], exec: [allow: [`name python3]]]\n");
+    let source = format!("return [allow: [read: {all}, write: {all}, run: [`name python3]]]\n");
     std::fs::write(&extend, source).unwrap();
 
     let start = |base: &str, flags: &[&str]| {

@@ -38,7 +38,7 @@ pub(super) fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
 fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Option<&'static str> {
     const INHERIT_HINT: &str =
         "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
-    const RESTRICT_HINT: &str = "`restrict must carry a capability record of the same shape grant [...] takes: [exec: …, fs: …, net: …, gpu: …, editor: …, shell: …], every key optional";
+    const RESTRICT_HINT: &str = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, gpu, editor, shell";
     if kind != ProtocolData::Request || operation != AGENTS {
         return None;
     }
@@ -317,20 +317,22 @@ grant adds a restriction to your authority; it cannot grant anything you lack:
 Set non-overlapping write grants for concurrent editors. For example, this
 permits project reads and writes only under src/solver/, within your authority:
 
-    grant: `restrict [fs: [read: [`cwd #'.'#], write: [`cwd #'src/solver/'#]]]
+    grant: `restrict [allow: [read: [`cwd #'.'#], write: [`cwd #'src/solver/'#]]]
 
 On Unix, preserve all parent-permitted reads while narrowing writes:
 
-    grant: `restrict [fs: [read: [`absolute #'/'#], write: [`cwd #'src/solver/'#]]]
+    grant: `restrict [allow: [read: [`any], write: [`cwd #'src/solver/'#]]]
 
 The child's system prompt automatically shows its grant, including inherited
 restrictions. Messaging it does not change that grant.
 
-Omitted axes inherit, so neither example narrows exec. Executables allowed by
-name, path, or directory also become readable, subject to enclosing grants and
-explicit denies; unrestricted exec alone implies no reads. A present fs table
-allows only listed writes. Records may specify exec, fs, net, gpu, editor,
-and shell; explain grant gives their shapes.
+allow is complete about each subject that it names and leaves the others as they
+were, so neither example narrows what may run. read and write are one subject:
+naming either allows only listed writes. deny only takes away, and wins; to keep
+all as it was but writes in one folder: deny: [write: [`cwd #'tests/'#]].
+Programs allowed by name, path, or directory also become readable, subject to
+enclosing grants and to deny. Both sides take read, write, run, net, gpu,
+editor, and shell; explain grant gives their shapes.
 
 model is `inherit, your own model, or `role #'name'#, a model the human bound to that name at
 launch. Your system prompt lists any roles.

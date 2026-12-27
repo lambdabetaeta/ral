@@ -17,8 +17,8 @@ use profile::resolve;
 pub(crate) use profile::spawn_profiles;
 pub use profile::{Profile, parse_profile, profile_grant};
 use ral_core::authority::grant::freeze::{GrantResolver, WrittenPath, host_absolute};
-use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-use ral_core::authority::policy::{GrantStack, Resolved, ShellVerb};
+use ral_core::authority::grant::value::{Grant, Side, Target, listed};
+use ral_core::authority::policy::{GrantStack, Layer, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
@@ -65,15 +65,14 @@ fn compose(
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
-    let (extension, named) = (sandbox.extend.as_ref())
-        .map(|read| (read.grant.clone(), read.named("--extend")))
-        .unzip();
-    let profile = parse_profile(&sandbox.base)?;
-    let ceiling = resolve(profile, extension, &named.unwrap_or_default(), resolver);
+    let file = sandbox.extend.as_deref();
+    let named = file.map_or_default(|read| read.named("--extend"));
+    let extension = file.map(|read| (named.as_str(), &read.grant));
+    let ceiling = resolve(parse_profile(&sandbox.base)?, extension, resolver);
     let mut stack = GrantStack::default();
     stack.push(ceiling.map_err(with_the_file)?);
     push_restricts(&mut stack, &sandbox.restrict, resolver)?;
-    let files = hidden(sandbox.extend.iter().chain(&sandbox.restrict));
+    let files = hidden(file.into_iter().chain(&sandbox.restrict));
     secure_host_stack_with(stack, &files, resolver, credentials, own)
 }
 
@@ -263,20 +262,18 @@ pub fn for_workspace(
             }
         }
         Some(Grant {
-            fs: Some(FsTable {
-                read: fs_read,
-                write: fs_write,
-                ..FsTable::default()
-            }),
-            exec: (!exec_allow.is_empty()).then_some(ExecTable {
-                allow: exec_allow,
-                ..ExecTable::default()
-            }),
+            allow: Side {
+                read: listed(fs_read),
+                write: listed(fs_write),
+                run: listed(exec_allow),
+                ..Side::default()
+            },
             ..Grant::default()
         })
     };
 
-    let mut ceiling = resolve(profile, widening.clone(), "workspace", &resolver)?;
+    let extension = widening.as_ref().map(|grant| ("workspace", grant));
+    let mut ceiling = resolve(profile, extension, &resolver)?;
     if let Some(widening) = widening {
         // `gitdir` may lead into a read-only folder, from a linked worktree.
         for (folder, _) in folders
@@ -294,7 +291,10 @@ pub fn for_workspace(
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
     if !matches!(profile, Profile::Dangerous) {
         let shell_layer = Grant {
-            shell: Some([ShellVerb::Chdir].into()),
+            allow: Side {
+                shell: listed([ShellVerb::Chdir]),
+                ..Side::default()
+            },
             ..Grant::default()
         }
         .resolve("workspace", &resolver)?;
@@ -311,29 +311,26 @@ pub fn for_workspace(
 ///
 /// # Errors
 /// The profile is unknown or its grant cannot be resolved.
-pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Layer, Error> {
     let resolver = resolver(at.cwd(), at.scratch())?;
-    resolve(parse_profile(profile_name)?, None, "", &resolver)
+    resolve(parse_profile(profile_name)?, None, &resolver)
 }
 
 /// Deny every path in `paths`; fail the layer if any path cannot be resolved, or is reached
 /// through a link that an agent may move.
-fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Layer, Error> {
     let deny = paths
         .iter()
         .map(|p| host_absolute(p).map(|held| WrittenPath::from(&held)))
-        .collect::<Result<_, _>>()?;
-    let fs = FsTable {
-        deny,
-        ..FsTable::default()
-    };
-    carve_out(
-        &Grant {
-            fs: Some(fs),
-            ..Grant::default()
+        .collect::<Result<Vec<_>, _>>()?;
+    Grant {
+        deny: Side {
+            read: listed(deny),
+            ..Side::default()
         },
-        resolver,
-    )
+        ..Grant::default()
+    }
+    .resolve("exarch", resolver)
     .map_err(|error| match led(&error) {
         Some([link, target, _]) => {
             let [link, target] = [link, target].map(str::to_owned);
@@ -347,29 +344,24 @@ fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Grant<Resol
 /// Exclude the boot-pinned binary `own` from exec. Called only when exec is
 /// restricted; refuses if `own` is `None`. An fs exclusion would refuse every
 /// bundled tool.
-fn self_layer(own: Option<&Path>, resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+fn self_layer(own: Option<&Path>, resolver: &GrantResolver) -> Result<Layer, Error> {
     let exe = own.ok_or_else(|| {
         Error::new(Reason::host(&ExarchFailure::Policy(
             PolicyFailure::OwnBinaryUnpinned,
         )))
     })?;
-    let exec = ExecTable {
-        deny: vec![Target::File(WrittenPath::from(&host_absolute(exe)?))],
-        ..ExecTable::default()
-    };
     // Whoever may move a link to exarch has the next launch already.
-    carve_out(
-        &Grant {
-            exec: Some(exec),
-            ..Grant::default()
+    Grant {
+        deny: Side {
+            run: listed([Target::File(WrittenPath::from(&host_absolute(exe)?))]),
+            ..Side::default()
         },
+        ..Grant::default()
+    }
+    .resolve(
+        "exarch",
         &GrantResolver::at(EnvVars::new(), resolver.cwd().clone()),
     )
-}
-
-/// `t ⊕ excluded`: every request except those denied by `excluded`.
-fn carve_out(excluded: &Grant, resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
-    Ok(Grant::<Resolved>::root().extend(excluded.resolve_extension("exarch", resolver)?))
 }
 
 #[cfg(test)]
@@ -379,7 +371,7 @@ mod tests {
     #[cfg(unix)]
     use ral_core::authority::grant::freeze::PathBase;
     #[cfg(unix)]
-    use ral_core::authority::grant::value::ExtendedGrant;
+    use ral_core::authority::grant::value::Item;
 
     /// The scratch spelling every test here resolves `scratch` places against:
     /// no test makes anything in it.
@@ -424,7 +416,7 @@ mod tests {
             why.reason
                 .advice()
                 .iter()
-                .any(|hint| hint.starts_with("To withhold every path"))
+                .any(|hint| hint.starts_with("Name what to deny"))
         );
     }
 
@@ -449,7 +441,9 @@ mod tests {
             Read::all(files, flag, &cwd).unwrap_or_else(|why| panic!("{}", why.plain()))
         };
         Sandbox {
-            extend: read(extension.map_or(&[], std::slice::from_ref), "--extend").pop(),
+            extend: read(extension.map_or(&[], std::slice::from_ref), "--extend")
+                .pop()
+                .map(Box::new),
             restrict: read(restricts, "--restrict"),
             base: profile.into(),
             cwd,
@@ -482,7 +476,7 @@ mod tests {
         for (file, text) in [
             (&own, "fixture"),
             (&sibling, "sibling"),
-            (&restrict, "return [exec: [allow: [`dir `cwd .]]]\n"),
+            (&restrict, "return [allow: [run: [`dir `cwd .]]]\n"),
         ] {
             std::fs::write(file, text).unwrap();
         }
@@ -502,8 +496,8 @@ mod tests {
         for profile in ["confined", "minimal"] {
             stack.push(resolve_profile(profile, &resolver).unwrap());
         }
-        assert!(stack.net().is_some());
-        assert!(stack.gpu().is_some());
+        assert!(stack.offline());
+        assert!(stack.gpu_withheld());
     }
 
     /// The bare names `profile` allows or denies.
@@ -521,10 +515,10 @@ mod tests {
         )
         .expect("the profile evaluates");
         let value = FOValue::try_from(&value).expect("a profile is data");
-        let exec = value.field("exec").expect("the profile restricts exec");
-        let targets = ["allow", "deny"]
-            .into_iter()
-            .filter_map(|key| exec.field(key));
+        let allowed = value.field("allow").and_then(|side| side.field("run"));
+        assert!(allowed.is_some(), "the profile restricts run");
+        let denied = value.field("deny").and_then(|side| side.field("run"));
+        let targets = allowed.into_iter().chain(denied);
         let targets = targets.flat_map(|list| list.as_list().unwrap_or_default());
         targets
             .filter_map(|target| match ral_core::data::datum::untag(target) {
@@ -537,7 +531,7 @@ mod tests {
     /// `layer` without the exec allowances that name a host directory outside
     /// the fixture, which no golden can pin.
     #[cfg(unix)]
-    fn pinnable(mut layer: ExtendedGrant) -> ExtendedGrant {
+    fn pinnable(mut layer: Grant) -> Grant {
         const FIXTURE: &str = "/fixture/";
         let fixed = |target: &Target| match target {
             Target::Dir(place) if place.base == PathBase::Absolute => {
@@ -545,8 +539,11 @@ mod tests {
             }
             _ => true,
         };
-        if let Some(exec) = &mut layer.grant.exec {
-            exec.allow.retain(fixed);
+        if let Some(run) = &mut layer.allow.run {
+            run.retain(|item| match item {
+                Item::One(target) => fixed(target),
+                Item::Any => true,
+            });
         }
         layer
     }
@@ -620,7 +617,7 @@ mod tests {
             let sandbox = sandbox(&work, profile, Some(&extension), &[]);
             compose(&resolver, &sandbox, &[], Some(&own)).map_err(|refusal| refusal.plain())
         };
-        let read = "[fs: [read: [`cwd data]]]";
+        let read = "[allow: [read: [`cwd data]]]";
         for (profile, asked) in [("reasonable", "()"), ("read-only", read), ("minimal", read)] {
             let refusal = open(profile, asked).unwrap_err();
             let line = refusal.split_once("add `` ").expect(&refusal).1;
@@ -654,11 +651,11 @@ mod tests {
         };
         let extension = write(
             root.join("mine.ral"),
-            format!("return [fs: [write: [`absolute '{}']]]", stuff.display()),
+            format!("return [allow: [write: [`absolute '{}']]]", stuff.display()),
         );
         let runs = |dir: &Path| {
             format!(
-                "return [exec: [allow: [`dir `absolute '{}']]]",
+                "return [allow: [run: [`dir `absolute '{}']]]",
                 dir.display()
             )
         };
@@ -686,10 +683,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let (extension, used) = (root.join("mine.ral"), root.join("used.ral"));
-        std::fs::write(&used, "let net = `offline\n").unwrap();
+        std::fs::write(&used, "let net = [`any]\n").unwrap();
         std::fs::write(
             &extension,
-            "let m = use './used.ral'\nreturn [net: $m[net]]\n",
+            "let m = use './used.ral'\nreturn [deny: [net: $m[net]]]\n",
         )
         .unwrap();
         let own = root.join("exarch");
@@ -742,7 +739,7 @@ mod tests {
             assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)), "{profile}");
             let detaches = stack.permits(Flag::Shell(ShellVerb::Detach));
             assert_eq!(detaches, ambient, "{profile}");
-            assert_eq!(stack.net().is_some(), profile.offline(), "{profile}");
+            assert_eq!(stack.offline(), profile.offline(), "{profile}");
             for (folder, writable) in [(&ro, ambient), (&rw, !profile.confines_writes())] {
                 assert!(admits(&stack, FsOp::Read, folder), "{profile}");
                 let writes = admits(&stack, FsOp::Write, folder);

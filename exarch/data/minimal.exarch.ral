@@ -30,14 +30,12 @@
 # other programs' sockets.
 
 return [
-  gpu: `withheld,  # no GPU; `reasonable` and `dangerous` leave it on
-
-  # Reads and writes mirror the threat model of `reasonable`.  A session
-  # writes no cache that the user's own tools read: writes go only to the
-  # working tree and scratch, and exarch's runtime points
-  # `$XDG_CACHE_HOME` and the legacy tool homes (cargo, npm, gradle, …)
-  # at `$EXARCH_SCRATCH`, which is deleted when the session ends.
-  fs: [
+  allow: [
+    # Reads and writes mirror the threat model of `reasonable`.  A session
+    # writes no cache that the user's own tools read: writes go only to the
+    # working tree and scratch, and exarch's runtime points
+    # `$XDG_CACHE_HOME` and the legacy tool homes (cargo, npm, gradle, …)
+    # at `$EXARCH_SCRATCH`, which is deleted when the session ends.
     read: [
       `cwd .,
       `scratch .,
@@ -46,40 +44,41 @@ return [
       `cwd .,
       `scratch .,
     ],
-  ],
 
-  # Subpath admittance for the platform's tool roots, plus cwd and
-  # scratch.  No per-name enumeration of coreutils: every coreutil
-  # lives under a tool root and gets admitted by the subpath rule.
-  # This admits more than coreutils — `make`, `find`, `xargs`, `git`,
-  # `curl`, `tar`, `awk`, `sed`, `pkg-config`, `clang`, … — which
-  # matches what users actually want from "tight but functional."
-  #
-  # `system` is the platform's own tool roots (see
-  # `core/src/authority/grant/toolchains.rs`) and carries no Homebrew tree.
-  # Apple's toolchain (CommandLineTools, Xcode) is folded in by
-  # `system`, so building from source works without listing each tool
-  # here.
-  #
-  # `bash` and `zsh` live under a tool root (admitted by `system`
-  # above), but a `name` exclusion beats the subpath allowance.
-  # Autoconf-style `configure` scripts and `make` recipes shell out
-  # via `/bin/sh -c` and need `sh` itself; bash/zsh are agent
-  # quality-of-life only.  `cmd`/`powershell`/`pwsh` are the Windows
-  # analogues of the same call — `system` admits them unconditionally
-  # via `%SystemRoot%\System32`, so they get the same deny bash/zsh do.
-  exec: [
-    allow: [
+    # Subpath admittance for the platform's tool roots, plus cwd and
+    # scratch.  No per-name enumeration of coreutils: every coreutil
+    # lives under a tool root and gets admitted by the subpath rule.
+    # This admits more than coreutils — `make`, `find`, `xargs`, `git`,
+    # `curl`, `tar`, `awk`, `sed`, `pkg-config`, `clang`, … — which
+    # matches what users actually want from "tight but functional."
+    #
+    # `system` is the platform's own tool roots (see
+    # `core/src/authority/grant/toolchains.rs`) and carries no Homebrew tree.
+    # Apple's toolchain (CommandLineTools, Xcode) is folded in by
+    # `system`, so building from source works without listing each tool
+    # here.
+    #
+    # `bash` and `zsh` live under a tool root (admitted by `system`
+    # above), but a `name` exclusion beats the subpath allowance.
+    # Autoconf-style `configure` scripts and `make` recipes shell out
+    # via `/bin/sh -c` and need `sh` itself; bash/zsh are agent
+    # quality-of-life only.  `cmd`/`powershell`/`pwsh` are the Windows
+    # analogues of the same call — `system` admits them unconditionally
+    # via `%SystemRoot%\System32`, so they get the same deny bash/zsh do.
+    run: [
       `dir `system,
       `dir `cwd .,
       `dir `scratch .,
     ],
-    deny: [
+  ],
+  deny: [
+    run: [
       `name bash,
       `name zsh,
       `name cmd,
       `name powershell,
       `name pwsh,
     ],
+    gpu: [`any],  # no GPU; `reasonable` and `dangerous` leave it on
   ],
 ]

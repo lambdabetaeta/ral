@@ -65,7 +65,7 @@ pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::test_helper::{absolute, core_shell, layer};
 
     fn names(shell: &Shell, dir: &str) -> Vec<String> {
@@ -89,12 +89,14 @@ mod tests {
         }
         let dir = crate::path::utf8(&t).unwrap();
         let layer = layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&t)],
-                deny: vec![absolute(t.join("secret")), absolute(t.join("sub/hidden"))],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+            allow: Side {
+                read: listed([absolute(&t)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(t.join("secret")), absolute(t.join("sub/hidden"))]),
+                ..Side::default()
+            },
         });
         let mut shell = core_shell();
         shell.with_layer(layer, |sh| {

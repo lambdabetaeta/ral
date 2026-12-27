@@ -952,11 +952,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_home_at_the_root_keeps_the_platforms_reads_and_its_own_files() {
-        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::grant::value::{Grant, Side, listed};
         use crate::authority::policy::Baseline;
         use crate::test_helper::{layer, stack, trace};
         let nothing = stack([layer(Grant {
-            fs: Some(FsTable::default()),
+            allow: Side {
+                read: listed([]),
+                ..Side::default()
+            },
             ..Grant::default()
         })]);
         let (_tmp, tree, _) = laid(&["/brew/bin/"]);

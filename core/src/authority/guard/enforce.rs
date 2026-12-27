@@ -2,13 +2,14 @@
 //! Exec and filesystem refusals produce a [`Denial`] for the shell to record.
 
 use crate::authority::policy::{
-    Admitted, Baseline, ExecDenial, Flag, FsOp, GrantStack, LocateError, Program, Refused, Withheld,
+    Admitted, Baseline, ExecDenial, Flag, FsLayer, FsOp, GrantPath, GrantStack, LocateError, Power,
+    Program, Refused, Withheld,
 };
-use crate::path::{LexicalPath, MatchedBy, Trace};
+use crate::path::{Excluded, LexicalPath, MatchedBy, Trace};
 use std::fmt::{self, Display};
 
 pub(crate) use crate::fact::Denial;
-use crate::fact::{SingleOrNested, Withholding};
+use crate::fact::{FsExclusion, SingleOrNested, Withholding};
 
 fn layers(layers: impl Iterator) -> SingleOrNested {
     if layers.count() > 1 {
@@ -156,11 +157,18 @@ pub(crate) fn fs_denial(
     path: &LexicalPath,
 ) -> Denial {
     match refused {
-        Refused::Withheld(why) => Denial::fs_withheld(
-            path.shown(),
-            op,
-            withholding(why, || layers(grants.fs()), |scope| scope.to_string()),
-        ),
+        Refused::Withheld(why) => {
+            let excluded = |scope: GrantPath<Excluded>| {
+                let mut lists = grants.fs().flat_map(FsLayer::denies);
+                let unread = lists.any(|(list, at)| list == FsOp::Read && *at == scope);
+                FsExclusion {
+                    list: if unread { FsOp::Read } else { FsOp::Write },
+                    place: scope.to_string(),
+                }
+            };
+            let why = withholding(why, || layers(grants.fs()), excluded);
+            Denial::fs_withheld(path.shown(), op, why)
+        }
         Refused::Guarded(pinned) => Denial::pinned_write(path.shown(), pinned),
         Refused::Memory => Denial::process_memory(path.shown(), op),
     }
@@ -168,10 +176,11 @@ pub(crate) fn fs_denial(
 
 /// Flags do not introduce an audit observation.
 pub(crate) fn check_flag(grants: &GrantStack, flag: Flag, who: &str) -> Result<(), Denial> {
-    if grants.permits(flag) {
-        return Ok(());
-    }
-    Err(Denial::flag(who.into(), flag))
+    let withheld = grants.withheld(Power::Verb(flag));
+    withheld.map_or(Ok(()), |why| {
+        let denied = matches!(why, Withheld::Excluded { .. });
+        Err(Denial::flag(who.into(), flag, denied))
+    })
 }
 
 #[cfg(all(test, unix))]

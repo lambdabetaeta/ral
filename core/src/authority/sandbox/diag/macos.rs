@@ -167,9 +167,9 @@ fn collect_output(cmd: &mut Command) -> Option<String> {
 /// Records shown before the hint starts counting.
 const MAX_DENIAL_LINES: usize = 3;
 
-const REMEDY: &str = "If the command needs one of these, widen the grant that withholds it: a path is in its fs \
-     `read` or `write` list, a Unix socket in `write` alone, a program in its exec `allow` list, \
-     the network and the GPU, with the services they use, in its `net` and `gpu`; any other Mach \
+const REMEDY: &str = "If the command needs one of these, widen the grant that withholds it: a path is in its \
+     `allow: [read: …]` or `allow: [write: …]`, a Unix socket in `write` alone, a program in its \
+     `allow: [run: …]`, the network and the GPU, with the services they use, in its `net` and `gpu`; any other Mach \
      or IPC service is the base profile's, which no grant opens.";
 
 /// Render attributed records without trusting log text.

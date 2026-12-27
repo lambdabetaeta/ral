@@ -4,7 +4,7 @@
 use crate::common::top_level;
 
 #[cfg(unix)]
-use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::compile::{CompileError, compile_and_typecheck};
 use ral_core::io::terminal::TerminalState;
@@ -33,11 +33,11 @@ fn top_level_partial_effects_persist_on_error() {
         {
             let mut sandboxed = fresh_shell();
             sandboxed.push_session_capabilities(layer(Grant {
-                fs: Some(FsTable {
-                    read: vec![absolute("/")],
-                    write: vec![absolute("/")],
-                    ..FsTable::default()
-                }),
+                allow: Side {
+                    read: listed([absolute("/")]),
+                    write: listed([absolute("/")]),
+                    ..Side::default()
+                },
                 ..Grant::default()
             }));
             sandboxed

@@ -118,7 +118,7 @@ fn a_resume_sends_the_bytes_the_live_session_did() {
 fn a_denied_file_is_refused_as_view_text_refuses_it() {
     let mut session = Agent::for_test("system").unwrap();
     let drawn = drawn();
-    let denied = |call: String| format!("grant [fs: [read: []]] {{ {call} }}");
+    let denied = |call: String| format!("grant [allow: [read: []]] {{ {call} }}");
     let answers = batch(
         &mut session,
         &[

@@ -435,7 +435,7 @@ fn sandbox(
     let read = |files: &[_], flag| policy::Read::all(files, flag, &here).map_err(|why| why.plain());
     Ok(policy::Sandbox {
         base,
-        extend: read(c.extend.as_slice(), "--extend")?.pop(),
+        extend: read(c.extend.as_slice(), "--extend")?.pop().map(Box::new),
         restrict: read(&c.restrict, "--restrict")?,
         cwd: had.and_then(Result::ok).map_or(here, |had| had.cwd),
     })
@@ -532,7 +532,7 @@ fn run_local(
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
         .map_err(|e| e.with_hints(kept).plain())?;
-    let search = stack.net().is_none() && net_policy::load()?.search;
+    let search = !stack.offline() && net_policy::load()?.search;
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -601,7 +601,7 @@ fn run_given(
         baseline: floor.baseline().clone(),
     };
     let (stack, cwd, system) = here.over(house, profile, &vm::shared_of(&tenures))?;
-    let search = stack.net().is_none() && net_policy::load()?.search;
+    let search = !stack.offline() && net_policy::load()?.search;
     let engine = agent::LaunchEngine::home(scratch, cwd, stack, terminal).map_err(|e| e.plain())?;
     let shares = ground::Shares::new(house, profile, ground::Place::Here(here), tenures);
     let launching = Launching {

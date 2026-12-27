@@ -260,11 +260,11 @@ Call `explain within` for command handlers and the full option syntax. A handler
 
 `grant` runs a block with reduced authority; it can only narrow what the surrounding frame permits:
 
-    grant [net: `offline] { cargo check --offline }
+    grant [deny: [net: [`any]]] { cargo check --offline }
 
-`` gpu: `withheld `` keeps the GPU from the commands inside, as `` net: `offline `` keeps the network.
+`allow` is complete about each subject that it names (the files, `run`, `net`, `gpu`, …) and leaves the others alone; `deny` only takes away, and wins. `` deny: [gpu: [`any]] `` keeps the GPU from the commands inside, and `` deny: [write: [`cwd tests]] `` keeps them from writing there.
 
-Call `explain grant` for the capability fields, tagged paths, and examples.
+Call `explain grant` for the subjects, tagged paths, and examples.
 
 Use `within` instead of `cd`. Paths in results are relative to the `within` directory, unless you asked with an absolute one, so consume them under the same `within`. `env:` is a map from variable name to string.
 

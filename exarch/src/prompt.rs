@@ -132,7 +132,8 @@ pub fn assemble_guest(
 
     let folders_body = "Shared host folders are mounted under `/work/<name>` (writable or read-only as configured). `/work` itself is read-only; scratch files belong under the scratch directory named under Host.\n".to_string();
     let net_body = if profile.offline() {
-        "Networking is offline (`` net: `offline ``): no network call is permitted.\n".to_string()
+        "Networking is offline (`` deny: [net: [`any]] ``): no network call is permitted.\n"
+            .to_string()
     } else {
         let install = if profile.installs() {
             " A missing program is an `apt install NAME…` away (`apt search WORD` finds the name; raise `timeout_secs` for a big one) if your grant runs `apt-get`, by ral's own `apt`, not one started from Python or `sh`."
@@ -415,12 +416,12 @@ the sandbox is the trust boundary.\n\n"
     );
     if grants.gpu_unheld {
         s.push_str(
-            "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n",
+            "This platform cannot withhold the GPU: `` deny: [gpu: [`any]] `` leaves it in reach.\n",
         );
     }
     if grants.exec_spawn_only {
         s.push_str(
-            "This platform holds `exec` only where ral itself starts a program: \
+            "This platform holds `run` only where ral itself starts a program: \
              a program ral started may start any other program it can reach.\n",
         );
     }
@@ -477,35 +478,33 @@ fn skills_section(skills: &[String]) -> String {
 mod tests {
     use super::*;
     use ral_core::authority::grant::freeze::PathBase;
-    use ral_core::authority::grant::value::{ExecTable, ExtendedGrant, FsTable, Grant, Target};
-    use ral_core::authority::policy::{EditorVerb, Gpu, Net};
+    use ral_core::authority::grant::value::{Grant, Side, Target, Whole, listed};
+    use ral_core::authority::policy::EditorVerb;
     use ral_core::data::datum::Datum as _;
 
     /// A grant as it crosses to another host, with the answering host's limits.
     fn crossed(gpu_unheld: bool, exec_spawn_only: bool) -> Grants {
         let work = |sub: &str| PathBase::Absolute.path(format!("/work{sub}"));
         let guest = Grant {
-            fs: Some(FsTable {
-                read: vec![work("")],
-                write: vec![work("")],
-                deny: vec![work("/.env")],
-            }),
-            exec: Some(ExecTable {
-                allow: vec![
+            allow: Side {
+                read: listed([work("")]),
+                write: listed([work("")]),
+                run: listed([
                     Target::Name("git".into()),
                     Target::Dir(PathBase::Absolute.path("/usr/bin")),
-                ],
-                deny: vec![Target::Name("bash".into())],
-            }),
-            net: Some(Net::Offline),
-            gpu: Some(Gpu::Withheld),
-            editor: Some([EditorVerb::Read].into()),
-            shell: None,
+                ]),
+                editor: listed([EditorVerb::Read]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([work("/.env")]),
+                run: listed([Target::Name("bash".into())]),
+                net: Some(vec![Whole::Any]),
+                gpu: Some(vec![Whole::Any]),
+                ..Side::default()
+            },
         };
-        let layer = ExtendedGrant {
-            grant: guest,
-            extension: None,
-        };
+        let layer = guest;
         let grants = Grants {
             layers: vec![layer],
             gpu_unheld,
@@ -523,8 +522,8 @@ mod tests {
             "`dir `absolute '/usr/bin'",
             "`name 'git'",
             "`name 'bash'",
-            "net: `offline",
-            "gpu: `withheld",
+            "net: [`any]",
+            "gpu: [`any]",
         ] {
             assert!(shown.contains(spelled), "{spelled}:\n{shown}");
         }
@@ -533,9 +532,8 @@ mod tests {
     /// A host that cannot hold a restriction says so rather than claim it.
     #[test]
     fn a_restriction_this_platform_cannot_hold_is_admitted_last() {
-        let gpu =
-            "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n\n";
-        let exec = "This platform holds `exec` only where ral itself starts a program: \
+        let gpu = "This platform cannot withhold the GPU: `` deny: [gpu: [`any]] `` leaves it in reach.\n\n";
+        let exec = "This platform holds `run` only where ral itself starts a program: \
                     a program ral started may start any other program it can reach.\n\n";
         for (gpu_unheld, exec_spawn_only) in [(false, false), (true, false), (false, true)] {
             let shown = with_grant(GRANT_PLACEHOLDER, &crossed(gpu_unheld, exec_spawn_only));
@@ -564,7 +562,7 @@ mod tests {
     #[test]
     fn an_agents_link_to_a_denied_file_is_skipped_and_one_under_an_allowance_is_read() {
         use ral_core::authority::grant::freeze::WrittenPath;
-        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::authority::grant::value::{Grant, Side, listed};
         use ral_core::authority::policy::GrantStack;
         use ral_core::test_helper::absolute;
         let tmp = tempfile::tempdir().unwrap();
@@ -577,12 +575,14 @@ mod tests {
         let cwd = CwdPath::new(work.clone()).unwrap();
         let reading = |deny: Vec<WrittenPath>| {
             ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
-                fs: Some(FsTable {
-                    read: vec![absolute(&root)],
-                    deny,
-                    ..FsTable::default()
-                }),
-                ..Grant::default()
+                allow: Side {
+                    read: listed([absolute(&root)]),
+                    ..Side::default()
+                },
+                deny: Side {
+                    read: listed(deny),
+                    ..Side::default()
+                },
             })])
         };
         let agents = |stack: &GrantStack| {
@@ -614,7 +614,7 @@ mod tests {
         assert!(prompt_offline.contains(SCRATCH_PLACEHOLDER));
         assert!(prompt_offline.contains(crate::app::SCRATCH_VAR));
         assert!(prompt_offline.contains("# The folders"));
-        assert!(prompt_offline.contains("net: `offline"));
+        assert!(prompt_offline.contains("net: [`any]"));
         assert!(prompt_offline.contains("# Surfacing"));
 
         let prompt_online = assemble_guest(

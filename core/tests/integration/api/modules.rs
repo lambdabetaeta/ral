@@ -4,7 +4,7 @@
 use crate::common::top_level;
 use ral_core::test_helper::absolute;
 
-use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::diagnostic::Rejection;
 use ral_core::fact::{Decision, Observed, Reason, Resource};
 use ral_core::path::{CwdPath, shown};
@@ -48,12 +48,14 @@ fn answer_of(module: &Value) -> i64 {
 
 fn reading(read: &[&Path], deny: &[&Path]) -> Grant {
     Grant {
-        fs: Some(FsTable {
-            read: read.iter().map(absolute).collect(),
-            deny: deny.iter().map(absolute).collect(),
-            ..FsTable::default()
-        }),
-        ..Grant::default()
+        allow: Side {
+            read: listed(read.iter().map(absolute)),
+            ..Side::default()
+        },
+        deny: Side {
+            read: listed(deny.iter().map(absolute)),
+            ..Side::default()
+        },
     }
 }
 
@@ -255,7 +257,7 @@ fn the_session_grant_judges_module_reads_before_lexical_grants_run() {
     let mut shell = fresh_shell();
     let allowed = layer(reading(&[&root], &[]));
     let loaded = shell.with_layer(allowed, |shell| {
-        top_level(shell, &format!("grant [fs: [read: []]] {{ {load} }}"))
+        top_level(shell, &format!("grant [allow: [read: []]] {{ {load} }}"))
     });
     assert_eq!(
         answer_of(&loaded.expect("the read precedes the lexical grant")),
@@ -263,7 +265,7 @@ fn the_session_grant_judges_module_reads_before_lexical_grants_run() {
     );
 
     let root = quote_word(&shown(&root)).into_owned();
-    let source = format!("grant [fs: [read: [`absolute {root}]]] {{ {load} }}");
+    let source = format!("grant [allow: [read: [`absolute {root}]]] {{ {load} }}");
     let rejection = shell.with_layer(layer(reading(&[], &[])), |shell| refused(shell, source));
     let rendered = rejection.render();
     assert!(
@@ -342,7 +344,7 @@ fn the_lexical_grant_still_governs_what_a_linked_module_does() {
     let load = use_module(&module(&root, "reads-data.ral", &source));
     let ended = top_level(
         &mut fresh_shell(),
-        &format!("grant [fs: [read: []]] {{ {load} }}"),
+        &format!("grant [allow: [read: []]] {{ {load} }}"),
     );
     assert!(
         matches!(&ended, Err(Break::Error(e)) if matches!(e.reason, Reason::Denied(_))),

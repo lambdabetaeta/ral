@@ -1,16 +1,16 @@
 //! Each layer retains the resolved positions and exclusion evidence from its host.
 //! Restriction is truth meet ([`Meet`]); extension is information join ([`Join`]).
-//! Omission denotes `t` in a layer and `⊥` in an extension. The guard and sandbox
+//! A subject not named denotes `t` in a layer and `⊥` in an extension. The guard and sandbox
 //! fold the layers before turning [`Evidence`] into a decision.
 
 use super::exec::{ExecRules, nest};
 use super::fs::FsLayer;
-use crate::authority::grant::value::{ExtendedGrant, Grant, Resolved};
+use super::table::{Allows, Denies, Table, Withheld};
+use crate::authority::grant::value::{Grant, Item, Side, Whole, said};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
-use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
-use std::collections::BTreeSet;
+use crate::path::{Excluded, GrantSpelling, MatchedBy, RealPath, Subject, Trace};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 // ── Evidence and its operators ────────────────────────────────────────────
@@ -79,32 +79,15 @@ impl Join for Evidence {
     }
 }
 
-/// A resolved axis's extension of the unrestricted policy.
-pub(crate) trait Axis: Join + Sized {
-    /// `t ⊕ self`; `None`, which is `t`, where omission loses nothing.
-    fn join_top(self) -> Option<Self>;
-    /// Denotes `t`: restricts nothing.
-    fn is_top(&self) -> bool;
-}
-
-/// An extension: an omitted axis states nothing (`⊥`), where an
-/// omitted axis of a [`Grant<Resolved>`] restricts nothing (`t`).  Only
-/// [`Grant::<Resolved>::extend`] consumes one.
+/// A layer in which a subject that nothing named holds nothing (`⊥`), where a
+/// grant's holds `any`.  Only [`Layer::extend`] consumes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Extension(Grant<Resolved>);
+pub struct Extension(Layer);
 
 impl Extension {
-    /// `layer` read as an extension: an axis it omits now states nothing.
-    pub(crate) fn of(layer: Grant<Resolved>) -> Self {
+    /// `layer`, resolved as an extension.
+    pub(crate) fn of(layer: Layer) -> Self {
         Self(layer)
-    }
-}
-
-fn extend<T: Axis>(base: Option<T>, extension: Option<T>) -> Option<T> {
-    match (base, extension) {
-        (base, None) => base,
-        (None, Some(extension)) => extension.join_top(),
-        (Some(base), Some(extension)) => Some(base.join(extension)),
     }
 }
 
@@ -150,42 +133,71 @@ pub enum ShellVerb {
     Detach,
 }
 
-/// Networking a layer withholds; the veto is sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Datum, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum Net {
-    Offline,
-}
-
-/// The GPU a layer withholds; the veto is sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Datum, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum Gpu {
-    Withheld,
-}
-
 /// A builtin verb subject to the stack's restrictions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub enum Flag {
     Editor(EditorVerb),
     Shell(ShellVerb),
 }
 
 impl Flag {
-    /// Whether a layer lists the verb; `None` abstains.
-    fn vote(self, layer: &Grant<Resolved>) -> Option<bool> {
-        match self {
-            Self::Editor(v) => layer.editor.as_ref().map(|s| s.contains(&v)),
-            Self::Shell(v) => layer.shell.as_ref().map(|s| s.contains(&v)),
-        }
-    }
-
-    /// The key as a grant spells it, for example `` shell: [`detach] ``.
+    /// The key as a side of a grant spells it, for example `` shell: [`detach] ``.
     pub fn key(self) -> String {
         match self {
             Self::Editor(v) => format!("editor: [`{}]", <&str>::from(v)),
             Self::Shell(v) => format!("shell: [`{}]", <&str>::from(v)),
         }
+    }
+}
+
+/// What a grant gives or withholds by its name alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Datum)]
+pub(crate) enum Power {
+    Net,
+    Gpu,
+    Verb(Flag),
+}
+
+impl Allows for Power {
+    type Subject<'a> = Self;
+
+    fn contains(&self, subject: Self) -> bool {
+        *self == subject
+    }
+
+    fn own(&self) -> Self {
+        *self
+    }
+}
+
+impl Denies<Self> for Power {
+    fn matches(&self, subject: Self) -> Option<MatchedBy> {
+        self.contains(subject).then_some(MatchedBy::Name)
+    }
+}
+
+/// `any` is every power of its subject.
+pub(crate) type Powers = Table<Power, Power>;
+
+impl Side {
+    fn powers(&self) -> impl Iterator<Item = Power> {
+        fn verbs<V: VariantArray>(list: Option<&[Item<V>]>) -> impl Iterator<Item = &V> {
+            list.unwrap_or_default().iter().flat_map(|item| match item {
+                Item::Any => V::VARIANTS,
+                Item::One(verb) => std::slice::from_ref(verb),
+            })
+        }
+        let editor = verbs(self.editor.as_deref()).map(|&v| Flag::Editor(v));
+        let shell = verbs(self.shell.as_deref()).map(|&v| Flag::Shell(v));
+        (self.net.iter().flatten().map(|_| Power::Net))
+            .chain(self.gpu.iter().flatten().map(|_| Power::Gpu))
+            .chain(editor.chain(shell).map(Power::Verb))
+    }
+}
+
+impl Grant {
+    pub(crate) fn powers(&self) -> Powers {
+        Powers::new(self.allow.powers(), self.deny.powers())
     }
 }
 
@@ -274,96 +286,105 @@ impl GrantPath<Trace> {
     }
 }
 
-impl Grant<Resolved> {
-    /// Ambient authority, the lattice top: all axes `None`, no attenuation.
+/// A grant resolved.
+///
+/// Allowances name resolved positions; exclusions also retain object evidence.
+/// Decoding preserves the traces; `rehold` reacquires their handles.  The
+/// default allows nothing: pushed, it withholds all positive authority.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Datum)]
+pub struct Layer {
+    pub(crate) files: FsLayer,
+    pub(crate) run: ExecRules,
+    pub(crate) powers: Powers,
+}
+
+impl Layer {
+    /// Ambient authority, the lattice top: `any` everywhere.
     pub fn root() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn fs(&self) -> Option<&FsLayer> {
-        self.fs.as_ref()
-    }
-
-    pub(crate) fn exec(&self) -> Option<&ExecRules> {
-        self.exec.as_ref()
-    }
-
-    /// An extension adds allowances and exclusions. An omitted base axis
-    /// remains unrestricted, less the extension's exclusions.
-    #[must_use]
-    pub fn extend(self, Extension(extension): Extension) -> Self {
         Self {
-            fs: extend(self.fs, extension.fs),
-            exec: extend(self.exec, extension.exec),
-            net: extend(self.net, extension.net),
-            gpu: extend(self.gpu, extension.gpu),
-            editor: extend(self.editor, extension.editor),
-            shell: extend(self.shell, extension.shell),
+            files: FsLayer::any(),
+            run: ExecRules::any(),
+            powers: Grant::default().filled().powers(),
         }
     }
 
-    /// True iff some supplied axis does not denote `t`.
+    /// The union on every list.
+    #[must_use]
+    pub fn extend(self, Extension(more): Extension) -> Self {
+        Self {
+            files: self.files.join(more.files),
+            run: self.run.join(more.run),
+            powers: self.powers.join(more.powers),
+        }
+    }
+
+    /// True iff some subject does not denote `t`.
     pub fn is_restrictive(&self) -> bool {
-        fn restricts<T: Axis>(axis: Option<&T>) -> bool {
-            axis.is_some_and(|a| !a.is_top())
-        }
-        restricts(self.fs.as_ref())
-            || restricts(self.exec.as_ref())
-            || restricts(self.net.as_ref())
-            || restricts(self.gpu.as_ref())
-            || restricts(self.editor.as_ref())
-            || restricts(self.shell.as_ref())
+        !(self.files.is_top() && self.run.is_top() && self.powers == Self::root().powers)
     }
 
-    /// Whether a reader of the stack needs this layer: it restricts, or its
-    /// exec runs something, which stays readable under a nested fs
-    /// restriction even where the layer denotes `t`.
+    /// Whether a reader of the stack needs this layer.  One that denotes `t`
+    /// may still name what runs, readable under a nested fs restriction, or
+    /// state that it writes everywhere, sockets included.
     pub fn is_shown(&self) -> bool {
-        let runs = (self.exec.as_ref()).is_some_and(|exec| exec.0.allows().next().is_some());
-        self.is_restrictive() || runs
+        *self != Self::root()
     }
 
     /// Take hold again of every exclusion's objects on this host.
     pub(crate) fn rehold(&mut self) {
-        if let Some(fs) = &mut self.fs {
-            fs.rehold();
-        }
-        if let Some(exec) = &mut self.exec {
-            exec.rehold();
+        self.files.rehold();
+        self.run.rehold();
+    }
+
+    /// This layer as a grant in absolute paths, which resolves back to it.
+    pub fn written(&self) -> Grant {
+        let Grant { allow, deny } = self.files.written();
+        let [run, not_run] = self.run.written();
+        let [net, not_net] = self.words(&[(Power::Net, Whole::Any)]);
+        let [gpu, not_gpu] = self.words(&[(Power::Gpu, Whole::Any)]);
+        let [editor, not_editor] = self.words(&every(Flag::Editor));
+        let [shell, not_shell] = self.words(&every(Flag::Shell));
+        Grant {
+            allow: Side {
+                run,
+                net,
+                gpu,
+                editor,
+                shell,
+                ..allow
+            },
+            deny: Side {
+                run: not_run,
+                net: not_net,
+                gpu: not_gpu,
+                editor: not_editor,
+                shell: not_shell,
+                ..deny
+            },
         }
     }
 
-    /// This layer, its exec beside every program: the table an extension of
-    /// an omitted exec axis makes, which no grant spells.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_every(self) -> Self {
-        let every = ExecRules::new([super::exec::ExecAllow::Any], []);
-        Self {
-            exec: Some(self.exec.unwrap_or_default().join(every)),
-            ..self
-        }
+    /// What each side lists of a subject whose powers are `all`.
+    fn words<T: Clone + PartialEq>(&self, all: &[(Power, T)]) -> [Option<Vec<T>>; 2] {
+        let of = |side: fn(Evidence) -> bool| -> Vec<T> {
+            let held = (all.iter()).filter(|(power, _)| side(self.powers.evidence(*power)));
+            held.map(|(_, word)| word.clone()).collect()
+        };
+        let (allow, deny) = (of(|e| e.positive), of(|e| e.negative));
+        [(allow.len() < all.len()).then_some(allow), said(deny, &[])]
     }
+}
 
-    /// Write this layer using absolute paths. An exec axis admitting every
-    /// program is expressed by extending an omitted exec axis.
-    pub fn written(&self) -> ExtendedGrant {
-        let mut grant = self.map(ExecRules::written, FsLayer::written);
-        let extension = self
-            .exec
-            .as_ref()
-            .filter(|exec| exec.runs_every())
-            .map(|_| Grant {
-                exec: grant.exec.take(),
-                ..Grant::default()
-            });
-        ExtendedGrant { grant, extension }
-    }
+/// Every verb of a subject, as a power and as a grant lists it.
+fn every<V: VariantArray + Copy>(flag: fn(V) -> Flag) -> Vec<(Power, Item<V>)> {
+    (V::VARIANTS.iter())
+        .map(|&verb| (Power::Verb(flag(verb)), Item::One(verb)))
+        .collect()
 }
 
 /// Layers pushed at once, none beneath another: they mean the meet of what
 /// each means alone, so their order says nothing.
-pub(crate) type Peers = Vec<Grant<Resolved>>;
+pub(crate) type Peers = Vec<Layer>;
 
 /// A shell's stack holds independent lexical chains of attenuating layers.
 ///
@@ -382,7 +403,7 @@ impl GrantStack {
     /// Where every shell starts; `grant { ... }` blocks and the session-wide
     /// `--capabilities` ceiling push attenuating layers on top.
     pub fn root() -> Self {
-        Self::of_chain(vec![vec![Grant::<Resolved>::root()]])
+        Self::of_chain(vec![vec![Layer::root()]])
     }
 
     /// One chain, less the depths at which nothing stands.
@@ -398,32 +419,32 @@ impl GrantStack {
     /// True iff some layer restricts (denotes other than `t`): what
     /// `Shell::has_active_capabilities` reports.
     pub fn is_restrictive(&self) -> bool {
-        self.layers().any(Grant::<Resolved>::is_restrictive)
+        self.layers().any(Layer::is_restrictive)
     }
 
     /// Whether every layer is the ambient root: a stack that holds no position
     /// and no identity, so means the same on every host.
     pub fn is_root(&self) -> bool {
-        self.layers().all(|l| *l == Grant::<Resolved>::root())
+        self.layers().all(|l| *l == Layer::root())
     }
 
     /// Whether exec denotes `t` in every layer.
     pub fn exec_is_top(&self) -> bool {
-        self.exec().all(Axis::is_top)
+        self.exec().next().is_none()
     }
 
     /// Whether fs denotes `t` in every layer.
     pub fn fs_is_top(&self) -> bool {
-        self.fs().all(Axis::is_top)
+        self.fs().next().is_none()
     }
 
     /// Push `layer` onto the last chain.
-    pub fn push(&mut self, layer: Grant<Resolved>) {
+    pub fn push(&mut self, layer: Layer) {
         self.push_peers(vec![layer]);
     }
 
     /// Push `layers` onto the last chain side by side.
-    pub fn push_peers(&mut self, layers: Vec<Grant<Resolved>>) {
+    pub fn push_peers(&mut self, layers: Vec<Layer>) {
         self.push_stack(Self::of_chain(vec![layers]));
     }
 
@@ -463,7 +484,7 @@ impl GrantStack {
         self.0.is_empty()
     }
 
-    pub fn layers(&self) -> impl Iterator<Item = &Grant<Resolved>> {
+    pub fn layers(&self) -> impl Iterator<Item = &Layer> {
         self.0.iter().flatten().flatten()
     }
 
@@ -473,7 +494,7 @@ impl GrantStack {
     }
 
     /// The peers from `offset` on, chain by chain, less those that are all the
-    /// ambient [`Grant::<Resolved>::root`].
+    /// ambient [`Layer::root`].
     #[must_use]
     pub(crate) fn slice_from(&self, offset: usize) -> Self {
         let mut start = 0;
@@ -484,7 +505,7 @@ impl GrantStack {
                 let (below, above) = chain.split_at(below);
                 let above: Vec<Peers> = above
                     .iter()
-                    .filter(|peers| peers.iter().any(|l| *l != Grant::<Resolved>::root()))
+                    .filter(|peers| peers.iter().any(|l| *l != Layer::root()))
                     .cloned()
                     .collect();
                 if above.is_empty() {
@@ -492,13 +513,13 @@ impl GrantStack {
                 }
                 // `fs::region` paired `above` with each exec meet `below`; seeding
                 // them makes a replacement read exactly what its original did.
-                let runs = below.iter().fold(vec![None], |runs, peers| {
+                let runs = below.iter().fold(vec![ExecRules::any()], |runs, peers| {
                     nest(&runs, peers).into_iter().map(|(_, r)| r).collect()
                 });
-                let seed = runs.iter().any(Option::is_some).then(|| {
-                    let only = |exec| Grant::<Resolved> {
-                        exec,
-                        ..Grant::<Resolved>::root()
+                let seed = runs.iter().any(|run| *run != ExecRules::any()).then(|| {
+                    let only = |run| Layer {
+                        run,
+                        ..Layer::root()
                     };
                     runs.into_iter().map(only).collect()
                 });
@@ -509,7 +530,7 @@ impl GrantStack {
 
     /// Reacquire exclusions' handles on this host; absent objects stay unheld.
     pub fn rehold(&mut self) {
-        (self.0.iter_mut().flatten().flatten()).for_each(Grant::<Resolved>::rehold);
+        (self.0.iter_mut().flatten().flatten()).for_each(Layer::rehold);
     }
 
     /// The identity of every object the fs exclusions hold, `None` where one
@@ -522,29 +543,35 @@ impl GrantStack {
             .collect()
     }
 
-    /// Layers with no opinion are skipped, here and in `fs` below: the folds
-    /// intersect what remains, and an empty run means no attenuation.
+    /// The tables of programs that restrict.
     pub(crate) fn exec(&self) -> impl Iterator<Item = &ExecRules> {
-        self.layers().filter_map(|l| l.exec.as_ref())
+        (self.layers().map(|layer| &layer.run)).filter(|run| !run.is_top())
     }
 
+    /// The tables of files that restrict.
     pub(crate) fn fs(&self) -> impl Iterator<Item = &FsLayer> {
-        self.layers().filter_map(|l| l.fs.as_ref())
+        (self.layers().map(|layer| &layer.files)).filter(|files| !files.is_top())
     }
 
-    /// The stack's network veto: any layer's binds the whole stack.
-    pub fn net(&self) -> Option<Net> {
-        self.layers().find_map(|l| l.net)
+    /// Whether any layer withholds the network.
+    pub fn offline(&self) -> bool {
+        self.withheld(Power::Net).is_some()
     }
 
-    /// The stack's GPU veto: any layer's binds the whole stack.
-    pub fn gpu(&self) -> Option<Gpu> {
-        self.layers().find_map(|l| l.gpu)
+    /// Whether any layer withholds the GPU.
+    pub fn gpu_withheld(&self) -> bool {
+        self.withheld(Power::Gpu).is_some()
     }
 
-    /// Any layer can withhold `flag`; omitted axes abstain.
+    /// Any layer can withhold `flag`.
     pub fn permits(&self, flag: Flag) -> bool {
-        self.layers().all(|l| flag.vote(l) != Some(false))
+        self.withheld(Power::Verb(flag)).is_none()
+    }
+
+    /// Why the layers together withhold `power`, a denial first.
+    pub(crate) fn withheld(&self, power: Power) -> Option<Withheld<Power>> {
+        let powers = self.layers().map(|layer| layer.powers.clone());
+        powers.reduce(Meet::meet)?.withheld(power)
     }
 }
 
@@ -565,56 +592,5 @@ impl Meet for GrantStack {
     fn meet(mut self, other: Self) -> Self {
         self.0.extend(other.0);
         self
-    }
-}
-
-// ── Axis impls ────────────────────────────────────────────────────────────
-
-impl Join for Net {
-    fn join(self, _: Self) -> Self {
-        Self::Offline
-    }
-}
-
-impl Axis for Net {
-    fn join_top(self) -> Option<Self> {
-        Some(Self::Offline)
-    }
-
-    fn is_top(&self) -> bool {
-        false
-    }
-}
-
-impl Join for Gpu {
-    fn join(self, _: Self) -> Self {
-        Self::Withheld
-    }
-}
-
-impl Axis for Gpu {
-    fn join_top(self) -> Option<Self> {
-        Some(Self::Withheld)
-    }
-
-    fn is_top(&self) -> bool {
-        false
-    }
-}
-
-impl<V: Ord + VariantArray> Join for BTreeSet<V> {
-    fn join(mut self, other: Self) -> Self {
-        self.extend(other);
-        self
-    }
-}
-
-impl<V: Ord + VariantArray> Axis for BTreeSet<V> {
-    fn join_top(self) -> Option<Self> {
-        None
-    }
-
-    fn is_top(&self) -> bool {
-        self.len() == V::VARIANTS.len()
     }
 }

@@ -2,11 +2,10 @@
 
 use exarch::app::Scratch;
 use ral_core::authority::grant::freeze::{GrantResolver, PathBase, WrittenPath, host_absolute};
-use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-use ral_core::authority::policy::{Gpu, GrantStack, Net, ShellVerb};
+use ral_core::authority::grant::value::{Grant, Side, Target, Whole, listed};
+use ral_core::authority::policy::{GrantStack, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// What the host stack admits, by bare name so that additions to image directories change nothing.
@@ -88,8 +87,8 @@ const TOOLBOX: &[&str] = &[
 
 /// Guest ceiling over `/work` and scratch, with no editor and withheld GPU.
 ///
-/// `exec` is omitted: the guest's uid and jail bound what any program does.
-/// `shell` is omitted: the guest VM bounds every survivor a detach could create.
+/// `run` is not named: the guest's uid and jail bound what any program does.
+/// `shell` is not named: the guest VM bounds every survivor a detach could create.
 #[must_use]
 pub fn vm_ceiling() -> Grant {
     let places = || {
@@ -98,14 +97,16 @@ pub fn vm_ceiling() -> Grant {
             .to_vec()
     };
     Grant {
-        fs: Some(FsTable {
-            read: places(),
-            write: places(),
-            deny: Vec::new(),
-        }),
-        gpu: Some(Gpu::Withheld),
-        editor: Some(BTreeSet::new()),
-        ..Grant::default()
+        allow: Side {
+            read: listed(places()),
+            write: listed(places()),
+            editor: listed([]),
+            ..Side::default()
+        },
+        deny: Side {
+            gpu: Some(vec![Whole::Any]),
+            ..Side::default()
+        },
     }
 }
 
@@ -135,25 +136,23 @@ pub fn host_stack(
         }
     }
 
+    let programs = (TOOLBOX.iter().copied())
+        .chain(ral_core::uutils::bundled_tools())
+        .map(|n| Target::Name(n.to_owned()));
     let grant = Grant {
-        exec: Some(ExecTable {
-            allow: TOOLBOX
-                .iter()
-                .copied()
-                .chain(ral_core::uutils::bundled_tools())
-                .map(|n| Target::Name(n.to_owned()))
-                .collect(),
-            deny: Vec::new(),
-        }),
-        fs: Some(FsTable {
-            read: read_places,
-            write: write_places,
-            deny: Vec::new(),
-        }),
-        net: Some(Net::Offline),
-        gpu: Some(Gpu::Withheld),
-        editor: Some(BTreeSet::new()),
-        shell: Some([ShellVerb::Chdir].into()),
+        allow: Side {
+            read: listed(read_places),
+            write: listed(write_places),
+            run: listed(programs),
+            editor: listed([]),
+            shell: listed([ShellVerb::Chdir]),
+            ..Side::default()
+        },
+        deny: Side {
+            net: Some(vec![Whole::Any]),
+            gpu: Some(vec![Whole::Any]),
+            ..Side::default()
+        },
     };
 
     let layer = grant
@@ -190,13 +189,13 @@ mod tests {
     #[test]
     fn the_guest_prefixes_are_spelled_the_guests_way_on_every_host() {
         let ceiling = vm_ceiling().encode();
-        let fs = (ceiling.field("fs")).expect("the office grant restricts the filesystem");
+        let allow = (ceiling.field("allow")).expect("the office grant restricts the filesystem");
         let guest = [guest_abi::layout::WORK, guest_abi::layout::SCRATCH];
         for which in ["read", "write"] {
             assert_eq!(
-                tagged(fs.field(which), "absolute"),
+                tagged(allow.field(which), "absolute"),
                 guest,
-                "the fs {which} set must name the guest's paths as the guest spells them"
+                "the {which} list must name the guest's paths as the guest spells them"
             );
         }
     }
@@ -224,7 +223,10 @@ mod tests {
     #[test]
     fn the_ceiling_restricts_no_program() {
         let ceiling = vm_ceiling().encode();
-        assert!(ceiling.field("exec").is_none(), "{ceiling:?}");
+        let allow = ceiling
+            .field("allow")
+            .expect("the office grant allows files");
+        assert!(allow.field("run").is_none(), "{ceiling:?}");
     }
 
     #[cfg(unix)]
@@ -268,8 +270,8 @@ mod tests {
             .collect();
         let scratch = Scratch::for_test(exarch::app::SYNOD, "synod-host-stack").unwrap();
         let (stack, _cwd) = host_stack(&shared, &scratch).unwrap();
-        assert_eq!(stack.gpu(), Some(Gpu::Withheld));
-        assert_eq!(stack.net(), Some(Net::Offline));
+        assert!(stack.gpu_withheld());
+        assert!(stack.offline());
         assert!(!stack.permits(Flag::Shell(ShellVerb::Detach)));
         assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)));
         assert!(!stack.fs_is_top());

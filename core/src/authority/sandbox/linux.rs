@@ -246,7 +246,7 @@ pub(crate) fn bwrap_argv(
     if ownership == Ownership::Kept {
         c.arg("--die-with-parent");
     }
-    if policy.net.is_some() {
+    if policy.offline {
         c.arg("--unshare-net");
     }
     if let Some(dir) = chdir {
@@ -271,7 +271,7 @@ pub(crate) fn bwrap_argv(
             // After the binds, or a prefix of `/` or `/proc` re-binds the host's over these.
             c.args(["--proc", "/proc"]);
             render_dev(&mut c, host);
-            if policy.gpu.is_none() {
+            if !policy.gpu_withheld {
                 gpu.admit(&mut c);
             }
         }
@@ -280,7 +280,7 @@ pub(crate) fn bwrap_argv(
             // `--bind` would skip device nodes.
             c.args(["--dev-bind", "/", "/"]);
             c.args(["--proc", "/proc"]);
-            if policy.gpu.is_some() {
+            if policy.gpu_withheld {
                 gpu.withhold(&mut c);
             }
         }

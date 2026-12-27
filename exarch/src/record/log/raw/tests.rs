@@ -18,7 +18,7 @@ use genai::chat::{
     ToolResponse,
 };
 use ral_core::authority::grant::freeze::{PathBase, WrittenPath};
-use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use ral_core::authority::grant::value::{Grant, Side, Target};
 use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
 use ral_core::fact::{
@@ -93,23 +93,23 @@ fn sandbox() -> Sandbox {
         grant,
     };
     let bed = Grant {
-        fs: Some(FsTable {
-            write: vec![place("bed")],
-            ..FsTable::default()
-        }),
+        allow: Side {
+            write: ral_core::authority::grant::value::listed([place("bed")]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     let programs = Grant {
-        exec: Some(ExecTable {
-            allow: vec![Target::Name("jq".into())],
-            ..ExecTable::default()
-        }),
+        allow: Side {
+            run: ral_core::authority::grant::value::listed([Target::Name("jq".into())]),
+            ..Side::default()
+        },
         ..Grant::default()
     };
     Sandbox {
         cwd: CwdPath::new(if cfg!(windows) { "C:/w" } else { "/w" }.into()).unwrap(),
         base: "read-only".into(),
-        extend: Some(read("/x.ral", bed)),
+        extend: Some(Box::new(read("/x.ral", bed))),
         restrict: vec![read("/r.ral", programs)],
     }
 }

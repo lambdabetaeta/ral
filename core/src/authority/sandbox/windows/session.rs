@@ -283,7 +283,7 @@ pub(crate) fn confine(
         t_grants.elapsed(),
     );
 
-    let network = (projection.net.is_none())
+    let network = (!projection.offline)
         .then(|| ensure_network_caps(network_caps))
         .transpose()?;
     let filesystem: Vec<_> = names
