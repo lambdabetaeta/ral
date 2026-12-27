@@ -1,6 +1,9 @@
 //! The process's async runtime and HTTP client, shared by everything that asks a
 //! service.
 
+use crate::app::App;
+use ral_core::own::OwnDir;
+use ral_core::path::XdgKind;
 use std::future::Future;
 use std::panic::RefUnwindSafe;
 use std::sync::Arc;
@@ -11,6 +14,8 @@ pub struct Pool {
     http: reqwest::Client,
     /// genai over `http`.
     chat: genai::Client,
+    /// Where the price catalog is kept.
+    catalog_dir: Option<OwnDir>,
 }
 
 // The clients guard their own shared state, so a caught panic leaves none torn.
@@ -18,16 +23,18 @@ impl RefUnwindSafe for Pool {}
 
 impl Pool {
     /// Build the process engine and set the price catalog loading.
-    pub(super) fn new() -> Arc<Self> {
-        let pool = Self::over(super::tls::client());
-        pool.runtime.spawn(super::pricing::keep_asking());
+    pub(super) fn new(app: App) -> Arc<Self> {
+        let mut pool = Self::over(super::tls::client());
+        pool.catalog_dir = app.own(XdgKind::State).ok();
+        pool.runtime
+            .spawn(super::pricing::keep_asking(pool.catalog_dir.clone()));
         Arc::new(pool)
     }
 
     /// Wait until the price catalog, which also says what each model admits, came
     /// or failed to come once. Never from within a runtime.
     pub fn await_pricing(&self) {
-        self.block_on(super::pricing::asked());
+        self.block_on(super::pricing::asked(self.catalog_dir.as_ref()));
     }
 
     pub(super) fn over(http: reqwest::Client) -> Self {
@@ -41,6 +48,7 @@ impl Pool {
                 .build()
                 .expect("with_reqwest supplies the client, so build() cannot fail"),
             http,
+            catalog_dir: None,
         }
     }
 

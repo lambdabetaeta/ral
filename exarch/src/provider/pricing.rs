@@ -1,5 +1,5 @@
-//! Per-token pricing and model capabilities, fetched once per process from
-//! `OpenRouter`'s `GET /api/v1/models` and cached.
+//! Per-token pricing and model capabilities from `OpenRouter`'s
+//! `GET /api/v1/models`, read once per process and kept on disk for a day.
 //!
 //! OR republishes the upstream cards verbatim, so the one catalog prices
 //! Anthropic, `OpenAI` and the OR wire alike.  `DeepSeek` is the exception: its
@@ -7,14 +7,24 @@
 //! bills by a clock, so native `DeepSeek` traffic prices off `deepseek_price`.
 
 use super::identity::Prices;
+use super::models::CacheEntry;
 use crate::site::{Silent, site};
-use serde::Deserialize;
+use ral_core::own::OwnDir;
+use ral_core::path::Visibility;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
 const MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
+
+/// The kept catalog's file in the app's state directory, which no confined agent
+/// may write.
+const CACHE_FILE: &str = "catalog.json";
+
+/// How long the kept catalog is served without asking again.
+const TTL: Duration = Duration::from_hours(24);
 
 /// Dollars per *token*, not the per-million figures the vendors publish.  A
 /// `0.0` cache rate means the catalog carried none, and `dollars` bills those
@@ -143,23 +153,48 @@ static ASKED: OnceCell<()> = OnceCell::const_new();
 
 /// Ask for the catalog a first time in this process, or wait for whoever does.
 /// It may fail, and nobody waits for a later one.
-pub(super) async fn asked() {
-    ASKED.get_or_init(ask).await;
+pub(super) async fn asked(dir: Option<&OwnDir>) {
+    ASKED.get_or_init(|| ask(dir)).await;
 }
 
-async fn ask() {
-    if let Ok(catalog) = fetch().await {
-        let _ = CATALOG.set(catalog);
+async fn ask(dir: Option<&OwnDir>) {
+    if let Some(models) = current(dir, async { fetch().await.ok() }).await {
+        let _ = CATALOG.set(build_snapshot(models));
     }
 }
 
-/// Ask until the catalog is there: an exarchate may begin offline, and live for
-/// days.
-pub(super) async fn keep_asking() {
-    asked().await;
+/// The kept catalog while it is fresh; else what `fetch` brings, which is then
+/// kept; failing that, the kept one however old.
+async fn current(
+    dir: Option<&OwnDir>,
+    fetch: impl Future<Output = Option<Vec<ModelEntry>>>,
+) -> Option<Vec<ModelEntry>> {
+    let kept = dir
+        .and_then(|dir| dir.load::<CacheEntry<ModelEntry>>(CACHE_FILE).ok()?)
+        .filter(|kept| kept.endpoint == MODELS_URL);
+    match kept {
+        Some(kept) if kept.is_fresh(TTL) => Some(kept.models),
+        kept => match fetch.await.filter(|models| !models.is_empty()) {
+            Some(models) => {
+                let entry = CacheEntry::now(MODELS_URL, models);
+                // Best-effort, and replaced whole: exarchates starting together do no harm.
+                if let Some(dir) = dir {
+                    let _ = dir.store(CACHE_FILE, &entry, Visibility::Public);
+                }
+                Some(entry.models)
+            }
+            None => kept.map(|kept| kept.models),
+        },
+    }
+}
+
+/// Ask until there is a catalog: an exarchate may begin offline with none kept,
+/// and live for days.
+pub(super) async fn keep_asking(dir: Option<OwnDir>) {
+    asked(dir.as_ref()).await;
     while CATALOG.get().is_none() {
         tokio::time::sleep(Duration::from_mins(5)).await;
-        ask().await;
+        ask(dir.as_ref()).await;
     }
 }
 
@@ -259,13 +294,14 @@ struct Snapshot {
     caps: HashMap<String, ModelCaps>,
 }
 
-async fn fetch() -> Result<Snapshot, reqwest::Error> {
+async fn fetch() -> Result<Vec<ModelEntry>, reqwest::Error> {
     let client = site!(Silent::PricingClient, reqwest::Client::builder())
         .use_preconfigured_tls(crate::provider::tls::config())
         .timeout(Duration::from_secs(10))
         .build()?;
-    let resp: ModelsResponse = client.get(MODELS_URL).send().await?.json().await?;
-    Ok(build_snapshot(resp.data))
+    let resp = client.get(MODELS_URL).send().await?.error_for_status()?;
+    let resp: ModelsResponse = resp.json().await?;
+    Ok(resp.data)
 }
 
 fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
@@ -379,7 +415,7 @@ struct ModelsResponse {
     data: Vec<ModelEntry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ModelEntry {
     id: String,
     pricing: Pricing,
@@ -391,13 +427,13 @@ struct ModelEntry {
     architecture: Architecture,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Architecture {
     #[serde(default)]
     input_modalities: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Pricing {
     prompt: String,
     completion: String,
@@ -414,6 +450,48 @@ mod tests {
     use super::*;
     use crate::provider::Account;
     use crate::provider::usage::usage_from;
+
+    /// One entry, told apart by its id.
+    fn entries(id: &str) -> Vec<ModelEntry> {
+        let entry = serde_json::json!({"id": id, "pricing": {"prompt": "1", "completion": "1"}});
+        vec![serde_json::from_value(entry).unwrap()]
+    }
+
+    #[test]
+    fn the_catalog_is_fetched_only_when_the_kept_one_is_old_or_unreadable() {
+        let dir = OwnDir::for_test("kept-catalog").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // The id served, `fetched` being what the service would answer with.
+        let served = |fetched: Option<&str>| {
+            let fetch = async { fetched.map(entries) };
+            let models = runtime.block_on(current(Some(&dir), fetch))?;
+            Some(models[0].id.clone())
+        };
+        let age = || {
+            let mut kept: CacheEntry<ModelEntry> = dir.load(CACHE_FILE).unwrap().unwrap();
+            kept.fetched_at -= TTL.as_secs();
+            dir.store(CACHE_FILE, &kept, Visibility::Public).unwrap();
+        };
+
+        assert_eq!(served(None), None);
+        assert_eq!(served(Some("first")).as_deref(), Some("first"));
+        let unasked = async { panic!("a fresh catalog is not asked for") };
+        assert!(runtime.block_on(current(Some(&dir), unasked)).is_some());
+        age();
+        let nothing = runtime.block_on(current(Some(&dir), async { Some(Vec::new()) }));
+        assert_eq!(nothing.map(|models| models.len()), Some(1));
+        assert_eq!(served(None).as_deref(), Some("first"));
+        assert_eq!(served(Some("second")).as_deref(), Some("second"));
+        assert_eq!(served(None).as_deref(), Some("second"));
+
+        dir.replace(CACHE_FILE, br#"{"endpoint": "#, Visibility::Public)
+            .unwrap();
+        assert_eq!(served(None), None);
+        assert_eq!(served(Some("third")).as_deref(), Some("third"));
+        assert_eq!(served(None).as_deref(), Some("third"));
+    }
 
     /// A declared endpoint may serve a model the catalog prices for others.
     #[test]

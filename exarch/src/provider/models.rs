@@ -274,18 +274,26 @@ impl ProviderEndpoint {
     }
 }
 
-/// A listing as fetched: from where, and when.
+/// Models as fetched, a listing or the catalog: from where, and when.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct CacheEntry {
-    endpoint: String,
-    /// Unix seconds at fetch time, checked against [`TTL`].
-    fetched_at: u64,
-    models: Vec<Listed>,
+pub(super) struct CacheEntry<T = Listed> {
+    pub(super) endpoint: String,
+    /// Unix seconds at fetch time.
+    pub(super) fetched_at: u64,
+    pub(super) models: Vec<T>,
 }
 
-impl CacheEntry {
-    fn is_fresh(&self) -> bool {
-        crate::app::now_secs().saturating_sub(self.fetched_at) < TTL.as_secs()
+impl<T> CacheEntry<T> {
+    pub(super) fn now(endpoint: &str, models: Vec<T>) -> Self {
+        Self {
+            endpoint: endpoint.to_owned(),
+            fetched_at: crate::app::now_secs(),
+            models,
+        }
+    }
+
+    pub(super) fn is_fresh(&self, ttl: Duration) -> bool {
+        crate::app::now_secs().saturating_sub(self.fetched_at) < ttl.as_secs()
     }
 }
 
@@ -365,7 +373,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     ) -> Result<Vec<Listed>, String> {
         let kept = account.kept().filter(|kept| ask.accepts(&kept.models));
         match kept {
-            Some(kept) if kept.is_fresh() => Ok(kept.models),
+            Some(kept) if kept.is_fresh(TTL) => Ok(kept.models),
             Some(kept) if matches!(ask, Ask::Naming(_)) => {
                 Ok(self.fetch(account, admit).unwrap_or(kept.models))
             }
@@ -381,11 +389,7 @@ impl<S: ModelSource> ModelCatalog<S> {
         // Taken before the fetch: an answer is never kept on a later credential.
         let credential = account.credential().ok_or("no resolved credential")?;
         let models = self.source.list(account, &credential, admit)?;
-        let entry = CacheEntry {
-            endpoint: account.service.endpoint.clone(),
-            fetched_at: crate::app::now_secs(),
-            models: models.clone(),
-        };
+        let entry = CacheEntry::now(&account.service.endpoint, models.clone());
         credential.standing(|said| said.listing = Some(entry.clone()));
         // Best-effort: a cache the process cannot write is not fatal.
         if let Some(cache) = &*self.cache.lock_ignore_poison()

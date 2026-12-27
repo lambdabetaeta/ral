@@ -87,6 +87,7 @@ impl Here {
             "work",
             "config.ral",
             "models.json",
+            "catalog.json",
             "stderr.log",
             "windows",
             "credentials",

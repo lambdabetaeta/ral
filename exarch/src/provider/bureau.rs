@@ -48,7 +48,7 @@ pub struct Holdings {
 impl Holdings {
     /// Holdings over `store`, with a catalog cached under `app`'s directories.
     pub fn new(store: CredentialStore, app: App) -> Self {
-        let engine = Pool::new();
+        let engine = Pool::new(app);
         let source = LiveSource(Arc::clone(&engine));
         let catalog = ModelCatalog::new(source, app, &store.available());
         Self {
