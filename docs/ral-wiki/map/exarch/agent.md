@@ -17,10 +17,10 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 
 The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
-- `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether the feed has it, its `taken_posts` and `Extra`s, and `View`, a borrow of one agent's node, folds and live state.
+- `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether the feed has it, its `offered_posts` and `Extra`s, and `View`, a borrow of one agent's node, folds and live state.
 - `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `Extra`, `Command` and `Refused`; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
-- `bus/mailbox/taken.rs`: `TakenItems` holds lent `Unit`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
+- `bus/mailbox/offered.rs`: `OfferedItems` holds the offered `Unit`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
 - `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`; on `AgentMailbox`, `briefed`, `stop_descendant`, `schedule`, `unschedule`, `fire_schedule`, `narrow_window`.
 - `bus/mailbox/decision.rs`: the decisions that cross agents, all on `AgentMailbox`: `birth`, `message`, `deliver_report`, `close`, `dismiss`, `clear`, `rebound`; `DismissError`.
 - `bus/name.rs`: `Name`, an agent's hold on its name and `Run::{reserve, hold_name}`.

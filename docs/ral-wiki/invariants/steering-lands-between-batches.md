@@ -8,9 +8,9 @@ A provider requires every tool call of an assistant message to be answered befor
 
 ## Where
 
-- `answer` in `exarch/src/agent/deliberate.rs` finishes the batch and stops on loss, cancellation or reply before draining. `AgentMailbox::drain` lends only the prefix before the first rewrite command (`exarch/src/bus/mailbox/next.rs`).
-- `TakenItems::take_steering` (`exarch/src/bus/mailbox/taken.rs`) prepares the records unlocked, then rechecks cancellation under the run lock and commits one line with the surviving posts and exactly their records.
-- Pinned by `steering_context_and_open_take_in_order_between_requests` (`exarch/src/agent/deliberate/tests.rs`), `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`) and `recall_during_steering_preparation_leaves_only_the_peers_line` (`exarch/src/bus/mailbox/tests/taken.rs`).
+- `answer` in `exarch/src/agent/deliberate.rs` finishes the batch and stops on loss, cancellation or reply before draining. `AgentMailbox::drain` offers only the prefix before the first rewrite command (`exarch/src/bus/mailbox/next.rs`).
+- `OfferedItems::take_steering` (`exarch/src/bus/mailbox/offered.rs`) prepares the records unlocked, then rechecks cancellation under the run lock and commits one line with the surviving posts and exactly their records.
+- Pinned by `steering_context_and_open_take_in_order_between_requests` (`exarch/src/agent/deliberate/tests.rs`), `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`) and `recall_during_steering_preparation_leaves_only_the_peers_line` (`exarch/src/bus/mailbox/tests/offered.rs`).
 
 ## See also
 

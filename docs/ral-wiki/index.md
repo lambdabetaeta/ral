@@ -128,7 +128,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[internals/session-record|session-record]] — One writer judges and appends sealed run-log lines, then projects ordered slices for their participating agents.
 - [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold, and requests are rendered from what the last fold shows.
-- [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread lends items, commits take-up, runs exchanges, and retires its children and engine after its life ends.
+- [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread is offered items, commits take-up, runs exchanges, and retires its children and engine after its life ends.
 - [[internals/resume|resume]] — Resume validates without mutation, reconciles surviving decisions, and restores open lives without replaying work.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
 - [[internals/provider-fault-recovery|provider-fault-recovery]] — Recovery from a provider failure is read from the error's typed structure, never its text; only a 5xx, a transport failure or a waitable 429 is retried.
