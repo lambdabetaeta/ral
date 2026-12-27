@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 12;
+pub(crate) const SHAPE: u32 = 13;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -24,7 +24,6 @@ pub(crate) enum ToRun {
         shape: u32,
         window: Token,
     },
-    #[serde(rename = "act")]
     NumberedAction(NumberedAction),
     /// Certify the log up to this line.
     Sync(u64),
@@ -41,7 +40,6 @@ pub(crate) enum ToRun {
 pub(crate) struct NumberedAction {
     pub(crate) number: u64,
     pub(crate) agent: AgentId,
-    #[serde(rename = "deed")]
     pub(crate) action: SentAction,
 }
 
@@ -49,9 +47,7 @@ pub(crate) struct NumberedAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SentAction {
     Post(String),
-    #[serde(rename = "read")]
     ContextRead(ContextRead),
-    #[serde(rename = "rewrite")]
     ContextRewrite(ContextRewrite),
     Model(Named),
     Folder(FolderChange),
@@ -77,18 +73,15 @@ impl fmt::Display for SentAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ToWindow {
     Greeting(Greeting),
-    #[serde(rename = "present")]
     LiveUpdate(LiveUpdate),
     /// The log is certified through this line.
     Certified(u64),
     Declined {
-        #[serde(rename = "act")]
         action: u64,
         why: String,
     },
     Trouble(String),
     /// The last message from the run.
-    #[serde(rename = "over")]
     Ended {},
 }
 
@@ -98,7 +91,6 @@ pub(crate) struct Greeting {
     pub(crate) shape: u32,
     /// The run's clock.
     pub(crate) now: u64,
-    #[serde(rename = "about")]
     pub(crate) run_info: RunInfo,
     /// Its first session at work, or else the first that is open.
     pub(crate) session: Option<Session>,

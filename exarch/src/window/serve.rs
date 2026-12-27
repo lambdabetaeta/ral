@@ -665,7 +665,7 @@ mod tests {
             }
             let mut from_run = BufReader::new(from_run);
             let mut told = Vec::new();
-            while !told.ends_with(b"{\"over\":{}}\n") {
+            while !told.ends_with(b"{\"ended\":{}}\n") {
                 told.extend(next_line(&mut from_run).unwrap().expect("a word"));
             }
             assert!(account.credential().is_none());

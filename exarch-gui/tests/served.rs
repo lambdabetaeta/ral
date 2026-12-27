@@ -405,7 +405,7 @@ fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_
     assert!(until(r#"{"greeting""#) && until("marmalade"));
     assert!(!writer.still(), "it goes on");
     writeln!(window, r#"{{"quit":{{}}}}"#).unwrap();
-    assert!(until(r#"{"over""#));
+    assert!(until(r#"{"ended""#));
     assert!(starter.ended().success());
     soon("end of all that it started", || {
         let alive = processes();
@@ -463,7 +463,7 @@ fn quit_stops(base: &str, before: &str, background: bool) -> bool {
     }
     writer.writing();
     starter.send(r#"{"quit":{}}"#);
-    starter.until(r#"{"over""#);
+    starter.until(r#"{"ended""#);
     let still = writer.still();
     starter.end();
     still

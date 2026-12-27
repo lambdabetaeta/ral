@@ -26,7 +26,6 @@ impl fmt::Display for ScheduleId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextRead {
-    #[serde(rename = "hatch")]
     Open {
         memory: Memory,
         name: Option<String>,

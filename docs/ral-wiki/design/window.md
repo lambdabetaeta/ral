@@ -23,7 +23,7 @@
 - **A start that fails is told in the starting window**: until the greeting that window reads the child's stderr, and a child that ends before its first byte on stdout ends the stream in those words.
 - **The apps are windows too.** Each starts its exarchate by that same step, its own binary again with `--serve`: so the exarchate has the app's prompts, grants, folders and accounts, and its right to run a machine. The dialog's choices are flags of that command line. A folder is judged where it is opened, in the exarchate's process, and never in the window alone.
 - **What was before a window came is only drawn.** Then the window says once what there is now, the model, the folders and the job at work, and only from there on what happens.
-- **`ToWindow::Ended` (wire tag `over`) is sent last, once the agents and their machine have stopped.** Any shutdown failures are sent first.
+- **`ToWindow::Ended` is sent last, once the agents and their machine have stopped.** Any shutdown failures are sent first.
 - **Each window has its own size, tab, scroll and draft**; all see every line. A draft that is left goes into the prompt history of the machine where it was typed.
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.

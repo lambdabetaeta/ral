@@ -143,11 +143,11 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":12,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":13,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
-    format!(r#"{{"act":{{"number":1,"agent":0,"deed":{{"post":"{text}"}}}}}}"#)
+    format!(r#"{{"numbered_action":{{"number":1,"agent":0,"action":{{"post":"{text}"}}}}}}"#)
 }
 
 /// A process that speaks a window's stream: `--serve`, or the carrier `window`.
@@ -226,7 +226,7 @@ impl Stream {
     /// Read the fixed run information from the greeting.
     fn run_info(&mut self) -> Value {
         let mut greeting: Value = serde_json::from_str(&self.until(r#"{"greeting""#)).unwrap();
-        greeting["greeting"]["about"].take()
+        greeting["greeting"]["run_info"].take()
     }
 
     /// Its folder.
@@ -293,7 +293,7 @@ fn an_exarchate_with_words_outlives_its_starter_and_is_quit_from_another_window(
     other.post("again");
     other.until("turnip");
     other.send(r#"{"quit":{}}"#);
-    other.until(r#"{"over""#);
+    other.until(r#"{"ended""#);
     other.close();
     assert!(starter.ended());
 }
@@ -501,7 +501,7 @@ fn a_starter_that_stops_reading_holds_up_no_quit_from_another_window() {
     let mut other = Stream::open(&mut home.exarch(&["window", &name(&folder)]));
     other.greeted();
     other.send(r#"{"quit":{}}"#);
-    other.until(r#"{"over""#);
+    other.until(r#"{"ended""#);
     other.close();
     eventually(Duration::from_secs(10), || {
         starter.child.try_wait().unwrap()
@@ -582,7 +582,7 @@ fn an_exarchate_to_which_nothing_was_said_is_not_resumed() {
     starter.post("marmalade");
     starter.until("parsnip");
     starter.send(r#"{"quit":{}}"#);
-    starter.until(r#"{"over""#);
+    starter.until(r#"{"ended""#);
     starter.close();
     assert!(starter.ended());
     let mut killed = Stream::open(home.exarch(&["--serve", "--detach"]).args(FLAGS));
@@ -653,13 +653,14 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     starter.post("marmalade");
     starter.until("parsnip");
     starter.send(
-        r#"{"act":{"number":2,"agent":0,"deed":{"read":{"hatch":{"memory":"amnemon","name":"zweite"}}}}}"#,
+        r#"{"numbered_action":{"number":2,"agent":0,"action":{"context_read":{"open":{"memory":"amnemon","name":"zweite"}}}}}"#,
     );
     starter.until("zweite");
-    starter.send(r#"{"act":{"number":3,"agent":0,"deed":{"rewrite":"close"}}}"#);
+    starter
+        .send(r#"{"numbered_action":{"number":3,"agent":0,"action":{"context_rewrite":"close"}}}"#);
     starter.until(r#""close":{"target":0"#);
     starter.send(r#"{"quit":{}}"#);
-    starter.until(r#"{"over""#);
+    starter.until(r#"{"ended""#);
     starter.close();
     assert!(starter.ended());
     let done = home
@@ -845,7 +846,7 @@ fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
     dissolve(&home, "").unwrap_err();
     assert_eq!(dissolve(&home, "work").as_deref(), Ok(DISSOLVED));
     for mut window in [starter, other] {
-        window.until(r#"{"over""#);
+        window.until(r#"{"ended""#);
     }
     let told = dissolve(&home, &name(&run)).unwrap_err();
     assert!(told.contains("`--resume` restores"), "{told}");

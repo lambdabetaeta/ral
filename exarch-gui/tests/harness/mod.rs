@@ -81,7 +81,7 @@ pub fn scripted(home: &Home) -> (Model, Sender<String>) {
 pub fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":12,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":13,"window":"{window:032x}"}}}}"#)
 }
 
 pub struct Stream {
@@ -157,7 +157,7 @@ impl Stream {
         self.number += 1;
         let number = self.number;
         self.send(&format!(
-            r#"{{"act":{{"number":{number},"agent":0,"deed":{action}}}}}"#
+            r#"{{"numbered_action":{{"number":{number},"agent":0,"action":{action}}}}}"#
         ));
     }
 
@@ -182,7 +182,7 @@ impl Stream {
     pub fn greeted(&mut self) -> PathBuf {
         let greeting = self.until(r#"{"greeting""#);
         let greeting: serde_json::Value = serde_json::from_str(&greeting).unwrap();
-        greeting["greeting"]["about"]["run"]
+        greeting["greeting"]["run_info"]["run"]
             .as_str()
             .unwrap()
             .into()
