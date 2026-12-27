@@ -16,7 +16,7 @@ use crate::shell::runtime::{
     DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
     Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
 };
-use crate::source::{FileId, Source as SourceText};
+use crate::source::{CallSite, FileId, Source as SourceText};
 use crate::typecheck::Unit;
 use std::sync::Arc;
 
@@ -246,7 +246,7 @@ impl Shell {
                     self.session.bindings.renew(top.referenced_names());
                 }
 
-                self.run_built(req, foreground, wall, Some(root), compact, |m, s| {
+                self.run_built(req, foreground, wall, root, compact, |m, s| {
                     crate::shell::evaluator::run_phrases(
                         &top,
                         s.env.clone(),
@@ -278,15 +278,23 @@ impl Shell {
                 req.run.terminal = hook.policy.terminal;
 
                 let label = name.fault_label();
+                // Its origin at 1:1.
+                let script: Arc<str> = req.run.origin.to_string().into();
+                let site = CallSite {
+                    script,
+                    line: 1,
+                    col: 1,
+                };
+                let root = Provenance::resolved(label.clone(), site);
                 let body = move |m: &Mooring, s: &mut Self| {
                     crate::shell::evaluator::apply(&hook.value, args, m, s)
                         .map_err(|brk| brk.map_error(|e| e.with_context(label)))
                 };
                 if hook.policy.aside {
                     return self
-                        .beside(|aside| aside.run_built(req, foreground, wall, None, None, body));
+                        .beside(|aside| aside.run_built(req, foreground, wall, root, None, body));
                 }
-                self.run_built(req, foreground, wall, None, None, body)
+                self.run_built(req, foreground, wall, root, None, body)
             }
         }
     }
@@ -298,11 +306,10 @@ impl Shell {
         req: RunRequest<'_>,
         foreground: ScopeNode,
         wall: Option<Deadline>,
-        root: Option<Provenance>,
+        root: Provenance,
         compact: Option<FileId>,
         body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
     ) -> RunReport {
-        let site = root.unwrap_or_else(|| resolved_base(&req.run));
         let RunRequest {
             run,
             surface,
@@ -347,8 +354,16 @@ impl Shell {
             worker_title: run.worker_title,
             terminal_access: run.terminal,
         };
-        let next = build_run(self, sinks, stdin);
-        let ending = run_framed(&mooring, self, next, &run, wall, site, body);
+        let Streams { stdout, stderr } = sinks.unwrap_or_else(|| Streams {
+            stdout: self.io.stdout.clone(),
+            stderr: self.io.stderr.clone(),
+        });
+        let next = Io {
+            stdin,
+            stdout,
+            stderr,
+        };
+        let ending = run_framed(&mooring, self, next, run.last, wall, root, body);
 
         RunReport::Ran {
             ending,
@@ -399,27 +414,13 @@ impl Drop for IoLoan<'_> {
     }
 }
 
-/// Install `stdin` independently of the output sinks. Inherit shell sinks
-/// when `sinks` is `None`; the [`Mooring`] governs terminal access.
-pub(crate) fn build_run(shell: &Shell, sinks: Option<Streams<Sink>>, stdin: Source) -> Io {
-    let Streams { stdout, stderr } = sinks.unwrap_or_else(|| Streams {
-        stdout: shell.io.stdout.clone(),
-        stderr: shell.io.stderr.clone(),
-    });
-    Io {
-        stdin,
-        stdout,
-        stderr,
-    }
-}
-
 /// Clear signal state, then compile and typecheck `src` against the live
 /// session.
 ///
 /// Return the root's live provenance with its checked program, so evaluation
 /// installs the same file identity. Register before compiling: a nested module
 /// load may register another source before the root's check finishes.
-pub(crate) fn compile_run(
+pub(super) fn compile_run(
     shell: &mut Shell,
     src: &str,
     origin: &crate::source::SourceOrigin,
@@ -458,39 +459,24 @@ pub(crate) fn compile_run(
     Ok((top, root))
 }
 
-/// A run's root register: its origin at 1:1.
-fn resolved_base(run: &Run) -> Provenance {
-    Provenance::resolved(
-        match &run.program {
-            Program::Source(_) | Program::Check(_) => run.origin.to_string(),
-            Program::Hook { name, .. } => name.fault_label(),
-        },
-        crate::source::CallSite {
-            script: run.origin.to_string().into(),
-            line: 1,
-            col: 1,
-        },
-    )
-}
-
 /// Run `body` in the supplied frame and restore the shell afterward.
-pub(crate) fn run_framed(
+fn run_framed(
     mooring: &Mooring,
     shell: &mut Shell,
     next: Io,
-    run: &Run,
+    last: bool,
     wall: Option<Deadline>,
-    site: Provenance,
+    root: Provenance,
     body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
 ) -> End {
-    let boundary = site.span().is_some();
-    let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), site);
+    let boundary = root.span().is_some();
+    let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), root);
     let shell = &mut *guard.shell;
 
     // A trail opened by this run reports the deputy prefixes of the stack it runs under.
     shell.audit_deputy_prefixes();
     let ending = shell.base(&mooring.home, |shell| {
-        let result = if run.last {
+        let result = if last {
             gathered(
                 WorkerGroupOwner::Gather,
                 &mooring.home,
