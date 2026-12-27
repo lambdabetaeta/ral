@@ -204,3 +204,10 @@ fn a_prompt_hooks_styled_text_takes_the_terminals_colour() {
         env.pop();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unfinished_line_is_written_before_a_program_that_follows_it() {
+    let out = ral(&["-c", "let t = audit { printf A }; /bin/echo B"]);
+    assert_eq!((out.status, out.stdout.as_str()), (0, "AB\n"), "{out:?}");
+}

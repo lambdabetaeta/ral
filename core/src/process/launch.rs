@@ -711,6 +711,8 @@ impl Launch {
         scope: &crate::process::Scope,
         land: impl FnOnce(R, Option<GroupHandle>) -> (G, crate::process::TerminalGuard),
     ) -> Result<Spawned<G>, Unstarted> {
+        // std holds an unfinished line of stdout, which the program must not write past.
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         let (mut child, domain, hear) = self.create(step, scope)?;
         let mut unlanded = Unlanded {
             child: &mut child,
