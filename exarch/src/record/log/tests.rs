@@ -892,9 +892,8 @@ fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
         let scanned = tree.replay.context(ROOT).expect("an open root");
         assert_eq!(scanned.rows(), run.context.rows());
         for commit in written {
-            let snapshot = tree.snapshot(commit.agent()).unwrap();
-            let read: Vec<_> = snapshot
-                .records()
+            let read: Vec<_> = tree
+                .records(commit.agent())
                 .unwrap()
                 .map(|row| row.unwrap().locus().clone())
                 .collect();

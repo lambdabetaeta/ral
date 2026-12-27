@@ -117,9 +117,7 @@ fn take_task(helper: &AgentLog) {
 
 fn rows_in(dir: &OwnDir, agent: AgentId) -> Vec<Recorded<Record>> {
     scanned(dir)
-        .snapshot(agent)
-        .unwrap()
-        .records()
+        .records(agent)
         .unwrap()
         .collect::<io::Result<_>>()
         .unwrap()

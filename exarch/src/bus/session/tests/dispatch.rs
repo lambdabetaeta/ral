@@ -387,9 +387,8 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     };
     assert_display(&blocks, &faulted);
     let fold = |tree: &ValidatedTree, id| {
-        let snapshot = tree.snapshot(id).unwrap();
         let mut blocks = Blocks::<()>::default();
-        for record in snapshot.records().unwrap() {
+        for record in tree.records(id).unwrap() {
             drop(blocks.step(&record.unwrap()));
         }
         blocks
@@ -400,10 +399,8 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         .flat_map(Commit::records)
         .map(|r| r.locus().clone())
         .collect::<Vec<_>>();
-    let snapshot = tree.snapshot(live.id()).unwrap();
     assert_eq!(
-        snapshot
-            .records()
+        tree.records(live.id())
             .unwrap()
             .map(|r| r.unwrap().locus().clone())
             .collect::<Vec<_>>(),

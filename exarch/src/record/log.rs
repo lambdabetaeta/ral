@@ -19,7 +19,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 mod raw;
@@ -930,44 +930,6 @@ pub(super) fn write_through(mut file: &File, bytes: &[u8], reaching: usize) -> i
             io::ErrorKind::StorageFull,
             "injected record write failure",
         ))
-    }
-}
-
-/// A fixed certified prefix, projected onto one agent.
-pub(crate) struct Snapshot {
-    file: File,
-    path: PathBuf,
-    agent: AgentId,
-    until: Cursor,
-}
-
-impl Snapshot {
-    pub(crate) fn bounded(file: File, path: PathBuf, agent: AgentId, until: Cursor) -> Self {
-        Self {
-            file,
-            path,
-            agent,
-            until,
-        }
-    }
-
-    pub(crate) fn records(
-        &self,
-    ) -> io::Result<impl Iterator<Item = io::Result<Recorded<Record>>> + use<>> {
-        let agent = self.agent;
-        let lines = read_lines(
-            self.file.try_clone()?,
-            &self.path,
-            Cursor::start(),
-            self.until.end,
-        )?;
-        Ok(lines.flat_map(move |line| match line {
-            Ok(line) => {
-                let rows = line.records().into_iter();
-                rows.filter(|row| row.agent() == agent).map(Ok).collect()
-            }
-            Err(error) => vec![Err(error.into())],
-        }))
     }
 }
 

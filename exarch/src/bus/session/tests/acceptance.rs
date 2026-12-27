@@ -333,10 +333,9 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let prefix = scanned(dir);
     assert!(!prefix.replay.forest().get(child.id()).unwrap().is_open());
     assert!(prefix.replay.context(child.id()).is_none());
-    let snapshot = prefix.snapshot(child.id()).unwrap();
     let mut blocks = Blocks::<()>::new();
     let mut patched = None;
-    for row in snapshot.records().unwrap() {
+    for row in prefix.records(child.id()).unwrap() {
         let row = row.unwrap();
         assert!(!matches!(
             row.value(),
@@ -388,9 +387,8 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
         assert_eq!(run.control(log.id()).model().window(), Some(100));
     }
     let before = scanned(&dir);
-    let snapshot = before.snapshot(log.id()).unwrap();
-    let systems: Vec<_> = snapshot
-        .records()
+    let systems: Vec<_> = before
+        .records(log.id())
         .unwrap()
         .map(|r| r.unwrap().into_value())
         .filter_map(|r| {
@@ -836,9 +834,8 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
 
     let tree = scanned(&live.dir);
     for id in [root, h1, h2, h3, h4, h5, h6, h7, r1, r2] {
-        let snapshot = tree.snapshot(id).unwrap();
-        let read: Vec<_> = snapshot
-            .records()
+        let read: Vec<_> = tree
+            .records(id)
             .unwrap()
             .map(|row| row.unwrap())
             .map(|row| (row.agent(), row.locus().clone()))

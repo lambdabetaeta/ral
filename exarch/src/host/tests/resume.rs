@@ -248,9 +248,7 @@ fn stopped_resume_child() {
 
 fn root_rows(run: &OwnDir) -> Vec<String> {
     let tree = recover::scan(run.open_update(RECORD).unwrap(), run).unwrap();
-    tree.snapshot(AgentId::new(0))
-        .unwrap()
-        .records()
+    tree.records(AgentId::new(0))
         .unwrap()
         .map(|row| format!("{:?}", row.unwrap().value()))
         .collect()

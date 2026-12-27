@@ -11,8 +11,8 @@ use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
-    QuiesceReason, RECORD, RecordedFolder, Replay, Sandbox, ScheduleOrigin, SeedKind, Selected,
-    Sender, ShellLocation, SideRow, Snapshot, Status, Unavailable, notice, quiesce_rows,
+    QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox, ScheduleOrigin,
+    SeedKind, Selected, Sender, ShellLocation, SideRow, Status, Unavailable, notice, quiesce_rows,
     wakeup_text,
 };
 use crate::failure::RecordingStage;
@@ -181,13 +181,20 @@ impl ValidatedTree {
         self.replay.run_dir().path().join(RECORD)
     }
 
-    pub(crate) fn snapshot(&self, agent: AgentId) -> io::Result<Snapshot> {
-        Ok(Snapshot::bounded(
-            self.file.try_clone()?,
-            self.path(),
-            agent,
-            self.replay.written(),
-        ))
+    /// `agent`'s records in the lines that were validated, read again.
+    pub(crate) fn records(
+        &self,
+        agent: AgentId,
+    ) -> io::Result<impl Iterator<Item = io::Result<Recorded<Record>>> + use<>> {
+        let end = self.replay.written().end;
+        let lines = read_lines(self.file.try_clone()?, &self.path(), Cursor::start(), end)?;
+        Ok(lines.flat_map(move |line| match line {
+            Ok(line) => {
+                let rows = line.records().into_iter();
+                rows.filter(|row| row.agent() == agent).map(Ok).collect()
+            }
+            Err(error) => vec![Err(error.into())],
+        }))
     }
 }
 

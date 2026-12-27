@@ -236,9 +236,7 @@ fn record_path(log: &AgentLog) -> PathBuf {
 
 fn records(log: &AgentLog) -> Vec<Record> {
     scanned(log.context().run_dir())
-        .snapshot(log.id())
-        .unwrap()
-        .records()
+        .records(log.id())
         .unwrap()
         .map(|row| row.unwrap().into_value())
         .collect()

@@ -5,7 +5,7 @@ use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
 use crate::app::ManagedRun;
-use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, Snapshot, recover};
+use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, recover};
 use crate::site::{Silent, site};
 use crate::window::{Dial, transcript};
 use ral_core::own::create_named;
@@ -13,21 +13,20 @@ use std::io::{self, Write};
 use std::path::Path;
 
 struct Plain {
-    out: Vec<u8>,
+    text: String,
     above: Above,
 }
 
 impl Plain {
-    fn block(&mut self, block: &Block<BlockState>, agent: AgentSlot) -> io::Result<()> {
+    fn block(&mut self, block: &Block<BlockState>, agent: AgentSlot) {
         let Drawn { rows, spacing, .. } = block.slot().log_rows(block.kind(), agent);
         for row in self.above.collapse(spacing, &rows) {
             for span in &row.clone().into_line().spans {
-                self.out.write_all(span.content.as_bytes())?;
+                self.text.push_str(&span.content);
             }
-            self.out.write_all(b"\n")?;
+            self.text.push('\n');
         }
         self.above = Above::foot(spacing, &rows).unwrap_or(self.above);
-        Ok(())
     }
 }
 
@@ -42,33 +41,35 @@ impl Rendering {
         Self {
             mirror: Mirror::new(AgentSlot::default(), Detail::Summary),
             plain: Plain {
-                out: Vec::new(),
+                text: String::new(),
                 above: Above::Blank,
             },
         }
     }
 
-    fn step(&mut self, record: &Recorded<Record>) -> io::Result<()> {
+    fn step(&mut self, record: &Recorded<Record>) {
         let (_, gone) = self.mirror.step(record);
-        (gone.iter()).try_for_each(|block| self.plain.block(block, self.mirror.agent))
+        for block in &gone {
+            self.plain.block(block, self.mirror.agent);
+        }
     }
 
-    fn finish(self) -> io::Result<Vec<u8>> {
+    fn finish(self) -> String {
         let Self { mirror, mut plain } = self;
         for block in mirror.fold.blocks() {
-            plain.block(block, mirror.agent)?;
+            plain.block(block, mirror.agent);
         }
-        Ok(plain.out)
+        plain.text
     }
 }
 
-/// Whole before it is written: a refused view must not leave a destination behind.
-fn rendered(snapshot: &Snapshot) -> io::Result<Vec<u8>> {
+/// Whole before it is written: a run that cannot be read leaves no destination behind.
+fn rendered(records: impl Iterator<Item = io::Result<Recorded<Record>>>) -> io::Result<String> {
     let mut rendering = Rendering::new();
-    for record in snapshot.records()? {
-        rendering.step(&record?)?;
+    for record in records {
+        rendering.step(&record?);
     }
-    rendering.finish()
+    Ok(rendering.finish())
 }
 
 /// Write `agent`'s transcript through line `line` to `dest`, over a stream of
@@ -76,13 +77,17 @@ fn rendered(snapshot: &Snapshot) -> io::Result<Vec<u8>> {
 pub(super) fn export_to(dial: &Dial<'_>, agent: AgentId, line: u64, dest: &Path) -> io::Result<()> {
     let mut rendering = Rendering::new();
     transcript(dial, agent, line, |commit| {
-        (commit.records().iter()).try_for_each(|record| rendering.step(record))
+        commit
+            .records()
+            .iter()
+            .for_each(|record| rendering.step(record));
+        Ok(())
     })?;
-    write_new(dest, &rendering.finish()?)
+    write_new(dest, &rendering.finish())
 }
 
-fn write_new(dest: &Path, text: &[u8]) -> io::Result<()> {
-    site!(Silent::ExportDestination, create_named(dest))?.write_all(text)
+fn write_new(dest: &Path, text: &str) -> io::Result<()> {
+    site!(Silent::ExportDestination, create_named(dest))?.write_all(text.as_bytes())
 }
 
 /// Export a run, living or not, up to its last whole line. It needs no lock: a
@@ -117,7 +122,7 @@ fn export_standing(
         (id, node.lineage, name)
     });
     let id = select_agent(agent, heads)?;
-    let rendered = rendered(&tree.snapshot(id)?)?;
+    let rendered = rendered(tree.records(id)?)?;
     #[cfg(test)]
     BEFORE_EXPORT_SYNC.with(|before| before.take().map_or(Ok(()), |before| before()))?;
     tree.file.sync_all().map_err(|error| {
@@ -132,7 +137,7 @@ fn export_standing(
     drop(tree);
     match dest {
         Some(path) => write_new(path, &rendered),
-        None => io::stdout().lock().write_all(&rendered),
+        None => io::stdout().lock().write_all(rendered.as_bytes()),
     }
 }
 

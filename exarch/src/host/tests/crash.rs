@@ -28,9 +28,7 @@ fn scan(run: &OwnDir) -> recover::ValidatedTree {
 }
 
 fn records(tree: &recover::ValidatedTree) -> Vec<Record> {
-    tree.snapshot(ROOT)
-        .unwrap()
-        .records()
+    tree.records(ROOT)
         .unwrap()
         .map(|row| row.map(Recorded::into_value).unwrap())
         .collect()
