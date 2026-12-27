@@ -24,7 +24,7 @@ use super::row::Row;
 use super::text::{self, is_blank};
 use crate::card::{self, Card, Change};
 use crate::record::{BlockId, BlockKind, Burst, Event, INVALID_INPUT, Sign};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -33,7 +33,7 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub(super) enum Chrome {
     /// The human's turn, tinted [`super::palette::PROMPT_INK`] and ruled
-    /// full-width by [`lay_rows`].  No band — background is the machine's.
+    /// full-width by [`line::prompt_fence`].  No band — background is the machine's.
     Prompt(String),
     /// The startup wordmark over the session card, one picture.
     Opening(Card),
@@ -293,7 +293,12 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
         let (railed, _) =
             prompt.railed(&BlockKind::Aside, width, AgentSlot::default(), None, UNSAID);
         let rows = trim_blanks(railed, Row::is_blank);
-        let _ = lay_rows(&mut out, rows, width, true, Some(QUEUED_PROMPT_BG));
+        // The fence marks the plane's edge, so no wash is laid under it.
+        out.extend((!rows.is_empty()).then(|| line::prompt_fence(width)));
+        out.extend(
+            rows.into_iter()
+                .map(|row| row.wash(QUEUED_PROMPT_BG, width)),
+        );
     }
 
     if out.len() > max_rows {
@@ -308,34 +313,6 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
         );
     }
     out
-}
-
-/// Lay block-rendered rows onto the screen — the shared last step of the
-/// transcript and the queued-prompt projection.  Every body already rendered
-/// at `width`, so this only fences and washes; it no longer wraps.  With
-/// `prompt` set the fence goes in above the first visible row and outside any
-/// `wash`: a boundary marks the plane's edge rather than lying within it, so a
-/// prompt's rule reads the same committed or queued.
-pub(super) fn lay_rows(
-    out: &mut Vec<Row>,
-    rows: Vec<Row>,
-    width: u16,
-    prompt: bool,
-    wash: Option<Color>,
-) -> usize {
-    let before = out.len();
-    let mut fenced = false;
-    for row in rows {
-        if prompt && !fenced && !row.is_blank() {
-            out.push(line::prompt_fence(width));
-            fenced = true;
-        }
-        out.push(match wash {
-            Some(bg) => row.wash(bg, width),
-            None => row,
-        });
-    }
-    out.len() - before
 }
 
 /// How a block sits against the one above it.
@@ -508,13 +485,13 @@ impl BlockState {
         at: Option<Detail>,
         unfinished: (&str, u32),
     ) -> Drawn {
-        let (mut head, split) = self.railed(kind, width, agent, at, unfinished);
-        let tail = head.split_off(split);
-        let mut rows = Vec::new();
-        let thinking = lay_rows(&mut rows, head, width, false, None);
+        let (mut rows, thinking) = self.railed(kind, width, agent, at, unfinished);
         let shape = Shape::of(kind, &self.note);
-        let prompt = matches!(shape, Shape::Prompt(_));
-        let _ = lay_rows(&mut rows, tail, width, prompt, None);
+        if matches!(shape, Shape::Prompt(_))
+            && let Some(first) = rows.iter().position(|row| !row.is_blank())
+        {
+            rows.insert(first, line::prompt_fence(width));
+        }
         Drawn {
             rows,
             thinking,
