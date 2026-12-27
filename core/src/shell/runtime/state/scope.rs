@@ -32,20 +32,6 @@ impl Shell {
         );
     }
 
-    /// Record a session definition: start or renew a non-baseline lease and,
-    /// when armed, queue a notice if the value meets the shallow-size threshold.
-    pub(crate) fn note_define(&mut self, name: &str, binding: &Binding) {
-        self.session.bindings.note_install(name);
-        if let Some(lease) = self.session.bindings.lease() {
-            let bytes = binding.value.shallow_size() as u64;
-            if bytes >= lease.large_binding_bytes {
-                self.session
-                    .bindings
-                    .queue_large_binding_notice(name.to_string(), bytes);
-            }
-        }
-    }
-
     /// Look up `name` in lexical scope, then the prelude and natives.
     pub fn scope_lookup(&self, name: &str) -> Option<&Value> {
         crate::shell::runtime::lookup(name, &self.env, self.sig())

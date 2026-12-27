@@ -154,15 +154,8 @@ impl Shell {
     /// seed vars — becomes permanently exempt from expiry.  A re-arm discards
     /// the prior ledger and reseals; a host that never arms sees no expiry.
     pub fn arm_binding_lease(&mut self, lease: BindingLease) {
-        let baseline = self.visible_names();
-        self.session.bindings.arm(lease, baseline);
-    }
-
-    /// Every name visible in the scope chain right now.
-    pub(super) fn visible_names(&self) -> Vec<String> {
-        visible(&self.env, self.sig())
-            .map(|(name, _)| name.to_owned())
-            .collect()
+        let baseline = visible(&self.env, self.sig()).map(|(name, _)| name.to_owned());
+        self.session.bindings.arm(lease, baseline.collect());
     }
 
     /// Gather group ownership and terminal authority once, before capture.

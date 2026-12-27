@@ -5,7 +5,7 @@
 
 use crate::data::datum::Datum;
 use crate::shell::concurrency::pins_live_work;
-use crate::shell::runtime::Env;
+use crate::shell::runtime::{Env, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -67,11 +67,11 @@ pub(crate) struct BindingLedger(Option<Armed>);
 
 impl BindingLedger {
     /// Arm with the given exempt names, replacing any prior ledger.
-    pub(crate) fn arm(&mut self, lease: BindingLease, baseline: impl IntoIterator<Item = String>) {
+    pub(crate) fn arm(&mut self, lease: BindingLease, baseline: HashSet<String>) {
         self.0 = Some(Armed {
             lease,
             epoch: 0,
-            baseline: Arc::new(baseline.into_iter().collect()),
+            baseline: Arc::new(baseline),
             last_used: imbl::HashMap::new(),
             large_bindings: Vec::new(),
         });
@@ -100,14 +100,18 @@ impl BindingLedger {
         }
     }
 
-    /// Stamp an install or rebind: baseline names are ignored, a candidate
-    /// gets the current epoch — writing a name is itself interest in it.
-    pub(crate) fn note_install(&mut self, name: &str) {
+    /// Record a session definition: start or renew the lease of a name not in
+    /// the baseline, and queue a notice of any value at the size threshold.
+    pub(crate) fn note_define(&mut self, name: &str, value: &Value) {
         let Some(armed) = &mut self.0 else { return };
-        if armed.baseline.contains(name) {
-            return;
+        if !armed.baseline.contains(name) {
+            armed.last_used.insert(name.to_owned(), armed.epoch);
         }
-        armed.last_used.insert(name.to_string(), armed.epoch);
+        let bytes = value.shallow_size() as u64;
+        if bytes >= armed.lease.large_binding_bytes {
+            let name = name.to_owned();
+            (armed.large_bindings).push(LargeBindingNotice { name, bytes });
+        }
     }
 
     /// Renew existing leases for names in `names`.
@@ -121,37 +125,9 @@ impl BindingLedger {
         }
     }
 
-    /// Names idle past the lease's bound with the epochs each has been idle,
-    /// in sorted name order so a prune pass is deterministic.
-    pub(crate) fn expired(&self) -> Vec<(String, u64)> {
-        let Some(armed) = &self.0 else {
-            return Vec::new();
-        };
-        let mut out: Vec<(String, u64)> = armed
-            .last_used
-            .iter()
-            .filter_map(|(name, last)| {
-                let idle = armed.epoch.saturating_sub(*last);
-                (idle >= armed.lease.idle_calls).then(|| (name.clone(), idle))
-            })
-            .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        out
-    }
-
-    /// The armed lease — read by `Shell::note_define` for its
-    /// large-binding check.
+    /// The armed lease, which a child's image carries.
     pub(crate) fn lease(&self) -> Option<BindingLease> {
         self.0.as_ref().map(|armed| armed.lease)
-    }
-
-    /// Queue one notice for each qualifying install, including rebindings.
-    pub(crate) fn queue_large_binding_notice(&mut self, name: String, bytes: u64) {
-        if let Some(armed) = &mut self.0 {
-            armed
-                .large_bindings
-                .push(LargeBindingNotice { name, bytes });
-        }
     }
 
     pub(crate) fn take_large_binding_notices(&mut self) -> Vec<LargeBindingNotice> {
@@ -167,10 +143,14 @@ impl BindingLedger {
     /// silently. Values reaching `running` or `stopping` handles stay pinned.
     /// Other expired bindings lose both value and scheme.
     pub(crate) fn prune(&mut self, env: &mut Env) -> Vec<Pruned> {
-        let expired = self.expired();
         let Some(armed) = &mut self.0 else {
             return Vec::new();
         };
+        let mut expired: Vec<_> = (armed.last_used.iter())
+            .map(|(name, last)| (name.clone(), armed.epoch.saturating_sub(*last)))
+            .filter(|(_, idle_calls)| *idle_calls >= armed.lease.idle_calls)
+            .collect();
+        expired.sort_unstable();
         let mut pruned = Vec::new();
         for (name, idle_calls) in expired {
             match env.get(&name) {
@@ -374,7 +354,7 @@ mod tests {
             }
             let scheme = Binders::close(|b| Ty::handle(Grade::Var(b.grade()), Ty::unit()));
             shell.set_var("h".into(), Value::handle(handle), scheme);
-            shell.session.bindings.note_install("h");
+            shell.session.bindings.note_define("h", &Value::UNIT);
             for _ in 0..3 {
                 top_level(&mut shell, "return ()").unwrap();
             }

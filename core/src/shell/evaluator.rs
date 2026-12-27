@@ -84,7 +84,7 @@ pub(crate) fn run_phrases(
 impl Ran {
     /// `Define { pattern, comp, schemes }`: the RHS's value is what the pattern
     /// destructures; under `Mode::Session` alone, each landed binding is also
-    /// written to `shell.env`, and [`Shell::note_define`] runs beside it.
+    /// written to `shell.env`, and the binding ledger is told beside it.
     /// All-or-nothing, as [`pattern::destructure`] stages it.  A `Define`'s own
     /// value is `Unit`.
     fn define(
@@ -105,7 +105,7 @@ impl Ran {
                 .map(|(_, scheme)| scheme.clone());
             let binding = Binding { value, scheme };
             if session {
-                shell.note_define(&name, &binding);
+                (shell.session.bindings).note_define(&name, &binding.value);
             }
             self.env.bind(name, binding);
         }

@@ -253,7 +253,7 @@ impl Shell {
         let mut bindings = BindingLedger::default();
         if let Some(lease) = lease {
             let names = visible(&env, &runtime.sig).map(|(name, _)| name.to_owned());
-            bindings.arm(lease, names);
+            bindings.arm(lease, names.collect());
         }
         let anchor = Scope::clone(&root.child());
         let worker_parent = WorkerParent::loose(Scope::clone(&root));

@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 5068104a
 verified_at_date: 2026-12-14
-anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, Shell::note_define, Toplevel::referenced_names, Mentions, pins_live_work, Handle::Withheld, BINDING_IDLE_CALLS, arm_session_ledgers]
+anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, BindingLedger::note_define, Toplevel::referenced_names, Mentions, pins_live_work, Handle::Withheld, BINDING_IDLE_CALLS, arm_session_ledgers]
 ---
 
 # Binding leases
@@ -15,7 +15,7 @@ anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, S
 - Arming seals every name visible at that moment (the prelude, the agent library, host seeds) as *baseline*, permanently exempt. A shadow of a baseline name is itself baseline, so a prune never un-shadows an older meaning. exarch arms in `arm_session_ledgers`, so a rebooted engine reseals.
 - A child built from a marshalled parent arms from the parent's lease and seals every inherited name as baseline; it leases only names it writes itself.
 - A name only the signature Σ answers (a native, an unshadowed prelude function) is never a ρ entry, so it is never a candidate.
-- `Shell::note_define` is the one stamp, called for each name a top-level `let`, pattern or recursive group installs under `Mode::Session`. Bindings inside blocks, lambdas and `use` bodies are not session names.
+- `BindingLedger::note_define` is the one stamp, called for each name a top-level `let`, pattern or recursive group installs under `Mode::Session`. Bindings inside blocks, lambdas and `use` bodies are not session names.
 - A name a host binds directly (`set_var`, a host verb) was written by no session-mode `let`: it belongs to the host and is never leased.
 
 ## The clock and use
