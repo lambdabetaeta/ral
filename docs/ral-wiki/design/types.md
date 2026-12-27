@@ -15,10 +15,8 @@
 
 ## Grades
 
-- `F` carries a producer grade `ε ∈ {p, w}` or a grade variable. `F^p A` produces a value; `F^w Unit` is a *command*, whose value is its output.
-- A grade says how a result is produced, not whether anything is written, so it is a producer kind and not an effect: there is no effect algebra on grades ([[related/call-by-push-value|call-by-push-value]]).
-- Output pairs only with `Unit` ([[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]).
-- Where grades come from, how a binding fixes one, and how types print are in [[design/capture|capture]].
+- `F` carries a producer grade `ε ∈ {p, w}` or a grade variable. `F^p A` produces a value; `F^w Unit` is a *command*: it returns `()`, and a binding takes its output instead.
+- What a grade means, where grades come from, how a binding fixes one, and how types print are in [[design/capture|capture]]; that output pairs only with `Unit` is [[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]; why `F ()` alone would not do is [[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]].
 
 ## Kinds
 

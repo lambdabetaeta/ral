@@ -367,6 +367,7 @@ Chronological within a topic.
 - [[decisions/261111_a-guard-acquires|a-guard-acquires]] — `guard ACQUIRE BODY RELEASE` owns acquisition and release as one shielded extent; release observes the body's ending but cannot consume it.
 - [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] — Type inference is one syntax-directed pass over a ranked first-order union-find graph, with binding modes and call splits chosen eagerly.
 - [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]] — A runtime value is evaluated semantic data where only thunks carry an environment, a builtin is a bare descriptor, and the CEK machine steps ⟨M, ρ | K⟩, delivering every value and failure to K at once.
+- [[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]] — A command and a computation that returns `()` both return `()`, yet a `let` binds them differently, so a grade on `F` tells them apart.
 
 ### Core and hosting
 

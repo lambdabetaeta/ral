@@ -7,7 +7,7 @@
 A *grade* says how a computation produces its result, not whether it writes.
 
 - `F^p A` produces a value; `F^w Unit` is a command and produces output. Unit is written `()` in programs.
-- **`F^w A ⇒ A = Unit`.** Each grade is paired with one value type, and `w` is introduced only at `Unit` ([[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]).
+- **`F^w A ⇒ A = Unit`** ([[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]). A scheme pairs each grade variable with one payload type. The grade is needed all the same: a command and `return ()` both return `()`, and a `let` binds them differently ([[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]]).
 - A sequence takes its tail's type, not a combination of its effects: `{ echo pre; return $[5] }` returns an integer while writing `pre`.
 - There is no grade multiplication and no order on grades: they are producer kinds, not an effect monoid ([[related/call-by-push-value|call-by-push-value]]).
 

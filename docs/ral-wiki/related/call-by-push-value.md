@@ -17,7 +17,7 @@ against: [design/cbpv, design/capture, design/pipelines]
 
 ## Divergences
 
-- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged. Its coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]); a function-typed right-hand side instead suspends its function tail at the binding, so `to` takes only producers ([[internals/type-inference|type-inference]]).
+- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged; why a plain `F Unit` would not do for commands is [[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]]. Its coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]); a function-typed right-hand side instead suspends its function tail at the binding, so `to` takes only producers ([[internals/type-inference|type-inference]]).
 - **The pipe is outside the calculus.** CBPV composes computations by sequencing and application only. `|` is an added combinator whose static rule says only that a stage feeds the next by writing; its content, connecting stdout to stdin, is operational ([[design/pipelines|pipelines]]). It is where ral is a shell rather than a λ-calculus.
 - **No computation products.** Computation types are `F A` and `A → C`; Levy's `Πᵢ Bᵢ` is absent, and a record of thunks, a value product of `U`s, serves in its place.
 - **The effect interface is fixed.** Levy's calculus is effect-agnostic; ral pins one operation signature, external-command execution ([[design/exec|exec]]), the Plotkin–Power layer over CBPV ([[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).
@@ -26,7 +26,7 @@ against: [design/cbpv, design/capture, design/pipelines]
 
 McDermott's CBPVE annotates the returner `F_e A` with a grade `e` from an **ordered monoid** `(E, ≤, 1, ·)`: `1` is no effect, `d·e` is running `d` then `e`, and `d ≤ e` means `e` is more permissive. ral's grade has none of the three:
 
-- **No `1`.** The grade says whether a computation's result is its output, not whether it writes: `echo pre; return 5` has type `F^ν Int` for a fresh ν. What a computation may do to the world is the grant's business, never its type.
+- **No `1`.** The grade says whether a computation's result is its output, not whether it writes: `echo pre; return $[5]` has type `F^ν Int` for a fresh ν. What a computation may do to the world is the grant's business, never its type.
 - **No `·`.** A sequence takes its tail's type. A union grade would need a least upper bound at every `;` and would reopen "value or output?" for `F^w Int`.
 - **No `≤`.** A grade variable binds only `p` or `w`, and arms meet by unification. A free unit producer unifies as a command; a `let`-fixed `p` producer does not.
 - **The bind applies no grade action.** CBPVE's `Γ ⊢ M to x.N : ⟨⟨d⟩⟩C` acts on the continuation's type so that the operand's behaviour survives a function-shaped tail. ral's bind returns `N`'s type untouched: a `p` operand's value is bound, a `w` operand's output captured.

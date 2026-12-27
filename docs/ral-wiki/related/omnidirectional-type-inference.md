@@ -29,7 +29,7 @@ Two local coercion sites do not pay for a second elaboration phase and a deferre
 
 ## The accepted boundary
 
-- **Left-to-right sensitivity on an unconstrained parameter.** A binding or a call decides from what precedes it, never from a later use. Checking through tail positions narrows the gap the paper's §5 closes by propagation: each arm of a join meets the target the context and earlier arms shaped, so a `let` in a later arm sees an earlier arm's `Command`. A refusal cites the committing `let`.
+- **Left-to-right sensitivity on an unconstrained parameter.** A binding or a call decides from what precedes it, never from a later use. Checking through tail positions narrows the gap the paper's §5 closes by propagation: each arm of a join meets the target the context and earlier arms shaped, so a `let` in a later arm sees an earlier arm's `Command`. A refusal cites the committing `let`. How many of a sample of functions depend on order, with grades and without, is counted in [[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]].
 - **No instance-to-definition back-propagation.** A definition has one closed body and runs eagerly in a session, so partial schemes and incremental instantiation have nothing to refine.
 
 Cite: O'Brien, Rémy and Scherer, *Omnidirectional type inference for ML: principality any way*, 2025, [arXiv:2511.10343](https://arxiv.org/abs/2511.10343).
