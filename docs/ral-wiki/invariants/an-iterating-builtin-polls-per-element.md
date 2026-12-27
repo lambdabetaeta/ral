@@ -11,7 +11,7 @@
 ## Where
 
 - `core/src/shell/builtins/collections.rs`: `builtin_fold_lines` polls before each line; `builtin_range` polls every `INTERRUPT_POLL_CHUNK` steps. Pinned by `fold_lines_polls_cancellation_between_lines` and `range_polls_past_a_chunk_and_not_before`.
-- `Stack::eval` (`core/src/shell/evaluator/machine.rs`) and `run_native` (`core/src/shell/evaluator/call.rs`). `an_application_polls_cancellation` pins both under a pending stop; `map_polls_cancellation_between_elements` raises the stop in the first callback.
+- `Stack::eval` (`core/src/shell/evaluator/machine.rs`) and `BuiltinEntry::run` (`core/src/builtin.rs`). `an_application_polls_cancellation` pins both under a pending stop; `map_polls_cancellation_between_elements` raises the stop in the first callback.
 
 ## See also
 

@@ -321,7 +321,7 @@ fn run_boundary(
     if argv.len() != entry.decl.fixed_arity() {
         return Err(wrong_arity(entry, argv.len()));
     }
-    super::call::run_native(entry, argv, site, span, mooring, shell)
+    entry.run(argv, site, span, mooring, shell)
 }
 
 fn wrong_arity(entry: &BuiltinEntry, got: usize) -> Break {
@@ -354,22 +354,12 @@ fn render_handler_args(name: Option<&str>, argv: &[Value]) -> Vec<Value> {
     name.map(Value::string).into_iter().chain([list]).collect()
 }
 
-/// Room for frames, handed out only after the stack cap check.
-struct Slot<'a, 'm> {
-    stk: &'a mut Stack<'m>,
-    count: usize,
-}
+/// Room for one frame, handed out only after the stack cap check.
+struct Slot<'a, 'm>(&'a mut Stack<'m>);
 
 impl Slot<'_, '_> {
     fn push(self, frame: Frame) {
-        self.extend(std::iter::once(frame));
-    }
-
-    fn extend(self, frames: impl ExactSizeIterator<Item = Frame>) {
-        assert_eq!(frames.len(), self.count, "push must match its reservation");
-        for frame in frames {
-            self.stk.push_frame(frame);
-        }
+        self.0.push_frame(frame);
     }
 }
 
@@ -401,22 +391,17 @@ impl<'m> Stack<'m> {
     }
 
     fn reserve(&mut self, shell: &Shell) -> Settled<Slot<'_, 'm>> {
-        self.reserve_n(1, shell)
-    }
-
-    fn reserve_n(&mut self, count: usize, shell: &Shell) -> Settled<Slot<'_, 'm>> {
-        self.room(count, shell)?;
-        Ok(Slot { stk: self, count })
+        self.room(1, shell)?;
+        Ok(Slot(self))
     }
 
     /// One `Arg` frame per argument, the first on top, where the head's
     /// first λ meets it.
     fn push_args(&mut self, args: Vec<Value>, span: Option<Span>, shell: &Shell) -> Settled<()> {
-        self.reserve_n(args.len(), shell)?.extend(
-            args.into_iter()
-                .rev()
-                .map(|value| Frame::Arg { value, span }),
-        );
+        self.room(args.len(), shell)?;
+        for value in args.into_iter().rev() {
+            self.push_frame(Frame::Arg { value, span });
+        }
         Ok(())
     }
 
@@ -519,13 +504,10 @@ impl<'m> Stack<'m> {
             args.push(value);
             last = arg_span;
         }
-        self.run_native(&entry, &args, last, shell)
+        let site = or_call_site(last, shell);
+        entry
+            .run(&args, None, site, self.mooring, shell)
             .map(ControlFlow::Break)
-    }
-
-    fn enter_value(&mut self, f: &Value, args: Vec<Value>, shell: &mut Shell) -> Settled<Flow> {
-        let target = target(f)?;
-        self.enter(target, args, &FrameName::Static("apply"), None, shell)
     }
 
     /// A frame's rule calling `block` on `args` as the call `name`.
@@ -556,23 +538,6 @@ impl<'m> Stack<'m> {
         let prev = shell.shield(mooring.cleanup_grace);
         slot.push(Frame::Cleanup { outcome, prev });
         self.call_block(release, vec![resource, ending], "guard", span, shell)
-    }
-
-    fn run_native(
-        &self,
-        entry: &BuiltinEntry,
-        args: &[Value],
-        span: Option<Span>,
-        shell: &mut Shell,
-    ) -> Settled<Value> {
-        super::call::run_native(
-            entry,
-            args,
-            None,
-            or_call_site(span, shell),
-            self.mooring,
-            shell,
-        )
     }
 
     /// `push_redirect(redirs)`: nothing when empty, else install and push
@@ -910,9 +875,7 @@ impl<'m> Stack<'m> {
                 check_base_argv(&entry.decl, &argv)?;
                 self.push_redirect(&redirs, span, shell)?;
                 // Argv builtins receive the original values.
-                ControlFlow::Break(super::call::run_native(
-                    &entry, &argv, None, span, mooring, shell,
-                )?)
+                ControlFlow::Break(entry.run(&argv, None, span, mooring, shell)?)
             }
             Resolution::External => {
                 let command = Command::judge(exec, mooring, shell)?;
@@ -1194,7 +1157,7 @@ fn spawn(title: Option<&str>, body: Value, mooring: &Mooring, shell: &mut Shell)
         mooring,
         shell,
         Birth::Spawn { title },
-        move |mooring, child| apply_owned(body, Vec::new(), mooring, child),
+        move |mooring, child| apply(body, Vec::new(), mooring, child),
     )?;
     Ok(Value::handle(handle))
 }
@@ -1214,39 +1177,22 @@ pub(crate) fn evaluate(
     .run(shell)
 }
 
-/// Run what entering a closed value left: an answer needs no machine.
-fn run_entered(entered: Settled<Flow>, stk: Stack<'_>, shell: &mut Shell) -> Settled<Value> {
-    match entered? {
-        ControlFlow::Break(v) => Ok(v),
-        ControlFlow::Continue((comp, env)) => Machine { comp, env, stk }.run(shell),
-    }
-}
-
 /// Force a closed value on its arguments; a host supplies all of them. A
-/// saturated builtin runs without a machine.
+/// saturated builtin runs without a machine. `f` drops before the machine
+/// runs, and its captured environment with it.
 pub(crate) fn apply(
-    f: &Value,
-    args: Vec<Value>,
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<Value> {
-    let mut stk = Stack::new(mooring);
-    let entered = stk.enter_value(f, args, shell);
-    run_entered(entered, stk, shell)
-}
-
-/// Like [`apply`], consuming `f` so its captured environment drops before the
-/// machine runs.
-pub(crate) fn apply_owned(
     f: Value,
     args: Vec<Value>,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let mut stk = Stack::new(mooring);
-    let entered = stk.enter_value(&f, args, shell);
+    let target = target(&f)?;
     drop(f);
-    run_entered(entered, stk, shell)
+    let mut stk = Stack::new(mooring);
+    match stk.enter(target, args, &FrameName::Static("apply"), None, shell)? {
+        ControlFlow::Break(v) => Ok(v),
+        ControlFlow::Continue((comp, env)) => Machine { comp, env, stk }.run(shell),
+    }
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -1489,7 +1435,7 @@ mod tests {
         let ones = |n| vec![Value::int(1); n];
         for f in [&block, &nth] {
             for supplied in 0..2 {
-                let failure = error(apply(f, ones(supplied), &mooring, &mut shell));
+                let failure = error(apply(f.clone(), ones(supplied), &mooring, &mut shell));
                 assert_eq!(
                     failure.reason,
                     unapplied_function().reason,
@@ -1498,10 +1444,10 @@ mod tests {
             }
         }
         assert_eq!(
-            apply(&block, ones(2), &mooring, &mut shell).unwrap(),
+            apply(block.clone(), ones(2), &mooring, &mut shell).unwrap(),
             Value::int(2)
         );
-        let over = error(apply(&nth, ones(3), &mooring, &mut shell));
+        let over = error(apply(nth.clone(), ones(3), &mooring, &mut shell));
         assert!(
             matches!(over.reason, Reason::Invalid(f) if matches!(f.detail.cause, InvalidCause::Arity { .. }))
         );
@@ -1509,10 +1455,10 @@ mod tests {
         shell.local.machine_depth = NESTED_MACHINE_LIMIT;
         let args = vec![Value::int(0), Value::list(ones(1))];
         assert_eq!(
-            apply(&nth, args, &mooring, &mut shell).unwrap(),
+            apply(nth, args, &mooring, &mut shell).unwrap(),
             Value::int(1)
         );
-        let refused = error(apply(&block, ones(2), &mooring, &mut shell));
+        let refused = error(apply(block, ones(2), &mooring, &mut shell));
         assert_eq!(
             refused.reason,
             depth(DepthKind::NativeReentry, NESTED_MACHINE_LIMIT)
@@ -1777,7 +1723,7 @@ mod tests {
             |_| thunk(fun(thunk(pure(Ty::int())), pure(Ty::int()))),
             "test-only: force a callback on the host stack",
             crate::builtin::BuiltinBody::Static(|args, mooring, shell| {
-                apply(&args[0], vec![], mooring, shell)
+                apply(args[0].clone(), vec![], mooring, shell)
             }),
         )];
         on_a_small_stack(|| {
@@ -1853,7 +1799,7 @@ mod tests {
         shell.scope = Scope::clone(&mooring.home);
         mooring.home.cancel(CancelCause::Interrupted);
         for f in [block, native] {
-            let stopped = apply(&f, vec![Value::EMPTY_LIST], &mooring, &mut shell);
+            let stopped = apply(f.clone(), vec![Value::EMPTY_LIST], &mooring, &mut shell);
             assert_eq!(stopped.expect_err("a pending stop").code(), 130, "{f}");
         }
     }
@@ -1916,7 +1862,7 @@ mod tests {
         let mooring = Mooring::adrift();
         shell.scope = Scope::clone(&mooring.home);
         let lists = Value::list(vec![Value::EMPTY_LIST; 2]);
-        let stopped = apply(&map, vec![callback, lists], &mooring, &mut shell);
+        let stopped = apply(map, vec![callback, lists], &mooring, &mut shell);
         assert_eq!(stopped.expect_err("a stop").code(), 130);
     }
 }

@@ -22,6 +22,5 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 - `evaluator/assemble.rs` — `eval_list` (direct `cons` on `[head, ...$tail]`, `snoc`/`concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left to right, a later entry replaces an earlier).
 - `evaluator/pattern.rs` — `destructure` stages every binding of a `Pattern` before `bind` installs any.
 - `evaluator/scope.rs` — `WithinScope::parse` and `enter`, and the `WithinUndo` that `Frame::Within` applies on exit.
-- `evaluator/call.rs` — `run_native` runs a builtin body inside `BuiltinEntry::framed`; the body may re-enter the machine; `BuiltinEntry::run` is its public form for hosts.
 
 Evaluated runtime values and the shell the machine mutates are in [[map/core/shell-state|shell-state]]; compiler IR is [[map/core/ir|ir]]; builtin bodies are [[map/core/builtins|builtins]]; the typed input is [[map/core/typecheck|typecheck]]. Errors carry their site per [[decisions/261105_the-error-record|the-error-record]].

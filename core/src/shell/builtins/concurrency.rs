@@ -35,7 +35,7 @@ pub(super) fn builtin_watch(
         mooring,
         shell,
         Birth::Watch { label },
-        move |mooring, child| machine::apply_owned(body, Vec::new(), mooring, child),
+        move |mooring, child| machine::apply(body, Vec::new(), mooring, child),
     )?))
 }
 

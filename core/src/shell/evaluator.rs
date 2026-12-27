@@ -2,7 +2,6 @@
 //! verb (`run_phrases`) that threads a session or a `use` body over it.
 
 pub(crate) mod assemble;
-pub(crate) mod call;
 pub(crate) mod expr;
 pub(crate) mod machine;
 pub(crate) mod pattern;
@@ -131,7 +130,7 @@ pub fn apply(
     shell: &mut Shell,
 ) -> Settled<Value> {
     match val.view() {
-        View::Thunk { .. } | View::Builtin(_) => machine::apply(val, args, mooring, shell),
+        View::Thunk { .. } | View::Builtin(_) => machine::apply(val.clone(), args, mooring, shell),
         _ => Err(val.expected("call", ValueShape::Block).into()),
     }
 }

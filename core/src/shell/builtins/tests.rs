@@ -84,7 +84,7 @@ fn every_builtin_returns_an_inhabitant_of_its_return_type() {
         let Some(args) = args.filter(|_| !RESOURCE_BACKED.contains(&name)) else {
             continue;
         };
-        match entry.run(&args, &Mooring::adrift(), &mut shell) {
+        match entry.run(&args, None, None, &Mooring::adrift(), &mut shell) {
             Ok(result) => assert!(
                 inhabits(&result, scheme, ret),
                 "`{name}` on {args:?} returned {result:?}, not a {:?}",

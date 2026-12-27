@@ -139,14 +139,14 @@ returned(Arg(w), v, K; σ) → deliver(Err(not-a-function), K; σ)
   supply every argument: nothing lies beneath to supply the rest.
 - **No rule pops a frame inside its `at_site` bracket.** A rule closes, checks,
   installs and pushes there; `enter` and `resume` run after it returns, so no
-  bracket consumes K. A native runs in its own frame (`BuiltinEntry::framed`),
+  bracket consumes K. A native runs in its own frame (`BuiltinEntry::run`),
   at the span of the last argument it takes from K, or at the call's when it takes
   none.
 - Boundary builtins run saturated with the checker's `Site`; inference expands
   partial boundaries over `Exec`.
 - A `Thunk` and a `Builtin` both print `<block>` and carry type name `Block`. A builtin is marshalled as its name alone
   ([[map/core/transport|transport]]).
-- `run_native` may write, fail, escape or apply a callback in a nested machine;
+- A native may write, fail, escape or apply a callback in a nested machine;
   its break is located at the builtin call.
 - A returned thunk is data, which no rule forces: where a call's arguments go on
   into one, the checker has written `M to h. (force h) V`. `M to x. N`
@@ -356,7 +356,7 @@ continuation.**
   `Unmask` and its arguments together, before the redirect opens a file. Pinned by `stack_cap_refuses_and_leaves_stdout_untouched` and
   `a_call_with_no_room_for_its_frames_leaves_its_redirect_unopened`.
 - **The loop polls once before each computation** (`Stack::eval`), whatever its
-  form; a λ only binds, and its body polls. `run_native` polls once more before a
+  form; a λ only binds, and its body polls. `BuiltinEntry::run` polls once more before a
   builtin's body, which a frame or a host may enter with no computation before
   it, and which a redirect that waited to open precedes. So no rule, and no
   redirect, acts under a stop that was in force before it

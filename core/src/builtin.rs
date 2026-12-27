@@ -43,9 +43,6 @@ impl fmt::Debug for BuiltinBody {
     }
 }
 
-/// Proof that [`BuiltinEntry::framed`] is active for [`BuiltinEntry::call_body`].
-pub(crate) struct Frame(());
-
 /// A builtin command binding: its declaration, which the checker reads, and
 /// the body only the runtime runs.
 #[derive(Clone)]
@@ -111,27 +108,27 @@ impl BuiltinEntry {
         self
     }
 
-    /// Run `f` in this entry's call frame, which only names a failure: a
-    /// builtin application is not an observation.
-    pub(crate) fn framed(
+    /// Run the body in a fresh call frame, which only names a failure: a
+    /// builtin application is not an observation. A poll comes first: a frame
+    /// or a host may call it, or its redirect have waited to open, since the
+    /// last.
+    pub(crate) fn run(
         &self,
+        args: &[Value],
+        site: Option<&Site>,
         span: Option<crate::source::Span>,
+        mooring: &Mooring,
         shell: &mut Shell,
-        f: impl FnOnce(&mut Shell, &Frame) -> Settled<Value>,
     ) -> Settled<Value> {
         shell.at_site(self.decl.name.clone(), span, |shell| {
-            f(shell, &Frame(())).map_err(|b| b.locate(&self.decl.name, span, shell))
+            (shell.poll())
+                .and_then(|()| self.call_body(args, site, mooring, shell))
+                .map_err(|b| b.locate(&self.decl.name, span, shell))
         })
     }
 
-    /// Invoke the body — reachable only with a proof that a [`Self::framed`]
-    /// frame is already open around it.
-    ///
-    /// # Errors
-    /// Propagates a `Break` raised by the body.
-    pub(crate) fn call_body(
+    fn call_body(
         &self,
-        _frame: &Frame,
         args: &[Value],
         site: Option<&Site>,
         mooring: &Mooring,
@@ -295,7 +292,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         let entry = &BOUNDARY_BUILTINS[0];
         let Err(crate::shell::runtime::Break::Error(error)) =
-            entry.run(&[], &Mooring::adrift(), &mut shell)
+            entry.run(&[], None, None, &Mooring::adrift(), &mut shell)
         else {
             panic!("boundary refusal")
         };
