@@ -191,6 +191,22 @@ impl Outcome {
             .collect()
     }
 
+    fn logged(&self, word: &str) -> bool {
+        (self.log.lines()).any(|line| {
+            line.contains("\"posted\"") && line.contains(&format!("\"text\":\"{word}\""))
+        })
+    }
+
+    /// `word` waits in the log, to be read when that is opened again, or came back, and not both.
+    fn waits_or_is_back(&self, word: &str) {
+        let back = if self.logged(word) {
+            vec![]
+        } else {
+            vec![json!([word])]
+        };
+        assert_eq!(self.backs(), back, "{:?}\n{}", self.updates, self.log);
+    }
+
     fn backs(&self) -> Vec<Value> {
         (self.of("back").iter())
             .map(|b| b["texts"].clone())
@@ -778,7 +794,7 @@ fn a_change_that_a_machine_cannot_confirm_ends_the_conversation_and_says_so() {
         json!(false)
     );
     assert!(out.says("still within its reach"), "{:?}", out.updates);
-    assert_eq!(out.backs(), [json!(["after"])]);
+    out.waits_or_is_back("after");
     assert_eq!(out.end, End::Failed);
 }
 
@@ -879,6 +895,34 @@ fn words_on_their_way_back_come_before_the_end() {
     assert_eq!(out.of("queue").last().unwrap()["messages"], json!([]));
 }
 
+/// Else it would be in the composer, and with the agent too once the conversation is reopened.
+#[test]
+fn a_message_that_waits_as_the_conversation_is_ended_stays_in_the_log() {
+    let (first, go) = gated("one");
+    let (mut word, mut go) = (Some(send("x")), Some(go));
+    let out = play(Script::new().then(first)).asking([send("go")]).run(
+        "attend-end-queued",
+        |update, page| {
+            match update["type"].as_str().unwrap() {
+                "job_began" => word.take().into_iter().for_each(|x| ask(page, x)),
+                "queue" if update["messages"] == json!(["x"]) => {
+                    ask(page, Request::End);
+                    let go = go.take();
+                    // Once the end has been told: the model answers nothing before.
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(500));
+                        drop(go);
+                    });
+                }
+                _ => {}
+            }
+        },
+    );
+    assert_eq!(out.end, End::ByUser);
+    assert!(out.log.contains("\"text\":\"x\"") && !out.log.contains("\"withdrawn\""));
+    assert_eq!(out.backs(), Vec::<Value>::new());
+}
+
 #[test]
 fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were() {
     let extra = workshop("attend-panic-extra");
@@ -889,7 +933,7 @@ fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were
     let folders = out.of("folders");
     let left = folders.last().unwrap()["folders"].as_array().unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(out.backs(), [json!(["after"])]);
+    out.waits_or_is_back("after");
     assert_eq!(out.end, End::Failed);
 }
 
@@ -927,7 +971,8 @@ fn a_job_whose_settlement_is_not_certified_is_not_done_and_says_so() {
     assert_eq!(out.end, End::Failed);
 }
 
-/// The sync that fails is the withdrawal's or one before it, and then nothing was taken back.
+/// The sync that fails is the withdrawal's or one before it, and then nothing was taken back: "x"
+/// comes back only if its own line is not certified either.
 #[test]
 fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() {
     let (to, breaker) = mpsc::channel::<Box<dyn Fn() + Send>>();
@@ -949,9 +994,15 @@ fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() 
     if out.read("x") && out.says(r#""type":"human","text":"x""#) {
         return;
     }
-    assert_eq!(out.backs(), [json!(["x"])], "{:?}", out.updates);
-    let unsure = (out.whys().iter()).any(|why| why.contains("cannot be confirmed"));
-    assert_eq!(unsure, out.log.contains("\"withdrawn\""), "{}", out.log);
+    if out.backs().is_empty() {
+        assert!(!out.log.contains("\"withdrawn\""), "{}", out.log);
+        out.waits_or_is_back("x");
+    } else {
+        assert_eq!(out.backs(), [json!(["x"])], "{:?}", out.updates);
+        // One that was refused is sure.
+        let unsure = (out.whys().iter()).any(|why| why.contains("cannot be confirmed"));
+        assert_eq!(unsure, out.logged("x"), "{}", out.log);
+    }
     assert_eq!(out.end, End::Failed);
 }
 

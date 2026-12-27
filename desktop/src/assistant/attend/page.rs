@@ -563,20 +563,23 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    /// Drop the window, and give back what still waits. If it was not `heard_out`, the agent may
-    /// have read any of it. What was taken back and never certified goes last, so that it stands
-    /// first in the composer.
+    /// Drop the window, and give back what no certified line bears; the rest is read when the
+    /// conversation is opened again. If it was not `heard_out`, the agent may have read any of it.
+    /// What was taken back and never certified goes last, so that it stands first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {
-        let mut waiting = self.waiting();
-        self.held.clear();
-        let mut unsure = match mem::replace(&mut self.run, Run::Ended) {
-            Run::Drawing(live, _) | Run::Live(live) => live.window.into_uncertified(),
-            Run::Starting(_) | Run::Ended => Vec::new(),
+        let (mut unread, mut unsure) = match mem::replace(&mut self.run, Run::Ended) {
+            Run::Drawing(live, _) | Run::Live(live) => live.window.into_unlogged(ROOT),
+            Run::Starting(_) | Run::Ended => Default::default(),
         };
+        unread.extend(
+            mem::take(&mut self.held)
+                .into_iter()
+                .filter_map(Request::into_words),
+        );
         if !heard_out {
-            unsure.append(&mut waiting);
+            unsure.append(&mut unread);
         }
-        self.back(waiting, None);
+        self.back(unread, None);
         let why = (!unsure.is_empty()).then_some(UNSURE);
         self.back(unsure, why);
         self.show_queue();

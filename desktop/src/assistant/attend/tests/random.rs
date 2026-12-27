@@ -176,16 +176,16 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
             .all(|two| two[0] == "job_began" && two.get(1) != Some(&"job_began"));
         assert!(settled, "a job began before the last was settled: {why}");
         let mut times = BTreeMap::from_iter((1..=said.unwrap()).map(|word| (word, 0)));
-        for word in read.into_iter().chain(back) {
+        for word in read.iter().copied().chain(back) {
             *times.get_mut(&word).unwrap() += 1;
         }
-        // Read the remaining queue from the run log after leaving. Recall withdraws it all.
-        if leaves {
-            let lines: Vec<_> = out.log.lines().collect();
-            let taken = |line: &&str| line.contains("\"withdrawn\":{");
-            let since = lines.iter().rposition(taken).map_or(0, |at| at + 1);
-            for word in words(&lines[since..].join("\n"), &["posted"]) {
-                let _ = times.entry(word).and_modify(|times| *times = 1.max(*times));
+        // What waits in the log is read when that is opened again. Recall withdraws it all.
+        let lines: Vec<_> = out.log.lines().collect();
+        let taken = |line: &&str| line.contains("\"withdrawn\":{");
+        let since = lines.iter().rposition(taken).map_or(0, |at| at + 1);
+        for word in words(&lines[since..].join("\n"), &["posted"]) {
+            if !read.contains(&word) {
+                *times.get_mut(&word).unwrap() += 1;
             }
         }
         assert!(

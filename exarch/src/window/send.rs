@@ -74,9 +74,14 @@ impl ActionSender {
         }
     }
 
+    /// Whether this window sent `post` to `agent`.
+    pub(super) fn posted(&self, agent: AgentId, post: PostId) -> bool {
+        self.posted.contains(&(agent, post))
+    }
+
     /// Whether `commit` takes up a post that this window sent.
     pub(super) fn asked(&self, commit: &Commit) -> bool {
-        let ours = |&post: &PostId| self.posted.contains(&(commit.agent(), post));
+        let ours = |&post: &PostId| self.posted(commit.agent(), post);
         (commit.records().iter()).any(|row| {
             matches!(row.value(), Record::Control(Control::Taken { posts })
                 if posts.iter().any(ours))
@@ -180,9 +185,7 @@ impl ActionSender {
             return;
         }
         let lost = asked.is_none();
-        let back = |id| {
-            (closed || withdrawn.contains(&id)) && (!lost || self.posted.contains(&(agent, id)))
-        };
+        let back = |id| (closed || withdrawn.contains(&id)) && (!lost || self.posted(agent, id));
         let pending = (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
         let texts: Vec<_> = grouped(pending)
             .filter(|run| matches!(run.first.1.sender, Sender::Human))

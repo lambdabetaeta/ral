@@ -459,10 +459,19 @@ impl Window {
         }
     }
 
-    /// Of a window whose run is over: words taken back by a line that was never certified.
+    /// Of a window that hears no more, its own prompts for `agent` that may not be in the log for
+    /// good: those that it saw no line bear, and those that a line not certified bears or took back.
     #[must_use]
-    pub fn into_uncertified(mut self) -> Vec<String> {
-        self.actions.uncertified()
+    pub fn into_unlogged(mut self, agent: AgentId) -> (Vec<String>, Vec<String>) {
+        let unborne = self
+            .actions
+            .on_their_way(agent)
+            .map(str::to_owned)
+            .collect();
+        let mut unsure = self.actions.uncertified();
+        let uncertified = |post| self.actions.posted(agent, post) && !self.certified(post.get());
+        unsure.extend(self.log.recallable_of(agent, uncertified));
+        (unborne, unsure)
     }
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
