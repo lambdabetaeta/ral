@@ -664,7 +664,7 @@ mod tests {
         Image::of(&admitted(program))
     }
 
-    use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Rule};
+    use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, FsOp, Rule};
     use crate::authority::sandbox::ExecProjection;
     use crate::{
         authority::policy::{FsAllow, GrantPath},
@@ -687,7 +687,7 @@ mod tests {
             fs: FsProjection::Restricted(FsLists {
                 read: vec![prefix("/tmp")],
                 write: vec![prefix("/tmp")],
-                deny: vec![excluding("/etc")],
+                deny: vec![(FsOp::Read, excluding("/etc"))],
                 ..FsLists::default()
             }),
             ..SandboxProjection::default()
@@ -923,7 +923,7 @@ mod tests {
             fs: FsProjection::Restricted(FsLists {
                 read: scopes(read).into_iter().chain(baseline()).collect(),
                 write: scopes(write),
-                deny: deny.iter().copied().map(excluding).collect(),
+                deny: deny.iter().map(|d| (FsOp::Read, excluding(d))).collect(),
                 ..FsLists::default()
             }),
             exec,
@@ -1235,7 +1235,7 @@ mod tests {
             fs: FsProjection::Restricted(FsLists {
                 read: read.into_iter().chain(baseline()).collect(),
                 write: Vec::new(),
-                deny,
+                deny: deny.into_iter().map(|d| (FsOp::Read, d)).collect(),
                 ..FsLists::default()
             }),
             ..SandboxProjection::default()

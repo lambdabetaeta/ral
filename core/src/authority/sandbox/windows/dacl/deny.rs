@@ -21,13 +21,17 @@ use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION,
     OWNER_SECURITY_INFORMATION, PSID, SID_AND_ATTRIBUTES, TOKEN_QUERY,
 };
-use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FILE_WRITE_EA, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+};
 use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::super::local::Local;
 use super::acl::{win32_err, win32_io};
 use super::{DaclError, cancelled};
+use crate::authority::policy::FsOp;
 use crate::authority::sandbox::TOKEN;
 use crate::fact::{AccessCheckOperation, DaclFailure, DaclOperation, OsFailure};
 use crate::path::{Kind, LeafMode, Located, RealPath, shown};
@@ -178,12 +182,24 @@ impl Drop for ContainerAccess {
     }
 }
 
-/// Refuse any access right on an existing excluded object or descendant.
+/// The rights that change an object or what a directory holds.
+const WRITING: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_DELETE_CHILD
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER;
+
+/// Refuse any access right that `from` takes away (all, or those in
+/// [`WRITING`]) on an existing excluded object or descendant.
 /// Check reparse points without following them. Classify entries from held
 /// handles, not listing metadata. Refuse the launch if a directory cannot be
 /// listed or an object cannot be reopened by handle for `READ_CONTROL`.
 pub(crate) fn ensure_unreachable(
     denied: &RealPath,
+    from: FsOp,
     access: &ContainerAccess,
     cancel: &Scope,
 ) -> Result<(), DaclError> {
@@ -192,11 +208,16 @@ pub(crate) fn ensure_unreachable(
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok::<_, DaclError>(()),
         held => {
             let held = held.map_err(|e| walk_error(at.as_path(), &e))?;
-            match access.granted(&held, at.as_path())? {
+            let taken = match from {
+                FsOp::Read => u32::MAX,
+                FsOp::Write => WRITING,
+            };
+            match access.granted(&held, at.as_path())? & taken {
                 0 => Ok(()),
                 _ => Err(DaclFailure::Reachable {
                     denied: shown(denied.as_path()),
                     at: shown(at.as_path()),
+                    from,
                 }
                 .into()),
             }

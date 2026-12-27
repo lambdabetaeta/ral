@@ -518,7 +518,7 @@ impl GrantStack {
     pub(crate) fn held_ids(&self) -> Vec<Option<crate::path::ObjectId>> {
         self.fs()
             .flat_map(FsLayer::denies)
-            .flat_map(|deny| deny.real.held_ids())
+            .flat_map(|(_, deny)| deny.real.held_ids())
             .collect()
     }
 

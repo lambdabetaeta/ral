@@ -96,6 +96,27 @@ fn restricted(
     SandboxProjection::of(&stack, &host_system_reads(), None).expect("an fs grant projects")
 }
 
+/// [`restricted`] to read and write, less writing `unwritable`.
+fn writing_but(
+    read: &[&std::path::Path],
+    write: &[&std::path::Path],
+    unwritable: &[&std::path::Path],
+) -> SandboxProjection {
+    let places = |paths: &[&std::path::Path]| paths.iter().map(absolute).collect();
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: places(read),
+            write: places(write),
+            ..FsTable::default()
+        }),
+        ..Grant::default()
+    };
+    let layer =
+        crate::test_helper::layer(caps).extend(crate::test_helper::writes_denied(unwritable));
+    let stack = crate::test_helper::stack([layer]);
+    SandboxProjection::of(&stack, &host_system_reads(), None).expect("an fs grant projects")
+}
+
 /// What a confined launch came to: its output, or why it never started.
 type Ran = Result<std::process::Output, Unstarted>;
 

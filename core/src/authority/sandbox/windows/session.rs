@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::authority::policy::FsAllow;
+use crate::authority::policy::{FsAllow, FsOp};
 use crate::authority::sandbox::carve;
 use crate::authority::sandbox::launch::refused;
 use crate::authority::sandbox::{FsLists, SandboxProjection};
@@ -42,7 +42,7 @@ use super::dacl::{self, DaclError, FrozenPin, GrantKind};
 struct ProjectionKey {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
-    deny: Vec<PathBuf>,
+    deny: Vec<(FsOp, PathBuf)>,
 }
 
 /// The session's projection profiles and ensured capabilities.
@@ -158,18 +158,24 @@ pub(crate) fn confine(
     );
     // The followed position alone: carving never grants a link entry, and
     // `ensure_unreachable` would refuse a link's own.
-    let denied: Vec<RealPath> = (lists.deny.iter())
-        .map(|deny| deny.real.followed().real().clone())
+    let denied: Vec<(FsOp, RealPath)> = (lists.deny.iter())
+        .map(|(from, deny)| (*from, deny.real.followed().real().clone()))
         .collect();
     let readwrite: Vec<RealPath> = write.iter().map(|&p| p.clone()).collect();
-    let readonly: Vec<RealPath> = (read.iter().filter(|p| !write.contains(p)))
+    // A written place that holds a write denial is carved for writing, so is
+    // granted for reading too.
+    let unwritable_within = |place: &RealPath| {
+        (denied.iter()).any(|(from, d)| *from == FsOp::Write && place.contains_folded(d))
+    };
+    let readonly: Vec<RealPath> = (read.iter())
+        .filter(|p| !write.contains(p) || unwritable_within(p))
         .map(|&p| p.clone())
         .collect();
-    let exclusions: Vec<_> = lists.deny.iter().map(|d| &d.real).collect();
-    let readwrite =
-        carve::carve(&readwrite, &exclusions).map_err(|e| refused(LaunchFailure::Projection(e)))?;
-    let mut readonly =
-        carve::carve(&readonly, &exclusions).map_err(|e| refused(LaunchFailure::Projection(e)))?;
+    let exclusions = |op| -> Vec<_> { lists.denied(op).map(|d| &d.real).collect() };
+    let readwrite = carve::carve(&readwrite, &exclusions(FsOp::Write))
+        .map_err(|e| refused(LaunchFailure::Projection(e)))?;
+    let mut readonly = carve::carve(&readonly, &exclusions(FsOp::Read))
+        .map_err(|e| refused(LaunchFailure::Projection(e)))?;
     readonly.whole.retain(|p| !readwrite.whole.contains(p));
     readonly.held.retain(|entry| {
         !readwrite.whole.contains(entry.real())
@@ -186,19 +192,20 @@ pub(crate) fn confine(
     {
         readonly.whole.push(image.clone());
     }
-    let granted: Vec<&RealPath> = readwrite
-        .whole
-        .iter()
-        .chain(&readonly.whole)
-        .chain(
-            readwrite
-                .held
-                .iter()
-                .chain(&readonly.held)
-                .map(Located::real),
-        )
+    let writable: Vec<&RealPath> = (readwrite.whole.iter())
+        .chain(readwrite.held.iter().map(Located::real))
         .collect();
-    refuse_deny_meeting_grant(&granted, &denied)?;
+    let granted: Vec<&RealPath> = (writable.iter().copied())
+        .chain(&readonly.whole)
+        .chain(readonly.held.iter().map(Located::real))
+        .collect();
+    for (from, at) in &denied {
+        let met = match from {
+            FsOp::Read => &granted,
+            FsOp::Write => &writable,
+        };
+        refuse_deny_meeting_grant(met, at)?;
+    }
     let as_paths = |positions: &[&RealPath]| -> Vec<PathBuf> {
         positions
             .iter()
@@ -208,7 +215,9 @@ pub(crate) fn confine(
     let profile_sid = sandbox.profile_sid(ProjectionKey {
         read: as_paths(&read),
         write: as_paths(&write),
-        deny: denied.iter().map(|p| p.as_path().to_path_buf()).collect(),
+        deny: (denied.iter())
+            .map(|(from, p)| (*from, p.as_path().to_path_buf()))
+            .collect(),
     })?;
     #[cfg(debug_assertions)]
     crate::dbg_trace!(
@@ -289,8 +298,8 @@ pub(crate) fn confine(
     if !lists.deny.is_empty() {
         let capabilities = super::appcontainer::capability_entries(&filesystem, network.as_deref());
         let access = dacl::ContainerAccess::of(profile_sid.sid(), &capabilities)?;
-        for denied in &denied {
-            dacl::ensure_unreachable(denied, &access, cancel)?;
+        for (from, denied) in &denied {
+            dacl::ensure_unreachable(denied, *from, &access, cancel)?;
         }
     }
     #[cfg(debug_assertions)]
@@ -344,23 +353,16 @@ fn positions(region: &[FsAllow], excluding: bool) -> Result<Vec<&RealPath>, Erro
 /// Before minting or stamping, reject exclusions intersecting an allowance
 /// still granted whole. Compare frozen real paths with the conservative
 /// exclusion-name comparison.
-fn refuse_deny_meeting_grant(granted: &[&RealPath], denied: &[RealPath]) -> Result<(), Error> {
-    for d in denied {
-        for g in granted {
-            if d.overlaps_folded(g) {
-                let (d, g) = (shown(d.as_path()), shown(g.as_path()));
-                return Err(refused(LaunchFailure::Unavailable(
-                    UnavailableFailure::Unsupported(
-                        UnsupportedConfinement::WindowsAllowanceExclusion {
-                            granted: g,
-                            denied: d,
-                        },
-                    ),
-                )));
-            }
-        }
+fn refuse_deny_meeting_grant(granted: &[&RealPath], denied: &RealPath) -> Result<(), Error> {
+    match granted.iter().find(|g| denied.overlaps_folded(g)) {
+        None => Ok(()),
+        Some(g) => Err(refused(LaunchFailure::Unavailable(
+            UnavailableFailure::Unsupported(UnsupportedConfinement::WindowsAllowanceExclusion {
+                granted: shown(g.as_path()),
+                denied: shown(denied.as_path()),
+            }),
+        ))),
     }
-    Ok(())
 }
 
 /// Reclaim this user's ral profiles whose creators are known to be gone.

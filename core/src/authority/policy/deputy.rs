@@ -85,16 +85,21 @@ fn named(layer: &Grant<Resolved>) -> Vec<Named> {
     });
     let writes = fs.clone().flat_map(|fs| fs.allows(FsOp::Write));
     let reads = fs.clone().flat_map(|fs| fs.allows(FsOp::Read));
-    let hides = fs.flat_map(FsLayer::denies);
+    let hides = fs.flat_map(FsLayer::denies).map(|(from, at)| {
+        // A denial of writing alone says less, so excuses no outright denial.
+        let list = match from {
+            FsOp::Read => "deny",
+            FsOp::Write => "deny write",
+        };
+        ("fs", list, true, at)
+    });
     let allows = (writes.map(|at| ("fs", "write", true, at)))
         .chain(reads.map(|at| ("fs", "read", true, at)))
         .chain(runs)
         .map(|(axis, list, all, at)| (axis, list, all, at.real.clone()));
-    let denies = (hides.map(|at| ("fs", "deny", true, at)).chain(runs_not)).flat_map(
-        |(axis, list, all, at)| {
-            (at.real.evidence()).map(move |held| (axis, list, all, Extent::from(held.trace())))
-        },
-    );
+    let denies = hides.chain(runs_not).flat_map(|(axis, list, all, at)| {
+        (at.real.evidence()).map(move |held| (axis, list, all, Extent::from(held.trace())))
+    });
     allows.chain(denies).collect()
 }
 

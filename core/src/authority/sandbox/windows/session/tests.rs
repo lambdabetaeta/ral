@@ -2,7 +2,7 @@ use super::{
     FsAllow, ProjectionKey, SessionSandbox, appcontainer, creator_of, profile_name,
     refuse_deny_meeting_grant,
 };
-use crate::authority::policy::GrantPath;
+use crate::authority::policy::{FsOp, GrantPath};
 use crate::authority::sandbox::carve::carve;
 use crate::authority::sandbox::{FsLists, ProgramLaunch};
 use crate::environ::EnvVars;
@@ -39,8 +39,9 @@ fn rules(read: &[&str], write: &[&str], deny: &[&str]) -> FsLists {
         deny: deny
             .iter()
             .map(|d| {
-                GrantPath::<Excluded>::walk(GrantSpelling::from_surface(d))
-                    .expect("an exclusion walks")
+                let deny = GrantPath::<Excluded>::walk(GrantSpelling::from_surface(d))
+                    .expect("an exclusion walks");
+                (FsOp::Read, deny)
             })
             .collect(),
         ..FsLists::default()
@@ -103,8 +104,10 @@ fn an_exclusion_meeting_a_whole_grant_is_refused() {
         ("/work", "/WORK/secret"),
     ] {
         let granted = positions(&[granted]);
-        let refused =
-            refuse_deny_meeting_grant(&granted.iter().collect::<Vec<_>>(), &positions(&[denied]));
+        let refused = refuse_deny_meeting_grant(
+            &granted.iter().collect::<Vec<_>>(),
+            &positions(&[denied])[0],
+        );
         match refused {
             Err(why) => assert!(why.describe().contains("cannot enforce together"), "{why}"),
             other => panic!("expected a refusal, got {other:?}"),
@@ -119,7 +122,7 @@ fn an_exclusion_apart_from_every_whole_grant_is_kept() {
     let granted = positions(&["/work", "/out", "/tools/tool.exe"]);
     let granted: Vec<&RealPath> = granted.iter().collect();
     for denied in ["/secret", "/work-secret"] {
-        assert!(refuse_deny_meeting_grant(&granted, &positions(&[denied])).is_ok());
+        assert!(refuse_deny_meeting_grant(&granted, &positions(&[denied])[0]).is_ok());
     }
 }
 

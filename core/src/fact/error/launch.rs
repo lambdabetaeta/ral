@@ -3,6 +3,7 @@
 use super::decode::JsonInputFailure;
 use super::io::{IoCause, OsFailure, StandardStream};
 use super::shared::{Count, PinnedBinary, words};
+use crate::authority::policy::FsOp;
 use crate::data::datum::Datum;
 use crate::text::plural;
 use strum::IntoStaticStr;
@@ -543,10 +544,16 @@ pub enum DaclFailure {
         cause: OsFailure,
     },
     #[error(
-        "sandbox confinement unavailable: '{at}' is excluded{}, but a sandboxed program could still open it: its permissions may admit every Windows sandbox (as ALL APPLICATION PACKAGES does), or it may retain access inherited from an allowed folder (for example, through a hard-linked file), and Windows cannot take such access away",
-        if at == denied { String::new() } else { format!(" (it lies inside the excluded '{denied}')") }
+        "sandbox confinement unavailable: '{at}' is excluded{}, but a sandboxed program could still {} it: its permissions may admit every Windows sandbox (as ALL APPLICATION PACKAGES does), or it may retain access inherited from an allowed folder (for example, through a hard-linked file), and Windows cannot take such access away",
+        if at == denied { String::new() } else { format!(" (it lies inside the excluded '{denied}')") },
+        match from { FsOp::Read => "open", FsOp::Write => "write" }
     )]
-    Reachable { denied: String, at: String },
+    /// `from` is the least op that the exclusion takes away.
+    Reachable {
+        denied: String,
+        at: String,
+        from: FsOp,
+    },
     #[error("cannot {operation}: {cause}")]
     AccessCheck {
         operation: AccessCheckOperation,

@@ -25,7 +25,7 @@ use strum::IntoStaticStr;
 
 /// Which fs table a check consults.  The order is load-bearing: `Write`
 /// grants `Read` too, and [`FsLayer`] keeps each prefix at its greatest op.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Datum, IntoStaticStr)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum FsOp {
     Read,
@@ -48,13 +48,14 @@ pub enum FsAllow {
 /// Only the read table includes exec run places.
 pub(crate) type FsRules = Table<FsAllow, GrantPath<Excluded>>;
 
-/// A layer's fs opinion: the prefixes it reads, those it writes and so reads,
-/// and one shared set of exclusions.
+/// A layer's fs opinion: the prefixes it reads and those it writes and so reads;
+/// what it excludes from reading and so writing, and what from writing alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
 pub struct FsLayer {
     read: BTreeSet<GrantPath<Extent>>,
     write: BTreeSet<GrantPath<Extent>>,
     denies: BTreeSet<GrantPath<Excluded>>,
+    write_denies: BTreeSet<GrantPath<Excluded>>,
 }
 
 impl FsLayer {
@@ -67,22 +68,32 @@ impl FsLayer {
             read: read.into_iter().collect(),
             write: write.into_iter().collect(),
             denies: deny.into_iter().collect(),
+            write_denies: BTreeSet::new(),
         }
         .canonical()
     }
 
-    /// What is written is not listed as read too.
-    fn canonical(self) -> Self {
-        let Self { read, write, .. } = &self;
+    /// A layer that only takes writing `places` away.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn denying_writes(places: impl IntoIterator<Item = GrantPath<Excluded>>) -> Self {
         Self {
-            read: read.difference(write).cloned().collect(),
-            ..self
+            write_denies: places.into_iter().collect(),
+            ..Self::default()
         }
+    }
+
+    /// What is written is not listed as read too.  A place denied both ways
+    /// stays in both sets, or the second denial could reopen a socket.
+    fn canonical(mut self) -> Self {
+        self.read.retain(|place| !self.write.contains(place));
+        self
     }
 
     /// Take hold again of every exclusion's objects.
     pub(super) fn rehold(&mut self) {
-        rehold_each(&mut self.denies, |deny| deny.real.rehold());
+        for denies in [&mut self.denies, &mut self.write_denies] {
+            rehold_each(denies, |deny| deny.real.rehold());
+        }
     }
 
     /// Prefixes granted for `op`: those written are read too.
@@ -91,24 +102,34 @@ impl FsLayer {
         self.write.iter().chain(read.into_iter().flatten())
     }
 
-    /// What the layer excludes, as spelled and resolved.
-    pub(super) fn denies(&self) -> impl Iterator<Item = &GrantPath<Excluded>> {
-        self.denies.iter()
+    /// What the layer excludes, each with the least op it takes away.
+    pub(crate) fn denies(&self) -> impl Iterator<Item = (FsOp, &GrantPath<Excluded>)> {
+        let outright = self.denies.iter().map(|deny| (FsOp::Read, deny));
+        outright.chain(self.write_denies.iter().map(|deny| (FsOp::Write, deny)))
     }
 
     fn table(&self, op: FsOp) -> FsRules {
         FsRules::new(
             self.allows(op).cloned().map(FsAllow::Prefix),
-            self.denies.iter().cloned(),
+            (self.denies())
+                .filter(|&(from, _)| from <= op)
+                .map(|(_, deny)| deny.clone()),
         )
     }
 
     /// The lists a grant writes, resolved: what it reads beyond what it
     /// writes, what it writes, and what it excludes.
+    ///
+    /// # Panics
+    /// On a write denial, which no grant spells yet.
     pub(super) fn written(&self) -> FsTable {
         fn places<'a>(written: impl IntoIterator<Item = &'a GrantSpelling>) -> Vec<WrittenPath> {
             written.into_iter().map(WrittenPath::from).collect()
         }
+        assert!(
+            self.write_denies.is_empty(),
+            "no grant spells a write denial"
+        );
         let read: BTreeSet<_> = self.read.iter().map(|p| &p.written).collect();
         let write: BTreeSet<_> = self.write.iter().map(|p| &p.written).collect();
         let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.written).collect();
@@ -142,6 +163,7 @@ impl Join for FsLayer {
         self.read.extend(other.read);
         self.write.extend(other.write);
         self.denies.extend(other.denies);
+        self.write_denies.extend(other.write_denies);
         self.canonical()
     }
 }
@@ -149,9 +171,7 @@ impl Join for FsLayer {
 impl super::Axis for FsLayer {
     /// An extension over the omitted `t`: everywhere, less its exclusions.
     fn join_top(mut self) -> Option<Self> {
-        if self.denies.is_empty() {
-            return None;
-        }
+        self.denies().next()?;
         self.write.insert(GrantPath::everywhere());
         Some(self.canonical())
     }
@@ -159,7 +179,8 @@ impl super::Axis for FsLayer {
     /// Writing reads, so writing everywhere reads everywhere too; everywhere
     /// is what a spelling that walked to the root also is.
     fn is_top(&self) -> bool {
-        self.denies.is_empty() && (self.write.iter()).any(|place| place.real.real().is_none())
+        self.denies().next().is_none()
+            && (self.write.iter()).any(|place| place.real.real().is_none())
     }
 }
 
@@ -991,7 +1012,10 @@ mod tests {
         let guard = grants.admits_fs(&baseline, FsOp::Read, &target);
         let projection = SandboxProjection::of(grants, &baseline, None).unwrap();
         let lists = projection.fs.lists().expect("fs restricted");
-        let projected = FsRules::new(lists.read.iter().cloned(), lists.deny.iter().cloned());
+        let projected = FsRules::new(
+            lists.read.iter().cloned(),
+            lists.denied(FsOp::Read).cloned(),
+        );
         assert_eq!(permits(&projected, &target), guard);
         guard
     }

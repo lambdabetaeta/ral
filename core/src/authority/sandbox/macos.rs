@@ -10,7 +10,7 @@
 //! The network veto applies to all IP sockets.
 
 use super::{ExecProjection, FsProjection, RenderedLists, SandboxProjection};
-use crate::authority::policy::{ExecDeny, Gpu, KernelAllow, Net};
+use crate::authority::policy::{ExecDeny, FsOp, Gpu, KernelAllow, Net};
 use crate::fact::{LaunchFailure, OsFailure, ProjectionFailure, SeatbeltFailure};
 use crate::path::{
     Excluded, LeafMode, LexicalPath, Object, Rendered, join_slash, render_excluded, render_real,
@@ -245,10 +245,14 @@ fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
     // (Seatbelt has no `file-link*`) blocks `link(2)` against the source,
     // closing the hole where a second name elsewhere would let writes bypass
     // the deny.
-    for path in &lists.deny {
+    for (from, path) in &lists.deny {
+        let ops: &[&str] = match from {
+            FsOp::Read => &["file-read*", "file-write*", "file-link", "process-exec"],
+            FsOp::Write => &["file-write*", "file-link"],
+        };
         profile.fs_denies.extend(
-            ["file-read*", "file-write*", "file-link", "process-exec"]
-                .map(|op| Clause::deny(op, Filter::Subpath(path)).to_string()),
+            ops.iter()
+                .map(|&op| Clause::deny(op, Filter::Subpath(path)).to_string()),
         );
         profile.fs_denies.extend(socket_clauses(false, path));
     }
@@ -537,7 +541,7 @@ mod tests {
         RESOLVER_SOCKET, TERMINALS, WITHHELD_SERVICES, build_profile, gpu_caches,
     };
     use crate::authority::policy::{
-        ExecAllow, ExecDeny, ExecRules, FsAllow, Gpu, GrantPath, Net, Rule,
+        ExecAllow, ExecDeny, ExecRules, FsAllow, FsOp, Gpu, GrantPath, Net, Rule,
     };
     use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
     use crate::path::{Excluded, GrantSpelling, Trace, render_real};
@@ -602,11 +606,12 @@ mod tests {
         )
     }
 
-    fn frozen(paths: &[&str]) -> Vec<GrantPath<Excluded>> {
+    fn frozen(paths: &[&str]) -> Vec<(FsOp, GrantPath<Excluded>)> {
         (paths.iter())
             .map(|p| {
-                GrantPath::<Excluded>::walk(GrantSpelling::from_surface(p))
-                    .expect("an exclusion walks")
+                let deny = GrantPath::<Excluded>::walk(GrantSpelling::from_surface(p))
+                    .expect("an exclusion walks");
+                (FsOp::Read, deny)
             })
             .collect()
     }
@@ -1157,6 +1162,41 @@ mod tests {
                 assert!(!profile.contains(op), "{profile}");
             }
         }
+    }
+
+    #[test]
+    fn mac_write_denial_denies_writing_linking_and_sockets_alone() {
+        let denied = |from| {
+            let mut deny = frozen(&["/ral-test/write/denied"]);
+            deny[0].0 = from;
+            let fs = FsProjection::Restricted(FsLists {
+                write: vec![prefix("/ral-test/write")],
+                deny,
+                ..FsLists::default()
+            });
+            let profile = build_profile(&restricted(fs, Vec::new())).unwrap();
+            (profile.lines())
+                .filter(|line| line.starts_with("(deny") && line.contains("write/denied\""))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let clauses = |ops: &[&str]| {
+            let subpath = r#"(subpath "/ral-test/write/denied")"#;
+            let files = ops.iter().map(|op| format!("(deny {op} {subpath})"));
+            let local = format!("(local unix-socket {subpath})");
+            files
+                .chain([
+                    format!("(deny network-outbound {subpath})"),
+                    format!("(deny network-bind {local})"),
+                    format!("(deny network-inbound {local})"),
+                ])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(denied(FsOp::Write), clauses(&["file-write*", "file-link"]));
+        assert_eq!(
+            denied(FsOp::Read),
+            clauses(&["file-read*", "file-write*", "file-link", "process-exec"])
+        );
     }
 
     #[test]

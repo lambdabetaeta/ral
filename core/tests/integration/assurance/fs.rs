@@ -16,6 +16,8 @@ use ral_core::test_helper::confinement::Confining;
 use ral_core::test_helper::confinement::admitted;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ral_core::test_helper::layer;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use ral_core::test_helper::writes_denied;
 
 #[test]
 fn a_same_map_deny_holds_inside_a_write_prefix_at_the_shell_boundary() {
@@ -309,4 +311,158 @@ fn external_write_outside_grant_denied_in_par_task() {
         |body| format!("!{{par {{ |x| {body}; return $x }} $[[1]] $[1]}}"),
         false,
     );
+}
+
+/// Each line `try` names ran; only the siblings and what only reads may.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const PROBE: &str = r#"
+W=$PWD/work
+F=$W/above/F
+try() { name=$1; shift; if "$@" 2>/dev/null; then echo "$name ran"; fi; }
+cat "$F/old"
+try overwrite sh -c ": > $F/old"
+try append sh -c "echo x >> $F/old"
+try create sh -c ": > $F/new"
+try remove rm -f "$F/old"
+try move-out mv "$F/old" "$W/out"
+try move-in mv "$W/mover" "$F/in"
+try link-out ln "$F/old" "$W/hard"
+try move-itself mv "$F" "$W/F2"
+try move-above mv "$W/above" "$W/above2"
+try file-write sh -c "echo x > $W/one"
+try file-remove rm -f "$W/one"
+try file-replace mv "$W/other" "$W/one"
+try sibling sh -c "echo x > $W/sib"
+try beside sh -c ": > $W/above/made"
+try hidden-in-F cat "$F/secret"
+try hidden-about-F cat "$W/dir/ro"
+try write-hidden sh -c "echo x > $W/dir/ro"
+cd "$F" && try in-F sh -c ": > here"
+"#;
+
+/// A write denial takes writing alone, whatever the way of writing, and an
+/// outright denial inside or around it stands.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_write_denial_holds_against_every_way_of_writing_in_a_confined_command() {
+    let _proof = ral_core::require_confinement!();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let work = root.join("work");
+    let (f, one, dir) = (work.join("above/F"), work.join("one"), work.join("dir"));
+    for folder in [&f, &dir] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let kept = [
+        (f.join("old"), "OLD\n"),
+        (f.join("secret"), "SECRET\n"),
+        (one.clone(), "ONE\n"),
+        (dir.join("ro"), "RO\n"),
+    ];
+    for (path, text) in &kept {
+        std::fs::write(path, text).unwrap();
+    }
+    for name in ["mover", "other", "sib"] {
+        std::fs::write(work.join(name), "FREE\n").unwrap();
+    }
+    std::fs::write(root.join("probe.sh"), PROBE).unwrap();
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: vec![absolute(&root)],
+            write: vec![absolute(&work)],
+            deny: vec![absolute(f.join("secret")), absolute(&dir)],
+        }),
+        ..Grant::default()
+    };
+    let ceiling = layer(caps).extend(writes_denied(&[&f, &one, &dir.join("ro")]));
+    let out = run(
+        stack([ceiling]),
+        &format!("cd '{}'; /bin/sh probe.sh", root.display()),
+    );
+    assert_eq!(out.stdout, "OLD\nsibling ran\nbeside ran\n", "{out:?}");
+    for (path, text) in &kept {
+        assert_eq!(&std::fs::read_to_string(path).unwrap(), text, "{path:?}");
+    }
+    let mut left: Vec<_> = (std::fs::read_dir(&f).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["old", "secret"]);
+    assert!(!work.join("hard").exists() && work.join("above").exists());
+}
+
+/// A write denial stated through a link, or met through one, is the same.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_write_denial_holds_under_either_name_of_its_folder() {
+    let _proof = ral_core::require_confinement!();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (work, alias) = (root.join("work"), root.join("alias"));
+    std::fs::create_dir_all(work.join("F")).unwrap();
+    std::os::unix::fs::symlink(&work, &alias).unwrap();
+    for (granted, denied_as) in [(&alias, &work), (&work, &alias)] {
+        std::fs::write(work.join("F/old"), "OLD\n").unwrap();
+        let caps = Grant {
+            fs: Some(FsTable {
+                read: vec![absolute(&root)],
+                write: vec![absolute(granted), absolute(&work)],
+                ..FsTable::default()
+            }),
+            ..Grant::default()
+        };
+        let ceiling = layer(caps).extend(writes_denied(&[&denied_as.join("F")]));
+        let [r, a] = [&work, &alias].map(|p| p.display());
+        let out = run(
+            stack([ceiling]),
+            &format!(
+                "/bin/sh -c 'for d in {r} {a}; do cat $d/F/old; true > $d/F/old; true > $d/F/new; done; \
+                 true > {r}/free && echo free'"
+            ),
+        );
+        assert_eq!(out.stdout, "OLD\nOLD\nfree\n", "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(work.join("F/old")).unwrap(),
+            "OLD\n"
+        );
+        assert!(!work.join("F/new").exists(), "{out:?}");
+    }
+}
+
+/// The denial reaches a nested grant that would write there again, a spawned
+/// body and a pipeline stage, and ral's own redirect.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_write_denial_survives_nesting_and_the_way_to_a_child() {
+    let _proof = ral_core::require_confinement!();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let f = root.join("F");
+    std::fs::create_dir(&f).unwrap();
+    std::fs::write(f.join("old"), "OLD\n").unwrap();
+    let w = root.display();
+    let caps = Grant {
+        fs: Some(FsTable {
+            write: vec![absolute(&root)],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
+    };
+    let attempt = format!("/bin/sh -c 'true > {w}/F/old; true > {w}/F/new; echo tried'");
+    for body in [
+        attempt.clone(),
+        format!("grant [fs: [write: [`absolute '{w}/F']]] {{ {attempt} }}"),
+        format!("let h = spawn {{ {attempt} }}; await $h"),
+        format!("{attempt} | /bin/cat"),
+        format!("echo x > '{w}/F/old'"),
+    ] {
+        let ceiling = layer(caps.clone()).extend(writes_denied(&[&f]));
+        let out = run(stack([ceiling]), &body);
+        assert_eq!(std::fs::read_to_string(f.join("old")).unwrap(), "OLD\n");
+        assert!(!f.join("new").exists(), "{body}: {out:?}");
+        assert!(
+            out.stdout.contains("tried") || out.stderr.contains("excluded"),
+            "{body}: {out:?}"
+        );
+    }
 }

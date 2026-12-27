@@ -3,7 +3,7 @@ use super::{
     with_scoped_state,
 };
 use crate::authority::grant::value::{FsTable, Grant};
-use crate::authority::policy::Baseline;
+use crate::authority::policy::{Baseline, FsOp};
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::fact::{DaclFailure, LaunchFailure, Reason, RedirectedTargetKind};
 use crate::process::{Placement, Unstarted};
@@ -89,6 +89,44 @@ fn read_write_and_excluded_arms_execute_under_a_carved_directory() {
             denied(&proof, &control, &out, "secret");
             assert!(!root.join(arm).join("made.txt").exists(), "{out:?}");
         }
+    });
+}
+
+/// A write denial is carved out of the writable grant and granted read-only.
+#[test]
+fn a_write_denied_folder_is_read_and_not_written() {
+    with_scoped_state(|| {
+        let _session = SessionGuard;
+        let proof = crate::require_confinement!();
+        let tree = Tree::new();
+        for path in [r"matrix\W\F\key.txt", r"matrix\W\sib\key.txt"] {
+            tree.write(path);
+        }
+        let (root, work) = (tree.at("matrix"), tree.real(r"matrix\W"));
+        let read = tree.real("matrix");
+        let mut lists = rules(&[&read, &work], &[&work], &[&tree.real(r"matrix\W\F")]);
+        lists.deny[0].0 = FsOp::Write;
+        let grant = SandboxProjection {
+            fs: FsProjection::Restricted(lists),
+            net: Some(crate::authority::policy::Net::Offline),
+            gpu: None,
+            exec: ExecProjection::default(),
+        };
+        let control = run(&grant, &root, r"type W\F\key.txt");
+        admitted(&proof, &control, "secret");
+        let sibling = run(
+            &grant,
+            &root,
+            r"echo more>W\sib\made.txt && type W\sib\made.txt",
+        );
+        admitted(&proof, &sibling, "more");
+        for line in [
+            r"echo more>W\F\made.txt && type W\F\made.txt",
+            r"echo more>>W\F\key.txt && type W\F\key.txt",
+        ] {
+            denied(&proof, &sibling, &run(&grant, &root, line), "more");
+        }
+        assert!(!root.join(r"W\F\made.txt").exists());
     });
 }
 

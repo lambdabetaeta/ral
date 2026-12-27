@@ -392,11 +392,26 @@ impl Universe {
     }
 
     fn grant(&self, rng: &mut Rng) -> super::Grant<Resolved> {
-        layer(Grant {
+        let grant = layer(Grant {
             exec: self.exec(rng),
             fs: self.fs(rng),
             ..Grant::default()
-        })
+        });
+        if grant.fs.is_some() {
+            grant.extend(self.writes_denied(rng))
+        } else {
+            grant
+        }
+    }
+
+    /// Some directories and files denied for writing alone.
+    fn writes_denied(&self, rng: &mut Rng) -> Extension {
+        let names = self.dirs.iter().chain(self.files.iter().map(|(f, _)| f));
+        let picked: Vec<_> = names
+            .filter(|_| one_in(rng, 6))
+            .map(PathBuf::from)
+            .collect();
+        test_helper::writes_denied(&picked.iter().map(PathBuf::as_path).collect::<Vec<_>>())
     }
 
     /// A layer, one time in four beside every program.
@@ -493,6 +508,35 @@ fn an_extension_unions_verbs_and_keeps_either_veto() {
         assert_eq!(e.net(), base.net.or(extension.net));
         assert_eq!(e.gpu(), base.gpu.or(extension.gpu));
     }
+}
+
+/// A denial of writing alone takes writing where it matches, and nothing else:
+/// reading and running are judged as before.
+#[test]
+fn a_write_denial_takes_writing_alone() {
+    let (u, mut rng) = (Universe::lay(), Rng(0x0f1e_2d3c_4b5a_6978));
+    let mut taken = 0;
+    for _ in 0..ROUNDS {
+        let base = u.layer(&mut rng);
+        if base.fs.is_none() {
+            continue;
+        }
+        let denied = u.writes_denied(&mut rng);
+        let denying = base.clone().extend(denied.clone());
+        let alone = super::Grant::<Resolved>::root().extend(denied);
+        for (f, access) in &u.files {
+            let [before, after] = [&base, &denying].map(|layer| judged(layer, access));
+            assert_eq!(after[..2], before[..2], "{f}\n{denying:?}");
+            let write_kept = judged(&alone, access)[2].permits();
+            assert_eq!(
+                after[2].permits(),
+                before[2].permits() && write_kept,
+                "{f}\n{denying:?}"
+            );
+            taken += usize::from(before[2].permits() && !after[2].permits());
+        }
+    }
+    assert!(taken > 0, "no round took a write away");
 }
 
 /// A read is judged as its region says and cites an exclusion that applies; a
@@ -728,7 +772,10 @@ mod datum {
             )),
             editor: Some([EditorVerb::Read].into()),
             shell: Some([ShellVerb::Chdir].into()),
-            ..with_fs(FsLayer::new([read, both.clone()], [both], [secret]))
+            ..with_fs(
+                FsLayer::new([read, both.clone()], [both], [secret])
+                    .join(FsLayer::denying_writes([excluding(&at("/both/kept"))])),
+            )
         }]]);
         let peers = ["/a", "/b"].map(|p| with_fs(FsLayer::new([allowing(&at(p))], [], [])));
         populated.push_peers(peers.into());
@@ -778,6 +825,7 @@ mod datum {
             ("read".into(), read),
             ("write".into(), write),
             ("denies".into(), denies),
+            ("write-denies".into(), none()),
         ])
     }
 

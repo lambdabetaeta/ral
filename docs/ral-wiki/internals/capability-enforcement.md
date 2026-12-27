@@ -42,7 +42,7 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 
 - The guard folds the stack's resolved layers on every check and asks `withheld`, which cites an exclusion that applies or a missing allowance.
 - The sandbox folds once at spawn, when it writes the profile. Allowances render at their resolved positions; exclusions render from the paths their walks held. Redirecting an allowance's resolved position causes the launch to be refused.
-- The projection takes its denies from the read region alone: both regions hold the same exclusions, and a disk change between the two folds can only drop a write allow, which fails closed.
+- The projection takes its denies from the layers, since no meet or join drops one, each tagged with the least operation it takes away. One stated both ways is carried twice, so a further denial never undoes what the first one withheld.
 - The projection never carries an allow beneath an exclusion (`live()`). Such an allow is dead, and must never reach a backend whose primitive puts explicit allows before inherited denies, as a Windows ACL does. A Windows launch whose fs region holds the universal prefix is refused before anything is stamped.
 
 **Kernel executable admission uses the same exec and read evidence.** Its exec rules are `ExecRules::for_kernel` of the stack's table, joined with *support*. In a guest, `ExecProjection::meet_read` meets that table with the read region, run places included ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Support is what the kernel shows beyond the policy so a launch can start:

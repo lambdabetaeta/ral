@@ -185,6 +185,24 @@ pub fn layer(grant: Grant) -> crate::authority::policy::Grant<crate::authority::
     decoded(grant).expect("a test grant resolves")
 }
 
+/// An extension that takes writing `places` away and leaves reading them: a
+/// denial that no grant spells yet.
+///
+/// # Panics
+/// If a place cannot be walked.
+pub fn writes_denied(places: &[&std::path::Path]) -> crate::authority::policy::Extension {
+    use crate::authority::policy::{Extension, FsLayer, Grant, GrantPath};
+    use crate::path::{Excluded, GrantSpelling, utf8};
+    let walk = |place: &&std::path::Path| {
+        let spelling = GrantSpelling::from_surface(utf8(place).expect("a test place is UTF-8"));
+        GrantPath::<Excluded>::walked(spelling).expect("a test place walks")
+    };
+    Extension::of(Grant {
+        fs: Some(FsLayer::denying_writes(places.iter().map(walk))),
+        ..Grant::root()
+    })
+}
+
 /// Resolve `grant` at [`process_cwd`] using the host's `PATH`.
 ///
 /// # Errors

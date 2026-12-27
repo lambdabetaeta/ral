@@ -2,8 +2,8 @@
 //! Launch support joins as allowances subject to all exclusions.
 
 use crate::authority::policy::{
-    Admitted, Baseline, ExecRules, FsAllow, FsOp, FsRules, Gpu, GrantPath, GrantStack, Join,
-    KernelRules, Net, region, rules,
+    Admitted, Baseline, ExecRules, FsAllow, FsLayer, FsOp, FsRules, Gpu, GrantPath, GrantStack,
+    Join, KernelRules, Net, region, rules,
 };
 #[cfg(seccomp)]
 use crate::authority::policy::{ExecDeny, Extent, KernelAllow, Meet};
@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 /// The fs half of a projection: the lists a backend renders.
 ///
 /// Allowances and exclusions stay as the guard judges them, up to rendering:
-/// an exclusion with the objects its walk held.  `A` names an allowance and
-/// `X` an exclusion: [`FsAllow`] and `GrantPath<Excluded>` as folded, `Object` and
+/// an exclusion with the objects its walk held and the least op it takes away.
+/// `A` names an allowance and `X` an exclusion: [`FsAllow`] and `GrantPath<Excluded>` as folded, `Object` and
 /// `Rendered` as rendered.  `P` holds the pins: `()` until rendered, so a
 /// folded projection cannot carry any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     pub(crate) read: Vec<A>,
     /// The live write prefixes.  Only prefixes: a place is never written.
     pub(crate) write: Vec<A>,
-    pub(crate) deny: Vec<X>,
+    pub(crate) deny: Vec<(FsOp, X)>,
     /// Unix pins rendered exclusion ancestors within rendered write prefixes,
     /// including both surface and resolved chains, against rename and removal.
     pub(crate) pinned_dirs: P,
@@ -56,6 +56,15 @@ impl<A, X, P: Default> Default for FsLists<A, X, P> {
     }
 }
 
+impl<A, X, P> FsLists<A, X, P> {
+    /// The exclusions that take `op` away.
+    pub(crate) fn denied(&self, op: FsOp) -> impl Iterator<Item = &X> {
+        (self.deny.iter())
+            .filter(move |&&(from, _)| from <= op)
+            .map(|(_, deny)| deny)
+    }
+}
+
 #[cfg(unix)]
 impl FsLists {
     /// The read table's verdict on `s`: what the kernel reads, live
@@ -65,14 +74,15 @@ impl FsLists {
         &self,
         s: crate::path::Subject<'_>,
     ) -> Option<Withheld<GrantPath<Excluded>>> {
-        FsRules::new(self.read.iter().cloned(), self.deny.iter().cloned()).withheld(s)
+        let denies = self.denied(FsOp::Read).cloned();
+        FsRules::new(self.read.iter().cloned(), denies).withheld(s)
     }
 
-    /// Snapshot the recorded and current positions of excluded names and targets.
-    pub(crate) fn exclusion_positions(&self) -> Vec<RealPath> {
-        self.deny
-            .iter()
-            .flat_map(|deny| deny.real.positions())
+    /// Snapshot the recorded and current positions of excluded names and
+    /// targets, each with the least op taken away there.
+    pub(crate) fn exclusion_positions(&self) -> Vec<(FsOp, RealPath)> {
+        (self.deny.iter())
+            .flat_map(|(from, deny)| deny.real.positions().into_iter().map(|at| (*from, at)))
             .collect()
     }
 }
@@ -121,6 +131,19 @@ impl FsProjection {
             return Ok(RenderedFs::Unrestricted);
         };
         let positions = lists.exclusion_positions();
+        let every = || positions.iter().map(|(_, at)| at);
+        let outright = positions.iter().filter(|(from, _)| *from == FsOp::Read);
+        let outright = render_excluded(outright.map(|(_, at)| at))?;
+        let deny = (render_excluded(every())?.into_iter())
+            .map(|name| {
+                let from = if outright.contains(&name) {
+                    FsOp::Read
+                } else {
+                    FsOp::Write
+                };
+                (from, name)
+            })
+            .collect();
         let prefixes: Vec<_> = lists
             .write
             .iter()
@@ -132,9 +155,9 @@ impl FsProjection {
             .collect();
         Ok(RenderedFs::Restricted(FsLists {
             read: objects(&lists.read)?,
-            pinned_dirs: pinned_dirs(&positions, &prefixes)?,
+            pinned_dirs: pinned_dirs(every(), &prefixes)?,
             write: objects(&lists.write)?,
-            deny: render_excluded(&positions)?,
+            deny,
             #[cfg(target_os = "linux")]
             tolerated: lists.tolerated.clone(),
         }))
@@ -177,7 +200,7 @@ impl ExecProjection {
                     },
                 })
             }),
-            lists.deny.iter().cloned().map(ExecDeny::Dir),
+            lists.denied(FsOp::Read).cloned().map(ExecDeny::Dir),
         );
         Self::Restricted(match self {
             Self::Unrestricted => read,
@@ -302,10 +325,12 @@ impl SandboxProjection {
                 FsProjection::Restricted(FsLists {
                     read: read.live().cloned().collect(),
                     write: write.live().cloned().collect(),
-                    // Both regions carry the same denies; a disk change between
-                    // the two folds can only drop a write allow, which fails
-                    // closed.
-                    deny: read.denies().cloned().collect(),
+                    // Every layer's, as said: one denied both ways is listed twice.
+                    deny: (grants.fs().flat_map(FsLayer::denies))
+                        .map(|(from, deny)| (from, deny.clone()))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                     pinned_dirs: (),
                     #[cfg(target_os = "linux")]
                     tolerated: (read.live().filter_map(FsAllow::real))
@@ -403,7 +428,7 @@ mod rendered_tests {
         let support = trace(tree.path("/support")).real().clone();
         let fs = FsProjection::Restricted(FsLists {
             read: vec![FsAllow::Prefix(bin.clone()), FsAllow::RunPlace(support)],
-            deny: vec![deny.clone()],
+            deny: vec![(FsOp::Read, deny.clone())],
             ..FsLists::default()
         });
         let deny = ExecDeny::Dir(deny);
@@ -470,7 +495,7 @@ mod rendered_tests {
             });
             let fs = FsProjection::Restricted(FsLists {
                 write: write.into_iter().collect(),
-                deny: vec![excluding(deny)],
+                deny: vec![(FsOp::Read, excluding(deny))],
                 ..FsLists::default()
             });
             let rendered = fs.rendered().unwrap();

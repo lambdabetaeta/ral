@@ -31,6 +31,15 @@ The rule is [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-
 
 Exclusions are placed at resolved real paths and judge names, so a denied object renamed or hard-linked under an allowed directory is hidden from ral's readers by identity yet visible to a spawned program: a declared limit ([[design/sandbox-limits|sandbox-limits]], [[design/two-enforcers|two-enforcers]]).
 
+## A denial of writing alone
+
+A write denial leaves the object shown and readable, so each backend takes writing only. Its ancestors are pinned as any deny's are, and it has the limits of any deny: on Linux a name absent at launch, and everywhere a second hard link that stood outside it before.
+
+- **Linux** lays a read-only bind over it (`Layer::Unwritable`) instead of a mask: a mount point, so it is neither renamed over nor removed, and no hard link leaves it. A link is skipped, its target being bound. Where an outright denial lies inside, its mask goes on afterwards. A read-only bind lets a socket be connected to, so from Landlock ABI 9 a write place that holds a write denial admits no socket, as in a guest, even where the same folder is denied outright too; below it, a socket inside is as reachable as any that is shown.
+- **macOS** denies `file-write*`, `file-link` and the three socket operations, and neither reading nor running.
+- **Windows** carves it out of the writable grant and grants the written place read-only as well; `ensure_unreachable` then refuses only rights that change something.
+- **The guard and a guest** judge it as any exclusion of the write table.
+
 ## The Linux mask follows the kind of the name
 
 **A Linux deny is a mount over the denied name, and the wrong mount kills the launch (`--tmpfs` over a regular file fails before bwrap runs anything), so `DenyMask::of` takes the kind read once at planning** ([[invariants/a-deny-is-read-once|a-deny-is-read-once]]).

@@ -120,6 +120,48 @@ fn a_deny_is_masked_at_each_name_that_shows_its_object() {
     }
 }
 
+/// A write denial adds read-only binds and nothing else: at every name that
+/// shows what it names writable, after the pins and before `/proc`.
+#[test]
+fn a_write_denial_only_adds_read_only_binds_over_what_is_writable() {
+    let (_tmp, dir) = tmp();
+    let tree = Tree::lay(&dir, ["/real/sub/folder/", "/real/file", "/beside/"]);
+    let [real, folder, file, beside] =
+        ["/real", "/real/sub/folder", "/real/file", "/beside"].map(|p| tree.path(p));
+    let alias = tree.path("/alias");
+    symlink("real", &alias).unwrap();
+    let absent = real.join("absent");
+
+    let plain = restricted(&[&beside], &[&alias], &[]);
+    let denying = writing_but(&[&beside], &[&alias], &[&folder, &file, &beside, &absent]);
+    let [before, after] = [&plain, &denying].map(options_for);
+    let proc = position_of(&after, &["--proc", "/proc"]).unwrap();
+    for name in [real.join("sub/folder"), alias.join("sub/folder")]
+        .into_iter()
+        .chain([real.join("file"), alias.join("file")])
+    {
+        let sealed = bound(&after, "--ro-bind-fd", &name).expect("a read-only bind");
+        assert!(
+            bound(&after, "--bind-fd", &real) < Some(sealed) && sealed < proc,
+            "{after:?}"
+        );
+    }
+    for name in [&beside, &absent] {
+        assert!(bound(&after, "--bind-fd", name).is_none(), "{after:?}");
+    }
+    let count = |args: &[String], op: &str| args.iter().filter(|a| *a == op).count();
+    assert_eq!(
+        count(&after, "--ro-bind-fd"),
+        count(&before, "--ro-bind-fd") + 4
+    );
+    // The pins hold the folders above what is denied.
+    assert_eq!(
+        count(&after, "--bind-fd"),
+        count(&before, "--bind-fd") + 2,
+        "{after:?}"
+    );
+}
+
 /// A mount over an absent name needs a mountpoint bwrap must `mkdir`: under a
 /// read-only bind that kills the envelope, and under a writable one the deny
 /// creates on the host the name it forbids.

@@ -266,6 +266,8 @@ pub(crate) fn bwrap_argv(
             binds.render(&mut c, Layer::Shown);
             // Pin after the binds and before the masks so all stay effective.
             binds.render(&mut c, Layer::Spine);
+            // Over the pins, which are writable.
+            binds.render(&mut c, Layer::Unwritable);
             // After the binds, or a prefix of `/` or `/proc` re-binds the host's over these.
             c.args(["--proc", "/proc"]);
             render_dev(&mut c, host);

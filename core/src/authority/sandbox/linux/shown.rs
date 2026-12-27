@@ -21,12 +21,14 @@ use std::os::fd::BorrowedFd;
 use std::path::Path;
 
 /// Apply projection binds before `/proc` and `/dev`. `Spine` binds pin
-/// writable directories onto themselves against rename and removal. `Over`
+/// writable directories onto themselves against rename and removal.
+/// `Unwritable` binds lay read-only over what may not be written. `Over`
 /// overlays the cgroup tree and pinned binaries.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Layer {
     Shown,
     Spine,
+    Unwritable,
     Over,
 }
 
@@ -253,10 +255,14 @@ impl Shown {
         let spine = (lists.pinned_dirs.iter())
             .filter_map(|name| Bind::pin(name).transpose())
             .collect::<Result<Vec<_>, _>>()?;
-        let mut denied: Vec<_> = lists.deny.iter().collect();
+        let mut denied: Vec<_> = lists.denied(FsOp::Read).collect();
         denied.sort();
+        let unwritable: BTreeSet<_> = (lists.deny.iter())
+            .filter(|(from, _)| *from == FsOp::Write)
+            .flat_map(|(_, name)| read_only_over(name, &binds))
+            .collect();
         Ok(Self {
-            binds: binds.into_iter().chain(spine).collect(),
+            binds: (binds.into_iter().chain(spine)).chain(unwritable).collect(),
             tolerated: lists.tolerated.clone(),
             roots,
             denies: denied.into_iter().map(Deny::read).collect(),
@@ -271,6 +277,25 @@ impl Shown {
             .filter_map(|deny| deny.position.clone())
             .collect()
     }
+}
+
+/// A read-only bind of what stands at `name`, wherever `shown` makes it
+/// writable.  An absent name is left absent and a link skipped, as for a mask.
+fn read_only_over(name: &Rendered, shown: &[Bind]) -> Vec<Bind> {
+    let Some(stood) = standing(name) else {
+        return Vec::new();
+    };
+    if matches!(stood.kind(), None | Some(Kind::Symlink)) {
+        return Vec::new();
+    }
+    (shown.iter())
+        .filter(|bind| bind.op == FsOp::Write)
+        .filter_map(|bind| bind.shows(name))
+        .map(|dest| {
+            let object = (stood.real().clone(), name.clone());
+            Bind::read_only(Layer::Unwritable, dest, object)
+        })
+        .collect()
 }
 
 /// A deny as planned: the mask its name takes, and where the name led.

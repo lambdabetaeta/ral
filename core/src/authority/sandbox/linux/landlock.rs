@@ -16,7 +16,7 @@ use super::super::launch::refused as launch_refused;
 use super::super::warrant::{FdPlan, FdSlot};
 use super::Shown;
 use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
-use crate::authority::policy::{ExecDeny, FsAllow, KernelRules, Subject};
+use crate::authority::policy::{ExecDeny, FsAllow, FsOp, KernelRules, Subject};
 use crate::authority::sandbox::{ExecProjection, FsProjection};
 use crate::data::datum::Datum;
 use crate::error::Error;
@@ -340,8 +340,10 @@ fn admit_leaf(
     sink(at, fd).map_err(|e| admit_failure(at, &e))
 }
 
-/// Stated writes alone admit sockets. In a guest, skip writes overlapping a deny:
-/// a Landlock directory rule cannot subtract it, and there is no mask.
+/// Stated writes alone admit sockets.  Skip writes overlapping a deny that no
+/// mount hides a socket from, as a Landlock directory rule cannot subtract it: a
+/// write denial under bwrap, whose read-only bind lets it be connected to, and
+/// every denial in a guest.
 fn admit_sockets(
     fs: &FsProjection,
     view: View<'_>,
@@ -359,15 +361,12 @@ fn admit_sockets(
             FsAllow::RunPlace(_) => None,
         })
         .collect();
-    #[cfg(seccomp)]
-    let denied = if matches!(view, View::Guest) && !writes.is_empty() {
-        lists.exclusion_positions()
-    } else {
-        Vec::new()
-    };
+    let denied: Vec<RealPath> = (lists.exclusion_positions().into_iter())
+        .filter(|&(from, _)| from == FsOp::Write || !matches!(view, View::Wrapper { .. }))
+        .map(|(_, at)| at)
+        .collect();
     let mut dirs = Vec::new();
     for path in writes {
-        #[cfg(seccomp)]
         if denied.iter().any(|deny| path.overlaps_folded(deny)) {
             continue;
         }

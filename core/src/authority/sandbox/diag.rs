@@ -194,7 +194,7 @@ mod tests {
         deny: &[&std::path::Path],
         exec: super::super::ExecProjection,
     ) -> super::super::SandboxProjection {
-        use crate::authority::policy::{FsAllow, GrantPath};
+        use crate::authority::policy::{FsAllow, FsOp, GrantPath};
         use crate::authority::sandbox::{FsLists, FsProjection, SandboxProjection};
         use crate::path::{Excluded, GrantSpelling, Trace};
         let spelling =
@@ -204,7 +204,7 @@ mod tests {
         SandboxProjection {
             fs: FsProjection::Restricted(FsLists {
                 read: read.map(|p| FsAllow::Prefix(p.unwrap())).collect(),
-                deny: deny.map(Result::unwrap).collect(),
+                deny: deny.map(|p| (FsOp::Read, p.unwrap())).collect(),
                 ..FsLists::default()
             }),
             exec,

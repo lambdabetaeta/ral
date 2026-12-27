@@ -4,6 +4,7 @@
 // Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::*;
+use crate::authority::policy::FsOp;
 use crate::host::test_support::with_var;
 use crate::path::shown;
 use crate::process::cancel::{CancelCause, SessionScope};
@@ -354,7 +355,12 @@ fn with_token_access<R>(check: impl FnOnce(&ContainerAccess) -> R) -> R {
 
 /// The position `ensure_unreachable` reports as reachable, if it does.
 fn reachable(excluded: &Path, access: &ContainerAccess) -> Option<String> {
-    match ensure_unreachable(crate::test_helper::trace(excluded).real(), access, &live()) {
+    match ensure_unreachable(
+        crate::test_helper::trace(excluded).real(),
+        FsOp::Read,
+        access,
+        &live(),
+    ) {
         Err(DaclError::Failed(DaclFailure::Reachable { at, .. })) => Some(at),
         other => {
             other.unwrap();
