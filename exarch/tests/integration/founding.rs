@@ -181,7 +181,7 @@ impl Stream {
             lines,
             heard: String::new(),
         };
-        stream.say(&hello());
+        stream.send(&hello());
         stream
     }
 
@@ -201,13 +201,13 @@ impl Stream {
         Self::open(home.exarch(&["--serve"]).args(FLAGS))
     }
 
-    fn say(&mut self, word: &str) {
+    fn send(&mut self, word: &str) {
         let out = self.out.as_mut().expect("the window's end is open");
         writeln!(out, "{word}").unwrap();
     }
 
     fn post(&mut self, text: &str) {
-        self.say(&post(text));
+        self.send(&post(text));
     }
 
     /// The next line that holds `word`.
@@ -223,15 +223,15 @@ impl Stream {
         }
     }
 
-    /// What stays so of the exarchate that greets.
-    fn about(&mut self) -> Value {
+    /// Read the fixed run information from the greeting.
+    fn run_info(&mut self) -> Value {
         let mut greeting: Value = serde_json::from_str(&self.until(r#"{"greeting""#)).unwrap();
         greeting["greeting"]["about"].take()
     }
 
     /// Its folder.
     fn greeted(&mut self) -> PathBuf {
-        self.about()["run"].as_str().unwrap().into()
+        self.run_info()["run"].as_str().unwrap().into()
     }
 
     fn close(&mut self) {
@@ -289,10 +289,10 @@ fn an_exarchate_with_words_outlives_its_founder_and_is_quit_from_another_window(
     assert!(home.listed().contains(&run));
     let mut other = Stream::open(&mut home.exarch(&["window", &run]));
     other.greeted();
-    // What stopped the founding stops nothing of what is founded: turns and commands go on.
+    // Interrupting the founder leaves the established run working.
     other.post("again");
     other.until("turnip");
-    other.say(r#"{"quit":{}}"#);
+    other.send(r#"{"quit":{}}"#);
     other.until(r#"{"over""#);
     other.close();
     assert!(founder.ended());
@@ -491,7 +491,7 @@ fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
         .stdout(Stdio::piped());
     // Nobody reads it, and the founder's end stays open.
     let mut founder = Stream::silent(&mut command);
-    founder.say(&hello());
+    founder.send(&hello());
     founder.post("marmalade");
     let folder = soon("answer in the log", || {
         let folder = home.folders().pop()?;
@@ -500,7 +500,7 @@ fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
     });
     let mut other = Stream::open(&mut home.exarch(&["window", &name(&folder)]));
     other.greeted();
-    other.say(r#"{"quit":{}}"#);
+    other.send(r#"{"quit":{}}"#);
     other.until(r#"{"over""#);
     other.close();
     eventually(Duration::from_secs(10), || {
@@ -527,8 +527,8 @@ fn without_a_socket_an_exarchate_is_its_founders_alone() {
     };
 
     let mut founder = Stream::open(&mut exarch(&["--serve"]));
-    let about = founder.about();
-    let why = about["alone"].as_str().expect("it is told");
+    let run_info = founder.run_info();
+    let why = run_info["alone"].as_str().expect("it is told");
     assert!(why.contains("XDG_STATE_HOME"), "{why}");
     founder.post("marmalade");
     founder.until("parsnip");
@@ -581,7 +581,7 @@ fn an_exarchate_to_which_nothing_was_said_is_not_resumed() {
     let spoken = founder.greeted();
     founder.post("marmalade");
     founder.until("parsnip");
-    founder.say(r#"{"quit":{}}"#);
+    founder.send(r#"{"quit":{}}"#);
     founder.until(r#"{"over""#);
     founder.close();
     assert!(founder.ended());
@@ -652,13 +652,13 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     let run = founder.greeted();
     founder.post("marmalade");
     founder.until("parsnip");
-    founder.say(
+    founder.send(
         r#"{"act":{"number":2,"agent":0,"deed":{"read":{"hatch":{"memory":"amnemon","name":"zweite"}}}}}"#,
     );
     founder.until("zweite");
-    founder.say(r#"{"act":{"number":3,"agent":0,"deed":{"rewrite":"close"}}}"#);
+    founder.send(r#"{"act":{"number":3,"agent":0,"deed":{"rewrite":"close"}}}"#);
     founder.until(r#""close":{"target":0"#);
-    founder.say(r#"{"quit":{}}"#);
+    founder.send(r#"{"quit":{}}"#);
     founder.until(r#"{"over""#);
     founder.close();
     assert!(founder.ended());

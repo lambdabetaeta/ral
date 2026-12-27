@@ -1,4 +1,4 @@
-use crate::assistant::attend::{Ask, Heard};
+use crate::assistant::attend::{Incoming, Request};
 use exarch::provider::Holdings;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
@@ -23,12 +23,12 @@ pub(crate) struct Running(pub(crate) Arc<Mutex<Option<Handle>>>);
 /// The page's number for it, new for each, says what it may publish and what is asked of it.
 pub(crate) struct Handle {
     pub(crate) attempt: String,
-    pub(crate) page: mpsc::Sender<Heard>,
+    pub(crate) page: mpsc::Sender<Incoming>,
 }
 
 impl Handle {
-    pub(crate) fn ask(&self, ask: Ask) -> Result<(), String> {
-        (self.page.send(Heard::Ask(ask))).map_err(|_| {
+    pub(crate) fn ask(&self, ask: Request) -> Result<(), String> {
+        (self.page.send(Incoming::Request(ask))).map_err(|_| {
             "This conversation has ended; nothing was sent or changed. \
              Start a new conversation to continue."
                 .into()

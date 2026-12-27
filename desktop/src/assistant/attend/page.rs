@@ -1,16 +1,16 @@
 //! Owns the window on the exarchate, the picture and what waits. Hears the user's asks and the
 //! window's news; says `ConversationUpdate`s to the page.
 
-use super::{Ask, End, FINISHED, Heard};
+use super::{End, FINISHED, Incoming, Request};
 use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{
-    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, RequestId,
+    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, FolderRequestId, JobId,
     SharedFolderDto, shared_folders,
 };
 use crate::page::narration::Picture;
 use exarch::provider::Named;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
-use exarch::window::{ContextRewrite, News, Opening, Window};
+use exarch::window::{ContextRewrite, Opening, Window, WindowEvent};
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -56,7 +56,7 @@ enum Run {
     /// The window is replaying earlier events and retaining the latest folder list.
     Drawing(Box<Live>, Vec<SharedFolderDto>),
     Live(Box<Live>),
-    Over,
+    Ended,
 }
 
 struct Live {
@@ -68,7 +68,7 @@ impl Run {
     fn window(&mut self) -> Option<&mut Live> {
         match self {
             Self::Drawing(live, _) | Self::Live(live) => Some(live),
-            Self::Starting(_) | Self::Over => None,
+            Self::Starting(_) | Self::Ended => None,
         }
     }
 }
@@ -79,19 +79,19 @@ pub(super) struct Page<P> {
     mode: RuntimeMode,
     run: Run,
     ending: Option<End>,
-    held: Vec<Ask>,
+    held: Vec<Request>,
     /// The changes this window asked, which are answered in that order.
-    requests: VecDeque<(RequestId, FolderChange)>,
+    requests: VecDeque<(FolderRequestId, FolderChange)>,
     /// Said once the log is certified through this line; the text, if it never is.
     due: Option<(u64, Vec<ConversationUpdate>, String)>,
-    behind: VecDeque<News>,
-    /// The window has no more news, and what is due will not be certified.
+    behind: VecDeque<WindowEvent>,
+    /// No more window events or certifications will arrive.
     heard_out: bool,
     /// The queue as last published.
     queue: Vec<String>,
     /// Drawn, and published with the next thing said.
     events: Vec<DesktopEvent>,
-    /// The last batch may not have held all the news.
+    /// More window events may remain after the last batch.
     more: bool,
 }
 
@@ -101,7 +101,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             publish,
             desktop,
             mode,
-            run: Run::Over,
+            run: Run::Ended,
             ending: None,
             held: Vec::new(),
             requests: VecDeque::new(),
@@ -122,31 +122,31 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     /// Until the exarchate's last word.
-    pub(super) fn run(&mut self, heard: &Receiver<Heard>) -> End {
+    pub(super) fn run(&mut self, incoming: &Receiver<Incoming>) -> End {
         loop {
-            if let (Run::Over, Some(end)) = (&self.run, self.ending) {
+            if let (Run::Ended, Some(end)) = (&self.run, self.ending) {
                 return end;
             }
-            self.take_in(heard);
+            self.take_in(incoming);
             self.greeted();
-            self.news();
+            self.draw_window_events();
             self.drop_left();
             self.show_queue();
         }
     }
 
-    /// Wait until something is heard, unless there is more news, and take in all that lies there.
-    fn take_in(&mut self, heard: &Receiver<Heard>) {
+    /// Drain pending input, blocking only when no window events remain.
+    fn take_in(&mut self, incoming: &Receiver<Incoming>) {
         let patience = if self.more {
             Duration::ZERO
         } else {
             Duration::MAX
         };
-        let first = heard.recv_timeout(patience).ok();
-        for heard in first.into_iter().chain(heard.try_iter()) {
-            match heard {
-                Heard::Ask(ask) => self.ask(ask),
-                Heard::News => {}
+        let first = incoming.recv_timeout(patience).ok();
+        for incoming in first.into_iter().chain(incoming.try_iter()) {
+            match incoming {
+                Incoming::Request(ask) => self.ask(ask),
+                Incoming::WindowEvent => {}
             }
         }
     }
@@ -171,32 +171,32 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    fn ask(&mut self, ask: Ask) {
+    fn ask(&mut self, ask: Request) {
         if let Some(end) = self.ending {
-            if let Ask::Say(text) = ask {
+            if let Request::Send(text) = ask {
                 self.back(vec![text], end.why_unsent());
             }
             return;
         }
         match ask {
-            Ask::Say(_) | Ask::Change(..) | Ask::Accounts(_)
+            Request::Send(_) | Request::Change(..) | Request::Accounts(_)
                 if !matches!(self.run, Run::Live(_)) =>
             {
                 self.held.push(ask);
             }
-            Ask::Say(text) => self.message(text),
-            Ask::Change(request, change) => self.change(request, change),
-            Ask::Recall => self.recall(),
-            Ask::Stop(job) => self.stop(job),
-            Ask::Rewind(turn) => self.rewind(turn),
-            Ask::Model(named) => self.model(named),
-            Ask::Accounts(gone) => {
+            Request::Send(text) => self.message(text),
+            Request::Change(request, change) => self.change(request, change),
+            Request::Recall => self.recall(),
+            Request::Stop(job) => self.stop(job),
+            Request::Rewind(turn) => self.rewind(turn),
+            Request::Model(named) => self.model(named),
+            Request::Accounts(gone) => {
                 if let Run::Live(live) = &mut self.run {
                     live.window.accounts(gone);
                 }
             }
-            Ask::End => self.end(End::Wished),
-            Ask::Leave => self.end(End::Left),
+            Request::End => self.end(End::Wished),
+            Request::Leave => self.end(End::Left),
         }
     }
 
@@ -211,7 +211,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    fn change(&mut self, request: RequestId, change: FolderChange) {
+    fn change(&mut self, request: FolderRequestId, change: FolderChange) {
         if let Run::Live(live) = &mut self.run {
             self.requests.push_back((request, change.clone()));
             live.window.folder(ROOT, change.into());
@@ -230,7 +230,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let Run::Live(live) = &mut self.run else {
             return;
         };
-        if live.window.seen().job(ROOT) == Some(job.into()) {
+        if live.window.log().job(ROOT) == Some(job.into()) {
             live.window.stop(ROOT);
         }
     }
@@ -238,7 +238,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     fn rewind(&mut self, turn: u64) {
         let refused = match &mut self.run {
             Run::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
-            Run::Live(live) if !live.window.seen().at_rest(ROOT) => WORKING,
+            Run::Live(live) if !live.window.log().at_rest(ROOT) => WORKING,
             Run::Live(live) => {
                 return live.window.rewrite(ROOT, ContextRewrite::Rewind(turn));
             }
@@ -256,16 +256,16 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     /// Give the held words back; the changes stay.
     fn take_back(&mut self) {
-        let said = |held: &mut Ask| matches!(held, Ask::Say(_));
+        let said = |held: &mut Request| matches!(held, Request::Send(_));
         let texts = (self.held.extract_if(.., said))
-            .filter_map(Ask::into_words)
+            .filter_map(Request::into_words)
             .collect();
         self.back(texts, None);
     }
 
     /// Open the window, once there is one.
     fn greeted(&mut self) {
-        let opening = match mem::replace(&mut self.run, Run::Over) {
+        let opening = match mem::replace(&mut self.run, Run::Ended) {
             Run::Starting(opening) => opening,
             other => return self.run = other,
         };
@@ -290,16 +290,16 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     /// Say what there is now, and then what was asked meanwhile.
     fn caught_up(&mut self) {
-        let (mut live, folders) = match mem::replace(&mut self.run, Run::Over) {
+        let (mut live, folders) = match mem::replace(&mut self.run, Run::Ended) {
             Run::Drawing(live, folders) if self.ending.is_none() && live.window.caught_up() => {
                 (live, folders)
             }
             other => return self.run = other,
         };
-        let (seen, line) = (live.window.seen(), live.window.seen().written().commit);
-        let opening = seen.selected(ROOT).expect("a root has a model").into();
+        let (log, line) = (live.window.log(), live.window.log().written().commit);
+        let opening = log.selected(ROOT).expect("a root has a model").into();
         let run = live.window.run().to_owned();
-        let job = seen
+        let job = log
             .job(ROOT)
             .map(|job| ConversationUpdate::JobBegan { job: job.into() });
         let said = [
@@ -315,12 +315,12 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         self.run = Run::Live(live);
         // An account that is gone is not to have the first words.
         self.held
-            .sort_by_key(|ask| !matches!(ask, Ask::Accounts(_)));
+            .sort_by_key(|ask| !matches!(ask, Request::Accounts(_)));
         // Words in a row are one prompt.
         let mut asks = Vec::new();
         for ask in mem::take(&mut self.held) {
             match (asks.last_mut(), ask) {
-                (Some(Ask::Say(words)), Ask::Say(more)) => {
+                (Some(Request::Send(words)), Request::Send(more)) => {
                     words.push('\n');
                     words.push_str(&more);
                 }
@@ -348,7 +348,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let live = self.run.window();
         let mut messages = live.map_or_default(|live| live.window.waiting(ROOT));
         messages.extend(self.held.iter().filter_map(|held| match held {
-            Ask::Say(text) => Some(text.clone()),
+            Request::Send(text) => Some(text.clone()),
             _ => None,
         }));
         messages
@@ -362,8 +362,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    /// The next news. What follows a line that is due waits for its certificate, or the last news.
-    fn next(&mut self) -> Option<News> {
+    /// Events after a pending line wait for certification or the end of the stream.
+    fn next(&mut self) -> Option<WindowEvent> {
         loop {
             let window = &mut self.run.window()?.window;
             if let Some((_, due, _)) = self.due.take_if(|(line, ..)| window.certified(*line)) {
@@ -371,69 +371,73 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 continue;
             }
             let free = self.due.is_none() || self.heard_out;
-            if free && let Some(news) = self.behind.pop_front() {
-                return Some(news);
+            if free && let Some(event) = self.behind.pop_front() {
+                return Some(event);
             }
             match window.within(Duration::ZERO)? {
-                news if free => return Some(news),
+                event if free => return Some(event),
                 // It says so again, after what else it has.
-                News::Over | News::Lost(_) => self.heard_out = true,
-                news => self.behind.push_back(news),
+                WindowEvent::Ended | WindowEvent::Lost(_) => self.heard_out = true,
+                event => self.behind.push_back(event),
             }
         }
     }
 
-    /// The news there is, up to a batch, on the page at once.
-    fn news(&mut self) {
+    /// Draw one batch of window events.
+    fn draw_window_events(&mut self) {
         let cut = self.more;
-        let mut heard = 0;
-        while heard < BATCH
-            && let Some(news) = self.next()
+        let mut incoming = 0;
+        while incoming < BATCH
+            && let Some(event) = self.next()
         {
-            self.hear(news);
+            self.hear(event);
             self.caught_up();
-            heard += 1;
+            incoming += 1;
         }
-        self.more = heard == BATCH;
+        self.more = incoming == BATCH;
         // Only of a drained window: it hides unfinished text whose slice may yet be to draw.
-        if (heard > 0 || cut)
+        if (incoming > 0 || cut)
             && !self.more
             && self.behind.is_empty()
             && let Run::Live(live) = &mut self.run
         {
-            let now = live.picture.present(&live.window);
-            self.events.extend(now);
+            let updates = live.picture.live_updates(&live.window);
+            self.events.extend(updates);
         }
         self.flush();
     }
 
-    fn hear(&mut self, news: News) {
+    fn hear(&mut self, event: WindowEvent) {
         let Some(live) = self.run.window() else {
             return;
         };
-        let gone =
-            |live: &Live| (live.window.present(ROOT)).is_some_and(|now| now.vitals.gone.is_some());
-        match news {
-            News::Born(agent) => live.picture.born(agent),
-            News::Slice(commit) => self.slice(&commit),
-            News::Back { texts, lost, .. } => self.back(texts, lost.then_some(UNREAD)),
-            News::Declined { why, back, .. } => {
+        let gone = |live: &Live| {
+            (live.window.agent_live(ROOT)).is_some_and(|state| state.vitals.gone.is_some())
+        };
+        match event {
+            WindowEvent::Born(agent) => live.picture.born(agent),
+            WindowEvent::Slice(commit) => self.slice(&commit),
+            WindowEvent::Back { texts, lost, .. } => self.back(texts, lost.then_some(UNREAD)),
+            WindowEvent::Declined { why, back, .. } => {
                 let finished = back.is_some() && !live.window.lives(ROOT);
                 let why = if finished { FINISHED } else { &why };
                 self.back(back.into_iter().collect(), Some(why));
             }
             // Of the end, with which it is not over yet.
-            News::Trouble(message) if gone(live) => {
+            WindowEvent::Trouble(message) if gone(live) => {
                 self.events.push(DesktopEvent::Failure { message });
                 self.ending = Some(End::Failed);
             }
-            News::Fault(_, message) | News::Trouble(message) => {
+            WindowEvent::Fault(_, message) | WindowEvent::Trouble(message) => {
                 let event = Event::error(&message);
                 self.events.push(DesktopEvent::event(event, true));
             }
-            News::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
-            News::Gone(..) | News::Certified | News::Present | News::Resumed(..) => {}
-            News::Over => {
+            WindowEvent::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
+            WindowEvent::Gone(..)
+            | WindowEvent::Certified
+            | WindowEvent::LiveState
+            | WindowEvent::Resumed(..) => {}
+            WindowEvent::Ended => {
                 if let Some((.., message)) = self.due.take() {
                     // Said though the run's own failure has ended the conversation.
                     self.events.push(DesktopEvent::Failure { message });
@@ -442,7 +446,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 self.end(End::Unexplained);
                 self.leave(true);
             }
-            News::Lost(_) => {
+            WindowEvent::Lost(_) => {
                 let why = stopped(live);
                 self.fail(why);
                 self.leave(false);
@@ -462,10 +466,10 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 }
                 return;
             }
-            Run::Starting(_) | Run::Over => return,
+            Run::Starting(_) | Run::Ended => return,
         };
         let asked = live.window.asked(commit);
-        let changing = (live.window.seen()).waits(ROOT, |verb| matches!(verb, Verb::Folder(_)));
+        let changing = (live.window.log()).waits(ROOT, |verb| matches!(verb, Verb::Folder(_)));
         let drawn = live.picture.slice(commit, asked);
         let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
         for row in commit.records() {
@@ -546,16 +550,16 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         match self.run.window() {
             Some(_) if how == End::Left => {}
             Some(live) => live.window.quit(),
-            None => self.run = Run::Over,
+            None => self.run = Run::Ended,
         }
     }
 
     /// Drop a window that is left, once whatever it sent is taken or has come back.
     fn drop_left(&mut self) {
         let settled = |live: &mut Live| live.window.unsettled().is_empty();
-        let heard = !self.more && self.behind.is_empty();
-        if self.ending == Some(End::Left) && heard && self.run.window().is_some_and(settled) {
-            self.run = Run::Over;
+        let incoming = !self.more && self.behind.is_empty();
+        if self.ending == Some(End::Left) && incoming && self.run.window().is_some_and(settled) {
+            self.run = Run::Ended;
         }
     }
 
@@ -565,9 +569,9 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     pub(super) fn leave(&mut self, heard_out: bool) {
         let mut waiting = self.waiting();
         self.held.clear();
-        let mut unsure = match mem::replace(&mut self.run, Run::Over) {
+        let mut unsure = match mem::replace(&mut self.run, Run::Ended) {
             Run::Drawing(live, _) | Run::Live(live) => live.window.into_uncertified(),
-            Run::Starting(_) | Run::Over => Vec::new(),
+            Run::Starting(_) | Run::Ended => Vec::new(),
         };
         if !heard_out {
             unsure.append(&mut waiting);

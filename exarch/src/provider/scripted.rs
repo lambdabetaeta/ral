@@ -13,7 +13,7 @@ pub struct Reply {
     reasoning: String,
     text: String,
     outcome: Result<StepOut, ProviderError>,
-    /// What happens while the request is out.
+    /// Run this while the request is pending.
     meanwhile: Box<dyn FnOnce() + Send>,
 }
 
@@ -146,7 +146,7 @@ impl Script {
 
     /// A scripted completion has no stream, so the
     /// reply's reasoning fires as one [`Delta::Think`] and its text as one
-    /// [`Delta::Say`], in that order — the order a thinking model sends; a
+    /// [`Delta::Answer`], in that order — the order a thinking model sends; a
     /// failure after either is a [`Delta::Lost`]. Panics
     /// once the queue runs dry — a test drove more turns than it scripted —
     /// and on a [`Reply::panicking`] turn, by construction.
@@ -164,7 +164,7 @@ impl Script {
             on_delta(Delta::Think(&reply.reasoning));
         }
         if !reply.text.is_empty() {
-            on_delta(Delta::Say(&reply.text));
+            on_delta(Delta::Answer(&reply.text));
         }
         let heard = !(reply.reasoning.is_empty() && reply.text.is_empty());
         if heard && reply.outcome.is_err() {
@@ -217,7 +217,7 @@ mod tests {
             .complete(
                 request,
                 &mut |delta| {
-                    if let Delta::Say(text) = delta {
+                    if let Delta::Answer(text) = delta {
                         heard.push_str(text);
                     }
                 },

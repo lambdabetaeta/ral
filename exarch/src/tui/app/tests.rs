@@ -15,7 +15,7 @@ use crate::tui::row::Row;
 use crate::tui::status::rule_line;
 use crate::window::Ends;
 use crate::window::serve::Hub;
-use crate::window::words::About;
+use crate::window::words::RunInfo;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -37,13 +37,13 @@ pub(in crate::tui) fn serve(
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
         let bureau = Arc::new(Bureau::scripted([]));
-        let about = About::for_test(resumed);
+        let run_info = RunInfo::for_test(resumed);
         let project = Err("no project in this fixture".into());
         let save = project;
         let hub = Hub::new(
             port,
             bureau,
-            about,
+            run_info,
             save,
             Arc::new(|_| crate::wallet::Unread::new()),
         );
@@ -65,16 +65,16 @@ fn open(served: &Served) -> App {
     let mut window = Window::open(&*served.0).expect("the hub greets");
     let first = loop {
         match window.within(WAIT).expect("a first agent is born") {
-            News::Born(id) => break id,
-            News::Lost(why) => panic!("lost: {why}"),
+            WindowEvent::Born(id) => break id,
+            WindowEvent::Lost(why) => panic!("lost: {why}"),
             _ => {}
         }
     };
     let (notes, _) = mpsc::channel();
     let mut app = App::new(window, first, prompt(false), notes);
     while !app.window.caught_up() {
-        let news = app.window.within(WAIT).expect("the log is told");
-        let _ = app.hear(news).expect("the run is not lost");
+        let event = app.window.within(WAIT).expect("the log is told");
+        let _ = app.hear(event).expect("the run is not lost");
     }
     app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
     app
@@ -83,14 +83,14 @@ fn open(served: &Served) -> App {
 /// Hear the window until `done` of the app.
 pub(in crate::tui) fn until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     loop {
-        while let Some(news) = app.window.within(Duration::ZERO) {
-            let _ = app.hear(news).expect("the run is not lost");
+        while let Some(event) = app.window.within(Duration::ZERO) {
+            let _ = app.hear(event).expect("the run is not lost");
         }
         if done(app) {
             return;
         }
-        let news = app.window.within(WAIT).expect("the awaited news");
-        let _ = app.hear(news).expect("the run is not lost");
+        let event = app.window.within(WAIT).expect("the awaited news");
+        let _ = app.hear(event).expect("the run is not lost");
     }
 }
 
@@ -163,7 +163,7 @@ fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
     agent.say("busy").unwrap();
     let (_, exchange) = take_job(&mut agent.mailbox).unwrap();
     let id = agent.id();
-    until(app, |app| app.window.seen().job(id).is_some());
+    until(app, |app| app.window.log().job(id).is_some());
     exchange
 }
 
@@ -208,19 +208,19 @@ fn faults_until(
 ) -> (Vec<AgentId>, Vec<AgentId>) {
     let (mut faults, mut died) = (Vec::new(), Vec::new());
     while !done(&died) {
-        let news = app.window.within(WAIT).expect("the owners end");
-        match &news {
-            News::Fault(agent, text) => {
+        let event = app.window.within(WAIT).expect("the owners end");
+        match &event {
+            WindowEvent::Fault(agent, text) => {
                 assert!(text.contains(cause), "{text}");
                 faults.push(*agent);
             }
-            News::Gone(agent, _) => {
+            WindowEvent::Gone(agent, _) => {
                 assert!(faults.contains(agent), "the fault precedes the death");
                 died.push(*agent);
             }
             _ => {}
         }
-        let _ = app.hear(news).expect("the run is not lost");
+        let _ = app.hear(event).expect("the run is not lost");
     }
     (faults, died)
 }
@@ -279,8 +279,8 @@ fn recording_failure_with_independent_root(poison: bool) {
         assert!(host.port().selected(id).is_none());
     }
     loop {
-        let news = app.window.within(WAIT).expect("the run is over");
-        if app.hear(news).unwrap().is_break() {
+        let event = app.window.within(WAIT).expect("the run is over");
+        if app.hear(event).unwrap().is_break() {
             break;
         }
     }
@@ -372,7 +372,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let [(focused, mailbox, exchange), (_, _, untouched)] = sides;
             let id = focused.id();
             app.tabs.set_focus(id);
-            let job = app.window.seen().job(id).expect("JobOpened addresses Stop");
+            let job = app.window.log().job(id).expect("JobOpened addresses Stop");
             focused.say("one").unwrap();
             focused
                 .act(UserAction::Command(crate::port::Command::ContextRead(
@@ -380,7 +380,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 )))
                 .unwrap();
             focused.say("two\n界\n").unwrap();
-            until(&mut app, |app| app.window.seen().recallable(id).len() == 2);
+            until(&mut app, |app| app.window.log().recallable(id).len() == 2);
             app.prompt_state.set_prompt("unfinished draft");
 
             app.key(key, &ctx());
@@ -403,7 +403,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     panic!("queued prompts and draft are all recalled: {recalled:?}")
                 });
             assert_eq!(
-                app.window.seen().job(id),
+                app.window.log().job(id),
                 Some(job),
                 "Stop is not settlement"
             );
@@ -422,7 +422,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 mailbox.next(),
                 Next::Settled { stopped: true, .. }
             ));
-            until(&mut app, |app| app.window.seen().job(id).is_none());
+            until(&mut app, |app| app.window.log().job(id).is_none());
             app.key(key, &ctx());
             assert!(!app.window.taking_back(id), "no job, so no Stop");
             assert_eq!(app.prompt_state.prompt_text(), recalled);
@@ -491,7 +491,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
         root.mailbox.next(),
         Next::Settled { stopped: true, .. }
     ));
-    until(&mut app, |app| app.window.seen().job(root.id()).is_none());
+    until(&mut app, |app| app.window.log().job(root.id()).is_none());
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     let (mut app, _served, mut root) = app();
     let id = root.id();
     root.say("waiting at rest").unwrap();
-    until(&mut app, |app| !app.window.seen().recallable(id).is_empty());
+    until(&mut app, |app| !app.window.log().recallable(id).is_empty());
     app.prompt_state.set_prompt("draft");
     press(&mut app, KeyCode::Esc);
     assert!(
@@ -512,7 +512,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
         !app.window.taking_back(id) && !exchange.is_cancelled(),
         "the window has not seen JobOpened"
     );
-    until(&mut app, |app| app.window.seen().job(id).is_some());
+    until(&mut app, |app| app.window.log().job(id).is_some());
     press(&mut app, KeyCode::Esc);
     settle(&mut app, id);
     assert!(exchange.is_cancelled());
@@ -520,9 +520,9 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
         root.mailbox.next(),
         Next::Settled { stopped: true, .. }
     ));
-    until(&mut app, |app| app.window.seen().job(id).is_none());
+    until(&mut app, |app| app.window.log().job(id).is_none());
     root.say("future prompt").unwrap();
-    until(&mut app, |app| !app.window.seen().recallable(id).is_empty());
+    until(&mut app, |app| !app.window.log().recallable(id).is_empty());
     press(&mut app, KeyCode::Esc);
     assert!(!app.window.taking_back(id));
     assert_eq!(root.queued(), ["future prompt"]);
@@ -541,7 +541,7 @@ fn popup_and_overlay_own_escape_before_stop() {
     let handle = root.address();
     handle.say("queued").unwrap();
     until(&mut app, |app| {
-        app.window.seen().recallable(id) == ["queued"]
+        app.window.log().recallable(id) == ["queued"]
     });
     app.prompt_state.set_prompt("/th");
     press(&mut app, KeyCode::Esc);
@@ -816,7 +816,7 @@ fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
 
 #[test]
 fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
-    for over in [false, true] {
+    for ended in [false, true] {
         let mut root = Agent::for_test("system").unwrap();
         let (mut app, _served) = app_of(&root);
         let (release, held) = mpsc::channel::<()>();
@@ -826,12 +826,12 @@ fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
         });
         let (_, copied) = answered(&mut app, &mut root);
         app.apply(copy("recorded", true));
-        let news = if over {
-            News::Over
+        let event = if ended {
+            WindowEvent::Ended
         } else {
-            News::Fault(root.id(), "disk full".into())
+            WindowEvent::Fault(root.id(), "disk full".into())
         };
-        let _ = app.hear(news).unwrap();
+        let _ = app.hear(event).unwrap();
         assert!(text(&mut app, root.id()).contains("nothing was copied"));
         release.send(()).unwrap();
         until(&mut app, |app| {
@@ -849,7 +849,7 @@ fn a_prompt_not_yet_taken_comes_back_to_the_draft_ahead_of_what_was_typed_since(
     app.prompt_state.set_prompt("queued");
     press(&mut app, KeyCode::Enter);
     until(&mut app, |app| {
-        app.window.seen().recallable(id) == ["queued"]
+        app.window.log().recallable(id) == ["queued"]
     });
     press(&mut app, KeyCode::Esc);
     app.prompt_state.set_prompt("typed since");
@@ -884,11 +884,13 @@ fn a_tab_takes_input_until_it_has_heard_of_its_close() {
         .close(crate::record::Cause::Ended, None)
         .unwrap();
     let close = loop {
-        let news = app.window.within(WAIT).expect("the close is told");
-        if matches!(&news, News::Slice(slice) if slice.agent() == id) && !app.window.lives(id) {
-            break news;
+        let event = app.window.within(WAIT).expect("the close is told");
+        if matches!(&event, WindowEvent::Slice(slice) if slice.agent() == id)
+            && !app.window.lives(id)
+        {
+            break event;
         }
-        let _ = app.hear(news).unwrap();
+        let _ = app.hear(event).unwrap();
     };
     assert!(app.is_steerable());
     let _ = app.hear(close).unwrap();
@@ -903,7 +905,7 @@ fn a_post_whose_session_is_closed_under_it_comes_back_with_a_note() {
     app.prompt_state.set_prompt("too late");
     press(&mut app, KeyCode::Enter);
     until(&mut app, |app| {
-        app.window.seen().recallable(id) == ["too late"]
+        app.window.log().recallable(id) == ["too late"]
     });
     root.mailbox
         .close(crate::record::Cause::Ended, None)
@@ -1129,7 +1131,7 @@ fn a_dying_tab_admits_no_straggler() {
         Commit::placeholder(helper, number, rows)
     };
     app.commit(&answer(1, "alive"));
-    let _ = app.hear(News::Gone(helper, Vec::new())).unwrap();
+    let _ = app.hear(WindowEvent::Gone(helper, Vec::new())).unwrap();
     let frozen = text(&mut app, helper);
     app.commit(&answer(2, "straggler"));
     assert_eq!(text(&mut app, helper), frozen);
@@ -1161,7 +1163,7 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
         root.emitter().transient(transient);
         let id = root.id();
         until(&mut app, |app| {
-            app.window.present(id).is_some_and(|now| {
+            app.window.agent_live(id).is_some_and(|now| {
                 state.is_none_or(|state| now.vitals.state == state)
                     && now.vitals.silent.is_some() == (silent || state.is_some())
             })
@@ -1195,7 +1197,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
 
     assert!(app.overlay.is_none(), "Enter closes the overlay");
     let id = root.id();
-    until(&mut app, |app| !app.window.seen().queued(id).is_empty());
+    until(&mut app, |app| !app.window.log().queued(id).is_empty());
     let Next::Command(mut hand) = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };

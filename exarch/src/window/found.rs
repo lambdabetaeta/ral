@@ -1,7 +1,7 @@
 //! An exarchate in a process of its own: this binary again with `--serve`, whose stdin and stdout
 //! are the founder's window.
 
-use super::{Ends, News, Opening, Window};
+use super::{Ends, Opening, Window, WindowEvent};
 use crate::app::STDOUT_LOG;
 use crate::boot;
 use crate::failure::one_line;
@@ -120,7 +120,7 @@ pub(crate) fn detach(
     words: Option<String>,
 ) -> Result<(), String> {
     let mut window = opened(flags, store)?;
-    if let Some(why) = &window.about().alone {
+    if let Some(why) = &window.run_info().alone {
         return Err(format!(
             "no window could ever come to a detached exarchate: {why}"
         ));
@@ -128,8 +128,8 @@ pub(crate) fn detach(
     if let Some(words) = words {
         first_words(&mut window, words)?;
     }
-    let about = window.about();
-    let (folder, run) = (named(&about.folder), named(&about.run));
+    let run_info = window.run_info();
+    let (folder, run) = (named(&run_info.folder), named(&run_info.run));
     writeln!(io::stdout(), "{folder} {run}").map_err(|why| {
         format!("the exarchate {run} lives, but could not be named on stdout: {why}")
     })?;
@@ -157,26 +157,28 @@ pub(crate) fn named(path: &str) -> String {
 /// Say `words` to the first open agent, and wait until they are in the log. Where they are refused,
 /// the exarchate is ended, since nothing would come of it.
 fn first_words(window: &mut Window, words: String) -> Result<(), String> {
-    let name = named(&window.about().run);
+    let name = named(&window.run_info().run);
     // Of one resumed, the first that is still open: an agent comes after those above it.
-    let first = window.about().resumed.keys().next().copied();
+    let first = window.run_info().resumed.keys().next().copied();
     let mut refused = None;
     window.post(first.unwrap_or(AgentId::new(0)), words);
     loop {
         match window.wait() {
-            News::Declined { why, .. } => {
+            WindowEvent::Declined { why, .. } => {
                 window.quit();
                 refused = Some(why);
             }
-            News::Trouble(trouble) => ral_core::errln!("{trouble}"),
-            News::Certified if refused.is_none() && window.unsettled().is_empty() => return Ok(()),
-            News::Over => {
+            WindowEvent::Trouble(trouble) => ral_core::errln!("{trouble}"),
+            WindowEvent::Certified if refused.is_none() && window.unsettled().is_empty() => {
+                return Ok(());
+            }
+            WindowEvent::Ended => {
                 let why = refused.unwrap_or_else(|| "it was ended meanwhile".into());
                 return Err(format!(
                     "the exarchate {name} did not take your message and has ended: {why}"
                 ));
             }
-            News::Lost(why) => {
+            WindowEvent::Lost(why) => {
                 return Err(format!(
                     "{why}\n`exarch list` says whether the exarchate {name} lives"
                 ));
@@ -228,7 +230,7 @@ fn logout_ends_processes() -> bool {
 mod tests {
     use super::*;
     use crate::record::Cursor;
-    use crate::window::words::{About, Down, Greeting, SHAPE, say};
+    use crate::window::words::{Greeting, RunInfo, SHAPE, ToWindow, send};
     use ral_core::path::XdgKind;
     use ral_core::test_helper::eventually;
     use ral_core::test_helper::subprocess::exact_name;
@@ -267,16 +269,16 @@ mod tests {
         let greeting = Greeting {
             shape: SHAPE,
             now: 1,
-            about: About::for_test(BTreeMap::new()),
+            run_info: RunInfo::for_test(BTreeMap::new()),
             session: None,
             written: Cursor::start(),
         };
-        let declined = Down::Declined {
+        let declined = ToWindow::Declined {
             action: 1,
             why: "it is closed".into(),
         };
-        for word in [Down::Greeting(greeting), declined, Down::Over {}] {
-            say(&mut to_window, &word).unwrap();
+        for word in [ToWindow::Greeting(greeting), declined, ToWindow::Ended {}] {
+            send(&mut to_window, &word).unwrap();
         }
         let ends: Ends = (Box::new(input), Box::new(out));
         let mut window = Window::on(ends, || {}).unwrap();

@@ -17,13 +17,13 @@ The layers depend downward only: page messages < assistant < page narration and 
 
 ## Page messages
 
-- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `SharedFolderDto`, `SharedFolderId`, `shared_folders`, `RequestId`, `ConversationRow`.
+- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `SharedFolderDto`, `SharedFolderId`, `shared_folders`, `FolderRequestId`, `ConversationRow`.
 
 ## Assistant
 
 - `assistant/accounts.rs`: `list`; `menu.rs`: cached model listings.
 - `assistant/founding.rs`: `begin`, the dialog's choices as the flags of `exarch::window::begin`.
-- `assistant/attend.rs`: `Ask`, `Heard`, `End` and `converse`, one conversation to its end on a thread of its own. `attend/page.rs`: `Page` holds what is `Starting`, `Drawing` or `Live`, the picture and what waits; it never blocks on work.
+- `assistant/attend.rs`: `Request`, `Incoming`, `End` and `converse`, one conversation to its end on a thread of its own. `attend/page.rs`: `Page` holds what is `Starting`, `Drawing` or `Live`, the picture and what waits; it never blocks on work.
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].
 
@@ -36,7 +36,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 - `window/app.rs`: `run`, which reads the accounts before any thread, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command.
 - `window/state.rs`: `Running`, `Handle` and `Accounts`; a `Handle` leads to the thread of its conversation.
-- `window/conversation.rs`: the commands (`bootstrap`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its attempt has the slot, words that come back excepted. `converse` gives the slot to what `start_conversation` or `open_conversation` begins, and has the one before it left. `list_conversations`, `close_conversation`, `remove_conversation` and `keep_open` go to `exarch::runs`, `exarch::window` and the `Wallet`, and need no conversation. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
+- `window/conversation.rs`: the commands (`bootstrap`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Request` there, and `Emitter`, which publishes only while its attempt has the slot, words that come back excepted. `converse` gives the slot to what `start_conversation` or `open_conversation` begins, and has the one before it left. `list_conversations`, `close_conversation`, `remove_conversation` and `keep_open` go to `exarch::runs`, `exarch::window` and the `Wallet`, and need no conversation. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
 - `window/links.rs`: `open_url`, `link_to_follow`.
 - `window/accounts.rs`: key, endpoint and sign-in commands, each of which has the exarchate read the accounts anew (`tell`); `window/highlight.rs`: ral highlighting in UTF-16 offsets.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `Sealed`, `configuration`.

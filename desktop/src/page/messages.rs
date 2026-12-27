@@ -575,7 +575,7 @@ pub(crate) enum ConversationUpdate {
     /// `None` for one that this window did not ask for: another window's, or a folder the
     /// conversation began with, whose refusal ends the start.
     FolderChanged {
-        request: Option<RequestId>,
+        request: Option<FolderRequestId>,
         outcome: FolderOutcome,
     },
     Ended {
@@ -655,16 +655,16 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// The window's number for one folder change, echoed with its outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct RequestId(#[ts(type = "number")] u64);
+pub(crate) struct FolderRequestId(#[ts(type = "number")] u64);
 
-impl std::fmt::Display for RequestId {
+impl std::fmt::Display for FolderRequestId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
 /// A number the window could not have held exactly would correlate with the wrong request.
-impl<'de> serde::Deserialize<'de> for RequestId {
+impl<'de> serde::Deserialize<'de> for FolderRequestId {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         let id = u64::deserialize(input)?;
         if id <= MAX_SAFE_INTEGER {
@@ -987,9 +987,9 @@ mod tests {
     /// The window reads a number exactly only below 2^53.
     #[test]
     fn a_request_number_the_window_cannot_hold_exactly_is_refused() {
-        let largest: RequestId = serde_json::from_str("9007199254740991").unwrap();
+        let largest: FolderRequestId = serde_json::from_str("9007199254740991").unwrap();
         assert_eq!(serde_json::to_string(&largest).unwrap(), "9007199254740991");
-        let refused = serde_json::from_str::<RequestId>("9007199254740992");
+        let refused = serde_json::from_str::<FolderRequestId>("9007199254740992");
         let why = refused.unwrap_err().to_string();
         assert!(why.contains("9007199254740992"), "{why}");
         let job = JobId::from(exarch::record::JobId::from(u64::MAX));

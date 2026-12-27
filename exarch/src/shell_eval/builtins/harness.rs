@@ -1,7 +1,7 @@
 //! Harness builtin type schemes and request/answer validation.
 
 use crate::enquiry::{
-    Agents, Context, Family, Launch, Over, Pins, Request, Schedules, Start, Word,
+    Agents, Context, Family, GrepScope, Launch, Pins, Request, Schedules, Start, Word,
 };
 use crate::record::{Span, Stretch};
 use crate::schedule::ScheduleInfo;
@@ -261,7 +261,7 @@ fn scheme_context(binders: &mut Binders) -> Ty {
                 ("read", Span::ty()),
                 (
                     "grep",
-                    closed_record(&[("pattern", Ty::string()), ("over", Over::ty())]),
+                    closed_record(&[("pattern", Ty::string()), ("over", GrepScope::ty())]),
                 ),
                 ("gist", Ty::list(Stretch::ty())),
             ],

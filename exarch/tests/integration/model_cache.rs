@@ -7,7 +7,7 @@
 use exarch::app::App;
 use exarch::provider::credential::Credential;
 use exarch::provider::identity::{Service, ServiceName};
-use exarch::provider::models::{Ask, Listed, ModelCatalog, ModelSource, ProviderEndpoint};
+use exarch::provider::models::{Listed, ListingNeed, ModelCatalog, ModelSource, ProviderEndpoint};
 use exarch::provider::{Account, Admission, unrecorded};
 use std::slice;
 use std::sync::Arc;
@@ -72,7 +72,11 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             let first = account("anthropic");
             assert_eq!(
-                launch(slice::from_ref(&first)).listing(&first, Ask::Known, &unrecorded()),
+                launch(slice::from_ref(&first)).listing(
+                    &first,
+                    ListingNeed::AnyFresh,
+                    &unrecorded(),
+                ),
                 Ok(listed())
             );
             assert_eq!(fetches(), 1);
@@ -84,7 +88,9 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // A second account lands beside the first rather than over it.
             let late = account("deepseek");
-            session.listing(&late, Ask::Known, &unrecorded()).unwrap();
+            session
+                .listing(&late, ListingNeed::AnyFresh, &unrecorded())
+                .unwrap();
             assert_eq!(fetches(), 2);
             let mut file = read_cache();
             for name in ["anthropic", "deepseek"] {
@@ -94,7 +100,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // The file is read at launch: a later credential gets nothing of it.
             session
-                .listing(&account("deepseek"), Ask::Known, &unrecorded())
+                .listing(&account("deepseek"), ListingNeed::AnyFresh, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 3);
 
@@ -112,13 +118,13 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             // Offline it still answers for a model that it names, and for no other.
             let offline = FakeSource(Arc::default(), true);
             let offline = ModelCatalog::new(offline, App::new("exarch"), slice::from_ref(&later));
-            let ask = |ask| offline.listing(&later, ask, &unrecorded());
-            assert_eq!(ask(Ask::Naming("model-a")), Ok(listed()));
-            for other in [Ask::Known, Ask::Naming("model-c")] {
-                assert_eq!(ask(other), Err("offline".into()));
+            let need = |need| offline.listing(&later, need, &unrecorded());
+            assert_eq!(need(ListingNeed::Containing("model-a")), Ok(listed()));
+            for other in [ListingNeed::AnyFresh, ListingNeed::Containing("model-c")] {
+                assert_eq!(need(other), Err("offline".into()));
             }
             assert_eq!(
-                session.listing(&later, Ask::Known, &unrecorded()),
+                session.listing(&later, ListingNeed::AnyFresh, &unrecorded()),
                 Ok(listed())
             );
             assert_eq!(fetches(), 4);
@@ -130,7 +136,9 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             moved.service.endpoint = "http://elsewhere.example/v1/".into();
             let session = launch(slice::from_ref(&moved));
             assert_eq!(moved.listing(), None);
-            session.listing(&moved, Ask::Known, &unrecorded()).unwrap();
+            session
+                .listing(&moved, ListingNeed::AnyFresh, &unrecorded())
+                .unwrap();
             assert_eq!(fetches(), 5);
         }
     );

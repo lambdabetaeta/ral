@@ -4,7 +4,7 @@
 use super::found::named;
 use super::socket::Half;
 use super::words::Greeting;
-use super::{Ends, News, Opening, Window, begin, greeted, socket};
+use super::{Ends, Opening, Window, WindowEvent, begin, greeted, socket};
 use crate::app::{App, EXARCH, ManagedRun, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
@@ -31,13 +31,13 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         ral_core::outln!("{END}");
         return Ok(());
     };
-    let down = Arc::new(socket::reach(EXARCH, run).map_err(|why| why.to_string())?);
-    let up = Arc::clone(&down);
+    let to_window = Arc::new(socket::reach(EXARCH, run).map_err(|why| why.to_string())?);
+    let to_run = Arc::clone(&to_window);
     let _upward = thread::spawn(move || {
-        carry(io::stdin(), &*up);
-        let _ = up.shutdown(Shutdown::Write);
+        carry(io::stdin(), &*to_run);
+        let _ = to_run.shutdown(Shutdown::Write);
     });
-    carry(&*down, io::stdout());
+    carry(&*to_window, io::stdout());
     Ok(())
 }
 
@@ -206,9 +206,11 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
     loop {
         let left = deadline.checked_duration_since(Instant::now());
         match left.and_then(|left| window.within(left)) {
-            Some(News::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
-            Some(News::Over) => return Ok((wrong, crate::dissolved(window.run(), window.seen()))),
-            None | Some(News::Lost(_)) => {
+            Some(WindowEvent::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
+            Some(WindowEvent::Ended) => {
+                return Ok((wrong, crate::dissolved(window.run(), window.log())));
+            }
+            None | Some(WindowEvent::Lost(_)) => {
                 let unsaid = "it was told to end and has not said that it has: if it is listed \
                               still, try again";
                 return Err(wrong + unsaid);
@@ -244,7 +246,7 @@ impl Living {
     fn answers_to(&self, wanted: &str) -> bool {
         self.run.starts_with(wanted)
             || self.greeting.as_ref().is_ok_and(|greeting| {
-                let folder = greeting.about.folder.as_str();
+                let folder = greeting.run_info.folder.as_str();
                 folder == wanted || ral_core::path::basename(folder) == wanted
             })
     }
@@ -255,7 +257,7 @@ impl Living {
             Err(why) => why.clone(),
             Ok(Greeting {
                 now,
-                about,
+                run_info,
                 session,
                 ..
             }) => {
@@ -269,7 +271,7 @@ impl Living {
                     format!("{}  {state} for {since}", session.model)
                 });
                 let doing = doing.as_deref().unwrap_or("no session");
-                format!("{}  {doing}", about.folder)
+                format!("{}  {doing}", run_info.folder)
             }
         };
         one_line(&format!("{}  {said}", self.run))

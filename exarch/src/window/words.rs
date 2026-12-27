@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 
-/// Of the log's lines and of these words.
+/// Version of the log format and the window protocol.
 pub(crate) const SHAPE: u32 = 12;
 
 /// How every line of the log begins.
@@ -19,7 +19,7 @@ pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Up {
+pub(crate) enum ToRun {
     Hello {
         shape: u32,
         window: Token,
@@ -75,9 +75,10 @@ impl fmt::Display for SentAction {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Down {
+pub(crate) enum ToWindow {
     Greeting(Greeting),
-    Present(Present),
+    #[serde(rename = "present")]
+    LiveState(LiveState),
     /// The log is certified through this line.
     Certified(u64),
     Declined {
@@ -86,8 +87,9 @@ pub(crate) enum Down {
         why: String,
     },
     Trouble(String),
-    /// The run is over; the last word.
-    Over {},
+    /// The last message from the run.
+    #[serde(rename = "over")]
+    Ended {},
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,16 +98,17 @@ pub(crate) struct Greeting {
     pub(crate) shape: u32,
     /// The run's clock.
     pub(crate) now: u64,
-    pub(crate) about: About,
+    #[serde(rename = "about")]
+    pub(crate) run_info: RunInfo,
     /// Its first session at work, or else the first that is open.
     pub(crate) session: Option<Session>,
     pub(crate) written: Cursor,
 }
 
-/// These details stay fixed for the life of the run.
+/// Facts fixed for the whole run.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct About {
+pub(crate) struct RunInfo {
     /// The folder that it was begun in.
     pub(crate) folder: String,
     /// The exarchate's own folder, which holds its log.
@@ -117,7 +120,7 @@ pub(crate) struct About {
 }
 
 #[cfg(test)]
-impl About {
+impl RunInfo {
     pub(crate) fn for_test(resumed: BTreeMap<AgentId, Resumed>) -> Self {
         Self {
             folder: "/w/a-folder".into(),
@@ -153,10 +156,10 @@ pub(super) fn shape_of(line: &[u8]) -> Option<u32> {
     }
 }
 
-/// This carries an agent's current state not recorded in the log.
+/// One agent's current state that the log does not record.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Present {
+pub(crate) struct LiveState {
     pub(crate) agent: AgentId,
     pub(crate) answer: Grown,
     pub(crate) thought: Grown,
@@ -186,7 +189,7 @@ pub struct Vitals {
 }
 
 /// Write `word` on a line of its own.
-pub(super) fn say(out: &mut impl Write, word: &impl Serialize) -> io::Result<()> {
+pub(super) fn send(out: &mut impl Write, word: &impl Serialize) -> io::Result<()> {
     let mut line = serde_json::to_vec(word)?;
     line.push(b'\n');
     out.write_all(&line)

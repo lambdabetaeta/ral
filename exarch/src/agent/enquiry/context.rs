@@ -2,7 +2,7 @@
 
 use crate::agent::gauge::judge::{Reading, thousands};
 use crate::agent::nudge::Rest;
-use crate::enquiry::{Grep, Over};
+use crate::enquiry::{Grep, GrepScope};
 use crate::failure::{ContextFailure, ExarchFailure};
 use crate::record::{LocalTranscript, NonEmpty, Span, Stretch};
 use ral_core::data::FOValue;
@@ -50,15 +50,15 @@ impl Dispatch<'_> {
             .map_err(|cause| refused("exarch-context `read", cause))
     }
 
-    pub(super) fn context_grep(&self, Grep { pattern, over }: &Grep) -> Result<FOValue, Error> {
-        let over = match over {
-            Over::All => None,
-            Over::Only(of) => Some(*of),
+    pub(super) fn context_grep(&self, Grep { pattern, scope }: &Grep) -> Result<FOValue, Error> {
+        let span = match scope {
+            GrepScope::All => None,
+            GrepScope::Only(of) => Some(*of),
         };
         self.body
             .log
             .context()
-            .grep_transcript(pattern, over)
+            .grep_transcript(pattern, span)
             .map(Datum::encode)
             .map_err(|cause| refused("exarch-context `grep", cause))
     }
@@ -109,8 +109,7 @@ impl Dispatch<'_> {
         Ok(answer.encode())
     }
 
-    /// What the gists just taken make of the context at the next fold, and
-    /// where that stays above a fifth of the window, what is still whole.
+    /// Report projected context use and the largest whole stretch if the fold falls short.
     fn reckoning(&self, taken: &str, reading: Reading) -> String {
         let mut answer = format!(
             "{taken}.\nAt the next fold your context goes from {} to {} tokens.",

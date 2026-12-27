@@ -8,7 +8,7 @@
 
 use crate::provider::identity::Account;
 use crate::provider::models::{
-    Ask, Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
+    Listed, ListingNeed, resolve_account, resolve_model_provider, resolve_pinned_provider,
 };
 use crate::provider::{Choice, Selected, Via};
 use ral_core::own::OwnDir;
@@ -39,7 +39,7 @@ pub struct State {
 }
 
 impl State {
-    /// What `selected` leaves for the next launch.
+    /// Capture the selected model information for the next launch.
     pub fn of(selected: &Selected) -> Self {
         Self {
             provider: selected.account.clone(),
@@ -58,7 +58,7 @@ impl State {
     }
 }
 
-/// What a launch opens on, before the bureau weighs it.
+/// Initial model choice before the bureau checks it.
 pub(crate) enum Opening {
     /// The choice the flags named; its refusal ends the launch.
     Named(Choice),
@@ -68,8 +68,7 @@ pub(crate) enum Opening {
     Choose(Option<String>),
 }
 
-/// What the flags and `saved`, the choice remembered for this project, ask a
-/// launch to open on.
+/// Resolve the initial model choice from flags and the saved project choice.
 ///
 /// `--model` names a choice outright, on `--provider`'s account or else the
 /// one whose listing names the model, via `--via`'s upstreams when given.
@@ -82,7 +81,7 @@ pub(crate) fn opening(
     via_flag: Option<&Via>,
     saved: Option<&State>,
     available: &[Account],
-    listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
+    listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
 ) -> Result<Opening, String> {
     if let Some(model) = model_flag {
         let remedy = "pass --provider to say which";
@@ -123,7 +122,7 @@ pub(crate) fn named(
     model: &str,
     via: Option<&Via>,
     available: &[Account],
-    listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
+    listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
     remedy: &str,
 ) -> Result<Choice, String> {
     let account = match provider {
@@ -227,7 +226,7 @@ mod tests {
             ..saved(&anthropic, "model-a")
         };
         let open = |provider, model, via: Option<&Via>, state: &State| {
-            let lists = |account: &Account, _: Ask<'_>| {
+            let lists = |account: &Account, _: ListingNeed<'_>| {
                 let listed = Listed::bare(if *account == deepseek { "d" } else { "a" });
                 Ok(vec![listed])
             };

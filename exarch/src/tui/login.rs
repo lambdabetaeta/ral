@@ -590,7 +590,7 @@ pub(super) fn input(
 fn note_login(app: &mut App, id: &identity::AccountId, label: &str, replaced: bool) {
     let focused = app.tabs.focused();
     let already_active = app.window.lives(focused)
-        && (app.window.seen().selected(focused)).is_some_and(|model| model.account == id.as_str());
+        && (app.window.log().selected(focused)).is_some_and(|model| model.account == id.as_str());
     let action = if replaced {
         "Updated the login for"
     } else {

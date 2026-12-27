@@ -1,5 +1,5 @@
 //! One [`App`] owns the window on the run, the tabs, scrollbacks, prompt and
-//! gesture state.  [`App::hear`] folds the window's news into them; what the run
+//! gesture state.  [`App::hear`] folds the window's events into them; what the run
 //! holds is asked of the window and kept nowhere else.
 
 use super::DEMOTE_IDLE;
@@ -22,7 +22,7 @@ use crate::founder::Founder;
 use crate::provider::{Bureau, Pick, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::wallet::Unread;
-use crate::window::{ContextRead, ContextRewrite, Dial, News, Window};
+use crate::window::{ContextRead, ContextRewrite, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnError;
@@ -229,12 +229,12 @@ impl App {
         prompt: PromptState,
         jobs: mpsc::Sender<Job>,
     ) -> Self {
-        let folder = &window.about().folder;
+        let folder = &window.run_info().folder;
         let cwd_basename = ral_core::path::basename(folder).to_owned();
-        let name = window.seen().name(first).unwrap_or_default().to_owned();
-        let parent = window.seen().parent(first);
+        let name = window.log().name(first).unwrap_or_default().to_owned();
+        let parent = window.log().parent(first);
         Self {
-            tabs: Tabs::new(first, name, parent, Some(window.about().card.clone())),
+            tabs: Tabs::new(first, name, parent, Some(window.run_info().card.clone())),
             window,
             prompt_state: prompt,
             waiting: Vec::new(),
@@ -257,7 +257,7 @@ impl App {
     }
 
     pub fn total_usage(&self) -> Usage {
-        self.window.seen().usage()
+        self.window.log().usage()
     }
 
     /// Whether the focused tab takes input: until its end has been heard here,
@@ -269,15 +269,15 @@ impl App {
     /// A dead or lingering tab has no agent to be busy, so it reads as waiting.
     pub(super) fn focused_waiting(&self) -> bool {
         let focused = self.tabs.focused();
-        !self.window.lives(focused) || self.window.seen().at_rest(focused)
+        !self.window.lives(focused) || self.window.log().at_rest(focused)
     }
 
     /// This frame's rows of the matrix.
     pub(super) fn rows(&self) -> Vec<TabRow<'_>> {
-        let (seen, now) = (self.window.seen(), self.window.now());
+        let (log, now) = (self.window.log(), self.window.now());
         self.tabs.rows(|id| {
-            let idle = seen.idle(id, now);
-            (self.window.lives(id) && seen.at_rest(id) && idle >= DEMOTE_IDLE).then_some(idle)
+            let idle = log.idle(id, now);
+            (self.window.lives(id) && log.at_rest(id) && idle >= DEMOTE_IDLE).then_some(idle)
         })
     }
 
@@ -288,7 +288,7 @@ impl App {
         } else if self.tabs.lingering(id) {
             Some(StateSpan::Ended)
         } else {
-            let vitals = self.window.present(id).map(|now| &now.vitals);
+            let vitals = self.window.agent_live(id).map(|live| &live.vitals);
             Some(StateSpan::of(vitals, self.window.now()))
         }
     }
@@ -296,8 +296,9 @@ impl App {
     /// Whether `id`'s answer has prose or thought that no record holds yet.
     fn streaming(&self, id: AgentId) -> bool {
         !self.tabs.lingering(id)
-            && (self.window.present(id))
-                .is_some_and(|now| !now.answer.trim().is_empty() || !now.thought.trim().is_empty())
+            && (self.window.agent_live(id)).is_some_and(|live| {
+                !live.answer.trim().is_empty() || !live.thought.trim().is_empty()
+            })
     }
 
     /// `id`'s transcript as a frame `width` by `height` draws it, with its
@@ -311,8 +312,9 @@ impl App {
         cut: Option<u64>,
     ) -> Option<(RenderWindow, Option<usize>)> {
         let lingering = self.tabs.lingering(id);
-        let open = (self.window.present(id).filter(|_| !lingering))
-            .map_or(("", ""), |now| (now.answer.as_str(), now.thought.as_str()));
+        let open = (self.window.agent_live(id).filter(|_| !lingering)).map_or(("", ""), |live| {
+            (live.answer.as_str(), live.thought.as_str())
+        });
         let sb = self.tabs.scrollback_mut(id)?;
         Some(match cut {
             Some(anchor) => sb.render_cut_window(width, height, anchor, open),
@@ -412,20 +414,20 @@ impl App {
             || self.overlay.is_some()
     }
 
-    /// Take in one piece of news; `Break` once the run is over.
+    /// Apply a window event; return `Break` when the run ends.
     ///
     /// # Errors
     /// The window lost the run.
-    pub(super) fn hear(&mut self, news: News) -> io::Result<ControlFlow<()>> {
-        match news {
-            News::Born(id) => self.born(id),
-            News::Resumed(id, Resumed { turn, bytes }) => self.push_note(
+    pub(super) fn hear(&mut self, event: WindowEvent) -> io::Result<ControlFlow<()>> {
+        match event {
+            WindowEvent::Born(id) => self.born(id),
+            WindowEvent::Resumed(id, Resumed { turn, bytes }) => self.push_note(
                 id,
                 &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
             ),
-            News::Slice(commit) => self.commit(&commit),
-            News::Present => {}
-            News::Fault(id, why) => {
+            WindowEvent::Slice(commit) => self.commit(&commit),
+            WindowEvent::LiveState => {}
+            WindowEvent::Fault(id, why) => {
                 if !self.tabs.lingering(id) {
                     self.push_error(id, &why);
                 }
@@ -436,18 +438,18 @@ impl App {
                     );
                 }
             }
-            News::Gone(id, _) => self.tabs.freeze(id),
-            News::Back { agent, texts, lost } => {
+            WindowEvent::Gone(id, _) => self.tabs.freeze(id),
+            WindowEvent::Back { agent, texts, lost } => {
                 self.prompt_state.restore_stopped_prompts(texts);
                 if lost {
-                    let name = self.window.seen().name(agent).unwrap_or("?");
+                    let name = self.window.log().name(agent).unwrap_or("?");
                     let note = format!(
                         "{name} was closed or cleared before it took your prompt, which is back in the draft"
                     );
                     self.push_note(self.tabs.focused(), &note);
                 }
             }
-            News::Declined { agent, why, back } => {
+            WindowEvent::Declined { agent, why, back } => {
                 // Use the original tab if it still accepts interface updates.
                 let tab = if self.tabs.attended(agent) {
                     agent
@@ -458,9 +460,9 @@ impl App {
                 self.prompt_state
                     .restore_stopped_prompts(back.into_iter().collect());
             }
-            News::Certified => self.release_copy(),
-            News::Trouble(why) => self.trouble(&why),
-            News::Over => {
+            WindowEvent::Certified => self.release_copy(),
+            WindowEvent::Trouble(why) => self.trouble(&why),
+            WindowEvent::Ended => {
                 if let Some(held) = self.held_copy.take() {
                     self.push_error(
                         held.agent,
@@ -469,19 +471,18 @@ impl App {
                 }
                 return Ok(ControlFlow::Break(()));
             }
-            News::Lost(why) => return Err(io::Error::other(why)),
+            WindowEvent::Lost(why) => return Err(io::Error::other(why)),
         }
         Ok(ControlFlow::Continue(()))
     }
 
     /// Open the newborn's tab, a root's under the session card.
     fn born(&mut self, id: AgentId) {
-        let seen = self.window.seen();
-        let (name, parent) = (
-            seen.name(id).unwrap_or_default().to_owned(),
-            seen.parent(id),
-        );
-        let opening = parent.is_none().then(|| self.window.about().card.clone());
+        let log = self.window.log();
+        let (name, parent) = (log.name(id).unwrap_or_default().to_owned(), log.parent(id));
+        let opening = parent
+            .is_none()
+            .then(|| self.window.run_info().card.clone());
         self.tabs.born(id, name, parent, opening);
     }
 
@@ -663,7 +664,7 @@ impl App {
         match action {
             KeyAction::Stop | KeyAction::Cancel => {
                 let focused = self.tabs.focused();
-                if self.window.lives(focused) && self.window.seen().job(focused).is_some() {
+                if self.window.lives(focused) && self.window.log().job(focused).is_some() {
                     self.window.stop(focused);
                 } else if action == KeyAction::Cancel && can_edit {
                     self.prompt_state.edit_input(k);

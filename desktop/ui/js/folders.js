@@ -2,12 +2,12 @@
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/FolderChange.ts").FolderChange} FolderChange */
 /** @typedef {import("./bindings/FolderOutcome.ts").FolderOutcome} FolderOutcome */
-/** @typedef {import("./bindings/RequestId.ts").RequestId} RequestId */
+/** @typedef {import("./bindings/FolderRequestId.ts").FolderRequestId} FolderRequestId */
 /** A change sent and not yet answered; `label` is the host folder as the user knows it. */
-/** @typedef {{ request: RequestId, change: FolderChange, label: string }} Pending */
+/** @typedef {{ request: FolderRequestId, change: FolderChange, label: string }} Pending */
 /** A folder picked before any session shares it; `label` is the host folder as the user knows it. */
 /** @typedef {{ folder: ChosenFolder, label: string }} Drafted */
-/** @typedef {{ kind: "shared", folder: SharedFolderDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean } | { kind: "chosen", folder: ChosenFolder, label: string } | { kind: "reachable", folder: SharedFolderDto, say: string }} Chip */
+/** @typedef {{ kind: "shared", folder: SharedFolderDto, leaving: boolean } | { kind: "adding", request: FolderRequestId, label: string, read_only: boolean } | { kind: "chosen", folder: ChosenFolder, label: string } | { kind: "reachable", folder: SharedFolderDto, say: string }} Chip */
 
 /** @param {SharedFolderDto[]} folders */
 const shared = (folders) => folders.filter((t) => t.withdrawn === null);
@@ -15,7 +15,7 @@ const shared = (folders) => folders.filter((t) => t.withdrawn === null);
 /** The folders whose withdrawal waits. @param {Pending[]} pending */
 const leaving = (pending) => new Set(pending.flatMap(({ change }) => change.change === "withdraw" ? [change.folder] : []));
 
-/** Those still unanswered once `request` is. @param {Pending[]} pending @param {RequestId} request */
+/** Those still unanswered once `request` is. @param {Pending[]} pending @param {FolderRequestId} request */
 export const settle = (pending, request) => pending.filter((p) => p.request !== request);
 
 /** A withdrawn folder the session can still read, unless a later sharing of it is readable or still shared.

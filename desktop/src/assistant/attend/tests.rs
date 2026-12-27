@@ -34,7 +34,7 @@ static BROKEN: Product = Product {
 
 mod random;
 
-type Asker = Sender<Heard>;
+type Asker = Sender<Incoming>;
 
 /// Test setup that runs before the conversation takes over the host.
 type Before = Box<dyn FnOnce(&Host) + Send>;
@@ -44,7 +44,7 @@ struct Play {
     script: Script,
     /// Those of the models switched to.
     spare: Vec<Script>,
-    first: Vec<Ask>,
+    first: Vec<Request>,
     before: Before,
     /// Said before the window comes, which is once the log has the second.
     past: Option<(&'static str, &'static str)>,
@@ -118,7 +118,7 @@ impl Play {
         Ok((host, run.clone()))
     }
 
-    fn asking(mut self, asks: impl IntoIterator<Item = Ask>) -> Self {
+    fn asking(mut self, asks: impl IntoIterator<Item = Request>) -> Self {
         self.first.extend(asks);
         self
     }
@@ -137,17 +137,17 @@ impl Play {
 /// The conversation with what `found` founds in `run`.
 fn hear(
     run: &OwnDir,
-    first: Vec<Ask>,
+    first: Vec<Request>,
     found: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
     mut on: impl FnMut(&Value, &Asker),
 ) -> Outcome {
     let (page, heard) = mpsc::channel();
     for ask in first {
-        page.send(Heard::Ask(ask)).unwrap();
+        page.send(Incoming::Request(ask)).unwrap();
     }
     let mut updates = Vec::new();
     let news = page.clone();
-    let opening = scripted(found, move || drop(news.send(Heard::News)));
+    let opening = scripted(found, move || drop(news.send(Incoming::WindowEvent)));
     let opening = opening.map_err(|why| why.to_string());
     let end = converse(
         || opening,
@@ -241,43 +241,43 @@ impl Outcome {
 /// The nth change of the run is briefed at this line.
 const BRIEF: &str = "{\"briefed\":{\"brief\"";
 
-fn ask(page: &Asker, ask: Ask) {
-    let _ = page.send(Heard::Ask(ask));
+fn ask(page: &Asker, ask: Request) {
+    let _ = page.send(Incoming::Request(ask));
 }
 
-fn say(text: &str) -> Ask {
-    Ask::Say(text.into())
+fn send(text: &str) -> Request {
+    Request::Send(text.into())
 }
 
 /// Share `dir`, read-only, as request `number`.
-fn add(number: u64, dir: &TempDir) -> Ask {
+fn add(number: u64, dir: &TempDir) -> Request {
     // As the chooser gives it.
     let path = Folder::admit(dir.path()).unwrap();
     let path = path.root().as_path();
     let folder = json!({"change": "add", "folder": {"path": path, "read_only": true}});
     let change: FolderChange = serde_json::from_value(folder).unwrap();
-    let request: RequestId = serde_json::from_value(json!(number)).unwrap();
-    Ask::Change(request, change)
+    let request: FolderRequestId = serde_json::from_value(json!(number)).unwrap();
+    Request::Change(request, change)
 }
 
 /// Take back the folder that the conversation began with, as request `number`.
-fn take_back(number: u64) -> Ask {
+fn take_back(number: u64) -> Request {
     let change = json!({"change": "withdraw", "folder": 0, "survivors": "spare"});
     let change: FolderChange = serde_json::from_value(change).unwrap();
-    Ask::Change(serde_json::from_value(json!(number)).unwrap(), change)
+    Request::Change(serde_json::from_value(json!(number)).unwrap(), change)
 }
 
-fn switch(model: &str) -> Ask {
-    Ask::Model(Named::of(&Pick::of(&Provider::scripted(
+fn switch(model: &str) -> Request {
+    Request::Model(Named::of(&Pick::of(&Provider::scripted(
         model,
         Script::new(),
     ))))
 }
 
-fn switch_via(model: &str, via: &Via) -> Ask {
+fn switch_via(model: &str, via: &Via) -> Request {
     let mut pick = Pick::of(&Provider::scripted(model, Script::new()));
     pick.choice.via = Some(via.clone());
-    Ask::Model(Named::of(&pick))
+    Request::Model(Named::of(&pick))
 }
 
 fn job(update: &Value) -> JobId {
@@ -310,7 +310,7 @@ fn a_landed_model_switch_is_saved_in_the_project() {
         match update["type"].as_str().unwrap() {
             // A switch asked before the run has begun is given back.
             "opening" => ask(page, switch_via("other-model", &upstream())),
-            "model_changed" => ask(page, Ask::End),
+            "model_changed" => ask(page, Request::End),
             _ => {}
         }
     });
@@ -326,11 +326,11 @@ fn a_past_is_only_drawn_and_then_comes_what_there_is_now() {
             .then(Reply::text("one"))
             .then(Reply::text("two")),
     )
-    .asking([say("second")]);
+    .asking([send("second")]);
     play.past = Some(("first", "job_settled"));
     let out = play.run("attend-past", |update, page| {
         if update["type"] == "job_done" {
-            ask(page, Ask::End);
+            ask(page, Request::End);
         }
     });
     assert_eq!(
@@ -354,10 +354,10 @@ fn a_job_at_work_when_the_window_comes_is_told_and_can_be_stopped() {
     let out = play.run("attend-at-work", |update, page| {
         match update["type"].as_str().unwrap() {
             "job_began" => {
-                ask(page, Ask::Stop(job(update)));
+                ask(page, Request::Stop(job(update)));
                 let _ = go.send(());
             }
-            "job_done" => ask(page, Ask::End),
+            "job_done" => ask(page, Request::End),
             _ => {}
         }
     });
@@ -382,12 +382,12 @@ fn a_change_and_a_message_sent_during_a_job_wait_for_it_in_that_order() {
         .then(Reply::text("second done"));
     let mut done = 0;
     let out = play(script)
-        .asking([say("before")])
+        .asking([send("before")])
         .run("attend-job", |update, page| {
             match update["type"].as_str().unwrap() {
                 "job_began" if done == 0 => {
                     ask(page, add(1, &extra));
-                    ask(page, say("after"));
+                    ask(page, send("after"));
                 }
                 "queue" if update["messages"] == json!(["after"]) => {
                     let _ = go.send(());
@@ -395,7 +395,7 @@ fn a_change_and_a_message_sent_during_a_job_wait_for_it_in_that_order() {
                 "job_done" => {
                     done += 1;
                     if done == 2 {
-                        ask(page, Ask::End);
+                        ask(page, Request::End);
                     }
                 }
                 _ => {}
@@ -423,12 +423,12 @@ fn a_change_and_a_message_sent_during_a_job_wait_for_it_in_that_order() {
 #[test]
 fn a_change_and_a_message_sent_during_the_start_are_made_and_read_in_that_order() {
     let extra = workshop("attend-early-extra");
-    let asks = [add(1, &extra), say("after")];
+    let asks = [add(1, &extra), send("after")];
     let out = play(Script::new().then(Reply::text("done")))
         .asking(asks)
         .run("attend-early", |update, page| {
             if update["type"] == "job_done" {
-                ask(page, Ask::End);
+                ask(page, Request::End);
             }
         });
     assert_eq!(
@@ -441,12 +441,12 @@ fn a_change_and_a_message_sent_during_the_start_are_made_and_read_in_that_order(
 
 #[test]
 fn words_taken_back_during_the_start_never_run_and_the_rest_make_one_prompt() {
-    let asks = [say("a"), say("b"), Ask::Recall, say("c"), say("d")];
+    let asks = [send("a"), send("b"), Request::Recall, send("c"), send("d")];
     let out = play(Script::new().then(Reply::text("one")))
         .asking(asks)
         .run("attend-edit", |update, page| {
             if update["type"] == "job_done" {
-                ask(page, Ask::End);
+                ask(page, Request::End);
             }
         });
     assert_eq!(out.backs(), [json!(["a", "b"])]);
@@ -459,21 +459,24 @@ fn a_stop_takes_back_the_words_and_leaves_the_change() {
     let (first, go) = gated("one");
     let script = Script::new().then(first).then(Reply::text("two"));
     let out = play(script)
-        .asking([say("go")])
+        .asking([send("go")])
         .run("attend-stop", |update, page| {
             match update["type"].as_str().unwrap() {
                 "job_began" => {
-                    ask(page, say("x"));
+                    ask(page, send("x"));
                     ask(page, add(1, &extra));
-                    ask(page, say("y"));
+                    ask(page, send("y"));
                 }
                 "queue" if update["messages"] == json!(["x", "y"]) => {
-                    ask(page, Ask::Stop(serde_json::from_value(json!(4)).unwrap()));
+                    ask(
+                        page,
+                        Request::Stop(serde_json::from_value(json!(4)).unwrap()),
+                    );
                 }
                 "back" => {
                     let _ = go.send(());
                 }
-                "folder_changed" => ask(page, Ask::End),
+                "folder_changed" => ask(page, Request::End),
                 _ => {}
             }
         });
@@ -491,13 +494,13 @@ fn a_stop_for_a_job_that_is_over_does_nothing() {
         .then(Reply::text("three"));
     let (mut old, mut done, mut read) = (None, 0, false);
     let out = play(script)
-        .asking([say("first")])
+        .asking([send("first")])
         .run("attend-old-stop", |update, page| {
             match update["type"].as_str().unwrap() {
                 "job_began" if old.is_none() => old = Some(job(update)),
                 "job_began" if done == 1 => {
-                    ask(page, say("kept"));
-                    ask(page, Ask::Stop(old.unwrap()));
+                    ask(page, send("kept"));
+                    ask(page, Request::Stop(old.unwrap()));
                 }
                 "queue" if update["messages"] == json!(["kept"]) => {
                     let _ = go.send(());
@@ -507,9 +510,9 @@ fn a_stop_for_a_job_that_is_over_does_nothing() {
                 "job_done" => {
                     done += 1;
                     if done == 1 {
-                        ask(page, say("second"));
+                        ask(page, send("second"));
                     } else if read {
-                        ask(page, Ask::End);
+                        ask(page, Request::End);
                     }
                 }
                 _ => {}
@@ -526,27 +529,28 @@ fn a_rewind_is_made_with_the_words_behind_it_refused_and_the_brief_told_again() 
         .then(Reply::text("two"))
         .then(Reply::text("three"));
     let mut done = 0;
-    let out = play(script)
-        .asking([say("first")])
-        .run("attend-rewind", |update, page| {
-            match update["type"].as_str().unwrap() {
-                "job_done" => {
-                    done += 1;
-                    match done {
-                        1 => ask(page, say("second")),
-                        2 => {
-                            ask(page, Ask::Rewind(1));
-                            ask(page, say("behind"));
+    let out =
+        play(script)
+            .asking([send("first")])
+            .run("attend-rewind", |update, page| {
+                match update["type"].as_str().unwrap() {
+                    "job_done" => {
+                        done += 1;
+                        match done {
+                            1 => ask(page, send("second")),
+                            2 => {
+                                ask(page, Request::Rewind(1));
+                                ask(page, send("behind"));
+                            }
+                            _ => ask(page, Request::End),
                         }
-                        _ => ask(page, Ask::End),
                     }
+                    "events" if update.to_string().contains("\"rewound\"") => {
+                        ask(page, send("third"));
+                    }
+                    _ => {}
                 }
-                "events" if update.to_string().contains("\"rewound\"") => {
-                    ask(page, say("third"));
-                }
-                _ => {}
-            }
-        });
+            });
     assert_eq!(out.backs(), [json!(["behind"])]);
     assert!(out.whys()[0].contains("being rewound"));
     assert_eq!(out.told(), [true, false, true]);
@@ -560,20 +564,20 @@ fn a_rewind_the_agent_cannot_make_leaves_the_conversation_going() {
     let mut done = 0;
     let mut sent = false;
     let out = play(script)
-        .asking([say("first")])
+        .asking([send("first")])
         .run("attend-far", |update, page| {
             match update["type"].as_str().unwrap() {
                 "job_done" => {
                     done += 1;
                     if done == 1 {
-                        ask(page, Ask::Rewind(99));
+                        ask(page, Request::Rewind(99));
                     } else {
-                        ask(page, Ask::End);
+                        ask(page, Request::End);
                     }
                 }
                 "events" if !sent && update.to_string().contains("\"error\"") => {
                     sent = true;
-                    ask(page, say("second"));
+                    ask(page, send("second"));
                 }
                 _ => {}
             }
@@ -587,19 +591,19 @@ fn a_rewind_is_refused_while_the_agent_works_and_while_a_message_waits() {
     let (first, go) = gated("one");
     let script = Script::new().then(first).then(Reply::text("two"));
     let out = play(script)
-        .asking([say("go")])
+        .asking([send("go")])
         .run("attend-busy", |update, page| {
             match update["type"].as_str().unwrap() {
                 "job_began" => {
-                    ask(page, Ask::Rewind(1));
-                    ask(page, say("x"));
-                    ask(page, Ask::Rewind(1));
+                    ask(page, Request::Rewind(1));
+                    ask(page, send("x"));
+                    ask(page, Request::Rewind(1));
                 }
                 "queue" if update["messages"] == json!(["x"]) => {
                     let _ = go.send(());
                 }
                 // "x" joins the job.
-                "job_done" => ask(page, Ask::End),
+                "job_done" => ask(page, Request::End),
                 _ => {}
             }
         });
@@ -613,18 +617,21 @@ fn a_rewind_is_refused_while_the_agent_works_and_while_a_message_waits() {
 fn a_rewind_behind_a_change_stays_behind_it() {
     let extra = workshop("attend-behind-extra");
     let script = Script::new().then(Reply::text("one"));
-    let out = play(script)
-        .asking([say("first")])
-        .run("attend-behind", |update, page| {
-            match update["type"].as_str().unwrap() {
-                "job_done" => {
-                    ask(page, add(1, &extra));
-                    ask(page, Ask::Rewind(1));
+    let out =
+        play(script)
+            .asking([send("first")])
+            .run("attend-behind", |update, page| {
+                match update["type"].as_str().unwrap() {
+                    "job_done" => {
+                        ask(page, add(1, &extra));
+                        ask(page, Request::Rewind(1));
+                    }
+                    "events" if update.to_string().contains("\"rewound\"") => {
+                        ask(page, Request::End);
+                    }
+                    _ => {}
                 }
-                "events" if update.to_string().contains("\"rewound\"") => ask(page, Ask::End),
-                _ => {}
-            }
-        });
+            });
     let change = out.line(BRIEF, out.line(BRIEF, 0) + 1);
     assert!(change < out.line("\"rewound\"", 0), "{}", out.log);
 }
@@ -637,16 +644,23 @@ fn every_job_is_settled_before_the_next_begins() {
     let script = (0..5).fold(Script::new(), |script, _| script.then(Reply::text(&long)));
     let (mut done, mut sent) = (0, false);
     let out = play(script)
-        .asking([say("one")])
+        .asking([send("one")])
         .run("attend-long", |update, page| {
             match update["type"].as_str().unwrap() {
                 "events" if !sent && update.to_string().contains("a line") => {
                     sent = true;
-                    ask(page, say("next"));
+                    ask(page, send("next"));
                 }
                 "job_done" => {
                     done += 1;
-                    ask(page, if done < 3 { say("again") } else { Ask::End });
+                    ask(
+                        page,
+                        if done < 3 {
+                            send("again")
+                        } else {
+                            Request::End
+                        },
+                    );
                 }
                 _ => {}
             }
@@ -674,16 +688,16 @@ fn a_folder_taken_back_in_a_job_goes_when_it_is_over_and_the_agent_is_told() {
     let script = Script::new().then(first).then(Reply::text("two"));
     let mut go = Some(go);
     let out = play(script)
-        .asking([say("go")])
+        .asking([send("go")])
         .run("attend-withdraw", |update, page| {
             match update["type"].as_str().unwrap() {
                 "job_began" if go.is_some() => {
                     ask(page, take_back(1));
-                    ask(page, say("after"));
+                    ask(page, send("after"));
                 }
                 "queue" if update["messages"] == json!(["after"]) => drop(go.take()),
-                "folder_changed" => ask(page, Ask::Rewind(9)),
-                "job_done" if go.is_none() && update["job"] != json!(4) => ask(page, Ask::End),
+                "folder_changed" => ask(page, Request::Rewind(9)),
+                "job_done" if go.is_none() && update["job"] != json!(4) => ask(page, Request::End),
                 _ => {}
             }
         });
@@ -728,7 +742,7 @@ fn what_a_machine_proves_is_shown_once_and_its_refusals_leave_the_folder() {
     let out = play.run("attend-proof", |update, page| {
         match update["type"].as_str().unwrap() {
             "folders" => lists.push(update["folders"][0]["withdrawn"]["proof"].clone()),
-            "folder_changed" if update["request"] == json!(2) => ask(page, Ask::End),
+            "folder_changed" if update["request"] == json!(2) => ask(page, Request::End),
             _ => {}
         }
     });
@@ -750,7 +764,7 @@ fn a_change_that_a_machine_cannot_confirm_ends_the_conversation_and_says_so() {
             },
         })
     });
-    let mut play = play(Script::new()).asking([take_back(1), say("after")]);
+    let mut play = play(Script::new()).asking([take_back(1), send("after")]);
     play.mounts = Some(mounts);
     let out = play.run("attend-unconfirmed", |_, _| {});
     assert_eq!(outcomes(&out), (vec!["ended"], &Value::Null));
@@ -793,7 +807,7 @@ fn a_disk_that_fails_leaves_the_folder_shown_as_shared() {
 #[test]
 fn an_end_during_the_start_gives_the_words_back_and_ends_the_run() {
     let out = play(Script::new())
-        .asking([say("a"), Ask::End, say("b")])
+        .asking([send("a"), Request::End, send("b")])
         .run("attend-early-end", |_, _| {});
     assert_eq!(out.backs(), [json!(["a"]), json!(["b"])]);
     assert_eq!(out.of("opening"), Vec::<&Value>::new());
@@ -803,7 +817,12 @@ fn an_end_during_the_start_gives_the_words_back_and_ends_the_run() {
 #[test]
 fn a_start_that_fails_says_why_and_gives_the_words_back() {
     let run = OwnDir::for_test("attend-failed").unwrap();
-    let failed = hear(&run, vec![say("a")], || Err("no machine".into()), |_, _| {});
+    let failed = hear(
+        &run,
+        vec![send("a")],
+        || Err("no machine".into()),
+        |_, _| {},
+    );
     assert!(failed.says("no machine"));
     assert_eq!(
         (failed.end, failed.backs()),
@@ -814,7 +833,7 @@ fn a_start_that_fails_says_why_and_gives_the_words_back() {
 #[test]
 fn a_panic_as_it_is_founded_says_so_and_words_still_come_back() {
     let (page, heard) = mpsc::channel();
-    ask(&page, say("a"));
+    ask(&page, send("a"));
     let mut said = String::new();
     let founding = || panic!("no thread");
     let end = converse(founding, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
@@ -828,17 +847,17 @@ fn a_panic_as_it_is_founded_says_so_and_words_still_come_back() {
 #[test]
 fn words_on_their_way_back_come_before_the_end() {
     let (first, go) = gated("one");
-    let mut word = Some(say("x"));
+    let mut word = Some(send("x"));
     let out =
         play(Script::new().then(first))
-            .asking([say("go")])
+            .asking([send("go")])
             .run("attend-back", |update, page| {
                 match update["type"].as_str().unwrap() {
                     // Once: an "x" read in time begins a job of its own.
                     "job_began" => word.take().into_iter().for_each(|x| ask(page, x)),
                     "queue" if update["messages"] == json!(["x"]) => {
-                        ask(page, Ask::Recall);
-                        ask(page, Ask::End);
+                        ask(page, Request::Recall);
+                        ask(page, Request::End);
                         let _ = go.send(());
                     }
                     _ => {}
@@ -858,7 +877,7 @@ fn words_on_their_way_back_come_before_the_end() {
 #[test]
 fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were() {
     let extra = workshop("attend-panic-extra");
-    let mut play = play(Script::new()).asking([add(1, &extra), say("after")]);
+    let mut play = play(Script::new()).asking([add(1, &extra), send("after")]);
     play.product = &BROKEN;
     let out = play.run("attend-panic", |_, _| {});
     assert!(out.says("a change panics"), "{:?}", out.updates);
@@ -873,7 +892,7 @@ fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were
 fn a_panic_on_the_page_s_side_ends_the_run_and_gives_the_words_back() {
     let mut once = true;
     let out = play(Script::new())
-        .asking([say("kept")])
+        .asking([send("kept")])
         .run("attend-page", |update, _| {
             assert!(
                 update["type"] != "opening" || !std::mem::take(&mut once),
@@ -889,11 +908,11 @@ fn a_panic_on_the_page_s_side_ends_the_run_and_gives_the_words_back() {
 fn a_job_whose_settlement_is_not_certified_is_not_done_and_says_so() {
     let (to, breaker) = mpsc::channel::<Box<dyn Fn() + Send>>();
     let reply = Reply::text("one").meanwhile(move || breaker.recv().unwrap()());
-    let mut play = play(Script::new().then(reply)).asking([say("go")]);
+    let mut play = play(Script::new().then(reply)).asking([send("go")]);
     play.before = Box::new(move |host| to.send(Box::new(host.sync_breaker())).unwrap());
     let out = play.run("attend-unsynced", |update, page| {
         if update.to_string().contains("saved safely") {
-            ask(page, say("late"));
+            ask(page, send("late"));
         }
     });
     assert_eq!(out.backs(), [json!(["late"])]);
@@ -908,16 +927,16 @@ fn a_job_whose_settlement_is_not_certified_is_not_done_and_says_so() {
 fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() {
     let (to, breaker) = mpsc::channel::<Box<dyn Fn() + Send>>();
     let (first, go) = gated("one");
-    let mut play = play(Script::new().then(first)).asking([say("go")]);
+    let mut play = play(Script::new().then(first)).asking([send("go")]);
     play.before = Box::new(move |host| to.send(Box::new(host.sync_breaker())).unwrap());
     let mut go = Some(go);
     let out = play.run("attend-unsure", |update, page| {
         let queue = &update["messages"];
         if update["type"] == "job_began" {
-            ask(page, say("x"));
+            ask(page, send("x"));
         } else if *queue == json!(["x"]) {
             breaker.recv().unwrap()();
-            ask(page, Ask::Recall);
+            ask(page, Request::Recall);
             // The run hears of the failure once its model has answered.
             drop(go.take());
         }
@@ -935,13 +954,13 @@ fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() 
 fn one_that_is_left_at_work_keeps_what_it_was_told_and_gives_back_what_it_was_not() {
     let (first, go) = gated("one");
     let mut left = false;
-    let out = play(Script::new().then(first)).asking([say("first")]).run(
+    let out = play(Script::new().then(first)).asking([send("first")]).run(
         "attend-left",
         |update, page| {
             if update["type"] == "job_began" && !std::mem::replace(&mut left, true) {
-                ask(page, say("second"));
-                ask(page, Ask::Leave);
-                ask(page, say("third"));
+                ask(page, send("second"));
+                ask(page, Request::Leave);
+                ask(page, send("third"));
             }
         },
     );
@@ -956,7 +975,7 @@ fn one_that_is_left_at_work_keeps_what_it_was_told_and_gives_back_what_it_was_no
 #[test]
 fn one_that_is_left_as_it_starts_is_given_up_and_gives_its_words_back() {
     let out = play(Script::new())
-        .asking([say("a"), Ask::Leave])
+        .asking([send("a"), Request::Leave])
         .run("attend-left-early", |_, _| {});
     assert_eq!((out.end, out.backs()), (End::Left, vec![json!(["a"])]));
     assert!(!out.read("a"));

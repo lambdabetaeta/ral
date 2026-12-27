@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::testkit::{close_exchange, human_child, scripted, set_provider};
 use crate::agent::{Agent, Prompt};
-use crate::enquiry::{Context, Gists, Grep, Over};
+use crate::enquiry::{Context, Gists, Grep, GrepScope};
 use crate::record::{Entry, Found, Hit, NodeKind, Span, Stretch, TranscriptTurn};
 use genai::chat::{ChatMessage, ContentPart};
 use regex::Regex;
@@ -152,7 +152,7 @@ fn grep_finds_a_word_in_text_program_result_and_gist_newest_first() {
         .expect("a gist");
     let grep = Request::Context(Context::Grep(Grep {
         pattern: Regex::new("zyz+y").unwrap(),
-        over: Over::All,
+        scope: GrepScope::All,
     }));
     let found = Found::decode(&enquiries.ask(grep).expect("a search")).expect("hits");
     let at = |hit: &Hit| (hit.span, hit.kind, hit.under);

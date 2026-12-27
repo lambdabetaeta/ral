@@ -1,17 +1,15 @@
-//! The present of each agent, which no line of the log says: a state and not a
-//! history, so that a window that fell behind is told what is, and no more.
+//! A window that falls behind receives the latest live state, not its history.
 
-use super::words::{Grown, Present, Vitals};
+use super::words::{Grown, LiveState, Vitals};
 use crate::record::{AgentId, AgentState, Cause, Commit, Transient};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Presents(BTreeMap<AgentId, Live>);
+pub(super) struct LiveStates(BTreeMap<AgentId, Live>);
 
-/// What of the present one window has been told: of each agent its `rev`, and its
-/// two lanes as [`Lane::grown`] leaves them.
+/// Per-agent revision and text positions already sent to one window.
 #[derive(Default)]
-pub(super) struct Told(BTreeMap<AgentId, (u64, [(u64, usize); 2])>);
+pub(super) struct SentStates(BTreeMap<AgentId, (u64, [(u64, usize); 2])>);
 
 struct Live {
     /// Counts the changes.
@@ -44,10 +42,10 @@ impl Lane {
         }
     }
 
-    /// What makes a window's copy, `told` as (cuts, length), this one.
-    fn grown(&self, told: &mut (u64, usize)) -> Grown {
-        let keep = if told.0 == self.cuts { told.1 } else { 0 };
-        *told = (self.cuts, self.text.len());
+    /// Advance the window's `(cuts, length)` to this text and return the delta.
+    fn grown(&self, sent: &mut (u64, usize)) -> Grown {
+        let keep = if sent.0 == self.cuts { sent.1 } else { 0 };
+        *sent = (self.cuts, self.text.len());
         Grown {
             keep,
             add: self.text[keep..].into(),
@@ -55,8 +53,8 @@ impl Lane {
     }
 }
 
-impl Presents {
-    /// `agent`'s present, to change it.
+impl LiveStates {
+    /// Look up `agent`'s live state and advance its revision.
     fn touch(&mut self, agent: AgentId, now: u64) -> &mut Live {
         let live = self.0.entry(agent).or_insert_with(|| Live {
             rev: 0,
@@ -76,8 +74,7 @@ impl Presents {
         live
     }
 
-    /// Take in one live event: every kind of them, so that a new one does not
-    /// compile until it is said what it is in the present.
+    /// Apply a transient event to the live state.
     pub(super) fn hear(&mut self, agent: AgentId, transient: Transient, now: u64) {
         match transient {
             Transient::Token(text) => {
@@ -144,17 +141,17 @@ impl Presents {
     }
 
     /// Whether there were roots, and all have gone.
-    pub(super) fn over(&self) -> bool {
+    pub(super) fn ended(&self) -> bool {
         let mut roots = self.0.values().filter(|live| live.root).peekable();
         roots.peek().is_some() && roots.all(|live| live.vitals.gone.is_some())
     }
 
     /// Who has gone, and nothing unfinished: all that a window may be told
     /// before it has the history, a line of which might else hide it.
-    pub(super) fn gone(&self) -> Vec<Present> {
+    pub(super) fn gone(&self) -> Vec<LiveState> {
         (self.0.iter())
             .filter(|(_, live)| live.vitals.gone.is_some())
-            .map(|(&agent, live)| Present {
+            .map(|(&agent, live)| LiveState {
                 agent,
                 answer: Grown::default(),
                 thought: Grown::default(),
@@ -163,14 +160,14 @@ impl Presents {
             .collect()
     }
 
-    /// What has changed since a window was `told`, which is told it now.
-    pub(super) fn news(&self, told: &mut Told) -> Vec<Present> {
-        let mut news = Vec::new();
+    /// Return changes since `sent` and advance it.
+    pub(super) fn changed(&self, sent: &mut SentStates) -> Vec<LiveState> {
+        let mut states = Vec::new();
         for (&agent, live) in &self.0 {
-            let (rev, [answer, thought]) = told.0.entry(agent).or_default();
+            let (rev, [answer, thought]) = sent.0.entry(agent).or_default();
             if *rev != live.rev {
                 *rev = live.rev;
-                news.push(Present {
+                states.push(LiveState {
                     agent,
                     answer: live.answer.grown(answer),
                     thought: live.thought.grown(thought),
@@ -178,7 +175,7 @@ impl Presents {
                 });
             }
         }
-        news
+        states
     }
 
     /// The bytes of unfinished text held.

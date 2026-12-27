@@ -5,13 +5,13 @@ pub(crate) mod attach;
 pub(crate) mod found;
 pub use attach::{dissolve, reopen};
 pub use found::begin;
-mod present;
+mod live;
 #[cfg(any(test, feature = "test-util"))]
 mod scripted;
-mod seen;
 mod send;
 pub(crate) mod serve;
 pub(crate) mod socket;
+mod window_log;
 pub(crate) mod words;
 
 use crate::app::now_unix_ms;
@@ -21,15 +21,17 @@ pub use crate::provider::Named;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
-pub use seen::Seen;
 use send::ActionSender;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
+pub use window_log::WindowLog;
 pub use words::Vitals;
-use words::{About, Down, Greeting, LOG_LINE, Present, SHAPE, SentAction, Up, say, shape_of};
+use words::{
+    Greeting, LOG_LINE, LiveState, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
+};
 
 /// One stream to a run: what it says, and where to speak.
 pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
@@ -38,9 +40,9 @@ pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
 type Input = BufReader<Box<dyn io::Read + Send>>;
 
 /// The reader delivers log lines, protocol messages and stream errors.
-enum Heard {
+enum Incoming {
     Line(Vec<u8>),
-    Word(Down),
+    Word(ToWindow),
 }
 
 fn broken(why: impl Into<String>) -> io::Error {
@@ -53,12 +55,12 @@ fn next_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     Ok((input.read_until(b'\n', &mut line)? > 0).then_some(line))
 }
 
-fn heard(line: Vec<u8>) -> io::Result<Heard> {
+fn parse_incoming(line: Vec<u8>) -> io::Result<Incoming> {
     if line.starts_with(LOG_LINE) {
-        return Ok(Heard::Line(line));
+        return Ok(Incoming::Line(line));
     }
     serde_json::from_slice(&line)
-        .map(Heard::Word)
+        .map(Incoming::Word)
         .map_err(|why| {
             broken(format!(
                 "the exarchate sent what is neither a line of its log nor a word: {}",
@@ -68,8 +70,8 @@ fn heard(line: Vec<u8>) -> io::Result<Heard> {
 }
 
 /// The next of the stream, or `None` at its end.
-fn hear(input: &mut impl BufRead) -> io::Result<Option<Heard>> {
-    next_line(input)?.map(heard).transpose()
+fn hear(input: &mut impl BufRead) -> io::Result<Option<Incoming>> {
+    next_line(input)?.map(parse_incoming).transpose()
 }
 
 /// The greeting in the first line that a run says.
@@ -83,19 +85,19 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
              here {SHAPE})"
         )));
     }
-    match heard(line)? {
-        Heard::Word(Down::Greeting(greeting)) => Ok(greeting),
+    match parse_incoming(line)? {
+        Incoming::Word(ToWindow::Greeting(greeting)) => Ok(greeting),
         _ => Err(broken("the exarchate did not begin with a greeting")),
     }
 }
 
 fn hello(out: &mut impl Write, window: Token) {
-    let hello = Up::Hello {
+    let hello = ToRun::Hello {
         shape: SHAPE,
         window,
     };
     // A stream that is already gone says why when it is read.
-    let _ = say(out, &hello).and_then(|()| out.flush());
+    let _ = send(out, &hello).and_then(|()| out.flush());
 }
 
 /// The greeting, as the first of the stream.
@@ -109,8 +111,8 @@ fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
     })?)
 }
 
-/// This holds an agent's state beyond the log slices.
-pub struct Now {
+/// One agent's current state that the log does not record.
+pub struct AgentLive {
     /// The unfinished texts, as the run said them last.
     pub answer: String,
     pub thought: String,
@@ -121,13 +123,13 @@ pub struct Now {
     clippy::large_enum_variant,
     reason = "a slice is handed on whole without an extra allocation"
 )]
-pub enum News {
+pub enum WindowEvent {
     Born(AgentId),
     /// Between the slices from before the resume and those since.
     Resumed(AgentId, Resumed),
     Slice(Commit),
-    /// Some agent's present changed.
-    Present,
+    /// An agent's live state changed.
+    LiveState,
     Fault(AgentId, String),
     /// It has ended, with what went wrong in that.
     Gone(AgentId, Vec<String>),
@@ -144,12 +146,12 @@ pub enum News {
     },
     Certified,
     Trouble(String),
-    Over,
+    Ended,
     Lost(String),
 }
 
 pub struct Window {
-    seen: Seen,
+    log: WindowLog,
     actions: ActionSender,
     greeting: Greeting,
     greeted: Instant,
@@ -159,40 +161,41 @@ pub struct Window {
     /// The slices of the agents not yet born here: each waits for its birth to
     /// be certified.
     held: BTreeMap<AgentId, Vec<Commit>>,
-    now: BTreeMap<AgentId, Now>,
-    news: VecDeque<News>,
+    live: BTreeMap<AgentId, AgentLive>,
+    events: VecDeque<WindowEvent>,
     stream: Stream,
 }
 
 enum Stream {
     /// There is no run yet.
     None,
-    Open(Receiver<io::Result<Heard>>),
+    Open(Receiver<io::Result<Incoming>>),
     /// The run is over.
-    Over,
+    Ended,
     Lost(String),
 }
 
 /// Read the stream, from its greeting on, no faster than the window takes it.
-fn read(mut input: Input, heard: SyncSender<io::Result<Heard>>, notify: impl Fn()) {
-    let greeting = greeting(&mut input).map(|greeting| Heard::Word(Down::Greeting(greeting)));
+fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: impl Fn()) {
+    let greeting =
+        greeting(&mut input).map(|greeting| Incoming::Word(ToWindow::Greeting(greeting)));
     let rest = std::iter::from_fn(|| hear(&mut input).transpose());
     for next in std::iter::once(greeting).chain(rest) {
         let failed = next.is_err();
-        if heard.send(next).is_err() || failed {
+        if incoming.send(next).is_err() || failed {
             break;
         }
         notify();
     }
     // The end is to be heard when it is told of.
-    drop(heard);
+    drop(incoming);
     notify();
 }
 
 /// A stream that is not greeted yet, and so no window. To drop it is to give up what it founds.
 pub struct Opening {
     actions: ActionSender,
-    heard: Receiver<io::Result<Heard>>,
+    incoming: Receiver<io::Result<Incoming>>,
 }
 
 impl Opening {
@@ -203,12 +206,12 @@ impl Opening {
     pub fn on((input, mut out): Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
         let window = Token::mint()?;
         hello(&mut out, window.clone());
-        let (sender, heard) = mpsc::sync_channel(16);
+        let (sender, incoming) = mpsc::sync_channel(16);
         let input = BufReader::new(input);
         // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
         let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
         let actions = ActionSender::new(window, Some(out));
-        Ok(Self { actions, heard })
+        Ok(Self { actions, incoming })
     }
 
     /// The window, or why there is none; this again while neither is known.
@@ -216,18 +219,18 @@ impl Opening {
     /// # Errors
     /// It is not greeted yet.
     pub fn poll(self: Box<Self>) -> Result<io::Result<Window>, Box<Self>> {
-        match self.heard.try_recv() {
+        match self.incoming.try_recv() {
             Err(TryRecvError::Empty) => Err(self),
             first => Ok(self.window(first.ok())),
         }
     }
 
-    fn window(self, first: Option<io::Result<Heard>>) -> io::Result<Window> {
+    fn window(self, first: Option<io::Result<Incoming>>) -> io::Result<Window> {
         match first.transpose()? {
-            Some(Heard::Word(Down::Greeting(greeting))) => Ok(Window::new(
+            Some(Incoming::Word(ToWindow::Greeting(greeting))) => Ok(Window::new(
                 greeting,
                 self.actions,
-                Stream::Open(self.heard),
+                Stream::Open(self.incoming),
             )),
             _ => Err(broken("the exarchate did not begin with a greeting")),
         }
@@ -246,7 +249,7 @@ impl Window {
     /// Say hello on `ends` and wait for the greeting; for the rest as [`Opening::on`].
     pub(crate) fn on(ends: Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
         let opening = Opening::on(ends, notify)?;
-        let first = opening.heard.recv().ok();
+        let first = opening.incoming.recv().ok();
         opening.window(first)
     }
 
@@ -254,11 +257,11 @@ impl Window {
     ///
     /// # Errors
     /// The system gives no random name.
-    pub(crate) fn before(about: About) -> io::Result<Self> {
+    pub(crate) fn before(run_info: RunInfo) -> io::Result<Self> {
         let greeting = Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
-            about,
+            run_info,
             session: None,
             written: Cursor::start(),
         };
@@ -268,15 +271,15 @@ impl Window {
 
     fn new(greeting: Greeting, actions: ActionSender, stream: Stream) -> Self {
         Self {
-            seen: Seen::new(),
+            log: WindowLog::new(),
             actions,
             greeting,
             greeted: Instant::now(),
             certified: 0,
             born: BTreeSet::new(),
             held: BTreeMap::new(),
-            now: BTreeMap::new(),
-            news: VecDeque::new(),
+            live: BTreeMap::new(),
+            events: VecDeque::new(),
             stream,
         }
     }
@@ -286,44 +289,44 @@ impl Window {
         !matches!(self.stream, Stream::None)
     }
 
-    pub(crate) fn into_seen(self) -> Seen {
-        self.seen
+    pub(crate) fn into_log(self) -> WindowLog {
+        self.log
     }
 
     /// The exarchate's own folder, which holds its log.
     pub fn run(&self) -> &str {
-        &self.greeting.about.run
+        &self.greeting.run_info.run
     }
 
-    pub(crate) fn about(&self) -> &About {
-        &self.greeting.about
+    pub(crate) fn run_info(&self) -> &RunInfo {
+        &self.greeting.run_info
     }
 
-    /// The next news, waiting for it. After the end it is the end again.
-    pub(crate) fn wait(&mut self) -> News {
+    /// The next event, waiting for it. After the end it is the end again.
+    pub(crate) fn wait(&mut self) -> WindowEvent {
         self.within(Duration::MAX).expect("a wait with no end")
     }
 
-    /// The next news, or `None` once nothing has come for `limit`.
-    pub fn within(&mut self, limit: Duration) -> Option<News> {
+    /// The next event, or `None` once nothing has come for `limit`.
+    pub fn within(&mut self, limit: Duration) -> Option<WindowEvent> {
         loop {
-            if let Some(news) = self.news.pop_front() {
-                return Some(news);
+            if let Some(event) = self.events.pop_front() {
+                return Some(event);
             }
             let next = match &self.stream {
                 Stream::None => return None,
-                Stream::Open(heard) => heard.recv_timeout(limit),
-                Stream::Over => return Some(News::Over),
-                Stream::Lost(why) => return Some(News::Lost(why.clone())),
+                Stream::Open(incoming) => incoming.recv_timeout(limit),
+                Stream::Ended => return Some(WindowEvent::Ended),
+                Stream::Lost(why) => return Some(WindowEvent::Lost(why.clone())),
             };
-            let heard = match next {
-                Ok(heard) => heard,
+            let incoming = match next {
+                Ok(incoming) => incoming,
                 Err(RecvTimeoutError::Timeout) => return None,
                 Err(RecvTimeoutError::Disconnected) => {
                     Err(broken("the stream ended before the exarchate was over"))
                 }
             };
-            if let Err(why) = heard.and_then(|heard| self.apply(heard)) {
+            if let Err(why) = incoming.and_then(|incoming| self.apply(incoming)) {
                 self.end(Stream::Lost(why.to_string()));
             }
         }
@@ -331,30 +334,30 @@ impl Window {
 
     /// Past where the log stood at the greeting, with all of that handed out.
     pub fn caught_up(&self) -> bool {
-        self.seen.written() >= self.greeting.written
-            && self.news.is_empty()
+        self.log.written() >= self.greeting.written
+            && self.events.is_empty()
             && self
                 .held
                 .values()
                 .all(|slices| slices[0].number() > self.greeting.written.commit)
     }
 
-    pub fn seen(&self) -> &Seen {
-        &self.seen
+    pub fn log(&self) -> &WindowLog {
+        &self.log
     }
 
     /// Open, and not gone.
     pub fn lives(&self, agent: AgentId) -> bool {
         self.born.contains(&agent)
-            && self.seen.is_open(agent)
+            && self.log.is_open(agent)
             && self
-                .now
+                .live
                 .get(&agent)
-                .is_none_or(|now| now.vitals.gone.is_none())
+                .is_none_or(|live| live.vitals.gone.is_none())
     }
 
-    pub fn present(&self, agent: AgentId) -> Option<&Now> {
-        self.now.get(&agent)
+    pub fn agent_live(&self, agent: AgentId) -> Option<&AgentLive> {
+        self.live.get(&agent)
     }
 
     /// The time by the run's clock.
@@ -397,7 +400,7 @@ impl Window {
 
     /// Stop the job this window sees, if it sees one, and take the queued prompts back.
     pub fn stop(&mut self, agent: AgentId) {
-        if let Some(job) = self.seen.job(agent) {
+        if let Some(job) = self.log.job(agent) {
             self.send(agent, SentAction::Stop(job));
         }
     }
@@ -405,7 +408,7 @@ impl Window {
     /// The human prompts of `agent` that wait, those still on their way to it last.
     #[must_use]
     pub fn waiting(&self, agent: AgentId) -> Vec<String> {
-        let mut waiting = self.seen.recallable(agent);
+        let mut waiting = self.log.recallable(agent);
         waiting.extend(self.actions.on_their_way(agent).map(str::to_owned));
         waiting
     }
@@ -420,13 +423,13 @@ impl Window {
     #[must_use]
     pub fn rewinding(&self, agent: AgentId) -> bool {
         let rewind = |verb: &Verb| matches!(verb, Verb::Rewind(_));
-        self.seen.waits(agent, rewind) || self.actions.rewinding(agent)
+        self.log.waits(agent, rewind) || self.actions.rewinding(agent)
     }
 
     /// Whether a recall would take back a prompt of `agent`, though it be still
     /// on its way there, or words are on their way back.
     pub(crate) fn may_recall(&self, agent: AgentId) -> bool {
-        !self.seen.recallable(agent).is_empty() || self.actions.moving(agent)
+        !self.log.recallable(agent).is_empty() || self.actions.moving(agent)
     }
 
     /// Return unsettled actions and text still due back to this window.
@@ -445,10 +448,10 @@ impl Window {
         line <= self.certified
     }
 
-    /// Ask that the log be certified through `line`; [`News::Certified`] answers.
+    /// Ask that the log be certified through `line`; [`WindowEvent::Certified`] answers.
     pub fn sync(&mut self, line: u64) {
         if !self.certified(line) {
-            let _ = self.actions.say(&Up::Sync(line));
+            let _ = self.actions.send(&ToRun::Sync(line));
         }
     }
 
@@ -460,15 +463,15 @@ impl Window {
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
     pub fn accounts(&mut self, gone: Option<String>) {
-        let _ = self.actions.say(&Up::Accounts { gone });
+        let _ = self.actions.send(&ToRun::Accounts { gone });
     }
 
     pub fn quit(&mut self) {
-        let _ = self.actions.say(&Up::Quit {});
+        let _ = self.actions.send(&ToRun::Quit {});
     }
 
     fn send(&mut self, agent: AgentId, action: SentAction) {
-        self.news.extend(self.actions.act(agent, action));
+        self.events.extend(self.actions.act(agent, action));
     }
 
     fn end(&mut self, stream: Stream) {
@@ -476,116 +479,124 @@ impl Window {
         self.stream = stream;
     }
 
-    fn apply(&mut self, heard: Heard) -> io::Result<()> {
-        let word = match heard {
-            Heard::Line(line) => return self.line(&line),
-            Heard::Word(word) => word,
+    fn apply(&mut self, incoming: Incoming) -> io::Result<()> {
+        let word = match incoming {
+            Incoming::Line(line) => return self.line(&line),
+            Incoming::Word(word) => word,
         };
         match word {
-            Down::Present(present) => return self.hear_present(present),
-            Down::Certified(line) => self.certify_to(line),
-            Down::Declined { action, why } => self.news.extend(self.actions.declined(action, why)),
-            Down::Trouble(trouble) => self.news.push_back(News::Trouble(trouble)),
-            Down::Over {} => self.end(Stream::Over),
-            Down::Greeting(_) => return Err(broken("the run greeted twice")),
+            ToWindow::LiveState(live_state) => return self.apply_live_state(live_state),
+            ToWindow::Certified(line) => self.certify_to(line),
+            ToWindow::Declined { action, why } => {
+                self.events.extend(self.actions.declined(action, why));
+            }
+            ToWindow::Trouble(trouble) => self.events.push_back(WindowEvent::Trouble(trouble)),
+            ToWindow::Ended {} => self.end(Stream::Ended),
+            ToWindow::Greeting(_) => return Err(broken("the run greeted twice")),
         }
         Ok(())
     }
 
     fn line(&mut self, line: &[u8]) -> io::Result<()> {
         let actions = &mut self.actions;
-        let commits = self.seen.read(line, |before, commits| {
+        let commits = self.log.read(line, |before, commits| {
             for commit in commits {
                 actions.observe(before, commit);
             }
         })?;
         for commit in commits {
             if commit.answers()
-                && let Some(now) = self.now.get_mut(&commit.agent())
+                && let Some(live) = self.live.get_mut(&commit.agent())
             {
-                now.answer.clear();
-                now.thought.clear();
+                live.answer.clear();
+                live.thought.clear();
             }
             if self.born.contains(&commit.agent()) {
-                self.news.push_back(News::Slice(commit));
+                self.events.push_back(WindowEvent::Slice(commit));
             } else {
                 self.held.entry(commit.agent()).or_default().push(commit);
             }
         }
         // History opens no tab for a closed session.
-        if self.seen.written() <= self.greeting.written {
-            let seen = &self.seen;
-            self.held.retain(|&agent, _| seen.is_open(agent));
+        if self.log.written() <= self.greeting.written {
+            let log = &self.log;
+            self.held.retain(|&agent, _| log.is_open(agent));
         }
         Ok(())
     }
 
     fn certify_to(&mut self, line: u64) {
         self.certified = line;
-        if self.seen.written() >= self.greeting.written {
+        if self.log.written() >= self.greeting.written {
             let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= line);
             for (agent, slices) in due.collect::<Vec<_>>() {
                 self.announce_birth(agent, slices);
             }
         }
-        self.news.extend(self.actions.certified(line));
-        self.news.push_back(News::Certified);
+        self.events.extend(self.actions.certified(line));
+        self.events.push_back(WindowEvent::Certified);
     }
 
     /// Hand out `agent`'s birth and all that was held of it.
     fn announce_birth(&mut self, agent: AgentId, mut slices: Vec<Commit>) {
-        let gone = self.now.get(&agent).and_then(|now| now.vitals.gone.clone());
+        let gone = self
+            .live
+            .get(&agent)
+            .and_then(|live| live.vitals.gone.clone());
         // A root cut in memory before the window came.
         if gone.is_some()
             && slices[0].number() <= self.greeting.written.commit
-            && self.seen.is_open(agent)
+            && self.log.is_open(agent)
         {
             return;
         }
         let _ = self.born.insert(agent);
-        self.news.push_back(News::Born(agent));
-        let resumed = self.greeting.about.resumed.get(&agent).copied();
+        self.events.push_back(WindowEvent::Born(agent));
+        let resumed = self.greeting.run_info.resumed.get(&agent).copied();
         let since = resumed.map_or_else(Vec::new, |resumed| {
             let before = slices.partition_point(|slice| slice.bytes().end <= resumed.bytes);
             slices.split_off(before)
         });
-        self.news.extend(slices.into_iter().map(News::Slice));
+        self.events
+            .extend(slices.into_iter().map(WindowEvent::Slice));
         if let Some(resumed) = resumed {
-            self.news.push_back(News::Resumed(agent, resumed));
-            self.news.extend(since.into_iter().map(News::Slice));
+            self.events.push_back(WindowEvent::Resumed(agent, resumed));
+            self.events
+                .extend(since.into_iter().map(WindowEvent::Slice));
         }
-        if let Some(now) = self.now.get(&agent) {
-            let fault = now.vitals.fault.clone();
+        if let Some(live) = self.live.get(&agent) {
+            let fault = live.vitals.fault.clone();
             self.announce(agent, fault, gone);
         }
     }
 
     fn announce(&mut self, agent: AgentId, fault: Option<String>, gone: Option<Vec<String>>) {
-        self.news.push_back(News::Present);
-        self.news
-            .extend(fault.map(|fault| News::Fault(agent, fault)));
-        self.news.extend(gone.map(|why| News::Gone(agent, why)));
+        self.events.push_back(WindowEvent::LiveState);
+        self.events
+            .extend(fault.map(|fault| WindowEvent::Fault(agent, fault)));
+        self.events
+            .extend(gone.map(|why| WindowEvent::Gone(agent, why)));
     }
 
-    fn hear_present(&mut self, present: Present) -> io::Result<()> {
-        let Present {
+    fn apply_live_state(&mut self, live_state: LiveState) -> io::Result<()> {
+        let LiveState {
             agent,
             answer,
             thought,
             vitals,
-        } = present;
-        let was = self.now.get(&agent).map(|now| &now.vitals);
+        } = live_state;
+        let was = self.live.get(&agent).map(|live| &live.vitals);
         let fault = (vitals.fault.clone())
             .filter(|fault| was.is_none_or(|was| was.fault.as_ref() != Some(fault)));
         let gone = (vitals.gone.clone()).filter(|_| was.is_none_or(|was| was.gone.is_none()));
-        let now = self.now.entry(agent).or_insert_with(|| Now {
+        let live = self.live.entry(agent).or_insert_with(|| AgentLive {
             answer: String::new(),
             thought: String::new(),
             vitals: vitals.clone(),
         });
-        answer.apply(&mut now.answer)?;
-        thought.apply(&mut now.thought)?;
-        now.vitals = vitals;
+        answer.apply(&mut live.answer)?;
+        thought.apply(&mut live.thought)?;
+        live.vitals = vitals;
         if self.born.contains(&agent) {
             self.announce(agent, fault, gone);
         }
@@ -608,21 +619,21 @@ pub(crate) fn transcript(
     hello(&mut out, Token::mint()?);
     let mut input = BufReader::new(input);
     let _ = greeting(&mut input)?;
-    say(&mut out, &Up::Sync(line))?;
+    send(&mut out, &ToRun::Sync(line))?;
     out.flush()?;
     let mut ledger = Ledger::new();
     let mut certified = 0;
     while ledger.written().commit < line || certified < line {
         match hear(&mut input)? {
-            Some(Heard::Line(bytes)) if ledger.written().commit < line => {
+            Some(Incoming::Line(bytes)) if ledger.written().commit < line => {
                 for commit in ledger.read(&bytes, |_, _| {})? {
                     if commit.agent() == agent {
                         each(commit)?;
                     }
                 }
             }
-            Some(Heard::Word(Down::Certified(line))) => certified = line,
-            Some(Heard::Word(Down::Over {})) | None => {
+            Some(Incoming::Word(ToWindow::Certified(line))) => certified = line,
+            Some(Incoming::Word(ToWindow::Ended {})) | None => {
                 return Err(broken(format!(
                     "the run ended before line {line} of its log was certified"
                 )));

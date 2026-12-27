@@ -732,7 +732,7 @@ mod foreground {
                     checkpoint.expect(b'R').expect("release sink write");
                 });
                 let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
-                let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
+                let lease = TerminalLease::new(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &mooring.home)
                     .expect("permit");
@@ -798,8 +798,8 @@ mod process {
         }
     }
 
-    /// What runs is the file that was judged, by its real path and under the
-    /// spelling the user wrote, however the spelling moves in between.
+    /// Run the judged file by its real path, even if the user spelling now resolves elsewhere.
+    /// Keep the original spelling in the invocation.
     #[cfg(unix)]
     mod judged_program {
         use super::*;

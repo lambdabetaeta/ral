@@ -2,8 +2,8 @@
 //! kind, held against what is written today.
 
 use super::{
-    About, Down, Greeting, Grown, NumberedAction, Present, SHAPE, SentAction, Session, Up, Vitals,
-    say,
+    Greeting, Grown, LiveState, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun,
+    ToWindow, Vitals, send,
 };
 use crate::card::{Card, Mark};
 use crate::port::{ContextRead, ContextRewrite};
@@ -48,9 +48,9 @@ kinds! {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
-    up: Up { Hello, NumberedAction, Sync, Accounts, Quit }
+    to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Quit }
     asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
-    down: Down { Greeting, Present, Certified, Declined, Trouble, Over }
+    to_window_kind: ToWindow { Greeting, LiveState, Certified, Declined, Trouble, Ended }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -101,7 +101,7 @@ fn token() -> Token {
     "c".repeat(Token::LEN).parse().unwrap()
 }
 
-fn ups() -> Vec<Up> {
+fn to_run() -> Vec<ToRun> {
     let named = Named {
         account: "openrouter".into(),
         model: "m".into(),
@@ -135,34 +135,34 @@ fn ups() -> Vec<Up> {
     let actions = actions.into_iter().chain(reads).chain(rewrites);
     let actions: Vec<_> = actions.chain(changes).collect();
     all_sampled(&actions, |action| ("asking", asking(action)));
-    let mut ups = vec![
-        Up::Hello {
+    let mut to_run = vec![
+        ToRun::Hello {
             shape: SHAPE,
             window: token(),
         },
-        Up::Sync(4),
-        Up::Accounts {
+        ToRun::Sync(4),
+        ToRun::Accounts {
             gone: Some("openai".into()),
         },
-        Up::Quit {},
+        ToRun::Quit {},
     ];
-    ups.extend(actions.into_iter().map(|action| {
-        Up::NumberedAction(NumberedAction {
+    to_run.extend(actions.into_iter().map(|action| {
+        ToRun::NumberedAction(NumberedAction {
             number: 1,
             agent: AgentId::new(0),
             action,
         })
     }));
-    all_sampled(&ups, |word| ("up", up(word)));
-    ups
+    all_sampled(&to_run, |word| ("up", to_run_kind(word)));
+    to_run
 }
 
-fn downs() -> Vec<Down> {
-    let downs = vec![
-        Down::Greeting(Greeting {
+fn to_window() -> Vec<ToWindow> {
+    let to_window = vec![
+        ToWindow::Greeting(Greeting {
             shape: SHAPE,
             now: 2,
-            about: About {
+            run_info: RunInfo {
                 folder: "/w".into(),
                 run: "/r".into(),
                 card: Card(vec![Mark::heading("card")]),
@@ -176,7 +176,7 @@ fn downs() -> Vec<Down> {
             }),
             written: Cursor { commit: 1, end: 2 },
         }),
-        Down::Present(Present {
+        ToWindow::LiveState(LiveState {
             agent: AgentId::new(0),
             answer: Grown {
                 keep: 1,
@@ -195,16 +195,16 @@ fn downs() -> Vec<Down> {
                 gone: Some(vec!["why".into()]),
             },
         }),
-        Down::Certified(1),
-        Down::Declined {
+        ToWindow::Certified(1),
+        ToWindow::Declined {
             action: 1,
             why: "over".into(),
         },
-        Down::Trouble("trouble".into()),
-        Down::Over {},
+        ToWindow::Trouble("trouble".into()),
+        ToWindow::Ended {},
     ];
-    all_sampled(&downs, |word| ("down", down(word)));
-    downs
+    all_sampled(&to_window, |word| ("down", to_window_kind(word)));
+    to_window
 }
 
 fn today() -> Vec<u8> {
@@ -213,11 +213,11 @@ fn today() -> Vec<u8> {
         stored.extend(commit_line(&line));
         stored.push(b'\n');
     }
-    for word in ups() {
-        say(&mut stored, &word).unwrap();
+    for word in to_run() {
+        send(&mut stored, &word).unwrap();
     }
-    for word in downs() {
-        say(&mut stored, &word).unwrap();
+    for word in to_window() {
+        send(&mut stored, &word).unwrap();
     }
     stored
 }

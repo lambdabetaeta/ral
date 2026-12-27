@@ -3,7 +3,7 @@
 mod page;
 
 use crate::desktop_app::{DesktopApp, RuntimeMode};
-use crate::page::messages::{ConversationUpdate, FolderChange, JobId, RequestId};
+use crate::page::messages::{ConversationUpdate, FolderChange, FolderRequestId, JobId};
 use exarch::window::{Named, Opening};
 use page::Page;
 use std::panic;
@@ -13,9 +13,9 @@ const PAGE_PANICKED: &str = "The assistant's conversation driver stopped unexpec
 const FINISHED: &str = "The assistant has finished; this message was not sent.";
 
 /// A request from the user.
-pub(crate) enum Ask {
-    Say(String),
-    Change(RequestId, FolderChange),
+pub(crate) enum Request {
+    Send(String),
+    Change(FolderRequestId, FolderChange),
     Recall,
     Stop(JobId),
     Rewind(u64),
@@ -27,28 +27,28 @@ pub(crate) enum Ask {
     Leave,
 }
 
-impl Ask {
+impl Request {
     fn into_words(self) -> Option<String> {
         match self {
-            Self::Say(text) => Some(text),
+            Self::Send(text) => Some(text),
             _ => None,
         }
     }
 }
 
-pub(crate) enum Heard {
-    Ask(Ask),
+pub(crate) enum Incoming {
+    Request(Request),
     /// The exarchate has said more.
-    News,
+    WindowEvent,
 }
 
-/// The words of the asks still in `heard`.
-pub(crate) fn words_in(heard: &Receiver<Heard>) -> Vec<String> {
-    heard
+/// Collect the prompts still in `incoming`.
+pub(crate) fn words_in(incoming: &Receiver<Incoming>) -> Vec<String> {
+    incoming
         .try_iter()
-        .filter_map(|heard| match heard {
-            Heard::Ask(ask) => ask.into_words(),
-            Heard::News => None,
+        .filter_map(|incoming| match incoming {
+            Incoming::Request(ask) => ask.into_words(),
+            Incoming::WindowEvent => None,
         })
         .collect()
 }
@@ -78,19 +78,19 @@ pub(crate) fn converse(
     begin: impl FnOnce() -> Result<Opening, String>,
     desktop: &'static DesktopApp,
     mode: RuntimeMode,
-    heard: &Receiver<Heard>,
+    incoming: &Receiver<Incoming>,
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
     let mut page = Page::new(publish, desktop, mode);
     // Asserted: after a panic the page only says so, quits the exarchate and gives words back.
     let run = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         page.begin(begin());
-        page.run(heard)
+        page.run(incoming)
     }));
     run.unwrap_or_else(|_| {
         page.fail(PAGE_PANICKED.into());
         page.leave(false);
-        page.run(heard)
+        page.run(incoming)
     })
 }
 

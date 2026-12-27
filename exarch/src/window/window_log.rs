@@ -15,7 +15,7 @@ struct Head {
     worked: u64,
 }
 
-pub struct Seen {
+pub struct WindowLog {
     ledger: Ledger,
     heads: BTreeMap<AgentId, Head>,
     usage: Usage,
@@ -23,7 +23,7 @@ pub struct Seen {
     pub(crate) said: bool,
 }
 
-impl Seen {
+impl WindowLog {
     pub(crate) fn new() -> Self {
         Self {
             ledger: Ledger::new(),

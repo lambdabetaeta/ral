@@ -2,7 +2,7 @@
 
 use super::state::{Accounts, Running, SignIn};
 use crate::assistant::accounts;
-use crate::assistant::attend::Ask;
+use crate::assistant::attend::Request;
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{AccountList, SignInStep};
 use exarch::provider::identity::Login;
@@ -90,7 +90,7 @@ pub(crate) async fn forget_endpoint(
 /// Has the conversation's own program read the accounts anew, and use `gone` no more.
 fn tell(app: &AppHandle, gone: Option<String>) {
     if let Some(running) = app.state::<Running>().0.lock_ignore_poison().as_ref() {
-        let _ = running.ask(Ask::Accounts(gone));
+        let _ = running.ask(Request::Accounts(gone));
     }
 }
 

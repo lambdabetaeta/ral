@@ -66,7 +66,7 @@ export function keepOpen(idle) {
 }
 
 /** Queued behind everything sent before it; answered by a `folder_changed` carrying `request`.
- * @param {string} attempt @param {import("./bindings/RequestId.ts").RequestId} request
+ * @param {string} attempt @param {import("./bindings/FolderRequestId.ts").FolderRequestId} request
  * @param {import("./bindings/FolderChange.ts").FolderChange} change @returns {Promise<void>} */
 export function changeFolder(attempt, request, change) {
   return invoke("change_folder", { attempt, request, change });

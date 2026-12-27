@@ -1,6 +1,6 @@
 //! The fold against the live run's word, line by line.
 
-use super::Seen;
+use super::WindowLog;
 use crate::agent::testkit::{ral_call, scripted};
 use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
@@ -24,23 +24,26 @@ use std::time::Duration;
 pub(in crate::window) const WAIT: Duration = Duration::from_secs(20);
 
 /// Every whole line of the log, folded, and what the lines held.
-pub(in crate::window) fn folded(dir: &OwnDir) -> (Seen, Vec<Commit>) {
-    let log = dir.read(RECORD).expect("the run log reads");
-    let mut seen = Seen::new();
-    let commits = log
+pub(in crate::window) fn folded(dir: &OwnDir) -> (WindowLog, Vec<Commit>) {
+    let bytes = dir.read(RECORD).expect("the run log reads");
+    let mut log = WindowLog::new();
+    let commits = bytes
         .split_inclusive(|&byte| byte == b'\n')
         .filter(|line| line.ends_with(b"\n"))
-        .flat_map(|line| seen.read(line, |_, _| {}).expect("a stored line folds"))
+        .flat_map(|line| log.read(line, |_, _| {}).expect("a stored line folds"))
         .collect();
-    (seen, commits)
+    (log, commits)
 }
 
 /// Wait on the feed until `done` says so of the log.
-fn until(host: &Host, mut done: impl FnMut(&Seen, &[Commit]) -> bool) -> (Seen, Vec<Commit>) {
+fn until(
+    host: &Host,
+    mut done: impl FnMut(&WindowLog, &[Commit]) -> bool,
+) -> (WindowLog, Vec<Commit>) {
     loop {
-        let (seen, commits) = folded(host.run_dir());
-        if done(&seen, &commits) {
-            return (seen, commits);
+        let (log, commits) = folded(host.run_dir());
+        if done(&log, &commits) {
+            return (log, commits);
         }
         host.feed().recv_timeout(WAIT).expect("the awaited line");
     }
@@ -63,30 +66,30 @@ fn answers(commits: &[Commit], agent: AgentId) -> usize {
 fn agrees(dir: &OwnDir, said: &[RunUpdate]) {
     let log = dir.read(RECORD).expect("the run log reads");
     let mut lines = log.split_inclusive(|&byte| byte == b'\n');
-    let mut seen = Seen::new();
+    let mut log = WindowLog::new();
     assert!(!said.is_empty());
     assert!(said.windows(2).all(|two| two[1].line == two[0].line + 1));
     for said in said {
-        while seen.written().commit < said.line {
+        while log.written().commit < said.line {
             let line = lines.next().expect("the run said of a stored line");
-            drop(seen.read(line, |_, _| {}).expect("a stored line folds"));
+            drop(log.read(line, |_, _| {}).expect("a stored line folds"));
         }
         let at = said.line;
-        assert_eq!(seen.written().commit, at);
+        assert_eq!(log.written().commit, at);
         assert_eq!(
-            format!("{:?}", seen.usage()),
+            format!("{:?}", log.usage()),
             format!("{:?}", said.usage),
             "line {at}"
         );
         for (&id, of) in &said.agents {
-            assert!(!of.live || seen.is_open(id), "line {at}, {id:?}");
-            assert_eq!(seen.recallable(id), of.recallable, "line {at}, {id:?}");
-            assert_eq!(seen.pins(id), Some(&of.pins), "line {at}, {id:?}");
-            assert_eq!(seen.selected(id), Some(&of.selected), "line {at}, {id:?}");
+            assert!(!of.live || log.is_open(id), "line {at}, {id:?}");
+            assert_eq!(log.recallable(id), of.recallable, "line {at}, {id:?}");
+            assert_eq!(log.pins(id), Some(&of.pins), "line {at}, {id:?}");
+            assert_eq!(log.selected(id), Some(&of.selected), "line {at}, {id:?}");
         }
     }
     for (&id, of) in &said.last().expect("not empty").agents {
-        assert_eq!(of.live, seen.is_open(id), "at rest, {id:?}");
+        assert_eq!(of.live, log.is_open(id), "at rest, {id:?}");
     }
 }
 
@@ -173,22 +176,22 @@ fn the_fold_says_what_the_live_run_says() {
     submit(main_id, "begin");
     aide_asked.recv_timeout(WAIT).unwrap();
     main_waits.recv_timeout(WAIT).unwrap();
-    let (seen, commits) = folded(&run);
+    let (log, commits) = folded(&run);
     let helper = commits
         .iter()
         .map(Commit::agent)
-        .find(|&id| seen.parent(id) == Some(main_id))
+        .find(|&id| log.parent(id) == Some(main_id))
         .expect("a helper was born");
-    assert_eq!(seen.name(helper), Some("aide-1"));
-    assert!(seen.job(main_id).is_some() && !seen.at_rest(main_id));
-    assert!(!seen.at_rest(helper));
-    assert_eq!(seen.pins(main_id).map(BTreeMap::len), Some(1));
+    assert_eq!(log.name(helper), Some("aide-1"));
+    assert!(log.job(main_id).is_some() && !log.at_rest(main_id));
+    assert!(!log.at_rest(helper));
+    assert_eq!(log.pins(main_id).map(BTreeMap::len), Some(1));
     main_goes_on.send(()).unwrap();
     aide_answers.send(()).unwrap();
-    let (seen, _) = until(&host, |seen, commits| {
-        answers(commits, main_id) == 4 && seen.at_rest(main_id) && seen.at_rest(helper)
+    let (log, _) = until(&host, |log, commits| {
+        answers(commits, main_id) == 4 && log.at_rest(main_id) && log.at_rest(helper)
     });
-    assert_eq!(seen.job(main_id), None);
+    assert_eq!(log.job(main_id), None);
     agrees(&run, &live.said());
 
     // Queued words, a recall, a model change and a Stop, all while a request is out.
@@ -196,9 +199,9 @@ fn the_fold_says_what_the_live_run_says() {
     stop_asked.recv_timeout(WAIT).unwrap();
     submit(main_id, "q1");
     submit(main_id, "q2");
-    let (seen, _) = folded(&run);
-    assert_eq!(seen.recallable(main_id), ["q1\nq2"]);
-    assert_eq!(seen.queued(main_id), ["q1\nq2"]);
+    let (log, _) = folded(&run);
+    assert_eq!(log.recallable(main_id), ["q1\nq2"]);
+    assert_eq!(log.queued(main_id), ["q1\nq2"]);
     assert_eq!(address(main_id).recall().unwrap(), ["q1\nq2"]);
     submit(main_id, "q3");
     let pick = Pick {
@@ -212,29 +215,29 @@ fn the_fold_says_what_the_live_run_says() {
     let _ = address(main_id)
         .act(UserAction::Command(Command::Model(pick)))
         .unwrap();
-    let (seen, _) = folded(&run);
-    assert_eq!(seen.recallable(main_id), ["q3"]);
-    assert_eq!(seen.queued(main_id), ["q3", "/model switched-model"]);
-    let job = seen.job(main_id).expect("a job is open");
+    let (log, _) = folded(&run);
+    assert_eq!(log.recallable(main_id), ["q3"]);
+    assert_eq!(log.queued(main_id), ["q3", "/model switched-model"]);
+    let job = log.job(main_id).expect("a job is open");
     assert_eq!(
         address(main_id).stop(job).unwrap(),
         Some(vec!["q3".to_string()])
     );
     let_stop.send(()).unwrap();
-    let (seen, _) = until(&host, |seen, _| {
-        seen.at_rest(main_id)
-            && seen
+    let (log, _) = until(&host, |log, _| {
+        log.at_rest(main_id)
+            && log
                 .selected(main_id)
                 .is_some_and(|selected| selected.model == "switched-model")
     });
-    assert_eq!(seen.queued(main_id), [] as [String; 0]);
+    assert_eq!(log.queued(main_id), [] as [String; 0]);
     agrees(&run, &live.said());
 
     // A rewind of one more turn, then a clear.
     let before = answers(&folded(&run).1, main_id);
     submit(main_id, "three");
-    let (_, commits) = until(&host, |seen, commits| {
-        answers(commits, main_id) > before && seen.at_rest(main_id)
+    let (_, commits) = until(&host, |log, commits| {
+        answers(commits, main_id) > before && log.at_rest(main_id)
     });
     let anchor = rows(&commits, main_id)
         .filter_map(|row| match row {
@@ -244,18 +247,18 @@ fn the_fold_says_what_the_live_run_says() {
         .last()
         .expect("a prompt was taken up");
     rewrite(&host, main_id, ContextRewrite::Rewind(anchor));
-    let _ = until(&host, |seen, commits| {
-        seen.at_rest(main_id)
+    let _ = until(&host, |log, commits| {
+        log.at_rest(main_id)
             && rows(commits, main_id)
                 .any(|row| matches!(row, Record::Transcript(Transcript::Rewound { .. })))
     });
     rewrite(&host, main_id, ContextRewrite::Clear);
-    let (seen, _) = until(&host, |seen, commits| {
-        seen.at_rest(main_id)
-            && !seen.is_open(helper)
+    let (log, _) = until(&host, |log, commits| {
+        log.at_rest(main_id)
+            && !log.is_open(helper)
             && rows(commits, main_id).any(|row| matches!(row, Record::Control(Control::Cleared)))
     });
-    assert_eq!(seen.pins(main_id).map(BTreeMap::len), Some(0));
+    assert_eq!(log.pins(main_id).map(BTreeMap::len), Some(0));
     agrees(&run, &live.said());
 
     // `/new`, a prompt to it, and `/close`.
@@ -265,12 +268,12 @@ fn the_fold_says_what_the_live_run_says() {
     });
     let _ = address(main_id).act(UserAction::Command(open)).unwrap();
     let mut side = None;
-    let (seen, commits) = until(&host, |seen, commits| {
+    let (log, commits) = until(&host, |log, commits| {
         side = commits
             .iter()
             .map(Commit::agent)
-            .find(|&id| seen.name(id) == Some("side"));
-        side.is_some() && seen.at_rest(main_id)
+            .find(|&id| log.name(id) == Some("side"));
+        side.is_some() && log.at_rest(main_id)
     });
     let side = side.expect("found above");
     let born = commits
@@ -278,11 +281,11 @@ fn the_fold_says_what_the_live_run_says() {
         .find(|commit| commit.agent() == side)
         .map(Commit::at_unix_ms)
         .unwrap();
-    assert_eq!(seen.idle(side, born + 5), Duration::from_millis(5));
-    assert_eq!(seen.parent(side), None);
+    assert_eq!(log.idle(side, born + 5), Duration::from_millis(5));
+    assert_eq!(log.parent(side), None);
     submit(side, "hi");
-    let (seen, commits) = until(&host, |seen, commits| {
-        answers(commits, side) == 1 && seen.at_rest(side)
+    let (log, commits) = until(&host, |log, commits| {
+        answers(commits, side) == 1 && log.at_rest(side)
     });
     let opened = commits
         .iter()
@@ -295,10 +298,10 @@ fn the_fold_says_what_the_live_run_says() {
         })
         .map(Commit::at_unix_ms)
         .unwrap();
-    assert_eq!(seen.idle(side, opened + 5), Duration::from_millis(5));
+    assert_eq!(log.idle(side, opened + 5), Duration::from_millis(5));
     agrees(&run, &live.said());
     rewrite(&host, side, ContextRewrite::Close);
-    let _ = until(&host, |seen, _| !seen.is_open(side));
+    let _ = until(&host, |log, _| !log.is_open(side));
     agrees(&run, &live.said());
 
     // The run ends, is resumed, and goes on.
@@ -335,10 +338,10 @@ fn the_fold_says_what_the_live_run_says() {
         .unwrap()
         .say("again")
         .unwrap();
-    let (seen, _) = until(&host, |seen, commits| {
-        answers(commits, main_id) > before && seen.at_rest(main_id)
+    let (log, _) = until(&host, |log, commits| {
+        answers(commits, main_id) > before && log.at_rest(main_id)
     });
-    assert!(seen.usage().input >= 5 + 11 + 13 + 17 + 19 + 23);
+    assert!(log.usage().input >= 5 + 11 + 13 + 17 + 19 + 23);
     agrees(&run, &live.said());
     assert_eq!(host.end(), [] as [String; 0]);
 }
@@ -387,23 +390,23 @@ fn a_booked_helper_is_not_at_rest() {
             origin: ScheduleOrigin::Agent,
         },
     });
-    let mut seen = Seen::new();
-    let read = |seen: &mut Seen, line: &Line| {
-        seen.read(&[commit_line(line), b"\n".to_vec()].concat(), |_, _| {})
+    let mut log = WindowLog::new();
+    let read = |log: &mut WindowLog, line: &Line| {
+        log.read(&[commit_line(line), b"\n".to_vec()].concat(), |_, _| {})
             .unwrap()
     };
-    let _ = read(&mut seen, &founding);
-    assert!(seen.at_rest(main));
-    let born = read(&mut seen, &birth);
+    let _ = read(&mut log, &founding);
+    assert!(log.at_rest(main));
+    let born = read(&mut log, &birth);
     let posted = born.iter().find(|commit| commit.agent() == child).unwrap();
-    assert!(!seen.at_rest(child), "its task is pending");
+    assert!(!log.at_rest(child), "its task is pending");
     let taken = local(LocalControl::Taken {
         posts: NonEmpty::one(PostId::of(posted)),
     });
-    let _ = read(&mut seen, &taken);
-    assert!(seen.at_rest(child));
-    assert!(!seen.at_rest(main), "a helper owes it a reply");
-    let _ = read(&mut seen, &booked);
-    assert!(!seen.at_rest(child));
-    assert_eq!(seen.idle(child, 9), Duration::from_millis(9));
+    let _ = read(&mut log, &taken);
+    assert!(log.at_rest(child));
+    assert!(!log.at_rest(main), "a helper owes it a reply");
+    let _ = read(&mut log, &booked);
+    assert!(!log.at_rest(child));
+    assert_eq!(log.idle(child, 9), Duration::from_millis(9));
 }

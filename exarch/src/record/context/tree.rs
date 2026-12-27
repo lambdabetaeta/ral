@@ -65,7 +65,7 @@ pub enum Author {
     Copied,
 }
 
-/// What a walk answers.
+/// A walk yields turns or gists.
 #[derive(Clone, Copy)]
 pub(super) enum Node<'a> {
     Turn(&'a Turn),
@@ -120,7 +120,8 @@ impl Tree {
 
     /// The newest turn, if it may grow: none once a gist is over it.
     pub(super) fn growable(&self) -> Option<&Turn> {
-        self.newest().filter(|turn| self.over(turn.id).is_none())
+        self.newest()
+            .filter(|turn| self.covering(turn.id).is_none())
     }
 
     pub(super) fn growable_mut(&mut self) -> Option<&mut Turn> {
@@ -142,7 +143,7 @@ impl Tree {
     }
 
     /// The innermost gist over turn `id`.
-    pub(super) fn over(&self, id: u64) -> Option<(Span, &Gist)> {
+    pub(super) fn covering(&self, id: u64) -> Option<(Span, &Gist)> {
         let mut back = self.gists.range(..=(id, Reverse(0))).rev();
         back.find(|((_, Reverse(to)), _)| id <= *to)
             .map(|(&key, gist)| (stretch(key), gist))
@@ -172,7 +173,7 @@ impl Tree {
         })
     }
 
-    /// What a gist over `of` would open into.
+    /// Walk `of` without yielding its enclosing gist.
     fn under(&self, of: Span) -> impl Iterator<Item = Node<'_>> {
         self.walk(of, move |span, _| span != of)
     }
@@ -204,14 +205,14 @@ impl Tree {
         self.walk(Self::all(), move |_, gist| gist.showing(folded).is_some())
     }
 
-    /// What the gist over exactly `of` opens into.
+    /// Open the gist whose span is exactly `of`.
     pub(super) fn opened(&self, of: Span) -> Option<impl Iterator<Item = Node<'_>>> {
         self.gists.contains_key(&key(of)).then(|| self.under(of))
     }
 
     /// Turn `id`, and the innermost gist over it.
     pub(super) fn find(&self, id: u64) -> Option<(&Turn, Option<(Span, &Gist)>)> {
-        self.turns.get(&id).map(|turn| (&**turn, self.over(id)))
+        self.turns.get(&id).map(|turn| (&**turn, self.covering(id)))
     }
 
     /// Every gist, in preorder.
@@ -317,7 +318,7 @@ impl Tree {
         let before = faults.len();
         for (&key, _) in [left, right].into_iter().flatten() {
             let gist = stretch(key);
-            // What is left of `of` once it stops before the gist, or starts after it.
+            // Trim `of` to one side of the overlapping gist.
             let short = if gist.from() > from {
                 let last = self.turns.range(from..gist.from()).next_back();
                 last.map(|(&id, _)| Span::single(from).hull(Span::single(id)))

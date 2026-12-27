@@ -32,7 +32,7 @@ pub(crate) enum UserAction {
 pub(crate) enum Declined {
     Ended(AgentId),
     /// The job to stop is not open.
-    Over,
+    JobEnded,
     /// No prompt is queued.
     Nothing,
     Failed(Unavailable),
@@ -42,7 +42,7 @@ impl fmt::Display for Declined {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ended(id) => write!(f, "agent {id} has ended; nothing was done"),
-            Self::Over => f.write_str("that job is over; nothing was stopped"),
+            Self::JobEnded => f.write_str("that job is over; nothing was stopped"),
             Self::Nothing => f.write_str("no prompt is queued; nothing was taken back"),
             Self::Failed(why) => write!(
                 f,
@@ -89,7 +89,7 @@ impl Run {
             }
             UserAction::Stop(job) => {
                 if !guard.stoppable(agent, Some(job)) {
-                    return Err(Declined::Over);
+                    return Err(Declined::JobEnded);
                 }
                 guard.interrupt(agent);
                 (guard.withdrawal(agent), None)
@@ -155,7 +155,7 @@ impl AgentAddress {
         let texts = self.recallable();
         match self.act(UserAction::Stop(job)) {
             Ok(_) => Ok(Some(texts)),
-            Err(Declined::Over) => Ok(None),
+            Err(Declined::JobEnded) => Ok(None),
             Err(why) => Err(why),
         }
     }

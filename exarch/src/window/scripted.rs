@@ -1,7 +1,7 @@
 //! An exarchate in a thread of a test, founded as one in a process of its own is.
 
 use super::serve::Hub;
-use super::words::About;
+use super::words::RunInfo;
 use super::{Ends, Opening};
 use crate::card::Card;
 use crate::host::Host;
@@ -13,7 +13,7 @@ use std::io::{self, PipeReader, Read};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-/// What the founder hears, with why there was nothing where there was not.
+/// The founder receives a stream and can read why startup failed.
 struct Founded {
     stream: PipeReader,
     why: Arc<Mutex<String>>,
@@ -48,7 +48,7 @@ pub fn scripted(
             Ok(begun) => begun,
             Err(why) => return *said.lock_ignore_poison() = why,
         };
-        let about = About {
+        let run_info = RunInfo {
             folder: String::new(),
             run: ral_core::path::shown(host.run_dir().path()),
             card: Card(Vec::new()),
@@ -57,14 +57,14 @@ pub fn scripted(
         };
         let bureau = Arc::clone(host.bureau());
         let reread = Arc::new(|_: &_| Unread::new());
-        let hub = Hub::new(host.port(), bureau, about, Ok(project), reread);
+        let hub = Hub::new(host.port(), bureau, run_info, Ok(project), reread);
         thread::scope(|scope| {
             let _window = scope.spawn(|| {
                 drop(hub.serve(from_window, to_window));
                 hub.end_run();
             });
             hub.follow(host.feed());
-            hub.over(&host.end());
+            hub.ended(&host.end());
         });
     })?;
     let ends: Ends = (Box::new(Founded { stream, why }), Box::new(to_run));

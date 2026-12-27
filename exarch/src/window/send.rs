@@ -1,8 +1,8 @@
 //! The window numbers and sends actions, then settles them on certification
 //! or refusal.
 
-use super::News;
-use super::words::{NumberedAction, SentAction, Up, say};
+use super::WindowEvent;
+use super::words::{NumberedAction, SentAction, ToRun, send};
 use crate::port::ContextRewrite;
 use crate::record::{
     AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
@@ -48,8 +48,8 @@ impl ActionSender {
     }
 
     /// Send `word`; a stream that fails is hung up, and its reader says so.
-    pub(super) fn say(&mut self, word: &Up) -> bool {
-        let sent = |out: &mut Box<dyn Write + Send>| say(out, word).and_then(|()| out.flush());
+    pub(super) fn send(&mut self, word: &ToRun) -> bool {
+        let sent = |out: &mut Box<dyn Write + Send>| send(out, word).and_then(|()| out.flush());
         drop(self.out.take_if(|out| sent(out).is_err()));
         self.out.is_some()
     }
@@ -58,16 +58,16 @@ impl ActionSender {
         self.out = None;
     }
 
-    pub(super) fn act(&mut self, agent: AgentId, action: SentAction) -> Option<News> {
+    pub(super) fn act(&mut self, agent: AgentId, action: SentAction) -> Option<WindowEvent> {
         self.last += 1;
         let number = self.last;
         let _ = self.unsettled.insert(number, (agent, action.clone()));
-        let action = Up::NumberedAction(NumberedAction {
+        let action = ToRun::NumberedAction(NumberedAction {
             number,
             agent,
             action,
         });
-        if self.say(&action) {
+        if self.send(&action) {
             None
         } else {
             self.declined(number, LOST.into())
@@ -133,7 +133,7 @@ impl ActionSender {
 
     /// A refused post gives its words back; a refused Stop or recall wanted
     /// what is so already.
-    pub(super) fn declined(&mut self, number: u64, why: String) -> Option<News> {
+    pub(super) fn declined(&mut self, number: u64, why: String) -> Option<WindowEvent> {
         let (agent, action) = self.unsettled.remove(&number)?;
         let back = match action {
             SentAction::Post(text) => Some(text),
@@ -143,7 +143,7 @@ impl ActionSender {
             | SentAction::Folder(_) => None,
             SentAction::Recall | SentAction::Stop(_) => return None,
         };
-        Some(News::Declined { agent, why, back })
+        Some(WindowEvent::Declined { agent, why, back })
     }
 
     /// Note what one slice does to this window's actions and posts, given the
@@ -199,19 +199,19 @@ impl ActionSender {
                 texts,
                 lost,
             });
-            let _ = self.say(&Up::Sync(line));
+            let _ = self.send(&ToRun::Sync(line));
         }
     }
 
     /// The log is certified through `line`: what that settles, and what comes back.
-    pub(super) fn certified(&mut self, line: u64) -> impl Iterator<Item = News> {
+    pub(super) fn certified(&mut self, line: u64) -> impl Iterator<Item = WindowEvent> {
         let settled = self.borne.extract_if(.., |(at, _)| *at <= line);
         if let Some(number) = settled.map(|(_, number)| number).max() {
             self.unsettled.retain(|&sent, _| sent > number);
         }
         self.held
             .extract_if(.., move |held| held.line <= line)
-            .map(|held| News::Back {
+            .map(|held| WindowEvent::Back {
                 agent: held.agent,
                 texts: held.texts,
                 lost: held.lost,

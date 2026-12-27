@@ -141,7 +141,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             .join(" | ")
         })
         .filter(|status| !status.is_empty());
-    let pins: Vec<_> = (app.window.seen().pins(focused))
+    let pins: Vec<_> = (app.window.log().pins(focused))
         .filter(|_| app.window.lives(focused))
         .map_or_default(|pins| pins.values().cloned().collect());
     let s = strips(
@@ -195,7 +195,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
     let total_usage = app.total_usage();
     let status_model = status_model(app);
     // Whether `/detach` would leave an exarchate that goes on.
-    let leaves = app.window.founded() && app.window.about().alone.is_none();
+    let leaves = app.window.founded() && app.window.run_info().alone.is_none();
     // Field-wise from here: the editor draws through `&mut prompt_state` while
     // the rest of the frame reads its siblings.
     let App {
@@ -326,7 +326,7 @@ pub(super) fn status_model(app: &App) -> String {
         return "no model".into();
     }
     let focused = app.tabs.focused();
-    (app.window.seen().selected(focused))
+    (app.window.log().selected(focused))
         .filter(|_| app.window.lives(focused))
         .map_or_default(|selected| shown(&selected.label, &selected.model, &selected.tuning))
 }
@@ -358,13 +358,12 @@ fn matrix_height(app: &App, area: Rect, queued_h: usize, row_count: usize) -> u1
     }
 }
 
-/// What the human typed mid-exchange and is still waiting on — prompts and
-/// the commands queued among them, in the order typed, through the same
-/// chrome a committed prompt echo uses.  Capped at a third of the frame.
+/// Draw queued prompts and commands in input order, like committed prompts.
+/// Use at most a third of the frame.
 fn queued_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     let focused = app.tabs.focused();
     let queued = if app.window.lives(focused) {
-        app.window.seen().queued(focused)
+        app.window.log().queued(focused)
     } else {
         Vec::new()
     };

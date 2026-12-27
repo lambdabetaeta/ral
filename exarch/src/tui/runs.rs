@@ -24,7 +24,7 @@ const GAP: usize = 2;
 
 pub(super) struct RunsOverlay {
     list: List<Entry>,
-    /// What came of the last thing asked.
+    /// Result of the last action.
     note: String,
 }
 
@@ -101,7 +101,7 @@ pub(super) fn resume(app: &mut App, ctx: &CommandCtx<'_>) {
         Some(Overlay::Runs(menu)) => menu.list.selected().name.clone(),
         _ => String::new(),
     };
-    let here = named(&app.window.about().run);
+    let here = named(&app.window.run_info().run);
     let listed = ctx.founder.map_or_else(
         || Err("an attached window takes up no other: /detach, then `exarch` and /resume".into()),
         |founder| founder.others(&here),

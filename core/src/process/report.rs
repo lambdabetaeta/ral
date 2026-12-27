@@ -17,7 +17,7 @@ use std::process::ExitStatus;
 #[cfg(target_os = "linux")]
 use {super::group::pidfd::PayloadGroup, crate::fact::OsFailure, std::mem::MaybeUninit};
 
-/// What the trampoline says, each at most once, in this order.
+/// The trampoline sends each record at most once, in this order.
 #[derive(Debug, PartialEq, Eq)]
 enum Record {
     /// Nothing ran: the warrant could not be received or its confinement entered.
@@ -109,11 +109,11 @@ fn report_read(error: &io::Error) -> LauncherFailure {
 
 /// A record as the parent hears it, and the descriptor riding its tag:
 /// only a group record carries one.
-type Heard = (Record, Option<OwnedFd>);
+type Incoming = (Record, Option<OwnedFd>);
 
 /// Translate a missing, refused or out-of-order startup record into a failure.
 fn unstarted(
-    heard: Result<Option<Heard>, LauncherFailure>,
+    heard: Result<Option<Incoming>, LauncherFailure>,
     vanished: impl FnOnce() -> Error,
 ) -> Unstarted {
     let refuse = |why| Unstarted::Refused(refused(why));
@@ -180,8 +180,8 @@ impl Report {
 pub(crate) struct ReportReader(UnixStream);
 
 impl ReportReader {
-    /// What is left to hear of a supervisor, and its program's pid. `None` on macOS,
-    /// at a close-on-exec EOF: the program started in the trampoline's place.
+    /// Read the startup report. On macOS, close-on-exec EOF means the program
+    /// replaced the trampoline.
     pub(crate) fn first(
         mut self,
         scope: &Scope,
@@ -234,7 +234,7 @@ impl ReportReader {
     fn awaited(
         &mut self,
         scope: &Scope,
-    ) -> Result<Result<Option<Heard>, LauncherFailure>, Unstarted> {
+    ) -> Result<Result<Option<Incoming>, LauncherFailure>, Unstarted> {
         use rustix::event::PollFlags;
         // A readable report holds its record whole, or soon: each is one
         // write, and only `started`, five bytes, is written once a program runs.
@@ -254,7 +254,7 @@ impl ReportReader {
     /// Read the next record, or `None` at EOF. Receive up to two descriptors
     /// and own each immediately so validation failure closes it.
     #[cfg(target_os = "linux")]
-    fn next(&mut self) -> Result<Option<Heard>, LauncherFailure> {
+    fn next(&mut self) -> Result<Option<Incoming>, LauncherFailure> {
         use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
         let mut tag = [0];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
@@ -289,7 +289,7 @@ impl ReportReader {
     /// The next record; `None` at EOF.  No record here carries a descriptor,
     /// and a plain read never receives one.
     #[cfg(not(target_os = "linux"))]
-    fn next(&mut self) -> Result<Option<Heard>, LauncherFailure> {
+    fn next(&mut self) -> Result<Option<Incoming>, LauncherFailure> {
         Record::read(&mut self.0).map(|record| record.map(|record| (record, None)))
     }
 

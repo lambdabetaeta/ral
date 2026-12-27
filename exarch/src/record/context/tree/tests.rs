@@ -333,7 +333,7 @@ fn run(seed: u64) {
             _ => {
                 appends = false;
                 let top = tree.newest().map(|t| t.id);
-                let open = top.filter(|&id| rng.bool() && tree.over(id).is_none());
+                let open = top.filter(|&id| rng.bool() && tree.covering(id).is_none());
                 tree = tree.inherited(open, last);
                 if let Some(id) = open {
                     let _ = model.turns.remove(&id);

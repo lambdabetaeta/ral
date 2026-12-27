@@ -66,10 +66,10 @@ impl AuditLog {
     /// # Errors
     /// Reports failure to open the ledger or its rotation lock.
     pub fn open(state: OwnDir) -> Result<Self, OwnError> {
-        Ok(Self::over(LedgerFile::open(state)?))
+        Ok(Self::new(LedgerFile::open(state)?))
     }
 
-    fn over(ledger: LedgerFile) -> Self {
+    fn new(ledger: LedgerFile) -> Self {
         Self(Arc::new(Mutex::new(ledger)))
     }
 
@@ -78,7 +78,7 @@ impl AuditLog {
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn for_test(state: &OwnDir) -> Self {
-        Self::over(LedgerFile::open(OwnDir::clone(state)).expect("test audit ledger"))
+        Self::new(LedgerFile::open(OwnDir::clone(state)).expect("test audit ledger"))
     }
 
     /// # Panics
@@ -92,7 +92,7 @@ impl AuditLog {
             _scratch: Some(scratch),
             ..LedgerFile::open(state).expect("test audit ledger")
         };
-        Self::over(ledger)
+        Self::new(ledger)
     }
 
     /// A ledger whose every `record` fails, as after a panic mid-write.

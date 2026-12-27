@@ -1,12 +1,11 @@
-//! The hub: the host's feed followed into the present of each agent, and each
-//! window told what it has not yet been told. Its lock is held to look, never
-//! while the log is read or a stream written, so a window that does not read
-//! costs its own marks alone.
+//! The hub tracks each agent's live state and sends changes to windows.
+//! It never holds its lock while reading the log or writing to a window.
 
-use super::present::{self, Presents};
+use super::live::{self, LiveStates};
 use super::socket::{Half, Socket, UnixListener};
 use super::words::{
-    About, Down, Greeting, NumberedAction, Present, SHAPE, SentAction, Session, Up, say, shape_of,
+    Greeting, LiveState, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
+    send, shape_of,
 };
 #[cfg(test)]
 use super::{Dial, Ends};
@@ -38,7 +37,7 @@ pub(crate) struct Hub {
     port: Port,
     reread: Reread,
     bureau: Arc<Bureau>,
-    about: About,
+    run_info: RunInfo,
     /// The path to save a model change, or the reason it cannot be saved.
     project: Result<OwnDir, String>,
     state: Mutex<State>,
@@ -47,38 +46,39 @@ pub(crate) struct Hub {
 
 struct State {
     reach: Reach,
-    presents: Presents,
+    live_states: LiveStates,
     troubles: Vec<String>,
     /// For each window, refusals that have not yet been sent.
     declined: BTreeMap<u64, Vec<(u64, String)>>,
     /// How many windows have been served.
     served: u64,
     /// All has ended.
-    over: bool,
+    ended: bool,
 }
 
 /// How far one window has been told.
 struct Told {
     reach: Reach,
-    presents: present::Told,
+    sent_states: live::SentStates,
     troubles: usize,
 }
 
-/// The hub in the hands of threads that nobody joins, since a window may never read: they are
-/// waited for by the end of `_back`, which is dropped after `hub`.
-pub(crate) struct Lent {
+/// The hub for detached connection threads; dropping it waits for them.
+pub(crate) struct HubHandle {
     pub(crate) hub: Arc<Hub>,
     _back: Sender<Infallible>,
 }
 
 /// Serve whoever comes, until the hub is gone or the process ends.
-fn listen(lent: &Weak<Lent>, listener: &UnixListener) {
+fn listen(handle: &Weak<HubHandle>, listener: &UnixListener) {
     loop {
         let accepted = listener.accept();
-        let Some(lent) = lent.upgrade() else { return };
+        let Some(handle) = handle.upgrade() else {
+            return;
+        };
         let served = accepted.and_then(|(stream, _)| {
             let half = Half::new(stream, None);
-            thread::Builder::new().spawn(move || drop(lent.hub.serve(half.clone(), half)))
+            thread::Builder::new().spawn(move || drop(handle.hub.serve(half.clone(), half)))
         });
         if served.is_err() {
             // Too many files or threads: there may be room again.
@@ -100,23 +100,23 @@ impl Hub {
     pub(crate) fn new(
         port: Port,
         bureau: Arc<Bureau>,
-        about: About,
+        run_info: RunInfo,
         project: Result<OwnDir, String>,
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
             reach: port.reach(),
-            presents: Presents::default(),
+            live_states: LiveStates::default(),
             troubles: Vec::new(),
             declined: BTreeMap::new(),
             served: 0,
-            over: false,
+            ended: false,
         };
         Arc::new(Self {
             port,
             reread,
             bureau,
-            about,
+            run_info,
             project,
             state: Mutex::new(state),
             changed: Condvar::new(),
@@ -134,7 +134,7 @@ impl Hub {
         thread::scope(|scope| {
             let _follower = scope.spawn(|| {
                 self.follow(feed);
-                self.over(&[]);
+                self.ended(&[]);
             });
             let _unfollow = Finally(|| feed.close());
             body(&|| -> io::Result<Ends> {
@@ -148,30 +148,29 @@ impl Hub {
         })
     }
 
-    /// Serve whoever comes to `socket`, if there is one, while `body` runs, which stays until the
-    /// exarchate is [over](Self::over), and then let every window hear of it. `body` lends the hub
-    /// to a thread that it does not join.
+    /// Serve `socket` while `body` runs. After [`Self::ended`], allow time
+    /// for the detached threads to deliver the last message.
     ///
     /// # Errors
     /// The exarchate cannot listen, or `body`'s.
     pub(crate) fn open_to(
         self: &Arc<Self>,
         socket: Option<&Socket>,
-        body: impl FnOnce(&Arc<Lent>) -> Result<(), String>,
+        body: impl FnOnce(&Arc<HubHandle>) -> Result<(), String>,
     ) -> Result<(), String> {
         let (back, all_back) = mpsc::channel();
         let hub = Arc::clone(self);
-        let lent = Arc::new(Lent { hub, _back: back });
+        let handle = Arc::new(HubHandle { hub, _back: back });
         let listening = socket.map_or(Ok(()), |socket| {
             let listener = socket.listener()?;
-            let lent = Arc::downgrade(&lent);
-            (thread::Builder::new().spawn(move || listen(&lent, &listener))).map(drop)
+            let handle = Arc::downgrade(&handle);
+            (thread::Builder::new().spawn(move || listen(&handle, &listener))).map(drop)
         });
         if listening.is_err() {
             self.end_run();
         }
-        let done = body(&lent);
-        drop(lent);
+        let done = body(&handle);
+        drop(handle);
         // The hub holds the run's folder, and Windows removes no folder that is held.
         let _ = all_back.recv_timeout(PARTING);
         listening
@@ -184,17 +183,17 @@ impl Hub {
     }
 
     /// Say the last word, once all has ended, and before it what went wrong in that.
-    pub(crate) fn over(&self, failures: &[String]) {
+    pub(crate) fn ended(&self, failures: &[String]) {
         self.change(|state| {
             state.troubles.extend_from_slice(failures);
-            state.over = true;
+            state.ended = true;
         });
     }
 
     /// The bytes of unfinished text that the hub holds.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
-        self.state().presents.kept()
+        self.state().live_states.kept()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -213,7 +212,7 @@ impl Hub {
             let next = match feed.try_recv() {
                 Ok(signal) => Ok(signal),
                 // Nothing is queued, so every birth has been heard.
-                Err(_) if self.state().presents.over() => break,
+                Err(_) if self.state().live_states.ended() => break,
                 Err(_) => feed.recv(),
             };
             let Ok(signal) = next else { return };
@@ -234,7 +233,7 @@ impl Hub {
                 // One change, so that no window sees a line and its unfinished copy apart.
                 self.change(|state| {
                     for commit in &commits {
-                        state.presents.record(commit);
+                        state.live_states.record(commit);
                         let line = Cursor {
                             commit: commit.number(),
                             end: commit.bytes().end,
@@ -244,10 +243,10 @@ impl Hub {
                 });
             }
             Signal::Born(id, parent) => {
-                self.change(|state| state.presents.born(id, parent.is_none(), now_unix_ms()));
+                self.change(|state| state.live_states.born(id, parent.is_none(), now_unix_ms()));
             }
             Signal::Transient(id, transient) => {
-                self.change(|state| state.presents.hear(id, transient, now_unix_ms()));
+                self.change(|state| state.live_states.hear(id, transient, now_unix_ms()));
             }
             // One queued before the hub was made may be older.
             Signal::Log(reach) => self.change(|state| state.reach = state.reach.max(reach)),
@@ -296,7 +295,7 @@ impl Hub {
         let mut output = BufWriter::new(output);
         let hello = next_line(&mut input)?.unwrap_or_default();
         let window = match serde_json::from_slice(&hello) {
-            Ok(Up::Hello {
+            Ok(ToRun::Hello {
                 shape: SHAPE,
                 window,
             }) => Some(window),
@@ -309,7 +308,7 @@ impl Hub {
             return Ok(());
         };
         let troubles = self.state().troubles.len();
-        say(&mut output, &Down::Greeting(self.greeting()))?;
+        send(&mut output, &ToWindow::Greeting(self.greeting()))?;
         output.flush()?;
         let Some(window) = window else {
             return Ok(());
@@ -323,11 +322,11 @@ impl Hub {
                 written: Cursor::start(),
                 certified: Cursor::start(),
             },
-            presents: present::Told::default(),
+            sent_states: live::SentStates::default(),
             troubles,
         };
         // Before this window can act, and so end an agent.
-        let gone = state.presents.gone();
+        let gone = state.live_states.gone();
         drop(state);
         let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
@@ -351,7 +350,7 @@ impl Hub {
     fn greeting(&self) -> Greeting {
         let (written, foremost) = {
             let state = self.state();
-            (state.reach.written, state.presents.foremost())
+            (state.reach.written, state.live_states.foremost())
         };
         let session = foremost.and_then(|(agent, state, since)| {
             let model = self.port.selected(agent)?.model;
@@ -364,7 +363,7 @@ impl Hub {
         Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
-            about: self.about.clone(),
+            run_info: self.run_info.clone(),
             session,
             written,
         }
@@ -378,10 +377,10 @@ impl Hub {
         mut input: impl BufRead,
         certify: &Sender<u64>,
     ) -> io::Result<()> {
-        while let Some(word) = read_up(&mut input)? {
+        while let Some(word) = read_to_run(&mut input)? {
             let line = match word {
-                Up::Hello { .. } => return Err(broken("the window said hello twice")),
-                Up::NumberedAction(action) => {
+                ToRun::Hello { .. } => return Err(broken("the window said hello twice")),
+                ToRun::NumberedAction(action) => {
                     let asked = action.number;
                     match self.act(window.clone(), action) {
                         Ok(line) => line,
@@ -394,12 +393,12 @@ impl Hub {
                         }
                     }
                 }
-                Up::Sync(line) => Some(line),
-                Up::Accounts { gone } => {
+                ToRun::Sync(line) => Some(line),
+                ToRun::Accounts { gone } => {
                     self.reread_accounts(gone.as_deref());
                     None
                 }
-                Up::Quit {} => {
+                ToRun::Quit {} => {
                     self.port.end_run();
                     None
                 }
@@ -465,11 +464,11 @@ impl Hub {
     }
 
     /// Write window `number` who had `gone` as it came, and then what there is to tell, until it has gone or has
-    /// heard [`Down::Over`].
+    /// heard [`ToWindow::Ended`].
     fn tell(
         &self,
         number: u64,
-        gone: Vec<Present>,
+        gone: Vec<LiveState>,
         mut told: Told,
         mut out: impl Write,
     ) -> io::Result<()> {
@@ -477,12 +476,12 @@ impl Hub {
             Ok(log) => log,
             Err(why) => {
                 let trouble = format!("the run's log cannot be read: {why}");
-                return say(&mut out, &Down::Trouble(trouble)).and_then(|()| out.flush());
+                return send(&mut out, &ToWindow::Trouble(trouble)).and_then(|()| out.flush());
             }
         };
         // Before any birth: no line says that a root was cut.
-        for present in gone {
-            say(&mut out, &Down::Present(present))?;
+        for live_state in gone {
+            send(&mut out, &ToWindow::LiveState(live_state))?;
         }
         while let Some((due, words)) = self.round(number, &mut told) {
             if io::copy(&mut (&mut log).take(due), &mut out)? != due {
@@ -492,10 +491,10 @@ impl Hub {
                 ));
             }
             for word in &words {
-                say(&mut out, word)?;
+                send(&mut out, word)?;
             }
             out.flush()?;
-            if matches!(words.last(), Some(Down::Over {})) {
+            if matches!(words.last(), Some(ToWindow::Ended {})) {
                 break;
             }
         }
@@ -504,25 +503,25 @@ impl Hub {
 
     /// Wait until there is something to tell, and take it: how many more bytes of
     /// the log, and the words after them. `None` once the window has gone.
-    fn round(&self, number: u64, told: &mut Told) -> Option<(u64, Vec<Down>)> {
+    fn round(&self, number: u64, told: &mut Told) -> Option<(u64, Vec<ToWindow>)> {
         let mut state = self.state();
         loop {
             // A refusal comes first: certifying a later action settles all earlier ones.
             let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
             let mut words: Vec<_> = declined
-                .map(|(action, why)| Down::Declined { action, why })
+                .map(|(action, why)| ToWindow::Declined { action, why })
                 .collect();
             // Then certification: a birth is certified before its creator can die,
             // so the window opens the new tab before it closes the old.
             if state.reach.certified != told.reach.certified {
-                words.push(Down::Certified(state.reach.certified.commit));
+                words.push(ToWindow::Certified(state.reach.certified.commit));
             }
-            let presents = state.presents.news(&mut told.presents);
-            words.extend(presents.into_iter().map(Down::Present));
+            let live_states = state.live_states.changed(&mut told.sent_states);
+            words.extend(live_states.into_iter().map(ToWindow::LiveState));
             let troubles = state.troubles[told.troubles..].iter().cloned();
-            words.extend(troubles.map(Down::Trouble));
-            if state.over {
-                words.push(Down::Over {});
+            words.extend(troubles.map(ToWindow::Trouble));
+            if state.ended {
+                words.push(ToWindow::Ended {});
             }
             let due = state.reach.written.end - told.reach.written.end;
             (told.reach, told.troubles) = (state.reach, state.troubles.len());
@@ -535,7 +534,7 @@ impl Hub {
 }
 
 /// The window's next word, or `None` once it has no more.
-fn read_up(input: &mut impl BufRead) -> io::Result<Option<Up>> {
+fn read_to_run(input: &mut impl BufRead) -> io::Result<Option<ToRun>> {
     let line = next_line(input)?;
     line.map(|line| serde_json::from_slice(&line))
         .transpose()
@@ -551,7 +550,7 @@ mod tests {
     use crate::provider::Holdings;
     use crate::provider::accounts::find;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
-    use crate::window::seen::tests::WAIT;
+    use crate::window::window_log::tests::WAIT;
     use std::time::Instant;
 
     fn unread() -> Reread {
@@ -565,7 +564,7 @@ mod tests {
                 written: Cursor::start(),
                 certified: Cursor::start(),
             },
-            presents: present::Told::default(),
+            sent_states: live::SentStates::default(),
             troubles: 0,
         }
     }
@@ -575,34 +574,35 @@ mod tests {
         ral_core::isolated!(
             a_window_comes_by_the_socket_and_hears_the_end_of_the_run,
             || {
-                use crate::window::{News, attach};
+                use crate::window::{WindowEvent, attach};
                 const RUN: &str = "2026-12-24-101502-4711";
                 let state = tempfile::tempdir().unwrap();
                 // SAFETY: the test has a process of its own.
                 unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
                 let host = testkit::host(testkit::trunk(false));
                 let bureau = Arc::new(Bureau::scripted([]));
-                let about = About::for_test(BTreeMap::new());
+                let run_info = RunInfo::for_test(BTreeMap::new());
                 let none = Err("none".into());
-                let hub = Hub::new(host.port(), bureau, about, none, unread());
+                let hub = Hub::new(host.port(), bureau, run_info, none, unread());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
-                let come = |_: &Arc<Lent>| {
+                let come = |_: &Arc<HubHandle>| {
                     let mut window = thread::scope(|scope| {
                         let _following = scope.spawn(|| hub.follow(host.feed()));
                         let _end = Finally(|| hub.end_run());
                         let mut window = attach::living(EXARCH, RUN)?.expect("it lives");
-                        assert!(matches!(window.within(WAIT), Some(News::Born(_))));
+                        assert!(matches!(window.within(WAIT), Some(WindowEvent::Born(_))));
                         Ok::<_, String>(window)
                     })?;
                     // Every agent is dead, and the exarchate is not over yet.
-                    while let Some(news) = window.within(Duration::from_millis(100)) {
-                        assert!(!matches!(news, News::Over | News::Lost(_)));
+                    while let Some(event) = window.within(Duration::from_millis(100)) {
+                        assert!(!matches!(event, WindowEvent::Ended | WindowEvent::Lost(_)));
                     }
-                    hub.over(&["it was not seen to stop".into()]);
+                    hub.ended(&["it was not seen to stop".into()]);
                     hearing = Some(thread::spawn(move || {
-                        let mut last = std::iter::from_fn(|| window.within(WAIT))
-                            .filter(|news| !matches!(news, News::Certified | News::Present));
+                        let mut last = std::iter::from_fn(|| window.within(WAIT)).filter(|event| {
+                            !matches!(event, WindowEvent::Certified | WindowEvent::LiveState)
+                        });
                         [last.next(), last.next()]
                     }));
                     Ok(())
@@ -611,7 +611,7 @@ mod tests {
                 // The listening thread lives on, and must not hold the run's folder.
                 assert!(Arc::into_inner(hub).is_some());
                 let end = hearing.expect("it came").join().unwrap();
-                let [Some(News::Trouble(why)), Some(News::Over)] = end else {
+                let [Some(WindowEvent::Trouble(why)), Some(WindowEvent::Ended)] = end else {
                     panic!("the end is said last, after what went wrong in it");
                 };
                 assert_eq!(why, "it was not seen to stop");
@@ -634,9 +634,9 @@ mod tests {
         });
         let host = testkit::host(testkit::trunk(false));
         let bureau = Arc::new(Bureau::Live(holdings));
-        let about = About::for_test(BTreeMap::new());
+        let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
-        let hub = Hub::new(host.port(), bureau, about, none, reread);
+        let hub = Hub::new(host.port(), bureau, run_info, none, reread);
         let began = Instant::now();
         hub.host(host.feed(), |_| {
             let (from_window, mut to_run) = io::pipe().unwrap();
@@ -644,17 +644,17 @@ mod tests {
             let served = Arc::clone(&hub);
             let serving = thread::spawn(move || served.serve(from_window, to_window));
             let words = [
-                Up::Hello {
+                ToRun::Hello {
                     shape: SHAPE,
                     window: Token::mint().unwrap(),
                 },
-                Up::Accounts {
+                ToRun::Accounts {
                     gone: Some("openrouter".into()),
                 },
-                Up::Quit {},
+                ToRun::Quit {},
             ];
             for word in &words {
-                say(&mut to_run, word).unwrap();
+                send(&mut to_run, word).unwrap();
             }
             let mut from_run = BufReader::new(from_run);
             let mut told = Vec::new();
@@ -677,9 +677,9 @@ mod tests {
     fn a_delta_and_its_line_in_one_round_leave_nothing_unfinished() {
         let host = testkit::host(testkit::trunk(false));
         let bureau = Arc::new(Bureau::scripted([]));
-        let about = About::for_test(BTreeMap::new());
+        let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
-        let hub = Hub::new(host.port(), bureau, about, none, unread());
+        let hub = Hub::new(host.port(), bureau, run_info, none, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let id = AgentId::new(0);
         hub.hear(Signal::Born(id, None));
@@ -688,11 +688,11 @@ mod tests {
         let commit = Commit::placeholder(id, 9, rows);
         hub.hear(Signal::Commit(NonEmpty::one(commit)));
         let (_, words) = hub.round(1, &mut untold()).expect("the window is there");
-        let present = words.iter().find_map(|word| match word {
-            Down::Present(present) => Some(present),
+        let live_state = words.iter().find_map(|word| match word {
+            ToWindow::LiveState(live_state) => Some(live_state),
             _ => None,
         });
-        assert_eq!(present.expect("it is told").answer.add, "");
+        assert_eq!(live_state.expect("it is told").answer.add, "");
         assert_eq!(hub.state().reach.written.commit, 9);
     }
 
@@ -704,7 +704,7 @@ mod tests {
         let hub = Hub::new(
             host.port(),
             bureau,
-            About::for_test(BTreeMap::new()),
+            RunInfo::for_test(BTreeMap::new()),
             project,
             unread(),
         );
@@ -712,8 +712,8 @@ mod tests {
         let _ = hub.change(|state| state.declined.insert(1, declined));
         let mut told = untold();
         let (_, words) = hub.round(1, &mut told).expect("the window is there");
-        let at = |wanted: fn(&Down) -> bool| words.iter().position(wanted).expect("it is told");
-        let refused = at(|word| matches!(word, Down::Declined { .. }));
-        assert!(refused < at(|word| matches!(word, Down::Certified(_))));
+        let at = |wanted: fn(&ToWindow) -> bool| words.iter().position(wanted).expect("it is told");
+        let refused = at(|word| matches!(word, ToWindow::Declined { .. }));
+        assert!(refused < at(|word| matches!(word, ToWindow::Certified(_))));
     }
 }

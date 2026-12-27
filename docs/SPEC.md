@@ -3891,7 +3891,7 @@ Next = [`run: String | `edit: Line | `say: String]
 
 - `` `run src `` runs `src` as an input line: shown after the prompt, recorded in history and passed through `pre-exec` and `post-exec`.
 - `` `edit line `` opens the editor on `line`.
-- `` `say text `` prints `text` above the prompt. Those directly behind an `` `edit `` print above the line it opens.
+- `` `say text `` (`Next::Print` in Rust) prints `text` above the prompt. Those directly behind an `` `edit `` print above the line it opens.
 
 A list with no `` `run `` and no `` `edit ``, `[]` among them, gives the line back as it was. The session holds one queue of these, and a new list goes in front of it. A failed `` `run `` does not stop what follows. A Ctrl-C, in a line, in a hook it fires or at the editor, drops every queued `` `run `` and keeps the rest; so does a handler that fails or is stopped, which leaves the line as it was and prints its fault, its other effects staying. What a worker prints while a key's handler runs lands above the next prompt.
 

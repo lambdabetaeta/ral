@@ -14,8 +14,7 @@ pub(crate) struct TerminalLease {
     lends: Lends,
 }
 
-/// What ral may lend the terminal to. A loan puts ral's group in the background,
-/// and with it any peer there: a program at the other end of one of ral's pipes.
+/// A terminal loan puts ral's group and any pipeline peers in it in the background.
 #[derive(Clone, Copy, Debug)]
 enum Lends {
     Nothing,
@@ -38,7 +37,7 @@ impl TerminalLease {
 
     /// A lease on `file`, such as a private PTY's slave.
     #[cfg(test)]
-    pub(crate) fn over(file: std::fs::File) -> Self {
+    pub(crate) fn new(file: std::fs::File) -> Self {
         let terminal = ControllingTerminal {
             input: file.try_clone().expect("duplicate the test terminal"),
             output: file,

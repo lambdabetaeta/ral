@@ -279,7 +279,7 @@ impl Shell {
         Self {
             env,
             dynamic_env: dynamic_env
-                .map_handlers(|frames| HandlerStack::over(runtime.argv_builtins.clone(), frames)),
+                .map_handlers(|frames| HandlerStack::new(runtime.argv_builtins.clone(), frames)),
             io: Io::default(),
             scope: anchor.clone(),
             session: SessionState {

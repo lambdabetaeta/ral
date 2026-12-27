@@ -14,7 +14,7 @@ pub struct Pool {
     http: reqwest::Client,
     /// genai over `http`.
     chat: genai::Client,
-    /// Where the price catalog is kept.
+    /// Directory for the price catalog.
     catalog_dir: Option<OwnDir>,
 }
 
@@ -24,7 +24,7 @@ impl RefUnwindSafe for Pool {}
 impl Pool {
     /// Build the process engine and set the price catalog loading.
     pub(super) fn new(app: App) -> Arc<Self> {
-        let mut pool = Self::over(super::tls::client());
+        let mut pool = Self::with_client(super::tls::client());
         pool.catalog_dir = app.own(XdgKind::State).ok();
         pool.runtime
             .spawn(super::pricing::keep_asking(pool.catalog_dir.clone()));
@@ -37,7 +37,7 @@ impl Pool {
         self.block_on(super::pricing::asked(self.catalog_dir.as_ref()));
     }
 
-    pub(super) fn over(http: reqwest::Client) -> Self {
+    pub(super) fn with_client(http: reqwest::Client) -> Self {
         Self {
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -107,7 +107,7 @@ mod loopback {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap();
-            Arc::new(Self::over(http))
+            Arc::new(Self::with_client(http))
         }
 
         pub(crate) fn loopback_for_test(endpoint: String, billing: Billing) -> Provider {

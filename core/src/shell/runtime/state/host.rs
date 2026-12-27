@@ -257,7 +257,7 @@ mod tests {
         use TerminalAccess::{Denied, Leased};
         let check = |terminal: std::fs::File| {
             let mut shell = crate::test_helper::core_shell();
-            let lease = || TerminalLease::over(terminal.try_clone().unwrap());
+            let lease = || TerminalLease::new(terminal.try_clone().unwrap());
             for (case, (lease, access, to_terminal, permitted)) in [
                 (Some(lease()), Leased, true, true),
                 (Some(lease()), Leased, false, true),

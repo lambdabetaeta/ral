@@ -144,11 +144,11 @@ impl Stream {
             heard: String::new(),
             number: 0,
         };
-        stream.say(&hello());
+        stream.send(&hello());
         stream
     }
 
-    pub fn say(&mut self, word: &str) {
+    pub fn send(&mut self, word: &str) {
         let out = self.out.as_mut().expect("the window's end is open");
         writeln!(out, "{word}").unwrap();
     }
@@ -156,7 +156,7 @@ impl Stream {
     pub fn act(&mut self, action: &str) {
         self.number += 1;
         let number = self.number;
-        self.say(&format!(
+        self.send(&format!(
             r#"{{"act":{{"number":{number},"agent":0,"deed":{action}}}}}"#
         ));
     }

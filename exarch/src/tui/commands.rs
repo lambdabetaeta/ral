@@ -576,8 +576,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Clear => app.post_rewrite(ContextRewrite::Clear),
         Command::Close => app.post_rewrite(ContextRewrite::Close),
         Command::Detach | Command::Resume
-            if app.window.seen().said
-                && let Some(why) = &app.window.about().alone =>
+            if app.window.log().said
+                && let Some(why) = &app.window.run_info().alone =>
         {
             let refusal = format!(
                 "no window could come back to this exarchate, so it is not left ({why}): /quit \

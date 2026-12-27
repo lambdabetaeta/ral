@@ -35,7 +35,7 @@ pub(in crate::repl) struct RustylineFrontend {
     keymap: Keymap,
     /// The key that ended the read in flight, if one did.
     pressed: Arc<Mutex<Option<Pressed>>>,
-    /// What the keys pressed so far have asked for, soonest first.
+    /// Pending actions in execution order.
     queue: VecDeque<Next>,
     #[cfg(unix)]
     wake: wake::Wake,
@@ -99,7 +99,7 @@ impl RustylineFrontend {
 
     /// Print what the queue says before anything else.
     fn say(&mut self) {
-        while let Some(Next::Say(text)) = self.queue.front() {
+        while let Some(Next::Print(text)) = self.queue.front() {
             outln!("{text}");
             self.queue.pop_front();
         }
@@ -192,7 +192,7 @@ fn dispatch_key(
     host.fire(t, hook, press, None)
 }
 
-/// What a key asked for; a list that asks for no line gives `line` back.
+/// Keep `line` if the key neither runs nor edits a line.
 fn kept(mut next: Vec<Next>, line: Line) -> Vec<Next> {
     if !next
         .iter()
@@ -234,12 +234,12 @@ impl Frontend for RustylineFrontend {
         self.say();
         let read = match self.queue.pop_front() {
             Some(Next::Run(line)) => {
-                // What runs is what stands on the screen.
+                // Echo the command before running it.
                 outln!("{}{}", prompt.shown(), painted(&line, []));
                 Read::Line(line)
             }
             next => {
-                // What is said behind an edit stands above the line it opens.
+                // Print queued text above the new edit line.
                 self.say();
                 let line = match next {
                     Some(Next::Edit(line)) => line,

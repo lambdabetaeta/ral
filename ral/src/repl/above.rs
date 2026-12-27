@@ -1,5 +1,4 @@
-//! What is printed while the user types: a worker's lines, a list of
-//! completions.  It lands above the prompt.
+//! Worker output and completions print above the prompt while the user types.
 
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use ral_core::syntax::printable;
@@ -53,13 +52,13 @@ impl Lines {
 
 impl Default for Above {
     fn default() -> Self {
-        Self::over(std::io::stdout())
+        Self::new(std::io::stdout())
     }
 }
 
 impl Above {
-    /// Over the terminal that `bare` writes to when no read is in progress.
-    fn over(bare: impl Write + Send + 'static) -> Self {
+    /// Use `bare` when no terminal read is in progress.
+    fn new(bare: impl Write + Send + 'static) -> Self {
         Self(Arc::new(Shared {
             lines: Mutex::new(Lines {
                 waiting: VecDeque::new(),
@@ -219,7 +218,7 @@ mod tests {
     /// An `Above` whose printer takes one text and never returns, until the
     /// sender is dropped.
     fn stuck(bare: Bare) -> (Above, Sender<()>, impl Fn()) {
-        let above = Above::over(bare);
+        let above = Above::new(bare);
         let (took, taken) = channel();
         let (release, held) = channel::<()>();
         above.attach(Printer(move |_| {
@@ -296,7 +295,7 @@ mod tests {
     #[test]
     fn without_a_printer_nothing_waits() {
         let bare = Bare::default();
-        let above = Above::over(bare.clone());
+        let above = Above::new(bare.clone());
         during(&above, || {
             above.print("a".into());
             assert_eq!(bare.text(), "a");
@@ -321,7 +320,7 @@ mod tests {
     #[test]
     fn what_is_said_while_a_read_is_acted_on_waits_until_it_is_done() {
         let bare = Bare::default();
-        let above = Above::over(bare.clone());
+        let above = Above::new(bare.clone());
         let heard = heard(&above);
         above.reading(
             || (),

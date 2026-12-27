@@ -234,7 +234,7 @@ mod tests {
         /// A session leasing `terminal`.
         fn leasing(terminal: File) -> Shell {
             let mut shell = crate::test_helper::fresh_shell();
-            shell.session.terminal_lease = Some(TerminalLease::over(terminal));
+            shell.session.terminal_lease = Some(TerminalLease::new(terminal));
             shell
         }
 

@@ -1,10 +1,10 @@
 //! Windows on a live run, over the pipes.
 
-use super::present::Presents;
-use super::seen::tests::{WAIT, config, folded, held};
+use super::live::LiveStates;
 use super::serve::Hub;
-use super::words::About;
-use super::{Dial, News, Window, transcript};
+use super::window_log::tests::{WAIT, config, folded, held};
+use super::words::RunInfo;
+use super::{Dial, Window, WindowEvent, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
@@ -26,49 +26,56 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// [`Window::wait`], for no longer than a test may take.
-fn next(window: &mut Window) -> News {
+fn next(window: &mut Window) -> WindowEvent {
     window.within(WAIT).expect("the window heard nothing")
 }
 
-/// All news through the first at which `done` holds.
-fn until(window: &mut Window, mut done: impl FnMut(&Window, &News) -> bool) -> Vec<News> {
+/// Return events through the first for which `done` holds.
+fn until(
+    window: &mut Window,
+    mut done: impl FnMut(&Window, &WindowEvent) -> bool,
+) -> Vec<WindowEvent> {
     let mut all = Vec::new();
     loop {
-        let news = next(window);
-        let stop = done(window, &news);
-        if let News::Lost(why) = &news {
+        let event = next(window);
+        let stop = done(window, &event);
+        if let WindowEvent::Lost(why) = &event {
             assert!(stop, "lost: {why}");
         }
-        assert!(stop || !matches!(news, News::Over), "over too soon");
-        all.push(news);
+        assert!(
+            stop || !matches!(event, WindowEvent::Ended),
+            "over too soon"
+        );
+        all.push(event);
         if stop {
             return all;
         }
     }
 }
 
-fn over(window: &mut Window) -> Vec<News> {
-    until(window, |_, news| matches!(news, News::Over))
+fn ended(window: &mut Window) -> Vec<WindowEvent> {
+    until(window, |_, event| matches!(event, WindowEvent::Ended))
 }
 
 fn born(window: &mut Window) -> AgentId {
-    match until(window, |_, news| matches!(news, News::Born(_))).pop() {
-        Some(News::Born(agent)) => agent,
+    match until(window, |_, event| matches!(event, WindowEvent::Born(_))).pop() {
+        Some(WindowEvent::Born(agent)) => agent,
         _ => unreachable!("`until` stops at a birth"),
     }
 }
 
-fn slices(news: &[News]) -> impl Iterator<Item = &Commit> {
-    news.iter().filter_map(|news| match news {
-        News::Slice(commit) => Some(commit),
+fn slices(events: &[WindowEvent]) -> impl Iterator<Item = &Commit> {
+    events.iter().filter_map(|event| match event {
+        WindowEvent::Slice(commit) => Some(commit),
         _ => None,
     })
 }
 
-fn backs(news: &[News]) -> Vec<(AgentId, Vec<String>, bool)> {
-    news.iter()
-        .filter_map(|news| match news {
-            News::Back { agent, texts, lost } => Some((*agent, texts.clone(), *lost)),
+fn backs(events: &[WindowEvent]) -> Vec<(AgentId, Vec<String>, bool)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            WindowEvent::Back { agent, texts, lost } => Some((*agent, texts.clone(), *lost)),
             _ => None,
         })
         .collect()
@@ -92,7 +99,7 @@ fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
     Hub::new(
         host.port(),
         bureau,
-        About::for_test(resumed),
+        RunInfo::for_test(resumed),
         project,
         Arc::new(|_| crate::wallet::Unread::new()),
     )
@@ -145,14 +152,13 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         assert!(kept <= most, "the hub keeps {kept} bytes");
 
         let sees_all = |window: &mut Window| {
-            let news = until(window, |window, _| {
-                window.seen().written().commit >= last
-                    && agents
-                        .iter()
-                        .zip(["one", "two"])
-                        .all(|(&id, tail)| window.present(id).is_some_and(|now| now.answer == tail))
+            let events = until(window, |window, _| {
+                window.log().written().commit >= last
+                    && agents.iter().zip(["one", "two"]).all(|(&id, tail)| {
+                        window.agent_live(id).is_some_and(|now| now.answer == tail)
+                    })
             });
-            let mut seen: Vec<_> = slices(&news)
+            let mut seen: Vec<_> = slices(&events)
                 .filter(|slice| {
                     (slice.records().iter())
                         .any(|row| matches!(row.value(), Record::Display(Display::Thinking { .. })))
@@ -169,8 +175,8 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         assert_eq!(sees_all(&mut eager), written);
         assert_eq!(sees_all(&mut frozen), written);
         eager.quit();
-        let _ = over(&mut eager);
-        let _ = over(&mut frozen);
+        let _ = ended(&mut eager);
+        let _ = ended(&mut frozen);
     });
 }
 
@@ -195,7 +201,7 @@ fn a_window_types_stops_recalls_and_quits() {
 
         window.post(main, "one".into());
         let _ = until(&mut window, |window, _| {
-            window.seen().usage().input > 0 && window.seen().at_rest(main)
+            window.log().usage().input > 0 && window.log().at_rest(main)
         });
 
         // The unfinished text, as it grows.
@@ -203,7 +209,9 @@ fn a_window_types_stops_recalls_and_quits() {
         for (delta, whole) in [("par", "par"), ("tial", "partial")] {
             emit.transient(Transient::Token(delta.into()));
             let _ = until(&mut window, |window, _| {
-                window.present(main).is_some_and(|now| now.answer == whole)
+                window
+                    .agent_live(main)
+                    .is_some_and(|now| now.answer == whole)
             });
         }
 
@@ -212,30 +220,39 @@ fn a_window_types_stops_recalls_and_quits() {
         stop_asked.recv_timeout(WAIT).unwrap();
         window.post(main, "queued".into());
         let _ = until(&mut window, |window, _| {
-            window.seen().job(main).is_some() && window.seen().recallable(main) == ["queued"]
+            window.log().job(main).is_some() && window.log().recallable(main) == ["queued"]
         });
         window.stop(main);
         window.stop(main);
-        let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
-        assert_eq!(backs(&news), [(main, vec!["queued".to_owned()], false)]);
+        let events = until(&mut window, |_, event| {
+            matches!(event, WindowEvent::Back { .. })
+        });
+        assert_eq!(backs(&events), [(main, vec!["queued".to_owned()], false)]);
         let_stop.send(()).unwrap();
-        let after = until(&mut window, |window, _| window.seen().at_rest(main));
+        let after = until(&mut window, |window, _| window.log().at_rest(main));
         assert_eq!(backs(&after), []);
 
         window.post(main, "again".into());
         recall_asked.recv_timeout(WAIT).unwrap();
         window.post(main, "taken back".into());
         let _ = until(&mut window, |window, _| {
-            window.seen().recallable(main) == ["taken back"]
+            window.log().recallable(main) == ["taken back"]
         });
         window.recall(main);
-        let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
-        assert_eq!(backs(&news), [(main, vec!["taken back".to_owned()], false)]);
+        let events = until(&mut window, |_, event| {
+            matches!(event, WindowEvent::Back { .. })
+        });
+        assert_eq!(
+            backs(&events),
+            [(main, vec!["taken back".to_owned()], false)]
+        );
         let_recall.send(()).unwrap();
 
         // A tab opens once its birth is certified.
         let side = open_session(&mut window, main, "side");
-        let birth = until(&mut window, |_, news| matches!(news, News::Slice(_)));
+        let birth = until(&mut window, |_, event| {
+            matches!(event, WindowEvent::Slice(_))
+        });
         assert!(slices(&birth).all(|slice| window.certified(slice.number())));
 
         // A post whose session is closed under it goes back to who sent it.
@@ -244,23 +261,23 @@ fn a_window_types_stops_recalls_and_quits() {
         let _ = born(&mut other);
         other.rewrite(side, ContextRewrite::Close);
         let _ = until(&mut other, |other, _| {
-            other.seen().queued(side) == ["/close"]
+            other.log().queued(side) == ["/close"]
         });
         window.post(side, "too late".into());
         let _ = until(&mut window, |window, _| {
-            window.seen().queued(side) == ["/close", "too late"]
+            window.log().queued(side) == ["/close", "too late"]
         });
         let_close.send(()).unwrap();
-        let news = until(&mut window, |window, news| {
-            let back = matches!(news, News::Back { .. });
-            let queued = window.seen().queued(side).contains(&"too late".into());
+        let events = until(&mut window, |window, event| {
+            let back = matches!(event, WindowEvent::Back { .. });
+            let queued = window.log().queued(side).contains(&"too late".into());
             // Beside the post itself, where that is not certified yet.
             assert!(back || queued || window.unsettled().contains(&"too late".into()));
             back
         });
-        assert_eq!(backs(&news), [(side, vec!["too late".to_owned()], true)]);
+        assert_eq!(backs(&events), [(side, vec!["too late".to_owned()], true)]);
 
-        let line = window.seen().written().commit;
+        let line = window.log().written().commit;
         let mut told = Vec::new();
         transcript(dial, main, line, |slice| {
             told.push(slice.number());
@@ -276,13 +293,13 @@ fn a_window_types_stops_recalls_and_quits() {
         assert_eq!(told, mine);
 
         window.quit();
-        assert_eq!(backs(&over(&mut window)), []);
-        assert_eq!(backs(&over(&mut other)), []);
-        assert!(matches!(next(&mut window), News::Over));
+        assert_eq!(backs(&ended(&mut window)), []);
+        assert_eq!(backs(&ended(&mut other)), []);
+        assert!(matches!(next(&mut window), WindowEvent::Ended));
         window.post(main, "after".into());
         assert!(matches!(
             next(&mut window),
-            News::Declined { back: Some(text), .. } if text == "after"
+            WindowEvent::Declined { back: Some(text), .. } if text == "after"
         ));
     });
 }
@@ -294,15 +311,15 @@ fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
     let mut resumed = BTreeMap::new();
     while !window.caught_up() {
         match next(&mut window) {
-            News::Born(agent) => {
+            WindowEvent::Born(agent) => {
                 let _ = shown.insert(agent, (0, Vec::new()));
             }
-            News::Resumed(agent, at) => {
+            WindowEvent::Resumed(agent, at) => {
                 let _ = resumed.insert(agent, at);
                 let slices = shown[&agent].1.len();
                 shown.get_mut(&agent).unwrap().0 = slices;
             }
-            News::Slice(slice) => {
+            WindowEvent::Slice(slice) => {
                 let since = resumed
                     .get(&slice.agent())
                     .is_some_and(|at| slice.bytes().end > at.bytes);
@@ -327,7 +344,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
         window.rewrite(shut, ContextRewrite::Close);
         let _ = until(
             &mut window,
-            |_, news| matches!(news, News::Gone(agent, _) if *agent == shut),
+            |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
         );
         let shown = late(dial);
         assert!(shown.keys().copied().eq(vec![main, kept]), "{shown:?}");
@@ -381,9 +398,9 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
         host.fleet().log.exit_root(cut, Cause::Cancelled);
         let _ = until(
             &mut window,
-            |_, news| matches!(news, News::Gone(agent, _) if *agent == cut),
+            |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == cut),
         );
-        assert!(window.seen().is_open(cut));
+        assert!(window.log().is_open(cut));
         assert!(late(dial).keys().copied().eq([main]));
     });
 }
@@ -396,11 +413,11 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let project = Err("no project".into());
-    let about = About::for_test(BTreeMap::new());
+    let run_info = RunInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
         port,
         bureau,
-        about,
+        run_info,
         project,
         Arc::new(|_| crate::wallet::Unread::new()),
     );
@@ -409,7 +426,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         assert_eq!(born(&mut window), id);
         window.post(id, "go".into());
         let _ = until(&mut window, |window, _| {
-            window.seen().recallable(id) == ["go"]
+            window.log().recallable(id) == ["go"]
         });
         let _exchange = testkit::take_job(&mut agent.mailbox).expect("the prompt");
         agent.emitter().certify().unwrap();
@@ -418,7 +435,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         for word in ["first", "second"] {
             window.post(id, word.into());
             let _ = until(&mut window, |window, _| {
-                window.seen().recallable(id) == [word]
+                window.log().recallable(id) == [word]
             });
             if let Some(held) = held.take() {
                 agent.emitter().certify().unwrap();
@@ -428,16 +445,16 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
             }
             window.recall(id);
             let _ = until(&mut window, |window, _| {
-                window.seen().recallable(id).is_empty()
+                window.log().recallable(id).is_empty()
             });
         }
         release.send(()).unwrap();
-        let mut news = Vec::new();
-        while backs(&news).len() < 2 {
-            news.push(next(&mut window));
+        let mut events = Vec::new();
+        while backs(&events).len() < 2 {
+            events.push(next(&mut window));
         }
         let back = |word: &str| (id, vec![word.to_owned()], false);
-        assert_eq!(backs(&news), [back("first"), back("second")]);
+        assert_eq!(backs(&events), [back("first"), back("second")]);
     });
 }
 
@@ -460,22 +477,23 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
             let mut window = Window::open(dial).unwrap();
             let main = born(&mut window);
             window.model(main, Named::of(&pick));
-            let news = until(&mut window, |_, news| {
-                matches!(news, News::Slice(slice) if slice.records().iter().any(|row| {
+            let events = until(&mut window, |_, event| {
+                matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
                     matches!(row.value(), Record::Control(Control::ModelChanged { .. }))
                 }))
             });
-            let trouble =
-                |news: &News| matches!(news, News::Trouble(why) if why.contains("no project here"));
+            let trouble = |event: &WindowEvent| {
+                matches!(event, WindowEvent::Trouble(why) if why.contains("no project here"))
+            };
             if fails {
-                if !news.iter().any(trouble) {
-                    let _ = until(&mut window, |_, news| trouble(news));
+                if !events.iter().any(trouble) {
+                    let _ = until(&mut window, |_, event| trouble(event));
                 }
             } else {
                 assert_eq!(state::load(&project).unwrap().model, "other-model");
             }
             window.quit();
-            let _ = over(&mut window);
+            let _ = ended(&mut window);
         });
     }
 }
@@ -497,16 +515,16 @@ fn the_run_saves_nothing_of_a_failed_switch() {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         window.model(main, Named::of(&pick));
-        let _ = until(&mut window, |_, news| {
-            matches!(news, News::Declined { why, .. } if why.contains("unbuildable"))
-                || matches!(news, News::Slice(slice) if slice.records().iter().any(|row| {
+        let _ = until(&mut window, |_, event| {
+            matches!(event, WindowEvent::Declined { why, .. } if why.contains("unbuildable"))
+                || matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
                     matches!(row.value(), Record::Forensic(Forensic::Error { text })
                         if text.contains("could not switch to unbuildable"))
                 }))
         });
         assert_eq!(state::load(&project), None);
         window.quit();
-        let _ = over(&mut window);
+        let _ = ended(&mut window);
     });
 }
 
@@ -537,12 +555,12 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let feed = testkit::observe(&agent);
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
-    let about = About::for_test(BTreeMap::new());
+    let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
         port,
         bureau,
-        about,
+        run_info,
         save,
         Arc::new(|_| crate::wallet::Unread::new()),
     );
@@ -573,8 +591,8 @@ fn an_answer_and_the_end_of_its_unfinished_texts_are_one_event() {
         let said = ["One. Two.Three tail", "hm then again then "];
         let mut logged = [String::new(), String::new()];
         let mut shown = [0, 0];
-        let mut check = |window: &Window, news: &News| {
-            if let News::Slice(commit) = news {
+        let mut check = |window: &Window, event: &WindowEvent| {
+            if let WindowEvent::Slice(commit) = event {
                 for row in commit.records() {
                     if let Record::Transcript(Transcript::AssistantMessage { message, .. }) =
                         row.value()
@@ -588,7 +606,7 @@ fn an_answer_and_the_end_of_its_unfinished_texts_are_one_event() {
                     }
                 }
             }
-            let now = window.present(id);
+            let now = window.agent_live(id);
             let open = now.map_or(["", ""], |now| [&*now.answer, &*now.thought]);
             for lane in 0..2 {
                 let seen = format!("{}{}", logged[lane], open[lane]);
@@ -611,15 +629,15 @@ fn an_answer_and_the_end_of_its_unfinished_texts_are_one_event() {
                 .transient(Transient::Thinking(thought.clone()));
             agent.emitter().transient(Transient::Token(first.into()));
             agent.emitter().transient(Transient::Token(rest.into()));
-            while let Some(news) = window.within(Duration::from_millis(1)) {
-                done = check(&window, &news);
+            while let Some(event) = window.within(Duration::from_millis(1)) {
+                done = check(&window, &event);
             }
             answer(agent, &thought, &format!("{first}{rest}"));
             agent.emitter().transient(Transient::Boundary);
         }
         while !done {
-            let news = next(&mut window);
-            done = check(&window, &news);
+            let event = next(&mut window);
+            done = check(&window, &event);
         }
     });
 }
@@ -637,12 +655,12 @@ fn a_late_window_is_not_misled_by_an_old_line_like_the_unfinished_one() {
         agent.emitter().transient(Transient::Boundary);
         agent.emitter().transient(Transient::Token("same".into()));
         let unfinished = |window: &Window| {
-            let now = window.present(id);
+            let now = window.agent_live(id);
             now.is_some_and(|now| now.answer == "same")
         };
         let _ = until(
             &mut eager,
-            |_, news| matches!(news, News::Slice(slice) if slice.answers()),
+            |_, event| matches!(event, WindowEvent::Slice(slice) if slice.answers()),
         );
         let _ = until(&mut eager, |window, _| unfinished(window));
         let mut late = Window::open(dial).unwrap();
@@ -655,20 +673,20 @@ fn a_late_window_is_not_misled_by_an_old_line_like_the_unfinished_one() {
 #[test]
 fn a_helpers_failed_teardown_is_news_and_its_panic_alone_is_not() {
     let [root, quiet, failed] = [0, 1, 2].map(AgentId::new);
-    let mut presents = Presents::default();
-    presents.born(root, true, 0);
-    presents.born(quiet, false, 0);
-    presents.born(failed, false, 0);
+    let mut live_states = LiveStates::default();
+    live_states.born(root, true, 0);
+    live_states.born(quiet, false, 0);
+    live_states.born(failed, false, 0);
     let panic = || Cause::Panicked("boom".into());
     let died = |failures| Transient::Died {
         reason: panic(),
         failures,
     };
-    presents.hear(root, died(Vec::new()), 0);
-    presents.hear(quiet, died(Vec::new()), 0);
-    presents.hear(failed, died(vec!["not certified ended".into()]), 0);
-    let gone: Vec<_> = (presents.gone().into_iter())
-        .map(|present| (present.agent, present.vitals.gone.unwrap()))
+    live_states.hear(root, died(Vec::new()), 0);
+    live_states.hear(quiet, died(Vec::new()), 0);
+    live_states.hear(failed, died(vec!["not certified ended".into()]), 0);
+    let gone: Vec<_> = (live_states.gone().into_iter())
+        .map(|state| (state.agent, state.vitals.gone.unwrap()))
         .collect();
     assert_eq!(
         gone,
@@ -698,11 +716,11 @@ fn an_opening_is_a_window_once_greeted_and_is_notified_of_all_it_hears_and_of_th
     told.recv_timeout(WAIT).expect("told of the greeting");
     let mut window = opening.poll().map_err(drop).unwrap().unwrap();
     loop {
-        while let Some(news) = window.within(Duration::ZERO) {
-            match news {
-                News::Born(_) => window.quit(),
-                News::Over => return,
-                News::Lost(why) => panic!("lost: {why}"),
+        while let Some(event) = window.within(Duration::ZERO) {
+            match event {
+                WindowEvent::Born(_) => window.quit(),
+                WindowEvent::Ended => return,
+                WindowEvent::Lost(why) => panic!("lost: {why}"),
                 _ => {}
             }
         }
@@ -737,12 +755,12 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let feed = testkit::observe(&agent);
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
-    let about = About::for_test(BTreeMap::new());
+    let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
         port,
         bureau,
-        about,
+        run_info,
         save,
         Arc::new(|_| crate::wallet::Unread::new()),
     );
@@ -790,8 +808,8 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         let asked = |windows: &mut [Window; 2], are: &[fn(&Record) -> bool]| {
             windows.each_mut().map(|window| {
                 let mut said = vec![None; are.len()];
-                until(window, |window, news| {
-                    for commit in slices(std::slice::from_ref(news)) {
+                until(window, |window, event| {
+                    for commit in slices(std::slice::from_ref(event)) {
                         for (is, said) in are.iter().zip(&mut said) {
                             if commit.records().iter().any(|row| is(row.value())) {
                                 *said = Some(window.asked(commit));

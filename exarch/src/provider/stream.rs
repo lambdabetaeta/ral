@@ -119,7 +119,7 @@ impl Frames {
 /// One streamed event of an assistant turn.
 #[derive(Clone, Copy)]
 pub enum Delta<'a> {
-    Say(&'a str),
+    Answer(&'a str),
     Think(&'a str),
     /// The attempt failed after it streamed output, so this usage was spent
     /// and never reported.
@@ -250,7 +250,7 @@ impl Provider {
                     match event {
                         ChatStreamEvent::Chunk(chunk) => {
                             heard |= !chunk.content.is_empty();
-                            on_delta(Delta::Say(&chunk.content));
+                            on_delta(Delta::Answer(&chunk.content));
                         }
                         // genai ends a stream broken off like a whole one, but for the reason.
                         ChatStreamEvent::End(mut end) => match end.captured_stop_reason.take() {

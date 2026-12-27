@@ -82,7 +82,7 @@ fn open(bureau: &Bureau, accounts: Vec<Account>, tuning: &Tuning) -> Option<Pick
 pub(super) fn pick_model(app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
     // Open on the focused agent's live tuning; without one, on the launch's or the defaults.
     let tab = app.tabs.focused();
-    let live = (app.window.seen().selected(tab)).filter(|_| app.window.lives(tab));
+    let live = (app.window.log().selected(tab)).filter(|_| app.window.lives(tab));
     let tuning = live
         .map(|selected| &selected.tuning)
         .or_else(|| ctx.founder.map(|founder| &founder.tuning));

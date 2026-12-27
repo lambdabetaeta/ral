@@ -69,7 +69,7 @@ use founder::{Founder, Wanted};
 use host::{Host, Stage};
 use product::Product;
 use provider::credential::CredentialStore;
-use provider::models::Ask;
+use provider::models::ListingNeed;
 use provider::state::{Opening, State, opening};
 use provider::{Bureau, Choice, Holdings, Named, Pick, Provider, Tuning};
 use ral_core::io::terminal::TerminalState;
@@ -333,7 +333,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
                 wanted = founder.anew(Ok(pick.choice.clone()))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
-            tui::Left::Over | tui::Left::Quit | tui::Left::Detached => return Ok(()),
+            tui::Left::Ended | tui::Left::Quit | tui::Left::Detached => return Ok(()),
         }
     }
 }
@@ -707,7 +707,7 @@ fn watch(
 ) -> Result<tui::Left, String> {
     use tui::Left;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let window::words::About { run, alone, .. } = window.about().clone();
+    let window::words::RunInfo { run, alone, .. } = window.run_info().clone();
     let name = window::found::named(&run);
     let founded = window.founded();
     let dial = || match &alone {
@@ -722,7 +722,7 @@ fn watch(
     };
     let list = machine.typed("list");
     let again = machine.typed(&format!("attach {name}"));
-    let (left, seen) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
+    let (left, log) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
         let ended = founder.map_or_default(|founder| {
             let flag = founder.launch.setting().flag();
             let run = quoted_any(&run);
@@ -732,15 +732,15 @@ fn watch(
     })?;
     match left {
         _ if !founded => {}
-        Left::Over => {
-            if founder.is_some() && seen.said {
-                ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, seen.usage());
+        Left::Ended => {
+            if founder.is_some() && log.said {
+                ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, log.usage());
             }
-            ral_core::outln!("{}", dissolved(&run, &seen));
+            ral_core::outln!("{}", dissolved(&run, &log));
         }
         Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
-        _ if founder.is_some() && !seen.said || alone.is_some() => {
-            let restored = restored(&seen);
+        _ if founder.is_some() && !log.said || alone.is_some() => {
+            let restored = restored(&log);
             ral_core::outln!("The exarchate ends with this window{restored}.");
         }
         _ => {
@@ -753,8 +753,8 @@ fn watch(
     Ok(left)
 }
 
-fn restored(seen: &window::Seen) -> &'static str {
-    if seen.resumable() {
+fn restored(log: &window::WindowLog) -> &'static str {
+    if log.resumable() {
         "; `--resume` restores it"
     } else {
         ""
@@ -762,12 +762,12 @@ fn restored(seen: &window::Seen) -> &'static str {
 }
 
 /// Report dissolution and whether the run can resume.
-fn dissolved(run: &str, seen: &window::Seen) -> String {
+fn dissolved(run: &str, log: &window::WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
-    if seen.said {
+    if log.said {
         let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::soon(&it.run));
     }
-    format!("The exarchate is dissolved{}.", restored(seen))
+    format!("The exarchate is dissolved{}.", restored(log))
 }
 
 fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptions {
@@ -998,27 +998,27 @@ impl Launching<'_> {
                 if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).port().dissolve_when_idle(idle);
                 }
-                hub.open_to(socket.as_ref().ok(), |lent| {
+                hub.open_to(socket.as_ref().ok(), |handle| {
                     // The founder reads our stderr until here, to say why a founding failed.
                     stderr.keep();
-                    let (lent, run) = (Arc::clone(lent), run.clone());
+                    let (handle, run) = (Arc::clone(handle), run.clone());
                     // Not joined: a founder that does not read holds up nobody.
                     let founder = std::thread::Builder::new().spawn(move || {
-                        let hub = &lent.hub;
-                        // Lets go of `run` before `lent`, whose end is waited for.
+                        let hub = &handle.hub;
+                        // Lets go of `run` before `handle`, whose end is waited for.
                         let _gone = Finally(move || {
                             if lone || !stays && recover::unsaid(&run) {
                                 hub.end_run();
                             }
                         });
-                        drop(lent.hub.serve(input, output));
+                        drop(handle.hub.serve(input, output));
                     });
                     if founder.is_err() {
                         hub.end_run();
                     }
                     hub.follow(host(&living).feed());
                     let failures = end(living);
-                    hub.over(&failures);
+                    hub.ended(&failures);
                     let founder = founder.map(drop);
                     let founder =
                         founder.map_err(|why| format!("the founder cannot be served: {why}"));
@@ -1079,8 +1079,9 @@ fn prepare_provider(
     let saved = state.as_ref().and_then(provider::state::load);
     let tuning = Tuning::at(on.effort.as_deref())?;
     let admit = provider::unrecorded();
-    let listing =
-        |account: &provider::Account, ask: Ask<'_>| holdings.catalog.listing(account, ask, &admit);
+    let listing = |account: &provider::Account, need: ListingNeed<'_>| {
+        holdings.catalog.listing(account, need, &admit)
+    };
     let opening = if own {
         Opening::Choose(None)
     } else {
@@ -1152,13 +1153,13 @@ fn session_info<'a>(
     }
 }
 
-fn about(
+fn run_info(
     info: &SessionInfo<'_>,
     run: &OwnDir,
     resumed: BTreeMap<AgentId, Resumed>,
     alone: Option<String>,
-) -> window::words::About {
-    window::words::About {
+) -> window::words::RunInfo {
+    window::words::RunInfo {
         folder: ral_core::path::shown(info.folder),
         run: ral_core::path::shown(run.path()),
         card: card::session::session_card(info),
@@ -1176,11 +1177,11 @@ fn hub(
     bureau: &Arc<Bureau>,
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
-    let about = about(info, run, host.resumed().clone(), alone);
+    let run_info = run_info(info, run, host.resumed().clone(), alone);
     let project = (product.app.project(info.folder)).map_err(|error| error.to_string());
     let bureau = Arc::clone(bureau);
     let reread = Arc::new(|store: &_| product.reread(store));
-    window::serve::Hub::new(host.port(), bureau, about, project, reread)
+    window::serve::Hub::new(host.port(), bureau, run_info, project, reread)
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.

@@ -1,11 +1,10 @@
-//! What a plugin adds to a session: the hook events, its keybindings, what
-//! each passes its handler and what the handler returns.
+//! Plugins add hook handlers and key bindings to a session.
 
 use crate::data::datum::{Datum, UnsignedInt};
 use crate::ty::Typed;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
-/// What a handler is passed, and what it returns.
+/// A hook handler receives this payload and returns `Result`.
 pub trait HookPayload: Typed {
     type Result: Typed;
 }
@@ -84,8 +83,7 @@ pub struct BufferChange {
     pub keymap: Keymap,
 }
 
-/// What a `buffer-change` hook draws on the line; the last ghost shows, and a
-/// later paint covers an earlier one.
+/// A `buffer-change` hook draws marks on the line. The last ghost or overlapping paint wins.
 #[derive(Clone, Debug, PartialEq, Eq, Datum, Typed)]
 pub enum Mark {
     Ghost(String),
@@ -181,15 +179,15 @@ pub struct KeyPress {
 pub enum Next {
     Run(String),
     Edit(Line),
-    Say(String),
+    #[datum("say")]
+    Print(String),
 }
 
 impl HookPayload for KeyPress {
     type Result = Vec<Next>;
 }
 
-/// Where a binding claims its key: always, or only where the regex matches
-/// left of the cursor.
+/// A key binding applies unconditionally or when the regex matches left of the cursor.
 #[derive(Clone, Debug, PartialEq, Eq, Datum, Typed)]
 pub enum Guard {
     Always,

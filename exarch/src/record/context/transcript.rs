@@ -1,6 +1,5 @@
-//! What the `exarch-context` verbs read: the nodes of the tree, and turns as
-//! they were, read back from the run log where a fold has let them go — each
-//! record checked against its [`Locus`] sum before it is parsed.
+//! The `exarch-context` verbs read tree nodes and recover folded turns from the log.
+//! Each recovered record is checked against its [`Locus`] sum before parsing.
 
 use super::tree::{Gist, Node};
 use super::{Body, Context, Kind, Span, Turn, opening_line, resident_messages};
@@ -20,10 +19,10 @@ const READ_TURNS: usize = 20;
 /// Hits one search answers with; `total` still counts them all.
 const GREP_HITS: usize = 100;
 
-/// What a hit's line is clipped to, in bytes.
+/// Maximum bytes per matching line.
 const GREP_TEXT_BYTES: usize = 200;
 
-/// What a node is, as the verbs tell it.
+/// Node types returned by the context verbs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
@@ -216,7 +215,7 @@ impl Context {
             .collect()
     }
 
-    /// What the gist over exactly `of` stands for.
+    /// Open the gist whose span is exactly `of`.
     ///
     /// # Errors
     /// Refuses an end that is no turn, and a stretch with no gist.
@@ -333,7 +332,7 @@ impl Context {
             let (kind, under, texts) = match node {
                 Node::Turn(turn) => {
                     let messages = log.messages(turn)?;
-                    let under = self.tree.over(turn.id).map(|(span, _)| span);
+                    let under = self.tree.covering(turn.id).map(|(span, _)| span);
                     let texts = messages.iter().map(searched_text).collect();
                     (turn.kind.into(), under, texts)
                 }
@@ -364,10 +363,7 @@ impl Context {
     }
 }
 
-/// What a message contributes to a search — read off the same narrowing a
-/// read answers with, so nothing is searchable that is not readable.
-/// A binary payload and a provider extension carry no text a pattern could
-/// mean, and contribute none.
+/// Search uses the same text as reads. Binary payloads and provider extensions add none.
 fn searched_text(message: &ChatMessage) -> String {
     transcript_message(message)
         .parts

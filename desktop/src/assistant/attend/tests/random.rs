@@ -34,7 +34,7 @@ fn replies(dice: &mut Dice) -> Script {
     })
 }
 
-/// What the user sees.
+/// Updates visible on the page.
 #[derive(Default)]
 struct Shown {
     ready: bool,
@@ -51,27 +51,27 @@ fn user(
     shown: &Mutex<Shown>,
     extras: &[TempDir],
     hasty: bool,
-    last: Ask,
+    last: Request,
 ) -> Result<u32, u32> {
     let (mut said, mut added) = (0, 0);
     for _ in 0..15 + dice.below(25) {
         match dice.below(12) {
             0..=5 => {
                 said += 1;
-                ask(page, say(&format!("w{said}")));
+                ask(page, send(&format!("w{said}")));
             }
-            6 => ask(page, Ask::Recall),
+            6 => ask(page, Request::Recall),
             7 | 8 => {
                 let job = shown.lock().unwrap().job;
                 if let Some(job) = job {
-                    ask(page, Ask::Stop(job));
+                    ask(page, Request::Stop(job));
                 }
             }
             9 if added < extras.len() => {
                 ask(page, add(added as u64, &extras[added]));
                 added += 1;
             }
-            10 => ask(page, Ask::Rewind(1 + dice.below(3))),
+            10 => ask(page, Request::Rewind(1 + dice.below(3))),
             11 => ask(page, switch("another-model")),
             _ => {}
         }
@@ -142,7 +142,7 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         let (to, from) = mpsc::channel::<Asker>();
         let leaves = seed % 2 == 0;
         let asking = thread::spawn(move || {
-            let last = if leaves { Ask::Leave } else { Ask::End };
+            let last = if leaves { Request::Leave } else { Request::End };
             user(dice, &from.recv().unwrap(), &seen, &extras, hasty, last)
         });
         let mut to = Some(to);
@@ -179,7 +179,7 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         for word in read.into_iter().chain(back) {
             *times.get_mut(&word).unwrap() += 1;
         }
-        // What waits in the queue of one that is left is read there: a recall takes back all.
+        // Read the remaining queue from the run log after leaving. Recall withdraws it all.
         if leaves {
             let lines: Vec<_> = out.log.lines().collect();
             let taken = |line: &&str| line.contains("\"withdrawn\":{");

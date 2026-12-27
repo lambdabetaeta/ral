@@ -48,7 +48,7 @@ impl fmt::Debug for HandlerEntry {
     }
 }
 
-/// What installed a frame.
+/// A frame records how it was installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum FrameKind {
     /// `within [handlers: …, handler: …]`: popped by handle when the scope ends.
@@ -92,7 +92,7 @@ pub(crate) struct HandlerStack {
 
 impl HandlerStack {
     /// Rebuild inherited frames with fresh handles.
-    pub(crate) fn over(argv_builtins: Vec<BuiltinEntry>, frames: Vec<HandlerFrame>) -> Self {
+    pub(crate) fn new(argv_builtins: Vec<BuiltinEntry>, frames: Vec<HandlerFrame>) -> Self {
         let mut stack = Self {
             argv_builtins,
             ..Self::default()

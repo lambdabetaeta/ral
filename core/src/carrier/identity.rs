@@ -40,7 +40,7 @@ impl IdentityTransport {
         attach: Attach,
     ) -> Result<Self, Disconnect> {
         Engine::boot(definitions, &GrantStack::default(), attach)
-            .map(Self::over)
+            .map(Self::new)
             .map_err(|refused| Disconnect::Refused(refused.into()))
     }
 
@@ -53,10 +53,10 @@ impl IdentityTransport {
         definition: &EngineDefinition,
         origin: Origin,
     ) -> Result<Self, Error> {
-        Engine::make(runtime, definition, &GrantStack::default(), origin).map(Self::over)
+        Engine::make(runtime, definition, &GrantStack::default(), origin).map(Self::new)
     }
 
-    fn over(engine: Engine) -> Self {
+    fn new(engine: Engine) -> Self {
         let scopes = engine.scopes().clone();
         let control = ControlSender::new(ControlRoute::Identity(scopes.clone()));
         Self {

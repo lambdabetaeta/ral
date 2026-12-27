@@ -1,8 +1,8 @@
-//! What a window gets exarchates by: the command line that it was opened with.
+//! A window launches runs from its original command line.
 
 use crate::provider::{self, Bureau, Choice, Holdings, Tuning};
 use crate::record::recover;
-use crate::window::{Window, attach, found, words::About};
+use crate::window::{Window, attach, found, words::RunInfo};
 use crate::{Frontend, app, card, cli, runs};
 use clap::ArgMatches;
 use ral_core::own::OwnDir;
@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
-/// What a window that has no model says of everything that needs an agent.
+/// A window without a model refuses actions that need an agent.
 pub(crate) const NO_MODEL: &str = "There is no agent without a model: /model picks one, /login \
                                    signs in to a plan, /providers takes a key";
 
@@ -23,11 +23,11 @@ pub(crate) struct Founder {
     pub(crate) cwd: CwdPath,
     pub(crate) holdings: Holdings,
     pub(crate) bureau: Arc<Bureau>,
-    /// What a picker opens on.
+    /// Initial tuning for the model picker.
     pub(crate) tuning: Tuning,
 }
 
-/// What is to be shown next.
+/// A launch request or a window for choosing a model.
 pub(crate) enum Wanted {
     /// An exarchate to be founded by these flags.
     Flags(Vec<OsString>),
@@ -52,7 +52,7 @@ impl Founder {
             label: "model".into(),
             value: card::FieldVal::Inline(vec![why]),
         };
-        let window = Window::before(About {
+        let window = Window::before(RunInfo {
             folder: ral_core::path::shown(&self.cwd),
             run: String::new(),
             card: card::Card(vec![card::Mark::Fields { rows: vec![model] }]),

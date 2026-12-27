@@ -144,7 +144,7 @@ mod tests {
     use super::*;
     use crate::provider::Admission;
     use crate::provider::credential::Credential;
-    use crate::provider::models::Ask;
+    use crate::provider::models::ListingNeed;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Lists `kept` to all until moved on; then `fetched`, to `deepseek` and
@@ -192,7 +192,9 @@ mod tests {
         let moved_on = Arc::new(AtomicBool::new(false));
         let catalog = Arc::new(ModelCatalog::memo_only(MovingOn(Arc::clone(&moved_on))));
         for account in [&accounts[0], &accounts[2]] {
-            catalog.listing(account, Ask::Known, &unrecorded()).unwrap();
+            catalog
+                .listing(account, ListingNeed::AnyFresh, &unrecorded())
+                .unwrap();
         }
         moved_on.store(true, Ordering::Relaxed);
         let mut listing = Listing::open(&accounts, &catalog);

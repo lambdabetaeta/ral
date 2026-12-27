@@ -29,7 +29,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-/// What one round-trip leaves the deliberation with.
+/// Result of one provider round-trip.
 enum Turn {
     Ends(Outcome),
     /// Results are owed to these before the next round-trip.
@@ -154,7 +154,7 @@ impl Agent {
                 cache_key: &self.cache_key(),
             },
             &mut |delta: Delta<'_>| match delta {
-                Delta::Say(t) => {
+                Delta::Answer(t) => {
                     said.push_str(t);
                     recorder.transient(Transient::Token(t.to_string()));
                 }
@@ -261,7 +261,7 @@ impl Agent {
             thinker,
         } = step;
         // The committed message, not the streamed prose, is the outcome's source of
-        // truth: a provider may return final text with no `Say` deltas.
+        // truth: a provider may return final text with no `Answer` deltas.
         let spoke = assistant_message
             .content
             .first_text()
@@ -405,8 +405,7 @@ impl Agent {
         !self.address().who().returns()
     }
 
-    /// What this agent's requests are cached under: its place in its exarchate,
-    /// which a resume keeps.
+    /// The cache key uses the run name and agent ID, which survive resume.
     pub(super) fn cache_key(&self) -> String {
         format!("exarch-{}-{}", crate::run_name(self.run_dir()), self.id())
     }
@@ -545,7 +544,7 @@ impl Agent {
     }
 }
 
-/// What each call of an answer that broke off is answered with.
+/// Every tool call in an interrupted answer receives this result.
 const BROKEN_OFF: &str = "not run: this answer broke off, so none of its commands ran";
 
 /// Admit unique ids and object arguments to the transcript, retaining raw

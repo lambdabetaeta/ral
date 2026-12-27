@@ -462,7 +462,7 @@ fn quit_stops(base: &str, before: &str, background: bool) -> bool {
         founder.post("marmalade");
     }
     writer.writing();
-    founder.say(r#"{"quit":{}}"#);
+    founder.send(r#"{"quit":{}}"#);
     founder.until(r#"{"over""#);
     let still = writer.still();
     founder.end();

@@ -65,18 +65,18 @@ pub struct ProviderEndpoint {
 
 /// Which kept listing will do.
 #[derive(Clone, Copy)]
-pub enum Ask<'a> {
+pub enum ListingNeed<'a> {
     /// Any, while it is fresh.
-    Known,
+    AnyFresh,
     /// One that names this model: a service, or a plan, may have gained it since.
-    Naming(&'a str),
+    Containing(&'a str),
 }
 
-impl Ask<'_> {
+impl ListingNeed<'_> {
     fn accepts(self, listed: &[Listed]) -> bool {
         match self {
-            Self::Known => true,
-            Self::Naming(model) => names_model(listed, model),
+            Self::AnyFresh => true,
+            Self::Containing(model) => names_model(listed, model),
         }
     }
 }
@@ -306,8 +306,7 @@ struct CacheFile {
 }
 
 impl Account {
-    /// What its credential was last told it serves, however long ago. Never
-    /// fetches.
+    /// Return the cached model list at any age without fetching.
     pub fn listing(&self) -> Option<Vec<Listed>> {
         self.kept().map(|entry| entry.models)
     }
@@ -361,7 +360,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 
     /// `account`'s listing: as its credential was told if that is fresh and will
-    /// do for `ask`, else [`Self::fetch`]ed. A model that it was told of before
+    /// do for `need`, else [`Self::fetch`]ed. A model that it was told of before
     /// is not lost because the service cannot be asked now.
     ///
     /// # Errors
@@ -369,13 +368,13 @@ impl<S: ModelSource> ModelCatalog<S> {
     pub fn listing(
         &self,
         account: &Account,
-        ask: Ask<'_>,
+        need: ListingNeed<'_>,
         admit: &Admission,
     ) -> Result<Vec<Listed>, String> {
-        let kept = account.kept().filter(|kept| ask.accepts(&kept.models));
+        let kept = account.kept().filter(|kept| need.accepts(&kept.models));
         match kept {
             Some(kept) if kept.is_fresh(TTL) => Ok(kept.models),
-            Some(kept) if matches!(ask, Ask::Naming(_)) => {
+            Some(kept) if matches!(need, ListingNeed::Containing(_)) => {
                 Ok(self.fetch(account, admit).unwrap_or(kept.models))
             }
             _ => self.fetch(account, admit),
@@ -473,7 +472,7 @@ pub fn resolve_account(id: &str, available: &[Account]) -> Option<Account> {
 pub fn resolve_model_provider(
     name: &str,
     available: &[Account],
-    mut listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
+    mut listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
     remedy: &str,
 ) -> Result<Account, String> {
     if available.is_empty() {
@@ -482,13 +481,13 @@ pub fn resolve_model_provider(
     let label = |account: &Account| identity::label(account, available);
     let mut listings: Vec<_> = available
         .iter()
-        .map(|account| (account, listing(account, Ask::Known)))
+        .map(|account| (account, listing(account, ListingNeed::AnyFresh)))
         .collect();
     let names_it =
         |listed: &Result<Vec<Listed>, String>| listed.as_ref().is_ok_and(|l| names_model(l, name));
     if !listings.iter().any(|(_, listed)| names_it(listed)) {
         for (account, listed) in listings.iter_mut().filter(|(_, listed)| listed.is_ok()) {
-            *listed = listing(account, Ask::Naming(name));
+            *listed = listing(account, ListingNeed::Containing(name));
         }
     }
     let serving: Vec<&Account> = listings
@@ -633,7 +632,7 @@ mod tests {
         for _ in 0..2 {
             for account in &accounts {
                 assert_eq!(
-                    catalog.listing(account, Ask::Known, &unrecorded()),
+                    catalog.listing(account, ListingNeed::AnyFresh, &unrecorded()),
                     Ok(vec![Listed::bare(account.id.as_str())])
                 );
             }
@@ -642,7 +641,7 @@ mod tests {
         let refused = Account::built_in("deepseek");
         refused.save("sk-test".into());
         assert_eq!(
-            catalog.listing(&refused, Ask::Known, &unrecorded()),
+            catalog.listing(&refused, ListingNeed::AnyFresh, &unrecorded()),
             Err("no resolved credential".into())
         );
         assert_eq!(refused.listing(), None);
@@ -688,7 +687,7 @@ mod tests {
         let account = Account::built_in("openrouter");
         account.save("sk-old".into());
         let list = || {
-            let listed = catalog.listing(&account, Ask::Known, &unrecorded());
+            let listed = catalog.listing(&account, ListingNeed::AnyFresh, &unrecorded());
             listed.unwrap()
         };
 
@@ -715,12 +714,16 @@ mod tests {
         let catalog = ModelCatalog::memo_only(&source);
         let accounts = [Account::declared("local")];
         accounts[0].save("sk-test".into());
-        let ask = |ask| catalog.listing(&accounts[0], ask, &unrecorded());
-        ask(Ask::Known).unwrap();
-        assert_eq!(ask(Ask::Naming("1")), Ok(vec![Listed::bare("1")]));
+        let need = |need| catalog.listing(&accounts[0], need, &unrecorded());
+        need(ListingNeed::AnyFresh).unwrap();
+        assert_eq!(
+            need(ListingNeed::Containing("1")),
+            Ok(vec![Listed::bare("1")])
+        );
         let resolve = |model| {
-            let lists =
-                |account: &Account, ask: Ask<'_>| catalog.listing(account, ask, &unrecorded());
+            let lists = |account: &Account, need: ListingNeed<'_>| {
+                catalog.listing(account, need, &unrecorded())
+            };
             resolve_model_provider(model, &accounts, lists, "say which")
         };
         assert_eq!(resolve("2"), Ok(accounts[0].clone()));
@@ -752,7 +755,7 @@ mod tests {
             Account::login(Login::Chatgpt, "b", "alex@work"),
         ];
         let resolve = |model: &str, available: &[Account]| {
-            let lists = |account: &Account, _: Ask<'_>| match &*account.handle {
+            let lists = |account: &Account, _: ListingNeed<'_>| match &*account.handle {
                 "anthropic" => Ok(vec![Listed::bare("model-a")]),
                 "deepseek" => Err("network down".into()),
                 _ => Ok(vec![Listed::bare("model-b")]),

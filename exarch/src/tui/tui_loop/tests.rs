@@ -7,7 +7,7 @@ use crate::record::{AgentId, Memory};
 use crate::tui::App;
 use crate::tui::app::Handoff;
 use crate::tui::app::tests::{WAIT, app_for_host, ctx, text, until};
-use crate::window::News;
+use crate::window::WindowEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::own::OwnDir;
 use std::sync::Arc;
@@ -17,22 +17,22 @@ fn submit(app: &mut App, text: &str) -> Option<Handoff> {
     app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx())
 }
 
-/// Hear the window up to the first news at which `done` holds, and no end of
+/// Hear the window up to the first event at which `done` holds, and no end of
 /// the run before it.
-fn hear_until(app: &mut App, mut done: impl FnMut(&App, &News) -> bool) {
+fn hear_until(app: &mut App, mut done: impl FnMut(&App, &WindowEvent) -> bool) {
     loop {
-        let news = app.window.within(WAIT).expect("the awaited news");
-        let finished = done(app, &news);
-        let over = app.hear(news).expect("the run is not lost").is_break();
+        let event = app.window.within(WAIT).expect("the awaited news");
+        let finished = done(app, &event);
+        let ended = app.hear(event).expect("the run is not lost").is_break();
         if finished {
             return;
         }
-        assert!(!over, "over too soon");
+        assert!(!ended, "over too soon");
     }
 }
 
-fn died(news: &News, agent: AgentId) -> bool {
-    matches!(news, News::Gone(id, _) if *id == agent)
+fn died(event: &WindowEvent, agent: AgentId) -> bool {
+    matches!(event, WindowEvent::Gone(id, _) if *id == agent)
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn quit_asks_the_run_to_end_for_its_host_to_join() {
     let (mut app, _served) = app_for_host(&mut host);
 
     assert_eq!(submit(&mut app, "/quit"), Some(Handoff::Quit));
-    hear_until(&mut app, |_, news| matches!(news, News::Over));
+    hear_until(&mut app, |_, event| matches!(event, WindowEvent::Ended));
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
@@ -58,12 +58,12 @@ fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_die
     submit(&mut app, "/new");
     submit(&mut app, "/close");
     let mut new_root = None;
-    hear_until(&mut app, |app, news| match news {
-        News::Born(id) if app.window.seen().parent(*id).is_none() => {
+    hear_until(&mut app, |app, event| match event {
+        WindowEvent::Born(id) if app.window.log().parent(*id).is_none() => {
             new_root = Some(*id);
             false
         }
-        news if died(news, first) => {
+        event if died(event, first) => {
             assert!(
                 new_root.is_some(),
                 "the new root's birth precedes its creator's death"
@@ -77,15 +77,15 @@ fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_die
 
     app.tabs.set_focus(second);
     submit(&mut app, "/close");
-    hear_until(&mut app, |_, news| died(news, second));
+    hear_until(&mut app, |_, event| died(event, second));
     assert!(app.window.lives(new_root));
 
     app.tabs.set_focus(new_root);
     submit(&mut app, "/close");
     let mut ended = false;
-    hear_until(&mut app, |_, news| {
-        ended |= died(news, new_root);
-        matches!(news, News::Over)
+    hear_until(&mut app, |_, event| {
+        ended |= died(event, new_root);
+        matches!(event, WindowEvent::Ended)
     });
     assert!(ended, "every death is told before the end");
     assert_eq!(host.end(), [] as [String; 0]);
@@ -193,8 +193,8 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     assert!(app.copy_line().is_ok(), "an idle root is copyable at once");
     submit(&mut app, "/context");
     let mut context = None;
-    hear_until(&mut app, |_, news| match news {
-        News::Slice(commit) => {
+    hear_until(&mut app, |_, event| match event {
+        WindowEvent::Slice(commit) => {
             if commit.agent() == root {
                 for record in commit.records() {
                     assert!(
@@ -224,9 +224,9 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
 
     submit(&mut app, "/close");
     let mut closed = None;
-    hear_until(&mut app, |app, news| {
-        match news {
-            News::Slice(commit) if commit.agent() == root => {
+    hear_until(&mut app, |app, event| {
+        match event {
+            WindowEvent::Slice(commit) if commit.agent() == root => {
                 assert!(closed.is_none(), "no durable rows follow SessionClosed");
                 if commit
                     .records()
@@ -236,7 +236,7 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
                     closed = Some(commit.number());
                 }
             }
-            news if died(news, root) => {
+            event if died(event, root) => {
                 assert!(app.tabs.lingering(root), "commit freezes before Gone");
                 recorder.assert_synced_through(closed.expect("SessionClosed precedes Gone"));
                 return true;
@@ -314,7 +314,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
         .unwrap();
     assert!(app.window.lives(root));
     assert!(
-        app.window.seen().job(root).is_some(),
+        app.window.log().job(root).is_some(),
         "helper debt prevents settlement"
     );
     let line = app.copy_line().expect("copyable");

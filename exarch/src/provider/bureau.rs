@@ -18,7 +18,7 @@ use ral_core::sync::LockExt;
 use super::allowance::{self, Survey};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, built_in_services, scripted_service};
-use super::models::{Ask, Listed, LiveSource, ModelCatalog, ProviderEndpoint};
+use super::models::{Listed, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, ReasoningEffort, Selected, Tuning, Via, accounts,
@@ -62,7 +62,7 @@ impl Holdings {
     #[cfg(test)]
     pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
         pricing::never_ask();
-        let engine = Arc::new(Pool::over(crate::provider::fixture::client()));
+        let engine = Arc::new(Pool::with_client(crate::provider::fixture::client()));
         let catalog = ModelCatalog::memo_only(LiveSource(Arc::clone(&engine)));
         Self {
             engine,
@@ -90,7 +90,7 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// What `provider` runs: its choice and its tuning.
+    /// Return the deployed provider choice and tuning.
     pub fn of(provider: &Provider) -> Self {
         Self {
             choice: provider.choice(),
@@ -99,7 +99,7 @@ impl Pick {
     }
 }
 
-/// What of a [`Pick`] crosses to the run, which finds the account.
+/// The run resolves the account for this transmitted [`Pick`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Named {
@@ -126,7 +126,7 @@ impl Named {
     }
 }
 
-/// Where a session's providers come from.
+/// Provider sources for a session.
 pub enum Bureau {
     /// A live session, over the application's shared holdings.
     Live(Holdings),
@@ -344,7 +344,7 @@ impl Bureau {
         }
         let listing = holdings
             .catalog
-            .listing(account, Ask::Naming(model), admit)
+            .listing(account, ListingNeed::Containing(model), admit)
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
         // For the window and the mask.
         holdings.engine.await_pricing();

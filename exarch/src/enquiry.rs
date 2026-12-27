@@ -232,7 +232,7 @@ pub(crate) struct Message {
     pub(crate) text: String,
 }
 
-/// What `` `read `` fetches: a descendant's name and the value it replied.
+/// A `` `read `` reply carries the descendant's name and result.
 #[derive(Datum)]
 pub(crate) struct Deposit {
     pub(crate) name: String,
@@ -489,7 +489,7 @@ pub(crate) struct Look {
 
 /// Which nodes a `` `grep `` covers.
 #[derive(Datum, Typed)]
-pub(crate) enum Over {
+pub(crate) enum GrepScope {
     All,
     Only(Span),
 }
@@ -497,14 +497,14 @@ pub(crate) enum Over {
 /// A Rust regex over what the turns and gists say.
 pub(crate) struct Grep {
     pub(crate) pattern: Regex,
-    pub(crate) over: Over,
+    pub(crate) scope: GrepScope,
 }
 
 impl Datum for Grep {
     fn encode(self) -> FOValue {
         record_map(vec![
             ("pattern".into(), self.pattern.as_str().to_string().encode()),
-            ("over".into(), self.over.encode()),
+            ("over".into(), self.scope.encode()),
         ])
     }
 
@@ -521,7 +521,7 @@ impl Datum for Grep {
                 DecodeFailure::new(DecodeCause::Regex(RegexFailure { pattern, cause }))
                     .field("pattern")
             })?,
-            over: field(v, "over")?,
+            scope: field(v, "over")?,
         })
     }
 }
@@ -641,9 +641,9 @@ mod tests {
         }]);
         let key = || "tasks".to_string();
         let span = Span::new(1, 3).unwrap();
-        let grep = |over| {
+        let grep = |scope| {
             let pattern = Regex::new("first (prompt|answer)").unwrap();
-            Request::Context(Context::Grep(Grep { pattern, over }))
+            Request::Context(Context::Grep(Grep { pattern, scope }))
         };
         let gist = Gists(NonEmpty::one(Stretch {
             span,
@@ -654,8 +654,8 @@ mod tests {
             Request::Context(Context::List),
             Request::Context(Context::Open(span)),
             Request::Context(Context::Read(span)),
-            grep(Over::All),
-            grep(Over::Only(span)),
+            grep(GrepScope::All),
+            grep(GrepScope::Only(span)),
             Request::Context(Context::Gist(gist)),
             Request::Agents(Agents::List),
             start(Memory::Amnemon, Selection::Inherit),

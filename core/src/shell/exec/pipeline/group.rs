@@ -348,7 +348,7 @@ mod tests {
             Mode::NonControlling,
             |pty| {
                 let home = SessionScope::default().child();
-                let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
+                let lease = TerminalLease::new(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &home)
                     .expect("permit");
@@ -431,7 +431,7 @@ mod tests {
                 // macOS restores the modes only once the keys' echo has been read.
                 pty.mute();
                 let home = SessionScope::default().child();
-                let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
+                let lease = TerminalLease::new(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &home)
                     .expect("permit");

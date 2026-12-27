@@ -130,7 +130,7 @@ fn a_refused_action_writes_nothing() {
         assert_eq!(written(&agent), before, "{why}");
         why
     };
-    assert!(matches!(refused(UserAction::Stop(job)), Declined::Over));
+    assert!(matches!(refused(UserAction::Stop(job)), Declined::JobEnded));
     assert!(matches!(refused(UserAction::Recall), Declined::Nothing));
     agent.fleet.log.exit_root(id, Cause::Cancelled);
     let command = UserAction::Command(Command::ContextRead(crate::bus::ContextRead::Context));

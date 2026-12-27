@@ -4,13 +4,13 @@ use ral_core::path::{shown, spelled, walk_dir};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::state::{Accounts, Handle, Running};
-use crate::assistant::attend::{self, Ask, End, Heard};
+use crate::assistant::attend::{self, End, Incoming, Request};
 use crate::assistant::founding;
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
     Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, FolderChange,
-    JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities, Profile, RequestId,
-    SignInServiceInfo,
+    FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities,
+    Profile, SignInServiceInfo,
 };
 use exarch::provider::{Holdings, Tuning, oauth};
 use exarch::runs;
@@ -45,9 +45,9 @@ impl Emitter {
         clippy::significant_drop_tightening,
         reason = "the slot must stay held across the emit, not just the take, so a successor can never claim it between clearing and announcing"
     )]
-    fn ended(&self, end: End, heard: &mpsc::Receiver<Heard>) {
+    fn ended(&self, end: End, incoming: &mpsc::Receiver<Incoming>) {
         let mut held = self.slot.lock_ignore_poison();
-        let texts = attend::words_in(heard);
+        let texts = attend::words_in(incoming);
         if !texts.is_empty() {
             let why = end.why_unsent().map(str::to_owned);
             let back = ConversationUpdate::Back { texts, why };
@@ -218,7 +218,7 @@ fn converse(
         slot: Arc::clone(&slot),
         attempt: attempt.clone(),
     };
-    let (page, heard) = mpsc::channel();
+    let (page, incoming) = mpsc::channel();
     let handle = Handle {
         attempt,
         page: page.clone(),
@@ -226,14 +226,14 @@ fn converse(
     let superseded = slot.lock_ignore_poison().replace(handle);
     if let Some(old) = superseded {
         // One that no longer hears is already winding down.
-        let _ = old.ask(Ask::Leave);
+        let _ = old.ask(Request::Leave);
     }
     std::thread::spawn(move || {
-        let notify = move || drop(page.send(Heard::News));
+        let notify = move || drop(page.send(Incoming::WindowEvent));
         let publish = |update| emitter.emit(update);
         let begin = || begin(&holdings, Box::new(notify));
-        let end = attend::converse(begin, desktop, runtime, &heard, publish);
-        emitter.ended(end, &heard);
+        let end = attend::converse(begin, desktop, runtime, &incoming, publish);
+        emitter.ended(end, &incoming);
     });
     Ok(())
 }
@@ -294,7 +294,7 @@ pub(crate) fn switch_model(
         via: choice.via,
         tuning: Tuning::at(choice.effort.as_deref())?,
     };
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Model(named))
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Model(named))
 }
 
 /// The worker winds down, still publishing to `attempt` until it releases the slot; a start
@@ -303,7 +303,11 @@ pub(crate) fn switch_model(
 #[tauri::command]
 pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String, goes_on: bool) {
     let held = state.0.lock_ignore_poison();
-    let ask = if goes_on { Ask::Leave } else { Ask::End };
+    let ask = if goes_on {
+        Request::Leave
+    } else {
+        Request::End
+    };
     let _ = registered(&held, &attempt).and_then(|handle| handle.ask(ask));
 }
 
@@ -312,10 +316,10 @@ pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String, goes_
 pub(crate) fn change_folder(
     state: State<'_, Running>,
     attempt: String,
-    request: RequestId,
+    request: FolderRequestId,
     change: FolderChange,
 ) -> Result<(), String> {
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Change(request, change))
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Change(request, change))
 }
 
 #[tauri::command]
@@ -324,7 +328,7 @@ pub(crate) fn send_message(
     attempt: String,
     message: String,
 ) -> Result<(), String> {
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Say(message))
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Send(message))
 }
 
 #[tauri::command]
@@ -333,19 +337,19 @@ pub(crate) fn stop_job(
     attempt: String,
     job: JobId,
 ) -> Result<(), String> {
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Stop(job))
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Stop(job))
 }
 
 #[tauri::command]
 pub(crate) fn recall_queued(state: State<'_, Running>, attempt: String) -> Result<(), String> {
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Recall)
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Recall)
 }
 
 /// A `rewound` event says when it is made, an error in the transcript when the assistant
 /// refuses it.
 #[tauri::command]
 pub(crate) fn rewind(state: State<'_, Running>, attempt: String, turn: u64) -> Result<(), String> {
-    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Rewind(turn))
+    registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Rewind(turn))
 }
 
 /// The conversation that has the slot, if it is `attempt`'s.

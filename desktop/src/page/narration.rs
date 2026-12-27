@@ -1,5 +1,4 @@
-//! What the page draws of a run: the slices of the root and its helpers, and of the present the
-//! root's unfinished answer and state and how many helpers are at work.
+//! The page shows log slices, the root's live answer and state, and the busy helper count.
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::messages::{DesktopEvent, marks_dto};
@@ -66,12 +65,12 @@ impl Picture {
         }
     }
 
-    /// What of the present has changed on the page.
-    pub(crate) fn present(&mut self, window: &Window) -> Vec<DesktopEvent> {
+    /// Return live updates since the last draw.
+    pub(crate) fn live_updates(&mut self, window: &Window) -> Vec<DesktopEvent> {
         let mut events = Vec::new();
         let works = |&&helper: &&AgentId| {
             window.lives(helper)
-                && (window.present(helper)).is_some_and(|now| now.vitals.state.pending())
+                && (window.agent_live(helper)).is_some_and(|state| state.vitals.state.pending())
         };
         let busy = u32::try_from(self.helpers.iter().filter(works).count())
             .expect("busy helper count exceeds u32::MAX");
@@ -80,9 +79,9 @@ impl Picture {
             self.hidden = true;
             events.push(DesktopEvent::Helpers { busy });
         }
-        if let Some(now) = window.present(self.root) {
-            events.extend(self.grown(&now.answer));
-            events.extend(self.told(now.vitals.state));
+        if let Some(state) = window.agent_live(self.root) {
+            events.extend(self.grown(&state.answer));
+            events.extend(self.told(state.vitals.state));
         }
         events
     }
@@ -109,8 +108,7 @@ impl Picture {
     }
 }
 
-/// What a record puts on the page; nothing else decides silence. The root is told whole: a
-/// message's prose, then its event.
+/// Project a record to page events. A root message includes its prose before its event.
 fn project(of_root: bool, asked: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
     if !of_root {
         return [of_helper(record), None];
@@ -161,7 +159,7 @@ fn event(record: &Record) -> Option<DesktopEvent> {
     Some(DesktopEvent::event(event, urgent))
 }
 
-/// What the page draws of the root's record that is no event.
+/// Project a root record that is not already an event.
 fn fact(record: &Record) -> Option<DesktopEvent> {
     match record {
         Record::Transcript(Transcript::UserPrompt {
@@ -289,7 +287,7 @@ mod tests {
         }
     }
 
-    /// What the page is told of `record`, by the root and by a helper.
+    /// Compare how `record` appears for the root and for a helper.
     fn shown(record: impl Into<Record>) -> [Value; 2] {
         let record = record.into();
         [true, false].map(|of_root| {
