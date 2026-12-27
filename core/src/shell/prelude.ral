@@ -287,7 +287,7 @@ let intersection = { |a b| fold { |m k| return [...$m, $k: $a[$k]] } [:] !{filte
 let difference = { |a b| fold { |m k| if !{has $b $k} { return $m } else { return [...$m, $k: $a[$k]] } } [:] !{keys $a} }
 
 # Standard library
-## Sum a list of numbers.
+## Sum a list of Ints.  For Floats, `fold { |a x| return $[$a + $x] } $[0.0] $xs`.
 let sum = { |items| fold { |acc x| return $[$acc + $x] } $[0] $items }
 
 ## The larger of two numbers.
