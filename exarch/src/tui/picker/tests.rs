@@ -65,6 +65,43 @@ fn accounts_with_like_handles_draw_distinguishable_rows() {
     assert_ne!(rows[0], rows[1]);
 }
 
+/// The picker opens on what an account has listed before; a later list replaces
+/// that, and a failure does not.
+#[test]
+fn a_failed_fetch_leaves_the_list_that_was_kept() {
+    use crate::provider::models::{Listed, ListingNeed, ModelCatalog, ModelSource};
+    use crate::provider::{Admission, credential::Credential, unrecorded};
+    struct Kept;
+    impl ModelSource for Kept {
+        fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
+            Ok(vec![Listed::bare("kept")])
+        }
+        fn endpoints(
+            &self,
+            _: &Account,
+            _: &str,
+            _: &Admission,
+        ) -> Result<Vec<ProviderEndpoint>, String> {
+            unreachable!("only listings are asked for")
+        }
+    }
+    let [kept, unlisted] = ["deepseek", "anthropic"].map(Account::built_in);
+    kept.save("sk-test".into());
+    ModelCatalog::memo_only(Kept)
+        .listing(&kept, ListingNeed::AnyFresh, &unrecorded())
+        .unwrap();
+    let accounts = vec![kept.clone(), unlisted.clone()];
+    let mut p = Picker::new(accounts, &Tuning::default(), caps_unknown);
+    assert!(p.is_loading());
+    for account in [&kept, &unlisted] {
+        p.set_models(&account.id, ModelsState::Failed("network down".into()));
+    }
+    assert_eq!(p.highlighted_model().as_deref(), Some("kept"));
+    assert_eq!(p.notes().count(), 1);
+    p.set_models(&kept.id, ModelsState::Loaded(vec!["fetched".into()]));
+    assert_eq!(p.highlighted_model().as_deref(), Some("fetched"));
+}
+
 #[test]
 fn a_replaced_list_keeps_the_query_and_the_highlighted_model() {
     let mut p = loaded_picker();

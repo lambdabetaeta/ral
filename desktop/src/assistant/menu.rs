@@ -3,7 +3,7 @@ use exarch::provider::{
     self,
     credential::CredentialStore,
     identity::{self, Account, AccountId},
-    listing::Listing,
+    listing::lists,
     models::{ModelCatalog, ModelSource, names},
     pricing,
 };
@@ -26,7 +26,7 @@ where
     S: ModelSource + Send + Sync + 'static,
 {
     let asked = store.lock_ignore_poison().available();
-    let failed = Listing::open(&asked, catalog)
+    let failed = lists(&asked, catalog)
         .settle()
         .into_iter()
         .filter_map(|(id, result)| Some((id, result.err()?)))

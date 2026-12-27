@@ -8,40 +8,31 @@
 
 use std::sync::Arc;
 
-use crate::provider::identity::Account;
-use crate::provider::listing::{Fetches, Listing};
-use crate::provider::models::ProviderEndpoint;
+use crate::provider::identity::{Account, AccountId};
+use crate::provider::listing::{Fetches, lists};
+use crate::provider::models::{Listed, ProviderEndpoint, names};
 use crate::provider::{Named, ProviderSource, Tuning, pricing, unrecorded};
 use crate::record::AgentId;
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
 use super::picker::{self, Picker};
 
-/// An open picker with the listing that fills it and the endpoint fetches in
-/// flight.
+/// An open picker with the fetches that fill it.
 pub(super) struct PickerSession {
     pub(super) picker: Picker,
-    listing: Listing,
-    // Spawned from inside `poll`, unlike `listing`, whose fetches are all away
-    // before it.
+    lists: Fetches<AccountId, Vec<Listed>>,
     endpoints: Fetches<String, Vec<ProviderEndpoint>>,
 }
 
 impl PickerSession {
     /// Fold landed fetches into the picker and start the one it needs next.
     pub(super) fn poll(&mut self, provider_source: &ProviderSource) {
-        // The picker's copy is for render; `listing` stays authoritative.
-        for id in self.listing.pump() {
-            if let Some(state) = self.listing.state(&id) {
-                self.picker.set_models(&id, state.clone());
-            }
+        for (id, fetched) in self.lists.landed() {
+            let models = fetched.map(|listed| names(&listed));
+            self.picker.set_models(&id, models.into());
         }
-        for (model, result) in self.endpoints.landed() {
-            let state = match result {
-                Ok(list) => picker::EndpointsState::Loaded(list),
-                Err(reason) => picker::EndpointsState::Failed(reason),
-            };
-            self.picker.set_endpoints(&model, state);
+        for (model, fetched) in self.endpoints.landed() {
+            self.picker.set_endpoints(&model, fetched.into());
         }
         // Seeding the state is also the dedup: the next poll no longer reports
         // this model as needing a fetch.
@@ -63,22 +54,17 @@ impl PickerSession {
     }
 }
 
-/// A picker over `accounts` opened on `tuning`, seeded from whatever is already
-/// listed, with the listing that fetches the rest. `None` when
-/// the provider source is scripted and has no catalog.
+/// A picker over `accounts` opened on `tuning`, each account asked anew. `None`
+/// when the provider source is scripted and has no catalog.
 fn open(
     provider_source: &ProviderSource,
     accounts: Vec<Account>,
     tuning: &Tuning,
 ) -> Option<PickerSession> {
-    let listing = Listing::open(&accounts, &provider_source.stores()?.catalog);
-    let mut picker = Picker::new(accounts, tuning, pricing::caps_or_default);
-    for (id, state) in listing.states() {
-        picker.set_models(id, state.clone());
-    }
+    let lists = lists(&accounts, &provider_source.stores()?.catalog);
     Some(PickerSession {
-        picker,
-        listing,
+        picker: Picker::new(accounts, tuning, pricing::caps_or_default),
+        lists,
         endpoints: Fetches::new(),
     })
 }

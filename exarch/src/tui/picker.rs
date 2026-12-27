@@ -14,7 +14,7 @@ use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, OVERLAY_BG, RED, SLATE, mix};
 use super::text;
 use crate::provider::identity::{self, Account, AccountId};
-use crate::provider::models::ProviderEndpoint;
+use crate::provider::models::{ProviderEndpoint, names};
 use crate::provider::pricing::{ModelCaps, Param};
 use crate::provider::{Choice, EFFORT_LADDER, Pick, Tuning, Via};
 use ratatui::Frame;
@@ -179,11 +179,15 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// Open over `providers`, every list loading, on the tuning in force.
+    /// Open over `providers` on the tuning in force, with the lists kept so far.
     pub fn new(providers: Vec<Account>, initial: &Tuning, caps: fn(&str) -> ModelCaps) -> Self {
         let models = providers
             .iter()
-            .map(|account| (account.id.clone(), ModelsState::Loading))
+            .map(|account| {
+                let kept = account.listing().map(|listed| names(&listed));
+                let state = kept.map_or(ModelsState::Loading, ModelsState::Loaded);
+                (account.id.clone(), state)
+            })
             .collect();
         let effort_idx = EFFORT_LADDER
             .iter()
@@ -215,9 +219,14 @@ impl Picker {
         identity::label(account, &self.providers)
     }
 
-    /// Record a provider's list. The highlight stays on its row while that is
-    /// still listed.
+    /// Record a provider's list, which no failure replaces. The highlight stays
+    /// on its row while that is still listed.
     pub fn set_models(&mut self, id: &AccountId, state: ModelsState) {
+        if let (ModelsState::Failed(_), Some(ModelsState::Loaded(_))) =
+            (&state, self.models.get(id))
+        {
+            return;
+        }
         let held = self.rows.get(self.selected).cloned();
         self.models.insert(id.clone(), state);
         self.refilter();
