@@ -731,6 +731,32 @@ fn a_long_copy_that_cannot_be_saved_says_so() {
 }
 
 #[test]
+fn a_failure_to_save_a_copy_is_told_in_the_tab_it_came_from() {
+    let test = "tui::app::tests::a_failure_to_save_a_copy_is_told_in_the_tab_it_came_from";
+    crate::tests::with_xdg_home(test, |_| {
+        std::fs::create_dir_all(long_copy()).unwrap();
+        let mut root = Agent::for_test("system").unwrap();
+        let (mut app, _served) = app_of(&root);
+        answered(&mut app, &mut root);
+        app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Tail(4))));
+        let (release, held) = mpsc::channel::<()>();
+        root.seam().before_sync(move || {
+            held.recv_timeout(WAIT).map_err(io::Error::other)?;
+            Ok(())
+        });
+        app.apply(copy("too long", true));
+        let child = AgentId::new(root.id().get() + 1);
+        app.tabs.born(child, "watch".into(), Some(root.id()), None);
+        app.tabs.set_focus(child);
+        release.send(()).unwrap();
+        until(&mut app, |app| app.held_copy.is_none());
+        let told = "could not save the whole copy";
+        assert!(text(&mut app, root.id()).contains(told));
+        assert!(!text(&mut app, child).contains(told));
+    });
+}
+
+#[test]
 fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
     let mut root = Agent::for_test("system").unwrap();
     let (mut app, _served) = app_of(&root);

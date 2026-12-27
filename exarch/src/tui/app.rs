@@ -532,7 +532,7 @@ impl App {
         let Some(held) = self.held_copy.take_if(|held| window.certified(held.line)) else {
             return;
         };
-        let toast = match self.copy_text(&held.text, held.toast) {
+        let toast = match self.copy_text(held.agent, &held.text, held.toast) {
             Ok(toast) => toast,
             Err(error) => {
                 self.push_error(held.agent, &format!("could not copy: {error}"));
@@ -872,15 +872,14 @@ impl App {
     }
 
     /// Put `text` on the clipboard: `whole` if all of it went, else what did,
-    /// with the whole of it saved.
-    fn copy_text(&mut self, text: &str, whole: Toast) -> std::io::Result<Toast> {
+    /// with the whole of it saved.  A failure to save is told in `from`'s tab.
+    fn copy_text(&mut self, from: AgentId, text: &str, whole: Toast) -> std::io::Result<Toast> {
         Ok(match self.send_copy(text)? {
             clipboard::Copied::Whole => whole,
             clipboard::Copied::Tail(bytes) => {
                 let file = save_long_copy(text)
                     .map_err(|why| {
-                        let id = self.tabs.focused();
-                        self.push_error(id, &format!("could not save the whole copy: {why}"));
+                        self.push_error(from, &format!("could not save the whole copy: {why}"));
                     })
                     .ok();
                 Toast::Tail(bytes, file)
@@ -906,14 +905,15 @@ impl App {
             return false;
         };
         self.held_copy = None;
-        let toast = match self.copy_text(&text, Toast::Copied(text.chars().count())) {
+        let id = self.tabs.focused();
+        let toast = match self.copy_text(id, &text, Toast::Copied(text.chars().count())) {
             Ok(toast) => {
                 self.prompt_state.clear_selection();
                 toast
             }
             Err(error) => {
                 self.push_error(
-                    self.tabs.focused(),
+                    id,
                     &format!("could not copy prompt selection; retry copying: {error}"),
                 );
                 Toast::CopyFailed

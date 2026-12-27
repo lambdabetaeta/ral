@@ -632,9 +632,9 @@ impl OwnDir {
     }
 
     /// Replace `name` with `bytes`, whole: staged beside it, synced, renamed
-    /// over it, the directory synced, so a reader sees the old file or the new.
-    /// `Public` keeps a present file's mode; `Secret` is owner-only whatever was
-    /// there.
+    /// over it, so a reader sees the old file or the new.  The directory is then
+    /// synced, best effort: a crash may bring the old file back.  `Public` keeps
+    /// a present file's mode; `Secret` is owner-only whatever was there.
     ///
     /// # Errors
     /// [`OwnError::Linked`] for a link; the write's.
