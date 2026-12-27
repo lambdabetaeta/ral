@@ -2,7 +2,7 @@ set windows-shell := ['powershell.exe', '-NoLogo', '-NoProfile', '-Command']
 
 mod vm 'vm-image/mod.just'
 mod synod 'synod/mod.just'
-mod exarch_gui 'exarch-gui/mod.just'
+mod exarch-gui 'exarch-gui/mod.just'
 
 # Warnings fail every recipe, rustdoc and clippy included.  Cargo denies them
 # after compiling, so unlike `RUSTFLAGS=-D warnings` this leaves fingerprints

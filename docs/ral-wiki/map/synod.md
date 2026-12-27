@@ -18,7 +18,7 @@ covers_paths: [synod/]
 - `build.rs` — `tauri_build::build()` on macOS, Windows and Linux under `linux-gui` only.
 - `tauri.conf.json`, `tauri.windows.conf.json` — the window and its CSP (`frame-src` per platform, [[design/live-page-egress|live-page-egress]]).
 - `tauri.bundle.conf.json` — the office guest media, and `check-media` as `beforeBuildCommand` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]); `tauri.bundle.windows.conf.json` stages `openvmm.exe`; `tauri.bundle.notices.conf.json` the third-party notices.
-- `mod.just` — the `just synod::` bundle recipes.
+- `mod.just` — names the package for the `just synod::` recipes of [[map/desktop|desktop]]'s `bundle.just`.
 - `capabilities/`, `gen/`, `icons/` — Tauri inputs and generated schemas.
 
 See [[map/exarch|exarch]] for the library synod embeds and [[design/exarch-architecture|exarch-architecture]] for the loop both products run.

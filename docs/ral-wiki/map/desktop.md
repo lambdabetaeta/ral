@@ -14,6 +14,7 @@ The layers depend downward only: page messages < assistant < page narration and 
 
 - `lib.rs` exports `DesktopApp` and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
 - `desktop_app.rs`: `DesktopApp` holds a `Product` ([[map/exarch|exarch]]) and desktop settings: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`. It also defines `RuntimeMode` and `StartOptions`.
+- `bundle.just`: the build and bundle recipes of both apps, imported by each one's `mod.just`.
 
 ## Page messages
 
