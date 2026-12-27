@@ -63,7 +63,7 @@ impl Rendering {
     }
 }
 
-/// Whole before it is written: a run that cannot be read leaves no destination behind.
+/// Whole before it is written: a log that cannot be read leaves no destination behind.
 fn rendered(records: impl Iterator<Item = io::Result<Recorded<Record>>>) -> io::Result<String> {
     let mut rendering = Rendering::new();
     for record in records {

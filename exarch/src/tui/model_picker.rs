@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::provider::identity::AccountId;
-use crate::provider::listing::{Fetches, lists};
+use crate::provider::listing::{Fetches, fetch_lists};
 use crate::provider::models::{Listed, ProviderEndpoint, names};
 use crate::provider::{Named, ProviderSource, pricing, unrecorded};
 use crate::record::AgentId;
@@ -72,11 +72,11 @@ pub(super) fn pick_model(app: &mut App, provider_source: &ProviderSource, ctx: &
     let Some(stores) = provider_source.stores() else {
         return;
     };
-    // It opens on the kept lists, so they are read before any is asked anew.
+    // Read the kept lists before any fetch can replace one.
     let picker = Picker::new(accounts.clone(), &tuning, pricing::caps_or_default);
     let session = PickerSession {
         picker,
-        lists: lists(&accounts, &stores.catalog),
+        lists: fetch_lists(&accounts, &stores.catalog),
         endpoints: Fetches::new(),
     };
     app.open(Overlay::Picker(session, tab));

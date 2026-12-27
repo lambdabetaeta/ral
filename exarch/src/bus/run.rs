@@ -121,7 +121,7 @@ impl State {
 
     fn publish(&self, publisher: &Publisher, commits: &[Commit]) {
         for slice in commits {
-            publisher.bill(slice.usage());
+            publisher.add_usage(slice.usage());
         }
         let attached = commits.iter().filter(|slice| {
             self.live_agents

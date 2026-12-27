@@ -29,22 +29,22 @@ const POLICY: Policy = Policy {
 };
 
 /// A browser sign-in that waits for its callback.
-pub(super) struct Attempt {
+pub(super) struct BrowserSignIn {
     listener: TcpListener,
     state: String,
     redirect: String,
     verifier: String,
 }
 
-/// An authorization code, and what it is exchanged with.
-pub(super) struct Authorized {
+/// The code that the callback brought, and what it is exchanged with.
+pub(super) struct Authorization {
     pub code: String,
     pub client_id: Option<String>,
     pub redirect: String,
     pub verifier: String,
 }
 
-impl Attempt {
+impl BrowserSignIn {
     /// Listen on the first free one of `ports` and open the browser on the URL,
     /// also returned, that `authorize` makes of the redirect to it under `host`,
     /// the PKCE challenge and the state.
@@ -65,16 +65,17 @@ impl Attempt {
         let redirect = format!("http://{host}:{port}{CALLBACK_PATH}");
         let url = authorize(&redirect, &challenge, &state)?;
         launch_browser(&url);
-        let attempt = Self {
+        let sign_in = Self {
             listener,
             state,
             redirect,
             verifier,
         };
-        Ok((attempt, url))
+        Ok((sign_in, url))
     }
 
-    pub async fn authorized(self, cancel: &Arc<AtomicBool>) -> Result<Authorized, String> {
+    /// Wait until the browser brings the code back.
+    pub async fn wait_for_code(self, cancel: &Arc<AtomicBool>) -> Result<Authorization, String> {
         let Self {
             listener,
             state,
@@ -86,7 +87,7 @@ impl Attempt {
             tokio::task::spawn_blocking(move || receive(&listener, &state, &cancel, POLICY))
                 .await
                 .map_err(|e| format!("callback listener panicked: {e}"))??;
-        Ok(Authorized {
+        Ok(Authorization {
             code: callback.code,
             client_id: callback.client_id,
             redirect,
@@ -95,8 +96,8 @@ impl Attempt {
     }
 }
 
-/// Ask for a browser. One that starts may still be on no screen the user sees,
-/// so the URL is told whatever comes of this.
+/// Ask for a browser. Even one that starts may be on a screen the user cannot
+/// see, so a failure is not reported and the URL is shown either way.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn launch_browser(url: &str) {
     const OPENER: &str = if cfg!(target_os = "macos") {
@@ -107,7 +108,7 @@ fn launch_browser(url: &str) {
     open_with(OPENER, url);
 }
 
-/// The terminal is the overlay's: a browser neither reads from it nor writes to it.
+/// Start `opener` on `url`, kept off the terminal, which the sign-in overlay is using.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn open_with(opener: &str, url: &str) {
     use std::process::{Command, Stdio};

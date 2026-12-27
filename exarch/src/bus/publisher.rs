@@ -34,7 +34,7 @@ impl Publisher {
         self.send(Signal::Transient(id, t));
     }
 
-    pub(crate) fn bill(&self, usage: Usage) {
+    pub(crate) fn add_usage(&self, usage: Usage) {
         *self.usage.lock_ignore_poison() += usage;
     }
 
@@ -85,15 +85,15 @@ mod tests {
             unmetered: true,
             ..Usage::default()
         };
-        publisher.bill(paid);
+        publisher.add_usage(paid);
         publisher.transient(AgentId::new(0), Transient::Boundary);
         assert!(matches!(
             feed.rx().try_recv(),
             Ok(Signal::Transient(_, Transient::Boundary))
         ));
         drop(feed);
-        publisher.bill(subscription);
-        publisher.bill(Usage::unreported(false));
+        publisher.add_usage(subscription);
+        publisher.add_usage(Usage::unreported(false));
         let live = publisher.usage();
         assert_eq!(live.input, 150);
         assert_eq!(live.output, 30);

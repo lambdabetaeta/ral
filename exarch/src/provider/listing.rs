@@ -83,7 +83,7 @@ impl<K, T> Fetches<K, T> {
 }
 
 /// Ask each of `accounts` anew for its models.
-pub fn lists<S>(
+pub fn fetch_lists<S>(
     accounts: &[Account],
     catalog: &Arc<ModelCatalog<S>>,
 ) -> Fetches<AccountId, Vec<Listed>>

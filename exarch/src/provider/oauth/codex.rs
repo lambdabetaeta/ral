@@ -1,7 +1,7 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, loopback::Attempt, nonempty_token, remaining,
-    submit_refresh,
+    Grant, LoginPhase, OAuthToken, RefreshError, loopback::BrowserSignIn, nonempty_token,
+    remaining, submit_refresh,
 };
 use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::credential::Secret;
@@ -49,11 +49,20 @@ pub(super) async fn browser(
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {
-    let (attempt, url) = Attempt::open("localhost", [1455, 1457], authorize_url)?;
+    let (browser, url) = BrowserSignIn::open("localhost", [1455, 1457], authorize_url)?;
     on_phase(LoginPhase::AwaitingBrowser { url });
-    let told = attempt.authorized(cancel).await?;
+    let authorization = browser.wait_for_code(cancel).await?;
     on_phase(LoginPhase::ExchangingCode);
-    finalize(exchange_code(client, ISSUER, &told.redirect, &told.code, &told.verifier).await?)
+    finalize(
+        exchange_code(
+            client,
+            ISSUER,
+            &authorization.redirect,
+            &authorization.code,
+            &authorization.verifier,
+        )
+        .await?,
+    )
 }
 
 fn authorize_url(redirect: &str, challenge: &str, state: &str) -> Result<String, String> {

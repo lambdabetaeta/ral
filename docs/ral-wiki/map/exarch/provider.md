@@ -26,7 +26,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 ## Catalogs and selection
 
 - `models.rs`: `Account::listing` and `ModelCatalog::{listing, fetch, endpoints}` (`Account::listing` is what was last told, at any age; `listing` answers it if fresh and the `ListingNeed` accepts it, else fetches; the disk cache), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
-- `listing.rs`: `FetchState`, `Fetches` and `lists`, the picker-side background fetching shared by the TUI and the desktop window.
+- `listing.rs`: `FetchState`, `Fetches` and `fetch_lists`, the picker-side background fetching shared by the TUI and the desktop window.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `ProviderSource::build`.
 - `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `TryFrom<Vec<String>>` is its one constructor, so the flag, the saved state, a record and the picker all meet its checks.

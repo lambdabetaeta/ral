@@ -213,10 +213,10 @@ fn joined(first: String, second: String) -> String {
     [first, second].join("; ")
 }
 
-/// Leaves a cooked terminal when dropped, by a panic too.
-struct Cooked;
+/// Restores the terminal modes when dropped, by a panic too.
+struct RestoreOnDrop;
 
-impl Cooked {
+impl RestoreOnDrop {
     fn suspend() -> Self {
         restore_terminal_modes();
         Self
@@ -229,7 +229,7 @@ impl Cooked {
     }
 }
 
-impl Drop for Cooked {
+impl Drop for RestoreOnDrop {
     fn drop(&mut self) {
         restore_terminal_modes();
     }
@@ -240,7 +240,7 @@ fn run_editor(
     stderr: Stdio,
     draft: &DraftFile,
 ) -> io::Result<Result<String, String>> {
-    let terminal = Cooked::suspend();
+    let terminal = RestoreOnDrop::suspend();
     let mut cmd = site!(
         Silent::EditorCompose,
         std::process::Command::new(command.program())
@@ -267,10 +267,10 @@ fn editor_result(
     }
 }
 
-/// Restores terminal modes and the original stderr, a panic of the thread that
-/// holds it included, and of no other.
+/// Restores the terminal modes and the original stderr when dropped, so a panic
+/// of the thread that holds it does too, and one of another thread does not.
 pub struct TerminalGuard {
-    _cooked: Cooked,
+    _modes: RestoreOnDrop,
     term: Term,
     // Field order restores stderr last.
     stderr: Stderr,
@@ -284,10 +284,10 @@ impl TerminalGuard {
     /// terminal modes fails; nothing is left half-done.
     pub fn enter(run: &OwnDir) -> io::Result<Self> {
         let stderr = stderr_to(run)?;
-        let cooked = Cooked;
+        let modes = RestoreOnDrop;
         let term = enter_terminal_modes()?;
         Ok(Self {
-            _cooked: cooked,
+            _modes: modes,
             term,
             stderr,
         })

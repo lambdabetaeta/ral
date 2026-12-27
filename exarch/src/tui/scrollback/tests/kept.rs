@@ -382,7 +382,7 @@ fn a_resize_keeps_the_reader_near_his_line_of_a_tall_block() {
 /// A cut far back is jumped to, not walked to, and leaves no trace on the
 /// reader's own place.
 #[test]
-fn a_preview_far_back_jumps_and_moves_no_reader() {
+fn a_preview_far_back_jumps_and_keeps_the_readers_place() {
     let mut sb = scrollback();
     prompts(&mut sb, &mut Stream::new(), 3_000);
     let before = sb.render_window(READ_W, 9, ("", ""));

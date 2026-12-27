@@ -2,7 +2,7 @@
 
 use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
-    json_or_error, jwt_payload, loopback::Attempt, revoke_at, submit_refresh,
+    json_or_error, jwt_payload, loopback::BrowserSignIn, revoke_at, submit_refresh,
 };
 use crate::failure::RefreshFailure;
 use crate::provider::credential::Secret;
@@ -47,19 +47,20 @@ pub(super) async fn sign_in(
 ) -> Result<OAuthToken, String> {
     let nonce = super::random_b64url(32);
     // Port 0 is any free one.
-    let (attempt, url) = Attempt::open("127.0.0.1", [1455, 0], |redirect, challenge, state| {
-        authorize_url(redirect, challenge, state, &nonce, host_id, sign_in)
-    })?;
+    let (browser, url) =
+        BrowserSignIn::open("127.0.0.1", [1455, 0], |redirect, challenge, state| {
+            authorize_url(redirect, challenge, state, &nonce, host_id, sign_in)
+        })?;
     on_phase(LoginPhase::AwaitingBrowser { url });
-    let told = attempt.authorized(cancel).await?;
-    let client_id = callback_client(sign_in, told.client_id)?;
+    let authorization = browser.wait_for_code(cancel).await?;
+    let client_id = callback_client(sign_in, authorization.client_id)?;
     on_phase(LoginPhase::ExchangingCode);
     let raw = exchange_code(
         client,
         &client_id,
-        &told.redirect,
-        &told.code,
-        &told.verifier,
+        &authorization.redirect,
+        &authorization.code,
+        &authorization.verifier,
     )
     .await?;
     finalize(Granted {

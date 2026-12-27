@@ -28,8 +28,8 @@ pub(crate) enum Silent {
     /// turn running to card it; the browser handoff beside it is silent on the
     /// same ground.
     CallbackListener,
-    /// The platform browser, opened on the OAuth authorize URL with `open`.
-    /// It raises no card: not turn-time data I/O.
+    /// The platform browser, opened on the OAuth authorize URL with `open` or
+    /// `xdg-open`.  It raises no card: not turn-time data I/O.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     BrowserLaunch,
     /// The client every login flow and token refresh talks to the issuer's

@@ -70,7 +70,7 @@ function measureValue({ value, max, unit }) {
   meter.className = "meter";
   const fill = document.createElement("span");
   fill.className = "meter-fill";
-  // Of nothing, nothing is done.
+  // A max of 0 draws an empty bar; no max, a logarithmic one.
   const part = max == null ? Math.log2(value + 1) / 32 : max && value / max;
   fill.style.width = Math.min(100, 100 * part) + "%";
   meter.appendChild(fill);
