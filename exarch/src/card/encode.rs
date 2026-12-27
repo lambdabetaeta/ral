@@ -6,8 +6,8 @@
 
 use ral_core::data::FOValue;
 
-use super::diff::{Diff, Hunk, Row, Seg, Tag};
-use super::{Card, Field, FieldVal, Mark, Measure, Readout, Role, Span};
+use super::diff::{Diff, Hunk, Row, Seg};
+use super::{Card, Field, FieldVal, Mark, Measure, Readout, Span};
 
 fn string(value: impl Into<String>) -> FOValue {
     FOValue::String {
@@ -47,22 +47,10 @@ pub(crate) fn encode_card(card: &Card) -> FOValue {
     tagged("card", list(card.marks().iter().map(encode_mark).collect()))
 }
 
-fn role_str(role: Role) -> &'static str {
-    match role {
-        Role::Path => "path",
-        Role::Code => "code",
-        Role::Ok => "ok",
-        Role::Warn => "warn",
-        Role::Bad => "bad",
-        Role::Muted => "muted",
-        Role::Strong => "strong",
-    }
-}
-
 fn encode_span(span: &Span) -> FOValue {
     let mut fields = Vec::new();
     if let Some(role) = span.role {
-        fields.push(("role", string(role_str(role))));
+        fields.push(("role", string(<&str>::from(role))));
     }
     fields.push(("text", string(span.text.clone())));
     record(fields)
@@ -115,13 +103,8 @@ fn encode_seg(seg: &Seg) -> FOValue {
 }
 
 fn encode_row(row: &Row) -> FOValue {
-    let tag = match row.tag {
-        Tag::Context => "context",
-        Tag::Del => "del",
-        Tag::Add => "add",
-    };
     record(vec![
-        ("tag", string(tag)),
+        ("tag", string(<&str>::from(row.tag))),
         ("segs", list(row.segs.iter().map(encode_seg).collect())),
     ])
 }

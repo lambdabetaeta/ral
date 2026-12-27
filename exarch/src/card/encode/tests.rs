@@ -1,6 +1,7 @@
 use super::super::decode::value_to_card;
 use super::super::diff::{Hunk, Row, Seg, Tag};
 use super::*;
+use crate::card::Role;
 
 fn round_trip(card: &Card) -> Card {
     value_to_card(&encode_card(card)).expect("an encoded card decodes")

@@ -47,8 +47,19 @@ pub use done::elapsed_phrase;
 
 /// The closed nominal role set — the identity channel a [`Span`] may carry.
 /// An unrecognised tag degrades to plain ink rather than dropping the span.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Debug,
+    Serialize,
+    Deserialize,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum Role {
     Path,
     Code,
@@ -57,21 +68,6 @@ pub enum Role {
     Bad,
     Muted,
     Strong,
-}
-
-impl Role {
-    pub(crate) fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "path" => Self::Path,
-            "code" => Self::Code,
-            "ok" => Self::Ok,
-            "warn" => Self::Warn,
-            "bad" => Self::Bad,
-            "muted" => Self::Muted,
-            "strong" => Self::Strong,
-            _ => return None,
-        })
-    }
 }
 
 /// A run of text optionally carrying a nominal [`Role`] — never a magnitude,

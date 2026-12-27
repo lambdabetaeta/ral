@@ -11,7 +11,7 @@ use ral_core::shell::runtime::WriteOutcome;
 use super::change::Change;
 use super::diff::{Diff, Hunk, Row, Seg, Tag};
 use super::value::{count_field, items, record, shown, str_field};
-use super::{Card, Field, FieldVal, Mark, Measure, Readout, Role, Span};
+use super::{Card, Field, FieldVal, Mark, Measure, Readout, Span};
 
 /// Decode the value a kit handed to `surface` into a [`Card`].
 ///
@@ -114,7 +114,7 @@ fn decode_spans(m: &FOValue) -> Vec<Span> {
 fn decode_span(v: &FOValue) -> Span {
     match v {
         FOValue::Map { .. } => Span {
-            role: str_field(v, "role").as_deref().and_then(Role::parse),
+            role: str_field(v, "role").and_then(|role| role.parse().ok()),
             text: str_field(v, "text").unwrap_or_default(),
         },
         FOValue::String { value } => Span {
@@ -218,12 +218,11 @@ fn decode_row(m: &FOValue) -> Row {
         .filter_map(record)
         .map(decode_seg)
         .collect();
-    let tag = match str_field(m, "tag").as_deref() {
-        Some("del") => Tag::Del,
-        Some("add") => Tag::Add,
-        _ => Tag::Context,
-    };
-    Row { tag, segs }
+    let tag = str_field(m, "tag").and_then(|tag| tag.parse().ok());
+    Row {
+        tag: tag.unwrap_or(Tag::Context),
+        segs,
+    }
 }
 
 fn decode_seg(m: &FOValue) -> Seg {
