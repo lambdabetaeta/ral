@@ -21,8 +21,8 @@ echo !{length !{chars $small}}
 
 # A spawned worker is the other side of the same cap: its bytes arrive with
 # nobody to refuse them, so the buffer stays bounded: exactly the first 16 MiB
-# and no marker, the rest counted and discarded.  `poll` reads that prefix as
-# data once the worker has settled; a replay (`await`) would add a stderr note.
+# and no marker, the rest counted and discarded.  `poll` reads that prefix and
+# the total as data once the worker has settled; a replay (`await`) would add a stderr note.
 let h = spawn { yes ral | head -c 20000000 }
 let settle = { |h|
     case !{poll $h} [
@@ -34,6 +34,7 @@ let settle = { |h|
 }
 let res = settle $h
 to-bytes $res[stdout] | wc -c | tr -d ' '
+echo $res[stdout-total] $res[stderr-total]
 # poll leaves the result unclaimed; discard its bytes before the script returns.
 cancel $h
 

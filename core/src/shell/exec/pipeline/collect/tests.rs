@@ -831,9 +831,12 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
             producer
                 .expect(b'H')
                 .expect("the duplicate writer must find its reader closed");
-            assert!(worker_bytes.peek().is_empty(), "written after await");
+            assert!(worker_bytes.peek().bytes.is_empty(), "written after await");
             assert_eq!(worker_bytes.take().total, PREFIX.len() as u64);
-            assert!(transcript.peek().is_empty(), "output arrived after DONE");
+            assert!(
+                transcript.peek().bytes.is_empty(),
+                "output arrived after DONE"
+            );
         }
     );
 }

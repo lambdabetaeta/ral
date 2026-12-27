@@ -394,7 +394,7 @@ pub(crate) fn exit_case_ty(value_ty: Ty) -> Ty {
     ])
 }
 
-/// The `{stdout, stderr, elapsed, outcome}` record `poll` carries in its
+/// The `{…Io, elapsed, outcome}` record `poll` carries in its
 /// `` `ready `` arm.
 fn settle_record(value_ty: Ty) -> Ty {
     Io::ty()
@@ -520,7 +520,7 @@ pub mod scheme {
         on_handle(binders, |handle, body, _| fun(handle, body))
     }
 
-    /// `poll :: ∀ε α. Handle^ε α → F <running: {stdout, stderr, elapsed} | stopping: {elapsed} | ready: {stdout, stderr, elapsed, outcome: <ok: α | err: ErrRecord | exited: Int | stopped: Cause>} | consumed: {elapsed}>`
+    /// `poll :: ∀ε α. Handle^ε α → F <running: {…Io, elapsed} | stopping: {elapsed} | ready: {…Io, elapsed, outcome: <ok: α | err: ErrRecord | exited: Int | stopped: Cause>} | consumed: {elapsed}>`
     pub(crate) fn poll(binders: &mut Binders) -> Ty {
         on_handle(binders, |handle, _, a| fun(handle, pure(poll_variant(a))))
     }

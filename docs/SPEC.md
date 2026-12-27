@@ -1633,14 +1633,15 @@ let result = try { await $build } { |error| return "build failed: $error[message
 `poll h` never waits, writes or claims. It samples state, time and result together and returns:
 
 ```text
-[ `running:  [stdout: Bytes, stderr: Bytes, elapsed: Float]
+[ `running:  [stdout: Bytes, stdout-total: Int, stderr: Bytes, stderr-total: Int,
+              elapsed: Float]
 | `stopping: [elapsed: Float]
-| `ready:    [stdout: Bytes, stderr: Bytes, elapsed: Float,
-              outcome: [`ok: A | `err: Error | `exited: Int | `stopped: Cause]]
+| `ready:    [stdout: Bytes, stdout-total: Int, stderr: Bytes, stderr-total: Int,
+              elapsed: Float, outcome: [`ok: A | `err: Error | `exited: Int | `stopped: Cause]]
 | `consumed: [elapsed: Float] ]
 ```
 
-`outcome` says how the block ended: it returned, failed, ran `exit` with a status, or was stopped with a cause. `Error` is the record of §7.1, which `try` and `audit` give too, with its provenance already completed, and `Cause` the variant of the tags of §7.5. `elapsed` is in seconds on a monotonic clock: so far while executing, and frozen at completion afterwards. The `` `running `` bytes are a cumulative snapshot that polling does not consume, so a later `poll` or `await` still sees all of it. `poll` **never fails because a result was claimed**: such a handle reads `` `stopping `` or `` `consumed ``, without output or outcome. A ready poll leaves the handle unclaimed, so one may poll until ready and then `await`, the bytes written once.
+`outcome` says how the block ended: it returned, failed, ran `exit` with a status, or was stopped with a cause. `Error` is the record of §7.1, which `try` and `audit` give too, with its provenance already completed, and `Cause` the variant of the tags of §7.5. `elapsed` is in seconds on a monotonic clock: so far while executing, and frozen at completion afterwards. `stdout-total` and `stderr-total` count the bytes written to each stream, as in `audit`'s command records (§13.2), so a stream is complete exactly when its total is at most 16 MiB (§11.2); a `watch`ed worker keeps and counts nothing. The `` `running `` bytes are a cumulative snapshot that polling does not consume, so a later `poll` or `await` still sees all of it. `poll` **never fails because a result was claimed**: such a handle reads `` `stopping `` or `` `consumed ``, without output or outcome. A ready poll leaves the handle unclaimed, so one may poll until ready and then `await`, the bytes written once.
 
 Only `await`, `race` and a gather's join raise an ending. A block stopped by a parent's cancellation or a timeout ends as a failure of its own, so it is `` `err `` here, and `` `stopped `` is left for a stop from outside the session. A panic of ral itself is not data: `poll` resumes its unwind.
 
@@ -2402,7 +2403,7 @@ help          : Command
 is-done       : ∀α ν. Handle (Returns[ν] α) → Returns Bool
 par           : ∀α β. {α → Returns β} → [α] → Int → Returns [β]
 passes        : ∀ν. {Returns[ν] Unit} → Returns Bool
-poll          : ∀α ν. Handle (Returns[ν] α) → Returns [`consumed: [elapsed: Float] | `ready: [elapsed: Float, outcome: [`err: [frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] | `exited: Int | `ok: α | `stopped: [`aborted: Unit | `cancelled: Unit | `interrupted: Unit | `reader-gone: Unit | `terminated: Unit | `timed-out: Unit]], stderr: Bytes, stdout: Bytes] | `running: [elapsed: Float, stderr: Bytes, stdout: Bytes] | `stopping: [elapsed: Float]]
+poll          : ∀α ν. Handle (Returns[ν] α) → Returns [`consumed: [elapsed: Float] | `ready: [elapsed: Float, outcome: [`err: [frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] | `exited: Int | `ok: α | `stopped: [`aborted: Unit | `cancelled: Unit | `interrupted: Unit | `reader-gone: Unit | `terminated: Unit | `timed-out: Unit]], stderr: Bytes, stderr-total: Int, stdout: Bytes, stdout-total: Int] | `running: [elapsed: Float, stderr: Bytes, stderr-total: Int, stdout: Bytes, stdout-total: Int] | `stopping: [elapsed: Float]]
 quit          : ∀α:numeric β ν. α → Returns[ν] β
 race          : ∀α ν. [Handle (Returns[ν] α)] → Returns[ν] α
 raise         : ∀α:numeric β ν. [frame: String, message: String, site: [col: Int, line: Int, script: String], status: α] → Returns[ν] β

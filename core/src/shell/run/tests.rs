@@ -615,7 +615,7 @@ fn an_inheriting_run_writes_to_the_sessions_stdout_and_gives_it_back() {
         ..captured("echo hi")
     });
     assert!(matches!(&shell.io.stdout, Sink::Buffer(b) if Arc::ptr_eq(b, &buffer)));
-    assert_eq!(buffer.peek(), b"hi\n");
+    assert_eq!(buffer.peek().bytes, b"hi\n");
 }
 
 // ── Panics ───────────────────────────────────────────────────────────

@@ -418,14 +418,14 @@ fn a_racing_read_precedes_the_snapshot_but_later_bytes_do_not() {
     });
     writer.write_all(b"racing ").unwrap();
     wait(&read);
-    assert_eq!(bytes.peek(), b"");
+    assert_eq!(bytes.peek().bytes, b"");
     writer.write_all(b"queued").unwrap();
     drain.request_finish();
     #[cfg(windows)]
     drain.interrupt_read();
     resume_read.send(()).unwrap();
     wait(&counted);
-    assert_eq!(bytes.peek(), b"racing ");
+    assert_eq!(bytes.peek().bytes, b"racing ");
     writer.write_all(b"too late").unwrap();
     resume_count.send(()).unwrap();
     wait(&in_background(move || drain.thread.join()))

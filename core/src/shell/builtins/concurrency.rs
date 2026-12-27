@@ -8,6 +8,7 @@ use crate::error::Error;
 #[cfg(unix)]
 use crate::fact::InvalidCause;
 use crate::fact::{Io, Reason, StateFailure};
+use crate::io::{Retained, Streams};
 use crate::shell::concurrency::{
     Birth, HandleInner, Sample, await_handle, first_settled, legible_title, race, spawn_child,
 };
@@ -99,9 +100,9 @@ pub(super) fn builtin_is_done(args: &[Value]) -> Settled<Value> {
 }
 
 /// `poll <handle>` -- non-blocking sample of a concurrent block:
-/// `` `running `` `{stdout, stderr, elapsed}` while it runs,
+/// `` `running `` `{…Io, elapsed}` while it runs,
 /// `` `stopping `` `{elapsed}` while a cancelled worker finishes teardown,
-/// `` `ready `` `{stdout, stderr, elapsed, outcome}` once it has finished with
+/// `` `ready `` `{…Io, elapsed, outcome}` once it has finished with
 /// an unclaimed result, or `` `consumed `` `{elapsed}` once its result has been
 /// claimed and execution has ended.  A pure observation: a `ready` handle stays
 /// to be claimed.
@@ -110,7 +111,7 @@ pub(super) fn builtin_is_done(args: &[Value]) -> Settled<Value> {
 /// ([`crate::io::CapturedBytes::peek`]), so a partial poll never steals bytes
 /// the worker's drain as it finishes must still see.  A watched handle's
 /// buffers stay empty, so a poll on one reports no bytes.  Past the buffer's
-/// cap a poll sees the kept prefix; only `await` says what was cut.
+/// cap a poll sees the kept prefix, and by the total what was cut.
 ///
 /// In `ready`, `outcome` says how the block ended, raising nothing; only a
 /// panic resumes its unwind, as under `await`.
@@ -127,12 +128,14 @@ pub(super) fn builtin_poll(args: &[Value], shell: &Shell) -> Settled<Value> {
         Sample::Ready(settle) => {
             let ending = settle.end.into_settled();
             let outcome = exit_case(&ending, Value::clone, shell);
-            let io: Io = settle.written.map(|retained| retained.bytes.into());
             let fields = [
                 ("elapsed", Value::float(elapsed.into())),
                 ("outcome", outcome),
             ];
-            Ok(Value::variant("ready", Some(beside(io, fields))))
+            Ok(Value::variant(
+                "ready",
+                Some(beside(settle.written, fields)),
+            ))
         }
         Sample::Consumed => Ok(Value::variant("consumed", Some(elapsed_record(elapsed)))),
     }
@@ -175,10 +178,10 @@ fn handles_of<'a>(list: &'a Value, verb: &str) -> Settled<Vec<&'a HandleInner>> 
     Ok(handles)
 }
 
-/// `io` as a record with more fields, the shape `Ty::extend` gives `poll`'s
+/// `written` as an [`Io`] record with more fields, the shape `Ty::extend` gives `poll`'s
 /// records: the checker's `poll_variant` is their type.
-fn beside<const N: usize>(io: Io, more: [(&str, Value); N]) -> Value {
-    let value = Value::from_datum(io);
+fn beside<const N: usize>(written: Streams<Retained>, more: [(&str, Value); N]) -> Value {
+    let value = Value::from_datum(Io::from(written));
     let View::Map(m) = value.view() else {
         unreachable!("an Io encodes as a record");
     };

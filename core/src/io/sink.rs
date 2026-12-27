@@ -47,9 +47,9 @@ impl CapturedBytes {
         }
     }
 
-    /// Copy the retained prefix without draining it. Successive peeks overlap.
-    pub(crate) fn peek(&self) -> Vec<u8> {
-        self.bytes.lock_ignore_poison().bytes.clone()
+    /// Copy the prefix and the total without draining. Successive peeks overlap.
+    pub(crate) fn peek(&self) -> Retained {
+        self.bytes.lock_ignore_poison().clone()
     }
 
     /// Count every byte; retain up to `cap`, and nothing past a loss, so what
@@ -499,10 +499,10 @@ mod tests {
     fn a_full_buffer_keeps_an_exact_prefix_and_counts_the_rest() {
         let buf = CapturedBytes::new(4);
         buf.append(b"abcd");
-        assert_eq!(buf.peek(), b"abcd");
+        assert_eq!(buf.peek().bytes, b"abcd");
         buf.append(b"ef");
         buf.append(b"gh");
-        assert_eq!(buf.peek(), b"abcd", "a peek drains nothing");
+        assert_eq!(buf.peek().bytes, b"abcd", "a peek drains nothing");
         let cut = buf.take();
         assert_eq!(
             cut,

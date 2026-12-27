@@ -2,7 +2,7 @@
 
 use crate::data::Str;
 use crate::error::Error;
-use crate::fact::{EvalFailure, Io, Reason, WorkerId};
+use crate::fact::{EvalFailure, Reason, WorkerId};
 use crate::io::{ByteBuffer, Retained, Streams};
 use crate::process::{CancelCause, ScopeNode, note_ending};
 use crate::shell::runtime::{Done, End, UNREPORTED, Value, View};
@@ -243,9 +243,9 @@ impl HandleInner {
     /// Coherent snapshot for `poll`: locks state first, peeks stdout/stderr
     /// buffers only while `Running` (respecting `state -> buffers`), clones
     /// `Ready` once, and copies no bytes for `Stopping` or `Consumed`.
-    pub(crate) fn snapshot_io(&self) -> Snapshot<CompletedHandle, Io> {
+    pub(crate) fn snapshot_io(&self) -> Snapshot<CompletedHandle, Streams<Retained>> {
         self.project(
-            || self.0.buffers.as_ref().map(|buf| buf.peek().into()),
+            || self.0.buffers.as_ref().map(|buf| buf.peek()),
             CompletedHandle::clone,
         )
     }
@@ -390,8 +390,8 @@ mod tests {
         let Sample::Running(io) = handle.snapshot_io().state else {
             panic!("a running handle lends its buffers");
         };
-        assert_eq!(io.stdout.as_slice(), b"stdout-bytes");
-        assert_eq!(io.stderr.as_slice(), b"stderr-bytes");
+        assert_eq!(io.stdout.bytes, b"stdout-bytes");
+        assert_eq!(io.stderr.bytes, b"stderr-bytes");
 
         let stamp = permit.finish(End::Ok(Value::int(99)), Done::Ok(()));
         assert!(out.take().bytes.is_empty() && err.take().bytes.is_empty());
