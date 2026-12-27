@@ -95,6 +95,13 @@ fn a_helper_hears_that_nothing_is_shared_only_if_it_was_told_of_a_folder() {
     assert_eq!(told(&later), [""; 0]);
     answered(&mut root, "five");
     assert_eq!(told(&root), ["shared", "none"]);
+    let mut opened = human_child(&mut root, Memory::Amnemon, None).unwrap();
+    answered(&mut opened, "six");
+    assert_eq!(
+        told(&opened),
+        ["none"],
+        "a person may ask it to work in one"
+    );
 }
 
 #[test]
