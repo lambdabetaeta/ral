@@ -84,7 +84,7 @@ fn turn(sb: &mut Scrollback, log: &mut Stream) {
     let _ = log.land(sb, Record::Forensic(turn));
 }
 
-/// One of each kind of block the seam rule tells apart, and changes behind the
+/// One of each kind of block the collapse rule tells apart, and changes behind the
 /// tail.
 fn append(sb: &mut Scrollback, log: &mut Stream, seed: &mut u64, calls: &mut Vec<Seq>) {
     let i = random(seed, 100);

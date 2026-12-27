@@ -21,7 +21,7 @@ fn written(agent: &Agent) -> u64 {
 }
 
 fn last_rows(agent: &Agent) -> Vec<Record> {
-    let commit = commits(agent.seam()).pop().expect("a line");
+    let commit = commits(agent.emitter()).pop().expect("a line");
     commit.records().iter().map(|r| r.value().clone()).collect()
 }
 
@@ -153,10 +153,10 @@ fn a_number_outlives_a_rewind_and_a_clear() {
 #[test]
 fn a_failed_run_answers_as_failed_after_its_owners_are_gone() {
     let agent = Agent::for_test("system").unwrap();
-    let (address, seam) = (agent.address().clone(), agent.seam().clone());
+    let (address, emitter) = (agent.address().clone(), agent.emitter().clone());
     drop(agent);
     assert!(matches!(address.say("late"), Err(Declined::Ended(_))));
-    drop(seam.fail(std::io::Error::other("injected")));
+    drop(emitter.fail(std::io::Error::other("injected")));
     let command = Deed::Command(Command::Rewrite(crate::bus::Rewrite::Clear));
     for deed in [post(), command, Deed::Recall, Deed::Stop(1.into())] {
         assert!(matches!(address.act(deed), Err(Declined::Failed(_))));

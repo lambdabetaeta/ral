@@ -73,9 +73,9 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
     let mut helper = parent.fresh_child_named("helper").unwrap();
     take_task(&mut helper.mailbox);
     let (actor, child) = (parent.address().clone(), helper.address().clone());
-    let seam = helper.seam().clone();
+    let emitter = helper.emitter().clone();
     let (sent, sending) = mpsc::channel();
-    parent.seam().before_sync(move || {
+    parent.emitter().before_sync(move || {
         let paid = child.inspect(|view| view.status_at().unwrap().0).unwrap();
         let (author, authored) = mpsc::channel();
         let (from, to) = (actor.clone(), child.clone());
@@ -96,7 +96,7 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
         };
         assert_eq!(lines(child.queued_posts()), [paid + 1]);
         assert_eq!(lines(actor.queued_posts()), [paid]);
-        assert!(owes(&child) && !seam.is_synced());
+        assert!(owes(&child) && !emitter.is_synced());
         Ok(())
     });
     let reply = Status::Replied(ral_core::data::FOValue::Unit);

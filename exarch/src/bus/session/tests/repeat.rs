@@ -40,7 +40,7 @@ fn book(log: &AgentLog, label: &str, cron: bool, origin: ScheduleOrigin) -> u64 
             origin,
         },
     };
-    log.seam()
+    log.emitter()
         .run()
         .write_rows(log.id(), rows_of(NonEmpty::one(booking), []), None)
         .unwrap()
@@ -101,7 +101,7 @@ fn lose(outcomes: &mut BTreeMap<AgentId, Outcome>, helper: AgentId, below: &[Age
 }
 
 fn take_task(helper: &AgentLog) {
-    let run = helper.seam().run();
+    let run = helper.emitter().run();
     let task = run.control(helper.id()).mail().pending().next().unwrap().0;
     let taken = NonEmpty {
         first: LocalControl::Taken {
@@ -183,7 +183,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     let _ = book(&root, "spent reset", false, ScheduleOrigin::ProviderReset);
     let _ = book(&root, "armed reset", false, ScheduleOrigin::ProviderReset);
     let cron = book(&root, "cron", true, ScheduleOrigin::Agent);
-    let run = root.seam().run();
+    let run = root.emitter().run();
     drop(fire(
         run,
         root_id,
@@ -207,7 +207,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     };
     drop(
         child
-            .seam()
+            .emitter()
             .emit(Forensic::UsageDelta {
                 usage,
                 generation: None,

@@ -103,7 +103,7 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
             && matches!(slice.records().first.value(),
                 Record::Control(Control::Posted(post)) if post.sender == Sender::Surface)
     };
-    assert!(crate::bus::commits(owner.seam()).iter().any(done));
+    assert!(crate::bus::commits(owner.emitter()).iter().any(done));
     engine
         .end(&SessionScope::default())
         .expect("the reaper certifies retirement");

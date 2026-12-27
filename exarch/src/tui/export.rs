@@ -20,7 +20,7 @@ struct Plain {
 impl Plain {
     fn block(&mut self, block: &Block<Face>, agent: AgentSlot) -> io::Result<()> {
         let Drawn { rows, stance, .. } = block.slot().log_rows(block.kind(), agent);
-        for row in self.above.seam(stance, &rows) {
+        for row in self.above.collapse(stance, &rows) {
             for span in &row.clone().into_line().spans {
                 self.out.write_all(span.content.as_bytes())?;
             }

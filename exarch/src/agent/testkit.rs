@@ -139,7 +139,7 @@ pub(crate) struct TestAgent {
 }
 
 impl TestAgent {
-    pub(crate) fn seam(&self) -> crate::bus::Emitter {
+    pub(crate) fn emitter(&self) -> crate::bus::Emitter {
         self.fleet.log.emitter(self.id())
     }
 }
@@ -460,8 +460,8 @@ pub(crate) fn observe(agent: &Agent) -> FleetBus {
 
 /// Attach another directly driven log to its fleet.
 pub(crate) fn attach(agent: &Agent) {
-    if agent.seam().admit().is_err() {
-        agent.seam().attach().expect("test owner attaches");
+    if agent.emitter().admit().is_err() {
+        agent.emitter().attach().expect("test owner attaches");
     }
 }
 

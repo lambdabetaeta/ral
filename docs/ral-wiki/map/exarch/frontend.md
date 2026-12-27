@@ -1,7 +1,7 @@
 ---
 generated_at_commit: 3a45d62fd7f5d249619295817949ef2bfdf856d3
 generated_at_date: 2026-12-26
-covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
+covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/emitter/, exarch/src/bus/post.rs, exarch/src/bus/publisher.rs, exarch/src/bus/run.rs, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
@@ -10,17 +10,17 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, ex
 
 ## Bus
 
-The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-seam-one-log|one-seam-one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
+The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-log|one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]) and their names, the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, desk, cut}` and `Run::{certify, attach, record, reach, with_admission, address, named, survey, cut_open, exit_run}`.
 - `bus/act.rs`: the judge of a window's acts, `Asked`, `Deed` and `Declined`, reached through `Port::act`.
-- `bus/seam.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
+- `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
-- `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.
+- `bus/publisher.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.
 - `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentOutcome`, `Source` and `ScheduleId`.
 
 ## Record

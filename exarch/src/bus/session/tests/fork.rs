@@ -52,7 +52,7 @@ fn a_mnemon_child_reads_an_ancestors_gisted_turns_and_mints_ids_above_it() {
 
     let selected = Selected::for_test("child-model");
     let mut child = fork_selected(&parent, AgentId::new(1), selected.clone());
-    let lines = commits(child.seam());
+    let lines = commits(child.emitter());
     let [head] = lines.as_slice() else {
         panic!("an inherited opening is one line");
     };
@@ -247,7 +247,7 @@ fn a_birth_line_does_not_grow_with_the_parents_turns() {
             complete_round(&mut parent, "prompt", "answer");
         }
         let child = mnemon(&parent, AgentId::new(1));
-        let bytes = commits(child.seam())[0].records().first.locus().bytes();
+        let bytes = commits(child.emitter())[0].records().first.locus().bytes();
         bytes.end - bytes.start
     };
     assert_eq!(size(1), size(30));

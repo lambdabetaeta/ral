@@ -59,7 +59,7 @@ impl Agent {
             .launch
             .factory
             .lost(&EngineLost::running(cause, self.run_dir()));
-        self.seam().emit_or_end(Forensic::EngineDisconnected {
+        self.emitter().emit_or_end(Forensic::EngineDisconnected {
             cause: cause.clone(),
         });
     }
@@ -87,7 +87,7 @@ impl Agent {
             );
         }
         if self.address().is_live() {
-            self.seam().emit_or_end(Forensic::TeardownFailed {
+            self.emitter().emit_or_end(Forensic::TeardownFailed {
                 failure: failure.clone(),
             });
         }
@@ -134,7 +134,7 @@ impl Agent {
     ) -> Result<(), String> {
         self.end_live(loss, within)?;
         self.note_engine(&fresh)
-            .and_then(|()| self.seam().admit())
+            .and_then(|()| self.emitter().admit())
             .map_err(|why| why.to_string())?;
         fresh.install(self.address(), generation);
         self.body.gauges.reset_engine_local();

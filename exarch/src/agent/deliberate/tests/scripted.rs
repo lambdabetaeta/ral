@@ -485,7 +485,7 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
     let script = Script::new()
         .then(Reply::tool_calls(calls.collect()))
         .then(Reply::text("done"));
-    let before = session.seam().sync_count();
+    let before = session.emitter().sync_count();
     let feed = observe(&session);
     let Drive {
         outcome,
@@ -493,7 +493,11 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
         transients,
     } = drive(&mut session, &feed, "answer without shell", script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    assert_eq!(session.seam().sync_count() - before, 2, "one per request");
+    assert_eq!(
+        session.emitter().sync_count() - before,
+        2,
+        "one per request"
+    );
     let evaluating = |t: &Transient| matches!(t, Transient::State(AgentState::Evaluating));
     assert!(!transients.iter().any(evaluating));
     assert_eq!(dispatched(&facts), [] as [&str; 0]);

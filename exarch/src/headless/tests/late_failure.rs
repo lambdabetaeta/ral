@@ -7,7 +7,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let root = frontend_root(Script::new(), true);
         let root_id = root.id();
-        let recorder = root.seam().clone();
+        let recorder = root.emitter().clone();
         let seed = stage(&root, "please work");
         recorder.fail_after(0);
         let host = testkit::host(root);
@@ -32,7 +32,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
 #[test]
 fn a_late_recording_fault_keeps_the_already_published_report() {
     let root = frontend_root(reply_script("42"), true);
-    let recorder = root.seam().clone();
+    let recorder = root.emitter().clone();
     let address = root.address().clone();
     let id = root.id();
     let seed = stage(&root, "finish first");
@@ -84,7 +84,7 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     set_provider(&mut root, replying(&["42"]));
     testkit::dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = root.fresh_child_named("helper").unwrap();
-    let recorder = child.seam().clone();
+    let recorder = child.emitter().clone();
     let setup = child.ral(
         &child.mailbox.home().child(),
         "let h = spawn \"held\" { headless-held-worker }",

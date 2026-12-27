@@ -8,7 +8,7 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 
 **`shell/exec/` is the command, pipeline and redirect machinery the machine dispatches into; this page points at its files.** Running an external is ral's one effect operation ([[design/exec|exec]]); a pipeline is a positional pipe ([[design/pipelines|pipelines]]); the flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/exec-judgment|exec-judgment]] and [[internals/pipeline-execution|pipeline-execution]].
 
-## The seam with the machine
+## Calls between exec and the machine
 
 - Down: the [[map/core/evaluator|machine]] enters at `Resolution::of`, `Command::run`, `RedirectState` (held by `Frame::Redirect`) and `pipeline::run`.
 - Up: a ral-written stage runs on a thread that re-enters the machine through `pipeline::StageEval`, the one function (`machine::evaluate`) the machine passes to `pipeline::run` ([[decisions/260610_evaluator-runtime-split|evaluator-runtime-split]]).

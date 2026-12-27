@@ -685,7 +685,7 @@ mod tests {
     fn mailbox() -> (AgentMailbox, AgentLog) {
         let id = AgentId::new(0);
         let log = AgentLog::for_test(id, "test-model").unwrap();
-        let journal = log.seam().clone();
+        let journal = log.emitter().clone();
         let answers = Answers::Human { returns: false };
         let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), answers);
         let mailbox = AgentMailbox::new(who, journal.run().clone());
@@ -1226,7 +1226,7 @@ mod tests {
 
     /// Physical lines: a line may show its agent no rows.
     fn commit_count(log: &AgentLog) -> u64 {
-        log.seam().run().written().unwrap().commit
+        log.emitter().run().written().unwrap().commit
     }
 
     #[test]

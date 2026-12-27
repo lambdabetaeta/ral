@@ -183,8 +183,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             row.ghost();
         }
     }
-    // The screen flatten — one of the two seams where a margin rejoins its
-    // content, the other being the export.
+    // As in export, rejoin each row's margin and content.
     let lines: Vec<Line<'static>> = rows.into_iter().map(Row::into_line).collect();
 
     app.prompt_state.style_prompt(app.is_steerable());

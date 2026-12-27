@@ -21,7 +21,7 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     assert!(matches!(rx.try_recv().unwrap(), Signal::Born(..)));
     let dir = session.run_dir();
     let before = dir.read(RECORD).unwrap();
-    let recorder = session.seam();
+    let recorder = session.emitter();
     recorder.fail_after(0);
     recorder
         .emit(crate::record::Display::Thinking {
@@ -49,7 +49,7 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
 
 fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     let post = session.address().act(Deed::Command(command)).unwrap();
-    let recorder = session.seam();
+    let recorder = session.emitter();
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
@@ -68,8 +68,8 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
         .is_none()
     );
     drop(hand);
-    let synced = session.seam().sync_count() - before;
-    let tail = crate::bus::commits_after(session.seam(), Some(posted));
+    let synced = session.emitter().sync_count() - before;
+    let tail = crate::bus::commits_after(session.emitter(), Some(posted));
     (post, synced, tail)
 }
 
@@ -85,7 +85,7 @@ fn clear_and_close_commit_each_take_with_its_effect() {
         .unwrap();
     let id = handle.id();
     let _fleet = session.fleet.clone();
-    let recorder = session.seam().clone();
+    let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let feed = testkit::observe(&session);
     let rx = feed.rx();
@@ -143,7 +143,7 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
     handle
         .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
         .unwrap();
-    let recorder = session.seam().clone();
+    let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let feed = testkit::observe(&session);
     drop(feed.rx().drain_pending());
@@ -325,7 +325,7 @@ fn a_drained_hatch_leaves_the_hand_with_its_post() {
         (Mnemon, Some("named")),
     ] {
         let mut session = Agent::for_test("system").unwrap();
-        let recorder = session.seam().clone();
+        let recorder = session.emitter().clone();
         let before = recorder.run().written().unwrap();
         let run = recorder.run();
         let newborn = run.allocate().unwrap().get() + 1;

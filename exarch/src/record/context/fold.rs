@@ -174,7 +174,7 @@ impl Context {
                 return format!("record {n} has invalid tool call ids: {}", cause.describe());
             }
             format!(
-                "record {n} is foreign protocol data, not a seam that quiesce can repair; was record.jsonl hand-edited or written by an incompatible exarch?"
+                "record {n} is foreign protocol data, not a gap that quiesce can repair; was record.jsonl hand-edited or written by an incompatible exarch?"
             )
         })?;
         match joins(protocol) {

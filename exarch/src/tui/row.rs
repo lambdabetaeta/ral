@@ -5,9 +5,8 @@
 //! copy, drag-selection, hover, the log — reads `content` or `gutter` by name,
 //! so no amount of span coalescing or restyling can smuggle chrome into a
 //! clipboard.  Rail marks are set in one place — `Block::railed`, through
-//! [`Row::rail`] — and rows are flattened by [`Row::into_line`] at exactly two
-//! seams: the screen in [`super::render`] and the export in
-//! `super::export`.
+//! [`Row::rail`] — and [`Row::into_line`] flattens rows only in
+//! [`super::render`] and `super::export`.
 
 use super::palette::{GHOST, RAIL_W, content_w};
 use super::text::{self, is_blank};

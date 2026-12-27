@@ -241,7 +241,7 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     let dir = tmp("resume-agent");
     let mut root = founded(&dir, "resume-agent");
     close_exchange(&mut root, "before the crash", "saved answer");
-    root.seam().certify().unwrap();
+    root.emitter().certify().unwrap();
     let before = root.rendered_messages();
     let card = pin(&root, "tasks");
     let bytes = dir.read(RECORD).unwrap().len() as u64;
@@ -316,7 +316,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     let ids = [parent.id(), child.id(), grandchild.id()];
     let address = parent.address().clone();
     let prefix = dir.read(RECORD).unwrap();
-    let syncs = parent.seam().sync_count();
+    let syncs = parent.emitter().sync_count();
     let poison = || {
         grandchild
             .address()
@@ -331,7 +331,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     ));
     assert!(!address.is_live());
     assert!(address.home().is_cancelled());
-    assert_eq!(parent.seam().sync_count(), syncs);
+    assert_eq!(parent.emitter().sync_count(), syncs);
     drop((grandchild, child, parent));
     assert_eq!(dir.read(RECORD).unwrap(), prefix);
 

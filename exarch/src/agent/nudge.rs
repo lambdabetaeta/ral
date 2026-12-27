@@ -147,7 +147,7 @@ impl Nudges {
         if !self.steers {
             return None;
         }
-        log.seam().emit_or_end(Forensic::Nudge {
+        log.emitter().emit_or_end(Forensic::Nudge {
             cause: reminder.cause(),
             spent: None,
         });
@@ -191,7 +191,7 @@ impl Nudges {
         if left {
             self.used += 1;
         } else {
-            log.seam().emit_or_end(Forensic::Error {
+            log.emitter().emit_or_end(Forensic::Error {
                 text: format!(
                     "the agent stopped: {} answers in a row ran nothing (the last: {cause}). \
                      A message sets it to work again",
@@ -206,7 +206,7 @@ impl Nudges {
         if !self.spend(&cause, log) {
             return None;
         }
-        log.seam().emit_or_end(Forensic::Nudge {
+        log.emitter().emit_or_end(Forensic::Nudge {
             cause,
             spent: Some(Spent {
                 used: self.used,
@@ -229,7 +229,7 @@ impl Nudges {
         match &facts.pinned {
             Some(pinned) if self.pinned_told.as_ref() != Some(pinned) => {
                 self.pinned_told = Some(pinned.clone());
-                log.seam().emit_or_end(Forensic::Nudge {
+                log.emitter().emit_or_end(Forensic::Nudge {
                     cause: "pinned-state reminder".into(),
                     spent: None,
                 });
@@ -256,7 +256,7 @@ pub(crate) fn ask_for_gists(
     outline: Option<&Outline>,
     log: &AgentLog,
 ) -> NonEmpty<LocalTranscript> {
-    log.seam().emit_or_end(Forensic::Nudge {
+    log.emitter().emit_or_end(Forensic::Nudge {
         cause: "context pressure".into(),
         spent: None,
     });

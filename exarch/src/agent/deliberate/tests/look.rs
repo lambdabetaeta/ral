@@ -101,7 +101,7 @@ fn a_resume_sends_the_bytes_the_live_session_did() {
     let mut session = Agent::for_test("system").unwrap();
     let drawn = drawn();
     batch(&mut session, &[&drawn.look]);
-    session.seam().certify().unwrap();
+    session.emitter().certify().unwrap();
     let context = session.body.log.context();
     let dir = context.run_dir();
     let file = dir.open_update(crate::record::RECORD).unwrap();

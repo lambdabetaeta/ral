@@ -17,7 +17,10 @@ fn raw_append(dir: &OwnDir, bytes: &[u8]) {
 
 fn control_line(log: &AgentLog, control: LocalControl) -> Commit {
     let rows = rows_of(NonEmpty::one(control), []);
-    log.seam().run().write_rows(log.id(), rows, None).unwrap()
+    log.emitter()
+        .run()
+        .write_rows(log.id(), rows, None)
+        .unwrap()
 }
 
 fn stage_prompt(run: &Arc<Run>, id: AgentId, text: &str) -> PostId {
@@ -89,7 +92,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         let refused = log.record_line(NonEmpty::one(last.clone().into()));
         assert!(matches!(refused, Err(Unavailable::Ended)), "{case}");
         assert_eq!(dir.read(RECORD).unwrap(), before, "{case}");
-        let fault = log.seam().fault().expect("the refusal cuts the root");
+        let fault = log.emitter().fault().expect("the refusal cuts the root");
         assert!(matches!(fault.cause(), Cause::Refused(_)), "{case}");
 
         let line = Line::Local {
@@ -178,7 +181,7 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
 #[test]
 fn admission_refuses_two_roots_headless_and_one_name_twice() {
     let root = fresh_root();
-    let run = root.seam().run();
+    let run = root.emitter().run();
     let new = LocalControl::Posted(LocalPost {
         sender: LocalSender::Command(Verb::New { name: None }),
         text: "/new".into(),
@@ -213,7 +216,7 @@ fn admission_refuses_two_roots_headless_and_one_name_twice() {
 #[test]
 fn a_staged_prompt_is_reused_or_imported_once() {
     let root = fresh_root();
-    let first = stage_prompt(root.seam().run(), root.id(), "old prompt");
+    let first = stage_prompt(root.emitter().run(), root.id(), "old prompt");
     let dir = root.context().run_dir();
     let (run, _, seeds) = recover(dir, &options(Some((SeedKind::Prompt, "old prompt".into()))));
     assert_eq!(seeds, [(root.id(), first)]);
@@ -309,7 +312,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let dir = root.context().run_dir();
     let (actor, helper) = (root.id(), child.id());
     let slices = root
-        .seam()
+        .emitter()
         .run()
         .write_built(actor, None, crate::app::now_unix_ms(), |pre| {
             Ok(pre.dismiss(actor, helper, vec![usage_row()]))
@@ -372,7 +375,7 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
             context_window: 100,
         },
     ));
-    let state = log.seam().run().control(log.id());
+    let state = log.emitter().run().control(log.id());
     for text in ["same", "changed", "changed"] {
         let (run, _, _) = recover_with(&dir, &options(None), |outcomes| {
             let prepared = Outcome::Ready {
@@ -704,7 +707,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     });
     live.local(root, posted(LocalSender::Human));
     live.log(root, |log| {
-        drop(log.seam().emit(usage_row()).unwrap());
+        drop(log.emitter().emit(usage_row()).unwrap());
     });
 
     for helper in [h1, h2, h3, h4, h5, h6] {

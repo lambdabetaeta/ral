@@ -47,13 +47,13 @@ fn a_duplicate_booking_or_an_absent_removal_writes_only_its_row() {
             ),
             (remove_req("absent"), EnquiryAction::Unschedule, None),
         ] {
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             let (before, syncs) = (commits(recorder).len(), recorder.sync_count());
             let answer = enquiries.ask(request);
             let refusal = refusal.map(|cause| Reason::host(&ExarchFailure::Schedule(cause)));
             assert_eq!(answer.err().map(|error| error.reason), refusal);
             assert_eq!(enquiries.audit(), audit);
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             assert_eq!(recorder.sync_count(), syncs);
             let lines = commits(recorder);
             let [row] = &lines[before..] else {
@@ -79,12 +79,12 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             let refusal = Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Reserved(
                 expected_label.into(),
             )));
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             let start = commits(recorder).len();
             let syncs = recorder.sync_count();
             let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.reason, refusal);
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             let lines = commits(recorder);
             let [row] = &lines[start..] else {
                 panic!("a reserved operation must write just its refusal row");
@@ -162,13 +162,13 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             };
             let dir = enquiries.fleet.launch.run_dir().clone();
             let before = dir.read(crate::record::RECORD).unwrap();
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             let syncs = recorder.sync_count();
             recorder.before_sync(|| Err(std::io::Error::other("schedule S3 failure")));
 
             let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.reason, recording_failure(enquiries));
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             assert_eq!(recorder.sync_count(), syncs + 1);
             let line = one_appended_line(&dir, &before);
             assert!(matches!(line.as_slice(), [

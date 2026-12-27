@@ -418,7 +418,7 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
 fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
     let root = frontend_root(Script::new(), true);
     let root_id = root.id();
-    let recorder = root.seam().clone();
+    let recorder = root.emitter().clone();
     let text = "settled".into();
     let settled = recorder.emit(Display::Thinking { text }).unwrap();
     let line = settled.locus().seq().commit();

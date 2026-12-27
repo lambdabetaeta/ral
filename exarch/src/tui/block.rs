@@ -255,9 +255,7 @@ fn deliberation(
     let chars = saturate(stretches().map(|t| t.chars().count()).sum());
     let mut ls = line::thinking_header(chars, thinking_lines(burst, open), answer_chars);
     if at >= Detail::Full {
-        // One deliberation, one document: the stretches are joined as
-        // paragraphs, so the seam between two of them reads as a break and
-        // not as a wrap.
+        // Join deliberation stretches with paragraph breaks, not wraps.
         let text = stretches()
             .filter(|t| !t.is_empty())
             .map(str::trim_end)
@@ -368,10 +366,10 @@ pub(super) enum Above {
 }
 
 impl Above {
-    /// The transcript's one seam rule, read by the screen, the live tail and
+    /// The transcript's collapse rule, read by the screen, the live tail and
     /// the export alike: a block's opening blanks collapse against a blank row,
     /// and an event's or a one-line card's against work too.
-    pub(super) fn seam(self, stance: Stance, rows: &[Row]) -> &[Row] {
+    pub(super) fn collapse(self, stance: Stance, rows: &[Row]) -> &[Row] {
         let joins = matches!(stance, Stance::Event | Stance::Line);
         if self == Self::Blank || joins && self == Self::Work {
             &rows[rows.iter().take_while(|r| r.is_blank()).count()..]
@@ -380,8 +378,8 @@ impl Above {
         }
     }
 
-    /// What a block of `stance` leaves below it, whatever the seam took from
-    /// `rows`; `None` if it has none.
+    /// What a block of `stance` leaves below it, regardless of collapsed
+    /// leading rows; `None` if it has no rows.
     pub(super) fn foot(stance: Stance, rows: &[Row]) -> Option<Self> {
         rows.last().map(|last| match stance {
             _ if last.is_blank() => Self::Blank,
@@ -575,11 +573,11 @@ impl Face {
                     agent,
                     group::aggregate_magnitude(&calls),
                 );
-                // The two parts meet under the one seam rule, so the run's
+                // The two parts meet under the collapse rule, so the run's
                 // leading blank never doubles the deliberation's.
                 let run = Row::rail(body, Some(glyph));
                 let above = Above::foot(Stance::Apart, &rows).unwrap_or(Above::Other);
-                rows.extend_from_slice(above.seam(Stance::Apart, &run));
+                rows.extend_from_slice(above.collapse(Stance::Apart, &run));
             }
             return (rows, split);
         }

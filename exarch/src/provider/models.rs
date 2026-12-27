@@ -1,4 +1,4 @@
-//! Live model lists, cached with a TTL, behind a network seam.
+//! Live model lists fetched through [`ModelSource`] and cached with a TTL.
 //!
 //! An account's model list is that account's to know: a key and a Grok sign-in
 //! list from their service's address ([`native`]), the `ChatGPT` and Codex
@@ -85,8 +85,8 @@ fn names_model(listed: &[Listed], model: &str) -> bool {
     listed.iter().any(|m| m.id == model)
 }
 
-/// The seam every fetch of an account's model list goes through: live against
-/// the services' REST APIs, an in-memory fake in tests.
+/// Fetches an account's model list: from REST APIs in production, from
+/// memory in tests.
 pub trait ModelSource {
     /// `account`'s full model list.
     ///

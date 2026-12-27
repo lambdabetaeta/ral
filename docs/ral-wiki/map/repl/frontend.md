@@ -6,7 +6,7 @@ covers_paths: [ral/src/repl/frontend.rs, ral/src/repl/frontend/, ral/src/engine/
 
 # Map: repl / frontend
 
-**`Frontend::read` is the one seam between the [[map/repl/loop|session]] and the line editor; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.** The line editor reaches the engine only through the transport it holds, never a `Shell`.
+**The [[map/repl/loop|session]] reads from the line editor only through `Frontend::read`; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.** The line editor reaches the engine only through the transport it holds, never a `Shell`.
 
 - `frontend.rs` — the `Frontend` trait, one method `read(&mut self, prompt, interrupted)`, the `Read` it answers (`Line`, `Again`, `End(status)`), and `failed`, what a failed read comes to: a terminal that has gone (`EIO`) ends the session with 143. A frontend owns keybinding dispatch and the screen; the session sees neither.
 - `frontend/minimal.rs` — `MinimalFrontend`: the terminal's line mode, a pipe or a file, with no raw mode and no plugin features; the one frontend that folds continuation lines (`joined`). On Unix `Lines` waits in `select` for stdin or a pipe that `forward_ambient` writes, and reads a byte at a time, since the next command owns every byte after the line.

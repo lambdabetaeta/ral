@@ -6,7 +6,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 # The context is one tree folded from the record
 
-**The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold, and requests are rendered from what the last fold shows.** The argument is [[design/context|context]]; the seam that appends the records is [[internals/session-record|session-record]].
+**The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold, and requests are rendered from what the last fold shows.** The argument is [[design/context|context]]; for how records are appended, see [[internals/session-record|session-record]].
 
 ## 1. Records build the tree
 

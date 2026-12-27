@@ -45,7 +45,7 @@ pub(super) fn take_front(
         Command::Model(pick) => {
             let Pick { choice, tuning } = pick;
             let policy = &fleet.launch.policy;
-            let writer = body.log.seam().clone();
+            let writer = body.log.emitter().clone();
             let admit: crate::provider::Admission =
                 Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
             match policy
@@ -55,7 +55,7 @@ pub(super) fn take_front(
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());
                     if take(hand, &mut body.log, then, Vec::new())? {
-                        body.log.seam().certify()?;
+                        body.log.emitter().certify()?;
                         body.client = client;
                     }
                 }

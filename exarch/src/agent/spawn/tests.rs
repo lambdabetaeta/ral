@@ -86,7 +86,7 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
         ],
     );
     let engine = Arc::clone(child.engine().identity());
-    let recorder = child.seam().clone();
+    let recorder = child.emitter().clone();
     let helper = launch_child(&mut parent, child, None);
     let dispatched = || {
         let commits = commits_after(&recorder, None);
@@ -125,7 +125,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     let working = || grandchild.inspect(|view| view.mail().job()).unwrap();
     eventually(WAIT, working).expect("the grandchild starts work");
     panic_on_run(&child);
-    let recorder = child.seam().clone();
+    let recorder = child.emitter().clone();
     let helper = launch_child(&mut parent, child, None);
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
     assert!(!grandchild.is_live());
@@ -220,7 +220,7 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     assert_eq!(reason, Cause::Ended);
     assert!(parent.fleet.log.name("helper").is_ok());
     let closed = parent.fleet.log.closed_at(helper.id()).unwrap();
-    parent.seam().assert_synced_through(closed);
+    parent.emitter().assert_synced_through(closed);
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
     assert_eq!(next_join(&mut parent), helper.id());
     let (_, id, outcome) = next_report(&mut parent);
@@ -238,7 +238,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
         let agent = trunk(false);
         let id = agent.id();
         let feed = observe(&agent);
-        let recorder = agent.seam();
+        let recorder = agent.emitter();
         let text = "uncertified suffix".into();
         if at_rest {
             let _ = recorder.emit(Forensic::SystemNote { text }).unwrap();
@@ -265,7 +265,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
 fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() {
     let agent = trunk(false);
     let feed = observe(&agent);
-    let recorder = agent.seam().clone();
+    let recorder = agent.emitter().clone();
     let id = agent.id();
     let post = agent
         .address()
@@ -308,7 +308,7 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
 fn dropping_an_open_owner_neither_closes_nor_flushes_its_dirty_tail() {
     let agent = trunk(false);
     let (fleet, address, id) = (agent.fleet.clone(), agent.address().clone(), agent.id());
-    let recorder = agent.seam().clone();
+    let recorder = agent.emitter().clone();
     let text = "unsynced".into();
     let _ = recorder.emit(Forensic::SystemNote { text }).unwrap();
     let state = || {
@@ -333,7 +333,7 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
     let id = child.id();
     let engine = Arc::clone(child.engine().identity());
     let feed = observe(&parent);
-    let recorder = parent.seam();
+    let recorder = parent.emitter();
     let text = "pending flush".into();
     let _ = recorder.emit(Forensic::SystemNote { text }).unwrap();
     let prefix = parent.run_dir().read(RECORD).unwrap();
@@ -368,7 +368,7 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
 fn a_panicking_root_cuts_without_certifying_its_error_row() {
     let agent = trunk(false);
     panic_on_run(&agent);
-    let recorder = agent.seam().clone();
+    let recorder = agent.emitter().clone();
     let before = recorder.certified();
     let host = host(agent);
     let (_, reason, failures) = until_died(host.feed(), host.children()[0]);
@@ -408,10 +408,10 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     let helper = launch_child(&mut parent, child, None);
     held.wait_entered();
     let prefix = parent.run_dir().read(RECORD).unwrap();
-    let paid = parent.seam().sync_count();
+    let paid = parent.emitter().sync_count();
     let poison = || helper.inspect(|_| panic!("panic under the run lock"));
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
-    let fault = parent.seam().fault().expect("the panic ended the run");
+    let fault = parent.emitter().fault().expect("the panic ended the run");
     let expected = fault.to_string();
     assert!(matches!(
         fault.cause(),
@@ -430,7 +430,7 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     );
     assert!(matches!(next(&mut parent), Next::Ended));
     assert_eq!(parent.run_dir().read(RECORD).unwrap(), prefix);
-    assert_eq!(parent.seam().sync_count(), paid);
+    assert_eq!(parent.emitter().sync_count(), paid);
     let dir = parent.run_dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
     assert_eq!(

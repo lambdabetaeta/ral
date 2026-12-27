@@ -44,7 +44,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         ["certified", "uncertified"].map(|id| writing(id, &dir.path().join(id)));
     open_tool_batch(&mut session, vec![certified.clone(), uncertified.clone()]);
     let feed = observe(&session);
-    let recorder = session.seam().clone();
+    let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let sync_then = |name: &'static str, result: std::io::Result<()>| {
         let observing = ral_core::own::OwnDir::clone(&dir);
@@ -96,10 +96,10 @@ fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
     let dir = tmp("sealed-dispatch");
     let call = writing("cut-dispatch", &dir.path().join("effect"));
     open_tool_batch(&mut session, vec![call.clone()]);
-    let seam = session.seam().clone();
+    let emitter = session.emitter().clone();
     let run = session.fleet.log.clone();
     let root = session.id();
-    seam.before_sync(move || {
+    emitter.before_sync(move || {
         run.exit_root(root, Cause::Cancelled);
         Ok(())
     });
@@ -107,10 +107,10 @@ fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
         dispatch(&mut session, call),
         Err(Uncommitted::Unavailable(Unavailable::Ended))
     ));
-    let last = crate::bus::commits(&seam).pop().unwrap();
+    let last = crate::bus::commits(&emitter).pop().unwrap();
     assert!(last.values().iter().any(|row| matches!(row,
         Record::Transcript(Transcript::ToolDispatched { id }) if id == "cut-dispatch")));
-    seam.assert_synced_through(last.number());
+    emitter.assert_synced_through(last.number());
     assert!(dir.stat("effect").is_none());
 }
 

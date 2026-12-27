@@ -85,7 +85,7 @@ impl Port {
         self.run.certify(line)
     }
 
-    /// This run's spend, metered at the seam.
+    /// This run's spend, metered on append.
     pub fn usage(&self) -> Usage {
         self.run.publisher().meter().total()
     }

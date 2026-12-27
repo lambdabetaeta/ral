@@ -1,7 +1,7 @@
 //! One agent's operations on itself and on what it spawned: each locks once.
 
+use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
 use super::{AgentAddress, AgentMailbox, Command, Extra};
 use crate::card::Card;

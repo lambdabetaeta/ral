@@ -6,7 +6,7 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 
 # Map: core (ral-core)
 
-**`core/` is the `ral-core` crate, the language engine that `ral` and [[map/exarch|exarch]] embed; this hub names its crate-root seams and links one map page per subsystem.** Its top-level modules partition into ten ordered `STRATA` strictly below the runtime knot, and `process` names no `authority` path ([[invariants/core-is-layered|core-is-layered]]); core names no host builtin, `$EXARCH_` variable, or host failure taxonomy ([[invariants/core-names-no-host|core-names-no-host]]). An item is `pub` only where an outside crate names it, and tests reach internals through the feature-gated `core::test_access` ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
+**`core/` is the `ral-core` crate, the language engine that `ral` and [[map/exarch|exarch]] embed; this hub names its crate-root interfaces and links one map page per subsystem.** Its top-level modules partition into ten ordered `STRATA` strictly below the runtime knot, and `process` names no `authority` path ([[invariants/core-is-layered|core-is-layered]]); core names no host builtin, `$EXARCH_` variable, or host failure taxonomy ([[invariants/core-names-no-host|core-names-no-host]]). An item is `pub` only where an outside crate names it, and tests reach internals through the feature-gated `core::test_access` ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
 
 ## Strata (bottom to top)
 
@@ -15,7 +15,7 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 - `3 Apart`: `external_editor`, `ir`, `protocol` — `4 Apart`: `elaborator`, `typecheck` — `5 Apart`: `compile`.
 - `6 Knot(runtime)`: `builtin`, `marshal`, `shell` — `7 Apart`: `engine` — `8 Apart`: `carrier` — `9 Apart`: `invocation`, `lib`.
 
-## Crate-root seams
+## Crate-root interfaces
 
 - `compile.rs` — `compile_and_typecheck` (parse, elaborate, typecheck to a `Toplevel`, or a `CompileError`, converting `elaborator::Refusal<UseRefusal>`) and `on_compile_stack`, which runs every recursive term walk on a large stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 - `shell/boot.rs` — `HostSurface`, `boot_runtime`, `boot_shell` (a console-owning session), `BakedPrelude` and `bake_prelude` ([[map/core/prelude|prelude]]).

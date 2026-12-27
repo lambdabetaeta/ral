@@ -35,7 +35,7 @@ impl<'a> Dispatch<'a> {
         fleet: &'a Arc<Fleet>,
         exchange: &'a Scope,
     ) -> Self {
-        let surface = SurfaceApplier::new(body.log.seam().clone());
+        let surface = SurfaceApplier::new(body.log.emitter().clone());
         Self {
             body,
             owner,
@@ -177,7 +177,7 @@ fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: 
 }
 
 fn sync_answer(log: &AgentLog) -> Result<(), Error> {
-    log.seam().certify().map_err(|why| recording(&why))
+    log.emitter().certify().map_err(|why| recording(&why))
 }
 
 fn recording(why: &Unavailable) -> Error {

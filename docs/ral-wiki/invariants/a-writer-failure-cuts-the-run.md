@@ -10,7 +10,7 @@
 ## Where
 
 - `Run::{latch, fail, health}` (`exarch/src/bus/run.rs`) and `FirstFailure::{bind_root, latch}` (`core/src/process/first_failure.rs`).
-- Tests: `a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it`, `a_failed_sync_is_sticky_but_a_certified_line_stays_certified` (`exarch/src/bus/seam/tests.rs`); `a_writer_failure_cuts_even_independent_roots_and_freezes_the_view` (`exarch/src/tui/app/tests.rs`); `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/bus/session/tests/dispatch.rs`).
+- Tests: `a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it`, `a_failed_sync_is_sticky_but_a_certified_line_stays_certified` (`exarch/src/bus/emitter/tests.rs`); `a_writer_failure_cuts_even_independent_roots_and_freezes_the_view` (`exarch/src/tui/app/tests.rs`); `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/bus/session/tests/dispatch.rs`).
 
 ## See also
 

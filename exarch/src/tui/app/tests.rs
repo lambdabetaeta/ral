@@ -231,7 +231,7 @@ fn recording_failure_with_independent_root(poison: bool) {
 
     let root = trunk(false);
     let id = root.id();
-    let recorder = root.seam().clone();
+    let recorder = root.emitter().clone();
     let mut host = host(root);
     let (mut app, _served) = app_for_host(&mut host);
     host.fleet()
@@ -304,7 +304,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     let noted = Script::new().then(Reply::text("the report is noted"));
     set_provider(&mut parent, scripted("test-model", noted));
     let mut child = testkit::marshalled_child(&parent, "failing", "`inherit");
-    let (id, recorder, handle) = (child.id(), child.seam().clone(), child.address().clone());
+    let (id, recorder, handle) = (child.id(), child.emitter().clone(), child.address().clone());
     let reply = ral_call("reply", "exarch-agents `reply ()");
     let reply = Script::new().then(Reply::tool_calls(vec![reply]));
     set_provider(&mut child, scripted("test-model", reply));
@@ -644,7 +644,7 @@ fn only_the_whole_chord_reaches_the_external_editor() {
 fn answered(app: &mut App, root: &mut Agent) -> (u64, Arc<std::sync::Mutex<Vec<String>>>) {
     crate::agent::testkit::close_exchange(root, "say it", "recorded\n");
     until(app, |app| app.latest_reply() == "recorded");
-    let line = crate::bus::commits(root.seam()).last().unwrap().number();
+    let line = crate::bus::commits(root.emitter()).last().unwrap().number();
     let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = copied.clone();
     app.copy_sink = Some(Box::new(move |text| {
@@ -740,7 +740,7 @@ fn a_failure_to_save_a_copy_is_told_in_the_tab_it_came_from() {
         answered(&mut app, &mut root);
         app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Tail(4))));
         let (release, held) = mpsc::channel::<()>();
-        root.seam().before_sync(move || {
+        root.emitter().before_sync(move || {
             held.recv_timeout(WAIT).map_err(io::Error::other)?;
             Ok(())
         });
@@ -762,7 +762,7 @@ fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
     let (mut app, _served) = app_of(&root);
     let (line, copied) = answered(&mut app, &mut root);
     let (release, held) = mpsc::channel::<()>();
-    root.seam().before_sync(move || {
+    root.emitter().before_sync(move || {
         held.recv_timeout(WAIT).map_err(io::Error::other)?;
         Ok(())
     });
@@ -772,10 +772,11 @@ fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
     release.send(()).unwrap();
     until(&mut app, |_| !copied.lock().unwrap().is_empty());
     assert_eq!(*copied.lock().unwrap(), ["recorded"]);
-    root.seam().assert_synced_through(line);
+    root.emitter().assert_synced_through(line);
 
     // A finished selection waits on no answer still streaming; one that reaches into it is refused.
-    root.seam().transient(Transient::Token("unrecorded".into()));
+    root.emitter()
+        .transient(Transient::Token("unrecorded".into()));
     until(&mut app, |app| app.copy_line().is_err());
     app.apply(copy("selected", true));
     app.apply(copy("unfinished", false));
@@ -790,7 +791,7 @@ fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
     let (mut app, _served) = app_of(&root);
     let (_, copied) = answered(&mut app, &mut root);
     let (release, held) = mpsc::channel::<()>();
-    root.seam().before_sync(move || {
+    root.emitter().before_sync(move || {
         held.recv_timeout(WAIT).map_err(io::Error::other)?;
         Ok(())
     });
@@ -810,7 +811,7 @@ fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
         let mut root = Agent::for_test("system").unwrap();
         let (mut app, _served) = app_of(&root);
         let (release, held) = mpsc::channel::<()>();
-        root.seam().before_sync(move || {
+        root.emitter().before_sync(move || {
             held.recv_timeout(WAIT).map_err(io::Error::other)?;
             Ok(())
         });
@@ -1148,7 +1149,7 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
             Transient::State(state) => Some(*state),
             _ => None,
         };
-        root.seam().transient(transient);
+        root.emitter().transient(transient);
         let id = root.id();
         until(&mut app, |app| {
             app.window.present(id).is_some_and(|now| {

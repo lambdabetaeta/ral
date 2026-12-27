@@ -75,13 +75,13 @@ impl PendingOwner {
 
     /// Show the agent to the feed, and name its engine in the log, before any owner starts.
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
-        self.agent.seam().attach()?;
+        self.agent.emitter().attach()?;
         self.agent.note_engine(&self.engine)
     }
 
     /// Whether the agent may still start: asked just before [`Self::activate`].
     pub(crate) fn admit(&self) -> Result<(), Unavailable> {
-        self.agent.seam().admit()
+        self.agent.emitter().admit()
     }
 
     /// Install the engine and hand the agent to its thread.
@@ -135,7 +135,9 @@ fn live(mut agent: Agent) -> Vec<String> {
         .unwrap_or_else(|payload| {
             let failure = format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload));
             let reason = Cause::Panicked(failure.clone());
-            agent.seam().emit_or_end(Forensic::Error { text: failure });
+            agent
+                .emitter()
+                .emit_or_end(Forensic::Error { text: failure });
             agent.end_after_work(reason.clone());
             reason
         });
@@ -144,7 +146,7 @@ fn live(mut agent: Agent) -> Vec<String> {
 
 fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let address = agent.address().clone();
-    let writer = agent.seam().clone();
+    let writer = agent.emitter().clone();
     let publisher = Arc::clone(address.run().publisher());
     let mut failures = agent.end(reason.clone());
     if let Some(fault) = writer.fault() {

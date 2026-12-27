@@ -37,9 +37,13 @@ fn vetted(session: &Agent, done: DoneEvent) -> Option<Prompt> {
 }
 
 fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) -> Commit {
-    let before = session.seam().sync_count();
+    let before = session.emitter().sync_count();
     assert_eq!(session.take_exchange().is_some(), accepted);
-    assert_eq!(session.seam().sync_count(), before, "take-up does not sync");
+    assert_eq!(
+        session.emitter().sync_count(),
+        before,
+        "take-up does not sync"
+    );
     let crate::bus::Signal::Commit(commits) = rx.try_recv_past_log().unwrap() else {
         panic!("one take-up commit");
     };
@@ -87,7 +91,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
     let feed = attach_sink(&session);
     let rx = feed.rx();
     let (tail, done) = crate::shell_eval::surface::deferred(&[card_value(vec![])]);
-    let recorder = session.seam();
+    let recorder = session.emitter();
     let before = recorder.sync_count();
     session
         .mailbox

@@ -41,7 +41,7 @@ fn context_card_records_a_display_commit() {
         .unwrap();
     assert_eq!(session.run(), crate::record::Cause::Ended);
     assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);
-    let commits = crate::bus::commits(session.seam());
+    let commits = crate::bus::commits(session.emitter());
     let survey = commits.iter().find_map(|commit| match commit.values()[..] {
         [
             Record::Control(Control::Taken { posts }),

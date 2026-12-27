@@ -8,7 +8,7 @@ anchors: [Origin::Fresh, RecordedGrants, GrantStack::slice_from, chain_region, S
 
 # A location makes and reaps
 
-**An agent's engine lives at a location that makes and reaps engines, and a lost engine is replaced in place, under the launch's current ceiling met with the agent's recorded narrowings, once the location certifies its predecessor stopped.** exarch's agents see only that seam (make an engine, reap it), never a pid, a cgroup or a guest port.
+**An agent's engine lives at a location that makes and reaps engines, and a lost engine is replaced in place, under the launch's current ceiling met with the agent's recorded narrowings, once the location certifies its predecessor stopped.** exarch's agents see only the `Factory` and engine interfaces, never a pid, a cgroup or a guest port.
 
 ## Context
 
@@ -36,7 +36,7 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
   - An engine's own goodbye (`Detach` answered `Ended`) vouches for its threads, not for the processes they forked; only the location's reaper certifies.
   - An engine never installed ran no command of its agent's, so it supervises nothing and its end needs no certificate: it is retired best-effort by dropping it, and its end is never recorded, never joins an error and never ends an agent. A successor may therefore boot before the outgoing engine is retired. In a guest, PID 1 also buries an engine's session when the engine exits on its wire's EOF.
   - An uncertified end prevents installing a successor. The agent records the retirement failure only while its life is open; after sealing, the failure reaches the joiner without a durable record. A rebind also refuses after any earlier uncertified teardown, since no new grant can bound what may still be running ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
-- **A location makes and reaps; an agent sees only the seam.**
+- **A location makes and reaps; an agent holds a `Factory` and uses the engine it returns.**
   - The agent layer holds one `Factory`, asks it for an attached engine, and is told as a `Disconnect` why none came up: it was refused, as is one that could not be dialled, or its wire was lost. Whether that engine runs in process or across a wire only the factory and the engine know. A factory across a wire dials a fresh, unattached stream paired with the reaper that will certify the engine's end, and attaches the session to it. The factory also says where a resume finds the run's files: here, at a named place, or nowhere.
   - A [[design/places|place]] is a location whose maker and reaper is a keeper beside each engine, a subreaper where a guest has a cgroup, since one is root and the other must not be.
   - Engines are named, not tracked by pid. Guest PID 1 mints each engine a serial that never repeats and writes it to the engine's socket before the engine runs, so the host can say which engine to reap knowing nothing inside the guest. The first engine gets serial 0 the same way, and a cleanly retired serial costs no memory, so a machine that replaces engines for days does not grow.

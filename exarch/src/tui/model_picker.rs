@@ -1,8 +1,9 @@
 //! The model picker's orchestration (`/model`), in a session or before one.
 //!
 //! [`Picker`] is display and input only; this module, its one caller, reaches
-//! the [`Bureau`] holding the credentials, the model catalog, and the network
-//! seam, and sends a pick to the run, which saves a switch that lands.
+//! the [`Bureau`] holding the credentials and the model catalog with its
+//! [`ModelSource`](crate::provider::models::ModelSource). It sends the pick
+//! to the run, which records the switch if accepted.
 //! [`super::login`] mirrors the split.
 
 use std::sync::Arc;

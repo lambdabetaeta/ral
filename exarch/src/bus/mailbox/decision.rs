@@ -1,8 +1,8 @@
 //! Decisions that cross agents: each writes under one lock, then certifies and
 //! cancels outside it.
 
+use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::super::seam::rows_of;
 use super::{AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
 use crate::app::now_unix_ms;
 use crate::bus::{AgentLog, Name};

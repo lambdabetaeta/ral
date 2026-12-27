@@ -2,8 +2,8 @@
 
 use super::super::Lease;
 use super::super::desk::Desk;
+use super::super::emitter::rows_of;
 use super::super::run::{Guard, State};
-use super::super::seam::rows_of;
 use super::queue::waiting;
 use super::{AgentIdentity, AgentMailbox, Answers, Command, Hand, Idle, Unit};
 use crate::record::context::Context;

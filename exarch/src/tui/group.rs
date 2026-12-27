@@ -1,8 +1,8 @@
 //! The `▸` part of a burst: its calls as a single dialable object.
 //!
 //! The view fold opens a [`Call`] on its tool call and joins to it every
-//! effect it made — reads, greps, execs — whatever barrier landed at the seam
-//! between the two, deduped as they arrive; a diff or a write is a barrier
+//! effect it made — reads, greps, execs — even if a barrier intervenes.
+//! Effects are deduped as they arrive; a diff or a write is a barrier
 //! that ends the burst and renders as its own always-visible block.  Each
 //! call is read beside the context floor the frontend stamped it with as it
 //! was made.  This module renders the run's body at one of three [`Detail`]

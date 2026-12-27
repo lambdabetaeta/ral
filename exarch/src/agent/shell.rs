@@ -24,13 +24,13 @@ fn finish_evaluated(mut text: String, failed: bool, turn: Option<u64>) -> Evalua
 
 impl Agent {
     pub(crate) fn note_error(&self, message: &str) {
-        self.seam().emit_or_end(Forensic::Error {
+        self.emitter().emit_or_end(Forensic::Error {
             text: message.to_string(),
         });
     }
 
     pub(crate) fn note(&self, text: String) {
-        self.seam().emit_or_end(Forensic::SystemNote { text });
+        self.emitter().emit_or_end(Forensic::SystemNote { text });
     }
 
     pub(crate) fn ral(&mut self, exchange: &Scope, cmd: &str, timeout_secs: u64) -> Evaluated {
@@ -41,7 +41,7 @@ impl Agent {
             Err(ended) => return finish_evaluated(ended, true, turn),
         };
         let source = turn.map_or_else(|| "tool call".to_string(), |turn| format!("turn {turn}"));
-        self.seam()
+        self.emitter()
             .transient(Transient::State(AgentState::Evaluating));
         let aside = self.body.nudges.asking();
         let mut dispatch = Dispatch::new(&mut self.body, &self.mailbox, &self.fleet, exchange);

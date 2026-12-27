@@ -396,7 +396,7 @@ use windows_sys::Win32::System::Console::{
 #[cfg(windows)]
 #[allow(
     clippy::too_long_first_doc_paragraph,
-    reason = "the summary is one sentence with no interior stop: its only seam is an em dash, so a paragraph break there would leave rustdoc's item list an unterminated clause and open the next paragraph with a dangling dash"
+    reason = "the summary states both return cases"
 )]
 pub fn console_mode_snapshot() -> Option<u32> {
     let h = unsafe { GetStdHandle(STD_INPUT_HANDLE) };

@@ -33,7 +33,7 @@ fn assert_line(commit: &Commit, expected: &[Record]) {
 fn begin(log: &mut AgentLog, id: &str) -> BlockId {
     log.begin_tool_call(id.into(), "pwd".into(), format!("run {id}"))
         .unwrap();
-    let lines = commits(log.seam());
+    let lines = commits(log.emitter());
     let line = lines.last().unwrap();
     assert_line(
         line,
@@ -81,7 +81,7 @@ fn change(path: &str, deferred: bool) -> Display {
 }
 
 fn witness(log: &AgentLog, path: &str) -> Recorded<Record> {
-    log.seam().emit(change(path, false)).unwrap()
+    log.emitter().emit(change(path, false)).unwrap()
 }
 
 fn result(id: &str, content: &str) -> ToolResult {
@@ -201,13 +201,13 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
                     log.complete_tool_call(result("a", FIRST_RESULT), false)
                         .unwrap();
                     assert_answers_line(
-                        commits(log.seam()).last().unwrap(),
+                        commits(log.emitter()).last().unwrap(),
                         [("a", FIRST_RESULT)],
                         Some((dispatched.take().unwrap(), false)),
                     );
                 }
                 TearCompletionA => {
-                    log.seam().fail_after(TEAR_AT);
+                    log.emitter().fail_after(TEAR_AT);
                     assert!(matches!(
                         log.complete_tool_call(result("a", FIRST_RESULT), false),
                         Err(Uncommitted::Unavailable(_))
@@ -231,7 +231,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         if torn {
             assert!(!after[sealed_end..].starts_with(tail), "the tear is cut");
         }
-        let resumed = commits(resumed_log.seam());
+        let resumed = commits(resumed_log.emitter());
         let [repair, resume] = &resumed[usize::try_from(written.commit).unwrap()..] else {
             panic!("cut {steps:?} must append one repair and one resume");
         };
@@ -246,7 +246,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
 
         let again = recover_root(&resumed_log);
         assert_eq!(fs::read(&path).unwrap(), after);
-        assert_eq!(commits(again.seam()).len(), resumed.len());
+        assert_eq!(commits(again.emitter()).len(), resumed.len());
         assert_settled(&again, answers);
     }
 }
@@ -259,7 +259,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     live.complete_tool_call(result("a", FIRST_RESULT), false)
         .unwrap();
     let b = begin(&mut live, "b");
-    let emitter = live.seam();
+    let emitter = live.emitter();
     let syncs = emitter.sync_count();
     drop(witness(&live, "b.txt"));
     let seen = emitter.emit(read("seen.txt", false)).unwrap();
@@ -305,7 +305,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     let faulted = interrupted("the deliberation faulted", &witnesses);
     let live_answers = [FIRST_RESULT, &faulted, UNRUN_TOOL_CALL];
     assert_settled(&live, live_answers);
-    let published = commits(live.seam());
+    let published = commits(live.emitter());
     assert_answers_line(
         published.last().unwrap(),
         [("b", faulted.as_str()), ("c", UNRUN_TOOL_CALL)],
@@ -438,7 +438,7 @@ fn a_live_evidence_read_failure_latches_the_writer_without_appending_repair() {
     assert_eq!(corrupt.pop(), Some(b'\n'));
     fs::write(&path, &corrupt).unwrap();
 
-    assert!(log.seam().check_available().is_ok());
+    assert!(log.emitter().check_available().is_ok());
     assert!(!home.is_cancelled());
     let failure = log.quiesce(QuiesceReason::Aborted).unwrap_err();
     assert!(matches!(
@@ -451,7 +451,10 @@ fn a_live_evidence_read_failure_latches_the_writer_without_appending_repair() {
     let error = failure.to_string();
     assert!(error.contains("terminating newline"), "{error}");
     assert!(home.is_cancelled());
-    assert_eq!(log.seam().check_available().unwrap_err().to_string(), error);
+    assert_eq!(
+        log.emitter().check_available().unwrap_err().to_string(),
+        error
+    );
     assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), IDS);
     assert!(log.context().in_flight().is_some());
     assert_eq!(fs::read(&path).unwrap(), corrupt);

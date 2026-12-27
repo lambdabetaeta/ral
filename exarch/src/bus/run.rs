@@ -1,11 +1,11 @@
 //! The run and its one lock: the log, the desks of the living, and the volatile marks beside them.
 
 use super::desk::{Desk, View};
-use super::emitter::Publisher;
+#[cfg(test)]
+use super::emitter::Emitter;
 use super::mailbox::{AgentAddress, AgentIdentity, Extra};
 use super::name::Holder;
-#[cfg(test)]
-use super::seam::Emitter;
+use super::publisher::Publisher;
 use super::signal::Reach;
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};

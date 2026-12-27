@@ -68,6 +68,6 @@
 [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]],
 [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]],
 [[internals/session-record|session-record]],
-[[decisions/260814_one-seam-one-log|one-seam-one-log]],
+[[decisions/260814_one-log|one-log]],
 [[design/agents|agents]],
 [[map/exarch/builtins|builtins]].

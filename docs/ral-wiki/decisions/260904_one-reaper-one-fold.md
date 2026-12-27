@@ -12,8 +12,8 @@ anchors: [ChildHandle::into_watch, Watch, Watch::reap, scan_one, outcome_from_wa
 ## Context
 
 - A shell's job is supervising children, and each OS delivers one event stream for it: `SIGCHLD` on Unix, `RegisterWaitForSingleObject` on Windows.
-- A thread blocked on each child simulates `select` by hand. Every such wait then carries its own answer to who holds the child, who may signal its pid, and who reaps it; every bug is a seam between two of those answers.
-- A stop is the worst seam: tracking one costs a state level, a park and a table, whether or not anything can resume it ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
+- A thread blocked on each child simulates `select` by hand. Every such wait then carries its own answer to who holds the child, who may signal its pid, and who reaps it; bugs arise when those answers disagree.
+- Stops are the hardest case: tracking one costs a state level, a park and a table, whether or not anything can resume it ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
 
 ## Decision
 

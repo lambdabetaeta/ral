@@ -112,7 +112,7 @@ impl Agent {
             let selected = view.selected();
             (selected.tuning.clone(), selected.via.clone())
         })?;
-        let recorder = self.seam().clone();
+        let recorder = self.emitter().clone();
         let turn = self.body.log.context().next_id();
         recorder
             .emit(Forensic::TurnStarted { turn, tuning, via })
@@ -199,7 +199,7 @@ impl Agent {
         sent: usize,
         retried: bool,
     ) -> Result<Turn, Fault> {
-        self.seam().check_available()?;
+        self.emitter().check_available()?;
         let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
         match taken {
             Ok(step) if cancelled => {

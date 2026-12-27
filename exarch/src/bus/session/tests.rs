@@ -1,5 +1,5 @@
 use super::*;
-use crate::bus::seam::rows_of;
+use crate::bus::emitter::rows_of;
 use crate::bus::{FleetBus, Run, commits};
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::scripted::Script;
@@ -148,7 +148,7 @@ fn recover_root(log: &AgentLog) -> AgentLog {
 
 fn clear_root(log: &mut AgentLog) {
     let id = log.id();
-    let run = log.seam().run().clone();
+    let run = log.emitter().run().clone();
     let posted = run
         .write_rows(
             id,
@@ -272,7 +272,7 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
             .into(),
         ],
     });
-    let run = parent.seam().run();
+    let run = parent.emitter().run();
     let birth = run.write(spawn, None).unwrap().commits.pop().unwrap();
     AgentLog::born(
         run.emitter(child),
@@ -299,7 +299,7 @@ fn openings(read: &[TranscriptTurn]) -> Vec<&str> {
 #[test]
 fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     let mut s = fresh_root();
-    s.seam().emit_or_end(Forensic::Error {
+    s.emitter().emit_or_end(Forensic::Error {
         text: "before the first prompt".into(),
     });
     s.resume_note("inherited", "").unwrap();
@@ -380,7 +380,7 @@ fn assert_same_context(live: &Context, scanned: &Context, when: &str) {
 fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() {
     let mut s = fresh_root();
     s.append_user("first prompt".into(), Voice::Human).unwrap();
-    s.seam().emit_or_end(Forensic::TurnStarted {
+    s.emitter().emit_or_end(Forensic::TurnStarted {
         turn: s.context().next_id(),
         tuning: Tuning::default(),
         via: None,
@@ -485,7 +485,7 @@ fn resume_matches_live_after_every_edit() {
             complete_round(log, "again", "again");
         }),
         ("rows that are no turn's", |log| {
-            log.seam().emit_or_end(Forensic::Nudge {
+            log.emitter().emit_or_end(Forensic::Nudge {
                 cause: "retry".into(),
                 spent: Some(Spent { used: 1, max: 2 }),
             });
@@ -687,7 +687,7 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
 
     log.begin_tool_call("a".into(), "pwd".into(), "locate".into())
         .unwrap();
-    let lines = commits(log.seam());
+    let lines = commits(log.emitter());
     let dispatch = lines.last().unwrap().records().first.locus();
     assert_eq!(log.context().in_flight(), Some(dispatch));
     assert!(log.context().pending_calls().eq(ids));
@@ -734,7 +734,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
             .unwrap();
         let before = serde_json::to_value(log.context().rendered()).unwrap();
         let prefix = records(&log);
-        log.seam().fail_after(bytes);
+        log.emitter().fail_after(bytes);
         let error = log.quiesce(QuiesceReason::Aborted).unwrap_err();
         assert!(
             matches!(
@@ -747,7 +747,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
             "{error}"
         );
         assert!(!log.context().is_ready());
-        assert!(log.seam().check_available().is_err());
+        assert!(log.emitter().check_available().is_err());
         assert_eq!(
             serde_json::to_value(log.context().rendered()).unwrap(),
             before
@@ -757,7 +757,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
 
         let mut resumed = recover_root(&log);
         assert!(resumed.context().is_ready());
-        assert!(resumed.seam().check_available().is_ok());
+        assert!(resumed.emitter().check_available().is_ok());
         let results: Vec<_> = records(&resumed)
             .into_iter()
             .filter_map(|record| match record {
@@ -787,11 +787,11 @@ fn a_failed_capstone_keeps_the_committed_result() {
     let before = serde_json::to_value(log.context().rendered()).unwrap();
     let committed = records(&log);
 
-    log.seam().fail_after(11);
+    log.emitter().fail_after(11);
     log.quiesce(QuiesceReason::Replied).unwrap_err();
     assert!(log.context().is_ready(), "the tool result committed");
     assert!(
-        log.seam().check_available().is_err(),
+        log.emitter().check_available().is_err(),
         "readiness is not availability"
     );
     assert_eq!(
@@ -800,7 +800,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
     );
     assert!(log.append_user("must refuse".into(), Voice::Human).is_err());
     let resumed = recover_root(&log);
-    assert!(resumed.seam().check_available().is_ok());
+    assert!(resumed.emitter().check_available().is_ok());
     assert_eq!(
         format!("{:?}", &records(&resumed)[..committed.len()]),
         format!("{committed:?}")
@@ -844,7 +844,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     );
     log.append_user("question".into(), Voice::Human).unwrap();
     let bytes = log.context().run_dir().read(RECORD).unwrap();
-    let syncs = log.seam().sync_count();
+    let syncs = log.emitter().sync_count();
     assert!(matches!(
         log.append_assistant(ChatMessage::user("wrong role"), None, None),
         Err(Uncommitted::Refused(ContextFailure::AssistantRole(role))) if role == "user"
@@ -860,7 +860,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         );
     }
     assert_eq!(log.context().run_dir().read(RECORD).unwrap(), bytes);
-    assert_eq!(log.seam().sync_count(), syncs);
+    assert_eq!(log.emitter().sync_count(), syncs);
     assert_eq!(log.context().pending_calls().count(), 0);
     log.append_assistant(reply(["a", "b"]), None, None).unwrap();
     let result = |id: &str| ToolResult {
@@ -889,7 +889,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         );
     }
     assert_eq!(log.context().run_dir().read(RECORD).unwrap(), bytes);
-    assert_eq!(log.seam().sync_count(), syncs);
+    assert_eq!(log.emitter().sync_count(), syncs);
     assert_eq!(
         log.context().pending_calls().collect::<Vec<_>>(),
         ["a", "b"]
@@ -921,7 +921,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         matches!(log.complete_tool_call(result("b"), false), Err(Uncommitted::Refused(ContextFailure::NotNextCall { next, got })) if next == "a" && got == "b")
     );
     assert_eq!(log.context().run_dir().read(RECORD).unwrap(), bytes);
-    assert_eq!(log.seam().sync_count(), syncs + 1);
+    assert_eq!(log.emitter().sync_count(), syncs + 1);
     assert_eq!(
         log.context().pending_calls().collect::<Vec<_>>(),
         ["a", "b"]
@@ -934,7 +934,7 @@ fn recorded_grants_persist_across_founding_and_scan() {
     let run = fixture_dir("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
     let log = founding(&run, "sys", grants.clone());
-    let lines = commits(log.seam());
+    let lines = commits(log.emitter());
     let [head] = lines.as_slice() else {
         panic!("a root opening is one line")
     };

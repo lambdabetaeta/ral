@@ -140,8 +140,8 @@ impl Agent {
     fn note_engine(&self, engine: &Engine) -> Result<(), crate::record::Unavailable> {
         (engine.far()).map_or(Ok(()), |far| self.mailbox.engine_made(far))
     }
-    pub(crate) fn seam(&self) -> &crate::bus::Emitter {
-        self.body.log.seam()
+    pub(crate) fn emitter(&self) -> &crate::bus::Emitter {
+        self.body.log.emitter()
     }
     pub(crate) fn live_engine(&self) -> Option<&Engine> {
         match &self.state {

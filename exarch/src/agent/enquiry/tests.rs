@@ -66,8 +66,8 @@ fn one_appended_line(dir: &ral_core::own::OwnDir, before: &[u8]) -> Vec<Record> 
     rows.into_iter().map(Record::from).collect()
 }
 
-fn agent_records(seam: &crate::bus::Emitter) -> Vec<Record> {
-    commits(seam)
+fn agent_records(emitter: &crate::bus::Emitter) -> Vec<Record> {
+    commits(emitter)
         .into_iter()
         .flat_map(|commit| {
             commit
@@ -193,7 +193,7 @@ fn wait_at_rest(helper: &AgentAddress) {
 
 /// What a call says once the run's writer has failed.
 fn recording_failure(enquiries: &Dispatch<'_>) -> Reason {
-    let recorder = enquiries.body.log.seam();
+    let recorder = enquiries.body.log.emitter();
     Reason::host(&ExarchFailure::Recording(
         recorder.check_available().unwrap_err().failure(),
     ))
@@ -286,7 +286,7 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
     use crate::record::Control;
 
     with_enquiries(|enquiries, _agent| {
-        let recorder = enquiries.body.log.seam();
+        let recorder = enquiries.body.log.emitter();
         let _prerequisite = recorder
             .emit(crate::record::Forensic::SystemNote {
                 text: "unsynced work".into(),
@@ -295,20 +295,20 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
         let start = commits(recorder).len();
         let syncs = recorder.sync_count();
         enquiries.ask(Request::Schedules(Schedules::List)).unwrap();
-        let recorder = enquiries.body.log.seam();
+        let recorder = enquiries.body.log.emitter();
         assert_eq!(commits(recorder).len(), start);
         assert_eq!(recorder.sync_count(), syncs);
 
         enquiries
             .ask(message_req("nobody", "hi"))
             .expect_err("no such helper");
-        assert_eq!(enquiries.body.log.seam().sync_count(), syncs);
+        assert_eq!(enquiries.body.log.emitter().sync_count(), syncs);
         assert!(enquiries.audit().is_none());
 
         enquiries.ask(add_req("2h", "nightly", "wake")).unwrap();
-        assert_eq!(enquiries.body.log.seam().sync_count(), syncs + 1);
+        assert_eq!(enquiries.body.log.emitter().sync_count(), syncs + 1);
         enquiries.ask(remove_req("nightly")).unwrap();
-        let recorder = enquiries.body.log.seam();
+        let recorder = enquiries.body.log.emitter();
         assert_eq!(recorder.sync_count(), syncs + 2);
 
         let lines = commits(recorder);

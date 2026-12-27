@@ -54,7 +54,7 @@ fn an_unrecordable_call_neither_runs_nor_answers() {
     ] {
         let mut session = Agent::for_test("system").unwrap();
         owe_call(&mut session, &input);
-        session.seam().fail_after(0);
+        session.emitter().fail_after(0);
         let result = call(&mut session, &input);
         assert!(matches!(result, Err(Uncommitted::Unavailable(_))));
         assert_eq!(session.body.reply, None, "nothing ran");

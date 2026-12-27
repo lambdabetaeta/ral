@@ -10,7 +10,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 
 ## Owner and address
 
-- `agent.rs`: `Agent`, `Body`, `EngineState` and `Loss`; `Agent::{address, seam, run_dir}`. `SPAWN_FUEL` and `MAX_CONSECUTIVE_LOSSES` are both 3.
+- `agent.rs`: `Agent`, `Body`, `EngineState` and `Loss`; `Agent::{address, emitter, run_dir}`. `SPAWN_FUEL` and `MAX_CONSECUTIVE_LOSSES` are both 3.
 - `agent/shell.rs`: `Agent::ral` borrows the engine from `EngineState` and the body through `Dispatch<'a>` ([[map/exarch/tools|tools]]); it returns an `Evaluated` tool result.
 
 ## Desks and mailbox

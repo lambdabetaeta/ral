@@ -459,7 +459,7 @@ impl Composer {
     /// Fold the open line to the content budget and set every row under the
     /// margin — the first row wearing the list marker, the rest the pad that
     /// holds their text under it.  [`wrap_line`] owns the fold: its word runs
-    /// cross span seams, so a styled span and the punctuation fused to it
+    /// cross span boundaries, so a styled span and the punctuation fused to it
     /// (`` `code`. ``) break as one unit, and a span wider than the column
     /// breaks between characters instead of running off the row.
     fn flush_line(&mut self) {

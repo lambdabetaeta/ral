@@ -184,7 +184,7 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     use crate::record::{Control, Forensic, Record};
 
     let trunk = testkit::trunk(false);
-    let recorder = trunk.seam().clone();
+    let recorder = trunk.emitter().clone();
     let mut host = testkit::host(trunk);
     let (mut app, _served) = app_for_host(&mut host);
     let root = app.tabs.focused();

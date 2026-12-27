@@ -23,7 +23,7 @@ use std::{fmt, io};
 pub struct AgentLog {
     grants: RecordedGrants,
     context: Context,
-    seam: Emitter,
+    emitter: Emitter,
     #[cfg(test)]
     fixture: Option<(ral_core::own::TestDir, ScopeNode)>,
 }
@@ -56,7 +56,7 @@ impl From<Unavailable> for Uncommitted {
 
 impl AgentLog {
     pub(crate) fn born(
-        seam: Emitter,
+        emitter: Emitter,
         run_dir: &OwnDir,
         started: &Started,
         commit: &Commit,
@@ -70,16 +70,16 @@ impl AgentLog {
             started.began.as_deref(),
         )
         .unwrap_or_else(|why| panic!("model fold refused a live birth: {why}"));
-        let log = Self::recovered(seam, started, context);
+        let log = Self::recovered(emitter, started, context);
         assert_eq!(commit.agent(), log.id(), "a birth slice is its own agent's");
         log
     }
 
-    pub(crate) fn recovered(seam: Emitter, started: &Started, context: Context) -> Self {
+    pub(crate) fn recovered(emitter: Emitter, started: &Started, context: Context) -> Self {
         Self {
             grants: started.grants.clone(),
             context,
-            seam,
+            emitter,
             #[cfg(test)]
             fixture: None,
         }
@@ -140,23 +140,23 @@ impl AgentLog {
             commit = born.commits.pop().expect("newborn slice");
             run.certify(commit.number())?;
         }
-        let seam = run.emitter(id);
-        seam.attach_for_test(&started.name, None, &home)?;
-        let mut log = Self::born(seam, &dir, &started, &commit, None);
+        let emitter = run.emitter(id);
+        emitter.attach_for_test(&started.name, None, &home)?;
+        let mut log = Self::born(emitter, &dir, &started, &commit, None);
         log.fixture = Some((dir, home));
         Ok(log)
     }
 
-    pub(crate) fn seam(&self) -> &Emitter {
-        &self.seam
+    pub(crate) fn emitter(&self) -> &Emitter {
+        &self.emitter
     }
 
     pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
-        self.seam.check_available()
+        self.emitter.check_available()
     }
 
     pub fn id(&self) -> AgentId {
-        self.seam.id()
+        self.emitter.id()
     }
 
     pub fn grants(&self) -> &RecordedGrants {
@@ -309,9 +309,9 @@ impl AgentLog {
                 .into(),
             )],
         })?;
-        self.seam.run().certify(line.number())?;
+        self.emitter.run().certify(line.number())?;
         crate::crash::hit(crate::crash::Point::DispatchSynced);
-        self.seam.admit().map_err(Uncommitted::from)
+        self.emitter.admit().map_err(Uncommitted::from)
     }
 
     /// Commit the shell call's result and its verdict together.
@@ -424,7 +424,7 @@ impl AgentLog {
     /// # Errors
     /// Refused as not ready (`Refused`), or the writer failed (`Unavailable`).
     pub(crate) fn prepare_clear(&self) -> Result<(), Uncommitted> {
-        self.seam.check_available()?;
+        self.emitter.check_available()?;
         if !self.context.is_ready() {
             return Err(Uncommitted::Refused(
                 self.context.mutation_failure(ContextOperation::Clear),
@@ -444,7 +444,7 @@ impl AgentLog {
     #[cfg(test)]
     pub(crate) fn resume_note(&mut self, note: &str, received: &str) -> Result<(), Unavailable> {
         let id = self.id();
-        let run = self.seam.run().clone();
+        let run = self.emitter.run().clone();
         let at = crate::app::now_unix_ms();
         let history = self.context.clone();
         drop(run.write_built(id, Some(&mut self.context), at, |pre| {
@@ -485,7 +485,7 @@ impl AgentLog {
     }
 
     fn interrupted_answer(&self, dispatch: &Locus, restarted: bool) -> Result<String, Unavailable> {
-        let end = self.seam.run().written()?;
+        let end = self.emitter.run().written()?;
         let dir = self.context.run_dir();
         let path = dir.path().join(RECORD);
         let read = || {
@@ -501,7 +501,7 @@ impl AgentLog {
                 .remove(&self.id())
                 .ok_or_else(|| io::Error::other("no evidence answer for the dispatched call"))
         };
-        read().map_err(|error| self.seam.fail(error))
+        read().map_err(|error| self.emitter.fail(error))
     }
 
     fn record_transcript(&mut self, record: LocalTranscript) -> Result<(), Unavailable> {
@@ -510,7 +510,7 @@ impl AgentLog {
 
     /// Commit a line of this agent's rows; the append admits and folds them.
     pub(crate) fn record_line(&mut self, rows: NonEmpty<Authored>) -> Result<Commit, Unavailable> {
-        self.seam.transcribe(rows, &mut self.context)
+        self.emitter.transcribe(rows, &mut self.context)
     }
 }
 

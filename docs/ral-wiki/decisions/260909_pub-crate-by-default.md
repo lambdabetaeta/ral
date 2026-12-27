@@ -12,7 +12,7 @@ anchors: [test_access, test-util, scheme!]
 ## Context
 
 - A `pub` item is invisible to `dead_code`, since the crate might be a library someone links, so a crate that publishes its internals is never told when one dies. A function whose last caller was deleted stayed for months.
-- The intended surface is small: a baked prelude, one boot call and the run seam ([[decisions/260610_host-embedding-api|host-embedding-api]], [[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]).
+- The intended surface is small: a baked prelude, one boot call and the run entry point ([[decisions/260610_host-embedding-api|host-embedding-api]], [[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]).
 - The residue is found mechanically: rewrite every `pub` in `core/src` to `pub(crate)`, compile every workspace consumer with all targets, widen back exactly what the compiler names, repeat to a fixed point.
 
 ## Decision

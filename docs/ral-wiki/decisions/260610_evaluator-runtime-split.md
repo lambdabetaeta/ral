@@ -11,7 +11,7 @@ anchors: [StageEval, machine::evaluate, Value::close_argv, pipeline::run, Resolu
 
 ## Context
 
-The machine is the part that is theory: computation closures, application, case, patterns, scope. Command spawning, pipeline orchestration and redirect targets are several times its size and touch it only through narrow seams. In one module tree, "the calculus is the cheap part" is a claim; in two, it is a fact of the layout ([[internals/evaluator-machine|evaluator-machine]], [[design/cbpv|cbpv]]).
+The machine is the part that is theory: computation closures, application, case, patterns, scope. Command spawning, pipeline orchestration and redirect targets are several times its size and meet it only at the execution calls and the pipeline callback. In one module tree, "the calculus is the cheap part" is a claim; in two, it is a fact of the layout ([[internals/evaluator-machine|evaluator-machine]], [[design/cbpv|cbpv]]).
 
 ## Decision
 
@@ -22,10 +22,10 @@ The machine is the part that is theory: computation closures, application, case,
 
 ## Rejected
 
-- A privacy-enforced seam: `pub(crate)` cannot narrow helpers that builtins and hosts also use, so the seam is stated in module documentation and held by the `StageEval` parameter.
+- Enforcing the boundary with module privacy: `pub(crate)` cannot narrow helpers that builtins and hosts also use, so the module documentation describes the boundary and `StageEval` supplies the only call back into the evaluator.
 
 ## Where
 
-- `core/src/shell/exec.rs`: the seam statement. `core/src/shell/exec/pipeline.rs`: `StageEval`, `pipeline::run`. The other entries are `Resolution::of`, `Command::run` and `RedirectState`.
+- `core/src/shell/exec.rs`: the exec module. `core/src/shell/exec/pipeline.rs`: `StageEval`, `pipeline::run`. The other entries are `Resolution::of`, `Command::run` and `RedirectState`.
 - `core/src/shell/evaluator/machine.rs`: `evaluate`, passed at the pipeline rule; under `exec` only unit tests name it, to build a stage runner.
 - `core/src/shell/runtime/close.rs`: `Value::close_argv`.

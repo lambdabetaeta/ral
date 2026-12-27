@@ -50,8 +50,8 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
     let other = root(&fleet, "independent");
     let dir = fleet.launch.run_dir();
     let before = dir.read(crate::record::RECORD).unwrap();
-    let seam = fleet.log.emitter(parent.id());
-    let syncs = seam.sync_count();
+    let emitter = fleet.log.emitter(parent.id());
+    let syncs = emitter.sync_count();
     let unwind = catch_unwind(AssertUnwindSafe(|| {
         parent.mailbox.dismiss(&helper, |accepted| {
             assert!(accepted);
@@ -67,7 +67,7 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
         ));
         assert!(address.home().is_cancelled());
     }
-    assert_eq!(seam.sync_count(), syncs);
+    assert_eq!(emitter.sync_count(), syncs);
     assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
     assert!(other.say("unrelated work").is_err());
 }

@@ -1289,7 +1289,7 @@ impl Commit {
     }
 }
 
-/// A record witnessed by the seam: its [`Locus`], commit time, and value.
+/// A committed record: its [`Locus`], commit time, and value.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct Recorded<R> {

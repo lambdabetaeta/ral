@@ -1,9 +1,9 @@
 //! One agent's address, and the owner's end of it.
 
 use super::desk::{Desk, View};
+use super::emitter::{Emitter, rows_of};
 use super::name::Name;
 use super::run::{Guard, Run};
-use super::seam::{Emitter, rows_of};
 use super::{Read, Rewrite};
 use crate::provider::Pick;
 use crate::record::{

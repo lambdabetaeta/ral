@@ -27,7 +27,7 @@ covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs
 
 - [[map/repl/startup|startup]] — pre-main roles, the POSIX bridge, argv to `Mode`, the engine definitions, the boot request, batch execution, platform glue.
 - [[map/repl/loop|loop]] — `Session`, the one-dispatch cycle, `ReplHost`, prompt, the rc and its settings, theme, enquiries.
-- [[map/repl/frontend|frontend]] — the `Frontend` seam, minimal and rustyline editors, completion, the external-editor hook.
+- [[map/repl/frontend|frontend]] — the `Frontend` trait, minimal and rustyline editors, completion, the external-editor hook.
 - [[map/repl/plugins|plugins]] — `_ed-*` builtins, installer and hook table.
 
 ## See also

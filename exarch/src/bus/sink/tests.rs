@@ -1,6 +1,6 @@
 use super::Sink;
 use crate::bus::Signal;
-use crate::bus::seam::tests::founded;
+use crate::bus::emitter::tests::founded;
 use crate::record::{AgentId, Commit, Forensic, NonEmpty, Record, Recorded, Transient};
 
 const ROOT: AgentId = AgentId::new(0);

@@ -37,7 +37,7 @@ pub(super) struct Place {
     pub(super) row: usize,
 }
 
-/// A block as it stands on screen: its rows under the seam, how many of them
+/// A block as it stands on screen: its rows after collapse, how many of them
 /// its `∴` part holds, and what it leaves below it, `None` with no rows.
 #[derive(Clone)]
 struct Laid {
@@ -54,7 +54,7 @@ impl Laid {
             stance,
         } = drawn;
         let foot = Above::foot(stance, &rows);
-        let trimmed = rows.len() - above.seam(stance, &rows).len();
+        let trimmed = rows.len() - above.collapse(stance, &rows).len();
         rows.drain(..trimmed);
         Self {
             foot,

@@ -301,8 +301,8 @@ fn push_char(row: &mut Vec<Span<'static>>, ch: char, style: Style) {
 }
 
 /// Tokenise a span stream into maximal whitespace / non-whitespace runs with
-/// their widths.  A run carries its style fragments, so a word crossing a span
-/// seam keeps each fragment's [`Style`].  Span-aware twin of `md`'s split.
+/// their widths. A word crossing a span boundary keeps each fragment's
+/// [`Style`]. Span-aware twin of `md`'s split.
 fn words(spans: &[Span<'static>]) -> Vec<(Vec<(String, Style)>, usize)> {
     let mut out: Vec<(Vec<(String, Style)>, usize)> = Vec::new();
     let mut run: Vec<(String, Style)> = Vec::new();

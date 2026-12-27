@@ -90,7 +90,7 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
     assert_eq!(parent.address().queued_posts(), []);
     let closed = parent.fleet.log.closed_at(handle.id());
     let closed = closed.expect("idle expiry closed the helper");
-    parent.seam().assert_synced_through(closed);
+    parent.emitter().assert_synced_through(closed);
     assert_eq!(handle.home().cause(), Some(CancelCause::TimedOut));
 }
 
@@ -177,7 +177,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     join(&mut parent.body, handle.id());
     assert_eq!(parent.body.nursery.unjoined_names(), [] as [String; 0]);
     assert!(parent.body.nursery.named("helper").is_some());
-    let projected = crate::bus::commits(parent.seam())
+    let projected = crate::bus::commits(parent.emitter())
         .into_iter()
         .rfind(|commit| commit.number() <= line)
         .unwrap();
@@ -205,11 +205,11 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
 #[test]
 fn a_second_end_keeps_the_first_cut_and_writes_nothing() {
     let mut agent = trunk(false);
-    let seam = agent.seam().clone();
+    let emitter = agent.emitter().clone();
     assert_eq!(agent.end(Cause::Cancelled), [] as [String; 0]);
     let written = agent.run_dir().read(RECORD).unwrap();
     assert_eq!(agent.end(Cause::Ended), [] as [String; 0]);
-    let fault = seam.fault().expect("the root was cut");
+    let fault = emitter.fault().expect("the root was cut");
     assert_eq!(*fault.cause(), Cause::Cancelled);
     assert_eq!(agent.run_dir().read(RECORD).unwrap(), written);
 }

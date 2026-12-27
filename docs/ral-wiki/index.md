@@ -428,7 +428,7 @@ Chronological within a topic.
 
 - [[decisions/260616_tool-boundary-steering|tool-boundary-steering]] — A queued prompt enters the transcript at the first whole tool-result batch boundary, never inside a batch.
 - [[decisions/260625_shared-transport|shared-transport]] — One engine owns the async runtime and the one client; each request names its own address, key and model.
-- [[decisions/260814_one-seam-one-log|one-seam-one-log]] — A run is recorded at one append seam; context, control state, operational trace and views project the same log.
+- [[decisions/260814_one-log|one-log]] — A run appends all records to one log; context, control state, operational trace and views project that log.
 - [[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]] — What a write or edit did to a file is one fact, a `Change` of path, outcome and diff; a run of changes draws as one patch.
 - [[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]] — `openai-chatgpt` speaks OpenAI's published token-sharing route for open-source apps, and `openai-codex` and `xai-grok` are separate, explicit sign-ins outside that policy and protocol.
 - [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]] — A frontend reaches agents only through the run, never holding one; a host owns their launch, feed and joined end.
@@ -445,7 +445,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### core (`ral-core`)
 
-- [[map/core|core]] — `core/` is the `ral-core` crate, the language engine that `ral` and exarch embed; this hub names its crate-root seams and links one page per subsystem.
+- [[map/core|core]] — `core/` is the `ral-core` crate, the language engine that `ral` and exarch embed; this hub names its crate-root interfaces and links one page per subsystem.
 - [[map/core/syntax|core/syntax]] — `core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.
 - [[map/core/elaboration|core/elaboration]] — The elaborator lowers the flat surface AST to CBPV IR and is the only phase that knows surface sugar.
 - [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one pure syntactic `Val`/`Comp` call-by-push-value grammar.
@@ -461,7 +461,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core/path|core/path]] — `path/` turns names into held objects: the walk, handles and judgment markers, identity and collision keys, and rendering for OS rules.
 - [[map/core/authority|core/authority]] — `authority/` resolves grants into stacked layers and judges requests in process: policy, grant, guard and the grant decoder.
 - [[map/core/sandbox|core/sandbox]] — `authority/sandbox/` projects a grant onto each platform's OS sandbox (bwrap with Landlock and seccomp, Seatbelt, AppContainer) and holds the warrant trampoline.
-- [[map/core/diagnostics|core/diagnostics]] — Every failure is one typed `Error` located by byte spans and rendered at the seam.
+- [[map/core/diagnostics|core/diagnostics]] — Every failure is one typed `Error` located by byte spans and rendered before it leaves core.
 - [[map/core/engine-protocol|core/engine-protocol]] — One engine, one frame algebra and two carriers; this page points at `engine.rs`, `protocol.rs`, `carrier/` and `shell/run/report.rs`.
 - [[map/core/transport|core/transport]] — What crosses a process boundary is first-order values, a marshalled parent and length-prefixed frames, each admitted on arrival.
 
@@ -470,14 +470,14 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/repl|repl]] — `ral/` is the `ral` binary: argv dispatch into an engine it boots in process and speaks to only through the engine protocol, driving one of two front-ends; its layers are `protocol`, `engine` and the front-ends.
 - [[map/repl/startup|repl/startup]] — Startup classifies the process, parses and dispatches a `Mode`; batch runs scripts over the engine protocol using a definition in `engine.rs`.
 - [[map/repl/loop|repl/loop]] — The REPL holds no `Shell`: a `Session` boots an in-process transport, dispatches the boot hook, and every line, prompt and hook is one dispatch through `ReplHost`.
-- [[map/repl/frontend|repl/frontend]] — `Frontend::read` is the one seam between the session and the line editor; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.
+- [[map/repl/frontend|repl/frontend]] — The session reads from the line editor only through `Frontend::read`; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.
 - [[map/repl/plugins|repl/plugins]] — A plugin is a manifest, `[name, adds]`; handlers live engine-side, the hook table and state cells host-side.
 
 ### exarch
 
 - [[map/exarch|exarch]] — The entry point selects the frontend and model, composes policy and opens a run through `Host`; frontends address agents through `Port`.
 - [[map/exarch/agent|exarch/agent]] — Every exarch agent attends on its own joined thread; these files hold the owner, address, mailbox, children, engine, fleet and host.
-- [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record seam and the headless frontend.
+- [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record and the headless frontend.
 - [[map/exarch/tools|exarch/tools]] — `agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.
 - [[map/exarch/shell-eval|exarch/shell-eval]] — `run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.
 - [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are one host surface: Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.

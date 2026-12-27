@@ -50,7 +50,7 @@ raise : ∀ε α. ErrorRecord → F^ε α                      raises the record
 - **A runtime `Status` beside `Reason`.** Two isomorphic sums need conversions and add no information.
 - **A default status for `fail`.** With 1, a program that gives up for any reason would say "no" to whoever reads its status as data.
 - **A mark in the record for who chose the status.** It told ral's 1 from `grep`'s, and told nobody past an exit: a script that ral refused still said "no" to its caller. A number of ral's own says it everywhere, and one rule reads it.
-- **A witness that lets `raise` restore the exact reason.** A caught failure is plain data, so a witness could not survive a changed record or a seam, and a changed record would be indistinguishable from a hand-built one.
+- **A witness that lets `raise` restore the exact reason.** A caught failure is plain data, so a witness could not survive an edit or a round trip through JSON or the wire, and a changed record would be indistinguishable from a hand-built one.
 - **Situational hints overriding reason hints.** It hid true advice: a sandbox denial hid the signal advice.
 
 ## Where

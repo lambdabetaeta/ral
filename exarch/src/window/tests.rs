@@ -412,7 +412,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
             window.seen().recallable(id) == ["go"]
         });
         let _exchange = testkit::take_job(&mut agent.mailbox).expect("the prompt");
-        agent.seam().certify().unwrap();
+        agent.emitter().certify().unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let mut held = Some(held);
         for word in ["first", "second"] {
@@ -421,9 +421,9 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
                 window.seen().recallable(id) == [word]
             });
             if let Some(held) = held.take() {
-                agent.seam().certify().unwrap();
+                agent.emitter().certify().unwrap();
                 agent
-                    .seam()
+                    .emitter()
                     .before_sync(move || held.recv_timeout(WAIT).map_err(std::io::Error::other));
             }
             window.recall(id);
@@ -606,14 +606,16 @@ fn an_answer_and_the_end_of_its_unfinished_texts_are_one_event() {
                 .append_user("go".into(), Voice::Human)
                 .unwrap();
             let thought = format!("{thought}then ");
-            agent.seam().transient(Transient::Thinking(thought.clone()));
-            agent.seam().transient(Transient::Token(first.into()));
-            agent.seam().transient(Transient::Token(rest.into()));
+            agent
+                .emitter()
+                .transient(Transient::Thinking(thought.clone()));
+            agent.emitter().transient(Transient::Token(first.into()));
+            agent.emitter().transient(Transient::Token(rest.into()));
             while let Some(news) = window.within(Duration::from_millis(1)) {
                 done = check(&window, &news);
             }
             answer(agent, &thought, &format!("{first}{rest}"));
-            agent.seam().transient(Transient::Boundary);
+            agent.emitter().transient(Transient::Boundary);
         }
         while !done {
             let news = next(&mut window);
@@ -630,10 +632,10 @@ fn a_late_window_is_not_misled_by_an_old_line_like_the_unfinished_one() {
             .log
             .append_user("go".into(), Voice::Human)
             .unwrap();
-        agent.seam().transient(Transient::Token("same".into()));
+        agent.emitter().transient(Transient::Token("same".into()));
         answer(agent, "", "same");
-        agent.seam().transient(Transient::Boundary);
-        agent.seam().transient(Transient::Token("same".into()));
+        agent.emitter().transient(Transient::Boundary);
+        agent.emitter().transient(Transient::Token("same".into()));
         let unfinished = |window: &Window| {
             let now = window.present(id);
             now.is_some_and(|now| now.answer == "same")

@@ -2,9 +2,9 @@
 //! they are taken or given back.
 
 use super::super::desk::Desk;
+use super::super::emitter::rows_of;
 use super::super::post::Source;
 use super::super::run::Guard;
-use super::super::seam::rows_of;
 use super::queue::waiting;
 use super::{AgentAddress, AgentMailbox, Command, Extra};
 use crate::provider::Selected;

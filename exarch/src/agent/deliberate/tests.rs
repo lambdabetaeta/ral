@@ -85,7 +85,7 @@ fn exchange(session: &mut Agent, text: &str) -> Lease {
 }
 
 fn records(session: &Agent) -> Vec<Record> {
-    commits(session.seam())
+    commits(session.emitter())
         .into_iter()
         .flat_map(Commit::into_records)
         .map(crate::record::Recorded::into_value)
@@ -117,7 +117,7 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     let mut session = Agent::for_test("system").unwrap();
     run_script(&mut session, Script::new());
     session.address().say("request").unwrap();
-    let recorder = session.seam();
+    let recorder = session.emitter();
     let before = recorder.sync_count();
     let observed = recorder.clone();
     recorder.before_sync(move || {
@@ -141,26 +141,26 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     assert!(
         matches!(result, Err(Fault::Unavailable(ref failure)) if failure.to_string().contains("request sync failed"))
     );
-    assert_eq!(session.seam().sync_count() - before, 1);
+    assert_eq!(session.emitter().sync_count() - before, 1);
     assert!(!session.address().is_live());
 }
 
 #[test]
 fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
     let mut session = hooked_trunk();
-    let writer = session.seam().clone();
+    let writer = session.emitter().clone();
     on_call(move || writer.fail_after(17));
     on_call(|| panic!("the second call must not run"));
     run_script(
         &mut session,
         calling(&[&["first: test-hook", "second: test-hook"]]).then(Reply::panicking()),
     );
-    let before = session.seam().sync_count();
+    let before = session.emitter().sync_count();
     let result = deliberate(&mut session, "run both");
     let Err(Fault::Unavailable(failure)) = result else {
         panic!("the completion must fail as recording, got {result:?}")
     };
-    let recorder = session.seam();
+    let recorder = session.emitter();
     assert_eq!(
         failure.failure(),
         recorder.check_available().unwrap_err().failure()
@@ -237,7 +237,7 @@ fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::r
         panic!("the first slice starts the owner");
     };
     let mut log = AgentLog::born(
-        session.seam().clone(),
+        session.emitter().clone(),
         session.run_dir(),
         started,
         birth,
@@ -271,7 +271,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         handle.act(Deed::Command(Command::Read(hatch))).unwrap();
         handle.say("third").unwrap();
     });
-    let before = session.seam().sync_count();
+    let before = session.emitter().sync_count();
     let feed = observe(&session);
     let outcome = session.deliberate(&exchange);
     let hatched = session.fleet.log.named("walk-child");
@@ -280,13 +280,13 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
-        session.seam().sync_count() - before,
+        session.emitter().sync_count() - before,
         10,
         "two requests, two calls, five posts, and the birth"
     );
     assert!(!has_input(session.address()));
 
-    let durable = commits(session.seam());
+    let durable = commits(session.emitter());
     let posts: Vec<_> = durable
         .iter()
         .filter(|commit| {
@@ -402,7 +402,7 @@ fn an_overflow_narrows_the_window_folds_and_retries_once() {
         };
         let script = Script::new().then(Reply::error(overflow(250_000)));
         run_script(&mut session, script.then(retry));
-        let before = session.seam().sync_count();
+        let before = session.emitter().sync_count();
         let outcome = deliberate(&mut session, "go");
         assert!(
             match &outcome {
@@ -413,7 +413,11 @@ fn an_overflow_narrows_the_window_folds_and_retries_once() {
             },
             "{outcome:?}"
         );
-        assert_eq!(session.seam().sync_count() - before, 2, "one per request");
+        assert_eq!(
+            session.emitter().sync_count() - before,
+            2,
+            "one per request"
+        );
         let window = session.address().inspect(|view| view.model().window());
         assert_eq!(window.unwrap(), Some(250_000));
         let narrowed = |r: &&Record| {
@@ -531,7 +535,7 @@ fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
     let outcome = session.deliberate(&stopped);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     assert_eq!(dispatched(&records(&session)), ["c1", "c2"]);
-    let last = commits(session.seam()).pop().unwrap();
+    let last = commits(session.emitter()).pop().unwrap();
     assert!(matches!(last.values().as_slice(), [
         Record::Transcript(Transcript::ToolResult(third)),
         Record::Transcript(Transcript::ToolResult(fourth)),
@@ -572,7 +576,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         run_script(&mut session, calling(&[&["c1: 1"], &[done]]));
         let outcome = session.deliberate(&exchange);
         assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
-        let durable = commits(session.seam());
+        let durable = commits(session.emitter());
         let result = |commit: &Commit| {
             matches!(commit.records().first.value(),
                 Record::Transcript(Transcript::ToolResult(result)) if result.id == "c1")
@@ -851,9 +855,9 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
         panic!("one result, one wakeup, taken once: {records:?}");
     };
     assert!(result < fire && fire < steer);
-    let before = commits(session.seam()).len();
+    let before = commits(session.emitter()).len();
     session.fire_schedules().unwrap();
-    assert_eq!(commits(session.seam()).len(), before);
+    assert_eq!(commits(session.emitter()).len(), before);
 }
 
 fn dispatched(records: &[Record]) -> Vec<&str> {
@@ -908,7 +912,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
             &["killed"]
         };
         assert_eq!(dispatched(&records(&session)), ran);
-        let commits = commits(session.seam());
+        let commits = commits(session.emitter());
         let mut answers = commits.iter().map(Commit::values).filter(|line| {
             matches!(
                 line.first(),
@@ -945,12 +949,12 @@ fn an_uncertified_engine_end_takes_precedence_over_cancellation_in_the_walk() {
     session.lose(Loss::Uncertified);
     let exchange = SessionScope::default().child();
     exchange.cancel(CancelCause::Interrupted);
-    let before = session.seam().sync_count();
+    let before = session.emitter().sync_count();
     session.run_batch(&exchange, calls).unwrap();
-    assert_eq!(session.seam().sync_count(), before);
+    assert_eq!(session.emitter().sync_count(), before);
     assert!(session.is_ready());
     assert_eq!(dispatched(&records(&session)), [] as [&str; 0]);
-    let last = commits(session.seam()).pop().unwrap();
+    let last = commits(session.emitter()).pop().unwrap();
     assert!(matches!(last.values().as_slice(), [
         Record::Transcript(Transcript::ToolResult(a)),
         Record::Transcript(Transcript::ToolResult(b)),

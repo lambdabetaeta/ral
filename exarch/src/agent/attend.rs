@@ -80,7 +80,7 @@ impl Agent {
         loop {
             let waits = (self.address()).inspect(|view| view.is_live().then(|| view.waits()));
             if let Ok(Some(waits)) = waits {
-                self.seam().transient(Transient::State(if waits {
+                self.emitter().transient(Transient::State(if waits {
                     AgentState::WaitingOnAgents
                 } else {
                     AgentState::Ready
@@ -162,7 +162,7 @@ impl Agent {
     }
 
     pub(super) fn end_after_work(&mut self, reason: Cause) {
-        if self.fleet.log.closed_at(self.id()).is_some() || self.seam().fault().is_some() {
+        if self.fleet.log.closed_at(self.id()).is_some() || self.emitter().fault().is_some() {
             return;
         }
         if self.address().parent().is_some()
@@ -209,7 +209,7 @@ impl Agent {
         let Some(exchange) = self.mailbox.open_own(rows, self.body.log.context_mut())? else {
             return Ok(None);
         };
-        self.seam().emit_or_end(Forensic::Nudge {
+        self.emitter().emit_or_end(Forensic::Nudge {
             cause: "context at rest".into(),
             spent: None,
         });
@@ -332,7 +332,7 @@ impl Agent {
     }
 
     fn record_failure(&mut self, error: &ProviderError) -> Result<(), Unavailable> {
-        self.seam().emit_or_end(Forensic::ProviderError {
+        self.emitter().emit_or_end(Forensic::ProviderError {
             error: error.clone(),
         });
         if let ProviderError::Refused(refusal) = error
@@ -369,9 +369,9 @@ impl Agent {
             vec![note.into()],
         );
         match scheduled {
-            Ok(()) => self.seam().certify(),
+            Ok(()) => self.emitter().certify(),
             Err(ScheduleFailure::Recording { .. }) => Err(self
-                .seam()
+                .emitter()
                 .fault()
                 .map_or(Unavailable::Ended, Unavailable::Failed)),
             Err(refusal) => {

@@ -382,8 +382,8 @@ fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
     marshalled_child(parent, "helper", &grant)
 }
 
-fn forensics(seam: &crate::bus::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
-    crate::bus::commits(seam)
+fn forensics(emitter: &crate::bus::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
+    crate::bus::commits(emitter)
         .iter()
         .flat_map(|commit| commit.records().iter())
         .filter(|row| matches!(row.value(), Record::Forensic(forensic) if test(forensic)))
@@ -418,11 +418,11 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
         "ping".into(),
         "ping".into(),
     );
-    let seam = helper.seam().clone();
+    let emitter = helper.emitter().clone();
     factory.before_reap(move || {
-        assert!(seam.is_synced());
+        assert!(emitter.is_synced());
         assert_eq!(
-            forensics(&seam, |f| matches!(f, Forensic::EngineReplacing { .. })),
+            forensics(&emitter, |f| matches!(f, Forensic::EngineReplacing { .. })),
             1,
             "EngineReplacing is synced before the outgoing engine is reaped"
         );
@@ -449,9 +449,9 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
 fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
     let factory = FakeFactory::new([Guest::Freezes(Arc::default())]);
     let (mut root, _scratch) = Agent::wire_for_test(TestLaunch::new("system"), factory);
-    let seam = root.seam().clone();
+    let emitter = root.emitter().clone();
     let made = || {
-        let commits = crate::bus::commits(&seam);
+        let commits = crate::bus::commits(&emitter);
         let made = |commit: &&crate::record::Commit| {
             let mut rows = commit.records().iter();
             rows.any(|row| {
@@ -473,7 +473,7 @@ fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
     assert_eq!(successor, Successor::Here);
     let made = made();
     assert_eq!(made.len(), before + 1);
-    seam.assert_synced_through(*made.last().unwrap());
+    emitter.assert_synced_through(*made.last().unwrap());
 }
 
 #[cfg(unix)]
@@ -502,7 +502,7 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     launch.policy.returns = false;
     launch.policy.fuel = 0;
     let (mut root, _scratch) = Agent::wire_for_test(launch, factory.clone());
-    let seam = root.seam().clone();
+    let emitter = root.emitter().clone();
     let lost = disconnect(&root);
 
     let stopped = SessionScope::default();
@@ -528,10 +528,12 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     assert_eq!(root.generation(), 2, "the old generation remains fenced");
     root.end_after_work(Cause::Ended);
     assert!(!root.address().is_live());
-    assert!(seam.closed_at().is_none(), "terminal loss cuts the root");
+    assert!(emitter.closed_at().is_none(), "terminal loss cuts the root");
     assert_eq!(root.end(Cause::Ended).len(), 1);
     assert_eq!(factory.reaped(), 2);
-    let teardown = forensics(&seam, |f| matches!(f, Forensic::TeardownFailed { .. }));
-    let disconnected = forensics(&seam, |f| matches!(f, Forensic::EngineDisconnected { .. }));
+    let teardown = forensics(&emitter, |f| matches!(f, Forensic::TeardownFailed { .. }));
+    let disconnected = forensics(&emitter, |f| {
+        matches!(f, Forensic::EngineDisconnected { .. })
+    });
     assert_eq!((teardown, disconnected), (1, 1));
 }

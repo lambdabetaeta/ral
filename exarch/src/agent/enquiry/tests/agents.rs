@@ -9,15 +9,15 @@ use crate::record::Control;
 use std::collections::BTreeMap;
 
 fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
-    let seam = fleet.log.emitter(actor.id());
-    let commits = commits(&seam);
+    let emitter = fleet.log.emitter(actor.id());
+    let commits = commits(&emitter);
     let birth = &commits[0];
     let Record::Control(Control::SessionStarted { started, .. }) = birth.records().first.value()
     else {
         panic!("fixture has a head");
     };
     crate::agent::Body {
-        log: AgentLog::born(seam, fleet.launch.run_dir(), started, birth, None),
+        log: AgentLog::born(emitter, fleet.launch.run_dir(), started, birth, None),
         client: replying(&[]),
         nursery: Nursery::default(),
         reply: None,
@@ -61,7 +61,7 @@ fn refusal(cause: AgentFailure) -> Reason {
 
 /// Commit lines and syncs, which a pure read moves not at all.
 fn cursor(enquiries: &Dispatch<'_>) -> (usize, u64) {
-    let recorder = enquiries.body.log.seam();
+    let recorder = enquiries.body.log.emitter();
     (commits(recorder).len(), recorder.sync_count())
 }
 
@@ -132,7 +132,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
             let actor = mailbox.address().clone();
             let (syncing, at_sync) = mpsc::channel();
             let (sealed, at_seal) = mpsc::channel();
-            let seam = enquiries.body.log.seam().clone();
+            let emitter = enquiries.body.log.emitter().clone();
             let helper = std::thread::scope(|scope| {
                 let (actor, fleet) = (&actor, &fleet);
                 let overtaker = scope.spawn(move || {
@@ -163,7 +163,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                     helper
                 });
                 with_parent(enquiries, |enquiries, parent| {
-                    seam.before_sync(move || {
+                    emitter.before_sync(move || {
                         syncing.send(()).unwrap();
                         at_seal.recv_timeout(WAIT).unwrap();
                         Ok(())
@@ -401,7 +401,7 @@ fn fuel_bounds_depth_not_fanout() {
 
 /// What came of each act on the parent's record, in order.
 fn outcomes(enquiries: &Dispatch<'_>) -> Vec<Result<String, String>> {
-    agent_records(enquiries.body.log.seam())
+    agent_records(enquiries.body.log.emitter())
         .into_iter()
         .filter_map(|record| match record {
             Record::Display(Display::HarnessCall { outcome, .. }) => Some(outcome),
@@ -431,7 +431,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             let (lines, syncs) = cursor(enquiries);
             enquiries.ask(stop("grandchild")).unwrap();
             assert_eq!(cursor(enquiries), (lines + 1, syncs));
-            let commits = commits(enquiries.body.log.seam());
+            let commits = commits(enquiries.body.log.emitter());
             assert!(matches!(commits[lines].values().as_slice(), [
                 Record::Display(Display::HarnessCall { verb, outcome, .. }),
             ] if *verb == EnquiryAction::Stop
@@ -474,13 +474,13 @@ fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
             cursor(enquiries).1,
             dir.read(crate::record::RECORD).unwrap(),
         );
-        enquiries.body.log.seam().fail_after(0);
+        enquiries.body.log.emitter().fail_after(0);
         let error = enquiries.ask(stop("helper")).unwrap_err();
         assert_eq!(error.reason, recording_failure(enquiries));
         assert!(exchange.is_cancelled(), "writer failure cuts the run");
         assert!(enquiries.audit().is_none());
         let after = (
-            enquiries.body.log.seam().sync_count(),
+            enquiries.body.log.emitter().sync_count(),
             dir.read(crate::record::RECORD).unwrap(),
         );
         assert_eq!(after, before);
@@ -601,7 +601,7 @@ fn reply_stages_the_payload_last_write_wins() {
         }
         assert_eq!(cursor(enquiries), (start + 2, syncs));
         assert_eq!(enquiries.body.reply.take(), Some(text("second")));
-        let lines = commits(enquiries.body.log.seam());
+        let lines = commits(enquiries.body.log.emitter());
         for (line, expected) in lines[start..].iter().zip(["first", "second"]) {
             assert!(matches!(line.values().as_slice(), [
                 Record::Display(Display::HarnessCall { verb, subject: None, outcome: Ok(said) }),

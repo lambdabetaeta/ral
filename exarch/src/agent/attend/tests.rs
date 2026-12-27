@@ -84,7 +84,7 @@ fn a_writer_failure_cuts_the_run_and_does_not_manufacture_a_report() {
     take_task(&mut helper.mailbox);
     open_tool_batch(&mut helper, vec![ral_call("owed", "pwd")]);
     let bytes = helper.run_dir().read(crate::record::RECORD).unwrap();
-    helper.seam().fail_after(0);
+    helper.emitter().fail_after(0);
     assert!(helper.abort_unready().is_err());
     assert!(!helper.address().is_live());
     assert!(!parent.address().is_live());
@@ -129,9 +129,9 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
     agent.address().say("fragment").unwrap();
     let posts = agent.address().queued_posts();
     drop(rx.drain_pending());
-    let before = agent.seam().sync_count();
+    let before = agent.emitter().sync_count();
     let exchange = agent.take_exchange().unwrap();
-    assert_eq!(agent.seam().sync_count(), before);
+    assert_eq!(agent.emitter().sync_count(), before);
     assert!(matches!(records_for(rx, agent.id()).as_slice(), [
         Record::Control(Control::Taken { posts: taken }),
         Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, .. }),
@@ -346,9 +346,9 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
     let mut booking = None;
     for hours in [5, 6] {
         let at = now.checked_add(Duration::from_hours(hours)).unwrap();
-        let before = agent.seam().sync_count();
+        let before = agent.emitter().sync_count();
         agent.resume_at(at, Limit::Allowance).unwrap();
-        assert_eq!(agent.seam().sync_count() - before, 1);
+        assert_eq!(agent.emitter().sync_count() - before, 1);
         let Signal::Commit(commits) = rx.try_recv_past_log().unwrap() else {
             panic!("one resume booking decision")
         };
@@ -357,7 +357,10 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
         assert!(matches!(commit.values().as_slice(), [
             Record::Control(Control::Scheduled { label, schedule }), Record::Forensic(Forensic::SystemNote { .. }),
         ] if label == RESUME_LABEL && schedule.origin == ScheduleOrigin::ProviderReset && schedule.next_unix_ms == u64::try_from(at.as_millisecond()).unwrap()));
-        assert_eq!(agent.seam().sync_targets().last(), Some(&commit.number()));
+        assert_eq!(
+            agent.emitter().sync_targets().last(),
+            Some(&commit.number())
+        );
         let booked = *booking.get_or_insert_with(|| commit.number());
         assert_eq!(
             agent
@@ -382,7 +385,7 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
         let handle = child.address();
         let status = handle.inspect(|v| v.report().cloned()).unwrap();
         let bytes = child.run_dir().read(crate::record::RECORD).unwrap();
-        child.seam().fail_after(0);
+        child.emitter().fail_after(0);
         assert!(child.mailbox.deliver_report(Status::Stopped).is_err());
         assert_eq!(
             handle
@@ -401,9 +404,12 @@ fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let agent = trunk(false);
     let handle = agent.address();
-    agent.seam().fail_after(0);
+    agent.emitter().fail_after(0);
     let text = "lost".into();
-    let fault = agent.seam().emit(Display::Thinking { text }).unwrap_err();
+    let fault = agent
+        .emitter()
+        .emit(Display::Thinking { text })
+        .unwrap_err();
     let poison = || handle.inspect(|_| panic!("poison after recording failed"));
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
     let now = handle.inspect(|_| ()).unwrap_err();
@@ -428,7 +434,7 @@ fn full(script: impl FnOnce(AgentAddress) -> Script) -> Agent {
         .narrow_window("claude-opus-5-6", 64_000)
         .unwrap();
     close_exchange(&mut agent, &"x".repeat(100_000), "read");
-    agent.seam().certify().unwrap();
+    agent.emitter().certify().unwrap();
     assert!(agent.asks_at().is_none(), "whoever opens a run is there");
     agent.body.nudges.rest = Rest::Due(now_unix_ms());
     agent.mailbox.rest_with(Some(Instant::now()), false);
@@ -438,7 +444,7 @@ fn full(script: impl FnOnce(AgentAddress) -> Script) -> Agent {
 fn requests(agent: &Agent) -> usize {
     let started =
         |record: &&Record| matches!(record, Record::Forensic(Forensic::TurnStarted { .. }));
-    let commits = crate::bus::commits(agent.seam());
+    let commits = crate::bus::commits(agent.emitter());
     let records = commits.iter().flat_map(crate::record::Commit::values);
     records.filter(started).count()
 }
@@ -454,7 +460,7 @@ fn echoes(script: Script, times: usize) -> Script {
 
 /// What the model was told of each call, in order.
 fn results(agent: &Agent) -> Vec<String> {
-    let commits = crate::bus::commits(agent.seam());
+    let commits = crate::bus::commits(agent.emitter());
     let records = commits.iter().flat_map(crate::record::Commit::values);
     records
         .filter_map(|record| match record {
@@ -568,7 +574,7 @@ fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
     // Past the brink, where any other exchange would be told, and copied for.
     let window = agent.mailbox.narrow_window("claude-opus-5-6", 32_000);
     window.unwrap();
-    agent.seam().certify().unwrap();
+    agent.emitter().certify().unwrap();
     let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     assert_eq!(requests(&agent), 10);
@@ -671,7 +677,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     let mut small = full(|_| Script::new());
     small.body.log.rewind(1).unwrap();
     close_exchange(&mut small, "one", "two");
-    small.seam().certify().unwrap();
+    small.emitter().certify().unwrap();
     assert!(small.ask_at_rest().unwrap().is_none(), "little to shorten");
     assert_eq!(small.body.nudges.rest, Rest::Quiet, "one look to a rest");
 
@@ -788,7 +794,7 @@ fn the_question_after_a_stop_says_so() {
         });
         let outcome = human_exchange(&mut agent, "drop the table");
         settle(&mut agent, outcome);
-        agent.seam().certify().unwrap();
+        agent.emitter().certify().unwrap();
         agent.mailbox.rest_with(Some(Instant::now()), false);
         let question = agent.ask_at_rest().unwrap().expect("worth asking");
         let messages = agent.rendered_messages();
@@ -824,9 +830,9 @@ fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
     let mut agent = full(|_| script);
     heard(&mut agent, 25);
     agent.body.nudges.rest = Rest::Due(now_unix_ms() - 25 * 60_000);
-    let (seam, address) = (agent.seam().clone(), agent.address().clone());
+    let (emitter, address) = (agent.emitter().clone(), agent.address().clone());
     let asked = || {
-        let commits = crate::bus::commits(&seam);
+        let commits = crate::bus::commits(&emitter);
         let records = commits.iter().flat_map(crate::record::Commit::values);
         let started = |r: &&Record| matches!(r, Record::Forensic(Forensic::TurnStarted { .. }));
         records.filter(started).count()

@@ -861,7 +861,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&work);
     }
 
-    /// The same proof through the bundled-tool seam.
+    /// The same proof for a bundled tool.
     #[cfg(feature = "coreutils")]
     #[test]
     fn bundled_tool_denied_outside_fs_grant() {

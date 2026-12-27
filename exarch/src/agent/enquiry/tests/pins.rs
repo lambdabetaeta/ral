@@ -30,7 +30,7 @@ fn pin_read_req(key: &str) -> Request {
 #[test]
 fn pin_set_and_clear_round_trip_through_the_enquiries() {
     with_enquiries(|d, _agent| {
-        let recorder = d.body.log.seam();
+        let recorder = d.body.log.emitter();
         let start = commits(recorder).len();
         let syncs = recorder.sync_count();
         let none = tag("none", None);
@@ -46,7 +46,7 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
         let empty = Vec::<String>::new().encode();
         assert_eq!(d.ask(pin_clear_req("tasks")).unwrap(), empty);
         assert_eq!(d.ask(pin_read_req("tasks")).unwrap(), none);
-        let recorder = d.body.log.seam();
+        let recorder = d.body.log.emitter();
         let lines = commits(recorder);
         let [set, clear] = &lines[start..] else {
             panic!("only set and clear should append, one line each");
@@ -70,7 +70,7 @@ fn a_failed_append_stages_nothing() {
             if !pin {
                 take_seed(mailbox, enquiries.fleet);
             }
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             let dir = enquiries.fleet.launch.run_dir().clone();
             let before = dir.read(crate::record::RECORD).unwrap();
             let syncs = recorder.sync_count();
@@ -82,7 +82,7 @@ fn a_failed_append_stages_nothing() {
             };
             let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.reason, recording_failure(enquiries));
-            let recorder = enquiries.body.log.seam();
+            let recorder = enquiries.body.log.emitter();
             assert_eq!(testkit::pins_of(mailbox.address()), [""; 0]);
             assert!(enquiries.body.reply.is_none());
             assert!(enquiries.audit().is_none());
@@ -95,7 +95,7 @@ fn a_failed_append_stages_nothing() {
 /// Every surface class records its row in the order it came, an unknown one
 /// as a note.
 #[test]
-fn live_surfaces_record_their_seam_twins() {
+fn live_surfaces_record_their_log_twins() {
     use crate::card::testkit::card_value;
     use ral_core::shell::runtime::{
         Done, DoneEvent, Notice, Observation, Observed, Pruned, ReapCause, ReapNotice, WorkerId,

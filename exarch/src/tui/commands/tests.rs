@@ -32,7 +32,7 @@ fn export_refuses_to_overwrite() {
     let dir = OwnDir::for_test("export-overwrite").expect("a test directory");
     let mut agent = crate::agent::testkit::trunk(false);
     crate::agent::testkit::close_exchange(&mut agent, "exportable prompt", "reply");
-    let recorder = agent.seam();
+    let recorder = agent.emitter();
     recorder.certify().unwrap();
     let (mut app, served) = app_of(&agent);
     let ctx = CommandCtx {

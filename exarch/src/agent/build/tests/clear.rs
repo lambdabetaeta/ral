@@ -69,7 +69,7 @@ fn hourly_ping(agent: &mut Agent) {
 fn helper_task_taken(agent: &Agent) -> Agent {
     let mut child = agent.fresh_child_named("helper").unwrap();
     take_task(&mut child.mailbox);
-    child.seam().certify().unwrap();
+    child.emitter().certify().unwrap();
     child
 }
 
@@ -152,7 +152,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert_eq!(peer.address().queued_posts(), [theirs]);
     let helper = parent.fleet.log.emitter(helper.id());
     let closed = crate::bus::commits(&helper).pop().unwrap();
-    let cut = crate::bus::commits(parent.seam()).pop().unwrap();
+    let cut = crate::bus::commits(parent.emitter()).pop().unwrap();
     assert_eq!(
         (cut.number(), cut.bytes()),
         (closed.number(), closed.bytes())
@@ -191,7 +191,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     let mut agent = Agent::for_test("system").unwrap();
     let feed = observe(&agent);
     drop(feed.rx().drain_pending());
-    let before = agent.seam().sync_count();
+    let before = agent.emitter().sync_count();
     let read = Observed::Read(Read {
         path: "a.rs".into(),
     });
@@ -228,7 +228,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     ] if post.sender == Sender::Surface && bytes(first) == b"before" && bytes(last) == b"after"
         && Observation::decode(value).is_ok_and(|recorded| recorded == read)));
     assert!(feed.rx().try_recv_past_log().is_err(), "one line");
-    assert_eq!(agent.seam().sync_count(), before);
+    assert_eq!(agent.emitter().sync_count(), before);
     assert!(
         matches!(agent.mailbox.drain().front(), Some(Unit::Input { extra: Some(Extra::Done(event)), .. })
         if *event == done(2))
@@ -257,7 +257,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let feed = observe(&agent);
         let rx = feed.rx();
         drop(rx.drain_pending());
-        let recorder = agent.seam();
+        let recorder = agent.emitter();
         let before = recorder.sync_count();
 
         next.deliver(vec![card_value(vec![])]).unwrap();
@@ -353,7 +353,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             ]
         ));
         assert_eq!(fresh.number(), cut.number() + 1);
-        assert_eq!(agent.seam().sync_targets().last(), Some(&cut.number()));
+        assert_eq!(agent.emitter().sync_targets().last(), Some(&cut.number()));
         assert_eq!(agent.generation(), 1);
         old.deliver(vec![card_value(vec![])]).unwrap();
         assert_eq!(
@@ -361,7 +361,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             [human, PostId::of(&fresh)],
             "the fresh post survives the swap"
         );
-        assert_eq!(agent.seam().sync_count(), before + 1);
+        assert_eq!(agent.emitter().sync_count(), before + 1);
         assert!(
             rx.try_recv_past_log().is_err(),
             "a stale delivery appends and syncs nothing"
@@ -463,7 +463,7 @@ impl Seeded {
             matches!(row, Forensic::Error { text }
                 if text.contains("cannot clear") && text.contains(says))
         };
-        assert_eq!(forensics(self.agent.seam(), told), 1);
+        assert_eq!(forensics(self.agent.emitter(), told), 1);
         self.assert_state_kept();
         assert_eq!(self.helper_engine.session_ended().unwrap(), None);
         assert!(self.helper.is_live() && waits(self.agent.address()));
@@ -490,7 +490,7 @@ fn clear_refuses_taken_parent_debt_without_retiring_the_shell() {
     let outgoing = identity(&helper);
     let command = post_clear(&helper);
     assert!(drive_clear(&mut helper, |_, _| {}).is_err());
-    let refusal = crate::bus::commits(helper.seam()).pop().unwrap();
+    let refusal = crate::bus::commits(helper.emitter()).pop().unwrap();
     assert!(matches!(refusal.values().as_slice(), [
         Record::Control(Control::Taken { posts }),
         Record::Forensic(Forensic::Error { text }),
@@ -516,8 +516,8 @@ fn a_failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     let address = seeded.agent.address().clone();
     address.post_surface(seeded.agent.generation(), None, Vec::new());
     let queued = address.queued_posts();
-    let seam = seeded.agent.seam().clone();
-    assert!(drive_clear(&mut seeded.agent, |_, _| seam.fail_after(1)).is_err());
+    let emitter = seeded.agent.emitter().clone();
+    assert!(drive_clear(&mut seeded.agent, |_, _| emitter.fail_after(1)).is_err());
     assert_eq!(
         BOOTS.get() - seeded.boots,
         1,
@@ -526,7 +526,7 @@ fn a_failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     seeded.assert_state_kept();
     assert!(!address.is_live());
     assert_eq!(address.queued_posts(), queued);
-    let fault = seeded.agent.seam().fault().expect("the writer failed");
+    let fault = seeded.agent.emitter().fault().expect("the writer failed");
     assert_eq!(seeded.agent.end(Cause::Ended), [fault.to_string()]);
     assert_eq!(seeded.outgoing.session_ended().unwrap(), Some(143));
     assert_eq!(seeded.agent.end(Cause::Ended), [] as [String; 0]);
@@ -536,9 +536,9 @@ fn a_failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
 fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine() {
     let mut seeded = seeded();
     post_clear(&seeded.agent);
-    let seam = seeded.agent.seam().clone();
+    let emitter = seeded.agent.emitter().clone();
     let error = drive_clear(&mut seeded.agent, |_, _| {
-        seam.before_sync(|| Err(io::Error::other("injected clear sync failure")));
+        emitter.before_sync(|| Err(io::Error::other("injected clear sync failure")));
     })
     .unwrap_err();
     assert!(error.contains("injected clear sync failure"), "{error}");
@@ -548,7 +548,7 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
     assert_eq!(seeded.outgoing.session_ended().unwrap(), None);
     assert!(seeded.agent.body.nursery.named("helper").is_some());
     assert!(!seeded.agent.address().is_live());
-    assert!(!seam.is_synced());
+    assert!(!emitter.is_synced());
     let tree = super::resume::scan_run(seeded.agent.run_dir());
     assert!(
         !tree
@@ -570,7 +570,7 @@ fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertif
         |shell| shell.set_worker_drain_grace(Duration::from_millis(20)),
     );
     let _release = held.release_on_drop();
-    let seam = agent.seam().clone();
+    let emitter = agent.emitter().clone();
     let outgoing = identity(&agent);
     let source = "let h = spawn \"held\" { test-held }";
     let result = agent.ral(&SessionScope::default().child(), source, 5);
@@ -593,7 +593,7 @@ fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertif
         "teardown does not retire an engine twice"
     );
     let told = |row: &Forensic| matches!(row, Forensic::TeardownFailed { failure } if *failure == failures[0]);
-    assert_eq!(forensics(&seam, told), 1);
+    assert_eq!(forensics(&emitter, told), 1);
     held.release();
     let settled = || worker.handle.sample().has_ended().then_some(());
     eventually(WAIT, settled).expect("the released worker settles");
@@ -662,7 +662,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
     });
     assert_eq!(session.address().queued(), ["during boot\nduring teardown"]);
     assert_cleared(&session);
-    let cleared = crate::bus::commits(session.seam())
+    let cleared = crate::bus::commits(session.emitter())
         .iter()
         .flat_map(Commit::values)
         .filter(|r| matches!(r, Record::Transcript(Transcript::Cleared)))

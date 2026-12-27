@@ -58,7 +58,7 @@ fn card(text: &str) -> Record {
     .into()
 }
 
-/// Each record of the shared table by itself, then a run that shows the seams.
+/// Each record of the shared table by itself, then a run that shows how blocks join.
 #[test]
 fn what_the_terminal_prints() {
     let call: Record = Display::ToolCall {
@@ -69,7 +69,7 @@ fn what_the_terminal_prints() {
     .into();
     let long = "audit every unwrap in exarch/src and report the ones that can actually fire, \
                 with file and line";
-    let seams = vec![
+    let joined = vec![
         call.clone(),
         act(EnquiryAction::Spawn, "hunter", Ok(long)),
         act(
@@ -88,7 +88,7 @@ fn what_the_terminal_prints() {
     let told: String = crate::record::event_table()
         .into_iter()
         .map(|record| vec![record])
-        .chain([seams])
+        .chain([joined])
         .map(|records| screen(&mut session(records)))
         .collect();
     assert_eq!(told, include_str!("events.txt"));

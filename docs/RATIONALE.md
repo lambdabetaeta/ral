@@ -358,7 +358,7 @@ network-restricting grant fails closed.
 The capability model is deliberately honest about its limits. A bare permitted
 command name still depends on `PATH` integrity, path checks face the usual
 time-of-check/time-of-use surface, and platform sandboxes differ. These are
-named seams to harden, never reasons to pretend that an advisory check is a
+limits to address, never reasons to pretend that an advisory check is a
 sandbox.
 
 This boundary is also used by `exarch`: an agent run executes beneath a

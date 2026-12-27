@@ -10,8 +10,8 @@
 
 ## Where
 
-- `Guard::append`, `Run::certify` and `Run::attach` (`exarch/src/bus/run.rs`), `Publisher::{commit, log}` (`exarch/src/bus/emitter.rs`).
-- Tests in `exarch/src/bus/seam/tests.rs`: `a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches`, `attachment_is_ordered_with_its_cursor_and_certificate`, `an_unattached_line_is_announced_and_its_certification_after_it`.
+- `Guard::append`, `Run::certify` and `Run::attach` (`exarch/src/bus/run.rs`), `Publisher::{commit, log}` (`exarch/src/bus/publisher.rs`).
+- Tests in `exarch/src/bus/emitter/tests.rs`: `a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches`, `attachment_is_ordered_with_its_cursor_and_certificate`, `an_unattached_line_is_announced_and_its_certification_after_it`.
 
 ## See also
 

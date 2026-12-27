@@ -239,7 +239,7 @@ impl Agent {
         served: Served,
         sent: usize,
     ) -> Result<(), Unavailable> {
-        self.seam()
+        self.emitter()
             .emit(Forensic::UsageDelta {
                 usage,
                 generation: served.generation,

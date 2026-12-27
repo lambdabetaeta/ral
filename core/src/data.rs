@@ -239,7 +239,7 @@ impl FOValue {
     }
 }
 
-/// A leaf that is not data: what a seam scrubs to an `` `opaque `` placeholder.
+/// A non-data leaf replaced by an `` `opaque `` placeholder when sent to a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum Opaque {
     #[error("a block")]

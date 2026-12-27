@@ -261,7 +261,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
 #[test]
 fn host_end_returns_a_latched_recording_failure_without_appending_on_teardown() {
     let root = trunk(false);
-    let recorder = root.seam().clone();
+    let recorder = root.emitter().clone();
     let host = testkit::host(root);
     recorder.fail_after(0);
     assert!(
@@ -654,7 +654,7 @@ fn rebind_engine_on_ended_root_returns_ended() {
 #[test]
 fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
     let (root, told) = grounded(TestLaunch::new("system"));
-    let recorder = root.seam().clone();
+    let recorder = root.emitter().clone();
     let host = testkit::host(root);
     let root = root_of(&host);
     // The asking is committed and certified before the log starts refusing.
@@ -699,7 +699,7 @@ fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown(
     let (mut root, told) = grounded(TestLaunch::new("system"));
     root.body.failures.push(PRIOR.into());
     let system = root.body.log.context().system().clone();
-    let recorder = root.seam().clone();
+    let recorder = root.emitter().clone();
     let host = testkit::host(root);
     let root = root_of(&host);
     assert_eq!(

@@ -57,7 +57,7 @@ pub(super) fn user_prompt(s: &str) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// The human turn's opening seam: a full-width rule in [`PROMPT_INK`].  A
+/// The human turn's opening mark: a full-width rule in [`PROMPT_INK`].  A
 /// boundary drawn as a line rather than a region, so background stays free to
 /// mean "machine".  The one row whose margin is not blank chrome but part of
 /// the mark itself: a rule that stopped short of the edge would read as a rail

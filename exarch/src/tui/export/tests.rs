@@ -191,7 +191,7 @@ fn a_live_export_certifies_what_it_reads_and_excludes_later_rows() {
     let mut agent = trunk(false);
     close_exchange(&mut agent, "first", "reply");
     let (_app, served) = app_of(&agent);
-    let recorder = agent.seam();
+    let recorder = agent.emitter();
     let line = crate::bus::commits(recorder).last().unwrap().number();
     assert!(!recorder.is_synced());
     let _later = recorder
