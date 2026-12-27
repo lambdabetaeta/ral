@@ -139,8 +139,8 @@ impl Hub {
     ) -> T {
         thread::scope(|scope| {
             let _follower = scope.spawn(|| {
-                self.follow(feed);
-                self.ended(&[]);
+                let uncertified = self.follow(feed);
+                let _ = self.ended(uncertified, Vec::new());
             });
             let _unfollow = Finally(|| feed.close());
             body(&|| -> io::Result<Ends> {
@@ -194,12 +194,19 @@ impl Hub {
         self.change(|state| state.troubles.push(why));
     }
 
-    /// Say the last word, once all has ended, and before it what went wrong in that.
-    pub(crate) fn ended(&self, failures: &[String]) {
+    /// Say the last word, once all has ended, and before it what went wrong in that, which it
+    /// returns: the `failures`, and what [`Self::follow`] says if none of them does.
+    pub(crate) fn ended(
+        &self,
+        uncertified: Option<String>,
+        mut failures: Vec<String>,
+    ) -> Vec<String> {
+        failures.extend(uncertified.filter(|why| !failures.contains(why)));
         self.change(|state| {
-            state.troubles.extend_from_slice(failures);
+            state.troubles.extend_from_slice(&failures);
             state.ended = true;
         });
+        failures
     }
 
     /// The bytes of unfinished text that the hub holds.
@@ -218,8 +225,9 @@ impl Hub {
         changed
     }
 
-    /// Take in `feed` until every root is dead.
-    pub(crate) fn follow(&self, feed: &BusReceiver) {
+    /// Take in `feed` until every root is dead, and certify the log's last line, or say why it is
+    /// not: no root may be left whose fault would.
+    pub(crate) fn follow(&self, feed: &BusReceiver) -> Option<String> {
         loop {
             let next = match feed.try_recv() {
                 Ok(signal) => Ok(signal),
@@ -227,17 +235,15 @@ impl Hub {
                 Err(_) if self.state().live_states.ended() => break,
                 Err(_) => feed.recv(),
             };
-            let Ok(signal) = next else { return };
+            let Ok(signal) = next else { return None };
             self.hear(signal);
         }
-        // Before the last word, so that whatever was asked is settled. A failed
-        // sync fails the run, and each root's fault has said why.
-        drop(
-            self.directory
-                .certify(self.directory.reach().written.commit),
-        );
+        // Before the last word, so that whatever was asked is settled.
+        let last = self.directory.reach().written.commit;
+        let certified = self.directory.certify(last);
         let reach = self.directory.reach();
         self.change(|state| state.reach = reach);
+        certified.err().map(|why| why.to_string())
     }
 
     fn hear(&self, signal: Signal) {
@@ -630,7 +636,7 @@ mod tests {
                     assert_eq!(early, ["said before any window came"]);
                     let another = attach::living(EXARCH, RUN)?;
                     assert!(another.is_none(), "it is ending, and is to be waited for");
-                    hub.ended(&["it was not seen to stop".into()]);
+                    let _ = hub.ended(None, vec!["it was not seen to stop".into()]);
                     hearing = Some(thread::spawn(move || {
                         let mut last = std::iter::from_fn(|| window.within(WAIT)).filter(|event| {
                             !matches!(event, WindowEvent::Certified | WindowEvent::LiveState)
@@ -759,7 +765,7 @@ mod tests {
                 }
             }
         });
-        hub.follow(feed.rx());
+        assert_eq!(hub.follow(feed.rx()), None);
         telling.recv_timeout(WAIT).expect("it is told");
     }
 

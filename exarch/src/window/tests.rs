@@ -554,6 +554,25 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
     assert!(refused.contains("(shape 0, here"), "{refused}");
 }
 
+/// Every agent has ended by then, and none is left whose fault would say it.
+#[test]
+fn a_last_sync_that_fails_is_told_before_the_end() {
+    over_agent(|agent, _, mut window, _| {
+        let run = &agent.fleet.log;
+        run.before_sync(|| Err(std::io::Error::other("the disk is full")));
+        let _ = testkit::end_uncertified(agent);
+        let events = ended(&mut window);
+        let troubles = events.iter().filter_map(|event| match event {
+            WindowEvent::Trouble(why) => Some(why),
+            _ => None,
+        });
+        let [why] = troubles.collect::<Vec<_>>()[..] else {
+            panic!("it is told once")
+        };
+        assert!(why.contains("the disk is full"), "{why}");
+    });
+}
+
 /// A greeting, as a run says it.
 fn said_greeting() -> ToWindow {
     ToWindow::Greeting(Greeting {

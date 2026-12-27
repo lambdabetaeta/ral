@@ -69,8 +69,8 @@ pub fn scripted(
                 drop(hub.serve(from_window, to_window, true));
                 hub.end_run();
             });
-            hub.follow(host.feed());
-            hub.ended(&host.end());
+            let uncertified = hub.follow(host.feed());
+            let _ = hub.ended(uncertified, host.end());
         });
     })?;
     let ends: Ends = (Box::new(ChildOutput { stream, why }), Box::new(to_run));

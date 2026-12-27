@@ -160,8 +160,9 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
     let name = named(&window.run_info().run);
     // Of one resumed, the first that is still open: an agent comes after those above it.
     let first = window.run_info().resumed.keys().next().copied();
+    let agent = first.unwrap_or(AgentId::new(0));
     let (mut refused, mut fault) = (None, None);
-    window.post(first.unwrap_or(AgentId::new(0)), words);
+    window.post(agent, words);
     loop {
         match window.wait() {
             WindowEvent::Declined { why, .. } => {
@@ -174,11 +175,13 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
                 return Ok(());
             }
             WindowEvent::Ended => {
-                return Err(match (refused, fault) {
-                    (None, Some(why)) => format!(
-                        "the exarchate {name} has ended, and your message may or may not be in its log: {why}"
+                let unsure = fault.is_some() || !window.moving(agent);
+                return Err(match refused {
+                    None if unsure => format!(
+                        "the exarchate {name} has ended, and your message may or may not be in its log{}",
+                        fault.map_or_default(|why| format!(": {why}"))
                     ),
-                    (refused, _) => format!(
+                    refused => format!(
                         "the exarchate {name} did not take your message and has ended: {}",
                         refused.unwrap_or_else(|| "it was ended meanwhile".into())
                     ),

@@ -1054,9 +1054,8 @@ impl PendingLaunch<'_> {
                     if starter.is_err() {
                         hub.end_run();
                     }
-                    hub.follow(host(&living).feed());
-                    let failures = end(living);
-                    hub.ended(&failures);
+                    let uncertified = hub.follow(host(&living).feed());
+                    let failures = hub.ended(uncertified, end(living));
                     let starter = starter.map(drop);
                     let starter = starter
                         .map_err(|why| format!("the starting window cannot be served: {why}"));
