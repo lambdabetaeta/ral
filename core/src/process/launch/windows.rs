@@ -209,27 +209,20 @@ fn spawn(launch: Launch, step: &Step) -> Result<ChildHandle, Unstarted> {
 }
 
 /// The child, born suspended where a Job Object must hold it first: its
-/// group's, or one made for it alone to carry a grant's process budget.
+/// group's, and within that one of its own to carry a grant's process budget,
+/// which would else bind the group's other stages.
 fn launched(
     launch: Launch,
     step: &Step,
     prepared: &crate::process::group::PreparedGroup,
 ) -> Result<Created, Unstarted> {
     let grouped = crate::process::group::prepared_job(prepared);
-    let own = (launch.process_cap && grouped.is_none())
-        .then(own_job)
-        .transpose()?;
-    let job = grouped.or_else(|| own.as_ref().map(|job| job.as_raw_handle() as HANDLE));
-    if let (true, Some(job)) = (launch.process_cap, job) {
-        crate::process::group::set_active_process_limit(
-            job,
-            crate::process::limits::ACTIVE_PROCESS_CAP,
-        )
-        .map_err(|error| budget_error(BudgetSetFailure::SetJobLimit(OsFailure::from(&error))))?;
-    }
-    let created = spawn_inner(launch, step, job.is_some())?;
-    if let Some(job) = job {
-        created.enter(job)?;
+    let own = launch.process_cap.then(own_job).transpose()?;
+    let budgeted = own.as_ref().map(|job| job.as_raw_handle() as HANDLE);
+    let jobs: Vec<HANDLE> = grouped.into_iter().chain(budgeted).collect();
+    let created = spawn_inner(launch, step, !jobs.is_empty())?;
+    if !jobs.is_empty() {
+        created.enter(&jobs)?;
     }
     // An own job outlives this handle: it ends with its last member.
     drop(own);
@@ -257,7 +250,13 @@ fn own_job() -> Result<OwnedHandle, Unstarted> {
         return Err(budget_error(BudgetSetFailure::CreateJob(OsFailure::from(&error))).into());
     }
     // SAFETY: a fresh owning handle.
-    Ok(unsafe { OwnedHandle::from_raw_handle(job) })
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    crate::process::group::set_active_process_limit(
+        job.as_raw_handle(),
+        crate::process::limits::ACTIVE_PROCESS_CAP,
+    )
+    .map_err(|error| budget_error(BudgetSetFailure::SetJobLimit(OsFailure::from(&error))))?;
+    Ok(job)
 }
 
 /// A process `CreateProcessW` made, suspended where a job must hold it
@@ -273,9 +272,9 @@ struct Created {
 }
 
 impl Created {
-    /// Put the suspended child in `job`, then let it run; killed if
-    /// either fails.
-    fn enter(&self, job: HANDLE) -> Result<(), Unstarted> {
+    /// Put the suspended child in `jobs`, each within the one before, then
+    /// let it run; killed if either fails.
+    fn enter(&self, jobs: &[HANDLE]) -> Result<(), Unstarted> {
         let fail = |step| {
             let error = io::Error::last_os_error();
             unsafe {
@@ -286,8 +285,10 @@ impl Created {
             }
             Unstarted::Refused(prepare_io(step, &error))
         };
-        if unsafe { AssignProcessToJobObject(job, self.process.as_raw_handle()) } == 0 {
-            return Err(fail(PrepareStep::AssignJob));
+        for &job in jobs {
+            if unsafe { AssignProcessToJobObject(job, self.process.as_raw_handle()) } == 0 {
+                return Err(fail(PrepareStep::AssignJob));
+            }
         }
         if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
             return Err(fail(PrepareStep::ResumeThread));

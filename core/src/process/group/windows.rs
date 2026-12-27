@@ -194,14 +194,10 @@ pub(in crate::process) fn register_prepared_group(
     }
 }
 
-/// Cap the Job's active-process count before resuming the child. Keep the
-/// read-modify-write locked across concurrent joiners to preserve all existing
-/// `LimitFlags`, including `KILL_ON_JOB_CLOSE`.
+/// Set on a fresh job, before the child it caps runs.
 pub(crate) fn set_active_process_limit(job: HANDLE, limit: u32) -> io::Result<()> {
-    static LIMIT_WORD: Mutex<()> = Mutex::new(());
-    let _word = LIMIT_WORD.lock_ignore_poison();
-    let mut info = extended_limits(job)?;
-    info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     info.BasicLimitInformation.ActiveProcessLimit = limit;
     set_information(job, JobObjectExtendedLimitInformation, &info)
 }
@@ -242,11 +238,6 @@ fn completion_port(job: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
         &assoc,
     )?;
     Ok(port)
-}
-
-fn extended_limits(job: HANDLE) -> io::Result<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
-    // SAFETY: the class's own struct, all integers.
-    unsafe { information(job, JobObjectExtendedLimitInformation) }
 }
 
 /// `QueryInformationJobObject`.
@@ -306,23 +297,4 @@ fn duplicate(process: HANDLE) -> Option<OwnedHandle> {
     };
     // SAFETY: on success `dup` is a fresh handle that nothing else owns.
     (duplicated != 0).then(|| unsafe { OwnedHandle::from_raw_handle(dup) })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Setting the process limit preserves `KILL_ON_JOB_CLOSE`.
-    #[test]
-    fn process_cap_preserves_kill_on_close() {
-        let job = create_job().unwrap();
-        install_kill_on_close(job.as_handle()).unwrap();
-        set_active_process_limit(job.as_raw_handle(), 7).unwrap();
-
-        let info = extended_limits(job.as_raw_handle()).unwrap();
-        let flags = info.BasicLimitInformation.LimitFlags;
-        assert_ne!(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
-        assert_ne!(flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS, 0);
-        assert_eq!(info.BasicLimitInformation.ActiveProcessLimit, 7);
-    }
 }
