@@ -337,14 +337,14 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Declared, String>
         let Some(value) = map.get(name) else {
             return Ok(None);
         };
+        let idle = match value.view() {
+            View::String(text) => text.parse().ok(),
+            _ => None,
+        };
         // Its value is not shown: it may be a key.
-        let refused = || {
+        idle.map(Some).ok_or_else(|| {
             format!("{label} {display}: '{name}' must be a string such as '5m', '7d' or 'never'")
-        };
-        let View::String(text) = value.view() else {
-            return Err(refused());
-        };
-        text.parse::<Idle>().map(Some).map_err(|_| refused())
+        })
     };
     Ok(Declared {
         services,

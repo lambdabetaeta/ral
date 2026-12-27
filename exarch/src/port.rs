@@ -62,7 +62,7 @@ impl Port {
 
     /// As [`Run::dissolve_when_idle`].
     pub(crate) fn dissolve_when_idle(&self, idle: Duration) {
-        self.run.dissolve_when_idle(idle);
+        Run::dissolve_when_idle(Arc::downgrade(&self.run), idle, idle);
     }
 
     /// End the run, as [`crate::host::Host::end`] begins to.

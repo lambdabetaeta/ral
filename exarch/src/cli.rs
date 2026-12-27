@@ -70,9 +70,9 @@ pub struct Cli {
     ///
     /// It has no window of its own: come to it with `exarch attach`, from this
     /// machine or another, and leave it with `/detach`. It ends with `/quit`,
-    /// when its last agent is closed, or once idle (`--exarchate-idle`). It takes `--prompt` and `--file` as
-    /// its first message. With no model saved for the folder it needs
-    /// `--model`.
+    /// when its last agent is closed, or once idle (`--exarchate-idle`). It
+    /// takes `--prompt` and `--file` as its first message. With no model saved
+    /// for the folder it needs `--model`.
     #[arg(long, conflicts_with_all = ["headless", "output_format"])]
     pub detach: bool,
 

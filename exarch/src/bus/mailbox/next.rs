@@ -156,18 +156,12 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
 }
 
 impl State {
-    /// Whether `agent` has work, a message that it would take up, or a booked wakeup.
-    pub(in crate::bus) fn holds(&self, agent: AgentId, desk: &Desk) -> bool {
-        let Some(control) = self.log.control(agent) else {
-            return false;
-        };
-        let mail = control.mail();
-        desk.active
-            || mail.job().is_some()
-            || !desk.joins.is_empty()
-            || !desk.rung.is_empty()
-            || !control.schedules().is_empty()
-            || waiting(mail, desk).any(|(_, post)| admits(&desk.who, mail, post))
+    /// Whether the agent at `desk` has work, something that it would do next, or a booked wakeup.
+    pub(in crate::bus) fn is_busy(&self, desk: &Desk) -> bool {
+        let booked = (self.log.control(desk.who.id)).is_some_and(|control| {
+            control.mail().job().is_some() || !control.schedules().is_empty()
+        });
+        desk.active || booked || !matches!(poll(self, &desk.who, Some(desk)), Step::Park(_))
     }
 }
 
@@ -184,7 +178,6 @@ impl Guard<'_> {
             desk.active = false;
             desk.bars = false;
             desk.exchange = None;
-            self.stirred = Instant::now();
         }
     }
 
@@ -240,7 +233,6 @@ impl AgentMailbox {
                     }
                     let desk = guard.desks.get_mut(&me.id).expect("polled");
                     desk.since = Instant::now();
-                    guard.stirred = Instant::now();
                     let owes = guard.view(me).map_or(true, |view| view.owes());
                     return Next::Settled { stopped, owes };
                 }
@@ -278,13 +270,9 @@ impl AgentMailbox {
         if let Ok(mut guard) = self.run().lock()
             && let Some(desk) = guard.desks.get_mut(&self.id())
         {
-            let fell = desk.background && !background;
             desk.wake = wake;
             desk.background = background;
             desk.look = false;
-            if fell {
-                guard.stirred = Instant::now();
-            }
         }
     }
 

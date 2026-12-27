@@ -33,7 +33,8 @@
 
 - The window count, the test and the cut are under the run's lock (`Run::dissolve_if_idle`, `bus/run.rs`), so a window or a message either prevents the end or finds the exarchate gone.
 - A window counts from before its greeting. One who only looks, as `exarch list` does, says hello with shape 0: it is greeted and not counted, so listing prolongs nothing.
-- A desk cannot see a shell: its owner writes whether something runs in the background as it comes to rest, and at the deadline those that said so are asked to look again, without a model turn. At rest nothing waits for a silent shell, which is taken to run something; a shell that is lost, or does not answer a look within the carrier's patience, runs nothing.
+- An agent has something to do unless its owner would park (`State::is_busy` asks the owner's own `poll`), and the count starts at the last change of the run's state, which `Guard` stamps; no place that lets go of the run has to say so.
+- A desk cannot see a shell: its owner writes whether something runs in the background as it comes to rest, and at the deadline those that said so are asked to look again, without a model turn. Nothing waits for a silent shell, which is taken to run something: a lost network must not end a command. The carrier gives up a connection that stays silent (15 minutes at a place), and a shell that is lost runs nothing.
 - So a background command of a resting agent delays the end by at most about one more idle time.
 - The deadline is one of `core`'s callbacks, on a monotonic clock, asked anew until the run is over.
 

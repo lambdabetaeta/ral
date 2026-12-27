@@ -19,7 +19,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `bus/desk.rs`: `Desk`, the volatile part of one living agent: its identity, whether the feed has it, its lent marks and `Extra`s, and `View`, a borrow of one agent's node, folds and desk.
 - `bus/mailbox.rs`: `AgentIdentity` (what an agent is; `Answers`, whom it answers), `AgentAddress` (an identity and the run), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it takes the desk away, and cuts the root if the agent is still open), `Extra`, `Command` and `Refused`; `AgentAddress::inspect` lends a `View`.
-- `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next, `State::holds` (whether an agent has something to do) and `rest_with`.
+- `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/hand.rs`: `Hand`, `Unit` and `Then`, items lent from a desk. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
 - `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`; on `AgentMailbox`, `briefed`, `stop_descendant`, `schedule`, `unschedule`, `fire_schedule`, `narrow_window`.
 - `bus/mailbox/decision.rs`: the decisions that cross agents, all on `AgentMailbox`: `birth`, `message`, `deliver_report`, `close`, `dismiss`, `clear`, `rebound`; `DismissError`.

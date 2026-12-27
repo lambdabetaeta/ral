@@ -373,12 +373,17 @@ fn launch(
             runs::select(cwd.as_path(), target.as_deref(), options, &setting)
         })
         .transpose()?;
-    let swept = house.wallet()?.swept()?;
+    let wallet = house.wallet()?;
+    let swept = wallet.swept()?;
+    // What the command line leaves open.
+    let (agent_idle, exarchate_idle) = wallet.idles()?;
+    c.agent_idle = c.agent_idle.or(agent_idle);
+    c.exarchate_idle = c.exarchate_idle.or(exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     if setting != Setting::Machine {
         boot::face_process_signals(&terminal);
     }
-    let process = Process::take(house, &c, mode, swept)?;
+    let process = Process::take(house, mode, swept)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
@@ -439,9 +444,6 @@ struct Process {
     holdings: Holdings,
     /// What the process's signals stop, until the run hears them.
     stop: (SessionScope, AmbientForward),
-    /// As the command line says, or else the house's declarations file, or else the default.
-    agent_idle: Idle,
-    exarchate_idle: Idle,
     /// A served one's founder, whose end of the stream cancels `stop`; taken as it is served.
     founder: Cell<Option<FounderStream>>,
 }
@@ -456,29 +458,19 @@ impl Process {
     }
 
     /// Reads the vault, which may hang, only once a signal or the founder's going ends the wait.
-    fn take(
-        house: &'static House,
-        launch: &cli::Launch,
-        mode: Frontend,
-        swept: CredentialStore,
-    ) -> Result<Self, String> {
+    fn take(house: &'static House, mode: Frontend, swept: CredentialStore) -> Result<Self, String> {
         let stop = signals::stop();
         let founder = matches!(mode, Frontend::Served { .. })
             .then(|| window::found::aside(stop.0.clone()))
             .transpose()
             .map_err(|why| format!("could not take the founder's stream: {why}"))?;
         let wallet = house.wallet()?;
-        let (agent_idle, exarchate_idle) = wallet.idles()?;
         let store = boot::unless_stopped(&stop.0, move || wallet.read(swept))
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             house,
             holdings: Holdings::new(store, house.app),
             stop,
-            agent_idle: (launch.agent_idle.or(agent_idle))
-                .unwrap_or(Idle::After(agent::fleet::AGENT_IDLE)),
-            exarchate_idle: (launch.exarchate_idle.or(exarchate_idle))
-                .unwrap_or(Idle::After(house.exarchate_idle)),
             founder: Cell::new(founder),
         })
     }
@@ -963,7 +955,8 @@ impl Launching<'_> {
                 // Until an app lists its exarchates, none is to go on unseen.
                 let lone = alone.is_some() || house.workspace.is_some();
                 let hub = hub(house, host(&living), info, run, bureau, alone);
-                if let Idle::After(idle) = self.process.exarchate_idle {
+                let idle = Idle::After(house.exarchate_idle);
+                if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).port().dissolve_when_idle(idle);
                 }
                 hub.open_to(socket.as_ref().ok(), |lent| {
@@ -1005,7 +998,9 @@ impl Launching<'_> {
             returns: headless,
             ground: None,
             sandbox: (self.process.house.workspace.is_none()).then(|| self.info.sandbox.clone()),
-            agent_idle: self.process.agent_idle,
+            agent_idle: c
+                .agent_idle
+                .unwrap_or(Idle::After(agent::fleet::AGENT_IDLE)),
             max_tokens: c.on.max_tokens,
             tools: if c.chat {
                 provider::Toolset::default()
@@ -1392,6 +1387,12 @@ mod tests {
 
     #[test]
     fn the_fleet_starts_with_the_parsed_agent_idle() {
+        let process = Process {
+            house: &crate::house::HOUSE,
+            holdings: Holdings::offline_for_test(CredentialStore::default()),
+            stop: crate::signals::stop(),
+            founder: std::cell::Cell::default(),
+        };
         let found = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
             let c = crate::cli::Cli::try_parse_from(
@@ -1399,15 +1400,6 @@ mod tests {
             )
             .unwrap();
             let sandbox = crate::policy::Sandbox::for_test("dangerous");
-            let process = Process {
-                house: &crate::house::HOUSE,
-                holdings: Holdings::offline_for_test(CredentialStore::default()),
-                stop: crate::signals::stop(),
-                founder: std::cell::Cell::default(),
-                agent_idle: (c.launch.agent_idle)
-                    .unwrap_or(Idle::After(crate::agent::fleet::AGENT_IDLE)),
-                exarchate_idle: Idle::Never,
-            };
             let cfg = Launching {
                 c: &c.launch,
                 mode: Frontend::of(&c),

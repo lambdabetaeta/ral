@@ -58,8 +58,8 @@ pub(super) struct State {
     windows: usize,
     /// It has dissolved for idleness.
     dissolved: bool,
-    /// When work, a window or a background command last let go of the exarchate.
-    pub(super) stirred: Instant,
+    /// When any of this last changed.
+    stirred: Instant,
     /// Roots cut in memory; the first cause stands.
     cuts: BTreeMap<AgentId, Arc<Failure>>,
     pub(super) certified: Cursor,
@@ -136,16 +136,6 @@ impl State {
     }
 }
 
-fn ask_after(run: Weak<Run>, idle: Duration, after: Duration) {
-    arm_callback(after, move || {
-        let again = run.upgrade().and_then(|run| run.dissolve_if_idle(idle));
-        if let Some(again) = again {
-            ask_after(run, idle, again);
-        }
-    })
-    .keep();
-}
-
 /// A window, for as long as this lives.
 pub(crate) struct Visit(Arc<Run>);
 
@@ -153,7 +143,6 @@ impl Drop for Visit {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.0.lock() {
             guard.windows -= 1;
-            guard.stirred = Instant::now();
         }
     }
 }
@@ -447,7 +436,9 @@ impl Deref for Guard<'_> {
 impl DerefMut for Guard<'_> {
     fn deref_mut(&mut self) -> &mut State {
         self.changed = true;
-        self.state.as_mut().expect("a guard holds the state")
+        let state = self.state.as_mut().expect("a guard holds the state");
+        state.stirred = Instant::now();
+        state
     }
 }
 
@@ -600,9 +591,7 @@ impl Run {
         let mut state = self.state.lock_ignore_poison();
         let desk = state.desks.remove(&agent)?;
         desk.who.home.cancel(CancelCause::Cancelled);
-        if desk.background {
-            state.stirred = Instant::now();
-        }
+        state.stirred = Instant::now();
         drop(state);
         self.wake();
         Some(desk)
@@ -748,9 +737,15 @@ impl Run {
         Ok(Visit(Arc::clone(self)))
     }
 
-    /// End the run once, for `idle`, it has had no window and nothing to do.
-    pub(crate) fn dissolve_when_idle(self: &Arc<Self>, idle: Duration) {
-        ask_after(Arc::downgrade(self), idle, idle);
+    /// End `run` once, for `idle`, it has had no window and nothing to do: ask `after` so long.
+    pub(crate) fn dissolve_when_idle(run: Weak<Self>, idle: Duration, after: Duration) {
+        arm_callback(after, move || {
+            let again = run.upgrade().and_then(|run| run.dissolve_if_idle(idle));
+            if let Some(again) = again {
+                Self::dissolve_when_idle(run, idle, again);
+            }
+        })
+        .keep();
     }
 
     /// Dissolve if nothing has held the run for `idle`, or else say when to ask again. The test
@@ -758,8 +753,7 @@ impl Run {
     pub(super) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
         guard.going().ok()?;
-        let holds = |(&id, desk): (&AgentId, &Desk)| guard.holds(id, desk);
-        if guard.windows > 0 || guard.desks.iter().any(holds) {
+        if guard.windows > 0 || guard.desks.values().any(|desk| guard.is_busy(desk)) {
             return Some(idle);
         }
         let left = idle.saturating_sub(guard.stirred.elapsed());

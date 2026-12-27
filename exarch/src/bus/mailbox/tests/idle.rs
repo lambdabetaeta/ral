@@ -8,15 +8,27 @@ use std::time::Instant;
 const NOW: Duration = Duration::ZERO;
 const LATER: Duration = Duration::from_hours(1);
 
-/// How long ago the count began, of an exarchate that says it has `left`.
-fn since(left: Duration) -> Duration {
-    LATER.saturating_sub(left)
+/// As its owners do before they park.
+fn certify(run: &Run) {
+    run.certify(run.written().unwrap().commit).unwrap();
 }
 
-/// Whether an exarchate that has had `LATER` enough of nothing dissolves.
+/// Whether an exarchate that has had enough of nothing dissolves.
 fn dissolves(root: &AgentMailbox) -> bool {
     let run = root.address().run();
+    certify(run);
     run.dissolve_if_idle(NOW).is_none()
+}
+
+/// The count that `begin` starts anew, though it ran before.
+fn starts_the_count(run: &Run, begin: impl FnOnce()) {
+    certify(run);
+    std::thread::sleep(Duration::from_millis(20));
+    let before = Instant::now();
+    begin();
+    let left = run.dissolve_if_idle(LATER).expect("not yet");
+    assert!(left < LATER, "it counts");
+    assert!(left + before.elapsed() >= LATER, "anew: {left:?}");
 }
 
 #[test]
@@ -25,14 +37,7 @@ fn a_window_holds_it_and_its_going_starts_the_count() {
     let run = root.address().run().clone();
     let window = run.visit().unwrap();
     assert!(!dissolves(&root));
-    std::thread::sleep(Duration::from_millis(20));
-    let before = Instant::now();
-    drop(window);
-    let left = run.dissolve_if_idle(LATER).expect("not yet");
-    assert!(
-        since(left) <= before.elapsed(),
-        "the count starts anew: {left:?}"
-    );
+    starts_the_count(&run, || drop(window));
     assert!(dissolves(&root));
 }
 
@@ -83,14 +88,7 @@ fn a_background_command_is_looked_at_again_before_it_holds_any_longer() {
         root.rest_with(None, true);
     }
     let run = root.address().run().clone();
-    std::thread::sleep(Duration::from_millis(20));
-    let before = Instant::now();
-    root.rest_with(None, false);
-    let left = run.dissolve_if_idle(LATER).expect("not yet");
-    assert!(
-        since(left) <= before.elapsed(),
-        "the count starts anew: {left:?}"
-    );
+    starts_the_count(&run, || root.rest_with(None, false));
     assert!(dissolves(&root));
 }
 
@@ -108,16 +106,11 @@ fn work_that_opens_no_job_starts_the_count_as_it_is_put_down() {
     };
     let _ = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
     drop(hand);
-    std::thread::sleep(Duration::from_millis(20));
-    let before = Instant::now();
-    address.ring("on".into(), ScheduleId::new(0));
-    assert!(matches!(root.next(), Next::Rung));
-    let _ = root.take_rung().unwrap();
-    let left = address.run().dissolve_if_idle(LATER).expect("not yet");
-    assert!(
-        since(left) <= before.elapsed(),
-        "the count starts anew: {left:?}"
-    );
+    starts_the_count(address.run(), || {
+        address.ring("on".into(), ScheduleId::new(0));
+        assert!(matches!(root.next(), Next::Rung));
+        let _ = root.take_rung().unwrap();
+    });
     assert!(dissolves(&root));
 }
 
@@ -126,18 +119,7 @@ fn an_agent_that_goes_with_a_command_running_starts_the_count() {
     let (_dir, root) = mailbox();
     let helper = helper_of(&root, "task", LATER);
     helper.rest_with(None, true);
-    std::thread::sleep(Duration::from_millis(20));
-    let before = Instant::now();
-    helper.retire();
-    let left = root
-        .address()
-        .run()
-        .dissolve_if_idle(LATER)
-        .expect("not yet");
-    assert!(
-        since(left) <= before.elapsed(),
-        "the count starts anew: {left:?}"
-    );
+    starts_the_count(root.address().run(), || helper.retire());
     assert!(dissolves(&root));
 }
 
@@ -183,7 +165,8 @@ fn the_deadline_dissolves_it_and_never_while_a_window_is_there() {
     let (_dir, root) = mailbox();
     let run = root.address().run().clone();
     let window = run.visit().unwrap();
-    run.dissolve_when_idle(Duration::from_millis(30));
+    let idle = Duration::from_millis(30);
+    Run::dissolve_when_idle(Arc::downgrade(&run), idle, idle);
     std::thread::sleep(Duration::from_millis(150));
     assert!(!run.scope().is_cancelled());
     drop(window);

@@ -18,7 +18,6 @@ use crate::record::{
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::carrier::Unanswered;
 use ral_core::process::{CancelCause, Scope};
-use std::mem;
 use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
@@ -78,7 +77,6 @@ impl Agent {
             assert!(!injected, "injected panic in run");
         }
         let mut last = None;
-        let mut asked_to_look = false;
         loop {
             let waits = (self.address()).inspect(|view| view.is_live().then(|| view.waits()));
             if let Ok(Some(waits)) = waits {
@@ -88,10 +86,7 @@ impl Agent {
                     AgentState::Ready
                 }));
             }
-            // At rest the wait ends at once, so that nothing is held up; a look that was asked
-            // for waits the carrier's patience.
-            let within = (!mem::take(&mut asked_to_look)).then(|| self.address().home().clone());
-            let background = !self.is_workless(within.as_ref());
+            let background = !self.is_workless(self.address().home());
             self.mailbox.rest_with(self.asks_at(), background);
             let work = match self.mailbox.next() {
                 Next::Ended => break,
@@ -114,10 +109,7 @@ impl Agent {
                 Next::Rung => Work::Fire,
                 Next::Rested => Work::Ask,
                 // The top of the loop looks.
-                Next::Look => {
-                    asked_to_look = true;
-                    continue;
-                }
+                Next::Look => continue,
                 Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
             };
             match work {
@@ -283,7 +275,7 @@ impl Agent {
                 must_reply,
                 pinned,
                 // A worker does not hold the job of an agent that must reply.
-                quiet: !waits && !schedules && (must_reply || self.is_workless(Some(exchange))),
+                quiet: !waits && !schedules && (must_reply || self.is_workless(exchange)),
             };
             let body = &mut self.body;
             let Some(rows) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
@@ -297,20 +289,16 @@ impl Agent {
         }
     }
 
-    /// Whether the shell is known to have no worker still running. `within` an exchange, one that
-    /// is silent, or owes a report, is not waited for, and may have one; without, one that does
-    /// not answer within the carrier's patience has none.
-    fn is_workless(&self, within: Option<&Scope>) -> bool {
-        let at_once = within.map(|within| {
-            let at_once = within.child();
-            at_once.cancel(CancelCause::Cancelled);
-            at_once
-        });
+    /// Whether the shell is known to have no worker still running. One that is silent, or owes a report, is not
+    /// waited for.
+    fn is_workless(&self, exchange: &Scope) -> bool {
+        let at_once = exchange.child();
+        at_once.cancel(CancelCause::Cancelled);
         let workers =
-            (self.live_engine()).map(|engine| engine.read(at_once.as_deref(), |t| t.workers()));
+            (self.live_engine()).map(|engine| engine.read(Some(&at_once), |t| t.workers()));
         match workers {
             Some(Ok(workers)) => !workers.iter().any(|w| w.state.live()),
-            Some(Err(Unanswered::GivenUp(_))) => within.is_none(),
+            Some(Err(Unanswered::GivenUp(_))) => false,
             Some(Err(Unanswered::Disconnected(_))) | None => true,
         }
     }
