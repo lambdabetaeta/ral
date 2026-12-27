@@ -9,7 +9,7 @@ use super::block::{BlockNote, BlockState, Chrome};
 use super::dial::Detail;
 use super::fidelity::Fidelity;
 use super::palette::AgentSlot;
-use crate::record::{Block, BlockKind, Blocks, Delta, Member, Record, Recorded, Refusal};
+use crate::record::{Block, BlockKind, Blocks, Delta, Member, Record, Recorded};
 use std::collections::HashMap;
 
 pub(super) struct Mirror {
@@ -46,11 +46,8 @@ impl Mirror {
 
     /// Step the fold, annotate what changed, and return any blocks dropped by a clear.
     /// A record changes only the tail or one call's block.
-    pub(super) fn try_step(
-        &mut self,
-        rec: &Recorded<Record>,
-    ) -> Result<(Delta, Vec<Block<BlockState>>), Refusal> {
-        let (delta, gone) = self.fold.try_step(rec)?;
+    pub(super) fn step(&mut self, rec: &Recorded<Record>) -> (Delta, Vec<Block<BlockState>>) {
+        let (delta, gone) = self.fold.step(rec);
         let tail = self.fold.blocks().len().saturating_sub(1);
         match delta {
             Delta::Opened(n) => {
@@ -83,7 +80,7 @@ impl Mirror {
             Delta::Observed(at) | Delta::Patched(at) => self.touch(at),
             Delta::Quiet => {}
         }
-        Ok((delta, gone))
+        (delta, gone)
     }
 
     /// Set chrome aside at the tail.

@@ -49,7 +49,7 @@ impl Rendering {
     }
 
     fn step(&mut self, record: &Recorded<Record>) -> io::Result<()> {
-        let (_, gone) = self.mirror.try_step(record).map_err(io::Error::other)?;
+        let (_, gone) = self.mirror.step(record);
         (gone.iter()).try_for_each(|block| self.plain.block(block, self.mirror.agent))
     }
 

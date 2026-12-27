@@ -342,7 +342,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
             row.value(),
             Record::Transcript(Transcript::ToolResult(_))
         ));
-        let (delta, _) = blocks.try_step(&row).unwrap();
+        let (delta, _) = blocks.step(&row);
         if matches!(row.value(), Record::Control(Control::SessionClosed)) {
             patched = Some(delta);
         }

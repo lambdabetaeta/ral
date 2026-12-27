@@ -1,6 +1,6 @@
 //! The model in force and its own learned context limit.
 
-use super::{Control, LocalControl, Selected};
+use super::{LocalControl, Selected};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
@@ -46,36 +46,6 @@ impl Model {
             ));
         }
         self.narrowed = Some(context_window);
-        Ok(())
-    }
-
-    /// Follow the model through a reader's rows.
-    pub(super) fn step(&mut self, control: &Control) -> Result<(), String> {
-        match control {
-            Control::ModelChanged { selected } => self.change(selected),
-            Control::WindowNarrowed {
-                model,
-                context_window,
-            } => self.narrow(model, *context_window)?,
-            Control::SessionStarted { .. }
-            | Control::SessionResumed { .. }
-            | Control::SessionClosed
-            | Control::Cleared
-            | Control::Rebound
-            | Control::JobOpened
-            | Control::JobSettled { .. }
-            | Control::Status { .. }
-            | Control::Posted(_)
-            | Control::Taken { .. }
-            | Control::Withdrawn { .. }
-            | Control::Scheduled { .. }
-            | Control::Pinned { .. }
-            | Control::Briefed { .. }
-            | Control::Unscheduled { .. }
-            | Control::EngineMade(_)
-            | Control::Sandboxed(_)
-            | Control::Asked { .. } => {}
-        }
         Ok(())
     }
 

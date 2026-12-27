@@ -15,8 +15,8 @@
 //! the outer `Record` and what it reads as.
 
 use super::{
-    BlockId, Control, Display, Event, Forensic, Model, NodeKind, Record, Recorded, Refusal, Row,
-    Seq, Transcript, Voice,
+    BlockId, Control, Display, Event, Forensic, NodeKind, Record, Recorded, Row, Seq, Transcript,
+    Voice,
     message::{prose, thoughts},
 };
 use crate::card::{
@@ -268,7 +268,7 @@ pub struct Blocks<S = ()> {
     usage: Usage,
     /// The last turn's prompt size — the context gauge's numerator.
     last_input: u64,
-    model: Option<Model>,
+    context_window: Option<u64>,
     /// The last record that opened a block or joined one recorded a failure.
     failing: bool,
     /// High-water [`Seq`]: a record at or below it has been folded already,
@@ -307,9 +307,9 @@ impl<S: Default> Blocks<S> {
         self.last_input
     }
 
-    /// The context window the model in force was minted with, if known.
+    /// The context window of the model in force, if known.
     pub fn context_window(&self) -> Option<u64> {
-        self.model.as_ref().and_then(Model::window)
+        self.context_window
     }
 
     /// Whether the last record that opened a block or joined one was a failure.
@@ -337,23 +337,10 @@ impl<S: Default> Blocks<S> {
     /// the blocks a clear dropped.  A record the memo has already folded
     /// moves nothing, so the same log stepped twice and stepped once are the
     /// same memo.
-    /// # Panics
-    /// A live-authored record contradicts the model in force.
     pub fn step(&mut self, record: &Recorded<Record>) -> (Delta, Vec<Block<S>>) {
-        self.try_step(record)
-            .unwrap_or_else(|why| panic!("live view refused a record: {why}"))
-    }
-
-    /// Fold a record read from disk, refusing invalid control data.
-    /// # Errors
-    /// The record contradicts the model in force.
-    pub fn try_step(
-        &mut self,
-        record: &Recorded<Record>,
-    ) -> Result<(Delta, Vec<Block<S>>), Refusal> {
         let seq = record.locus().seq();
         if self.seen.is_some_and(|folded| seq <= folded) {
-            return Ok((Delta::Quiet, Vec::new()));
+            return (Delta::Quiet, Vec::new());
         }
         let cleared = matches!(record.value(), Record::Transcript(Transcript::Cleared))
             .then(|| std::mem::take(&mut self.blocks))
@@ -361,9 +348,7 @@ impl<S: Default> Blocks<S> {
         let delta = match (Event::of(record.value()), record.value()) {
             (event, Record::Transcript(p)) => self.step_transcript(p, event),
             (Some(event), _) => self.open(BlockKind::Event(event)),
-            (None, Record::Control(control)) => self
-                .step_control(&record.with_value(control))
-                .map_err(|reason| Refusal::at(seq, reason))?,
+            (None, Record::Control(control)) => self.step_control(control),
             (None, Record::Display(d)) => self.step_display(seq, d.clone()),
             (None, Record::Forensic(f)) => self.step_forensic(f),
         };
@@ -379,7 +364,7 @@ impl<S: Default> Blocks<S> {
             );
         }
         self.seen = Some(seq);
-        Ok((delta, cleared.into()))
+        (delta, cleared.into())
     }
 
     /// Set a printer's own block at the tail — chrome drawn between records.
@@ -595,22 +580,22 @@ impl<S: Default> Blocks<S> {
         }
     }
 
-    fn step_control(&mut self, record: &Recorded<&Control>) -> Result<Delta, String> {
-        if matches!(record.value(), Control::SessionClosed) {
-            return Ok(match self.foreground_call() {
-                Some((at, call)) => {
-                    call.verdict = Some(Verdict::of("", true));
-                    Delta::Patched(at)
-                }
-                None => Delta::Quiet,
-            });
+    fn step_control(&mut self, control: &Control) -> Delta {
+        if matches!(control, Control::SessionClosed)
+            && let Some((at, call)) = self.foreground_call()
+        {
+            call.verdict = Some(Verdict::of("", true));
+            return Delta::Patched(at);
         }
-        if let Control::SessionStarted { started, .. } = record.value() {
-            self.model = Some(Model::new(started.selected.clone()));
-        } else if let Some(model) = &mut self.model {
-            model.step(record.value())?;
+        if let Control::SessionStarted { started, .. } = control {
+            self.context_window = started.selected.context_window;
+        } else if let Control::ModelChanged { selected } = control {
+            self.context_window = selected.context_window;
+        } else if let Control::WindowNarrowed { context_window, .. } = control {
+            // The log takes only a limit below the window known.
+            self.context_window = Some(*context_window);
         }
-        Ok(Delta::Quiet)
+        Delta::Quiet
     }
 
     fn step_forensic(&mut self, f: &Forensic) -> Delta {
@@ -646,7 +631,7 @@ impl<S> Blocks<S> {
             blocks: VecDeque::new(),
             usage: Usage::default(),
             last_input: 0,
-            model: None,
+            context_window: None,
             failing: false,
             seen: None,
         }

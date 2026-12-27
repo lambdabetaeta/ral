@@ -20,8 +20,8 @@ use super::select::{Cell, plain_slice};
 use crate::card::Card;
 use crate::provider::Usage;
 use crate::record::{
-    self, Block, BlockKind, Burst, Commit, Control, Delta, Event, INVALID_INPUT, Member, Record,
-    Recorded, Transcript,
+    Block, BlockKind, Burst, Commit, Control, Delta, INVALID_INPUT, Member, Record, Recorded,
+    Transcript,
 };
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -660,13 +660,7 @@ impl Scrollback {
     pub(super) fn commit(&mut self, commit: &Commit) -> Update {
         let mut update = Update::Quiet;
         for rec in commit.records() {
-            if let Err(why) = self.absorb(rec) {
-                let line = commit.number();
-                self.push_chrome(Chrome::Event(Event::error(&format!(
-                    "this view could not take line {line} of the log, so it may be missing some of it: {why}"
-                ))));
-                break;
-            }
+            self.absorb(rec);
             match rec.value() {
                 Record::Transcript(Transcript::Rewound { .. }) => {
                     update = update.max(Update::Rewound);
@@ -684,8 +678,8 @@ impl Scrollback {
 
     /// Step the mirror — and, on a clear, follow the tail again, under the
     /// opening.
-    fn absorb(&mut self, rec: &Recorded<Record>) -> Result<(), record::Refusal> {
-        let (delta, _) = self.mirror.try_step(rec)?;
+    fn absorb(&mut self, rec: &Recorded<Record>) {
+        let (delta, _) = self.mirror.step(rec);
         self.relay();
         if delta == Delta::Cleared {
             self.sticky = true;
@@ -693,7 +687,6 @@ impl Scrollback {
                 self.push_chrome(Chrome::Opening(card));
             }
         }
-        Ok(())
     }
 }
 

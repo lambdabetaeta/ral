@@ -8,13 +8,12 @@ use ral_core::fact::{Observed, Read};
 
 /// Fold `record` in as the log's `seq`th, as a live printer would.
 fn step(memo: &mut Blocks, seq: u64, record: impl Into<Record>) -> (Delta, Vec<Block>) {
-    memo.try_step(&Recorded::new(
+    memo.step(&Recorded::new(
         AgentId::new(0),
         Locus::placeholder(Seq::new(seq, 0)),
         0,
         record.into(),
     ))
-    .unwrap()
 }
 
 fn delta(memo: &mut Blocks, seq: u64, record: impl Into<Record>) -> Delta {

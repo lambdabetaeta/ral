@@ -26,8 +26,7 @@ impl Stream {
             Locus::placeholder(seq),
             0,
             record,
-        ))
-        .unwrap();
+        ));
         seq
     }
 

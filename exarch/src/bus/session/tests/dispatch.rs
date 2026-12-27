@@ -313,7 +313,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     );
     let mut blocks = Blocks::<()>::default();
     for record in published.iter().flat_map(Commit::records) {
-        drop(blocks.try_step(record).unwrap());
+        drop(blocks.step(record));
     }
     let assert_display = |blocks: &Blocks, interrupted: &str| {
         let calls = blocks
@@ -390,7 +390,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         let snapshot = tree.snapshot(id).unwrap();
         let mut blocks = Blocks::<()>::default();
         for record in snapshot.records().unwrap() {
-            drop(blocks.try_step(&record.unwrap()).unwrap());
+            drop(blocks.step(&record.unwrap()));
         }
         blocks
     };
