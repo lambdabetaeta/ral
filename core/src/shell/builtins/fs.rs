@@ -134,7 +134,7 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
         parent,
         |target| {
             let made = shown(target.real().as_path());
-            target.create_file(Visibility::Private)?;
+            target.create_new(Visibility::Private)?;
             Ok(made)
         },
     )

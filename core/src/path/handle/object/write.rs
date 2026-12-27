@@ -86,12 +86,9 @@ struct DirectoryRollback(Located<Writing>);
 
 impl Drop for DirectoryRollback {
     fn drop(&mut self) {
-        let _ = host::remove_empty_dir(
-            self.0.dir(),
-            self.0
-                .absent_name()
-                .expect("a directory rollback has an absent target"),
-        );
+        let target = self.0.create_target();
+        let (dir, name) = target.expect("a directory rollback has an absent target");
+        let _ = host::remove_empty_dir(&dir.directory.file, name);
     }
 }
 
@@ -213,7 +210,7 @@ impl Located<Writing> {
 
     /// Stage for an exclusive publication; refuse a target already observed present.
     pub(crate) fn stage_vacant(self, visibility: Visibility) -> io::Result<StagedWrite> {
-        self.absent_name()?;
+        self.create_target()?;
         self.stage_sibling(visibility)
     }
 
@@ -262,30 +259,15 @@ impl Located<Writing> {
         self.open(access, visibility)
     }
 
-    /// A data handle for `access` on an absent leaf, made exclusively
-    /// with `visibility` (`O_CREAT|O_EXCL|O_NOFOLLOW` on Unix).
+    /// Create a file at an absent leaf, exclusively and with `visibility`
+    /// (`O_CREAT|O_EXCL|O_NOFOLLOW` on Unix), and return its write handle.
     ///
     /// # Errors
     /// `AlreadyExists` where the leaf is present, a link included, or has
     /// appeared since the walk; the create's.
-    pub(crate) fn create_new(self, access: Access, visibility: Visibility) -> io::Result<File> {
-        host::create(self.dir(), self.absent_name()?, access, visibility)
-    }
-
-    /// Create a file exclusively at an absent leaf, retaining its write handle.
-    ///
-    /// # Errors
-    /// [`create_new`](Self::create_new)'s.
-    pub fn create_writable_file(self, visibility: Visibility) -> io::Result<File> {
-        self.create_new(Access::Write, visibility)
-    }
-
-    /// Creates an empty file exclusively and closes its handle.
-    ///
-    /// # Errors
-    /// [`create_new`](Self::create_new)'s.
-    pub(crate) fn create_file(self, visibility: Visibility) -> io::Result<()> {
-        self.create_new(Access::Write, visibility).map(drop)
+    pub fn create_new(self, visibility: Visibility) -> io::Result<File> {
+        let (dir, name) = self.create_target()?;
+        host::create(&dir.directory.file, name, Access::Write, visibility)
     }
 
     /// Removes a file, link, or empty directory without following the leaf.
@@ -386,10 +368,7 @@ impl Located<Writing> {
     /// `PermissionDenied` for an unsafe parent, ancestor, or reopened workspace;
     /// `AlreadyExists` for a present target; the create's or the open's error.
     pub fn create_scoped_dir(self) -> io::Result<ScopedDir> {
-        let name = self.absent_name()?;
-        let Leaf::Absent { dir } = &self.leaf else {
-            unreachable!("absent_name requires an absent target");
-        };
+        let (dir, name) = self.create_target()?;
         #[cfg(unix)]
         host::validate_scoped_parent(&dir.directory.file)?;
         #[cfg(windows)]
@@ -397,30 +376,12 @@ impl Located<Writing> {
             std::iter::successors(Some(dir.as_ref()), |node| node.above.as_deref())
                 .map(|node| node.directory.file.as_ref()),
         )?;
-        host::mkdir(self.dir(), name, Visibility::Secret)?;
+        host::mkdir(&dir.directory.file, name, Visibility::Secret)?;
         let rollback = DirectoryRollback(self);
         #[cfg(test)]
         super::tests::after_scoped_mkdir();
-        let target = &rollback.0;
-        let Leaf::Absent { dir } = &target.leaf else {
-            unreachable!("only an absent target can create a scoped directory");
-        };
-        let name = target.absent_name()?;
-        let (directory, step, stat) =
-            step_into(&dir.directory, name, Sharing::Leaf)?.into_open()?;
-        if step.kind != Kind::Dir {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-        host::validate_scoped_directory(&directory.file)?;
-        let directory = Dir {
-            node: Arc::new(Node {
-                directory,
-                above: Some(Arc::clone(dir)),
-            }),
-            trace: target.trace.extended([step], Vec::new()),
-            stat,
-            stamp: Stamp::unjudged(),
-        };
+        let directory = rollback.0.enter_made(Sharing::Leaf)?;
+        host::validate_scoped_directory(&directory.node.directory.file)?;
         Ok(ScopedDir {
             directory,
             _rollback: rollback,
@@ -434,12 +395,15 @@ impl Located<Writing> {
     /// # Errors
     /// `AlreadyExists` where the leaf is present; the make's or the step's.
     pub(crate) fn create_dir(self, visibility: Visibility) -> io::Result<Dir> {
-        let (Leaf::Absent { dir }, Some(name)) = (&self.leaf, self.leaf_name()) else {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        };
+        let (dir, name) = self.create_target()?;
         host::mkdir(&dir.directory.file, name, visibility)?;
-        let (directory, step, stat) =
-            step_into(&dir.directory, name, Sharing::Directory)?.into_open()?;
+        self.enter_made(Sharing::Directory)
+    }
+
+    /// The directory just made at this target, by one step onto its name.
+    fn enter_made(&self, sharing: Sharing) -> io::Result<Dir> {
+        let (dir, name) = self.create_target()?;
+        let (directory, step, stat) = step_into(&dir.directory, name, sharing)?.into_open()?;
         if step.kind != Kind::Dir {
             return Err(io::ErrorKind::NotADirectory.into());
         }

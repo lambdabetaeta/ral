@@ -1073,7 +1073,7 @@ fn update_never_creates_a_leaf_observed_absent_even_if_a_file_later_appears() {
 #[test]
 fn create_new_refuses_a_present_leaf_and_hands_back_the_handle_of_an_absent_one() {
     let dir = laid(&["l -> nowhere"]);
-    let create = |rel: &str| (dir.named(rel)).create_new(Access::Write, Visibility::Public);
+    let create = |rel: &str| (dir.named(rel)).create_new(Visibility::Public);
     create("new").unwrap().write_all(b"made").unwrap();
     for present in ["new", "l"] {
         assert_eq!(refusal(create(present)), ErrorKind::AlreadyExists);

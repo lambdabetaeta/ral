@@ -1084,7 +1084,7 @@ impl UserFile {
         let found = (dir.target(&name, LeafMode::NoFollow))
             .map(writing)
             .map_err(|e| walked(OwnAct::Make, &self.path, e))?;
-        let mut file = match found.create_new(Access::Write, Visibility::Public) {
+        let mut file = match found.create_new(Visibility::Public) {
             Ok(file) => file,
             // Something is there, or another process seeded it between the
             // walk and the make.
@@ -1215,6 +1215,6 @@ pub fn create_named(path: &Path) -> Result<File, OwnError> {
     let found =
         walk(&anchored(path)?, LeafMode::NoFollow).map_err(|e| walked(OwnAct::Make, path, e))?;
     writing(found)
-        .create_new(Access::Write, Visibility::Public)
+        .create_new(Visibility::Public)
         .map_err(|e| io_at(OwnAct::Make, path, e))
 }

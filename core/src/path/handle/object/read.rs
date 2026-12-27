@@ -140,7 +140,10 @@ impl<O: Op> Located<O> {
                 crate::fact::PathIoLeaf::NotHeld,
             )),
             (Data::Absent, Access::Read | Access::Update) => Err(io::ErrorKind::NotFound.into()),
-            (Data::Absent, _) => host::create(self.dir(), self.absent_name()?, access, visibility),
+            (Data::Absent, _) => {
+                let (dir, name) = self.create_target()?;
+                host::create(&dir.directory.file, name, access, visibility)
+            }
         }
     }
 

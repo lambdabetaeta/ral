@@ -33,8 +33,8 @@ macro_rules! withheld {
 }
 withheld! {
     read() stat() read_link() read_dir() leaf_fd() is_local() clone() remove()
-    open_dir(()) reopen(()) open_streaming(()) stage(()) create_file(()) create_dir(())
-    remove_all(()) rename(()) locate((), ()) target((), ()) open_data((), ()) create_new((), ())
+    open_dir(()) reopen(()) open_streaming(()) stage(()) create_dir(())
+    remove_all(()) rename(()) locate((), ()) target((), ()) open_data((), ()) create_new(())
 }
 
 impl<T> Fallback for T {}
@@ -47,8 +47,8 @@ macro_rules! absent {
 
 macro_rules! no_write {
     ($handle:ident) => {
-        absent!($handle: open_streaming(()) stage(()) open_data((), ()) create_new((), ()));
-        absent!($handle: create_file(()) create_dir(()) remove() remove_all(()) rename(()));
+        absent!($handle: open_streaming(()) stage(()) open_data((), ()) create_new(()));
+        absent!($handle: create_dir(()) remove() remove_all(()) rename(()));
     };
 }
 

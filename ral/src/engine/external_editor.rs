@@ -144,7 +144,7 @@ impl Workspace {
         let target = self.directory.absent(self.file.clone());
         shell
             .judge::<Writing>(target)?
-            .create_writable_file(Visibility::Secret)
+            .create_new(Visibility::Secret)
             .map_err(|e| {
                 workspace_io(
                     EditorWorkspaceStep::CreateBuffer,

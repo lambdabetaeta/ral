@@ -629,13 +629,13 @@ impl<A: Authority> Located<A> {
         }
     }
 
-    /// The name of an absent leaf, a create target.
+    /// An absent leaf's directory and name, where one is to be made.
     ///
     /// # Errors
     /// `AlreadyExists` where the leaf is present.
-    fn absent_name(&self) -> io::Result<&EntryName> {
+    fn create_target(&self) -> io::Result<(&Arc<Node>, &EntryName)> {
         match (&self.leaf, self.leaf_name()) {
-            (Leaf::Absent { .. }, Some(name)) => Ok(name),
+            (Leaf::Absent { dir }, Some(name)) => Ok((dir, name)),
             _ => Err(io::ErrorKind::AlreadyExists.into()),
         }
     }
