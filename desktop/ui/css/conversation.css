@@ -1,11 +1,12 @@
     /* --- conversation screen ----------------------------------------- */
+    /* A container, so that the bar breaks on its own width, not the window's. */
     #screen-conversation {
       flex-direction: column;
-      height: 100%;
+      container-type: inline-size;
     }
 
     /* The folders take the slack and status grows into it, so no control moves when it changes;
-       only the window's width, never a session starting, drops the pickers to a row below. */
+       only the column's width, never a session starting, drops the pickers to a row below. */
     .topbar {
       display: flex;
       align-items: center;
@@ -79,6 +80,7 @@
       border-color: var(--warn-line);
     }
     .chip-note { flex: none; font-family: var(--sans); }
+    .chip.pending .chip-note { color: var(--warn); }
 
     .add-folder { position: relative; }
     .add-folder summary {
@@ -131,7 +133,7 @@
       letter-spacing: 0.04em;
       color: var(--ink-faint);
     }
-    .picker.model .select-shell { width: clamp(14rem, 22vw, 22rem); }
+    .picker.model .select-shell { width: clamp(14rem, 22cqi, 22rem); }
     .picker.effort .select-shell { width: 8rem; }
     /* The shared pill select, at the bar's scale. */
     .topbar select.pill { font-size: 13px; padding: 7px 34px 7px 14px; }
@@ -153,10 +155,18 @@
     .topbar-end[hidden] { display: none; }
     .topbar-rule { align-self: stretch; width: 1px; background: var(--line); }
     /* Below 48rem the pickers at their minimum widths (14rem and 8rem pills, labels, gaps) leave the folders under 15rem. */
-    @media (width < 48rem) {
+    @container (width < 48rem) {
       .topbar { flex-wrap: wrap; }
       .topbar .pickers { order: 1; flex: 1 0 100%; }
     }
+    /* Exarch's bar also names where it runs. */
+    @container (width < 64rem) {
+      [data-product="exarch"] .topbar { flex-wrap: wrap; }
+      [data-product="exarch"] .topbar .pickers { order: 1; flex: 1 0 100%; }
+    }
+    /* So does a chip with a note, which needs the whole row. */
+    .topbar:has(.chip-note) { flex-wrap: wrap; }
+    .topbar:has(.chip-note) .pickers { order: 1; flex: 1 0 100%; }
     .topbar .status .spinner {
       width: 9px; height: 9px; border-radius: 50%;
       background: var(--accent);

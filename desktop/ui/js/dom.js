@@ -11,6 +11,14 @@ export function show(name) {
   for (const [key, el] of Object.entries(screens)) el.classList.toggle("active", key === name);
 }
 
+/** @param {string} className @param {string} text */
+export function span(className, text) {
+  const el = document.createElement("span");
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
 export function actionButton(label, cls, handler) {
   const b = document.createElement("button");
   b.type = "button";

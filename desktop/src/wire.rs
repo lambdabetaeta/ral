@@ -403,7 +403,7 @@ pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
 
 fn hint(remedy: Remedy) -> Option<&'static str> {
     match remedy {
-        Remedy::Reroute => Some("start again with a model that has a larger window"),
+        Remedy::Reroute => Some("begin a new conversation with a model that has a larger window"),
         Remedy::SignIn => Some("replace the key or sign in again under Accounts"),
         Remedy::AskAgain => Some("once the service answers, send a message to go on"),
         Remedy::RaiseMaxTokens => None,
@@ -739,7 +739,7 @@ pub(crate) struct TenureDto {
     pub(crate) name: String,
     /// The host folder as the user knows it.
     pub(crate) label: String,
-    /// Returned in a `ChosenFolder` to start again with this folder, never shown.
+    /// Tells whether two sharings are of one folder, never shown.
     pub(crate) path: String,
     pub(crate) read_only: bool,
     /// `None` while shared.
@@ -896,7 +896,7 @@ impl FolderOutcome {
             None => format!(
                 "{product_name} could not confirm a change to the shared folders ({why}), so it \
                  stopped {noun}. {subject} is confirmed stopped: nothing in it can reach your \
-                 folders{adding}. Start again to continue."
+                 folders{adding}. Open it again from the list, or begin a new one."
             ),
             Some(unseen) => format!(
                 "{product_name} could not confirm a change to the shared folders ({why}), so it \

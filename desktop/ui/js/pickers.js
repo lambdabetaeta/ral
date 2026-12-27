@@ -65,11 +65,13 @@ export function renderPickers(menu, choice, mode) {
   modelSelect.value = String(options.indexOf(model));
   effortSelect.replaceChildren(...efforts.map((e) => new Option(e)));
   effortSelect.value = effort;
+  // Of one that is being opened the model is not known yet.
+  if (mode !== "draft" && choice === null) modelSelect.value = effortSelect.value = "";
   const open = mode !== "locked" && options.length > 0;
   modelSelect.disabled = !open;
   effortSelect.disabled = !open || model?.reasoning === false;
   $("pickers").title = mode === "locked" && !product.capabilities.mid_session_model_switch
-    ? `${product.name} keeps one model for a whole conversation. Start again to change it.`
+    ? `${product.name} keeps one model for a whole conversation. Begin a new conversation to change it.`
     : "";
 }
 

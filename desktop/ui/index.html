@@ -20,9 +20,24 @@
   <link rel="stylesheet" href="css/dial.css" />
   <link rel="stylesheet" href="css/cards.css" />
   <link rel="stylesheet" href="css/accounts.css" />
+  <link rel="stylesheet" href="css/conversations.css" />
 </head>
 <body>
   <main id="app">
+
+    <!-- ============ CONVERSATIONS: beside every screen but the failed one ============ -->
+    <nav class="conversations" id="conversations" aria-labelledby="conversations-title" hidden>
+      <button type="button" class="btn-mini" id="conversation-new">New conversation</button>
+      <h2 id="conversations-title">Conversations</h2>
+      <label class="keep-open" title="How long a conversation stays open when nobody looks at it and it has nothing to do. Counts for those opened from now on.">
+        Keep open for
+        <span class="select-shell"><select class="pill" id="keep-open"></select></span>
+      </label>
+      <div class="rows">
+        <p id="conversations-note" role="status"></p>
+        <ul id="conversations-list"></ul>
+      </div>
+    </nav>
 
     <!-- ============ FAILED: the app could not describe itself ============ -->
     <section id="screen-failed" class="screen">
@@ -75,7 +90,6 @@
           <span class="runtime-tag" id="runtime-tag" hidden></span>
           <button type="button" class="btn-quiet runtime-tag" id="runtime-back" title="Choose where it runs again" hidden></button>
           <button type="button" class="btn-quiet" id="open-accounts">Accounts</button>
-          <button type="button" class="btn-quiet" id="start-again" hidden>Start again</button>
         </div>
       </div>
 

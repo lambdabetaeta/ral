@@ -1,4 +1,4 @@
-import { $, show, screens, actionButton } from "./dom.js";
+import { $, show, screens, actionButton, span } from "./dom.js";
 import { acceptsUpdate, advance } from "./attempt.js";
 import { confirmDialog, transcriptEl } from "./core.js";
 import {
@@ -12,6 +12,7 @@ import {
   changeFolder,
   chooseFolders,
   openUrl,
+  openConversation,
   onConversationEvent,
   rememberedModel,
 } from "./ipc.js";
@@ -27,16 +28,18 @@ import {
   rewindTo,
 } from "./chat-document.js";
 import { onDesktopEvent, onRewind } from "./projector.js";
-import { chips, kept, notice, settle } from "./folders.js";
+import { chipNote, chips, notice, settle } from "./folders.js";
 import { holdsReadOnly, product, readOnly, runtimeNames } from "./product.js";
 import { getModelMenu, onModelMenu, rememberedOr } from "./model-menu.js";
 import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
 import { noModel } from "./welcome.js";
 import { openAccounts } from "./accounts.js";
+import { hold, inHand, refreshList } from "./conversations.js";
 
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
+/** @typedef {import("./bindings/ConversationRow.ts").ConversationRow} ConversationRow */
 /** @typedef {import("./bindings/Opening.ts").Opening} Opening */
 /** @typedef {import("./bindings/StartOptions.ts").StartOptions} StartOptions */
 /** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
@@ -47,7 +50,7 @@ import { openAccounts } from "./accounts.js";
 /** @typedef {import("./folders.js").Drafted} Drafted */
 /** @typedef {import("./pickers.js").Mode} Mode */
 
-/** The folders the draft shares, as chosen; its session starts with them, and Start again shares them until the shell lists tenures. */
+/** The folders the draft shares, as chosen; its session starts with them. */
 /** @type {Drafted[]} */
 let draft = [];
 /** What the pickers stand on: the draft's own choice, then the model in force. */
@@ -65,14 +68,19 @@ let choseModel = false;
 let recalls = 0;
 /** @type {TenureDto[]} */
 let tenures = [];
-/** Changes sent and not answered; kept once the attempt ends, for Start again. */
+/** Changes sent and not answered. */
 /** @type {Pending[]} */
 let pending = [];
 // Never reused, so an outcome can only answer the request that carried its number.
 let requests = 0;
-/** The attempt Start again ended: heard until it ends, so a failure in its teardown is still told. */
+/** The attempt a new draft left, which the shell holds until the next one starts: its failures are still told. */
 /** @type {string | null} */
-let ending = null;
+let left = null;
+/** What stands in the message box of each conversation that is not in hand, by its run; the draft's by "". */
+/** @type {Map<string, string>} */
+const boxes = new Map();
+/** Which conversation an attempt is on. @type {Map<string, string>} */
+const runs = new Map();
 
 /** @typedef {import("./attempt.js").Attempt} Attempt */
 /** @typedef {import("./attempt.js").Action} Action */
@@ -140,14 +148,19 @@ function describeRuntime({ runtime, profile }) {
  * @param {ChosenFolder} folder */
 const confined = ({ read_only }) => (read_only && holdsReadOnly(startOptions)) || readOnly(startOptions);
 
+/** @param {StartOptions} options */
+function configure(options) {
+  startOptions = options;
+  $("add-writable").hidden = readOnly(options);
+  $("add-read-only").hidden = !holdsReadOnly(options);
+}
+
 /** Opens a draft carrying `folders` and `picked`; the session starts at its first Send.
  * @param {StartOptions} options @param {Drafted[]} folders @param {Choice | null} picked */
 export function enterDraft(options, folders, picked) {
-  startOptions = options;
+  configure(options);
   draft = folders;
   choice = picked;
-  $("add-writable").hidden = readOnly(options);
-  $("add-read-only").hidden = !holdsReadOnly(options);
   become(DRAFT);
   show("conversation");
   askRemembered();
@@ -155,6 +168,7 @@ export function enterDraft(options, folders, picked) {
 
 /** Leaves the conversation for a draft; what its ending reports afterwards stays shown. */
 function clearConversation() {
+  hold(null);
   tenures = [];
   pending = [];
   choseModel = false;
@@ -165,16 +179,15 @@ function clearConversation() {
   become(DRAFT);
 }
 
-/** Starts the session the draft describes; its attempt once accepted, null if the start failed (the
- * reason said) or the attempt was superseded meanwhile.
- * @param {Choice} picked @returns {Promise<string | null>} */
-async function startDraft(picked) {
+/** Begins an attempt with what `send` asks of the shell; the attempt once accepted, null if it
+ * failed (the reason said) or was superseded meanwhile.
+ * @param {string} wait @param {(attempt: string) => Promise<void>} send @returns {Promise<string | null>} */
+async function launch(wait, send) {
   const attempt = crypto.randomUUID();
-  choice = picked;
   become({ attempt, phase: "starting" });
-  setPreparing(startOptions.runtime === "vm" ? "Starting the machine…" : "Starting the assistant…");
+  setPreparing(wait);
   try {
-    await startConversation(draft.map(({ folder }) => ({ ...folder, read_only: confined(folder) })), picked, startOptions, attempt);
+    await send(attempt);
     // Accepted messages queue until boot; acceptance is not readiness, and the opening may come first.
     transition({ attempt, type: "accepted" });
     return acceptsUpdate(assistant, attempt) ? attempt : null;
@@ -185,6 +198,69 @@ async function startDraft(picked) {
     }
     return null;
   }
+}
+
+/** Starts the session the draft describes. @param {Choice} picked */
+function startDraft(picked) {
+  choice = picked;
+  const folders = draft.map(({ folder }) => ({ ...folder, read_only: confined(folder) }));
+  return launch(startOptions.runtime === "vm" ? "Starting the machine…" : "Starting the assistant…",
+    (attempt) => startConversation(folders, picked, startOptions, attempt));
+}
+
+/** A draft of the product's usual kind, or the splash to choose one. @param {Drafted[]} folders */
+export function freshDraft(folders) {
+  if (product.capabilities.runtime_choice) showSplash(folders, choice);
+  else enterDraft({ runtime: product.default_runtime, profile: null }, folders, choice);
+}
+
+/** Puts away what stands in the message box, for what stood in that of `run`. @param {string | null} run */
+function swapBox(run) {
+  const field = /** @type {HTMLTextAreaElement} */ ($("message"));
+  boxes.set(inHand ?? "", field.value);
+  field.value = boxes.get(run ?? "") ?? "";
+}
+
+/** Leaves the conversation in hand, which goes on by itself, for a new draft. It shares nothing of
+ * the last one's, but for the folders of one that never opened. */
+export function newConversation() {
+  if (isDraft()) {
+    if (screens.conversation.classList.contains("active")) $("message").focus();
+    return;
+  }
+  const folders = tenures.length === 0 ? draft : [];
+  left = assistant.attempt;
+  swapBox(null);
+  clearConversation();
+  freshDraft(folders);
+  endConversation(left, true);
+}
+
+/** @param {ConversationRow} row */
+export function openRow({ run, options, open }) {
+  if (run === inHand && assistant.phase !== "ended") {
+    $("message").focus();
+    return;
+  }
+  configure(options);
+  draft = [];
+  swapBox(run);
+  clearConversation();
+  choice = null;
+  hold(run);
+  show("conversation");
+  launch(options.runtime === "vm" && !open ? "Starting the machine…" : "Opening…",
+    (attempt) => {
+      runs.set(attempt, run);
+      return openConversation(run, options, attempt);
+    });
+}
+
+/** Ends the attempt, if it is `run`'s and has a window on it; else null.
+ * @param {string} run @returns {Promise<string> | null} */
+export function endIfInHand(run) {
+  if (run !== inHand || assistant.phase !== "ready") return null;
+  return endConversation(assistant.attempt, false).then(() => "");
 }
 
 function settleJob() {
@@ -235,11 +311,11 @@ async function heed(attempt, sent) {
 
 onRewind(requestRewind);
 
-/** The shell made the rewind: the transcript is cut, and the prompt returns for editing.
- * @param {number} turn */
-function rewound(turn) {
+/** The shell made a rewind: the transcript is cut, and a prompt this window asked back returns for editing.
+ * @param {number} turn @param {boolean} asked */
+function rewound(turn, asked) {
   const prompt = rewindTo(turn);
-  if (prompt !== null) restoreToComposer([prompt]);
+  if (asked && prompt !== null) restoreToComposer([prompt]);
 }
 
 /** @returns {Mode} */
@@ -249,7 +325,7 @@ function pickerMode() {
   return assistant.phase === "ready" && product.capabilities.mid_session_model_switch ? "switch" : "locked";
 }
 
-/** A draft shows the welcome and, with a splash behind it, the way back; a session, how to start again.
+/** A draft shows the welcome and, with a splash behind it, the way back; a session, neither.
  * A fall back to the host is always named, with its reason; a runtime the user chose is not repeated. */
 function refreshBar() {
   const drafting = isDraft();
@@ -257,7 +333,6 @@ function refreshBar() {
   const fellBack = product.vm_unavailable !== null;
   const label = describeRuntime(startOptions);
   $("welcome").hidden = !drafting;
-  $("start-again").hidden = drafting;
   const tag = $("runtime-tag");
   tag.hidden = returns || !fellBack;
   tag.textContent = label;
@@ -305,34 +380,45 @@ function syncConfirmedChoice({ account, model, effort, via }) {
 }
 
 /** @param {import("./bindings/ConversationUpdate.ts").ConversationUpdate} update */
-function heardEnding(update) {
-  if (update.type === "ended") ending = null;
-  else if (update.type === "events") {
-    for (const event of update.events) {
-      if (event.type === "failure") addSystemMessage(`While the previous conversation ended: ${event.message}`);
-    }
+function heardLeft(update) {
+  if (update.type !== "events") return;
+  for (const event of update.events) {
+    if (event.type === "failure") addSystemMessage(`In the conversation before: ${event.message}`);
   }
 }
 
 onConversationEvent(({ attempt, update }) => {
+  // Of any attempt: these change what the list shows.
+  if (["opening", "job_began", "job_done"].includes(update.type)) refreshList();
+  // Its process takes a moment more to go.
+  if (update.type === "ended") setTimeout(refreshList, 500);
   // Words are the user's, whichever attempt gives them back.
   if (update.type === "back") {
-    restoreToComposer(update.texts);
+    const run = runs.get(attempt);
+    if (run !== undefined && run !== inHand && update.texts.length) {
+      boxes.set(run, joined(update.texts, boxes.get(run) ?? ""));
+      addNotice("A message that was not sent is back in the box of its conversation.");
+    } else restoreToComposer(update.texts);
     if (update.why !== null) addSystemMessage(update.why);
     return;
   }
-  if (attempt === ending) return heardEnding(update);
+  if (attempt === left) return heardLeft(update);
   if (!acceptsUpdate(assistant, attempt)) return;
   switch (update.type) {
     case "opening":
-      if (transition({ attempt, type: "opening" })) syncConfirmedChoice(update.opening);
+      if (!transition({ attempt, type: "opening" })) break;
+      runs.set(attempt, update.run);
+      hold(update.run);
+      syncConfirmedChoice(update.opening);
+      // A past transcript ends calm.
+      if (!busy()) settleJob();
       break;
     case "model_changed":
       syncConfirmedChoice(update.opening);
       break;
     case "events":
       for (const event of update.events) {
-        if (event.type === "rewound") rewound(event.turn);
+        if (event.type === "rewound") rewound(event.turn, event.asked);
         else onDesktopEvent(event);
       }
       break;
@@ -352,16 +438,19 @@ onConversationEvent(({ attempt, update }) => {
       tenures = update.tenures;
       renderFolders();
       break;
-    case "folder_changed":
-      if (update.request !== null) pending = settle(pending, update.request, update.outcome.outcome);
+    case "folder_changed": {
+      const { request, outcome } = update;
+      if (request !== null) pending = settle(pending, request);
       renderFolders();
-      answered(update.outcome);
+      // Another window's change is only told: its refusals and questions are its own.
+      if (request !== null || (outcome.outcome !== "busy" && outcome.outcome !== "refused")) answered(outcome);
       break;
+    }
     case "ended":
       if (!transition({ attempt, type: "ended" })) return;
       settleJob();
       renderQueue([]);
-      if (!update.explained) addSystemMessage("The assistant stopped unexpectedly. Choose Start again to continue.");
+      if (!update.explained) addSystemMessage("This conversation was closed. Open it from the list to go on.");
       break;
     default: {
       /** @type {never} */
@@ -425,7 +514,7 @@ async function request(change, label) {
     await changeFolder(attempt, number, change);
   } catch (err) {
     if (assistant.attempt !== attempt) return;
-    pending = settle(pending, number, "refused");
+    pending = settle(pending, number);
     renderFolders();
     addSystemMessage(String(err));
   }
@@ -504,13 +593,12 @@ function renderChip(chip) {
     if (isDraft()) el.append(stopButton("Remove", name.textContent, () => removeDrafted(chip.folder.path)));
     return el;
   }
+  const said = chipNote(chip, busy());
+  const note = said === null ? [] : [span("chip-note", said)];
   if (chip.kind === "reachable") {
-    const note = document.createElement("span");
-    note.className = "chip-note";
-    note.textContent = "still reachable";
     el.className = "chip reachable";
     name.textContent = chip.tenure.name;
-    el.append(note);
+    el.append(...note);
     el.title = chip.tenure.label + (locked ? "\nRead-only" : "") + "\n" + chip.say;
     return el;
   }
@@ -518,7 +606,7 @@ function renderChip(chip) {
   el.className = "chip" + (leaving ? " pending" : "");
   name.textContent = tenure.name;
   el.title = tenure.label + (locked ? "\nRead-only" : "") + (leaving ? "\nStopping sharing…" : "");
-  el.append(stopButton("Stop sharing", tenure.name, () => withdrawFolder(tenure, "spare"), leaving || !canCompose()));
+  el.append(...note, stopButton("Stop sharing", tenure.name, () => withdrawFolder(tenure, "spare"), leaving || !canCompose()));
   return el;
 }
 
@@ -583,10 +671,13 @@ async function submit() {
   }
 }
 
+/** @param {string[]} prompts @param {string} typed */
+const joined = (prompts, typed) => [...prompts, typed].filter((s) => s.trim()).join("\n\n");
+
 /** @param {string[]} prompts */
 function restoreToComposer(prompts) {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
-  field.value = [...prompts, field.value].filter(s => s.trim()).join("\n\n");
+  field.value = joined(prompts, field.value);
   field.focus();
 }
 
@@ -645,27 +736,5 @@ $("message").addEventListener("keydown", (e) => {
   } else if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     submit();
-  }
-});
-
-$("start-again").addEventListener("click", async () => {
-  const button = /** @type {HTMLButtonElement} */ ($("start-again"));
-  if (button.disabled) return;
-  button.disabled = true;
-  try {
-    if (!await confirmDialog("This begins a fresh conversation. Everything already " +
-      "changed in your folders stays exactly as it is.", { title: "Start again?", kind: "warning" })) return;
-    // Before resetting: a withdrawal still pending must not be shared again.
-    const folders = tenures.length === 0 ? draft : kept(tenures, pending);
-    const ended = assistant.attempt;
-    ending = ended;
-    clearConversation();
-    if (product.capabilities.runtime_choice) showSplash(folders, choice);
-    else enterDraft(startOptions, folders, choice);
-    await endConversation(ended);
-  } catch (err) {
-    addSystemMessage(String(err));
-  } finally {
-    button.disabled = false;
   }
 });

@@ -2,8 +2,9 @@ import { $, show, showError } from "./dom.js";
 import { loadModelMenu } from "./model-menu.js";
 import { loadProduct, product } from "./product.js";
 import { render } from "./projector.js";
-import { enterDraft } from "./conversation.js";
-import { initSplash, showSplash } from "./splash.js";
+import { endIfInHand, freshDraft, newConversation, openRow } from "./conversation.js";
+import { initConversations } from "./conversations.js";
+import { initSplash } from "./splash.js";
 import { initWelcome } from "./welcome.js";
 
 const failure = await loadProduct().then(() => null, (err) => String(err));
@@ -14,12 +15,9 @@ if (failure === null) {
   // No sign-in can repair the startup credential scrub failure.
   const menuFailure = await loadModelMenu();
   if (menuFailure !== null) showError("welcome-error", menuFailure);
-  if (product.capabilities.runtime_choice) {
-    initSplash();
-    showSplash([], null);
-  } else {
-    enterDraft({ runtime: product.default_runtime, profile: null }, [], null);
-  }
+  if (product.capabilities.runtime_choice) initSplash();
+  freshDraft([]);
+  initConversations({ open: openRow, create: newConversation, end: endIfInHand });
   render();
 } else {
   $("failed-why").textContent = "The app did not tell this window what it is (" + failure

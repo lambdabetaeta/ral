@@ -35,9 +35,34 @@ export function switchModel(attempt, choice) {
   return invoke("switch_model", { attempt, choice });
 }
 
-/** @param {string} attempt @returns {Promise<void>} */
-export function endConversation(attempt) {
-  return invoke("end_conversation", { attempt });
+/** Lets go of the conversation, which `goesOn` by itself or ends. @param {string} attempt @param {boolean} goesOn @returns {Promise<void>} */
+export function endConversation(attempt, goesOn) {
+  return invoke("end_conversation", { attempt, goesOn });
+}
+
+/** Those this app began, the last used first. @returns {Promise<import("./bindings/ConversationRow.ts").ConversationRow[]>} */
+export function listConversations() {
+  return invoke("list_conversations");
+}
+
+/** As `startConversation`, leaving the one before. @param {string} run @param {import("./bindings/StartOptions.ts").StartOptions} options @param {string} attempt @returns {Promise<void>} */
+export function openConversation(run, options, attempt) {
+  return invoke("open_conversation", { run, options, attempt });
+}
+
+/** May take half a minute; what went wrong, or empty. @param {string} run @returns {Promise<string>} */
+export function closeConversation(run) {
+  return invoke("close_conversation", { run });
+}
+
+/** Only of one that is not open. @param {string} run @returns {Promise<void>} */
+export function removeConversation(run) {
+  return invoke("remove_conversation", { run });
+}
+
+/** `null` reads the setting, else sets it. @param {string | null} idle @returns {Promise<string>} */
+export function keepOpen(idle) {
+  return invoke("keep_open", { idle });
 }
 
 /** Queued behind everything sent before it; answered by a `folder_changed` carrying `request`.

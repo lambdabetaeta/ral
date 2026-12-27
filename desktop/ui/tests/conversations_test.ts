@@ -1,0 +1,39 @@
+/// <reference lib="deno.ns" />
+
+import type { TenureDto } from "../js/bindings/TenureDto.ts";
+import { chipNote, chips } from "../js/folders.js";
+
+// conversations.js reaches the page through dom.js and core.js, which look elements up on load.
+Object.assign(globalThis, { document: { getElementById: () => ({ addEventListener() {} }) } });
+const { keepChoices, when } = await import("../js/conversations.js");
+
+function equal(actual: unknown, expected: unknown) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`expected ${JSON.stringify(expected)}; got ${JSON.stringify(actual)}`);
+  }
+}
+
+const now = new Date(2026, 11, 25, 18, 0).getTime();
+const at = (...date: [number, number, number, number?, number?]) =>
+  when((now - new Date(...date).getTime()) / 1000, now, "en-GB");
+
+Deno.test("a row says when it was last used", () => {
+  equal(at(2026, 11, 25, 9, 5), "9:05");
+  equal(at(2026, 11, 22, 23, 59), "Tuesday");
+  equal(at(2026, 11, 19, 0, 1), "Saturday");
+  equal(at(2026, 11, 18, 23, 0), "18 Dec");
+  equal(at(2025, 0, 3), "3 Jan 2025");
+});
+
+Deno.test("a setting of one's own is one more choice, as written", () => {
+  equal(keepChoices("7d").map(([value]) => value), ["5m", "1d", "7d", "never"]);
+  equal(keepChoices("2d").at(-1), ["2d", "2d"]);
+});
+
+Deno.test("a folder being taken back says whether a job still reads it", () => {
+  const tenure: TenureDto = { id: 0, name: "a", label: "/a", path: "/a", read_only: false, withdrawn: null };
+  const [chip] = chips([tenure], [{ request: 1, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/a" }], []);
+  equal(chipNote(chip, true), "readable until this job ends");
+  equal(chipNote(chip, false), "stopping…");
+  equal(chipNote(chips([tenure], [], [])[0], true), null);
+});

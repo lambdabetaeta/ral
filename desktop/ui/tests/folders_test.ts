@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 
-import { chips, kept, notice, settle } from "../js/folders.js";
+import { chips, notice, settle } from "../js/folders.js";
 import type { Pending } from "../js/folders.js";
 import type { TenureDto } from "../js/bindings/TenureDto.ts";
 
@@ -47,31 +47,10 @@ Deno.test("an outcome settles only its own request, and a busy one clears the wa
     { request: 1, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/home/u/Letters" },
     { request: 2, change: { change: "add", folder: { path: "/native/b", read_only: false } }, label: "/home/u/b" },
   ];
-  const left = settle(pending, 1, "busy");
+  const left = settle(pending, 1);
   equal(left.map((p) => p.request), [2]);
   equal(chips(tenures, left, []).map((c) => c.kind === "shared" && c.leaving), [false, false]);
-  equal(settle(left, 3, "added"), left);
-});
-
-Deno.test("starting again keeps every folder still shared, with its access, and nothing else", () => {
-  const tenures = [tenure(0, "Old", { withdrawn: vacated }), tenure(1, "Letters"), tenure(2, "Refs", { read_only: true })];
-  equal(kept(tenures, []), [
-    { folder: { path: "/native/Letters", read_only: false }, label: "/home/u/Letters" },
-    { folder: { path: "/native/Refs", read_only: true }, label: "/home/u/Refs" },
-  ]);
-  equal(kept([tenure(0, "Old", { withdrawn: vacated })], []), []);
-});
-
-Deno.test("starting again never shares a folder whose withdrawal still waits", () => {
-  const tenures = [tenure(0, "Letters"), tenure(1, "Refs", { read_only: true })];
-  const pending: Pending[] = [
-    { request: 3, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/home/u/Letters" },
-    { request: 4, change: { change: "add", folder: { path: "/native/b", read_only: false } }, label: "/home/u/b" },
-  ];
-  equal(kept(tenures, pending), [{ folder: { path: "/native/Refs", read_only: true }, label: "/home/u/Refs" }]);
-  equal(kept([tenures[0]], pending), []);
-  equal(kept([tenures[0]], settle(pending, 3, "ended")), []);
-  equal(kept([tenures[0]], settle(pending, 3, "refused")).length, 1);
+  equal(settle(left, 3), left);
 });
 
 Deno.test("a withdrawn folder the session can still read keeps a chip until it is shared again", () => {

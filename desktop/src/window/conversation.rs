@@ -298,11 +298,13 @@ pub(crate) fn switch_model(
 }
 
 /// The worker winds down, still publishing to `attempt` until it releases the slot; a start
-/// meanwhile supersedes it. One already replaced or gone has nothing to end.
+/// meanwhile supersedes it. One already replaced or gone has nothing to end. If it `goes_on`, only
+/// this window leaves it.
 #[tauri::command]
-pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String) {
+pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String, goes_on: bool) {
     let held = state.0.lock_ignore_poison();
-    let _ = registered(&held, &attempt).and_then(|handle| handle.ask(Ask::End));
+    let ask = if goes_on { Ask::Leave } else { Ask::End };
+    let _ = registered(&held, &attempt).and_then(|handle| handle.ask(ask));
 }
 
 /// Queued behind everything sent before it; its outcome carries `request`.

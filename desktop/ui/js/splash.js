@@ -1,4 +1,4 @@
-import { $, show } from "./dom.js";
+import { $, show, span } from "./dom.js";
 import { enterDraft } from "./conversation.js";
 import { product, runtimeNames } from "./product.js";
 
@@ -17,14 +17,6 @@ const profileSelect = /** @type {HTMLSelectElement} */ ($("splash-profile"));
 
 /** @returns {Profile | null} */
 const chosenProfile = () => product.profiles.find((p) => p.id === profileSelect.value) ?? null;
-
-/** @param {string} className @param {string} text */
-function span(className, text) {
-  const el = document.createElement("span");
-  el.className = className;
-  el.textContent = text;
-  return el;
-}
 
 /** The shell falls `default_runtime` back to the host when the VM cannot run, so the accented card is enabled.
  * @param {(typeof RUNTIMES)[number]} spec @param {(runtime: RuntimeMode) => void} enter */

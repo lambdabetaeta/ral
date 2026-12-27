@@ -15,18 +15,8 @@ const shared = (tenures) => tenures.filter((t) => t.withdrawn === null);
 /** The tenures whose withdrawal waits. @param {Pending[]} pending */
 const leaving = (pending) => new Set(pending.flatMap(({ change }) => change.change === "withdraw" ? [change.tenure] : []));
 
-/** What starting again shares: every folder still shared, less those the user asked to stop sharing.
- * @param {TenureDto[]} tenures @param {Pending[]} pending @returns {Drafted[]} */
-export const kept = (tenures, pending) => {
-  const left = leaving(pending);
-  return shared(tenures).filter((t) => !left.has(t.id))
-    .map(({ path, read_only, label }) => ({ folder: { path, read_only }, label }));
-};
-
-/** A folder asked back stays so if the session ended over it. @param {Pending[]} pending
- * @param {RequestId} request @param {FolderOutcome["outcome"]} outcome */
-export const settle = (pending, request, outcome) =>
-  pending.filter((p) => p.request !== request || (outcome === "ended" && p.change.change === "withdraw"));
+/** Those still unanswered once `request` is. @param {Pending[]} pending @param {RequestId} request */
+export const settle = (pending, request) => pending.filter((p) => p.request !== request);
 
 /** A withdrawn folder the session can still read, unless a later tenure of it says so or shares it.
  * @param {TenureDto[]} tenures @returns {Chip[]} */
@@ -51,6 +41,14 @@ export function chips(tenures, pending, opening) {
   const adding = pending.flatMap(({ request, change, label }) =>
     change.change === "add" ? [{ kind: "adding", request, label, read_only: change.folder.read_only }] : []);
   return [...sharing, ...reachable(tenures), ...adding];
+}
+
+/** What a chip says beside its name, `working` while a job runs.
+ * @param {Chip} chip @param {boolean} working @returns {string | null} */
+export function chipNote(chip, working) {
+  if (chip.kind === "reachable") return "still reachable";
+  if (chip.kind === "shared" && chip.leaving) return working ? "readable until this job ends" : "stopping…";
+  return null;
 }
 
 /** The transcript's record of a change made, from the tenures published with its outcome.

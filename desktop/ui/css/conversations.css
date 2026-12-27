@@ -1,0 +1,132 @@
+    /* --- the list of conversations: a column, or a strip above when narrow --- */
+    .conversations {
+      flex: none;
+      width: 15.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+      padding-top: 14px;
+      background: var(--raised-2);
+      border-right: 1px solid var(--line);
+    }
+    .conversations[hidden] { display: none; }
+    .conversations > :not(.rows) { margin-inline: 12px; }
+    #conversation-new { padding-block: 8px; background: var(--raised); border-color: var(--line-strong); color: var(--ink); }
+    .conversations h2 {
+      margin-block: 4px 0;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--ink-soft);
+    }
+    .keep-open {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--ink-soft);
+    }
+    .keep-open select.pill { font-size: 12.5px; padding: 4px 28px 4px 11px; }
+    .keep-open .select-shell::after { right: 12px; }
+
+    .conversations .rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 5px 8px; }
+    .conversations ul { list-style: none; margin: 0; padding: 0; }
+    .conversations li { position: relative; margin-bottom: 2px; }
+    #conversations-note {
+      margin: 0;
+      padding: 0 7px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--ink-soft);
+      overflow-wrap: anywhere;
+    }
+    .row-open {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      width: 100%;
+      padding: 7px 6px 5px;
+      text-align: left;
+      color: var(--ink);
+      background: transparent;
+      border-radius: 9px;
+    }
+    li:hover .row-open { background: var(--raised); border-color: var(--line); }
+    .row-open[aria-current], li:hover .row-open[aria-current] {
+      background: color-mix(in srgb, var(--accent) 13%, transparent);
+      border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    }
+    .row-open[aria-disabled="true"] { cursor: default; transform: none; color: var(--ink-faint); }
+    /* The focus ring stays inside the scrolling list. */
+    .row-open:focus-visible { outline-offset: -2.5px; border-radius: 9px; }
+    .row-words {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      font-size: 13.5px;
+      line-height: 1.35;
+    }
+    .row-unfit { font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; font-style: italic; }
+    .row-about {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 22px;
+      font-size: 12px;
+      color: var(--ink-soft);
+    }
+    .row-folders { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row-state { flex: none; }
+    .row-state.open { color: var(--accent); font-weight: 600; }
+    /* The button takes the date's place, and the folders make room for it: it covers no text. */
+    .row-act {
+      position: absolute;
+      right: 7px;
+      bottom: 6px;
+      padding: 1px 8px;
+      font-size: 12px;
+      line-height: 18px;
+      background: var(--raised);
+      opacity: 0;
+    }
+    li:is(:hover, :focus-within) .row-act { opacity: 1; }
+    li:is(:hover, :focus-within):has(.row-act):not(:has(.row-failure)) .row-about { padding-right: 4.5rem; }
+    li:is(:hover, :focus-within):has(.row-act):not(:has(.row-failure)) .row-state { display: none; }
+    /* Under a failure the button stands by itself. */
+    li:has(.row-failure) .row-act { position: static; display: block; margin: 2px 0 0 auto; opacity: 1; }
+    .row-failure {
+      display: block;
+      margin: 3px 0 6px;
+      padding: 7px 9px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+      color: var(--danger);
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-line);
+      border-radius: 9px;
+    }
+
+    .row-unfit::first-letter, .row-failure::first-letter { text-transform: uppercase; }
+
+    /* Below 760px the column is a strip above, about three rows high. */
+    @media (width < 760px) {
+      #app { flex-direction: column; }
+      .conversations {
+        width: auto;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 8px;
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+      }
+      #conversations-title { margin: 0 auto 0 0; }
+      .conversations .rows { flex: none; width: 100%; max-height: 12rem; }
+    }
