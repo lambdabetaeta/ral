@@ -7,7 +7,7 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{InvalidCause, ProtocolData, ProtocolFailure, Reason, StateFailure};
+use ral_core::fact::{InvalidCause, ProtocolData, ProtocolFailure, StateFailure};
 use ral_core::shell::runtime::{CommandAt, Line, Mooring, Settled};
 use ral_core::ty::Site;
 use ral_core::ty::{Binders, CompTy, Grade, Kind, Ty, Typed};
@@ -28,11 +28,11 @@ fn answer<T: Datum>(
     shell.check(enquiry.flag(), name)?;
     Ok(
         T::decode(&shell.enquire(mooring, enquiry.encode())?).map_err(|cause| {
-            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+            Error::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Answer,
                 operation: name.into(),
                 cause,
-            })))
+            })
         })?,
     )
 }
@@ -57,7 +57,7 @@ fn captured_line(bytes: &[u8]) -> String {
 pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.check(Flag::Editor(EditorVerb::Tui), "_ed-tui")?;
     if !mooring.may_use_terminal() {
-        let refusal = Error::new(Reason::State(Box::new(StateFailure::NoTerminalToLend)));
+        let refusal = Error::new(StateFailure::NoTerminalToLend);
         return Err(refusal.with_context("_ed-tui").into());
     }
     let (result, retained) = ral_core::shell::evaluator::with_capture(shell, |shell| {
@@ -255,6 +255,7 @@ pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 mod tests {
     use super::*;
     use crate::repl::line_run;
+    use ral_core::fact::Reason;
     use ral_core::fact::{AdmissionFailure, Found};
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
@@ -421,7 +422,7 @@ mod tests {
                 cause: Vec::<String>::decode(&malformed).unwrap_err(),
             }))
         );
-        let refusal = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
+        let refusal = Error::new(StateFailure::NoEnquiryHandler)
             .with_context("host transaction")
             .with_hints(["first", "second"]);
         let error = raised(run_before(Err(refusal.clone().into()), history()).0);

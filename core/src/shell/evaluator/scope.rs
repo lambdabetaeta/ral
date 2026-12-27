@@ -1,7 +1,7 @@
 //! Parse and install the dynamic bindings of `within`.
 
 use crate::environ::EnvVars;
-use crate::fact::{InvalidCause, InvalidFailure, Reason};
+use crate::fact::{InvalidCause, InvalidFailure};
 use crate::shell::runtime::{Error, HandlerFrame, MapRef, Settled, Shell, Value};
 
 use crate::path::{CwdPath, Reading};
@@ -81,18 +81,18 @@ impl WithinScope {
 fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
     let path = v.to_string();
     if path.is_empty() {
-        return Err(Error::new(Reason::Invalid(Box::new(
+        return Err(Error::new(
             InvalidFailure::new("within".into(), InvalidCause::EmptyPath).field("dir"),
-        )))
+        )
         .into());
     }
     let rp = shell.resolve(&path);
     let dir = shell.locate_dir::<Reading>(&rp)?;
     Ok(
         CwdPath::new(dir.real().as_path().to_path_buf()).map_err(|e| {
-            Error::new(Reason::Invalid(Box::new(
+            Error::new(
                 InvalidFailure::new("within".into(), InvalidCause::Path((&e).into())).field("dir"),
-            )))
+            )
         })?,
     )
 }
@@ -127,6 +127,7 @@ impl WithinUndo {
 mod tests {
     use super::*;
     use crate::environ::Reserved;
+    use crate::fact::Reason;
     use crate::fact::{DecodeCause, Expected, Projection, ValueShape};
     use crate::shell::runtime::Break;
     use crate::test_helper::{BOOM, core_shell, shell_with};

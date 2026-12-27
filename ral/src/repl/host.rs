@@ -214,11 +214,11 @@ impl Host for ReplCall<'_> {
 
     fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
         match Enquiry::decode(&req).map_err(|cause| {
-            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+            Error::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
                 operation: "repl".into(),
                 cause,
-            })))
+            })
         })? {
             Enquiry::History { prefix, limit } => Ok(self
                 .host

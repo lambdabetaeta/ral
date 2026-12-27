@@ -82,9 +82,9 @@ static BARE: [EngineDefinition; 1] = [EngineDefinition {
     runtime: |_| Builtins::default().runtime(TerminalState::default()),
     boot: |_, _| Ok(None),
     resolve_profile: |_, _| {
-        Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
-            Box::new(ral_core::fact::StateFailure::NoChildEngines),
-        )))
+        Err(ral_core::error::Error::new(
+            ral_core::fact::StateFailure::NoChildEngines,
+        ))
     },
 }];
 

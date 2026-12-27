@@ -6,7 +6,7 @@
 
 use crate::authority::policy::Layer;
 use crate::diagnostic::Rejection;
-use crate::fact::{IoOperation, IoSubject, Reason, StandardStream, StateFailure};
+use crate::fact::{IoOperation, IoSubject, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
 use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
@@ -260,9 +260,9 @@ impl Shell {
             Program::Hook { ref name, ref args } => {
                 let Some(hook) = self.hook(name).cloned() else {
                     return RunReport::Static {
-                        diagnostics: StaticDiagnostics::Host(Error::new(Reason::State(Box::new(
+                        diagnostics: StaticDiagnostics::Host(Error::new(
                             StateFailure::MissingHook(name.clone()),
-                        )))),
+                        )),
                         trail: Vec::new(),
                     };
                 };

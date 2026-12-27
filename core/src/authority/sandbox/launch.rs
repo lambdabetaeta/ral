@@ -26,7 +26,7 @@ use crate::Role;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::data::datum::Datum;
 use crate::error::Error;
-use crate::fact::{LaunchFailure, PinFailure, Reason};
+use crate::fact::{LaunchFailure, PinFailure};
 use crate::io::child::{Connection, PendingDrains};
 
 #[cfg(unix)]
@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(super) fn refused(cause: LaunchFailure) -> Error {
-    Error::new(Reason::Launch(Box::new(cause)))
+    Error::new(cause)
 }
 
 /// In a guest the jail takes the place of bwrap. The trampoline enters any

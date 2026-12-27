@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::authority::policy::{GrantStack, Layer};
 use crate::data::FOValue;
 use crate::error::Error;
-use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
+use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure};
 use crate::path::CwdPath;
 use crate::process::{CancelCause, RootCause, Scope, ScopeNode, SessionScope};
 use crate::protocol::channel::WriteError;
@@ -70,11 +70,7 @@ fn resolve_definition<'a>(
     definitions
         .iter()
         .find(|definition| definition.tag == tag)
-        .ok_or_else(|| {
-            Error::new(Reason::Protocol(Box::new(
-                ProtocolFailure::UnknownDefinition(tag.to_owned()),
-            )))
-        })
+        .ok_or_else(|| Error::new(ProtocolFailure::UnknownDefinition(tag.to_owned())))
 }
 
 impl Engine {
@@ -121,10 +117,10 @@ impl Engine {
         session: FreshSession,
     ) -> Result<Self, Error> {
         let cwd = CwdPath::new(session.cwd.native().to_path_buf()).map_err(|e| {
-            Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
+            Error::new(InvalidFailure::new(
                 "attach".into(),
                 InvalidCause::Path(PathFailure::from(&e)),
-            ))))
+            ))
         })?;
         let mut shell = Shell::fresh(runtime, cwd, session.console);
         shell.hold_beneath(house);
@@ -249,6 +245,7 @@ mod tests {
     use crate::authority::grant::value::{Grant, Side, Whole};
     use crate::carrier::testkit::{BARE, attach, definition};
     use crate::fact::ProtocolData;
+    use crate::fact::Reason;
     use crate::path::EnginePath;
     use crate::protocol::{Marshalled, RecordedGrants, Run};
     use crate::test_helper::{layer, stack};

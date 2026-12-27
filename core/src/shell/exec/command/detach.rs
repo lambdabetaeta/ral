@@ -3,7 +3,7 @@
 use super::{Command, Prepared};
 use crate::authority::policy::{Flag, ShellVerb};
 use crate::error::Error;
-use crate::fact::{LaunchFailure, Reason, Receipt};
+use crate::fact::{LaunchFailure, Receipt};
 use crate::ir::CommandName;
 use crate::process::{Ownership, Scope, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell, Value};
@@ -20,8 +20,8 @@ pub(in crate::shell) fn detach(
     shell.check(Flag::Shell(ShellVerb::Detach), "detach")?;
     #[cfg(target_os = "linux")]
     if let Some(domain) = crate::process::domain::enclosing() {
-        let refusal = Reason::Launch(Box::new(LaunchFailure::DetachInDomain(domain)));
-        return Err(Error::new(refusal).with_context("detach").into());
+        let refusal = Error::new(LaunchFailure::DetachInDomain(domain));
+        return Err(refusal.with_context("detach").into());
     }
     let command = Command::find(
         &CommandName::of(program),
@@ -55,12 +55,10 @@ impl Prepared {
             .map_err(|why| program.unstarted(why, &confinement))?;
         match survivor {
             Survivor::Named(pid) => Ok(pid),
-            Survivor::Unnamed(cause) => Err(Error::new(Reason::Launch(Box::new(
-                LaunchFailure::DetachedPid {
-                    program: program.shown,
-                    cause,
-                },
-            )))
+            Survivor::Unnamed(cause) => Err(Error::new(LaunchFailure::DetachedPid {
+                program: program.shown,
+                cause,
+            })
             .into()),
         }
     }

@@ -5,14 +5,14 @@ use crate::authority::policy::{
     Baseline, Flag, FsOp, GrantStack, Layer, LocateError, Meet as _, Refused,
 };
 use crate::authority::sandbox::SandboxProjection;
-use crate::fact::{IoOperation, IoSubject, Reason};
+use crate::fact::{IoOperation, IoSubject};
 use crate::path::{Dir, Handle, LeafMode, LexicalPath, Located, Op, Trace, is_loop, walk};
 use crate::shell::runtime::{Break, Check, Error, Mooring, Resource, Settled, Shell};
 use std::collections::BTreeMap;
 use std::io;
 
 fn denied(denial: Denial) -> Error {
-    Error::new(Reason::Denied(Box::new(denial)))
+    Error::new(denial)
 }
 
 impl Shell {
@@ -267,6 +267,7 @@ mod tests {
     use super::*;
     use crate::authority::grant::value::{Grant, Side, listed};
     use crate::authority::policy::Baseline;
+    use crate::fact::Reason;
     use crate::io::{Source, terminal::TerminalState};
     use crate::path::Reading;
     use crate::shell::runtime::Runtime;

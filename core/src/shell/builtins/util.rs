@@ -2,8 +2,8 @@
 
 use crate::error::Error;
 use crate::fact::{
-    IoOperation, IoSubject, Projection, Reason, RegexCause, RegexFailure, StandardStream,
-    StateFailure, Utf8Subject,
+    IoOperation, IoSubject, Projection, RegexCause, RegexFailure, StandardStream, StateFailure,
+    Utf8Subject,
 };
 use crate::io::Source;
 use crate::process::Cancellation;
@@ -25,10 +25,7 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
 /// Resolve stdin to its installed reader, EOF for `Empty`, or an error for a terminal.
 pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io::BufRead>> {
     if matches!(shell.io.stdin, Source::Terminal) {
-        return Err(Error::new(Reason::State(Box::new(StateFailure::NoByteInput(
-            name.into(),
-        ))))
-        .into());
+        return Err(Error::new(StateFailure::NoByteInput(name.into())).into());
     }
     let Some(reader) = shell.io.stdin.reader().map_err(|e| {
         Error::io(
@@ -128,6 +125,7 @@ pub fn regex_failure(pattern: &str, error: &regex::Error) -> RegexFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Reason;
     use crate::io::SourceReader;
     use crate::shell::runtime::Break;
     use std::io::Read;

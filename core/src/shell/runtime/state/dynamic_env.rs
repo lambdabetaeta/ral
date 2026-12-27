@@ -2,7 +2,7 @@
 
 use super::DynamicEnv;
 use crate::environ::{EnvVars, Reserved};
-use crate::fact::{AmbientSetting, Reason, StateFailure};
+use crate::fact::{AmbientSetting, StateFailure};
 use crate::path::{Abbrev, CwdPath, Resolver};
 
 impl DynamicEnv {
@@ -66,9 +66,7 @@ impl DynamicEnv {
 }
 
 fn no_home() -> crate::shell::runtime::Error {
-    crate::shell::runtime::Error::new(Reason::State(Box::new(StateFailure::MissingAmbient(
-        AmbientSetting::Home,
-    ))))
+    crate::shell::runtime::Error::new(StateFailure::MissingAmbient(AmbientSetting::Home))
 }
 
 #[cfg(test)]
@@ -112,6 +110,7 @@ impl<H> DynamicEnv<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Reason;
 
     #[test]
     fn require_home_is_a_missing_ambient_fact_without_stored_advice() {

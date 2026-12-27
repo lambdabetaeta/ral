@@ -15,9 +15,7 @@ use std::time::Duration;
 
 /// `verb`'s refusal of a handle whose result is gone to another claimer.
 fn already_claimed(verb: &str) -> Error {
-    Error::new(Reason::State(Box::new(StateFailure::WorkerClaimed(
-        verb.into(),
-    ))))
+    Error::new(StateFailure::WorkerClaimed(verb.into()))
 }
 
 /// Exact await of a claimed result: replay stdout, then stderr, to the

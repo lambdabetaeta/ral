@@ -468,9 +468,9 @@ fn a_domain_is_read_from_the_unified_hierarchy_line() {
 /// The refusal's words, as the `detach` builtin raises them.
 #[test]
 fn a_detach_refusal_names_its_domain_and_the_way_out() {
-    let refusal = crate::error::Error::new(crate::fact::Reason::Launch(Box::new(
-        LaunchFailure::DetachInDomain("ral-exec/session-3/exec-17".into()),
-    )))
+    let refusal = crate::error::Error::new(LaunchFailure::DetachInDomain(
+        "ral-exec/session-3/exec-17".into(),
+    ))
     .with_context("detach");
     assert_eq!(refusal.to_string(), REFUSED);
     assert_eq!(refusal.reason.advice(), [WAY_OUT]);

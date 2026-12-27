@@ -104,9 +104,7 @@ fn no_child_engines(
     _grant: &str,
     _resolver: &ral_core::authority::grant::freeze::GrantResolver,
 ) -> Result<ral_core::authority::policy::Layer, Error> {
-    Err(Error::new(ral_core::fact::Reason::State(Box::new(
-        ral_core::fact::StateFailure::NoChildEngines,
-    ))))
+    Err(Error::new(ral_core::fact::StateFailure::NoChildEngines))
 }
 
 #[cfg(test)]

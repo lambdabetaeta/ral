@@ -2,7 +2,7 @@
 
 use super::signature::{Signature, lookup};
 use super::{Env, Error, Value};
-use crate::fact::{InvariantFailure, Reason};
+use crate::fact::InvariantFailure;
 use crate::ir::{Val, ValListElem};
 use std::sync::Arc;
 
@@ -60,7 +60,7 @@ impl Value {
 
 fn missing(name: &str) -> Error {
     let unbound = InvariantFailure::Unbound(name.to_owned());
-    Error::new(Reason::Invariant(Box::new(unbound)))
+    Error::new(unbound)
 }
 
 #[cfg(test)]

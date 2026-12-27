@@ -1,6 +1,6 @@
 //! Pure collection assembly.
 
-use crate::fact::{EvalFailure, Reason, ValueShape};
+use crate::fact::{EvalFailure, ValueShape};
 use crate::ir::{MapEntryV, Val, ValListElem};
 use crate::shell::runtime::{Break, Env, Error, Settled, Shell, Signature, Value, View};
 use crate::source::Spanned;
@@ -76,7 +76,7 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
     }
     if let Some((label, span)) = duplicate {
         let failure = EvalFailure::DuplicateMapKey(label.to_string());
-        let error = Error::new(Reason::Evaluation(Box::new(failure)));
+        let error = Error::new(failure);
         return Err(Break::from(error).locate("map", span, shell));
     }
     Ok(Value::from_map(map))

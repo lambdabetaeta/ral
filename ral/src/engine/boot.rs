@@ -76,11 +76,11 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     let record = FOValue::try_from(argument)
         .map_err(|cause| Error::invalid(NAME, InvalidCause::NonData(cause)))?;
     let boot = Boot::decode(&record).map_err(|cause| {
-        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+        Error::new(ProtocolFailure::Decode {
             kind: ProtocolData::Request,
             operation: NAME.into(),
             cause,
-        })))
+        })
     })?;
     // The front-end anchored every profile (`Boot::profiles`); a relative
     // one would now read the shell's cwd, which the rc may yet move.

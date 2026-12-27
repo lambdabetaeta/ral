@@ -6,7 +6,7 @@ use crate::authority::policy::Layer;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::error::Error;
-use crate::fact::{InvalidCause, InvalidFailure, Reason};
+use crate::fact::{InvalidCause, InvalidFailure};
 use crate::shell::runtime::Value;
 
 /// A written grant read from first-order data.
@@ -16,7 +16,7 @@ use crate::shell::runtime::Value;
 pub fn read_grant(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
     Grant::decode(value).map_err(|failure| {
         let invalid = InvalidFailure::decoding(err_prefix.into(), failure);
-        Error::new(Reason::Invalid(Box::new(invalid)))
+        Error::new(invalid)
     })
 }
 
@@ -59,6 +59,7 @@ mod tests {
         ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Rule, Veto,
     };
     use crate::environ::EnvVars;
+    use crate::fact::Reason;
     use crate::path::{Excluded, Trace, utf8};
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};

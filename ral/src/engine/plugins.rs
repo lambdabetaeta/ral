@@ -5,7 +5,7 @@
 use ral_core::data::FOValue;
 use ral_core::data::datum::{Datum as _, UnsignedInt};
 use ral_core::error::Error;
-use ral_core::fact::{Reason, StateFailure};
+use ral_core::fact::StateFailure;
 use ral_core::own::UserFile;
 use ral_core::path::XdgKind;
 use ral_core::shell::runtime::{
@@ -160,9 +160,7 @@ impl Plan {
     /// Take the command handler `name`, which nothing else may define.
     fn handle(&mut self, name: &str, handler: &Value, shell: &Shell) -> Result<(), Error> {
         if shell.has_handler(name) || self.handlers.iter().any(|(taken, _)| taken == name) {
-            return Err(Error::new(Reason::State(Box::new(
-                StateFailure::HandlerConflict(name.into()),
-            ))));
+            return Err(Error::new(StateFailure::HandlerConflict(name.into())));
         }
         self.handlers.push((name.into(), handler.clone()));
         Ok(())
@@ -197,6 +195,7 @@ mod tests {
     use crate::engine::source_rc;
     use crate::protocol::failure::KeybindingFailure;
     use crate::testkit::{booted, eval, run_line};
+    use ral_core::fact::Reason;
     use ral_core::protocol::{Program, Run};
     use ral_core::shell::runtime::{InputMode, KeyPress, Keymap, Line};
     use ral_core::source::SourceOrigin;

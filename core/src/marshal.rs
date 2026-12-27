@@ -1,7 +1,7 @@
 //! Encode a parent image for in-process and out-of-process children.
 
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
-use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
+use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Error, Image, Runtime};
 
@@ -33,11 +33,11 @@ pub(crate) fn read(runtime: &Runtime, parent: &Marshalled) -> Result<(Image, Spa
         })
     };
     decode().map_err(|cause| {
-        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+        Error::new(ProtocolFailure::Decode {
             kind: ProtocolData::Parent,
             operation: "child".into(),
             cause,
-        })))
+        })
     })
 }
 

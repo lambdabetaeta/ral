@@ -79,9 +79,9 @@ pub(crate) fn engine_at(
         runtime: test_runtime,
         boot: boot_dressed,
         resolve_profile: |_, _| {
-            Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
-                Box::new(ral_core::fact::StateFailure::NoChildEngines),
-            )))
+            Err(ral_core::error::Error::new(
+                ral_core::fact::StateFailure::NoChildEngines,
+            ))
         },
     }];
     RUNTIME.set(Some(runtime));

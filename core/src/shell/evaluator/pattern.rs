@@ -3,7 +3,7 @@
 //! pattern that fails partway — `let [[p],[q,r]] = [[1],[2]]` — binds nothing.
 
 use super::expr::field;
-use crate::fact::{CountRule, EvalFailure, Reason, ValueShape};
+use crate::fact::{CountRule, EvalFailure, ValueShape};
 use crate::shell::runtime::{Binding, Env, Error, Settled, Value, View};
 use crate::syntax::{Name, Pattern};
 
@@ -59,7 +59,7 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
             };
             if !expected.admits(got) {
                 let failure = EvalFailure::PatternLength { expected, got };
-                return Err(Error::new(Reason::Evaluation(Box::new(failure))).into());
+                return Err(Error::new(failure).into());
             }
             for (pattern, item) in elems.iter().zip(items.iter()) {
                 stage(pattern, item, staged)?;
@@ -82,6 +82,7 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Reason;
     use crate::shell::runtime::Break;
 
     /// `Ty::List` carries no length, so the checker cannot catch these.

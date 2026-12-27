@@ -473,8 +473,7 @@ fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
 #[test]
 fn a_refusal_from_the_engine_is_the_attach_verdict() {
     let unknown = ProtocolFailure::UnknownDefinition("repl".into());
-    let refused =
-        Fault::from(Error::new(Reason::Protocol(Box::new(unknown))).with_hint("ask the host"));
+    let refused = Fault::from(Error::new(unknown).with_hint("ask the host"));
     let (transport, mut peer) = quiet();
     peer.write_frame(Frame::Session(SessionEvent::Refused(refused.clone())))
         .unwrap();
@@ -497,7 +496,7 @@ fn an_engine_of_another_version_is_refused_by_its_version() {
         front: PROTOCOL_VERSION,
         engine: PROTOCOL_VERSION + 1,
     };
-    let refused = Fault::from(Error::new(Reason::Protocol(Box::new(mismatch))));
+    let refused = Fault::from(Error::new(mismatch));
     assert_eq!(
         transport.await_attached(None),
         Err(Unanswered::Disconnected(Disconnect::Refused(refused)))

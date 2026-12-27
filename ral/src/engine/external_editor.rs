@@ -63,10 +63,10 @@ fn workspace_io(step: EditorWorkspaceStep, path: Option<String>, source: &io::Er
 }
 
 fn path_failure(source: &ral_core::path::NotUtf8) -> Break {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
+    Error::new(InvalidFailure::new(
         NAME.into(),
         InvalidCause::Path(PathFailure::from(source)),
-    ))))
+    ))
     .with_hint("use a temporary directory whose path is valid UTF-8")
     .with_hint("the input buffer was not changed")
     .into()

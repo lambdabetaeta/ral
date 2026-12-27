@@ -1,6 +1,6 @@
 //! Nullary builtins that read the shell's dynamic environment or evaluator state.
 
-use crate::fact::{AmbientSetting, Reason, StateFailure};
+use crate::fact::{AmbientSetting, StateFailure};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value};
 use crate::ty::Site;
 
@@ -57,11 +57,7 @@ pub(super) fn user(shell: &Shell) -> Result<Value, Error> {
         .env_overrides()
         .user()
         .map(Value::string)
-        .ok_or_else(|| {
-            Error::new(Reason::State(Box::new(StateFailure::MissingAmbient(
-                AmbientSetting::User,
-            ))))
-        })
+        .ok_or_else(|| Error::new(StateFailure::MissingAmbient(AmbientSetting::User)))
 }
 
 pub(super) fn nproc() -> Value {
@@ -73,6 +69,7 @@ pub(super) fn nproc() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Reason;
 
     #[test]
     fn absent_user_is_a_missing_ambient_setting() {

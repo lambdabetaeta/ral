@@ -21,11 +21,7 @@ pub(crate) const fn definition(
         tag,
         runtime,
         boot,
-        resolve_profile: |_, _| {
-            Err(Error::new(crate::fact::Reason::State(Box::new(
-                crate::fact::StateFailure::NoChildEngines,
-            ))))
-        },
+        resolve_profile: |_, _| Err(Error::new(crate::fact::StateFailure::NoChildEngines)),
     }
 }
 

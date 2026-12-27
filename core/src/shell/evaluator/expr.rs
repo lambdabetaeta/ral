@@ -4,7 +4,7 @@ use super::assemble;
 use crate::data::Finite;
 use crate::fact::{
     ArithmeticFailure, DivOrMod, EvalFailure, IntegerOverflow, InvariantFailure, KeyOrField,
-    Reason, Utf8Subject, ValueShape,
+    Utf8Subject, ValueShape,
 };
 use crate::io;
 use crate::ir::{Key, Prim, Val};
@@ -57,7 +57,7 @@ fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<Value, Error> {
 }
 
 fn evaluation(cause: EvalFailure) -> Error {
-    Error::new(Reason::Evaluation(Box::new(cause)))
+    Error::new(cause)
 }
 
 fn arithmetic_error(cause: ArithmeticFailure) -> Error {
@@ -100,10 +100,7 @@ pub(crate) fn eval_prim(
             // Release the capture's scope before taking over its buffer.
             drop(env);
             let View::Bytes(bytes) = value.view() else {
-                return Err(Error::new(Reason::Invariant(Box::new(
-                    InvariantFailure::CaptureNotBytes(value.shape()),
-                )))
-                .into());
+                return Err(Error::new(InvariantFailure::CaptureNotBytes(value.shape())).into());
             };
             let bytes = bytes.clone();
             drop(value);

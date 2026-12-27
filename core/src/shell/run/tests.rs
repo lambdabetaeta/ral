@@ -1,6 +1,7 @@
 use super::*;
 use crate::authority::grant::value::{Grant, Side, Target, Whole, listed};
 use crate::fact::Observed;
+use crate::fact::Reason;
 use crate::process::cancel::TestClock;
 use crate::process::{CancelCause, RootCause};
 use crate::protocol::{Ran, Report};

@@ -77,7 +77,7 @@ pub(in crate::shell) fn apt(
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     let refused = |cause| {
         let failure = InvalidFailure::new(format!("{name} install"), cause);
-        Error::new(Reason::Invalid(Box::new(failure)))
+        Error::new(failure)
     };
     match parse(&words).map_err(refused)? {
         Asked::Program => shell.run_external(name, args, mooring),

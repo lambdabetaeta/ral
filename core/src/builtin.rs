@@ -4,7 +4,7 @@
 //! stand beneath the handler stack at `[String] → Command`. [`BuiltinTable`] supplies
 //! the manifest for checking, `help` and `explain`.
 
-use crate::fact::{InvariantFailure, Reason};
+use crate::fact::InvariantFailure;
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value, View};
 use crate::ty::Site;
 use crate::typecheck::builtins::{
@@ -140,9 +140,9 @@ impl BuiltinEntry {
             (BuiltinBody::Boundary(f), Some(site)) => f(args, site, mooring, shell),
             // Checking gives every boundary call a frozen site; only a host calling
             // a boundary outside a checked program reaches this.
-            (BuiltinBody::Boundary(_), None) => Err(Error::new(Reason::Invariant(Box::new(
+            (BuiltinBody::Boundary(_), None) => Err(Error::new(
                 InvariantFailure::BoundaryWithoutSite(self.decl.name.to_string()),
-            )))
+            )
             .into()),
         }?;
         // A declared unit result is asserted in debug and enforced in release.
@@ -248,6 +248,7 @@ impl BuiltinTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Reason;
     use crate::shell::builtins::{
         BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS, CORE_BUILTINS, SURFACE_BUILTIN, WATCH_BUILTIN,
     };

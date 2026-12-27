@@ -154,9 +154,9 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
         runtime: |_| Builtins::default().runtime(TerminalState::default()),
         boot: |_, _| Ok(None),
         resolve_profile: |_, _| {
-            Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
-                Box::new(ral_core::fact::StateFailure::NoChildEngines),
-            )))
+            Err(ral_core::error::Error::new(
+                ral_core::fact::StateFailure::NoChildEngines,
+            ))
         },
     }];
 

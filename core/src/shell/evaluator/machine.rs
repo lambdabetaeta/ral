@@ -6,7 +6,7 @@
 
 use crate::fact::{
     CountRule, DepthKind, Expected, FailureCode as _, InvalidCause, InvariantFailure, Projection,
-    Reason, StateFailure, ValueShape,
+    StateFailure, ValueShape,
 };
 use either::Either;
 use std::num::NonZeroU8;
@@ -291,16 +291,12 @@ fn forced_name(value: &Val) -> Option<&Name> {
 
 /// A value reached an argument: checked applications force their heads.
 fn not_a_function(v: &Value) -> Error {
-    Error::new(Reason::Invariant(Box::new(
-        InvariantFailure::AppliedUnforcedValue(v.shape()),
-    )))
+    Error::new(InvariantFailure::AppliedUnforcedValue(v.shape()))
 }
 
 /// A λ or native finding no argument in K: unreachable on checked IR.
 fn unapplied_function() -> Error {
-    Error::new(Reason::Invariant(Box::new(
-        InvariantFailure::UnappliedFunction,
-    )))
+    Error::new(InvariantFailure::UnappliedFunction)
 }
 
 /// A spanless computation stands at the innermost call site.
@@ -381,10 +377,10 @@ impl<'m> Stack<'m> {
     fn room(&self, n: usize, shell: &Shell) -> Settled<()> {
         let depth = self.frames.len() - self.call_site_frames;
         if depth + n > shell.session.stack_limit {
-            return Err(Error::new(Reason::State(Box::new(StateFailure::Depth {
+            return Err(Error::new(StateFailure::Depth {
                 kind: DepthKind::EvalStack,
                 limit: shell.session.stack_limit.into(),
-            })))
+            })
             .into());
         }
         Ok(())
@@ -1109,10 +1105,10 @@ impl Machine<'_> {
     /// panic, `abandon` walks every frame top-down before resuming.
     fn run(self, shell: &mut Shell) -> Settled<Value> {
         if shell.local.machine_depth >= NESTED_MACHINE_LIMIT {
-            return Err(Error::new(Reason::State(Box::new(StateFailure::Depth {
+            return Err(Error::new(StateFailure::Depth {
                 kind: DepthKind::NativeReentry,
                 limit: NESTED_MACHINE_LIMIT.into(),
-            })))
+            })
             .into());
         }
         shell.local.machine_depth += 1;
@@ -1203,6 +1199,7 @@ pub(crate) fn apply(
 mod tests {
     use super::*;
     use crate::fact::ExitCode as _;
+    use crate::fact::Reason;
     use crate::ir::{GroupNode, Occ, Phrase};
     use crate::process::CancelCause;
     use crate::shell::evaluator::{run_source, with_capture};

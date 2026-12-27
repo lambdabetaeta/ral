@@ -1,6 +1,7 @@
 use super::*;
 use crate::data::FOValue;
 use crate::data::datum::Datum as _;
+use crate::fact::Reason;
 use crate::fact::{
     Done, ErrorRecord, FailureCode as _, InvalidCause, IoOperation, IoSubject, StandardStream,
 };

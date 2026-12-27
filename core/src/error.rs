@@ -177,19 +177,19 @@ impl Error {
     /// use ral_core::error::Error;
     /// use ral_core::fact::{Reason, StateFailure};
     ///
-    /// let error = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)));
+    /// let error = Error::new(StateFailure::NoEnquiryHandler);
     /// assert!(matches!(error.reason, Reason::State(cause) if *cause == StateFailure::NoEnquiryHandler));
     /// ```
     ///
     /// Neither borrowed nor owned strings are reasons:
     ///
-    /// ```compile_fail,E0308
+    /// ```compile_fail,E0277
     /// use ral_core::error::Error;
     ///
     /// let _ = Error::new("not a typed reason");
     /// ```
     ///
-    /// ```compile_fail,E0308
+    /// ```compile_fail,E0277
     /// use ral_core::error::Error;
     ///
     /// let _ = Error::new(String::from("not a typed reason"));
@@ -204,9 +204,9 @@ impl Error {
     /// let reason: Reason = "not a typed reason".into();
     /// let _ = Error::new(reason);
     /// ```
-    pub fn new(reason: Reason) -> Self {
+    pub fn new(reason: impl Into<Reason>) -> Self {
         Self {
-            reason,
+            reason: reason.into(),
             provenance: None,
             hints: Box::default(),
             witness: None,

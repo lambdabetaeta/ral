@@ -1,7 +1,7 @@
 //! [`SocketTransport`] connects the front end to the engine process.
 
 use crate::error::Error;
-use crate::fact::{ProtocolFailure, Reason};
+use crate::fact::ProtocolFailure;
 
 mod front;
 pub(super) mod line;
@@ -14,5 +14,5 @@ pub use serve::run_engine;
 
 fn mismatch(front: u32, engine: u32) -> Error {
     let mismatch = ProtocolFailure::VersionMismatch { front, engine };
-    Error::new(Reason::Protocol(Box::new(mismatch)))
+    Error::new(mismatch)
 }

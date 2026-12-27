@@ -102,7 +102,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
         .terminal_access
         .reach(shell.session.terminal_lease.as_ref(), &mooring.home)
         .and_then(TerminalPermit::foreground)
-        .ok_or_else(|| Error::new(Reason::State(Box::new(StateFailure::TerminalDenied))))?;
+        .ok_or_else(|| Error::new(StateFailure::TerminalDenied))?;
     terminal
         .discard_input()
         .map_err(|e| Error::io(IoOperation::Read, IoSubject::Terminal, &e).with_context("ask"))?;
@@ -114,7 +114,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
         .and_then(|input| read_answer(input, &shell.scope))
         .map_err(|e| read_failure(e, IoSubject::Terminal, "ask"))?;
     if line.is_empty() {
-        return Err(Error::new(Reason::State(Box::new(StateFailure::TerminalEof))).into());
+        return Err(Error::new(StateFailure::TerminalEof).into());
     }
     line.truncate(crate::io::without_terminator(line.as_bytes()).len());
     Ok(Value::string(line))

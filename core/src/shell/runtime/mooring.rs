@@ -2,7 +2,7 @@
 
 use super::flow::Settled;
 use super::{Error, Value};
-use crate::fact::{Reason, StateFailure};
+use crate::fact::StateFailure;
 use crate::process::{DEFAULT_CLEANUP_GRACE, ScopeNode, SessionScope, TerminalAccess};
 use crate::protocol::TitlePolicy;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ pub type SurfaceSink = Arc<dyn EventSink>;
 
 /// A run without an enquiry handler cannot ask the host.
 pub fn no_enquiry_handler() -> Error {
-    Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
+    Error::new(StateFailure::NoEnquiryHandler)
 }
 
 /// Answers a run's enquiries synchronously.

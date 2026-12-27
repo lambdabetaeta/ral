@@ -42,7 +42,7 @@ where
         .session
         .workers
         .reserve(mooring.worker_cap)
-        .map_err(|failure| Error::new(Reason::State(Box::new(failure))))?;
+        .map_err(Error::new)?;
 
     let WorkerParent { scope, group } = &shell.local.worker_parent;
     let node = scope.child();
@@ -82,9 +82,9 @@ where
     // Enrol and register before starting the thread so `done` has a row.
     // Report session worker births after successful starts.
     if let Some(group) = &group {
-        group.enrol(handle.clone()).map_err(|EnrolClosed| {
-            Error::new(Reason::State(Box::new(StateFailure::GatherClosed)))
-        })?;
+        group
+            .enrol(handle.clone())
+            .map_err(|EnrolClosed| Error::new(StateFailure::GatherClosed))?;
     }
     shell.session.workers.register(
         reservation,

@@ -2,7 +2,7 @@
 
 use crate::data::Str;
 use crate::error::Error;
-use crate::fact::{EvalFailure, Reason, WorkerId};
+use crate::fact::{EvalFailure, WorkerId};
 use crate::io::{ByteBuffer, Retained, Streams};
 use crate::process::{CancelCause, ScopeNode, note_ending};
 use crate::shell::runtime::{Done, End, UNREPORTED, Value, View};
@@ -60,9 +60,9 @@ impl Handle {
     pub(crate) fn live(&self) -> Result<&HandleInner, Error> {
         match self {
             Self::Live(handle) => Ok(handle),
-            Self::Withheld(title) => Err(Error::new(Reason::Evaluation(Box::new(
-                EvalFailure::WithheldHandle(title.to_string()),
-            )))),
+            Self::Withheld(title) => {
+                Err(Error::new(EvalFailure::WithheldHandle(title.to_string())))
+            }
         }
     }
 }

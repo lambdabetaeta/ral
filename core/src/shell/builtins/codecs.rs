@@ -3,7 +3,7 @@
 use crate::error::Error;
 use crate::fact::{
     CodecFailure, CsvPosition, CsvReadFailure, DecodeCause, InvalidCause, InvalidFailure,
-    IoSubject, JsonPointerCause, JsonValueFailure, Reason, StandardStream, Utf8Subject, ValueShape,
+    IoSubject, JsonPointerCause, JsonValueFailure, StandardStream, Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
     MapRef, Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
@@ -394,9 +394,9 @@ pub(super) fn builtin_to_jsonl(args: &[Value], shell: &mut Shell) -> Settled<Val
     let mut text = String::new();
     for (i, item) in args[0].as_list("to-jsonl")?.iter().enumerate() {
         let json = value_to_json(item).map_err(|e| {
-            Error::new(Reason::Invalid(Box::new(
+            Error::new(
                 InvalidFailure::new("to-jsonl".into(), InvalidCause::Codec(e)).index(i.into()),
-            )))
+            )
         })?;
         text.push_str(&json);
         text.push('\n');
@@ -409,6 +409,7 @@ mod tests {
     use super::*;
     use crate::data::{NotData, Opaque};
     use crate::fact::JsonShape;
+    use crate::fact::Reason;
     use crate::io::{Source, SourceReader};
     use crate::shell::runtime::{Break, Env, block_over};
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
@@ -487,10 +488,10 @@ mod tests {
         });
         assert_eq!(
             refused,
-            failure(Err(Error::new(Reason::Invalid(Box::new(
+            failure(Err(Error::new(
                 InvalidFailure::new("to-jsonl".into(), InvalidCause::Codec(cause))
                     .index(1usize.into()),
-            )))
+            )
             .into()))
         );
     }

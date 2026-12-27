@@ -494,10 +494,10 @@ pub(crate) fn check_base_argv(base: &Decl, args: &[Value]) -> Result<(), Error> 
     let Some(index) = args.iter().position(|arg| matches!(arg.view(), View::Unit)) else {
         return Ok(());
     };
-    Err(Error::new(Reason::Invalid(Box::new(
+    Err(Error::new(
         crate::fact::InvalidFailure::new(cmd.into(), crate::fact::InvalidCause::EchoUnit)
             .index(index.into()),
-    ))))
+    ))
 }
 
 /// Validate and convert argv, including shapes not known to the type checker.
@@ -506,7 +506,7 @@ pub(crate) fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a,
         .enumerate()
         .map(|(index, arg)| {
             if let Some(refused) = arg.heads().first().copied().and_then(RefusedArg::of_head) {
-                return Err(Error::new(Reason::Invalid(Box::new(
+                return Err(Error::new(
                     crate::fact::InvalidFailure::new(
                         cmd.into(),
                         crate::fact::InvalidCause::Argv {
@@ -515,7 +515,7 @@ pub(crate) fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a,
                         },
                     )
                     .index(index.into()),
-                ))));
+                ));
             }
             let text = match arg.view() {
                 View::String(text) => Cow::Borrowed(text.as_ref()),

@@ -155,13 +155,13 @@ impl EnquiryHandler for Enquiries {
             },
         ) {
             self.pending.senders.lock_ignore_poison().remove(&eid);
-            return Err(Error::new(Reason::Protocol(Box::new(match e {
+            return Err(Error::new(match e {
                 WriteError::Disconnected => ProtocolFailure::ConnectionLostDuringEnquiry,
                 WriteError::Unencodable(cause) => ProtocolFailure::Unencodable {
                     operation: ProtocolOperation::Enquiry,
                     cause,
                 },
-            })))
+            })
             .into());
         }
 

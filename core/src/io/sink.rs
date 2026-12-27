@@ -5,7 +5,7 @@ use super::{Streams, blocking};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
 use crate::error::Error;
-use crate::fact::{Count, DecodeCause, DecodeFailure, Reason, StateFailure};
+use crate::fact::{Count, DecodeCause, DecodeFailure, StateFailure};
 use crate::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use crate::sync::LockExt as _;
 use std::io::{self, Write};
@@ -127,9 +127,9 @@ impl Retained {
         if self.is_whole() {
             Ok(self.bytes)
         } else {
-            Err(Error::new(Reason::State(Box::new(
-                StateFailure::CaptureLimit(SINK_BUFFER_CAP.into()),
-            ))))
+            Err(Error::new(StateFailure::CaptureLimit(
+                SINK_BUFFER_CAP.into(),
+            )))
         }
     }
 }

@@ -4,7 +4,7 @@
 use crate::data::datum::Datum;
 use crate::environ::ChildEnv;
 use crate::error::Error;
-use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, Reason};
+use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep};
 #[cfg(unix)]
 use crate::fact::{LauncherFailure, LauncherRole, OsFailure};
 use crate::process::{GroupHandle, LeaderGroup};
@@ -662,7 +662,7 @@ pub(crate) fn passable(env: &ChildEnv<'_>) -> Result<(), Error> {
 }
 
 pub(crate) fn refused(failure: LaunchFailure) -> Error {
-    Error::new(Reason::Launch(Box::new(failure)))
+    Error::new(failure)
 }
 
 pub(crate) fn prepare_io(step: PrepareStep, error: &std::io::Error) -> Error {

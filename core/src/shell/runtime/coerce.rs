@@ -5,7 +5,7 @@ use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
     CodecFailure, Expected, IntOrFloat, InvalidCause, InvalidFailure, InvariantFailure,
-    NumberFault, Projection, Reason, Utf8Subject, ValueShape,
+    NumberFault, Projection, Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
 use crate::ty::Kind;
@@ -14,11 +14,11 @@ use std::num::IntErrorKind;
 impl Value {
     /// The refusal of a value that no typed program brings here.
     pub fn expected(&self, operation: &str, expected: impl Into<Expected>) -> Error {
-        Error::new(Reason::Invariant(Box::new(InvariantFailure::IllTyped {
+        Error::new(InvariantFailure::IllTyped {
             operation: operation.into(),
             expected: expected.into(),
             found: self.found(),
-        })))
+        })
     }
 
     /// Borrow a `String` argument without copying it.
@@ -158,12 +158,8 @@ impl Value {
     pub(crate) fn read<T: Datum>(&self, operation: &str) -> Result<T, Error> {
         let data = FOValue::try_from(self)
             .map_err(|cause| Error::invalid(operation, InvalidCause::NonData(cause)))?;
-        T::decode(&data).map_err(|failure| {
-            Error::new(Reason::Invalid(Box::new(InvalidFailure::decoding(
-                operation.into(),
-                failure,
-            ))))
-        })
+        T::decode(&data)
+            .map_err(|failure| Error::new(InvalidFailure::decoding(operation.into(), failure)))
     }
 
     /// Read an `env` field from a `within` or rc record.

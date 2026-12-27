@@ -125,6 +125,29 @@ pub enum Reason {
     Invariant(Box<InvariantFailure>),
 }
 
+/// Each cause as a reason: the box keeps `Reason` small, and is no one's concern.
+macro_rules! reasons {
+    ($($case:ident($cause:ty)),+ $(,)?) => {$(
+        impl From<$cause> for Reason {
+            fn from(cause: $cause) -> Self {
+                Self::$case(Box::new(cause))
+            }
+        }
+    )+};
+}
+
+reasons! {
+    Denied(Denial),
+    Evaluation(EvalFailure),
+    Host(HostFailure),
+    Invalid(InvalidFailure),
+    Invariant(InvariantFailure),
+    Io(IoFailure),
+    Launch(LaunchFailure),
+    Protocol(ProtocolFailure),
+    State(StateFailure),
+}
+
 /// A program that did not succeed: its head as dispatched, and how.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 #[error("{program}{}", ended(.program, .failure))]
