@@ -21,7 +21,7 @@ use std::io::{self, Seek as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
-/// Commit staged writes on success and abort them on a break. On panic,
+/// Commit staged writes on success and abort them on a break or a stop. On panic,
 /// restore streams and discard staged writes without observations.
 ///
 /// External redirects are installed inside audit capture, excluding redirected
@@ -83,8 +83,9 @@ impl RedirectState {
         })
     }
 
-    /// Restore the streams, then publish every write.  Returns the first
-    /// publish failure.
+    /// Restore the streams, then publish every write, or none under a stop:
+    /// a program may end well on the signal that cut it short.  Returns the
+    /// stop or the first publish failure.
     pub(crate) fn commit(self, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
         let Self {
             prior,
@@ -93,7 +94,14 @@ impl RedirectState {
         } = self;
         restore_streams(prior, shell);
         shell.at_site("redirect", span, |shell| {
-            commit_writes(writes, mooring, shell).map_err(|b| b.locate("redirect", span, shell))
+            let settled = match shell.poll() {
+                Ok(()) => commit_writes(writes, mooring, shell),
+                stopped => {
+                    abort_writes(writes, mooring, shell);
+                    stopped
+                }
+            };
+            settled.map_err(|b| b.locate("redirect", span, shell))
         })
     }
 

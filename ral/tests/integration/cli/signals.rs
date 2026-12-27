@@ -16,6 +16,7 @@ use std::time::Duration;
 const SIGINT_STATUS: i32 = 130;
 const SIGQUIT_STATUS: i32 = 131;
 const SIGPIPE_STATUS: i32 = 141;
+const SIGTERM_STATUS: i32 = 143;
 
 /// Run `script`, `READY` standing for a file it makes once it is where the
 /// signal should find it; strike ral alone with it, call `struck`, and return
@@ -64,6 +65,24 @@ fn sigint_ends_a_pipeline_whatever_its_stages_are_blocked_in() {
         let out = strike(libc::SIGINT, script, || ());
         assert_eq!(out.status, SIGINT_STATUS, "{script}: {out:?}");
     }
+}
+
+/// The program ends well on the signal; what it wrote is unfinished all the same.
+#[test]
+fn a_stop_publishes_no_redirect_whose_program_exits_with_0() {
+    let file = fresh_tmp_path("ral_strike", "txt");
+    let path = file.display();
+    let half = "/bin/sh -c 'trap \"exit 0\" TERM; echo half; : > READY; while :; do sleep 0.01; done'";
+    for redirected in [
+        format!("{half} > '{path}'"),
+        format!("!{{ {half} }} > '{path}'"),
+    ] {
+        std::fs::write(&file, "old").unwrap();
+        let out = strike(libc::SIGTERM, &redirected, || ());
+        assert_eq!(out.status, SIGTERM_STATUS, "{redirected}: {out:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old", "{redirected}");
+    }
+    std::fs::remove_file(file).unwrap();
 }
 
 #[test]

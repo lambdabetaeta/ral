@@ -183,7 +183,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]] — A run's exit status is computed from its ending and stored nowhere, so a computation that returns, whatever it returns, exits 0.
 - [[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]] — A confined child's reaped outcome is amended by its testimony in `ChildHandle::into_watch`, before any consumer sees it.
 - [[invariants/only-the-opener-closes-a-trail|only-the-opener-closes-a-trail]] — The delimiter that installed a trail drains and closes it on every exit, panics included; a nested delimiter reads back only its own suffix.
-- [[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]] — A `>` onto a regular file or absent name is staged beside its target and published only if the body returns; failure, stop or panic leaves it untouched.
+- [[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]] — A `>` onto a regular file or absent name is staged beside its target and published only if the body returns with no stop in force; failure, stop or panic leaves it untouched.
 
 ### Workers and cancellation
 
