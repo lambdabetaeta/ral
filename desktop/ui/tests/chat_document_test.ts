@@ -6,6 +6,7 @@ import {
   blocks,
   dialAddCall,
   dialAddEvent,
+  dialAddProcessCard,
   renderDialBlock,
   resetDocument,
   rewindTo,
@@ -29,6 +30,14 @@ Deno.test("a rewind cuts from the prompt that opened its turn and returns that p
   equal(blocks.map((b) => b.kind), ["user", "assistant"]);
   equal(rewindTo(9), null);
   equal(blocks.length, 2);
+});
+
+Deno.test("a process card is drawn also where no dial is open", () => {
+  resetDocument();
+  dialAddProcessCard([{ mark: "first" }]);
+  dialAddProcessCard([{ mark: "second" }]);
+  equal(blocks.map((b) => b.kind), ["dial"]);
+  equal(blocks[0].entries[0].cards, [[{ mark: "first" }], [{ mark: "second" }]]);
 });
 
 /** As much of an element as a dial is built from. */

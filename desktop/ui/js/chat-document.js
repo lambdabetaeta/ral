@@ -280,13 +280,14 @@ export function dialAddEvent({ sign, marks: [first, ...beneath], hint, urgent })
   bump(dial);
 }
 
-// Process cards fold into an existing dial at the deepest rung; they never open one.
+// Process cards fold into the dial at the deepest rung.
 export function dialAddProcessCard(marks) {
-  if (!marks.length || !openDial) return;
-  const last = openDial.entries[openDial.entries.length - 1];
+  if (!marks.length) return;
+  const dial = ensureDial();
+  const last = dial.entries[dial.entries.length - 1];
   if (last && last.cards) last.cards.push(marks);
-  else openDial.entries.push({ kind: "card", intent: null, cards: [marks] });
-  bump(openDial);
+  else dial.entries.push({ kind: "card", intent: null, cards: [marks] });
+  bump(dial);
 }
 
 // Busy helpers belong to the exchange.
