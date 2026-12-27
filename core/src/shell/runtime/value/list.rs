@@ -92,21 +92,6 @@ impl<'a> ListRef<'a> {
         }
     }
 
-    /// The first `len` elements, in O(log n).
-    pub fn prefix(self, len: usize) -> Value {
-        if len == 0 {
-            return Value::EMPTY_LIST;
-        }
-        let Some(items) = self.0 else {
-            return Value::EMPTY_LIST;
-        };
-        if len >= items.len() {
-            self.to_value()
-        } else {
-            Value::from_vec(items.take(len))
-        }
-    }
-
     /// The elements from `from` on, in O(log n).
     pub fn suffix(self, from: usize) -> Value {
         if from == 0 {
@@ -161,16 +146,10 @@ mod tests {
         let xs = ints(0..2);
         let addr = list(&xs).alloc_addr();
         assert_ne!(addr, 0);
-        for whole in [
-            list(&xs).to_value(),
-            list(&xs).suffix(0),
-            list(&xs).prefix(2),
-        ] {
+        for whole in [list(&xs).to_value(), list(&xs).suffix(0)] {
             assert_eq!(list(&whole).alloc_addr(), addr);
         }
-        for none in [list(&xs).suffix(2), list(&xs).prefix(0)] {
-            assert_eq!(list(&none).alloc_addr(), 0);
-        }
+        assert_eq!(list(&list(&xs).suffix(2)).alloc_addr(), 0);
     }
 
     #[test]
@@ -178,7 +157,6 @@ mod tests {
         let base = ints(1..4);
         assert_eq!(list(&base).cons(Value::int(0)), ints(0..4));
         assert_eq!(list(&base).snoc(Value::int(4)), ints(1..5));
-        assert_eq!(list(&base).prefix(2), ints(1..3));
         assert_eq!(list(&base).suffix(1), ints(2..4));
         assert_eq!(base, ints(1..4));
         assert_eq!(

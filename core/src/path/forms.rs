@@ -188,16 +188,6 @@ impl LexicalPath {
         Self::from_lexed(path.into())
     }
 
-    /// This path, [folded](Self::folded), as a working directory, for `cd`,
-    /// `within [dir: …]`, or a script's own directory.
-    ///
-    /// # Errors
-    /// [`CwdPath::new`]'s: a lexical path may be on a malformed or mixed
-    /// head, which no working directory is.
-    pub fn into_cwd(self) -> Result<CwdPath, NotACwd> {
-        CwdPath::new(self.folded().0)
-    }
-
     /// For audit fields and denial messages.
     pub(crate) fn shown(&self) -> String {
         shown(&self.0)

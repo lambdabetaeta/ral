@@ -1,25 +1,10 @@
 //! Text primitives the whole tree shares.
 //!
-//! Byte↔char conversion, plurals, near-name suggestions, and fuzzy ranking.
+//! Plurals, near-name suggestions, and fuzzy ranking.
 
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::sync::Arc;
-
-/// Byte offset to character offset — ariadne and the REPL frontends index by char.
-pub fn byte_to_char(source: &str, byte_offset: usize) -> usize {
-    source[..source.floor_char_boundary(byte_offset)]
-        .chars()
-        .count()
-}
-
-/// Inverse of [`byte_to_char`]; a `cursor` at or past the character count yields
-/// `text.len()`, so the result is always a valid slice boundary.
-pub fn char_to_byte(text: &str, cursor: usize) -> usize {
-    text.char_indices()
-        .nth(cursor)
-        .map_or(text.len(), |(i, _)| i)
-}
 
 /// Up to `limit` of `candidates` within edit distance 2 of `name`, nearest
 /// first, each once: the likely intents of a misspelling.
@@ -177,21 +162,6 @@ mod tests {
                 "first", "sixth", "7th", "11th", "21st", "22nd", "112th", "123rd"
             ]
         );
-    }
-
-    #[test]
-    fn char_byte_round_trip_unicode() {
-        let s = "héllo🦀world";
-        let nchars = s.chars().count();
-        for n in 0..=nchars {
-            assert_eq!(byte_to_char(s, char_to_byte(s, n)), n);
-        }
-    }
-
-    #[test]
-    fn char_to_byte_past_end_clamps() {
-        let s = "héllo";
-        assert_eq!(char_to_byte(s, 9999), s.len());
     }
 
     /// Two items may share a haystack — two providers listing one model name.

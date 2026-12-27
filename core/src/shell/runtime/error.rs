@@ -52,12 +52,6 @@ impl Error {
         render(&self.diagnosis(exit_hints), db, compact_root)
     }
 
-    pub fn compact(&self, exit_hints: &ExitHints) -> String {
-        let diagnosis = self.diagnosis(exit_hints);
-        let (message, notes) = diagnosis.compose(None);
-        diagnosis.compact(&message, &notes)
-    }
-
     /// The report's words, uncoloured and unlaid: the message line under its
     /// context, then its notes.  For a host's log or a command line's last
     /// word, where no session renders.
@@ -390,10 +384,9 @@ mod tests {
             .with_hint("second site")
             .with_context("inner")
             .with_context("outer");
-        for report in [
-            hinted.render(shell.sources(), None, &exit_hints),
-            hinted.compact(&exit_hints),
-        ] {
+        let single = register(&mut SourceDb::default(), "single", "sh");
+        for compact in [None, Some(single)] {
+            let report = hinted.render(shell.sources(), compact, &exit_hints);
             let report = crate::io::ansi::strip(&report);
             let notes = [
                 "outer: inner: ",
@@ -477,7 +470,7 @@ mod tests {
             }
             for sourceless in [
                 error.plain(),
-                error.compact(&ExitHints::default()),
+                render(&error, &SourceDb::default(), Some(here)),
                 error.render_spanless(&ExitHints::default()),
                 render(&error, &SourceDb::default(), None),
             ] {
