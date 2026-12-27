@@ -380,18 +380,16 @@ fn a_resize_keeps_the_reader_near_his_line_of_a_tall_block() {
 }
 
 /// A cut far back is jumped to, not walked to, and leaves no trace on the
-/// viewport put back after it.
+/// reader's own place.
 #[test]
-fn a_preview_far_back_jumps_and_restores() {
+fn a_preview_far_back_jumps_and_moves_no_reader() {
     let mut sb = scrollback();
     prompts(&mut sb, &mut Stream::new(), 3_000);
     let before = sb.render_window(READ_W, 9, ("", ""));
-    let viewport = sb.viewport();
     let (window, cut) = sb.render_cut_window(READ_W, 9, 5, ("", ""));
     let cut = cut.expect("turn 5 is resident");
     assert!(window.places.iter().any(|at| at.block == cut));
     assert!(sb.kept.len() < 20, "{}", sb.kept.len());
-    sb.set_viewport(viewport);
     let after = sb.render_window(READ_W, 9, ("", ""));
     assert_eq!(after.places, before.places);
 }

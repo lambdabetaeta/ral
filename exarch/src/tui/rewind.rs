@@ -9,7 +9,6 @@ use super::app::{App, Input, Overlay};
 use super::list::List;
 use super::overlay::Anchor;
 use super::palette::{CYAN, Col, SLATE};
-use super::scrollback::Viewport;
 use super::text::truncate_spans;
 use crate::record::AgentId;
 use crate::window::ContextRewrite;
@@ -24,18 +23,16 @@ const VISIBLE_ROWS: usize = 8;
 pub(super) struct RewindOverlay {
     /// Turn-opening prompts on screen, oldest first.
     list: List<(u64, String)>,
-    /// The tab being rewound and where its viewport sat, which the preview moves.
+    /// The tab being rewound.
     pub(super) tab: AgentId,
-    viewport: Viewport,
 }
 
 impl RewindOverlay {
     /// Over `prompts`, the latest highlighted; `None` with nothing to rewind.
-    fn new(prompts: Vec<(u64, String)>, tab: AgentId, viewport: Viewport) -> Option<Self> {
+    fn new(prompts: Vec<(u64, String)>, tab: AgentId) -> Option<Self> {
         Some(Self {
             list: List::new(prompts, usize::MAX, VISIBLE_ROWS)?,
             tab,
-            viewport,
         })
     }
 
@@ -79,14 +76,13 @@ impl RewindOverlay {
 }
 
 /// `/rewind`: choose a prompt on the focused tab's transcript and post the
-/// rewind to before it.  The viewport the preview moved is put back either way;
-/// a rewind that lands truncates the mirror as it always did.
+/// rewind to before it.
 pub(super) fn rewind(app: &mut App) {
     let focused = app.tabs.focused();
-    let Some(sb) = app.tabs.scrollback_mut(focused) else {
+    let Some(sb) = app.tabs.scrollback(focused) else {
         return;
     };
-    let Some(overlay) = RewindOverlay::new(sb.prompts(), focused, sb.viewport()) else {
+    let Some(overlay) = RewindOverlay::new(sb.prompts(), focused) else {
         app.push_error(focused, "nothing to rewind: no prompt is on screen yet");
         return;
     };
@@ -103,9 +99,6 @@ pub(super) fn input(r: &mut RewindOverlay, input: &Input, app: &mut App) -> bool
         },
         Input::Save | Input::Paste(_) => return true,
     };
-    if let Some(sb) = app.tabs.scrollback_mut(r.tab) {
-        sb.set_viewport(r.viewport);
-    }
     if let Some(anchor) = anchor {
         app.gesture.clear();
         app.window.rewrite(r.tab, ContextRewrite::Rewind(anchor));

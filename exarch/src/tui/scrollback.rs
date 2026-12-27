@@ -94,13 +94,6 @@ pub(super) struct Scrollback {
     sticky: bool,
 }
 
-/// A window's place in the transcript, saved and restored around a preview.
-#[derive(Clone, Copy)]
-pub(super) struct Viewport {
-    top: Place,
-    sticky: bool,
-}
-
 pub(super) struct RenderWindow {
     pub(super) lines: Vec<Row>,
     /// The position of each row in `lines`.
@@ -328,19 +321,6 @@ impl Scrollback {
         } else {
             self.scroll_down(delta.unsigned_abs());
         }
-    }
-
-    /// Save the viewport so it can be restored after a preview.
-    pub(super) fn viewport(&self) -> Viewport {
-        Viewport {
-            top: self.top,
-            sticky: self.sticky,
-        }
-    }
-
-    pub(super) fn set_viewport(&mut self, viewport: Viewport) {
-        self.top = viewport.top;
-        self.sticky = viewport.sticky;
     }
 
     // ── rewind ───────────────────────────────────────────────────────────
@@ -588,8 +568,8 @@ impl Scrollback {
         Tail { from, blocks }
     }
 
-    /// Preview the cut a third down the viewport, clamped at either end, and
-    /// return its block.  Re-pins the top every frame, so the wheel is inert.
+    /// Preview the cut a third down the screen, clamped at either end, and
+    /// return its block.  The reader's own place stays as it was.
     pub(super) fn render_cut_window(
         &mut self,
         width: u16,
@@ -599,11 +579,14 @@ impl Scrollback {
     ) -> (RenderWindow, Option<usize>) {
         self.set_width(width.min(READ_W));
         let cut = self.mirror.fold.rewind_point(anchor);
+        let place = (self.top, self.sticky);
         if let Some(block) = cut {
             self.sticky = false;
             self.top = self.up(Place { block, row: 0 }, height / 3);
         }
-        (self.render_window(width, height, open), cut)
+        let window = self.render_window(width, height, open);
+        (self.top, self.sticky) = place;
+        (window, cut)
     }
 
     /// The visible slice at `width` × `height`.  While `sticky`, the window is
