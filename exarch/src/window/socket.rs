@@ -124,12 +124,20 @@ pub(crate) fn forget(app: App, run: &str) {
 pub(crate) fn reach(app: App, run: &str) -> io::Result<UnixStream> {
     let path = path_in(&app.windows()?, run)?;
     UnixStream::connect(&path).map_err(|why| match why.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused => io::Error::new(
-            ErrorKind::NotFound,
-            format!("no exarchate {run} lives here; `exarch list` lists those that do"),
-        ),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => silent(run),
         _ => unfit(&path, why),
     })
+}
+
+/// Why `run` is not reached, at whose socket nobody is.
+pub(super) fn silent(run: &str) -> io::Error {
+    io::Error::new(
+        ErrorKind::NotFound,
+        format!(
+            "no exarchate {run} answers here: `exarch list` lists those that do, and `--resume` \
+             restores one that is dissolved"
+        ),
+    )
 }
 
 /// Every run of `app` on this machine that is not known to be dead, with the line of its greeting,

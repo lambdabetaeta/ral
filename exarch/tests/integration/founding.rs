@@ -808,3 +808,82 @@ fn a_command_in_the_background_keeps_an_exarchate_until_it_ends() {
     assert!(held(&run), "the command still runs");
     assert!(founder.ended());
 }
+
+/// `exarch dissolve`: what it says on stdout or, where it fails, on stderr.
+fn dissolve(home: &Home, name: &str) -> Result<String, String> {
+    let done = home.exarch(&["dissolve", name]).output().unwrap();
+    let text = |said| String::from_utf8(said).unwrap();
+    if done.status.success() {
+        Ok(text(done.stdout))
+    } else {
+        Err(text(done.stderr))
+    }
+}
+
+const DISSOLVED: &str = "The exarchate is dissolved; `--resume` restores it.\n";
+
+#[test]
+fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut founder = Stream::serve(&home);
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("parsnip");
+    let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
+    other.greeted();
+    // An empty variable of a script does not mean the only one there is.
+    dissolve(&home, "").unwrap_err();
+    assert_eq!(dissolve(&home, "work").as_deref(), Ok(DISSOLVED));
+    for mut window in [founder, other] {
+        window.until(r#"{"over""#);
+    }
+    let told = dissolve(&home, &name(&run)).unwrap_err();
+    assert!(told.contains("`--resume` restores"), "{told}");
+
+    let done = home
+        .exarch(&["--detach", "--prompt", "quince-7c1d", "--resume"])
+        .arg(&run)
+        .args(["--base", "dangerous"])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(dissolve(&home, &name(&run)).as_deref(), Ok(DISSOLVED));
+    assert!(!held(&run));
+}
+
+#[test]
+fn dissolve_stops_one_at_work() {
+    let home = Home::new();
+    let model = Model::new(|_, _| "sleep 60".into());
+    declare(home.path(), &["none".into()], "/", &model);
+    let mut founder = Stream::serve(&home);
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("sleep 60");
+    assert_eq!(dissolve(&home, &name(&run)).as_deref(), Ok(DISSOLVED));
+    assert!(founder.ended());
+}
+
+/// One that is stopped takes a connection and says nothing.
+#[cfg(unix)]
+#[test]
+fn dissolve_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut founder = Stream::serve(&home);
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("parsnip");
+    let pid = i32::try_from(founder.child.id()).unwrap();
+    let signal = |signal| {
+        // SAFETY: a signal to a child of this test, which no one has waited for.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    };
+    signal(libc::SIGSTOP);
+    let told = dissolve(&home, &name(&run));
+    signal(libc::SIGCONT);
+    let told = told.unwrap_err();
+    assert!(told.contains("no greeting"), "{told}");
+    assert!(held(&run));
+}

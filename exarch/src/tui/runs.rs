@@ -1,5 +1,6 @@
 //! The `/resume` overlay: the earlier exarchates of this folder, one of which
-//! Enter asks for.  It stays up, to say why one could not be taken.
+//! Enter asks for and `d` dissolves.  It stays up, to say why one could not be
+//! taken, or how it ended.
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
 use super::list::List;
@@ -7,7 +8,7 @@ use super::overlay::Anchor;
 use super::palette::{CYAN, SLATE};
 use super::text::{span_run_width, truncate_spans};
 use crate::runs::Entry;
-use crate::window::found::named;
+use crate::window::{attach, found::named};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -23,37 +24,47 @@ const GAP: usize = 2;
 
 pub(super) struct RunsOverlay {
     list: List<Entry>,
-    /// Why the last one asked for was not taken.
-    refusal: String,
+    /// What came of the last thing asked.
+    note: String,
 }
 
 impl RunsOverlay {
-    /// Over `entries`, the first highlighted; `None` of none.
-    fn new(entries: Vec<Entry>) -> Option<Self> {
+    /// Over `entries`, the one named `at` highlighted, or else the first; `None` of none.
+    fn new(entries: Vec<Entry>, at: &str) -> Option<Self> {
+        let at = entries.iter().position(|entry| entry.name == at);
         Some(Self {
-            list: List::new(entries, 0, VISIBLE_ROWS)?,
-            refusal: String::new(),
+            list: List::new(entries, at.unwrap_or(0), VISIBLE_ROWS)?,
+            note: String::new(),
         })
     }
 
-    pub(super) fn refuse(&mut self, why: &str) {
-        self.refusal = crate::failure::one_line(why);
-    }
-
-    /// Move the highlight, or on Enter name the highlighted one.
-    fn key(&mut self, code: KeyCode) -> Option<String> {
-        if code == KeyCode::Enter {
-            return Some(self.list.selected().name.clone());
+    /// Move the highlight, or ask something of the highlighted one.
+    fn key(&mut self, code: KeyCode) -> Option<Handoff> {
+        let Entry { name, lives, .. } = self.list.selected();
+        match code {
+            KeyCode::Enter => return Some(Handoff::Take(name.clone())),
+            KeyCode::Char('d') if *lives => return Some(Handoff::Dissolve(name.clone())),
+            _ => {}
         }
         if self.list.key(code) {
-            self.refusal.clear();
+            self.note.clear();
         }
         None
     }
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
-        let whose = ("RESUME", "open");
-        (self.list).draw(f, (frame, Anchor::Centre), whose, row, &self.refusal);
+        let enter = if self.list.selected().lives {
+            "open · d dissolve"
+        } else {
+            "open"
+        };
+        (self.list).draw(
+            f,
+            (frame, Anchor::Centre),
+            ("RESUME", enter),
+            row,
+            &self.note,
+        );
     }
 }
 
@@ -83,26 +94,54 @@ fn row(entry: &Entry, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// `/resume`: open the menu on what this window can list.
+/// `/resume`: open the menu on what this window can list; anew, where it is up, on the same one.
 pub(super) fn resume(app: &mut App, ctx: &CommandCtx<'_>) {
     let focused = app.tabs.focused();
+    let at = match app.overlay.take() {
+        Some(Overlay::Runs(menu)) => menu.list.selected().name.clone(),
+        _ => String::new(),
+    };
     let here = named(&app.window.about().run);
     let listed = ctx.founder.map_or_else(
         || Err("an attached window takes up no other: /detach, then `exarch` and /resume".into()),
         |founder| founder.others(&here),
     );
-    match listed.map(RunsOverlay::new) {
+    match listed.map(|entries| RunsOverlay::new(entries, &at)) {
         Err(why) => app.push_error(focused, &why),
         Ok(None) => app.push_note(focused, "no earlier exarchate of this folder"),
         Ok(Some(overlay)) => app.open(Overlay::Runs(overlay)),
     }
 }
 
-/// Esc closes; anything else keeps the menu, Enter also handing over its choice.
+/// Say `what` in the menu, or in the transcript where that is not up.
+pub(super) fn say(app: &mut App, what: &str) {
+    if let Some(Overlay::Runs(menu)) = &mut app.overlay {
+        menu.note = crate::failure::one_line(what);
+    } else {
+        app.push_note(app.tabs.focused(), what);
+    }
+}
+
+/// End the exarchate `name`, which may take a while, then list anew and say what came of it.
+pub(super) fn dissolve(app: &mut App, name: String) {
+    say(app, "telling it to end…");
+    let jobs = app.jobs.clone();
+    std::thread::spawn(move || {
+        let said = attach::dissolve(&name).map_or_else(|why| why, |said| format!("{name}: {said}"));
+        let _ = jobs.send(Box::new(move |app, ctx| {
+            if matches!(app.overlay, Some(Overlay::Runs(_))) {
+                resume(app, ctx);
+            }
+            say(app, &said);
+        }));
+    });
+}
+
+/// Esc closes; anything else keeps the menu, and may hand over what was asked.
 pub(super) fn input(r: &mut RunsOverlay, input: &Input) -> ControlFlow<(), Option<Handoff>> {
     match input {
         Input::Cancel => ControlFlow::Break(()),
-        Input::Key(code) => ControlFlow::Continue(r.key(*code).map(Handoff::Take)),
+        Input::Key(code) => ControlFlow::Continue(r.key(*code)),
         Input::Save | Input::Paste(_) => ControlFlow::Continue(None),
     }
 }

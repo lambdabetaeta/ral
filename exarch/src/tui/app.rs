@@ -65,6 +65,8 @@ pub(super) enum Handoff {
     Found(Box<Pick>),
     /// Take up the earlier exarchate of this name.
     Take(String),
+    /// End the exarchate of this name, which lives.
+    Dissolve(String),
     /// Compose the draft in `$EDITOR`.
     Compose,
     /// Leave, having asked the run to end.

@@ -453,6 +453,15 @@ pub enum Command {
         #[arg(long, value_name = "NAME")]
         at: Option<String>,
     },
+    /// End an exarchate that lives, as `/quit` in a window of it does.
+    ///
+    /// Its windows see it end, and work that it has under way is stopped. `--resume` restores
+    /// it, unless nothing was said to it.
+    Dissolve {
+        /// The name of its folder, or the beginning of its own; `exarch list` shows both.
+        #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        name: String,
+    },
     /// Carry a window's bytes to a run here, for `attach --at` elsewhere.
     #[command(hide = true)]
     Window { run: Option<String> },

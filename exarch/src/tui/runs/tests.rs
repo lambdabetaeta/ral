@@ -23,7 +23,7 @@ fn menu() -> RunsOverlay {
         lives: true,
         ..entry("b", None, 0)
     };
-    RunsOverlay::new(vec![open, silent, jailed]).expect("three entries")
+    RunsOverlay::new(vec![open, silent, jailed], "gone").expect("three entries")
 }
 
 fn drawn(menu: &RunsOverlay, width: u16, height: u16) -> Vec<String> {
@@ -79,6 +79,21 @@ fn the_menu_shows_each_row_and_survives_any_size() {
 }
 
 #[test]
+fn d_is_offered_and_obeyed_on_one_that_lives_only() {
+    let mut menu = menu();
+    let dissolve = Input::Key(KeyCode::Char('d'));
+    let offered = |menu: &RunsOverlay| drawn(menu, 100, 30).join("\n").contains("d dissolve");
+    assert!(offered(&menu));
+    assert_eq!(
+        input(&mut menu, &dissolve),
+        ControlFlow::Continue(Some(Handoff::Dissolve("a".into())))
+    );
+    let _ = input(&mut menu, &Input::Key(KeyCode::End));
+    assert!(!offered(&menu));
+    assert_eq!(input(&mut menu, &dissolve), ControlFlow::Continue(None));
+}
+
+#[test]
 fn enter_asks_and_stays_and_a_refusal_lasts_until_the_highlight_moves() {
     let mut menu = menu();
     let press = |menu: &mut RunsOverlay, code| input(menu, &Input::Key(code));
@@ -87,7 +102,7 @@ fn enter_asks_and_stays_and_a_refusal_lasts_until_the_highlight_moves() {
         press(&mut menu, KeyCode::Enter),
         ControlFlow::Continue(Some(Handoff::Take("b".into())))
     );
-    menu.refuse("its last session was closed");
+    menu.note = "its last session was closed".into();
     let says = |menu: &RunsOverlay| drawn(menu, 100, 30).join("\n").contains("was closed");
     assert!(says(&menu));
     assert_eq!(

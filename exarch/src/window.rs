@@ -77,8 +77,8 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
         && shape != SHAPE
     {
         return Err(broken(format!(
-            "this window speaks shape {SHAPE} and the exarchate shape {shape}: end it and resume it \
-             with this exarch, or attach with the one that started it"
+            "this window speaks shape {SHAPE} and the exarchate shape {shape}: attach to it or \
+             dissolve it with the exarch that started it, and then resume it with this one"
         )));
     }
     match heard(line)? {

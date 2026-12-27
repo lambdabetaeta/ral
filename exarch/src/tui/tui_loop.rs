@@ -24,6 +24,7 @@ use super::{
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
     render::{draw, emit_tab_title},
+    runs,
     terminal::{TerminalGuard, next_event},
 };
 
@@ -400,13 +401,10 @@ fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bo
                 Some(Handoff::Take(name)) => {
                     match ctx.founder.expect("it listed that one").take(&name) {
                         Ok(wanted) => return Err(Exit::For(wanted)),
-                        Err(why) => {
-                            if let Some(Overlay::Runs(menu)) = &mut tui.app.overlay {
-                                menu.refuse(&why);
-                            }
-                        }
+                        Err(why) => runs::say(&mut tui.app, &why),
                     }
                 }
+                Some(Handoff::Dissolve(name)) => runs::dissolve(&mut tui.app, name),
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
                 Some(Handoff::Detach) => return Err(Exit::Detach),

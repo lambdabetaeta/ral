@@ -244,6 +244,9 @@ fn dispatch(house: &'static House, matches: &ArgMatches, mut c: cli::Cli) -> Res
             cli::Command::Place { restrict, task } => place::serve(&restrict, task),
             cli::Command::Attach { run, at, vi } => attach(at, run.as_deref(), vi),
             cli::Command::List { at } => window::attach::list(at),
+            cli::Command::Dissolve { name } => {
+                window::attach::dissolve(&name).map(|said| ral_core::outln!("{said}"))
+            }
             cli::Command::Window { run } => window::attach::window(run.as_deref()),
         };
     }
@@ -697,27 +700,17 @@ fn watch(
         });
         format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}{ended}")
     })?;
-    let restored = if seen.resumable() {
-        "; `--resume` restores it"
-    } else {
-        ""
-    };
     match left {
         _ if !founded => {}
         Left::Over => {
             if founder.is_some() && seen.said {
                 ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, seen.usage());
             }
-            ral_core::outln!("The exarchate is dissolved{restored}.");
-            // So that whoever resumes it next finds it free.
-            if founder.is_some() && seen.said {
-                let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::soon(&it.run));
-            }
+            ral_core::outln!("{}", dissolved(&run, &seen));
         }
-        Left::Quit => ral_core::outln!(
-            "{name} was told to end and has not said that it has: `{list}` says whether it lives."
-        ),
+        Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
         _ if founder.is_some() && !seen.said || alone.is_some() => {
+            let restored = restored(&seen);
             ral_core::outln!("The exarchate ends with this window{restored}.");
         }
         _ => {
@@ -728,6 +721,24 @@ fn watch(
         }
     }
     Ok(left)
+}
+
+fn restored(seen: &window::Seen) -> &'static str {
+    if seen.resumable() {
+        "; `--resume` restores it"
+    } else {
+        ""
+    }
+}
+
+/// What is said of the exarchate of the folder `run`, which is over, once whoever resumes it next
+/// finds it free.
+fn dissolved(run: &str, seen: &window::Seen) -> String {
+    // The folder of one to which nothing was said goes only if its lock is free.
+    if seen.said {
+        let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::soon(&it.run));
+    }
+    format!("The exarchate is dissolved{}.", restored(seen))
 }
 
 fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptions {

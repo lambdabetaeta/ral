@@ -104,7 +104,7 @@ impl Founder {
         }
         Err(format!(
             "{name} lives, and stays as it was founded, whatever {} says: leave that out, or end \
-             it first (`exarch attach {name}`, then /quit)",
+             it first (`exarch dissolve {name}`)",
             flags.join(" ".as_ref()).display(),
         ))
     }

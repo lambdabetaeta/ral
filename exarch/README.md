@@ -87,8 +87,8 @@ cargo run -p exarch -- --headless --file task.md
 ```
 
 Type `/resume` for the other exarchates of the folder, the last used first: Enter
-attaches to one that is alive, and goes on with one that has ended. The one you
-leave goes on too, unless nothing was said to it.
+attaches to one that is alive, and goes on with one that has ended; `d` dissolves one
+that is alive. The one you leave goes on too, unless nothing was said to it.
 
 Use `--resume [<run>]` to reopen a local run. With no path, exarch takes the one
 used last, and attaches to it if it is alive; a living one keeps what it was
@@ -260,6 +260,7 @@ box$     cd ~/w/ral; exarch --detach --model NAME   # prints "ral 2026-12-24-101
 laptop$  exarch list --at box                      # what lives there
 laptop$  exarch attach --at box                    # the window; with several it asks which
 laptop$  exarch attach --at box ral                # by its folder, or the beginning of its name
+box$     exarch dissolve ral                       # ends it, as /quit in a window does
 ```
 
 `box` is a place that the laptop's `config.ral` declares, as above; without `--at`
@@ -277,20 +278,21 @@ count. `--exarchate-idle 48h` (or `never`) changes it, and `--agent-idle` how
 long an agent that another started rests before it ends (5h). Both may be set in
 `config.ral` instead: `exarchate-idle: '48h'`, `agent-idle: 'never'`.
 
-`/detach`, a closed terminal or a lost connection leave the exarchate alone;
-`/quit` ends it, from any window. Several windows may be open on one. `/model`, `/login`,
-`/providers` and `/limits` work in every window on the exarchate's own computer, and
-there alone: the accounts are kept on that machine. Each reads the saved keys and
-sign-ins anew, and so does the exarchate: a key withdrawn in one window is dropped
-at once by that window's exarchate, and by others when one of the four is next used
-in a window on them.
+`/detach`, a closed terminal or a lost connection leave the exarchate alone; `/quit`
+ends it, from any window, and so does `exarch dissolve NAME` on the exarchate's own
+computer, which waits up to 30 s until it is over. Several windows may be open on
+one. `/model`, `/login`, `/providers` and `/limits` work in every window on the
+exarchate's own computer, and there alone: the accounts are kept on that machine.
+Each reads the saved keys and sign-ins anew, and so does the exarchate: a key
+withdrawn in one window is dropped at once by that window's exarchate, and by others
+when one of the four is next used in a window on them.
 One that plain `exarch` began is like any other. With `--vm` or `--at` it is founded,
 and so the machine started or the place reached, before the window opens.
 
 Nothing listens on a network: an exarchate has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but
-`dangerous` lets an agent's commands reach. On Windows `--detach`, `exarch attach`
-and `exarch list` work for this computer; `--at` does not yet.
+`dangerous` lets an agent's commands reach. On Windows `--detach`, `exarch attach`,
+`exarch list` and `exarch dissolve` work for this computer; `--at` does not yet.
 
 ## Prompt editing
 

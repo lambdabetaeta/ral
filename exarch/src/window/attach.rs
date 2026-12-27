@@ -3,7 +3,7 @@
 
 use super::socket::Half;
 use super::words::Greeting;
-use super::{Ends, Window, greeted, socket};
+use super::{Ends, News, Window, greeted, socket};
 use crate::app::{EXARCH, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
@@ -12,9 +12,12 @@ use std::io::{self, BufRead, BufReader};
 use std::net::Shutdown;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// What ends the list of runs that `exarch window` writes.
 const END: &str = ".";
+/// How long `exarch dissolve` waits for the end.
+const ENDING: Duration = Duration::from_secs(30);
 
 /// `exarch window`: carry a window's bytes to `run`'s socket and back, or list what runs here.
 pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
@@ -99,7 +102,7 @@ impl Machine {
         let mut runs = self.runs()?;
         let there = self.there();
         if runs.is_empty() {
-            return Err(format!("no run lives {there}"));
+            return Err(format!("no exarchate lives {there}"));
         }
         let list = |runs: &[Living]| {
             let lines: Vec<String> = runs.iter().map(Living::line).collect();
@@ -109,15 +112,16 @@ impl Machine {
             let all = list(&runs);
             runs.retain(|run| run.answers_to(wanted));
             if runs.is_empty() {
-                return Err(format!("no run {there} answers to {wanted:?}:\n{all}"));
+                return Err(format!(
+                    "no exarchate {there} answers to {wanted:?}:\n{all}"
+                ));
             }
         }
         if let [one] = &runs[..] {
             return Ok(one.run.clone());
         }
         Err(format!(
-            "which of these? Give a folder's name, or the beginning of a run's: `{}`\n{}",
-            self.typed("attach RUN"),
+            "which of these? Give a folder's name, or the beginning of an exarchate's own:\n{}",
             list(&runs)
         ))
     }
@@ -128,6 +132,14 @@ impl Machine {
             Self::Here => format!("exarch {command}"),
             Self::At { name, .. } => format!("exarch {command} --at {name}"),
         }
+    }
+
+    /// What is said of `run`, which was told to end and may live on.
+    pub(crate) fn unanswered(&self, run: &str) -> String {
+        let list = self.typed("list");
+        format!(
+            "{run} was told to end and has not said that it has: `{list}` says whether it lives."
+        )
     }
 
     fn there(&self) -> String {
@@ -154,6 +166,25 @@ pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
             _ if why.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
             _ => Err(format!("{run} lives, but no window opens on it: {why}")),
         })
+}
+
+/// End the exarchate of this machine that `wanted` means as `/quit` in a window of it does; what
+/// there is to say once it is over, or why it is not known to be.
+pub(crate) fn dissolve(wanted: &str) -> Result<String, String> {
+    let name = Machine::Here.chosen(Some(wanted))?;
+    let mut window = living(&name)?.ok_or_else(|| socket::silent(&name).to_string())?;
+    window.quit();
+    let deadline = Instant::now() + ENDING;
+    let mut said = String::new();
+    loop {
+        let left = deadline.checked_duration_since(Instant::now());
+        match left.and_then(|left| window.within(left)) {
+            Some(News::Trouble(trouble)) => said = format!("{said}{trouble}\n"),
+            Some(News::Over) => return Ok(said + &crate::dissolved(window.run(), window.seen())),
+            None | Some(News::Lost(_)) => return Err(said + &Machine::Here.unanswered(&name)),
+            Some(_) => {}
+        }
+    }
 }
 
 /// What `exarch window` lists at `place`.

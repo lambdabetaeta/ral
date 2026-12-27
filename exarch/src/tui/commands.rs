@@ -166,7 +166,7 @@ const COMMANDS: &[Spec] = &[
         name: "/resume",
         aliases: &[],
         arg: Arg::No,
-        help: "Take up an earlier exarchate of this folder.",
+        help: "Take up an earlier exarchate of this folder; `d` dissolves one that lives.",
         command: |_| Command::Resume,
     },
     Spec {
