@@ -200,23 +200,6 @@ pub enum Refused {
     Unsynced(Unavailable),
 }
 
-impl fmt::Display for Refused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Ended => f.write_str("the agent has ended; nothing was queued"),
-            Self::Resting => f.write_str("the agent is resting; nothing was queued"),
-            Self::SelfTarget => f.write_str("an agent cannot message itself; nothing was queued"),
-            Self::Failed(why) => write!(f, "no successful queue decision: {why}"),
-            Self::Unsynced(why) => write!(
-                f,
-                "queued and possibly already read, but not synced: {why}; do not automatically resend; inspect or resume the run first"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for Refused {}
-
 impl From<Unavailable> for Refused {
     fn from(why: Unavailable) -> Self {
         match why {

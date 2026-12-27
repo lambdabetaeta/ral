@@ -121,7 +121,7 @@ impl State {
 
     fn publish(&self, publisher: &Publisher, commits: &[Commit]) {
         for slice in commits {
-            publisher.meter().add(slice.usage());
+            publisher.bill(slice.usage());
         }
         let attached = commits.iter().filter(|slice| {
             self.live_agents
@@ -370,7 +370,7 @@ impl Guard<'_> {
         });
         let said = RunUpdate {
             line,
-            usage: self.run.publisher.meter().total(),
+            usage: self.run.publisher.usage(),
             agents: agents.collect(),
         };
         self.said.get_or_insert_default().push(said);

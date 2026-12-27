@@ -234,7 +234,7 @@ impl Launch {
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
-            prepared.publisher().meter().add(tree.usage);
+            prepared.publisher().bill(tree.usage);
             let (sandbox, brief) = (sandbox.as_ref(), brief.as_ref());
             let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox, brief)?;
             check_stop(stop.as_ref())?;

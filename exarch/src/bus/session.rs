@@ -150,10 +150,6 @@ impl AgentLog {
         &self.emitter
     }
 
-    pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
-        self.emitter.check_available()
-    }
-
     pub fn id(&self) -> AgentId {
         self.emitter.id()
     }
@@ -351,7 +347,7 @@ impl AgentLog {
     /// # Panics
     /// The context reports a dispatch with no pending call.
     pub fn quiesce(&mut self, reason: QuiesceReason) -> Result<(), Unavailable> {
-        self.check_available()?;
+        self.emitter.check_available()?;
         let answer = self
             .context
             .in_flight()

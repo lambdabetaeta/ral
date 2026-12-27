@@ -87,6 +87,6 @@ impl AgentDirectory {
 
     /// This run's spend, metered on append.
     pub fn usage(&self) -> Usage {
-        self.run.publisher().meter().total()
+        self.run.publisher().usage()
     }
 }

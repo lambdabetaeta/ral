@@ -7,23 +7,10 @@ use crate::record::{AgentId, Commit, NonEmpty, Transient};
 use ral_core::sync::LockExt;
 use std::sync::{Arc, Mutex};
 
-/// Usage, independent of feed attachment and retention.
-#[derive(Clone, Default)]
-pub(crate) struct UsageMeter(Arc<Mutex<Usage>>);
-
-impl UsageMeter {
-    pub(crate) fn add(&self, u: Usage) {
-        *self.0.lock_ignore_poison() += u;
-    }
-
-    pub(crate) fn total(&self) -> Usage {
-        *self.0.lock_ignore_poison()
-    }
-}
-
 pub(crate) struct Publisher {
     tx: WeakSender,
-    meter: UsageMeter,
+    /// Independent of the feed's attachment and retention.
+    usage: Mutex<Usage>,
 }
 
 impl Publisher {
@@ -47,8 +34,12 @@ impl Publisher {
         self.send(Signal::Transient(id, t));
     }
 
-    pub(crate) fn meter(&self) -> UsageMeter {
-        self.meter.clone()
+    pub(crate) fn bill(&self, usage: Usage) {
+        *self.usage.lock_ignore_poison() += usage;
+    }
+
+    pub(crate) fn usage(&self) -> Usage {
+        *self.usage.lock_ignore_poison()
     }
 }
 
@@ -63,7 +54,7 @@ impl FleetBus {
         let (tx, rx) = channel();
         let publisher = Arc::new(Publisher {
             tx: tx.downgrade(),
-            meter: UsageMeter::default(),
+            usage: Mutex::default(),
         });
         (publisher, Self { _tx: tx, rx })
     }
@@ -94,16 +85,16 @@ mod tests {
             unmetered: true,
             ..Usage::default()
         };
-        publisher.meter().add(paid);
+        publisher.bill(paid);
         publisher.transient(AgentId::new(0), Transient::Boundary);
         assert!(matches!(
             feed.rx().try_recv(),
             Ok(Signal::Transient(_, Transient::Boundary))
         ));
         drop(feed);
-        publisher.meter().add(subscription);
-        publisher.meter().add(Usage::unreported(false));
-        let live = publisher.meter().total();
+        publisher.bill(subscription);
+        publisher.bill(Usage::unreported(false));
+        let live = publisher.usage();
         assert_eq!(live.input, 150);
         assert_eq!(live.output, 30);
         assert_eq!(live.cache_creation, Some(3));

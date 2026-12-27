@@ -20,7 +20,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
-- `bus/publisher.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.
+- `bus/publisher.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which sums the run's usage.
 - `bus/post.rs`: inbound vocabulary: `ContextRead`, `ContextRewrite`, `AgentOutcome`, `Source` and `ScheduleId`.
 
 ## Record

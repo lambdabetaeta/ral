@@ -343,16 +343,6 @@ impl Drop for BusReceiver {
     }
 }
 
-/// Blocking iteration, so `for ev in rx` and `rx.into_iter()` read as they
-/// would on an `mpsc::Receiver`.
-impl Iterator for BusReceiver {
-    type Item = Signal;
-
-    fn next(&mut self) -> Option<Signal> {
-        self.recv().ok()
-    }
-}
-
 /// A fresh queue — the `mpsc::channel()` replacement.
 pub fn channel() -> (BusSender, BusReceiver) {
     let shared = Arc::new(BusShared {

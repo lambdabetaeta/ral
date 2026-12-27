@@ -586,7 +586,7 @@ impl Live {
         }
         assert_eq!(
             format!("{:?}", tree.usage),
-            format!("{:?}", self.publisher.meter().total()),
+            format!("{:?}", self.publisher.usage()),
             "usage after line {}",
             self.lines
         );
