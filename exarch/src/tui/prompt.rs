@@ -5,7 +5,6 @@ mod search;
 pub(super) use history::History;
 
 use super::commands;
-use super::palette::SLATE;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use editor::completion::Menu;
 use editor::{Anchor, EditMode, PromptEditor};
@@ -170,10 +169,7 @@ impl PromptState {
             Some(line) if self.editor.row() == 0 => commands::command_candidates(&line),
             _ => Vec::new(),
         };
-        self.menu = Menu::open(candidates).map(|m| {
-            m.style(Style::default().fg(Color::Cyan), Style::default().fg(SLATE))
-                .detail_style(Style::default().fg(SLATE))
-        });
+        self.menu = Menu::open(candidates);
     }
 
     /// Offer `code` to an open popup, which owns ↓/Tab, ↑/⇧Tab, Enter and Esc

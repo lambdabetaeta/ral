@@ -4,6 +4,7 @@ use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// True when `l` carries no glyphs, so it reads as a vertical gap — the one
@@ -47,34 +48,36 @@ pub(super) fn span_run_width(spans: &[Span<'static>]) -> usize {
     spans.iter().map(ratatui::prelude::Span::width).sum()
 }
 
-/// Truncate a styled span run to `max_w` columns, appending an `…` when
+/// Truncate a styled span run to `max_w` columns, the last an `…` when
 /// anything is dropped.
 pub(super) fn truncate_spans(spans: &[Span<'static>], max_w: usize) -> Vec<Span<'static>> {
     if span_run_width(spans) <= max_w {
         return spans.to_vec();
     }
-    let budget = max_w.saturating_sub(1); // reserve the last column for `…`
-    let mut out: Vec<Span<'static>> = Vec::new();
+    let Some(budget) = max_w.checked_sub(1) else {
+        return Vec::new();
+    };
     let mut used = 0;
-    for s in spans {
-        if used >= budget {
-            break;
-        }
-        let mut kept = String::new();
-        for ch in s.content.chars() {
-            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if used + cw > budget {
-                break;
-            }
-            kept.push(ch);
-            used += cw;
-        }
-        if !kept.is_empty() {
-            out.push(Span::styled(kept, s.style));
-        }
-    }
+    let mut fits = |grapheme: &&str| {
+        used += grapheme.width();
+        used <= budget
+    };
+    let mut out: Vec<_> = spans
+        .iter()
+        .map(|s| {
+            let kept: String = s.content.graphemes(true).take_while(&mut fits).collect();
+            Span::styled(kept, s.style)
+        })
+        .filter(|s| !s.content.is_empty())
+        .collect();
     out.push(Span::raw("…"));
     out
+}
+
+/// As [`truncate_spans`], for plain text.
+pub(super) fn clip(text: &str, max_w: usize) -> String {
+    let spans = truncate_spans(&[Span::raw(text.to_owned())], max_w);
+    spans.into_iter().map(|s| s.content).collect()
 }
 
 /// `text` cut to `max_w` columns by trading its middle for an `…`, so both

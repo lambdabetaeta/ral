@@ -1,8 +1,8 @@
 // Interaction inspired by OpenAI Codex's history_search.rs (Apache-2.0).
 // Independently implemented: the editor remains untouched until acceptance.
 
+use crate::tui::text::clip;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub(super) struct Search {
@@ -62,28 +62,13 @@ fn display(text: &str, max: usize) -> String {
             c => c,
         })
         .collect();
-    if normalized.width() <= max {
-        return normalized;
-    }
-    let mut shown = String::new();
-    let mut cells = 0;
-    for grapheme in normalized.graphemes(true) {
-        let width = grapheme.width();
-        if cells + width > max.saturating_sub(1) {
-            break;
-        }
-        cells += width;
-        shown.push_str(grapheme);
-    }
-    if max > 0 {
-        shown.push('…');
-    }
-    shown
+    clip(&normalized, max)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn display_stays_within_budget_and_emits_no_controls() {

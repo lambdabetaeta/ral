@@ -288,21 +288,19 @@ pub(super) fn command_candidates(line: &str) -> Vec<Candidate> {
     if !composing_command(line) {
         return Vec::new();
     }
-    let tokens = COMMANDS
-        .iter()
-        .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()));
-    ral_core::text::rank(line, tokens)
+    let tokens = COMMANDS.iter().flat_map(|spec| {
+        let names = std::iter::once(&spec.name).chain(spec.aliases);
+        names.map(move |&token| (token, spec))
+    });
+    ral_core::text::rank_by(line, tokens, |&(token, _)| token)
         .into_iter()
-        .map(|token| {
-            let spec = by_token(token);
-            Candidate {
-                display: match spec.map(|c| &c.arg) {
-                    Some(Arg::Optional(hint) | Arg::Required(hint)) => format!("{token} {hint}"),
-                    _ => token.to_string(),
-                },
-                detail: spec.map(|c| c.help.to_string()),
-                replacement: token.to_string(),
-            }
+        .map(|(token, spec)| Candidate {
+            display: match spec.arg {
+                Arg::Optional(hint) | Arg::Required(hint) => format!("{token} {hint}"),
+                Arg::No => token.to_string(),
+            },
+            detail: spec.help,
+            replacement: token.to_string(),
         })
         .collect()
 }

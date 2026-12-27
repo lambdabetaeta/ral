@@ -1,11 +1,13 @@
 //! The slash-command popup; the registry supplies ranked candidates.
 
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use super::PromptEditor;
+use crate::tui::palette::SLATE;
+use crate::tui::text::clip;
 use unicode_width::UnicodeWidthStr;
 
 /// The most candidate rows a [`Menu`] shows at once, scrolling within them.  A
@@ -29,7 +31,7 @@ const MIN_DETAIL_WIDTH: u16 = 12;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::tui) struct Candidate {
     pub(in crate::tui) display: String,
-    pub(in crate::tui) detail: Option<String>,
+    pub(in crate::tui) detail: &'static str,
     pub(in crate::tui) replacement: String,
 }
 
@@ -44,9 +46,6 @@ pub(in crate::tui) struct Menu {
     name_w: u16,
     detail_w: u16,
     selected: usize,
-    item_style: Style,
-    border_style: Style,
-    detail_style: Style,
 }
 
 impl Menu {
@@ -63,8 +62,7 @@ impl Menu {
             .unwrap_or(0);
         let detail_w = candidates
             .iter()
-            .filter_map(|c| c.detail.as_deref())
-            .map(|d| u16::try_from(d.width()).unwrap_or(u16::MAX))
+            .map(|c| u16::try_from(c.detail.width()).unwrap_or(u16::MAX))
             .max()
             .unwrap_or(0);
         Some(Self {
@@ -72,28 +70,7 @@ impl Menu {
             name_w,
             detail_w,
             selected: 0,
-            item_style: Style::default(),
-            border_style: Style::default(),
-            detail_style: Style::default().add_modifier(Modifier::DIM),
         })
-    }
-
-    /// Paint the candidate rows and the border in the host's own palette.  The
-    /// selection is reversed on top of `item`, so it reads against any colour.
-    #[must_use]
-    pub(in crate::tui) fn style(mut self, item: Style, border: Style) -> Self {
-        self.item_style = item;
-        self.border_style = border;
-        self
-    }
-
-    /// Paint the detail column, where candidates carry one.  Prefer a colour
-    /// to the default `DIM`: the selection reverses this style too, and a
-    /// dimmed reverse is unreliable across terminals.
-    #[must_use]
-    pub(in crate::tui) fn detail_style(mut self, detail: Style) -> Self {
-        self.detail_style = detail;
-        self
     }
 
     /// The popup's wanted height, borders included: the rows it would show,
@@ -136,9 +113,7 @@ impl Menu {
         // first, so an area narrower than the floor yields the area rather
         // than an empty range.
         //
-        // With no details at all `detail_col` is `None` and the popup is exactly
-        // as wide as its names — the detail column is the first thing a narrow
-        // area gives up.
+        // The detail column is the first thing a narrow area gives up.
         let room = area
             .width
             .saturating_sub(self.name_w.saturating_add(DETAIL_GAP).saturating_add(2))
@@ -167,19 +142,20 @@ impl Menu {
             .skip(start)
             .take(window)
             .map(|(i, c)| {
-                let (mut item, mut detail) = (self.item_style, self.detail_style);
-                if i == self.selected {
-                    item = item.add_modifier(Modifier::REVERSED);
-                    detail = detail.add_modifier(Modifier::REVERSED);
-                }
+                let ink = |color| {
+                    let style = Style::default().fg(color);
+                    if i == self.selected {
+                        style.add_modifier(Modifier::REVERSED)
+                    } else {
+                        style
+                    }
+                };
+                let (item, detail) = (ink(Color::Cyan), ink(SLATE));
                 match detail_col {
                     Some(w) => Line::from(vec![
                         Span::styled(padded(&c.display, usize::from(self.name_w)), item),
                         Span::styled(" ".repeat(usize::from(DETAIL_GAP)), item),
-                        Span::styled(
-                            padded(c.detail.as_deref().unwrap_or(""), usize::from(w)),
-                            detail,
-                        ),
+                        Span::styled(padded(c.detail, usize::from(w)), detail),
                     ]),
                     None => Line::from(Span::styled(
                         clip(&c.display, usize::from(rect.width.saturating_sub(2))),
@@ -191,34 +167,10 @@ impl Menu {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(self.border_style);
+            .border_style(Style::default().fg(SLATE));
         frame.render_widget(Clear, rect);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
-}
-
-/// `s` cut to `max` columns, the last spent on an `…` when anything is dropped.
-fn clip(s: &str, max: usize) -> String {
-    if s.width() <= max {
-        return s.to_owned();
-    }
-    let ellipsis = "…";
-    if max < ellipsis.width() {
-        return String::new();
-    }
-    let budget = max - ellipsis.width();
-    let mut used = 0;
-    let mut out = String::new();
-    for g in Span::raw(s).styled_graphemes(Style::default()) {
-        let width = g.symbol.width();
-        if used + width > budget {
-            break;
-        }
-        out.push_str(g.symbol);
-        used += width;
-    }
-    out.push_str(ellipsis);
-    out
 }
 
 fn padded(s: &str, width: usize) -> String {
