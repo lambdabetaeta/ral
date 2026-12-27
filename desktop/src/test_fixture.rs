@@ -1,4 +1,3 @@
-use crate::folder::grant::admit_documents;
 use crate::product::{Product, RuntimeMode, Runtimes};
 use exarch::ground::House;
 
@@ -10,7 +9,7 @@ pub(crate) const OFFICE: Product = Product {
     config_file: "providers.ral",
     config_label: "provider settings",
     house: House {
-        admit: |path| admit_documents(path, "Synod"),
+        admit: exarch::vm::Folder::admit,
         host_workspace: |_, _, _| Err(UNUSED.into()),
         host_prompt: |_, _, _, _| Err(UNUSED.into()),
     },
@@ -29,10 +28,6 @@ pub(crate) const OFFICE: Product = Product {
 pub(crate) const WORKSPACE: Product = Product {
     name: "Exarch",
     app: exarch::app::EXARCH,
-    house: House {
-        admit: exarch::vm::Folder::admit,
-        ..OFFICE.house
-    },
     rootfs: vm_manager::RootfsFlavor::Dev,
     runtimes: Runtimes::Offered {
         default: RuntimeMode::Host,

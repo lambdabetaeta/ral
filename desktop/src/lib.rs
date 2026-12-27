@@ -15,7 +15,6 @@
 )]
 
 mod assistant;
-mod folder;
 mod product;
 mod seam;
 #[cfg(test)]
@@ -35,7 +34,6 @@ mod wire;
 
 pub use exarch::ground::House;
 pub use exarch::vm::Shared;
-pub use folder::grant::admit_documents;
 pub use product::{Product, RuntimeMode, Runtimes, StartOptions};
 
 #[cfg(any(

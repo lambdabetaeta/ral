@@ -6,18 +6,14 @@ covers_paths: [desktop/]
 
 # Map: desktop
 
-**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over five layers — folder, wire, assistant, seam, window — plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell runs one assistant, in a machine or on the host, over the folders a person shares. Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
+**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over four layers — wire, assistant, seam, window — plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell runs one assistant, in a machine or on the host, over the folders a person shares. Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
 
-The layers depend downward only: folder < wire < assistant < seam < window. `test_fixture.rs` holds the `OFFICE` and `WORKSPACE` products tests run.
+The layers depend downward only: wire < assistant < seam < window. `test_fixture.rs` holds the `OFFICE` and `WORKSPACE` products tests run.
 
 ## Product
 
-- `lib.rs` exports `Product`, `House`, `RuntimeMode`, `Runtimes`, `Shared` (of `exarch::vm`), `StartOptions`, `admit_documents`, and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
+- `lib.rs` exports `Product`, `House`, `RuntimeMode`, `Runtimes`, `Shared` (of `exarch::vm`), `StartOptions`, and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
 - `product.rs`: `Product` (switches `live_pages`, `mid_session_model_switch`; `profiles`, `logins`, `runtimes`, three function pointers `vm_ceiling`, `net_policy`, `vm_prompt`, and its `House`, of `exarch::ground`); `Product::normalize_options` gives every function options whose runtime and profile the product grants.
-
-## Folder
-
-- `folder/grant.rs`: `admit_documents`, which Synod's house admits by: `exarch::vm::Folder::admit`, and besides it refuses home, what holds it, and settings trees (`ral_core::path::settings_trees`), of which a Mac's `~/Library` spares iCloud Drive and nothing else; each `~/.name` counts as one of those trees, and a temp folder spares only what lies under it within a tree that holds it; where no home is found it refuses every folder.
 
 ## Wire
 

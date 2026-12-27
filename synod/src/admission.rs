@@ -1,4 +1,4 @@
-//! A shared folder is `exarch::vm`'s admission; an office program refuses more on top.
+//! An office program refuses more than exarch does.
 
 use exarch::vm::Folder;
 use ral_core::path::{RealPath, settings_trees, shown, whereabouts};
@@ -129,8 +129,19 @@ fn position(path: &Path, product_name: &str) -> Result<RealPath, String> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::test_fixture::{OFFICE, WORKSPACE, workshop};
     use std::path::PathBuf;
+
+    /// Not in the temporary folder, whose rules are its own.
+    fn workshop(tag: &str) -> tempfile::TempDir {
+        // CARGO_TARGET_TMPDIR is only set for integration tests.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/synod-test");
+        std::fs::create_dir_all(&root).expect("test workshop root");
+        let root = std::fs::canonicalize(root).expect("canonical test workshop root");
+        tempfile::Builder::new()
+            .prefix(&format!("synod-{tag}-"))
+            .tempdir_in(root)
+            .expect("temp workshop")
+    }
 
     struct Fake {
         _dir: tempfile::TempDir,
@@ -334,17 +345,15 @@ mod tests {
     }
 
     #[test]
-    fn both_products_admit_an_ordinary_folder_and_refuse_a_file() {
+    fn an_ordinary_folder_is_admitted_and_a_file_is_not() {
         let dir = workshop("grant-ordinary");
         let repo = dir.path().join("my-repo");
         std::fs::create_dir_all(repo.join(".git")).expect("repo fixture");
         std::fs::write(repo.join("notes.txt"), b"notes").expect("file fixture");
-        for product in [&OFFICE, &WORKSPACE] {
-            let admit = product.house.admit;
-            let folder = admit(&repo).expect("an ordinary folder is admitted");
-            assert_eq!(folder.root().as_path(), repo);
-            let why = admit(&repo.join("notes.txt")).expect_err("a file");
-            assert!(why.contains("is a single file, not a folder"), "{why}");
-        }
+        let admit = crate::PRODUCT.house.admit;
+        let folder = admit(&repo).expect("an ordinary folder is admitted");
+        assert_eq!(folder.root().as_path(), repo);
+        let why = admit(&repo.join("notes.txt")).expect_err("a file");
+        assert!(why.contains("is a single file, not a folder"), "{why}");
     }
 }

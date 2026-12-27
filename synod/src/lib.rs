@@ -1,3 +1,4 @@
+mod admission;
 pub mod grant;
 pub mod prompt;
 
@@ -13,7 +14,7 @@ pub const PRODUCT: Product = Product {
     config_file: "providers.ral",
     config_label: "provider settings",
     house: House {
-        admit: |path| desktop::admit_documents(path, "Synod"),
+        admit: |path| admission::admit_documents(path, "Synod"),
         host_workspace: |_, shared, scratch| grant::host_stack(shared, scratch),
         host_prompt: |_, _, _, cwd| prompt::assemble_host(cwd),
     },
