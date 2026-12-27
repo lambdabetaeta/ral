@@ -1799,7 +1799,7 @@ grant [allow: [run: [`name git, `name rg]]] {
 }
 ```
 
-Authority is a ceiling, extended once and then only restricted: a host that composes profiles may extend a base once (§27), and within ral there is no extension. An extension joins side by side: each list of the result is the union of the base's and the extension's. It differs from a grant in one way: a subject that its `allow` does not name gains nothing. So it never removes an allowance, and what it denies is removed, from a subject that the base leaves to `` `any `` too.
+Authority is a ceiling, extended once and then only restricted: a host that composes profiles may extend a base once (§27), and within ral there is no extension. An extension joins side by side: each list of the result is the union of the base's and the extension's. It differs from a grant in one way: a subject that its `allow` does not name gains nothing. So it never removes an allowance of a place; but a program allowed by name is looked for under the extended grant, and passed over where the extension lets programs write it (§12.3). What it denies is removed, from a subject that the base leaves to `` `any `` too.
 
 Underneath, nesting is a meet and extension a union, each taken subject by subject, and both are commutative, associative and idempotent. Extending is not symmetric between two written grants only because the base reads its silence as `` `any `` and the extension as nothing. Two rules count the order of nesting: what a nested grant reads includes what the grants around it let run (§12.3), and whether a Unix socket is reached is settled from the outside in (§12.4).
 
