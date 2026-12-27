@@ -50,14 +50,10 @@ impl Shell {
     /// The grant's refusal.
     pub fn judge<O: Op>(&mut self, located: Located) -> Settled<Located<O>> {
         let path = self.anchor(located.real().as_path());
-        self.judge_named::<O>(located, &path)
-    }
-
-    fn judge_named<O: Op>(&mut self, located: Located, path: &LexicalPath) -> Settled<Located<O>> {
         self.dynamic_env
             .grants
             .judge::<O, _>(self.baseline(), located)
-            .map_err(|refused| self.refuse_fs::<O>(path, refused).into())
+            .map_err(|refused| self.refuse_fs::<O>(&path, refused).into())
     }
 
     fn refuse_fs<O: Op>(&mut self, path: &LexicalPath, refused: Refused) -> Error {
@@ -156,7 +152,9 @@ impl Shell {
                 };
             }
         };
-        let held = self.judge_named::<O>(located, path)?;
+        let held = (self.dynamic_env.grants)
+            .judge_named::<O, _>(self.baseline(), path, located)
+            .map_err(|refused| self.refuse_fs::<O>(path, refused))?;
         Ok(held.stat().is_some().then_some(held))
     }
 
@@ -266,6 +264,38 @@ mod tests {
     use crate::authority::grant::value::{Grant, Side, listed};
     use crate::path::Reading;
     use crate::test_helper::{absolute, layer};
+
+    /// The device is probed under any grant, but by its own name alone.
+    #[test]
+    fn the_discard_device_is_probed_by_its_own_name_and_no_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+        let link = link.to_str().unwrap();
+        let mut shell = crate::test_helper::core_shell();
+        for (spelling, admitted) in [
+            ("/dev/null", true),
+            ("/dev//./null", true),
+            ("/dev/../dev/null", false),
+            ("/dev/zero", false),
+            ("/dev", false),
+            (link, false),
+        ] {
+            let rp = LexicalPath::absolute(std::path::Path::new(spelling)).unwrap();
+            for leaf in [LeafMode::Follow, LeafMode::NoFollow] {
+                let policy = layer(Grant {
+                    allow: Side {
+                        read: listed([absolute("/nowhere")]),
+                        ..Side::default()
+                    },
+                    ..Grant::default()
+                });
+                let probed =
+                    shell.with_layer(policy, |sh| sh.locate_existing::<Reading>(&rp, leaf));
+                assert_eq!(matches!(probed, Ok(Some(_))), admitted, "{spelling}");
+            }
+        }
+    }
 
     /// A discard spelling that walks elsewhere is judged where it walks.
     #[test]

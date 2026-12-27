@@ -476,8 +476,8 @@ impl GrantStack {
 
     /// Judge `h` for `O`: [`refusal_fs`](Self::refusal_fs), then, admitted,
     /// the handle vouched for, unless it is a process's memory and commands are
-    /// confined.  One of the two places the stack's evidence becomes authority,
-    /// with [`ReadRegion::judge`], whose handles are never lent to a command.
+    /// confined.  With [`judge_named`](Self::judge_named), one of the places the stack's
+    /// evidence becomes authority; the other is [`ReadRegion::judge`], whose handles are never lent to a command.
     ///
     /// # Errors
     /// [`Refused`].
@@ -504,8 +504,25 @@ impl GrantStack {
             self.judge_failure(baseline, O::FS, rp, &e)?;
             Err(LocateError::Io(e))
         })?;
-        self.judge::<O, H>(baseline, held)
+        self.judge_named::<O, H>(baseline, rp, held)
             .map_err(LocateError::Refused)
+    }
+
+    /// [`judge`](Self::judge) of `h`, which `rp` was walked to. The discard
+    /// device is always permitted by its own name, and by no link to it.
+    ///
+    /// # Errors
+    /// [`Refused`].
+    pub(crate) fn judge_named<O: Op, H: Handle>(
+        &self,
+        baseline: &Baseline,
+        rp: &LexicalPath,
+        h: H,
+    ) -> Result<H::As<O>, Refused> {
+        if rp.is_direct_discard() && h.trace().real().as_path() == rp.clone().folded().as_path() {
+            return Ok(h.judged(Verdict(PhantomData)));
+        }
+        self.judge(baseline, h)
     }
 
     /// Judge a walk of `rp` that failed with `error`, at the link it looped
