@@ -9,7 +9,7 @@ use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
 use crate::io::Source;
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandName, Exec};
-use crate::path::{self, Candidate, CwdPath, Kind, Unreached};
+use crate::path::{self, Candidate, Kind, Unreached};
 #[cfg(seccomp)]
 use crate::process::jail::Identity;
 use crate::process::launch::nul_free;
@@ -55,29 +55,6 @@ impl<S> Command<S> {
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────
-
-/// Lookup input captured at dispatch without filesystem access.
-#[derive(Debug)]
-pub(crate) enum Request {
-    /// A tool built into ral.
-    Tool(&'static str),
-    /// A path, made absolute against the cwd.
-    Path(PathBuf),
-    /// A `~` path with no home directory.
-    NoHome,
-    /// A bare name with PATH and cwd captured at dispatch.
-    Search { path: Option<String>, cwd: CwdPath },
-}
-
-impl Request {
-    /// How the program this request looks up was named.
-    fn origin(&self) -> Origin {
-        match self {
-            Self::Tool(_) | Self::Search { .. } => Origin::Bare,
-            Self::Path(_) | Self::NoHome => Origin::Path,
-        }
-    }
-}
 
 /// The program found, or why none was.
 pub(crate) type Lookup = Result<Admitted, LookupFailure>;
@@ -154,71 +131,36 @@ impl Missing {
     }
 }
 
-impl Command<Request> {
-    /// Record what to look up.
-    pub(crate) fn from_name(name: &CommandName, dynamic_env: &DynamicEnv) -> Self {
-        let (shown, state) = match name {
-            CommandName::Bare(bare) => (
-                bare.to_string(),
-                crate::uutils::bundled_name(OsStr::new(bare.as_ref())).map_or_else(
-                    || Request::Search {
-                        path: dynamic_env.env_overrides().get_or_host("PATH"),
-                        cwd: dynamic_env.cwd().clone(),
-                    },
-                    Request::Tool,
-                ),
-            ),
-            CommandName::Path(path) => (
-                path.clone(),
-                Request::Path(dynamic_env.resolver().for_launch(path)),
-            ),
-            CommandName::Abbrev(path) => match path.base.dir(dynamic_env.env_overrides()) {
-                Some(dir) => (
-                    path.shown(&dir),
-                    Request::Path(dynamic_env.resolver().for_launch(path.expand(&dir))),
-                ),
-                None => (path.to_literal(), Request::NoHome),
-            },
-        };
-        Self {
-            shown,
-            origin: state.origin(),
-            state,
-        }
-    }
-
+impl Command<Lookup> {
     /// Find the program and check that the grants let it run. Reports
     /// nothing.
-    pub(crate) fn lookup(self, grants: &GrantStack, baseline: &Baseline) -> Command<Lookup> {
-        let Self {
+    pub(crate) fn find(name: &CommandName, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Self {
+        let grants = &dynamic_env.grants;
+        let at_path = |shown: String, file: PathBuf| Self {
+            state: lookup_path(&file, &shown, grants, baseline),
             shown,
-            origin,
-            state,
-        } = self;
-        let state = match state {
-            Request::Tool(tool) => {
-                check_exec(grants, baseline, &shown, policy::Program::Tool(tool)).map_err(
-                    |denial| LookupFailure::Refused {
-                        at: shown.clone(),
-                        denial,
-                        no_allowed_directory: false,
-                    },
-                )
-            }
-            Request::Path(file) => lookup_path(&file, &shown, grants, baseline),
-            Request::NoHome => Err(Missing::NoHome.into()),
-            Request::Search { path, cwd } => {
-                path::search(&shown, path.as_deref(), Some(&cwd), |file| {
-                    try_file(file, Origin::Bare, &shown, grants, baseline)
-                        .map_or_else(ControlFlow::Continue, ControlFlow::Break)
-                })
-                .map_err(search_error)
-            }
+            origin: Origin::Path,
         };
-        Command {
-            shown,
-            origin,
-            state,
+        match name {
+            CommandName::Bare(bare) => Self {
+                shown: bare.to_string(),
+                origin: Origin::Bare,
+                state: lookup_bare(bare, dynamic_env, baseline),
+            },
+            CommandName::Path(path) => {
+                at_path(path.clone(), dynamic_env.resolver().for_launch(path))
+            }
+            CommandName::Abbrev(path) => match path.base.dir(dynamic_env.env_overrides()) {
+                Some(dir) => at_path(
+                    path.shown(&dir),
+                    dynamic_env.resolver().for_launch(path.expand(&dir)),
+                ),
+                None => Self {
+                    shown: path.to_literal(),
+                    origin: Origin::Path,
+                    state: Err(Missing::NoHome.into()),
+                },
+            },
         }
     }
 }
@@ -260,6 +202,26 @@ impl Origin {
             (Self::Path, _) => Some(Unrunnable::NotExecutable),
         }
     }
+}
+
+/// Look up a tool built into ral, else a program along `PATH`.
+fn lookup_bare(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Lookup {
+    let grants = &dynamic_env.grants;
+    if let Some(tool) = crate::uutils::bundled_name(OsStr::new(name)) {
+        return check_exec(grants, baseline, name, policy::Program::Tool(tool)).map_err(|denial| {
+            LookupFailure::Refused {
+                at: name.to_owned(),
+                denial,
+                no_allowed_directory: false,
+            }
+        });
+    }
+    let path = dynamic_env.env_overrides().get_or_host("PATH");
+    path::search(name, path.as_deref(), Some(dynamic_env.cwd()), |file| {
+        try_file(file, Origin::Bare, name, grants, baseline)
+            .map_or_else(ControlFlow::Continue, ControlFlow::Break)
+    })
+    .map_err(search_error)
 }
 
 /// Look up a path the user typed. On Windows, if it is missing, suggest an
@@ -361,17 +323,16 @@ fn search_error(failures: Vec<LookupFailure>) -> LookupFailure {
 
 // ── Admission ───────────────────────────────────────────────────────────
 
-impl Command<Request> {
-    /// Look the program up and judge it. A refusal fails here; a missing
+impl Command<Lookup> {
+    /// Look up the program that `exec` names and judge it. A refusal fails here; a missing
     /// program fails in `prepare`, within the command's record.
     pub(crate) fn judge(
-        self,
         exec: &Exec,
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<Command<Result<Admitted, Error>>> {
         let offer = |e| offer_path_as_text(e, exec);
-        let command = self.lookup(&shell.dynamic_env.grants, shell.baseline());
+        let command = Self::find(exec.head.name(), &shell.dynamic_env, shell.baseline());
         let names_no_program = matches!(
             &command.state,
             Err(LookupFailure::Missing(missing)) if missing.names_no_program()
@@ -444,9 +405,9 @@ impl Command<Lookup> {
 /// `PATH`, and admitted by the grants in force. Returns the error the run
 /// would raise.
 pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-    let command = Command::from_name(&CommandName::Bare(name.into()), &shell.dynamic_env)
-        .lookup(&shell.dynamic_env.grants, shell.baseline())
-        .admit(mooring, shell)?;
+    let name = CommandName::Bare(name.into());
+    let command =
+        Command::find(&name, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
     command.state.map(drop)?;
     let overrides = shell.dynamic_env.env_overrides();
     let confined = shell.has_active_capabilities();
@@ -838,10 +799,13 @@ impl Shell {
         args: &[Value],
         mooring: &Mooring,
     ) -> Settled<Value> {
-        Command::from_name(&CommandName::of(program), &self.dynamic_env)
-            .lookup(&self.dynamic_env.grants, self.baseline())
-            .admit(mooring, self)?
-            .run(args, &Redirects::default(), None, mooring, self)
+        Command::find(
+            &CommandName::of(program),
+            &self.dynamic_env,
+            self.baseline(),
+        )
+        .admit(mooring, self)?
+        .run(args, &Redirects::default(), None, mooring, self)
     }
 }
 

@@ -21,7 +21,7 @@ use crate::shell::concurrency::{
     Birth, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, exit_worker_group, legible_title,
     spawn_child,
 };
-use crate::shell::exec::command::{check_argv, check_base_argv};
+use crate::shell::exec::command::{Command, check_argv, check_base_argv};
 use crate::shell::exec::pipeline;
 use crate::shell::exec::redirect::RedirectState;
 use crate::shell::exec::resolve::Resolution;
@@ -914,8 +914,8 @@ impl<'m> Stack<'m> {
                     &entry, &argv, None, span, mooring, shell,
                 )?)
             }
-            Resolution::External(command) => {
-                let command = command.judge(exec, mooring, shell)?;
+            Resolution::External => {
+                let command = Command::judge(exec, mooring, shell)?;
                 ControlFlow::Break(command.run(&argv, &redirs, span, mooring, shell)?)
             }
         })

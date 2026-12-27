@@ -48,13 +48,13 @@ fn resolve_launch(
     let Some((exec, span)) = command_of(stage) else {
         return Ok(StageLaunch::Thread);
     };
-    let Resolution::External(command) = Resolution::of(&exec.head, env, shell) else {
+    if !matches!(Resolution::of(&exec.head, env, shell), Resolution::External) {
         return Ok(StageLaunch::Thread);
-    };
+    }
     let name = exec.head.name().written().into_owned();
     let command = shell
         .at_site(name.clone(), span, |shell| {
-            command.judge(exec, mooring, shell)
+            Command::judge(exec, mooring, shell)
         })
         .map_err(|broke| broke.locate(&name, span, shell))?;
     // Computed arguments are still unknown.

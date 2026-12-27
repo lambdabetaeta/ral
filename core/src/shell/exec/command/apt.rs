@@ -1,7 +1,7 @@
 //! `apt` and `apt-get` in a guest: the engine installs, as root. Everything
 //! else is the program, run as any command is.
 
-use super::{Command, Origin, Prepared, Program, Request};
+use super::{Command, Origin, Prepared, Program, lookup_path};
 use crate::authority::guard::Denial;
 use crate::authority::policy::Admitted;
 use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
@@ -99,12 +99,13 @@ fn install(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let mut judge = |program: &str| {
+        let file = PathBuf::from(format!("/usr/bin/{program}"));
+        let grants = &shell.dynamic_env.grants;
         Command {
             shown: program.to_owned(),
             origin: Origin::Path,
-            state: Request::Path(PathBuf::from(format!("/usr/bin/{program}"))),
+            state: lookup_path(&file, program, grants, shell.baseline()),
         }
-        .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(mooring, shell)
     };
     let (typed, dpkg, apt_get) = (judge(name)?, judge("dpkg")?, judge("apt-get")?);

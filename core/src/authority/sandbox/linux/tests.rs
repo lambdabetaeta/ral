@@ -144,11 +144,11 @@ fn start_granted<R>(
         ..Grant::default()
     });
     shell.with_layer(layer, |shell| {
-        let command = Command::from_name(
+        let command = Command::find(
             &crate::ir::CommandName::Path("/bin/sh".into()),
             &shell.dynamic_env,
+            shell.baseline(),
         )
-        .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(&crate::shell::runtime::Mooring::adrift(), shell)
         .expect("the grant admits /bin/sh");
         let args = ["-c", script].map(crate::shell::runtime::Value::string);

@@ -461,10 +461,7 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     if !found_argv_builtin && shell.session.runtime.builtins.argv(name).is_some() {
         sites.push(Where::Builtin);
     }
-    match Command::from_name(&CommandName::of(name), &shell.dynamic_env)
-        .lookup(&shell.dynamic_env.grants, shell.baseline())
-        .state()
-    {
+    match Command::find(&CommandName::of(name), &shell.dynamic_env, shell.baseline()).state() {
         Ok(admitted) => sites.push(match admitted.program() {
             Program::File { arg0, .. } => Where::Path(arg0.clone()),
             Program::Tool(_) => Where::Bundled,

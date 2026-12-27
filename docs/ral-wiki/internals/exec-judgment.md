@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 019b14962
 verified_at_date: 2026-12-25
-anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, ExecRules, KernelRules, ExecDenial, GrantStack::admit, check_exec, ExecProjection::meet_read, Walk::whole, deputy_prefixes]
+anchors: [Command::find, Command::admit, holds_program, ExecRules, KernelRules, ExecDenial, GrantStack::admit, check_exec, ExecProjection::meet_read, Walk::whole, deputy_prefixes]
 ---
 
 # Exec judgment: which program may run
@@ -10,7 +10,7 @@ anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, Ex
 
 ## The head is judged before it is looked at
 
-**`Command::from_name` names candidates without I/O; `Command::lookup` walks and judges each before asking its kind.** Resolution freezes the shown spelling and a request: a bundled tool, a path, or a bare name with the effective `PATH` and cwd.
+**`Command::find` walks and judges each candidate before asking its kind.** A name is a bundled tool, a path, or a bare name searched along the effective `PATH`; what is shown is the spelling, a `~` written out.
 
 - **A bundled name is its tool**, found with no walk, so the in-binary implementation wins over a host twin. A grant decides whether that tool may run, never which program its name means: a refused tool is refused, not looked for on `PATH`, and `/bin/ls` is asked for by its path. The exec table and what running reads judge it through `GrantStack::admit`, which mints the launcher's `Admitted`.
 - **A bare name folds its `PATH` candidates in order**, running the first admitted candidate that holds a program and passing over refusals. `which::search` walks each directory once and each candidate from there, remembers none, and hands the walk, a `Candidate`, to the judgment, so what is judged is what runs. A directory that cannot be walked still puts each of its candidates to the judgment, by the name it would have there.

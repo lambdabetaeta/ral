@@ -23,9 +23,12 @@ pub(in crate::shell) fn detach(
         let refusal = Reason::Launch(Box::new(LaunchFailure::DetachInDomain(domain)));
         return Err(Error::new(refusal).with_context("detach").into());
     }
-    let command = Command::from_name(&CommandName::of(program), &shell.dynamic_env)
-        .lookup(&shell.dynamic_env.grants, shell.baseline())
-        .admit(mooring, shell)?;
+    let command = Command::find(
+        &CommandName::of(program),
+        &shell.dynamic_env,
+        shell.baseline(),
+    )
+    .admit(mooring, shell)?;
     let origin = CommandOrigin::Detached;
     command.with_record(argv, origin, None, mooring, shell, |command, shell| {
         let pid = command
