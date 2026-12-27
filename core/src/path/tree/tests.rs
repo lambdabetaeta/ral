@@ -373,6 +373,22 @@ fn info_exclude_applies_through_a_dot_git_pointer_file() {
     }
 }
 
+/// The `..` of a pointer leaves the folder that a link before it leads to.
+#[cfg(unix)]
+#[test]
+fn info_exclude_is_found_past_a_link_as_git_finds_it() {
+    let (_tmp, root) = tmp();
+    lay(
+        &root,
+        &[("far/deep/", ""), ("far/git /info/exclude", "skip\n")],
+    );
+    link(Path::new("far/deep"), &root.join("link"));
+    let pointer = "gitdir: ../link/../git \n";
+    let work = [("work/.git", pointer), ("work/skip", ""), ("work/keep", "")];
+    lay(&root, &work);
+    assert_eq!(kept(&root.join("work")), ["keep"]);
+}
+
 /// A rule file is read as `ignore` reads it: through a link, and as far as
 /// its first line that is not UTF-8.
 #[test]

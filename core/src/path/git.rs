@@ -75,10 +75,11 @@ pub(crate) fn discover_git_dir(
     let target = match reached(&dot_git, LeafMode::Follow) {
         // What is claimed, and granted, is where the link leads.
         Some((Kind::Dir, linked)) => linked.as_path().to_path_buf(),
-        _ => read_pointer(&dot_git, &mut read).map_err(|why| BadPointer {
-            dot_git: dot_git.clone(),
-            why,
-        })?,
+        // Folded as a grant's spelling is, so that what is granted is what is claimed.
+        _ => match read_pointer(&dot_git, &mut read) {
+            Ok(named) => fold_dots(&named),
+            Err(why) => return Err(BadPointer { dot_git, why }),
+        },
     };
     let why = match claims(&target, &dot_git, &mut read) {
         Ok(true) => return Ok(Some(target)),
@@ -97,11 +98,10 @@ pub(crate) fn common_dir(
     let named = read_at(&mut read, &git_dir.join("commondir")).ok();
     named
         .as_deref()
-        .and_then(|text| text.lines().next())
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .and_then(|line| against(git_dir, line))
-        .map_or_else(|| git_dir.to_path_buf(), |named| fold_dots(&named))
+        .map(record)
+        .filter(|named| !named.is_empty())
+        .and_then(|named| against(git_dir, named))
+        .unwrap_or_else(|| git_dir.to_path_buf())
 }
 
 /// The `info/exclude` file of the repository whose `.git` entry is `dot_git`,
@@ -117,6 +117,12 @@ pub(crate) fn info_exclude(
         common_dir(&read_pointer(dot_git, &mut read).ok()?, &mut read)
     };
     LexicalPath::absolute(&shared.join("info").join("exclude"))
+}
+
+/// What a file of one path says: as git does, less the line ends after it, so
+/// a name may end in a space.
+fn record(contents: &str) -> &str {
+    contents.trim_end_matches(['\n', '\r'])
 }
 
 /// `read` of the absolute path `path`.
@@ -141,14 +147,9 @@ fn read_pointer(
     read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,
 ) -> Result<PathBuf, Pointer> {
     let contents = read_at(read, dot_git).map_err(Pointer::Unreadable)?;
-    let pointer = contents
-        .lines()
-        .find_map(|l| l.strip_prefix("gitdir:"))
-        .map(str::trim)
-        .ok_or(Pointer::NoGitdirLine)?;
-    let target = against(parent_or_cwd(dot_git), pointer)
-        .ok_or_else(|| Pointer::Unreadable(not_absolute(dot_git)))?;
-    Ok(fold_dots(&target))
+    let pointer = (record(&contents).strip_prefix("gitdir: ")).ok_or(Pointer::NoGitdirLine)?;
+    against(parent_or_cwd(dot_git), pointer)
+        .ok_or_else(|| Pointer::Unreadable(not_absolute(dot_git)))
 }
 
 /// Whether `gitdir` names `dot_git`'s working tree as its own, by whichever of
@@ -166,17 +167,17 @@ fn claims(
     read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,
 ) -> io::Result<bool> {
     let tree = parent_or_cwd(dot_git);
-    let mut record = |name| match read_at(read, &gitdir.join(name)) {
+    let mut found = |name| match read_at(read, &gitdir.join(name)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        found => found.map(Some),
+        text => text.map(Some),
     };
     // Trees are compared, not `.git` entries, which may be links to one another.
-    if let Some(back) = record("gitdir")? {
-        return Ok(against(gitdir, back.trim()).is_some_and(|named| {
+    if let Some(back) = found("gitdir")? {
+        return Ok(against(gitdir, record(&back)).is_some_and(|named| {
             file_name(&named) == file_name(dot_git) && same_path(parent_or_cwd(&named), tree)
         }));
     }
-    Ok(record("config")?
+    Ok(found("config")?
         .and_then(|config| against(gitdir, &core_worktree(&config)?))
         .is_some_and(|named| same_path(&named, tree)))
 }
@@ -211,17 +212,11 @@ fn reached(path: &Path, leaf: LeafMode) -> Option<(Kind, RealPath)> {
 /// Reads `worktree` in `[core]`, ignoring comments. A missing or unreadable
 /// value does not claim the working tree.
 fn core_worktree(text: &str) -> Option<String> {
-    let mut in_core = false;
+    let (mut in_core, mut tree) = (false, None);
     for line in text.lines() {
-        let line = line
-            .split_once(['#', ';'])
-            .map_or(line, |(before, _)| before)
-            .trim();
-        if let Some(head) = line.strip_prefix('[') {
-            in_core = head
-                .trim_end_matches(']')
-                .trim()
-                .eq_ignore_ascii_case("core");
+        if let Some(head) = line.trim_start().strip_prefix('[') {
+            in_core = (head.split_once(']'))
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("core"));
             continue;
         }
         if !in_core {
@@ -230,10 +225,36 @@ fn core_worktree(text: &str) -> Option<String> {
         if let Some((key, value)) = line.split_once('=')
             && key.trim().eq_ignore_ascii_case("worktree")
         {
-            return Some(value.trim().trim_matches('"').to_string());
+            tree = config_value(value);
         }
     }
-    None
+    tree
+}
+
+/// A value of git's config, unquoted: a comment begins, and a blank at the end
+/// is dropped, only outside quotes.
+fn config_value(written: &str) -> Option<String> {
+    let (mut value, mut end, mut quoted) = (String::new(), 0, false);
+    let mut chars = written.trim_start().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            '\\' => value.push(match chars.next()? {
+                'n' => '\n',
+                't' => '\t',
+                'b' => '\u{8}',
+                c @ ('"' | '\\') => c,
+                _ => return None,
+            }),
+            c => value.push(c),
+        }
+        if quoted || !c.is_whitespace() {
+            end = value.len();
+        }
+    }
+    value.truncate(end);
+    (!quoted).then_some(value)
 }
 
 #[cfg(test)]
@@ -252,6 +273,11 @@ mod tests {
             ),
             ("[core]\n[submodule \"s\"]\n\tworktree = /elsewhere\n", None),
             ("[core]\n\t# worktree = /a\n\t; worktree = /b\n", None),
+            ("[core] ; c\n\tworktree = ../a b  # c\n", Some("../a b")),
+            ("[core]\n\tworktree = \"../t#1 \" ; c\n", Some("../t#1 ")),
+            ("[core]\n\tworktree = \"a\\\\b\\\"c\"\n", Some("a\\b\"c")),
+            ("[core]\n\tworktree = \"open\n", None),
+            ("[core]\n\tworktree = a\n\tworktree = b\\tc\n", Some("b\tc")),
         ] {
             assert_eq!(core_worktree(text).as_deref(), tree, "{text}");
         }
@@ -317,13 +343,23 @@ mod tests {
             panic!("a link whose target claims the tree stands");
         };
         assert!(same_path(&dir, &at("own/store")));
+
+        // By `..` out of a link, the pointer names one directory and a grant's spelling another.
+        std::fs::create_dir_all(at("own/deep/er")).unwrap();
+        symlink(at("own/deep/er"), at("link")).unwrap();
+        std::fs::create_dir(at("out")).unwrap();
+        std::fs::write(at("out/.git"), "gitdir: ../link/../../store\n").unwrap();
+        let config = format!("[core]\n\tworktree = {}\n", at("out").display());
+        std::fs::write(at("own/store/config"), config).unwrap();
+        let refused = discover_git_dir(&at("out"), read).map_err(|bad| bad.why);
+        assert!(matches!(refused, Err(Pointer::Unclaimed(_))));
     }
 
     #[test]
     fn common_dir_reads_the_named_directory_against_the_git_dir() {
         let root = std::env::temp_dir();
-        let repo = root.join("r").join(".git");
-        let git_dir = repo.join("worktrees").join("w");
+        let git_dir = root.join("r").join(".git").join("worktrees").join("w");
+        let repo = git_dir.join("../..");
         let common = root.join("common");
         let abs = format!("{}\n", common.display());
         for (commondir, expect) in [
