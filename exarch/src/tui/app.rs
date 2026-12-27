@@ -501,7 +501,10 @@ impl App {
             Update::Epoch => self.tabs.retire_subtree(id),
             Update::Closed => self.tabs.freeze(id),
         }
-        self.gesture.clear();
+        // Another tab taking the focus clears it too.
+        if id == self.tabs.focused() {
+            self.gesture.clear();
+        }
     }
 
     /// The line a copy that may take in the latest answer rests on; refused while one

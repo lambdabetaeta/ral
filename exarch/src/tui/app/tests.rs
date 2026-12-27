@@ -1277,16 +1277,21 @@ fn a_drag_up_to_the_first_row_scrolls() {
     assert!(!drag(0, 0), "a selection within the first row stays there");
 }
 
-/// After a rewind other blocks may stand where the selection was made.
+/// After a rewind other blocks may stand where the selection was made, but not
+/// after another tab's, nor after its end.
 #[test]
-fn a_rewind_drops_the_selection() {
-    use crate::record::{Commit, NonEmpty, Record, Transcript};
+fn a_rewind_drops_the_selection_of_its_own_tab() {
+    use crate::record::{Commit, Control, NonEmpty, Record, Transcript};
     let (mut app, _served, root) = app();
     mouse_frame(&mut app);
     mouse(&mut app, [(DOWN, 2, 1), (DRAG, 8, 3)]);
-    assert!(app.gesture.selection().is_some());
-    let rewound = Record::Transcript(Transcript::Rewound { anchor: 1 });
-    app.commit(&Commit::placeholder(root.id(), 1, NonEmpty::one(rewound)));
+    let rewound = || Record::Transcript(Transcript::Rewound { anchor: 1 });
+    let helper = watched(&mut app, &root);
+    for record in [rewound(), Record::Control(Control::SessionClosed)] {
+        app.commit(&Commit::placeholder(helper, 1, NonEmpty::one(record)));
+        assert!(app.gesture.selection().is_some());
+    }
+    app.commit(&Commit::placeholder(root.id(), 1, NonEmpty::one(rewound())));
     assert!(app.gesture.selection().is_none());
 }
 
