@@ -116,22 +116,8 @@ fn dismantle(repr: Repr) {
     let _disarm = Disarm;
     let mut next = Some(repr);
     while let Some(repr) = next {
-        take_apart(repr);
+        drop(repr);
         next = DISMANTLE_QUEUE.with(|slot| slot.borrow_mut().as_mut().and_then(Vec::pop));
-    }
-}
-
-/// Peel uniquely-owned variant spines iteratively; any terminal or shared tail drops in place.
-fn take_apart(mut repr: Repr) {
-    while let Repr::Variant {
-        payload: Some(inner),
-        ..
-    } = repr
-    {
-        let Some(mut v) = Arc::into_inner(inner) else {
-            break;
-        };
-        repr = std::mem::replace(&mut v.0, Repr::Unit);
     }
 }
 
@@ -382,49 +368,16 @@ impl Value {
     }
 }
 
-/// Structural equality for data. A block or handle compares unequal here
-/// and raises an error under ral's `==`.
+/// Equality of data; a value holding a block or handle equals none, itself
+/// included. Unlike ral's `==`, it tells `1` from `1.0`.
+#[cfg(any(test, feature = "test-util"))]
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
-        let mut work = vec![(self, other)];
-        while let Some((left, right)) = work.pop() {
-            let (left_labels, left) = left.peel_variants();
-            let (right_labels, right) = right.peel_variants();
-            if left_labels != right_labels {
-                return false;
-            }
-            let equal = match (left.view(), right.view()) {
-                (View::Unit, View::Unit) => true,
-                (View::Bool(a), View::Bool(b)) => a == b,
-                (View::Int(a), View::Int(b)) => a == b,
-                (View::Float(a), View::Float(b)) => a == b,
-                (View::String(a), View::String(b)) => a == b,
-                (View::Bytes(a), View::Bytes(b)) => a == b,
-                (View::List(a), View::List(b)) => {
-                    let same_len = a.len() == b.len();
-                    if same_len {
-                        work.extend(a.iter().zip(b.iter()).rev());
-                    }
-                    same_len
-                }
-                (View::Map(a), View::Map(b)) if a.len() == b.len() => {
-                    let mut matched = true;
-                    for ((ka, va), (kb, vb)) in a.iter().zip(b.iter()).rev() {
-                        if ka != kb {
-                            matched = false;
-                            break;
-                        }
-                        work.push((va, vb));
-                    }
-                    matched
-                }
-                _ => false,
-            };
-            if !equal {
-                return false;
-            }
-        }
-        true
+        use crate::data::FOValue;
+        matches!(
+            (FOValue::try_from(self), FOValue::try_from(other)),
+            (Ok(a), Ok(b)) if a == b
+        )
     }
 }
 
