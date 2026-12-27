@@ -255,7 +255,7 @@ impl Diagnosis<'_> {
             .and_then(Provenance::span)
             .and_then(|sp| Some((sp, db.get(sp.file)?)));
         let report = |at, also| Report {
-            code: Some("R0001"),
+            code: "R0001",
             message: message.to_owned(),
             at,
             also,

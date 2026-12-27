@@ -183,7 +183,7 @@ impl ElaborateError {
             _ => None,
         };
         Report {
-            code: Some(self.item.code()),
+            code: self.item.code(),
             message: self.item.message(),
             at: Some(Label {
                 span: self.span,

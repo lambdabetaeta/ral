@@ -100,7 +100,7 @@ impl UseRefusal {
             Self::Unavailable { .. } => ("U0005", "module loading is unavailable here", Vec::new()),
         };
         Report {
-            code: Some(code),
+            code,
             message: self.to_string(),
             at: Some(Label {
                 span: Some(at),
@@ -299,7 +299,7 @@ mod tests {
                     if true !{mk} else { () }\n\
                     return $[[x: 1, x: 2]]";
         let rejection = refused(text).reject(source(text));
-        let codes: Vec<_> = rejection.reports.iter().filter_map(|r| r.code).collect();
+        let codes: Vec<_> = rejection.reports.iter().map(|r| r.code).collect();
         assert_eq!(codes, ["E0003", "E0006", "E0005", "E0007"]);
     }
 
@@ -375,7 +375,7 @@ mod tests {
             ),
         ] {
             let report = refusal.report(at);
-            assert_eq!(report.code, Some(code));
+            assert_eq!(report.code, code);
             let place = report.at.unwrap();
             assert_eq!(place.span, Some(at));
             assert!(place.text.contains(label), "{}", place.text);

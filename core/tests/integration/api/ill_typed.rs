@@ -21,7 +21,7 @@ fn verdict(shell: &mut Shell, source: &str) -> String {
         let StaticDiagnostics::Compile(rejection) = diagnostics else {
             panic!("{source}: refused by the host")
         };
-        return rejection.reports[0].code.unwrap_or("refused").into();
+        return rejection.reports[0].code.into();
     }
     match report.expect_ran().into_settled() {
         Ok(_) => "runs".into(),

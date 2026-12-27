@@ -545,7 +545,7 @@ mod tests {
         let LoadError::Compile { rejection, .. } = refused(&mut prelude_shell(), &source) else {
             panic!("an undecided function must refuse the rc");
         };
-        assert_eq!(rejection.reports[0].code, Some("T0082"));
+        assert_eq!(rejection.reports[0].code, "T0082");
     }
 
     #[test]

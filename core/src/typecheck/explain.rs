@@ -902,7 +902,7 @@ impl TypeError {
                 (self.pos).is_some_and(|pos| span.file == pos.file && !span.encloses(pos))
             });
         Report {
-            code: Some(self.kind.code()),
+            code: self.kind.code(),
             message: headline,
             at: self.pos.map(|pos| at((pos, label))),
             also: also.map(at),

@@ -532,7 +532,7 @@ mod tests {
         }));
         let (error, report) = unlinked(&mut shell, &path);
         assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
-        assert_eq!(report.code, Some("U0001"));
+        assert_eq!(report.code, "U0001");
         assert!(report.at.as_ref().unwrap().text.contains("denied"));
         let help = report.hint.expect("the denial's advice");
         let advice = error.reason.advice();
@@ -575,7 +575,7 @@ mod tests {
                     }
                 };
                 assert_eq!(rejection.source.origin(), &origin);
-                assert_eq!(rejection.reports[0].code, Some("U0003"));
+                assert_eq!(rejection.reports[0].code, "U0003");
                 assert!(rejection.nested.is_none(), "caught at the root's import");
                 assert_eq!(shell.sources().next_id().0, before.0 + 1);
             }

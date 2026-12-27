@@ -18,7 +18,7 @@ impl ParseError {
     /// label on the offending token, or on the end of input.
     pub fn report(&self, src: &Source) -> Report {
         let plain = |text: Option<&String>, hint: Option<&String>| Report {
-            code: Some("P0001"),
+            code: "P0001",
             message: self.message.clone(),
             at: Some(label(self.span, text.map_or("here", String::as_str))),
             also: None,
@@ -43,7 +43,7 @@ impl ParseError {
         let text = |atom: &Span| &src.as_str()[atom.range()];
         let apart = "put a space between them for separate words";
         Report {
-            code: Some("P0002"),
+            code: "P0002",
             message: self.message.clone(),
             at: Some(label(self.span, "this word starts with no space before it")),
             also: Some(label(atoms.first().copied(), "this word ends here")),
@@ -96,7 +96,7 @@ impl ParseError {
             ),
         };
         Report {
-            code: Some("P0003"),
+            code: "P0003",
             message: self.message.clone(),
             at: Some(at),
             also,
@@ -141,7 +141,7 @@ fn describe_inner(src: &Source, kind: &LexErrorKind) -> String {
 /// diagnostic takes L0008.
 fn lex_report(src: &Source, kind: &LexErrorKind, at: Option<Span>) -> Option<Report> {
     let report = |code, opened: &Span, text, also, hint| Report {
-        code: Some(code),
+        code,
         message: kind.headline(),
         at: Some(label(Some(*opened), text)),
         also,
@@ -190,7 +190,7 @@ fn lex_report(src: &Source, kind: &LexErrorKind, at: Option<Span>) -> Option<Rep
             opened,
             close,
         } => Report {
-            code: Some("L0006"),
+            code: "L0006",
             message: kind.headline(),
             at: Some(label(at, format!("`{close}` closes nothing"))),
             also: Some(label(Some(*opened), format!("`{open}` opened here"))),
@@ -199,7 +199,7 @@ fn lex_report(src: &Source, kind: &LexErrorKind, at: Option<Span>) -> Option<Rep
         LexErrorKind::OpenerInRaw { level, opened } => {
             let hashes = "#".repeat(*level);
             Report {
-                code: Some("L0007"),
+                code: "L0007",
                 message: kind.headline(),
                 at: Some(label(at, format!("`{hashes}'` inside the string"))),
                 also: Some(label(
@@ -262,7 +262,7 @@ mod tests {
             let err = crate::syntax::parser::parse(text).unwrap_err();
             let report = err.report(&Source::from_text(file_origin("t.ral"), text));
             let span = |label: Option<Label>| label.and_then(|l| l.span).map(Span::range);
-            assert_eq!(report.code, Some(code), "{text:?}");
+            assert_eq!(report.code, code, "{text:?}");
             assert_eq!(
                 (span(report.at), span(report.also)),
                 (Some(at), also),

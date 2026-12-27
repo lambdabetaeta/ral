@@ -20,7 +20,7 @@ pub struct Label {
 /// optional help line.  `at: None` draws no source at all.
 #[derive(Debug, Clone)]
 pub struct Report {
-    pub code: Option<&'static str>,
+    pub code: &'static str,
     pub message: String,
     pub at: Option<Label>,
     pub also: Option<Label>,
@@ -61,13 +61,12 @@ impl Rejection {
             .map(|nested| format!("in that module:\n{}", nested.unquoted()));
         let lines: Vec<_> = (self.reports.iter())
             .map(|report| {
-                let code = report.code.unwrap_or_default();
                 // Past the end is the end.
                 let span = report.at.as_ref().and_then(|at| at.span);
                 let place = self
                     .source
                     .line_col(span.map_or(u32::MAX, |span| span.start));
-                unquoted_line(place, code, meaning(code))
+                unquoted_line(place, report.code, meaning(report.code))
             })
             .chain(nested)
             .collect();
@@ -127,6 +126,7 @@ impl Report {
                     .with_color(stderr_color())
                     .with_index_type(IndexType::Byte),
             )
+            .with_code(self.code)
             .with_message(&self.message);
         let mut labels = vec![(at, Color::Red)];
         labels.extend(self.also.as_ref().map(|also| (also, Color::Yellow)));
@@ -134,9 +134,6 @@ impl Report {
         labels.sort_by_key(|(label, _)| label.span.map_or(u32::MAX, |span| span.start));
         for (at, color) in labels {
             report = report.with_label(label(at, color));
-        }
-        if let Some(code) = self.code {
-            report = report.with_code(code);
         }
         if let Some(hint) = &self.hint {
             report = report.with_help(hint);
@@ -152,10 +149,7 @@ impl Report {
     pub fn plain(&self) -> String {
         let (head, cyan, reset) = palette();
         let mut out = String::new();
-        let _ = match self.code {
-            Some(c) => writeln!(out, "{head}[{c}] Error{reset}: {}", self.message),
-            None => writeln!(out, "{head}Error{reset}: {}", self.message),
-        };
+        let _ = writeln!(out, "{head}[{}] Error{reset}: {}", self.code, self.message);
         if let Some(h) = &self.hint {
             let _ = writeln!(out, "  {cyan}help{reset}: {h}");
         }
@@ -190,7 +184,7 @@ mod tests {
         let rejection = |code, nested| Rejection {
             source: Source::from_text(SourceOrigin::named("secret"), "secret"),
             reports: vec![Report {
-                code: Some(code),
+                code,
                 message: "secret".into(),
                 at: None,
                 also: None,
@@ -209,7 +203,7 @@ mod tests {
     fn empty_labelled_source_renders_its_location_message_and_help() {
         let source = Source::from_text(SourceOrigin::named("empty-file"), "");
         let report = Report {
-            code: Some("T0081"),
+            code: "T0081",
             message: "missing required keys".into(),
             at: Some(Label {
                 span: Some(Span::point(FileId(0), 0)),

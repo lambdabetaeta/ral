@@ -81,7 +81,7 @@ impl Report {
             }
         };
         let rendered = crate::diagnostic::Report {
-            code: Some("R0001"),
+            code: "R0001",
             message,
             at: None,
             also: None,
