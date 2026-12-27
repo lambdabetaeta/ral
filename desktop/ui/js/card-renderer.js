@@ -70,15 +70,14 @@ function measureValue({ value, max, unit }) {
   meter.className = "meter";
   const fill = document.createElement("span");
   fill.className = "meter-fill";
-  const pct = max
-    ? Math.min(100, 100 * value / max)
-    : Math.min(100, 100 * Math.log2(value + 1) / 32);
-  fill.style.width = pct + "%";
+  // Of nothing, nothing is done.
+  const part = max == null ? Math.log2(value + 1) / 32 : max && value / max;
+  fill.style.width = Math.min(100, 100 * part) + "%";
   meter.appendChild(fill);
 
   const text = document.createElement("span");
   text.className = "measure-readout";
-  text.textContent = String(value) + (max ? "/" + max : "") + (unit ? " " + unit : "");
+  text.textContent = String(value) + (max == null ? "" : "/" + max) + (unit ? " " + unit : "");
   return [meter, text];
 }
 
