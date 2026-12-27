@@ -1,9 +1,10 @@
 //! When the host's brief is said.
 
 use super::*;
+use crate::agent::testkit::{human_child, marshalled_child};
 use crate::bus::UserAction;
 use crate::bus::{Command, ContextRewrite};
-use crate::record::FolderChange;
+use crate::record::{FolderChange, Memory, RecordedFolder};
 
 fn told(session: &Agent) -> Vec<String> {
     let texts = records(session)
@@ -17,6 +18,16 @@ fn told(session: &Agent) -> Vec<String> {
 
 /// The brief that answers a change of folders.
 fn brief(session: &Agent, text: &str) {
+    let folder = RecordedFolder {
+        name: "work".into(),
+        folder: "/work".into(),
+        read_only: false,
+        withdrawn: None,
+    };
+    listing(session, text, vec![folder]);
+}
+
+fn listing(session: &Agent, text: &str, folders: Vec<RecordedFolder>) {
     let change = FolderChange::Share {
         folder: "/work".into(),
         read_only: false,
@@ -26,7 +37,7 @@ fn brief(session: &Agent, text: &str) {
         .act(UserAction::Command(Command::Folder(change)));
     let brief = crate::record::Brief {
         brief: text.into(),
-        folders: Vec::new(),
+        folders,
         outcome: None,
         profile: None,
     };
@@ -54,6 +65,36 @@ fn it_is_said_once_and_not_again() {
     answered(&mut session, "two");
     assert_eq!(told(&session), ["shared"]);
     assert!(shown(&session).contains(&"shared".to_string()));
+}
+
+#[test]
+fn an_agent_another_starts_is_told_once_and_of_each_change() {
+    let mut root = briefed();
+    let mut helper = marshalled_child(&root, "helper", "`inherit");
+    answered(&mut helper, "two");
+    assert_eq!(told(&helper), ["shared"]);
+    brief(&root, "changed");
+    answered(&mut helper, "three");
+    assert_eq!(told(&helper), ["shared", "changed"]);
+    answered(&mut root, "four");
+    let mut branch = human_child(&mut root, Memory::Mnemon, None).unwrap();
+    answered(&mut branch, "five");
+    assert_eq!(told(&branch), [""; 0], "it remembers being told");
+}
+
+#[test]
+fn a_helper_hears_that_nothing_is_shared_only_if_it_was_told_of_a_folder() {
+    let mut root = briefed();
+    let mut helper = marshalled_child(&root, "helper", "`inherit");
+    answered(&mut helper, "two");
+    listing(&root, "none", Vec::new());
+    answered(&mut helper, "three");
+    assert_eq!(told(&helper), ["shared", "none"]);
+    let mut later = marshalled_child(&root, "later", "`inherit");
+    answered(&mut later, "four");
+    assert_eq!(told(&later), [""; 0]);
+    answered(&mut root, "five");
+    assert_eq!(told(&root), ["shared", "none"]);
 }
 
 #[test]

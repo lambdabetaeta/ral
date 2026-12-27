@@ -4,8 +4,8 @@ use super::context::Context;
 use super::decision::{BeforeLine, Decision, LineEffect};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Cause, Checksum, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line,
-    Locus, Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal,
+    AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, FarEngine, Forest,
+    Line, Locus, Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal,
     Sandbox, Seq, ShellLocation, Started, Token, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
@@ -341,6 +341,8 @@ pub(crate) struct Ledger {
     forest: Forest,
     agents: BTreeMap<AgentId, ControlState>,
     asked: BTreeMap<Token, u64>,
+    /// The agent that was last told of the folders, all of them.
+    briefed: Option<AgentId>,
 }
 
 /// Encode `line` as the one after `written`.
@@ -373,6 +375,7 @@ impl Ledger {
             forest: Forest::default(),
             agents: BTreeMap::new(),
             asked: BTreeMap::new(),
+            briefed: None,
         }
     }
 
@@ -411,7 +414,7 @@ impl Ledger {
         let stepped = line.line.apply(&self.pre(line.at_unix_ms))?;
         let commits = slices(line.records());
         before(self, &commits);
-        self.step(line.cursor(), stepped);
+        self.step(line.cursor(), stepped, &commits);
         Ok(commits)
     }
 
@@ -454,14 +457,24 @@ impl Ledger {
         })
     }
 
+    /// The state of the agent that was last told of the folders, which has them as they stand.
+    fn told(&self) -> Option<&ControlState> {
+        self.control(self.briefed?)
+    }
+
     /// The last action number recorded for `window`.
     pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
         self.asked.get(window).copied()
     }
 
     /// Step the folds over an applied line that ends at `written`.
-    fn step(&mut self, written: Cursor, stepped: LineEffect) {
+    fn step(&mut self, written: Cursor, stepped: LineEffect, commits: &[Commit]) {
         self.written = written;
+        for row in commits.iter().flat_map(Commit::records) {
+            if matches!(row.value(), Record::Control(Control::Briefed(_))) {
+                self.briefed = Some(row.agent());
+            }
+        }
         self.forest.install(stepped.delta);
         self.agents.extend(stepped.touched);
         self.asked.extend(stepped.asked);
@@ -483,8 +496,6 @@ pub(crate) struct Replay {
     heads: BTreeMap<AgentId, Head>,
     location: ShellLocation,
     sandbox: Option<Sandbox>,
-    /// The agent that was last told of the folders, all of them.
-    briefed: Option<AgentId>,
     engines: Vec<FarEngine>,
     run_dir: OwnDir,
 }
@@ -498,7 +509,6 @@ impl Replay {
             heads: BTreeMap::new(),
             location: ShellLocation::Here,
             sandbox: None,
-            briefed: None,
             engines: Vec::new(),
             run_dir,
         }
@@ -544,9 +554,6 @@ impl Replay {
                 if let Record::Control(Control::Sandboxed(sandbox)) = row.value() {
                     self.sandbox = Some(sandbox.clone());
                 }
-                if let Record::Control(Control::Briefed(_)) = row.value() {
-                    self.briefed = Some(commit.agent());
-                }
             }
             let id = commit.agent();
             if newborn.is_none_or(|(born, _)| born != id)
@@ -590,14 +597,13 @@ impl Replay {
     /// The folders that a resume may share: none where the log has no brief.
     #[cfg_attr(not(feature = "vm"), allow(dead_code, reason = "no machine"))]
     pub(crate) fn shared(&self) -> Vec<RecordedFolder> {
-        let briefed = (self.briefed).map(|agent| self.control(agent).shared().cloned());
-        briefed.into_iter().flatten().collect()
+        let told = self.ledger.told().into_iter();
+        told.flat_map(ControlState::shared).cloned().collect()
     }
 
     /// The profile that an app's was last told of its folders under.
     pub(crate) fn profile(&self) -> Option<Profile> {
-        self.briefed
-            .and_then(|agent| self.control(agent).brief()?.profile)
+        self.ledger.told()?.brief()?.profile
     }
 
     /// The last recorded sandbox, if any.
@@ -700,7 +706,6 @@ impl Draft {
             heads: _,
             location: _,
             sandbox: _,
-            briefed: _,
             engines: _,
         } = self.replay;
         crate::crash::certified(&run_dir, written.commit, written.end);
@@ -815,10 +820,11 @@ impl Log {
                     .expect("the context admitted its rows");
             }
         }
-        self.ledger.step(sealed.cursor(), stepped);
+        let commits = slices(records);
+        self.ledger.step(sealed.cursor(), stepped, &commits);
         Ok(Appended {
             number: sealed.number,
-            commits: slices(records),
+            commits,
         })
     }
 
@@ -860,6 +866,11 @@ impl Log {
 
     pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {
         self.ledger.post(agent, id)
+    }
+
+    /// The folders as they stand, for every agent.
+    pub(crate) fn brief(&self) -> Option<&Arc<Brief>> {
+        self.ledger.told()?.brief()
     }
 
     pub(crate) fn control(&self, agent: AgentId) -> Option<&ControlState> {

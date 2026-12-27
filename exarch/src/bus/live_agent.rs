@@ -129,7 +129,7 @@ impl<'a> View<'a> {
         self.control.pins()
     }
     pub(crate) fn brief(&self) -> Option<&'a Arc<Brief>> {
-        self.control.brief()
+        self.log.brief()
     }
     pub(crate) fn model(&self) -> &'a Model {
         self.control.model()

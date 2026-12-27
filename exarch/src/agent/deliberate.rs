@@ -93,8 +93,11 @@ impl Agent {
     /// Add the host's brief to the turn, unless the request would carry it already.
     fn brief(&mut self) -> Result<(), Fault> {
         let brief = self.address().inspect(|view| view.brief().cloned())?;
+        let told = self.body.log.context().briefed();
+        // A helper that was never told needs no word that nothing is shared.
         if let Some(brief) = brief
-            && self.body.log.context().briefed() != Some(&*brief.brief)
+            && told != Some(&*brief.brief)
+            && (!brief.folders.is_empty() || told.is_some() || self.address().parent().is_none())
         {
             let text = brief.brief.clone();
             let row = LocalTranscript::Briefed { text };
