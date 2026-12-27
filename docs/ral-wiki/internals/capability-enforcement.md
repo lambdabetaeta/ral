@@ -21,7 +21,7 @@ The mechanisms are [[internals/path-judgment|path-judgment]], [[internals/exec-j
 
 ## The fold keeps the layers apart
 
-**A judgment combines what each layer says about *this* access. It never flattens the layers into one frame.** A `Grant<Resolved>` is a layer and the `GrantStack` is their meet. Every judgment is evidence, a pair of Booleans (positive, negative); `↓` closes it to permit or refuse once, at the boundary that enforces ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]). A layer reads its own prefixes and the run places of the exec meet over itself and the layers beneath it, so pushing a layer appends a conjunct and changes none beneath it.
+**A judgment combines what each layer says about *this* access. It never flattens the layers into one frame.** A `Layer` is a grant resolved and the `GrantStack` is their meet. Every judgment is evidence, a pair of Booleans (positive, negative); `↓` closes it to permit or refuse once, at the boundary that enforces ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]). A layer reads its own prefixes and the run places of the exec meet over itself and the layers beneath it, so pushing a layer appends a conjunct and changes none beneath it.
 
 Authored exec keys are not closed under intersection: a bare key means whatever file the receiving environment's `PATH` finds. `Grant::resolve` produces a layer there; the stack meets the resulting evidence ([[design/capability-freeze|capability-freeze]]).
 
@@ -32,7 +32,7 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 
 - A dimension a layer omits restricts nothing; a dimension it states only narrows ([[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]]).
 - An exclusion beats every allowance ([[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).
-- Extension happens once, before the first push: `Grant<Resolved>::extend` takes an `Extension`, which can never be pushed ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]).
+- Extension happens once, before the first push: `Layer::extend` takes an `Extension`, which can never be pushed ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]).
 
 **Activation is denotational** ([[design/authority-tables|authority-tables]]). Resource limits, process budgets, loader-variable scrubbing, the projection and exarch's credential layer all read `GrantStack::is_restrictive`; when no layer restricts, `SandboxProjection::of` answers nothing and a host child spawns directly.
 
@@ -57,18 +57,18 @@ No backend adds an exception to an authored exclusion: a policy that relied on a
 
 | | guard | Linux host | macOS | Windows |
 |---|---|---|---|---|
-| `fs` | ral's own reads and writes | bwrap mounts | Seatbelt profile | AppContainer token with capability SIDs |
-| `exec` | every head, before the spawn | Landlock `Execute` ruleset | Seatbelt `process-exec` clauses | none: the guard alone |
+| `read`, `write` | ral's own reads and writes | bwrap mounts | Seatbelt profile | AppContainer token with capability SIDs |
+| `run` | every head, before the spawn | Landlock `Execute` ruleset | Seatbelt `process-exec` clauses | none: the guard alone |
 | `net` | none: ral dispatches no network operation | `--unshare-net` | omitted network rules | withheld network capabilities |
 | `gpu` | none | no GPU node in the sandbox's `/dev` | omitted IOKit, Metal and cache rules | not withholdable: projects as left on (`WITHHOLDS_GPU`) |
 
-Where a platform has a mechanism for a restriction a grant states but the host cannot build it, the launch is refused rather than run wider; where a platform has none (Windows `exec`, `gpu`), the gap is declared in [[design/sandbox-limits|sandbox-limits]]. On Linux the first two rows below are *promises*: a bwrap that cannot launch, lacks descriptor mounts or mounts through a symlinked destination, or a kernel without Landlock under an exec opinion, refuses with `sandbox confinement unavailable`. The rest are invariants of a wrapped launch, applied where the host can build them and never a reason to refuse:
+Where a platform has a mechanism for a restriction a grant states but the host cannot build it, the launch is refused rather than run wider; where a platform has none (Windows `run`, `gpu`), the gap is declared in [[design/sandbox-limits|sandbox-limits]]. On Linux the first two rows below are *promises*: a bwrap that cannot launch, lacks descriptor mounts or mounts through a symlinked destination, or a kernel without Landlock under an exec opinion, refuses with `sandbox confinement unavailable`. The rest are invariants of a wrapped launch, applied where the host can build them and never a reason to refuse:
 
 | | held by | where the host lacks it |
 |---|---|---|
-| `fs` prefixes and `deny` masks | bwrap mounts of handles ral opened without following a symlink; each mask at every name a bind shows the denied path ([[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]]) | refused |
-| `exec` path, a deny inside an allowed directory included, over the tree at launch | Landlock ruleset lowered against the binds ([[internals/exec-judgment|exec-judgment]]) | refused |
-| `exec` bare-name veto beneath a directory the payload can write | the guard | the guard stands alone |
+| the places and denials of `read` and `write` | bwrap mounts of handles ral opened without following a symlink; each mask, or read-only bind over what only writing is denied, at every name a bind shows the denied path ([[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]]) | refused |
+| a `run` path, a deny inside an allowed directory included, over the tree at launch | Landlock ruleset lowered against the binds ([[internals/exec-judgment|exec-judgment]]) | refused |
+| a `run` bare-name veto beneath a directory the payload can write | the guard | the guard stands alone |
 | die with parent, new session, no core, the seccomp deny-set | bwrap and the payload's pre-exec hook | applied where possible |
 | private ipc and uts; the payload's own cgroup tree, pid table and ptys | namespaces, a re-rooted cgroup mount, a fresh `/proc`, `--dev` | ipc and uts are never refused; without the cgroup or pid namespace the payload sees the ambient tables; without devpts it allocates no pty |
 

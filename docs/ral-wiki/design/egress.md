@@ -44,7 +44,7 @@ These limits are properties of the design, not defects.
 
 ## Authority
 
-`net` in a grant is a veto and names no endpoint; the destination vocabulary lives only in the host-side policy. A command under ``net: `offline`` gets a fresh network namespace, whose loopback has no proxy, and the gate still judges anything that reaches it ([[design/two-enforcers|two-enforcers]]).
+`net` in a grant is allowed or denied whole and names no endpoint; the destination vocabulary lives only in the host-side policy. A command under ``deny: [net: [`any]]`` gets a fresh network namespace, whose loopback has no proxy, and the gate still judges anything that reaches it ([[design/two-enforcers|two-enforcers]]).
 
 A grant names no hosts, because the kernel sees addresses and never names: "only these hosts" is no fact about a process that ral can hold to. It would take a proxy beside each command, which a shell should not run, and would hold only on Linux, for port 443, and for programs that heed a proxy setting. Moving it from ral to exarch would change little, since exarch launches its commands through ral. In ral the network is on or off; which hosts may be reached is the machine's business, and a guest has one way out, where names are judged.
 

@@ -102,6 +102,6 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
 
 - **`core/src/path/handle/`**: `resolve.rs` (`walk`, `walk_excluded`), `trace.rs` (`Trace`, `RealPath`), `exclusion.rs` (`ExclusionEvidence`, `Excluded`), `object.rs` (`Dir`, `Located`, the markers).
 - **`core/src/path/identity.rs`**: the two readings.
-- **`core/src/authority/policy/{lattice,fs}.rs`**: `Grant<Resolved>`, `Extent`, `GrantStack::{judge, rehold}`.
+- **`core/src/authority/policy/{lattice,fs}.rs`**: `Layer`, `Extent`, `GrantStack::{judge, rehold}`.
 - **`core/src/path/tree.rs`**: domain enumeration, with `core/src/shell/runtime/walk.rs` the live-shell adapter (`Shell::admitted_walk`).
 - Tests: `core/src/path/handle/tests/`.

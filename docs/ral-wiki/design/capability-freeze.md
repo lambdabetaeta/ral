@@ -1,12 +1,12 @@
 # The freeze boundary
 
-**A grant is resolved once, where it is decoded: allowances to the positions their walks reached, exclusions to the objects their walks held; at enforcement only the access is walked.** Decoding is a read then a freeze: `Grant::decode` reads an authored *grant value* as the written `Grant`, judging shapes and walking nothing, and the freeze resolves it into a `Grant<Resolved>`, so nothing unresolved reaches the stack.
+**A grant is resolved once, where it is decoded: allowances to the positions their walks reached, exclusions to the objects their walks held; at enforcement only the access is walked.** Decoding is a read then a freeze: `Grant::decode` reads an authored *grant value* as the written `Grant`, judging shapes and walking nothing, and the freeze resolves it into a `Layer`, so nothing unresolved reaches the stack.
 
 ## A grant value is not a layer
 
 - **The grant value** is the authored record: per-axis policies over spellings (`` `cwd src ``, `` `name git ``, `` `dir `system ``). It means nothing until a host resolves it, so it is what an author writes and what crosses between hosts ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - **The written grant** (`Grant`) is the grant value's typed form. A host writes one for itself; a value that crosses is decoded into one where it lands. One freeze resolves both, so every refusal below holds for every author.
-- **The resolved grant** (`Grant<Resolved>`) is what is in force: the same record with every path a `{written, real}` pair. `written` is kept for display; `real` is a position for an allowance and the held objects for an exclusion ([[invariants/grants-judge-objects|grants-judge-objects]]).
+- **The resolved grant** (`Layer`) is what is in force: its tables, every subject filled in, with every path a `{written, real}` pair. `written` is kept for display; `real` is a position for an allowance and the held objects for an exclusion ([[invariants/grants-judge-objects|grants-judge-objects]]).
 - A resolved grant prints back as the written grant that resolves to it ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - Layers compose by stacking, met at each access ([[design/authority-tables|authority-tables]]); only the ceiling joins a base with an extension, once.
 
@@ -50,7 +50,7 @@ Two spellings are dropped rather than refused: an `absolute` path dead on this p
 The same written grant is read again at the next launch, after programs of the last one have run. So what it lets be written may not choose what it allows or denies (SPEC §12.2 states the rule).
 
 - **A resolved path keeps its route**: the links its walk passed, and for a denied `gitdir` each `.git` that led to it from outside, or that could. An allowed `gitdir` follows the repository that is found: a `.git` file or link still leads only to a directory that claims the tree, but one repository inside another gives way to the outer one when its own `.git` goes. To count the route there would refuse every start in a repository's subfolder; an outer repository is kept safe by a denial of its path.
-- **The judgement is one, over the resolved grant.** A base and its extension are resolved as one, so an extension can say what a led path of its base leads to. Two led paths never excuse each other. What is read, run or denied to run may lead to where programs write: they could put a copy there. A denial of `fs` may not, for a secret there is lost with it.
+- **The judgement is one, over the resolved grant.** A base and its extension are resolved as one, so an extension can say what a led path of its base leads to. Two led paths never excuse each other. What is read, run or denied to run may lead to where programs write: they could put a copy there. A denial of reading or writing may not, for a secret there is lost with it.
 - **A restriction is judged by what stands above it too** (`GrantResolver::under`), and by its peers (`GrantResolver::peers`): it may say nothing of writing, and so let be written what the ceiling does.
 - **A name is not refused; it is looked for elsewhere.** The search passes over what programs may rewrite, a link outside that leads there included, for they could take the file away and so move the search. A denied name also denies the first file found, which may only add.
 - **Nothing is asked again when a command runs**: allowances are positions already.

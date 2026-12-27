@@ -23,7 +23,7 @@ anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, Ex
 - **Arguments play no part.** An allowed target runs with any arguments, a denied one with none. `Admitted` holds only the judged program; a refusal is its `ExecDenial` alone. The caller owns argv, and no refusal records it.
 - **A path key** matches the real path by equality, and a directory key by containment. Specificity decides nothing: an exclusion beats every allowance ([[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).
 - **A link under an admitted directory to a file outside it admits nothing**, in the guard and both host kernel projections. Where a distribution links commands from `/usr/bin` to another root, `` `system `` names that root (`authority/grant/toolchains.rs`).
-- **No grant spells every program**: `ExecAllow::Any` arises only by extending an omitted exec axis and has no negative form ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]).
+- **`` `any `` is every program, and names none**: `ExecAllow::Any` fills in for a `run` left out, so it makes nothing readable, and it has no negative form ([[design/grant|grant]]).
 - **A bare key** means the file the decoding env's `PATH` finds, so a planted `/tmp/evil/rg` does not inherit ``allow: [`name rg]``. **A bare exclusion** also vetoes the name wherever it resolves: it stops an absolute `/bin/bash` and a symlink to it alike.
 - **`` `bundled ``** is every tool ral bundles, allowed or denied, and no file: beside it `/bin/ls` is judged by the other rules alone.
 - **A Windows extension hint is itself judged.** An admitted absent path head offers a suffixed spelling only where its probe is admitted and runnable.

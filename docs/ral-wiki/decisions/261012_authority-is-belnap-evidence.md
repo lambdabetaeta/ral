@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261021_one-path]
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
-anchors: [Evidence, Extension, Table::meet, Grant::extend, ExecRules::join_top, GrantStack::admit, Withheld, region]
+verified_at_commit: 76f689f41
+verified_at_date: 2026-12-27
+anchors: [Evidence, Extension, Table::meet, Layer::extend, Grant::filled, GrantStack::admit, Withheld, region]
 ---
 
 # Authority is Belnap evidence
@@ -39,13 +39,12 @@ Bruns and Huth's PBel over Belnap's FOUR
   for fs and for exec.
 - **No precedence.** The refusal cites some exclusion that applies, the one
   matching in the least way, in stable key order, never the deepest.
-- **Roles are types.** A `Grant<Resolved>` omits an axis to mean unrestricted
-  (`t`); an `Extension` omits an axis to state nothing (`⊥`). `Grant<Resolved>::extend`
-  is the only consumer of an `Extension` and returns a layer, so a ceiling is a
+- **Roles are types.** A grant leaves a subject out of `allow` to mean unrestricted
+  (`t`), and `Grant::filled` says so with `` `any ``; an `Extension` leaves it out to
+  state nothing (`⊥`). `Layer::extend` is the only consumer of an `Extension` and returns a layer, so a ceiling is a
   base extended once, before it is pushed; a stack has no extension. Where the
-  base omits exec, extending by a fragment that says anything yields every
-  program less its exclusions (`ExecRules::join_top`); no grant value spells
-  that table.
+  base is silent on programs, any extension leaves every program less its
+  exclusions.
 - **Running reads, at the stack.** A layer's read region joins the run places
   of the exec meet over that layer and the layers beneath it, so an
   fs-only restriction hides a program the enclosing grants run only by
@@ -126,18 +125,18 @@ The laws that follow, each pinned on its own page:
 - **A write freeze**: an exec allowance making the kernel alone withdraw
   write authority from run-admitted directories a broad write covers. It turns
   positive evidence on one axis into negative evidence on another, which the
-  extension law and guard/kernel agreement forbid. A write-only exclusion would
-  fit these semantics, but fs exclusions refuse every operation. What the
+  extension law and guard/kernel agreement forbid. `deny: [write: …]`
+  says the same by name, where a person wants it. What the
   freeze protected is a declared limit
   ([[design/sandbox-limits|sandbox-limits]], "Writing meets running").
 
 ## Where
 
 - `core/src/authority/policy/lattice.rs`: `Evidence`, `Meet`, `Join`,
-  `Extension`, `Grant<Resolved>::extend`, `GrantStack`.
+  `Extension`, `Layer::extend`, `GrantStack`.
 - `core/src/authority/policy/table.rs`: `Table`, `Table::meet`, `Withheld`.
-- `core/src/authority/policy/exec.rs`: `ExecRules::join_top`,
-  `GrantStack::admit`.
+- `core/src/authority/policy/exec.rs`: `GrantStack::admit`.
+- `core/src/authority/grant/value.rs`: `Grant::filled`.
 - `core/src/authority/policy/fs.rs`: `region` (running reads at the stack,
   writing reads).
 - `core/src/authority/sandbox/projection.rs`: the projection folded from the

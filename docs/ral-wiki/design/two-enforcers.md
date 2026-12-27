@@ -22,7 +22,7 @@
 
 ## Grant evaluates in process
 
-**`grant` is a meet in the evaluator, not a process boundary.** Its body runs in the caller's process; ral confines only the external children it admits. A sandbox constrains a process tree, so it wraps the one untrusted thing ral is about to run, never the interpreter. Hence every filesystem effect is either judged in process or performed by a confined child, with no third path ([[invariants/a-file-effect-is-judged-or-sandboxed|a-file-effect-is-judged-or-sandboxed]]). Confinement engages only when a child is spawned: ``grant [net: `offline] { … }`` that runs no external does not fail closed.
+**`grant` is a meet in the evaluator, not a process boundary.** Its body runs in the caller's process; ral confines only the external children it admits. A sandbox constrains a process tree, so it wraps the one untrusted thing ral is about to run, never the interpreter. Hence every filesystem effect is either judged in process or performed by a confined child, with no third path ([[invariants/a-file-effect-is-judged-or-sandboxed|a-file-effect-is-judged-or-sandboxed]]). Confinement engages only when a child is spawned: ``grant [deny: [net: [`any]]] { … }`` that runs no external does not fail closed.
 
 ## Live judgment and projection
 
