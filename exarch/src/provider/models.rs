@@ -10,7 +10,7 @@
 //! All network I/O sits behind [`ModelSource`], so tests drive the resolution
 //! logic against a fake; the unit tests here take [`ModelCatalog::memo_only`],
 //! and `tests/model_cache.rs` drives the disk cache and its staleness path
-//! against a real `XDG_CACHE_HOME`.
+//! against a real `XDG_STATE_HOME`.
 
 use crate::provider::credential::{Credential, Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, Login};
@@ -29,7 +29,8 @@ mod native;
 /// How long a cached model list stays fresh.
 const TTL: Duration = Duration::from_hours(6);
 
-/// The cache's file in the app's cache directory.
+/// The cache's file in the app's state directory, which no confined agent may
+/// write.
 const CACHE_FILE: &str = "models.json";
 
 /// A model a listing names, with the context window its provider reports.
@@ -297,7 +298,7 @@ impl<T> CacheEntry<T> {
     }
 }
 
-/// The on-disk cache, JSON under the XDG cache dir.
+/// The on-disk cache, JSON in the app's state directory.
 #[derive(Serialize, Deserialize, Default)]
 struct CacheFile {
     /// Keyed by [`AccountId::as_str`](identity::AccountId::as_str).
@@ -329,11 +330,11 @@ pub struct ModelCatalog<S: ModelSource> {
 }
 
 impl<S: ModelSource> ModelCatalog<S> {
-    /// A catalog cached in `app`'s XDG cache directory, when one resolves. What
+    /// A catalog cached in `app`'s XDG state directory, when one resolves. What
     /// that holds is given to the credentials `accounts` have now, and to none
     /// that comes later.
     pub fn new(source: S, app: crate::app::App, accounts: &[Account]) -> Self {
-        let cache = app.own(XdgKind::Cache).ok();
+        let cache = app.own(XdgKind::State).ok();
         let mut file = cache.as_ref().and_then(read_cache).unwrap_or_default();
         for account in accounts {
             if let Some(entry) = file.providers.remove(account.id.as_str())
@@ -350,7 +351,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 
     /// A catalog that keeps nothing on disk — for tests, and any caller that
-    /// must never touch a user's cache dir.
+    /// must never touch a user's directories.
     pub fn memo_only(source: S) -> Self {
         Self {
             source,

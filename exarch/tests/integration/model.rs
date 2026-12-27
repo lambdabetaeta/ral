@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The model: `answers` turns a request's last message, and the count of requests before it, into
 /// ral source for the agent to run, or into words where it begins with `SAY `.
@@ -116,8 +116,20 @@ fn turn(
     format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n")
 }
 
+/// Keep a fresh, empty price catalog in `state`, so that no binary under test fetches one.
+pub(crate) fn keep_catalog(state: &Path) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let kept = json!({"endpoint": "https://openrouter.ai/api/v1/models",
+                      "fetched_at": now.as_secs(), "models": []});
+    for app in ["exarch", "synod"] {
+        std::fs::create_dir_all(state.join(app)).unwrap();
+        std::fs::write(state.join(app).join("catalog.json"), kept.to_string()).unwrap();
+    }
+}
+
 /// Have the `config.ral` of `home` declare the model, and `run` as the place `there`.
 pub(crate) fn declare(home: &Path, run: &[String], cwd: &str, model: &Model) {
+    keep_catalog(&home.join(".local/state"));
     let config = home.join(".config/exarch");
     std::fs::create_dir_all(&config).unwrap();
     let run: Vec<String> = run.iter().map(|word| format!("#'{word}'#")).collect();

@@ -1,6 +1,6 @@
 //! [`ModelCatalog`]'s on-disk half.
 //!
-//! The cache lives under `$XDG_CACHE_HOME`, which the scenario must set for
+//! The cache lives under `$XDG_STATE_HOME`, which the scenario must set for
 //! real, so it runs isolated in its own process. One scenario, because the
 //! stages share one file: fetch, serve from disk, upsert, expire, move.
 
@@ -59,7 +59,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
         disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one,
         || {
             let dir = tempfile::tempdir().unwrap();
-            unsafe { std::env::set_var("XDG_CACHE_HOME", dir.path()) };
+            unsafe { std::env::set_var("XDG_STATE_HOME", dir.path()) };
             let path = dir.path().join("exarch").join("models.json");
             let read_cache = || -> serde_json::Value {
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()

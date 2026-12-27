@@ -1,7 +1,7 @@
 //! An exarchate founded over `--serve` or by `--detach`, the test being its window: on every
 //! system, over pipes.
 
-use crate::model::{Model, declare, soon};
+use crate::model::{Model, declare, keep_catalog, soon};
 use ral_core::test_helper::eventually;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
@@ -518,6 +518,7 @@ fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
 fn without_a_socket_an_exarchate_is_its_founders_alone() {
     let state = deep();
     let home = Home::new();
+    keep_catalog(&home.at(&state));
     let _model = model(&home);
     let exarch = |args: &[&str]| {
         let mut exarch = home.exarch(args);
@@ -608,6 +609,7 @@ fn an_exarchate_to_which_nothing_was_said_is_not_resumed() {
 fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
     let state = deep();
     let home = Home::new();
+    keep_catalog(&home.at(&state));
     let model = Model::new(|_, _| "sleep 60".into());
     declare(home.path(), &["none".into()], "/", &model);
     let exarch = |args: &[&str]| {

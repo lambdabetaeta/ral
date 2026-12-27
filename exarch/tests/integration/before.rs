@@ -1,7 +1,7 @@
 //! Plain `exarch`: a window on an exarchate of its own, and what is there before there is a model.
 
 use crate::founding::Home;
-use crate::model::{Model, declare, soon};
+use crate::model::{Model, declare, keep_catalog, soon};
 use crate::place::{EXARCH, log_in, rows, running};
 use crate::window::{Pane, at_home, said};
 use rustix::process::{Signal, kill_process};
@@ -197,11 +197,22 @@ fn a_window_left_without_a_word_leaves_nothing() {
     }
 }
 
+/// A fetch would replace the harness's empty catalog.
+#[test]
+fn a_run_with_a_fresh_catalog_kept_fetches_none() {
+    let here = Here::new();
+    let kept = here.home.path().join(".local/state/exarch/catalog.json");
+    let before = std::fs::read(&kept).unwrap();
+    here.ran();
+    assert_eq!(std::fs::read(&kept).unwrap(), before);
+}
+
 /// Its state folder is so long that no socket's path fits in it.
 #[test]
 fn without_a_socket_the_window_says_so_and_is_not_left() {
     let here = Here::new();
     let state = here.home.path().join("s".repeat(100));
+    keep_catalog(&state);
     let words = [&["--base", "dangerous"][..], &FAKE].concat();
     let mut window = Pane::open(here.exarch(&words).env("XDG_STATE_HOME", state));
     window.shows("no other window can come");

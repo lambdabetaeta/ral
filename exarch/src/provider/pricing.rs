@@ -151,6 +151,12 @@ impl ModelCaps {
 static CATALOG: OnceLock<Snapshot> = OnceLock::new();
 static ASKED: OnceCell<()> = OnceCell::const_new();
 
+/// Count the catalog as asked for, so that this process never fetches it.
+#[cfg(test)]
+pub(super) fn never_ask() {
+    let _ = ASKED.set(());
+}
+
 /// Ask for the catalog a first time in this process, or wait for whoever does.
 /// It may fail, and nobody waits for a later one.
 pub(super) async fn asked(dir: Option<&OwnDir>) {

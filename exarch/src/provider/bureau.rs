@@ -61,6 +61,7 @@ impl Holdings {
     /// Holdings over `store` that keep nothing on disk and fetch no prices.
     #[cfg(test)]
     pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
+        pricing::never_ask();
         let engine = Arc::new(Pool::over(crate::provider::fixture::client()));
         let catalog = ModelCatalog::memo_only(LiveSource(Arc::clone(&engine)));
         Self {

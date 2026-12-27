@@ -1,7 +1,7 @@
 //! `/resume` and `--resume`: another exarchate of the folder, one Enter away.
 
 use crate::before::{FAKE, Here, quit};
-use crate::model::{declare, soon};
+use crate::model::{declare, keep_catalog, soon};
 use crate::place::{EXARCH, log_in};
 use crate::window::{Pane, said};
 use rustix::process::{Pid, Signal, kill_process};
@@ -197,6 +197,7 @@ fn the_folder_that_the_logs_are_in_is_the_one_denied() {
     )
     .unwrap();
     std::fs::create_dir(home.join("state")).unwrap();
+    keep_catalog(&home.join("state"));
     let words = ["--base", "minimal", "--extend", "../e.ral"];
     let mut exarch = here.exarch(&[&FAKE[..], &words].concat());
     let window = Pane::open(exarch.env("XDG_STATE_HOME", home.join("link/../state")));

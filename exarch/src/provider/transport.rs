@@ -69,6 +69,7 @@ impl Pool {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod loopback {
     use super::*;
+    use crate::provider::identity::Meter;
     use crate::provider::{Account, Backend, Billing, Provider, Selected};
     use std::time::Duration;
 
@@ -87,9 +88,12 @@ mod loopback {
                 ..Selected::for_test(model)
             };
             account.save(key.into());
+            let mut account = account.clone();
+            // A meter has an address of its own, which no test asks.
+            account.service.meter = Meter::Unpublished;
             Provider {
                 backend: Backend::Live(Arc::clone(self)),
-                account: account.clone(),
+                account,
                 selected,
             }
         }

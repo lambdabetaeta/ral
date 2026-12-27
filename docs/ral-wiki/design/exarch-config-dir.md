@@ -4,7 +4,7 @@
 
 - **Where a file lives is its trust level.** `$XDG_CONFIG_HOME/exarch/` holds only what the user writes: `config.ral`, the global `AGENTS.md` and a skills root. A config folder kept in a dotfiles repository therefore collects no key, token or history.
 - **`config.ral` and `providers.ral` also set `agent-idle` and `exarchate-idle`** ([[design/window|window]]).
-- **State and cache are exarch's.** The state home keeps per-project provider selection and run records, the credentials exarch holds (`credentials/`), the sockets of the runs that live ([[design/window|window]]), and the network audit ledger. The cache home keeps the model catalog and the per-session scratch directory.
+- **State and cache are exarch's.** The state home keeps per-project provider selection and run records, the credentials exarch holds (`credentials/`), the sockets of the runs that live ([[design/window|window]]), the network audit ledger, the model listings and the price catalog (no confined agent may write state). The cache home keeps the per-session scratch directory.
 - **Resolution is shared.** Every XDG directory resolves through one function ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]), and exarch writes only through held own-directories ([[decisions/261022_own-files|own-files]]). The code is on [[map/exarch|exarch]].
 
 ## What the config home holds
