@@ -1,0 +1,14 @@
+#!/usr/bin/env ral
+# Footgun: a bash function's result is whatever it prints, so `saved=$(back_up f)`
+# also takes `cp -v`'s progress line, and the manifest records it as a path, at
+# exit 0.  Here output and result are two things: `cp` prints to the terminal
+# and `return` hands back the name.
+
+let [manifest, ...files] = args
+
+let back-up = { |f|
+    cp -v -- $f "$f.bak"
+    return "$f.bak"
+}
+
+to-lines !{map $back-up $files} > $manifest

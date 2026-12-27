@@ -1,0 +1,14 @@
+#!/usr/bin/env ral
+# Footgun: `gzip -dc *.gz > all.log` creates all.log before gzip has read a
+# byte, so a damaged member leaves part of the data under the final name, and
+# the next run, seeing the file, calls the job done.  Here `>` publishes only
+# when the command succeeds: a failure leaves no file, or the old one.
+
+let [out, ...logs] = args
+
+if !{exists $out} {
+    echo "$out already built"
+} else {
+    gzip -dc -- ...$logs > $out
+    echo "built $out"
+}

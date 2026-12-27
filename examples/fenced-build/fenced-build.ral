@@ -1,0 +1,14 @@
+#!/usr/bin/env ral
+# Footgun: running someone's build script hands it everything you have: your
+# home, your keys, the network.  `set -euo pipefail` governs your script, not
+# theirs.  Here `grant` lets the build read the project, write under out/ and
+# reach no network, and every process it starts inherits that.
+
+let [project] = args
+
+within [dir: $project] {
+    mkdir -p out
+    grant [allow: [read: [`cwd .], write: [`cwd out]], deny: [net: [`any]]] {
+        sh build.sh
+    }
+}

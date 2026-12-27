@@ -1,0 +1,18 @@
+#!/usr/bin/env ral
+# Footgun: bash switches `set -e` off inside anything it tests, so in
+# `if publish; then` a failing tar no longer stops the function: the next line
+# ships the half-built archive and the script reports success.  Here a failure
+# leaves the block wherever it is called from, a `try` included.
+
+let [site, dest] = args
+
+try {
+    with-temp-dir { |stage|
+        tar -czf "$stage/site.tar.gz" -C $site .
+        mv -- "$stage/site.tar.gz" $dest
+    }
+    echo "published $dest"
+} { |e|
+    warn "publish failed: $e[message]"
+    exit $e[status]
+}

@@ -1,0 +1,16 @@
+#!/usr/bin/env ral
+# Footgun: `diff <(curl "$a") <(curl "$b") && echo 'in sync'` never learns how
+# either curl ended: `set -euo pipefail` does not reach `<(…)`, so with both
+# servers down it compares two empty streams and reports a match.  Here each
+# fetch is a value bound first, and a failed one ends the script.
+
+let [primary, replica] = args
+
+let a = curl -fsS -- $primary | from-bytes
+let b = curl -fsS -- $replica | from-bytes
+
+if $[$a == $b] {
+    echo 'in sync'
+} else {
+    fail [status: 1, message: "$replica differs from $primary"]
+}

@@ -1,0 +1,8 @@
+#!/usr/bin/env ral
+# Footgun: to fail fast, careful bash pairs `wait -n` with a `kill` trap, but
+# `kill $(jobs -p)` reaches only each job's own shell: what that shell started
+# runs on after the script has gone, and may still deploy.  Here `par` raises
+# the first failure and stops every other job, processes and all.
+
+par { |check| sh $check; return () } !{args} $[0]
+echo 'all checks passed'
