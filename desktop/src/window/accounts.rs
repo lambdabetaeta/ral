@@ -3,8 +3,8 @@
 use super::state::{Accounts, Running, SignIn};
 use crate::assistant::accounts;
 use crate::assistant::attend::Ask;
+use crate::desktop_app::DesktopApp;
 use crate::page::messages::{AccountList, SignInStep};
-use crate::product::Product;
 use exarch::provider::identity::Login;
 use exarch::provider::{self, Holdings, oauth};
 use exarch::wallet::{Unread, Writing};
@@ -16,22 +16,22 @@ use tauri::{AppHandle, Emitter as _, Manager, State};
 #[tauri::command]
 pub(crate) fn list_accounts(
     accounts_state: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
 ) -> Result<AccountList, String> {
     let holdings = accounts_state.resolved()?;
-    Ok(accounts::list(&holdings.store, *product, Unread::new()))
+    Ok(accounts::list(&holdings.store, *desktop, Unread::new()))
 }
 
 #[tauri::command]
 pub(crate) async fn save_key(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     account: String,
     endpoint: String,
     key: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores, tell| {
+    changed(app, accounts_state, *desktop, move |stores, tell| {
         stores.set_key(&account, &endpoint, &key)?;
         tell(key.trim().is_empty().then_some(account));
         Ok(())
@@ -43,10 +43,10 @@ pub(crate) async fn save_key(
 pub(crate) async fn forget_key(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     account: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores, tell| {
+    changed(app, accounts_state, *desktop, move |stores, tell| {
         stores.forget_key(&account)?;
         tell(Some(account));
         Ok(())
@@ -58,13 +58,13 @@ pub(crate) async fn forget_key(
 pub(crate) async fn save_endpoint(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     name: String,
     endpoint: String,
     protocol: String,
     key: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores, tell| {
+    changed(app, accounts_state, *desktop, move |stores, tell| {
         let added = stores.add_endpoint(&name, &endpoint, &protocol, &key);
         tell(None);
         added
@@ -76,10 +76,10 @@ pub(crate) async fn save_endpoint(
 pub(crate) async fn forget_endpoint(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     account: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |stores, tell| {
+    changed(app, accounts_state, *desktop, move |stores, tell| {
         stores.undeclare(&account)?;
         tell(Some(account.clone()));
         stores.forget_key(&account)
@@ -98,15 +98,15 @@ fn tell(app: &AppHandle, gone: Option<String>) {
 async fn changed(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
-    product: &'static Product,
+    desktop: &'static DesktopApp,
     change: impl FnOnce(&Writing<'_>, &dyn Fn(Option<String>)) -> Result<(), String> + Send + 'static,
 ) -> Result<AccountList, String> {
     let holdings = accounts_state.resolved()?.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
-        let (done, unread) = product.house.wallet()?.change(&holdings.store, |stores| {
+        let (done, unread) = desktop.product.wallet()?.change(&holdings.store, |stores| {
             change(stores, &|gone| tell(&app, gone))
         });
-        let list = accounts::list(&holdings.store, product, unread);
+        let list = accounts::list(&holdings.store, desktop, unread);
         refresh_menu_async(&app, holdings);
         done.map(|()| list)
     });
@@ -118,18 +118,18 @@ pub(crate) fn sign_in(
     app: AppHandle,
     state: State<'_, SignIn>,
     accounts: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     service: crate::page::messages::SignInService,
     method: Option<crate::page::messages::SignInMethod>,
     account: Option<String>,
 ) -> Result<(), String> {
     let holdings = accounts.resolved()?.clone();
     let login: Login = service.into();
-    if !product.logins.contains(&login) {
-        let offered: Vec<&str> = (product.logins.iter()).map(|login| login.title()).collect();
+    if !desktop.logins.contains(&login) {
+        let offered: Vec<&str> = (desktop.logins.iter()).map(|login| login.title()).collect();
         return Err(format!(
             "{} does not sign in to {}; it signs in to {}.",
-            product.house.name,
+            desktop.product.name,
             login.title(),
             if offered.is_empty() {
                 "no service".to_string()
@@ -148,7 +148,7 @@ pub(crate) fn sign_in(
         ),
     };
 
-    let product = *product;
+    let desktop = *desktop;
     let cancel = {
         let mut held = state.0.lock_ignore_poison();
         if held.is_some() {
@@ -175,7 +175,7 @@ pub(crate) fn sign_in(
 
         let admitted = outcome.and_then(|(token, replaced)| {
             tell(&app, None);
-            product.house.wallet()?.refresh(&holdings.store);
+            desktop.product.wallet()?.refresh(&holdings.store);
             let (_, label) = provider::named(&holdings.store, &token)?;
             // Publish the live model listing before announcing sign-in completion.
             refresh_menu_now(&app, &holdings);

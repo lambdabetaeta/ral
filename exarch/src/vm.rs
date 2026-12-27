@@ -17,7 +17,7 @@ use crate::host::{
 };
 #[cfg(test)]
 use crate::record::AgentId;
-use crate::record::{Proof, Setting, SharedFolder};
+use crate::record::{Proof, RecordedFolder, Setting};
 use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
@@ -229,7 +229,7 @@ impl Folder {
 
 /// One sharing of a folder, from its addition to its withdrawal.
 #[derive(Debug)]
-pub struct Tenure {
+pub struct SharedFolder {
     pub name: FolderName,
     pub folder: Folder,
     read_only: bool,
@@ -237,7 +237,7 @@ pub struct Tenure {
     pub withdrawn: Option<Proof>,
 }
 
-impl Tenure {
+impl SharedFolder {
     #[must_use]
     pub fn new(name: FolderName, folder: Folder, read_only: bool) -> Self {
         Self {
@@ -273,8 +273,8 @@ impl Tenure {
 
     /// Admission has seen that the path is text, so the log has it exactly.
     #[must_use]
-    pub fn recorded(&self) -> SharedFolder {
-        SharedFolder {
+    pub fn recorded(&self) -> RecordedFolder {
+        RecordedFolder {
             name: self.name.as_str().to_owned(),
             folder: self.folder.root().to_string(),
             read_only: self.read_only,
@@ -286,10 +286,10 @@ impl Tenure {
 pub type Shared = BTreeMap<FolderName, Share>;
 
 #[must_use]
-pub fn shared_of(tenures: &[Tenure]) -> Shared {
-    (tenures.iter())
-        .filter(|tenure| tenure.shared())
-        .map(|tenure| (tenure.name.clone(), tenure.share()))
+pub fn shared_of(folders: &[SharedFolder]) -> Shared {
+    (folders.iter())
+        .filter(|shared_folder| shared_folder.shared())
+        .map(|shared_folder| (shared_folder.name.clone(), shared_folder.share()))
         .collect()
 }
 
@@ -320,15 +320,15 @@ pub fn room_for(count: usize) -> Result<(), String> {
 pub fn opening_folders<'a>(
     chosen: impl IntoIterator<Item = (&'a Path, bool), IntoIter: ExactSizeIterator>,
     admit: impl Fn(&Path) -> Result<Folder, String>,
-) -> Result<Vec<Tenure>, String> {
+) -> Result<Vec<SharedFolder>, String> {
     let chosen = chosen.into_iter();
     room_for(chosen.len())?;
-    let mut admitted: Vec<Tenure> = Vec::with_capacity(chosen.len());
+    let mut admitted: Vec<SharedFolder> = Vec::with_capacity(chosen.len());
     for (path, read_only) in chosen {
         let folder = admit(path)?;
         folder.clear_of(admitted.iter().map(|a| (&a.name, &a.folder)))?;
         let name = folder.mint(&admitted.iter().map(|a| &a.name).collect::<Vec<_>>());
-        admitted.push(Tenure::new(name, folder, read_only));
+        admitted.push(SharedFolder::new(name, folder, read_only));
     }
     Ok(admitted)
 }
@@ -1006,7 +1006,7 @@ mod tests {
     #[test]
     fn start_failure_shuts_down_the_booted_machine() {
         let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
-        let shared = shared_of(&[Tenure::for_test(run_dir.path())]);
+        let shared = shared_of(&[SharedFolder::for_test(run_dir.path())]);
         for given_up in [false, true] {
             let machine = FakeMachine::default();
             let (mut control_peer, control) = local_pair().expect("control connection");
@@ -1184,7 +1184,7 @@ mod tests {
         let opened = opening_folders(chosen, Folder::admit).expect("two folders");
         let named: Vec<_> = opened
             .iter()
-            .map(|tenure| (tenure.name.as_str(), tenure.read_only))
+            .map(|shared_folder| (shared_folder.name.as_str(), shared_folder.read_only))
             .collect();
         assert_eq!(named, [("Work", false), ("Work 2", true)]);
 

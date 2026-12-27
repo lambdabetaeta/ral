@@ -475,7 +475,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### exarch
 
-- [[map/exarch|exarch]] — The entry point selects the frontend and model, composes policy and opens a run through `Host`; frontends address agents through `Port`.
+- [[map/exarch|exarch]] — `Product` holds the app settings, and `folders` manages shared folders. The entry point selects the frontend and model, composes policy and opens a run through `Host`.
 - [[map/exarch/agent|exarch/agent]] — Every exarch agent attends on its own joined thread; these files hold the owner, address, mailbox, children, engine, fleet and host.
 - [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record and the headless frontend.
 - [[map/exarch/tools|exarch/tools]] — `agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.
@@ -488,7 +488,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### Desktop, synod and the VM stack
 
-- [[map/desktop|desktop]] — `desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over the page, assistant and window modules, plus `desktop/ui/`.
+- [[map/desktop|desktop]] — `desktop` runs both `synod` and `exarch-gui` from their `DesktopApp` values, using the page, assistant and window modules and `desktop/ui/`.
 - [[map/synod|synod]] — Synod is the office product over the desktop shell: its crate supplies persona, grants and prompts, and the machine it runs in is mapped under vm.
 - [[map/vm|vm]] — The VM stack is five crates, `guest-abi`, `ral-guest`, `netgate`, `vm-manager` and `vm-image`, layered as the crate-layering decision fixes.
 

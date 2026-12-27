@@ -16,7 +16,7 @@ use super::rewind;
 use super::runs;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::founder::NO_MODEL;
-use crate::house::HOUSE;
+use crate::product::EXARCH_PRODUCT;
 use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
@@ -227,7 +227,7 @@ impl Accounts {
         // The exarchate's own reading waits for none of this window's.
         app.window.accounts(None);
         std::thread::spawn(move || {
-            let unread = HOUSE.reread(&holdings.store);
+            let unread = EXARCH_PRODUCT.reread(&holdings.store);
             let _ = jobs.send(Box::new(move |app, ctx| {
                 app.tell_unread(unread);
                 if let Ok(bureau) = ctx.bureau
@@ -278,8 +278,7 @@ fn composing_command(line: &str) -> bool {
     })
 }
 
-/// What `line` could still become, best first: every command name and every
-/// alias that fuzzy-matches it, the bare `/` matching all of them.
+/// Command names and aliases that fuzzy-match `line`, best first. A bare `/` matches all names.
 ///
 /// An alias stands for itself — accepting one from `/ex` yields `/exit`, not
 /// the `/quit` it routes to — and the trailing argument rides the display

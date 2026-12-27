@@ -1,7 +1,7 @@
 //! Static product configuration linking `synod` and `exarch-gui` to the shared shell.
 
-use exarch::house::House;
 use exarch::policy::Profile;
+use exarch::product::Product;
 use exarch::provider::identity::Login;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -41,8 +41,8 @@ pub struct StartOptions {
 }
 
 /// A product's static description, handed to the shared shell.
-pub struct Product {
-    pub house: House,
+pub struct DesktopApp {
+    pub product: Product,
     pub tagline: &'static str,
     pub live_pages: bool,
     pub mid_session_model_switch: bool,

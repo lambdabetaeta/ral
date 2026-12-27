@@ -2,12 +2,12 @@
 //! window's news; says `ConversationUpdate`s to the page.
 
 use super::{Ask, End, FINISHED, Heard};
+use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{
-    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, RequestId, TenureDto,
-    tenures,
+    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, RequestId,
+    SharedFolderDto, shared_folders,
 };
 use crate::page::narration::Picture;
-use crate::product::{Product, RuntimeMode};
 use exarch::provider::Named;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
 use exarch::window::{News, Opening, Rewrite, Window};
@@ -53,8 +53,8 @@ fn uncertified(what: &str) -> String {
 
 enum Run {
     Starting(Box<Opening>),
-    /// What was before the window came is only drawn; with the folders as last told.
-    Drawing(Box<Live>, Vec<TenureDto>),
+    /// The window is replaying earlier events and retaining the latest folder list.
+    Drawing(Box<Live>, Vec<SharedFolderDto>),
     Live(Box<Live>),
     Over,
 }
@@ -75,7 +75,7 @@ impl Run {
 
 pub(super) struct Page<P> {
     publish: P,
-    product: &'static Product,
+    desktop: &'static DesktopApp,
     mode: RuntimeMode,
     run: Run,
     ending: Option<End>,
@@ -96,10 +96,10 @@ pub(super) struct Page<P> {
 }
 
 impl<P: FnMut(ConversationUpdate)> Page<P> {
-    pub(super) fn new(publish: P, product: &'static Product, mode: RuntimeMode) -> Self {
+    pub(super) fn new(publish: P, desktop: &'static DesktopApp, mode: RuntimeMode) -> Self {
         Self {
             publish,
-            product,
+            desktop,
             mode,
             run: Run::Over,
             ending: None,
@@ -290,9 +290,9 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     /// Say what there is now, and then what was asked meanwhile.
     fn caught_up(&mut self) {
-        let (mut live, tenures) = match mem::replace(&mut self.run, Run::Over) {
-            Run::Drawing(live, tenures) if self.ending.is_none() && live.window.caught_up() => {
-                (live, tenures)
+        let (mut live, folders) = match mem::replace(&mut self.run, Run::Over) {
+            Run::Drawing(live, folders) if self.ending.is_none() && live.window.caught_up() => {
+                (live, folders)
             }
             other => return self.run = other,
         };
@@ -304,7 +304,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             .map(|job| ConversationUpdate::JobBegan { job: job.into() });
         let said = [
             ConversationUpdate::Opening { opening, run },
-            ConversationUpdate::Folders { tenures },
+            ConversationUpdate::Folders { folders },
         ];
         live.window.sync(line);
         self.due = Some((
@@ -457,7 +457,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 self.events.extend(live.picture.slice(commit, false));
                 for row in commit.records() {
                     if let Record::Control(Control::Briefed(brief)) = row.value() {
-                        *folders = tenures(brief, self.mode);
+                        *folders = shared_folders(brief, self.mode);
                     }
                 }
                 return;
@@ -488,8 +488,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                     due = Some((said, uncertified("The job's record")));
                 }
                 Record::Control(Control::Briefed(brief)) => {
-                    let tenures = tenures(brief, self.mode);
-                    let mut said = vec![ConversationUpdate::Folders { tenures }];
+                    let folders = shared_folders(brief, self.mode);
+                    let mut said = vec![ConversationUpdate::Folders { folders }];
                     let mut what = String::from("The record of the shared folders");
                     if let Some(outcome) = &brief.outcome {
                         let ours = asked.then(|| self.requests.pop_front()).flatten();
@@ -499,7 +499,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                         }
                         said.push(ConversationUpdate::FolderChanged {
                             request,
-                            outcome: FolderOutcome::of(outcome, brief, self.product, self.mode),
+                            outcome: FolderOutcome::of(outcome, brief, self.desktop, self.mode),
                         });
                     }
                     due = Some((said, uncertified(&what)));
@@ -540,7 +540,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         if self.ending.is_some() {
             return;
         }
-        // What the exarchate never had comes back at once.
+        // Return prompts not yet sent to the exarchate.
         self.take_back();
         self.ending = Some(how);
         match self.run.window() {

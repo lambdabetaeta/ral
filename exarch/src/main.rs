@@ -5,7 +5,7 @@ fn main() -> std::process::ExitCode {
     // A helper or sandbox re-exec child is served and exits here, never
     // reaching the CLI; `ral`'s `main` opens the same way.
     exarch::exit_if_re_exec_child();
-    exarch::run(&exarch::house::HOUSE).into()
+    exarch::run(&exarch::product::EXARCH_PRODUCT).into()
 }
 
 // This target's test binary never runs the `main` above, so the ctor makes

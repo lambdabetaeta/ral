@@ -15,8 +15,8 @@
 )]
 
 mod assistant;
+mod desktop_app;
 mod page;
-mod product;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod test_fixture;
@@ -31,15 +31,15 @@ mod test_fixture;
 )]
 mod window;
 
-pub use product::Product;
+pub use desktop_app::DesktopApp;
 
 #[cfg(any(
     target_os = "macos",
     windows,
     all(target_os = "linux", not(target_env = "musl"), feature = "linux-gui")
 ))]
-pub fn run(product: &'static Product, context: tauri::Context<tauri::Wry>) {
-    window::app::run(product, context);
+pub fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::Wry>) {
+    window::app::run(desktop, context);
 }
 
 #[cfg(not(any(
@@ -47,7 +47,7 @@ pub fn run(product: &'static Product, context: tauri::Context<tauri::Wry>) {
     windows,
     all(target_os = "linux", not(target_env = "musl"), feature = "linux-gui")
 )))]
-pub fn run_unavailable(product: &'static Product) -> std::process::ExitCode {
+pub fn run_unavailable(desktop: &'static DesktopApp) -> std::process::ExitCode {
     let remedy = if cfg!(all(target_os = "linux", not(target_env = "musl"))) {
         "rebuild with `--features linux-gui`"
     } else if cfg!(target_os = "linux") {
@@ -57,7 +57,7 @@ pub fn run_unavailable(product: &'static Product) -> std::process::ExitCode {
     };
     ral_core::errln!(
         "{}: this build has no desktop window; {remedy}.",
-        product.house.name
+        desktop.product.name
     );
     std::process::ExitCode::FAILURE
 }

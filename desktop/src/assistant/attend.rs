@@ -2,8 +2,8 @@
 
 mod page;
 
+use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{ConversationUpdate, FolderChange, JobId, RequestId};
-use crate::product::{Product, RuntimeMode};
 use exarch::window::{Named, Opening};
 use page::Page;
 use std::panic;
@@ -12,7 +12,7 @@ use std::sync::mpsc::Receiver;
 const PAGE_PANICKED: &str = "The assistant's conversation driver stopped unexpectedly.";
 const FINISHED: &str = "The assistant has finished; this message was not sent.";
 
-/// What the user asks.
+/// A request from the user.
 pub(crate) enum Ask {
     Say(String),
     Change(RequestId, FolderChange),
@@ -76,12 +76,12 @@ impl End {
 /// The conversation with the exarchate that `begin` founds, to its end.
 pub(crate) fn converse(
     begin: impl FnOnce() -> Result<Opening, String>,
-    product: &'static Product,
+    desktop: &'static DesktopApp,
     mode: RuntimeMode,
     heard: &Receiver<Heard>,
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
-    let mut page = Page::new(publish, product, mode);
+    let mut page = Page::new(publish, desktop, mode);
     // Asserted: after a panic the page only says so, quits the exarchate and gives words back.
     let run = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         page.begin(begin());

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// What ends the list of runs that `exarch window` writes.
+/// Terminator for the run list printed by `exarch window`.
 const END: &str = ".";
 /// How long `exarch dissolve` waits for the end.
 const ENDING: Duration = Duration::from_secs(30);
@@ -41,7 +41,7 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Where runs live: here, those of an app.
+/// The host application or remote place where runs live.
 pub(crate) enum Machine {
     Here(App),
     At { name: String, place: Place },
@@ -66,7 +66,7 @@ impl Machine {
         };
         let place = config::place(&name)?;
         // An ssh client told to send them would send the providers' keys.
-        crate::house::HOUSE.wallet()?.swept()?;
+        crate::product::EXARCH_PRODUCT.wallet()?.swept()?;
         Ok(Self::At { name, place })
     }
 
@@ -136,7 +136,7 @@ impl Machine {
         }
     }
 
-    /// What is said of `run`, which was told to end and may live on.
+    /// The notice when `run` has not confirmed that it stopped.
     pub(crate) fn unanswered(&self, run: &str) -> String {
         let list = self.typed("list");
         format!(
@@ -218,7 +218,7 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
     }
 }
 
-/// What `exarch window` lists at `place`.
+/// Run names and details listed by `exarch window` at `place`.
 fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
     let mut runs = Vec::new();
     for line in BufReader::new(linked(place, &["window"])?).lines() {

@@ -3,7 +3,7 @@
 
 use super::words::{Greeting, Mark, Verdict, spoken};
 use super::{LIVENESS, carry};
-use crate::app::Ground;
+use crate::app::SharedScratch;
 use crate::record::{Here, Token};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use crate::site::{Silent, site};
@@ -52,17 +52,19 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
         .read_exact(&mut secret)
         .map_err(|e| format!("the agent sent no secret: {e}"))?;
 
-    let ground = Ground::enter(run.as_str()).map_err(|e| unprepared(&e))?;
-    let (scratch, made) = ground.scratch().map_err(|e| unprepared(&e))?;
+    let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
+    let (scratch, made) = shared_scratch.scratch().map_err(|e| unprepared(&e))?;
     // The engine reads them again; here a mistake can still be told.
     if let Err(why) = house(restrict, &scratch) {
         // A scratch found may hold what a live run left.
         if made {
-            ground.clear(Duration::ZERO);
+            shared_scratch.clear(Duration::ZERO);
         }
         return Err(why);
     }
-    let mut mark = ground.claim(id.as_str()).map_err(|e| unprepared(&e))?;
+    let mut mark = shared_scratch
+        .claim(id.as_str())
+        .map_err(|e| unprepared(&e))?;
     let greeting = spoken(Greeting {
         here: here()?,
         scratch: scratch.clone(),
@@ -93,13 +95,13 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
     if let Ok(sent) = sent {
         let _ = sent.recv_timeout(SETTLE);
     }
-    ground.touch();
+    shared_scratch.touch();
     // Whatever a command wrote there goes.
     mark.set_len(0)
         .and_then(|()| mark.write_all(&secret))
         .map_err(|e| format!("could not record that the engine is gone: {e}"))?;
     // Their locks go now.
-    drop((mark, ground));
+    drop((mark, shared_scratch));
     linger();
     Ok(())
 }
@@ -167,7 +169,7 @@ fn engine_process(restrict: &[PathBuf], scratch: &str) -> io::Result<(UnixStream
     Ok((near, Pid::from_child(&child)))
 }
 
-/// What a keeper waits for.
+/// Events the keeper waits for.
 #[derive(PartialEq, Eq)]
 enum Event {
     /// The agent's first byte has reached the engine.
@@ -292,10 +294,10 @@ fn here() -> Result<Here, String> {
 
 /// `exarch place end`: have the engines `ids` of `run` ended, and say what is left of each.
 pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
-    let ground = Ground::enter(run.as_str()).map_err(|e| unprepared(&e))?;
+    let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
     let marks = ids
         .iter()
-        .map(|id| match ground.mark(id.as_str()) {
+        .map(|id| match shared_scratch.mark(id.as_str()) {
             Ok(mark) => Ok(Some(mark)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(unprepared(&e)),
@@ -324,9 +326,9 @@ pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
 /// `exarch place clear`: the `run` has ended, so its scratch goes, once its last keepers have.
 /// The agent is answered first, and waits for none of it.
 pub(crate) fn clear(run: &Token) -> Result<(), String> {
-    let ground = Ground::enter(run.as_str()).map_err(|e| unprepared(&e))?;
+    let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
     answer(&spoken(()))?;
-    ground.clear(SWEEP);
+    shared_scratch.clear(SWEEP);
     linger();
     Ok(())
 }
@@ -356,7 +358,7 @@ fn ask(mark: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// What `mark` shows once its keeper has ended, or at the deadline.
+/// Read the mark after its keeper exits or the deadline passes.
 fn left(mark: File, deadline: Instant) -> io::Result<Mark> {
     while keeper(&mark)?.is_some() {
         if Instant::now() >= deadline {

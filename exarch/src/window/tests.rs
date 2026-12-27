@@ -768,7 +768,7 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         .then(Reply::text("one"))
         .then(Reply::text("two"));
     let config = LaunchConfig {
-        ground: testkit::plain_ground().0,
+        folder_host: testkit::plain_folder_host().0,
         ..config(&run, Roles::default(), Vec::new())
     };
     let (host, _) = Host::start(

@@ -173,11 +173,11 @@ fn a_root_on_another_machine_is_not_rebound() {
 #[test]
 fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
     use crate::bus::{Command, Deed, Read};
-    use crate::ground::{Place, Shares, share_again};
-    use crate::host::Ground;
-    use crate::house::HOUSE;
-    use crate::record::{Memory, Setting, SharedFolder};
-    use crate::vm::{Folder, Mounts, Tenure, opening_folders};
+    use crate::folders::{Place, Shares, share_again};
+    use crate::host::FolderHost;
+    use crate::product::EXARCH_PRODUCT;
+    use crate::record::{Memory, RecordedFolder, Setting};
+    use crate::vm::{Folder, Mounts, SharedFolder, opening_folders};
     use std::sync::Mutex;
 
     let dir = OwnDir::for_test("machine-folders").unwrap();
@@ -185,15 +185,15 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     for path in &paths {
         std::fs::create_dir_all(path).unwrap();
     }
-    let ground = |tenures: Vec<Tenure>| {
+    let folder_host = |folders: Vec<SharedFolder>| {
         let mounts = Mounts::for_test(|_| Ok(()), |_, _| Ok(vm_manager::Withdrawn::Removed));
         let place = Place::Machine(mounts);
-        let shares = Shares::new(&HOUSE, Profile::Reasonable, place, tenures);
-        Some(Mutex::new(Box::new(shares) as Box<dyn Ground>))
+        let shares = Shares::new(&EXARCH_PRODUCT, Profile::Reasonable, place, folders);
+        Some(Mutex::new(Box::new(shares) as Box<dyn FolderHost>))
     };
-    let config = |run: &OwnDir, tenures| LaunchConfig {
+    let config = |run: &OwnDir, folders| LaunchConfig {
         tools: Toolset::offered(false),
-        ground: ground(tenures),
+        folder_host: folder_host(folders),
         ..LaunchConfig::for_test(run)
     };
     let engine = || {
@@ -209,18 +209,18 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         host.fleet().log.address(root).unwrap().say(words).unwrap();
         until_settled(host)
     };
-    let names = |folders: &[SharedFolder]| -> Vec<(String, bool)> {
-        let named = |folder: &SharedFolder| (folder.name.clone(), folder.read_only);
+    let names = |folders: &[RecordedFolder]| -> Vec<(String, bool)> {
+        let named = |folder: &RecordedFolder| (folder.name.clone(), folder.read_only);
         folders.iter().map(named).collect()
     };
     let kept = [("kept".to_owned(), false), ("kept 2".to_owned(), true)];
 
     let run = OwnDir::for_test("machine-run").unwrap();
     let chosen = [(&*paths[0], false), (&*paths[1], false), (&*paths[2], true)];
-    let tenures = opening_folders(chosen, Folder::admit).unwrap();
+    let folders = opening_folders(chosen, Folder::admit).unwrap();
     let grants = ral_core::protocol::RecordedGrants::default();
     let (host, _) = Host::start(
-        config(&run, tenures),
+        config(&run, folders),
         system(),
         engine(),
         model(),
@@ -269,8 +269,8 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         if gone {
             std::fs::rename(&paths[2], dir.path().join("moved")).unwrap();
         }
-        let (tenures, left) = share_again(&HOUSE, had, Profile::Reasonable, true);
-        let kept = &kept[..tenures.len()];
+        let (folders, left) = share_again(&EXARCH_PRODUCT, had, Profile::Reasonable, true);
+        let kept = &kept[..folders.len()];
         assert_eq!((kept.len(), left.len()), if gone { (1, 1) } else { (2, 0) });
         let options = ResumeOptions {
             now: crate::app::now_unix_ms(),
@@ -281,7 +281,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         };
         let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
         let (host, _) = Host::resume(
-            config(&run, tenures),
+            config(&run, folders),
             system(),
             engine(),
             Some(&model()),
@@ -308,9 +308,14 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         assert_eq!(log.contains("There is nothing at"), gone, "{tag}");
     }
 
-    // Where another folder is now, that is not shared.
+    // A replacement symlink prevents the folder from being shared again.
     let tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
     std::os::unix::fs::symlink(dir.path().join("moved"), &paths[2]).unwrap();
-    let (_, left) = share_again(&HOUSE, tree.replay.shared(), Profile::Reasonable, true);
+    let (_, left) = share_again(
+        &EXARCH_PRODUCT,
+        tree.replay.shared(),
+        Profile::Reasonable,
+        true,
+    );
     assert!(left[0].contains("now leads to"), "{left:?}");
 }

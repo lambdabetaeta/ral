@@ -148,7 +148,7 @@ pub(super) enum Change {
     SignOut(String),
 }
 
-/// What a key press asks the overlay to do.
+/// An action requested by a key press.
 pub(super) enum Action {
     None,
     Change(Change),
@@ -156,7 +156,7 @@ pub(super) enum Action {
 }
 
 impl Change {
-    /// What is done, and to whom.
+    /// The action description and the affected account or provider.
     fn told(&self) -> (&'static str, &str) {
         match self {
             Self::SetKey { entry, key } if !key.trim().is_empty() => {
@@ -560,7 +560,7 @@ pub(super) fn providers(app: &mut App, bureau: &Bureau) {
         return;
     };
     let table = entries(&holdings.store.lock_ignore_poison());
-    match crate::house::HOUSE.wallet() {
+    match crate::product::EXARCH_PRODUCT.wallet() {
         Ok(wallet) => app.open(Overlay::Providers(ProvidersOverlay::new(table, wallet))),
         Err(e) => {
             let focused = app.tabs.focused();
@@ -622,7 +622,7 @@ pub(super) fn input(
     true
 }
 
-/// What was `done`, to whom, and how it went, over the `fresh` table if the overlay is `opened` still.
+/// Report the action and its result. Refresh the table if the same overlay is still open.
 fn settle(
     app: &mut App,
     opened: u64,

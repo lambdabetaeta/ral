@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use super::state::{Accounts, Handle, Running};
 use crate::assistant::attend::{self, Ask, End, Heard};
 use crate::assistant::founding;
+use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
     Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, FolderChange,
     JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities, Profile, RequestId,
     SignInServiceInfo,
 };
-use crate::product::{Product, RuntimeMode, StartOptions};
 use exarch::provider::{Holdings, Tuning, oauth};
 use exarch::runs;
 use exarch::window::{self, Named, Opening};
@@ -92,7 +92,7 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
         .into_iter()
         .filter_map(|picked| picked.into_path().ok())
         .map(|picked| {
-            // What is shown is what is shared: the folder itself, and no link to it.
+            // Show the resolved folder, not the link used to select it.
             let path = (spelled(&picked).ok())
                 .and_then(|at| walk_dir(&at).ok())
                 .map_or(picked, |dir| dir.real().as_path().to_path_buf());
@@ -106,25 +106,25 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
 
 /// Async: probing for the guest image must not stall the window.
 #[tauri::command(async)]
-pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstrap {
-    let house = &product.house;
-    let vm_unavailable = house.machine().err();
+pub(crate) fn bootstrap(desktop: State<'_, &'static DesktopApp>) -> ProductBootstrap {
+    let product = &desktop.product;
+    let vm_unavailable = product.machine().err();
     ProductBootstrap {
-        product: house.app.name().to_string(),
-        name: house.name.to_string(),
-        tagline: product.tagline.to_string(),
-        default_runtime: if house.only_in_machine && vm_unavailable.is_none() {
+        product: product.app.name().to_string(),
+        name: product.name.to_string(),
+        tagline: desktop.tagline.to_string(),
+        default_runtime: if product.only_in_machine && vm_unavailable.is_none() {
             RuntimeMode::Vm
         } else {
             RuntimeMode::Host
         },
-        profiles: product
+        profiles: desktop
             .profiles
             .iter()
             .copied()
             .map(Profile::from)
             .collect(),
-        logins: product
+        logins: desktop
             .logins
             .iter()
             .map(|login| SignInServiceInfo {
@@ -139,9 +139,9 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
             .collect(),
         vm_unavailable,
         capabilities: ProductCapabilities {
-            live_pages: product.live_pages,
-            mid_session_model_switch: product.mid_session_model_switch,
-            runtime_choice: !house.only_in_machine,
+            live_pages: desktop.live_pages,
+            mid_session_model_switch: desktop.mid_session_model_switch,
+            runtime_choice: !product.only_in_machine,
         },
     }
 }
@@ -161,10 +161,10 @@ pub(crate) fn list_models(
 /// the disk.
 #[tauri::command(async)]
 pub(crate) fn remembered_model(
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     folder: Option<PathBuf>,
 ) -> Option<Choice> {
-    let last = product.house.remembered(folder.as_deref())?;
+    let last = desktop.product.remembered(folder.as_deref())?;
     Some(Choice {
         account: last.provider,
         model: last.model,
@@ -210,7 +210,7 @@ fn converse(
     begin: impl FnOnce(&Holdings, Box<dyn Fn() + Send>) -> Result<Opening, String> + Send + 'static,
 ) -> Result<(), String> {
     let holdings = app.state::<Accounts>().resolved()?.clone();
-    let product = *app.state::<&'static Product>();
+    let desktop = *app.state::<&'static DesktopApp>();
     let slot = Arc::clone(&app.state::<Running>().0);
 
     let emitter = Emitter {
@@ -232,7 +232,7 @@ fn converse(
         let notify = move || drop(page.send(Heard::News));
         let publish = |update| emitter.emit(update);
         let begin = || begin(&holdings, Box::new(notify));
-        let end = attend::converse(begin, product, runtime, &heard, publish);
+        let end = attend::converse(begin, desktop, runtime, &heard, publish);
         emitter.ended(end, &heard);
     });
     Ok(())
@@ -241,9 +241,9 @@ fn converse(
 /// The exarchates that this app began, the last used first. Async: it reads their logs.
 #[tauri::command(async)]
 pub(crate) fn list_conversations(
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
 ) -> Result<Vec<ConversationRow>, String> {
-    let entries = runs::of_app(product.house.app)?;
+    let entries = runs::of_app(desktop.product.app)?;
     Ok(entries.into_iter().map(ConversationRow::from).collect())
 }
 
@@ -251,10 +251,10 @@ pub(crate) fn list_conversations(
 /// that, if anything.
 #[tauri::command(async)]
 pub(crate) fn close_conversation(
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     run: String,
 ) -> Result<String, String> {
-    window::dissolve(product.house.app, &run)
+    window::dissolve(desktop.product.app, &run)
         .map(|(trouble, _)| trouble)
         .map_err(|why| format!("It could not be closed: {why}"))
 }
@@ -268,24 +268,24 @@ pub(crate) fn remove_conversation(run: String) -> Result<(), String> {
 /// sets if given.
 #[tauri::command(async)]
 pub(crate) fn keep_open(
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     idle: Option<String>,
 ) -> Result<String, String> {
-    let house = &product.house;
-    (house.wallet()?).keep_open(house.exarchate_idle, idle.as_deref())
+    let product = &desktop.product;
+    (product.wallet()?).keep_open(product.exarchate_idle, idle.as_deref())
 }
 
 #[tauri::command]
 pub(crate) fn switch_model(
     state: State<'_, Running>,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     attempt: String,
     choice: Choice,
 ) -> Result<(), String> {
-    if !product.mid_session_model_switch {
+    if !desktop.mid_session_model_switch {
         return Err(format!(
             "{} does not support switching models mid-session.",
-            product.house.name
+            desktop.product.name
         ));
     }
     let named = Named {
@@ -376,7 +376,7 @@ mod tests {
                 message: "lost".into(),
             }],
         };
-        let folders = ConversationUpdate::Folders { tenures: vec![] };
+        let folders = ConversationUpdate::Folders { folders: vec![] };
         assert!(!admit(false, &failure));
         assert!(!admit(false, &folders));
         let back = ConversationUpdate::Back {

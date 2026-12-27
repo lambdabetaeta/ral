@@ -22,8 +22,8 @@ const LAYERED: [(&str, &str); 24] = [
     ("port", "headless"),
     ("host", "vm"),
     ("port", "vm"),
-    ("vm", "house"),
-    ("house", "ground"),
+    ("vm", "product"),
+    ("product", "folders"),
     ("provider", "window"),
     ("record", "window"),
     ("port", "window"),
@@ -48,8 +48,8 @@ fn frontends_reach_agents_through_the_port() {
         ("tui", &["agent", "bus", "host", "port"][..]),
         ("headless", &["agent", "bus", "host"][..]),
         ("vm", &["agent", "bus"][..]),
-        ("ground", &["agent", "bus"][..]),
-        ("house", &["agent", "bus", "host", "port"][..]),
+        ("folders", &["agent", "bus"][..]),
+        ("product", &["agent", "bus", "host", "port"][..]),
     ] {
         for d in forbidden {
             if let Some(at) = graph[m].get(*d) {
@@ -59,11 +59,11 @@ fn frontends_reach_agents_through_the_port() {
         }
     }
     for (m, deps) in &graph {
-        if !matches!(m.as_str(), "lib" | "ground" | "house")
+        if !matches!(m.as_str(), "lib" | "folders" | "product")
             && let Some(at) = deps.get("vm")
         {
             panic!(
-                "module `{m}` depends on `vm` at {at}, but only `lib`, `ground` and `house` may"
+                "module `{m}` depends on `vm` at {at}, but only `lib`, `folders` and `product` may"
             );
         }
     }

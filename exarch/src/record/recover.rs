@@ -11,9 +11,8 @@ use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
-    Presentation, QuiesceReason, RECORD, Replay, Sandbox, ScheduleOrigin, SeedKind, Selected,
-    Sender, Setting, SharedFolder, Snapshot, Status, Unavailable, notice, quiesce_rows,
-    wakeup_text,
+    Presentation, QuiesceReason, RECORD, RecordedFolder, Replay, Sandbox, ScheduleOrigin, SeedKind,
+    Selected, Sender, Setting, Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -68,12 +67,12 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     })
 }
 
-/// What the beginning of a log tells.
+/// Launch details read from the beginning of the log.
 pub(crate) struct Head {
     pub(crate) setting: Setting,
     pub(crate) returns: bool,
-    /// What an app shared, by the latest brief before the words; `None` of one that no app began.
-    pub(crate) folders: Option<Vec<SharedFolder>>,
+    /// Folders from the last brief before the first message; `None` for runs not started by an app.
+    pub(crate) folders: Option<Vec<RecordedFolder>>,
     /// The profile of the same brief.
     pub(crate) profile: Option<Profile>,
     /// The first words said to an agent.
@@ -191,7 +190,7 @@ impl ValidatedTree {
     }
 }
 
-/// What became of the shells that the run had.
+/// The disposition of the run's previous shells.
 #[cfg_attr(
     not(all(unix, feature = "vm")),
     allow(
@@ -216,7 +215,7 @@ const NEW_MACHINE: &str = "The machine is a new one: what was installed or saved
                            outside the shared folders is gone.";
 
 impl Shells {
-    /// What an agent that goes on is told of its new shell.
+    /// The shell recovery notice for a resumed agent.
     fn told(&self) -> String {
         let fresh = "Shell bindings, cwd and background workers were not restored.";
         let scratch = "$EXARCH_SCRATCH is a fresh directory";
@@ -239,7 +238,7 @@ impl Shells {
         }
     }
 
-    /// What the user must know of what may be left, or is gone.
+    /// Warn the user about shells that may remain or state that was lost.
     pub(crate) fn warning(&self) -> Option<String> {
         match self {
             Self::Unsaid { place, why } => Some(format!(
@@ -262,9 +261,9 @@ pub(crate) struct ResumeOptions {
     pub(crate) shells: Shells,
 }
 
-/// What admission read from the file for the planner.
+/// Log data validated for the recovery planner.
 pub(crate) struct Admitted {
-    /// What each dispatched, unanswered call is told.
+    /// Recovery evidence for dispatched calls that have no answer.
     evidence: BTreeMap<AgentId, String>,
     /// The pending copy of the submitted seed at each root it addresses.
     reserved: BTreeMap<AgentId, PostId>,
@@ -357,7 +356,7 @@ pub(crate) fn admit(
 /// Each booking due at the resume time, with its successor if it recurs.
 pub(crate) type Due = Vec<(String, Option<u64>)>;
 
-/// What preflight found of one open agent.
+/// The preflight result for one open agent.
 pub(crate) enum Outcome {
     Ready {
         selected: Box<Selected>,

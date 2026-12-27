@@ -254,21 +254,21 @@ impl Scratch {
     }
 }
 
-/// What a place keeps of one run: the scratch that its engines share, and a mark for each engine,
-/// locked while its keeper lives. Every keeper of the run shares `lock`.
+/// A run's shared scratch and engine marks at a place.
+/// Each keeper shares `lock` and locks its own mark.
 #[cfg(target_os = "linux")]
-pub(crate) struct Ground {
+pub(crate) struct SharedScratch {
     root: OwnDir,
     dir: OwnDir,
     lock: File,
 }
 
 #[cfg(target_os = "linux")]
-impl Ground {
-    /// Ground without a keeper for so long is swept, and its marks prove nothing any more.
+impl SharedScratch {
+    /// Scratch and marks expire after this long without a keeper.
     const STALE: Duration = Duration::from_hours(30 * 24);
 
-    /// The ground of `run`, made if there is none.
+    /// Open or create the shared scratch for `run`.
     pub(crate) fn enter(run: &str) -> io::Result<Self> {
         let root = cache(super::EXARCH)?.make_dir("places")?;
         let _namespace = lock_namespace(&root)?;
@@ -286,13 +286,13 @@ impl Ground {
         let lock = root.open_write(&lock_name(&item))?;
         // Whoever takes it alone holds the namespace too.
         lock.try_lock_shared()?;
-        let ground = Self {
+        let shared_scratch = Self {
             dir: root.make_dir(&item)?,
             root,
             lock,
         };
-        ground.touch();
-        Ok(ground)
+        shared_scratch.touch();
+        Ok(shared_scratch)
     }
 
     /// The run's scratch, made if there is none, and whether this call made it.
@@ -319,7 +319,7 @@ impl Ground {
         Ok(self.dir.open_update(id)?)
     }
 
-    /// Note that the ground was used now.
+    /// Record the latest use of the shared scratch.
     pub(crate) fn touch(&self) {
         let _ = self.lock.set_modified(std::time::SystemTime::now());
     }

@@ -8,7 +8,7 @@ use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
 use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
-use crate::agent::{Agent, Body, EngineState, Ground, gauge, nudge};
+use crate::agent::{Agent, Body, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::Idle;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
@@ -46,8 +46,8 @@ pub struct LaunchConfig {
     pub run_dir: OwnDir,
     pub returns: bool,
     /// `None` where the folders cannot be changed.
-    pub ground: Option<Mutex<Box<dyn Ground>>>,
-    /// What the log is to say of the sandbox; `None` where nothing says it.
+    pub folder_host: Option<Mutex<Box<dyn FolderHost>>>,
+    /// The sandbox description to record, if any.
     pub sandbox: Option<Sandbox>,
     pub agent_idle: Idle,
     pub tools: Toolset,
@@ -69,7 +69,7 @@ impl LaunchConfig {
             stop: None,
             run_dir: run_dir.clone(),
             returns: false,
-            ground: None,
+            folder_host: None,
             sandbox: None,
             agent_idle: Idle::After(crate::agent::fleet::AGENT_IDLE),
             tools: Toolset::default(),
@@ -84,7 +84,7 @@ impl LaunchConfig {
     }
 }
 
-/// What makes a fleet's engines, and the session that each begins with.
+/// The engine factory and initial session for a fleet.
 #[derive(Clone)]
 pub struct LaunchEngine {
     pub(crate) factory: Arc<dyn Factory>,

@@ -9,14 +9,14 @@
     all(target_os = "linux", not(target_env = "musl"), feature = "linux-gui")
 ))]
 fn main() {
-    exarch::main(&synod::PRODUCT.house);
+    exarch::main(&synod::DESKTOP_APP.product);
     #[expect(
         clippy::disallowed_methods,
         clippy::disallowed_macros,
         reason = "Tauri's codegen: its expansion exits the process, and prints, when building the context panics; `site!` wraps calls, not a macro invocation"
     )]
     let context = tauri::generate_context!();
-    desktop::run(&synod::PRODUCT, context);
+    desktop::run(&synod::DESKTOP_APP, context);
 }
 
 #[cfg(not(any(
@@ -25,6 +25,6 @@ fn main() {
     all(target_os = "linux", not(target_env = "musl"), feature = "linux-gui")
 )))]
 fn main() -> std::process::ExitCode {
-    exarch::main(&synod::PRODUCT.house);
-    desktop::run_unavailable(&synod::PRODUCT)
+    exarch::main(&synod::DESKTOP_APP.product);
+    desktop::run_unavailable(&synod::DESKTOP_APP)
 }

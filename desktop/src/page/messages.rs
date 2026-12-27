@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
 
-use crate::product::{Product, RuntimeMode, StartOptions};
+use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, Selected, Via};
 use exarch::runs;
@@ -437,7 +437,7 @@ impl From<AgentState> for AgentStateDto {
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum DesktopEvent {
-    /// What the user said, drawn where the trunk took it up; `turn` is the one a prompt opened.
+    /// A user message shown when the root took it up. A prompt may open `turn`.
     Human {
         text: String,
         #[ts(type = "number | null")]
@@ -491,7 +491,7 @@ pub(crate) enum DesktopEvent {
     Usage {
         input: u64,
         output: u64,
-        /// What the turn cost; `None` on a plan, and where no price is known.
+        /// The turn cost, if priced and not covered by a plan.
         dollars: Option<f64>,
     },
     /// Invalidates the cumulative account and explains the failure.
@@ -569,7 +569,7 @@ pub(crate) enum ConversationUpdate {
     },
     /// Every folder this conversation has shared, in the order shared; replaces the last list.
     Folders {
-        tenures: Vec<TenureDto>,
+        folders: Vec<SharedFolderDto>,
     },
     /// The outcome of the change the window numbered `request`, after the `Folders` it made;
     /// `None` for one that this window did not ask for: another window's, or a folder the
@@ -608,7 +608,7 @@ pub(crate) struct ConversationRow {
     pub(crate) open: bool,
     /// Why it cannot be opened.
     pub(crate) unfit: Option<String>,
-    /// What to open it with.
+    /// The options for reopening the conversation.
     pub(crate) options: StartOptions,
 }
 
@@ -639,7 +639,7 @@ impl From<runs::Entry> for ConversationRow {
 #[derive(Clone, Debug, serde::Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct ChosenFolder {
-    /// As `PickedFolder` or `TenureDto` gave it.
+    /// As `PickedFolder` or `SharedFolderDto` gave it.
     pub(crate) path: String,
     pub(crate) read_only: bool,
 }
@@ -647,7 +647,7 @@ pub(crate) struct ChosenFolder {
 /// One sharing of a folder, from its addition to its withdrawal; never reused in a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct TenureId(#[ts(type = "number")] usize);
+pub(crate) struct SharedFolderId(#[ts(type = "number")] usize);
 
 /// The largest integer a JavaScript number holds exactly.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -678,7 +678,7 @@ impl<'de> serde::Deserialize<'de> for RequestId {
     }
 }
 
-/// What a human asked of the shared folders; the agent has no way to ask.
+/// A human request to change the shared folders; agents cannot make these requests.
 #[derive(Clone, Debug, serde::Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "change", rename_all = "snake_case")]
@@ -687,7 +687,7 @@ pub(crate) enum FolderChange {
         folder: ChosenFolder,
     },
     Withdraw {
-        tenure: TenureId,
+        folder: SharedFolderId,
         survivors: Survivors,
     },
 }
@@ -697,12 +697,12 @@ impl FolderChange {
     pub(crate) fn folder<'a>(&'a self, brief: &'a Brief) -> Option<&'a str> {
         match self {
             Self::Add { folder } => Some(&folder.path),
-            Self::Withdraw { tenure, .. } => brief.folders.get(tenure.0).map(|f| &*f.folder),
+            Self::Withdraw { folder, .. } => brief.folders.get(folder.0).map(|f| &*f.folder),
         }
     }
 }
 
-/// What withdrawing a folder does to the commands the assistant left running.
+/// How a withdrawal handles the assistant's running commands.
 #[derive(Clone, Copy, Debug, serde::Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(rename_all = "snake_case")]
@@ -720,8 +720,8 @@ impl From<FolderChange> for exarch::record::FolderChange {
                 folder: folder.path,
                 read_only: folder.read_only,
             },
-            FolderChange::Withdraw { tenure, survivors } => Self::Withdraw {
-                folder: tenure.0,
+            FolderChange::Withdraw { folder, survivors } => Self::Withdraw {
+                folder: folder.0,
                 survivors: match survivors {
                     Survivors::Spare => exarch::record::Survivors::Spare,
                     Survivors::Stop => exarch::record::Survivors::Stop,
@@ -733,8 +733,8 @@ impl From<FolderChange> for exarch::record::FolderChange {
 
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct TenureDto {
-    pub(crate) id: TenureId,
+pub(crate) struct SharedFolderDto {
+    pub(crate) id: SharedFolderId,
     /// The folder's name to the assistant (e.g. `/work/<name>` in VM mode).
     pub(crate) name: String,
     /// The host folder as the user knows it.
@@ -746,11 +746,11 @@ pub(crate) struct TenureDto {
     pub(crate) withdrawn: Option<Withdrawal>,
 }
 
-pub(crate) fn tenures(brief: &Brief, runtime: RuntimeMode) -> Vec<TenureDto> {
+pub(crate) fn shared_folders(brief: &Brief, runtime: RuntimeMode) -> Vec<SharedFolderDto> {
     let stopped = matches!(&brief.outcome, Some(Outcome::Ended { unseen: None, .. }));
     (brief.folders.iter().enumerate())
-        .map(|(at, folder)| TenureDto {
-            id: TenureId(at),
+        .map(|(at, folder)| SharedFolderDto {
+            id: SharedFolderId(at),
             name: folder.name.clone(),
             label: folder.folder.clone(),
             path: folder.folder.clone(),
@@ -761,7 +761,7 @@ pub(crate) fn tenures(brief: &Brief, runtime: RuntimeMode) -> Vec<TenureDto> {
         .collect()
 }
 
-/// What a withdrawal proves; `say` never claims more.
+/// The evidence for a withdrawal and how it is displayed.
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "proof", rename_all = "snake_case")]
@@ -812,11 +812,11 @@ impl Withdrawal {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum FolderOutcome {
     Added {
-        tenure: TenureId,
+        folder: SharedFolderId,
     },
-    /// Its `TenureDto` says what the withdrawal proves.
+    /// Its `SharedFolderDto` says what the withdrawal proves.
     Withdrawn {
-        tenure: TenureId,
+        folder: SharedFolderId,
     },
     /// Nothing changed.
     Refused {
@@ -825,7 +825,7 @@ pub(crate) enum FolderOutcome {
     /// Commands the assistant left running may hold the folder; nothing changed. Withdrawing
     /// again with `stop` stops every one of them, not only those named.
     Busy {
-        tenure: TenureId,
+        folder: SharedFolderId,
         message: String,
     },
     /// The change could not be confirmed, so the machine was ended, and the conversation with it.
@@ -840,54 +840,54 @@ impl FolderOutcome {
     pub(crate) fn of(
         outcome: &Outcome,
         brief: &Brief,
-        product: &Product,
+        desktop: &DesktopApp,
         runtime: RuntimeMode,
     ) -> Self {
         match outcome {
             Outcome::Shared(at) => Self::Added {
-                tenure: TenureId(*at),
+                folder: SharedFolderId(*at),
             },
             Outcome::Withdrawn(at) => Self::Withdrawn {
-                tenure: TenureId(*at),
+                folder: SharedFolderId(*at),
             },
             Outcome::Refused(why) => Self::Refused {
                 message: why.clone(),
             },
             Outcome::Busy { folder, by } => {
                 let name = brief.folders.get(*folder).map_or("", |folder| &folder.name);
-                Self::busy(TenureId(*folder), name, by, product, runtime)
+                Self::busy(SharedFolderId(*folder), name, by, desktop, runtime)
             }
             Outcome::Ended {
                 why,
                 unseen,
                 adding,
-            } => Self::ended(why, unseen.as_deref(), adding.as_deref(), product, runtime),
+            } => Self::ended(why, unseen.as_deref(), adding.as_deref(), desktop, runtime),
         }
     }
 
     /// `survivors`, from the guest, lists the commands left running and what each holds.
     fn busy(
-        tenure: TenureId,
+        folder: SharedFolderId,
         name: &str,
         survivors: &str,
-        product: &Product,
+        desktop: &DesktopApp,
         runtime: RuntimeMode,
     ) -> Self {
-        let (noun, product_name) = (runtime.noun(), product.house.name);
+        let (noun, product_name) = (runtime.noun(), desktop.product.name);
         let message = format!(
             "\u{201c}{name}\u{201d} is in use, and any of the commands running in {noun} may hold it: {survivors}. To stop sharing it, {product_name} must stop every command running in {noun}, not only these. Nothing has changed, and nothing will until you confirm."
         );
-        Self::Busy { tenure, message }
+        Self::Busy { folder, message }
     }
 
     fn ended(
         why: &str,
         unseen: Option<&str>,
         adding: Option<&str>,
-        product: &Product,
+        desktop: &DesktopApp,
         runtime: RuntimeMode,
     ) -> Self {
-        let product_name = product.house.name;
+        let product_name = desktop.product.name;
         let adding =
             adding.map_or_default(|label| format!(", including `{label}`, which it was adding"));
         let noun = runtime.noun();
@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn a_row_is_opened_with_what_it_had() {
-        let folder = exarch::record::SharedFolder {
+        let folder = exarch::record::RecordedFolder {
             name: "letters".into(),
             folder: "/home/letters".into(),
             read_only: true,

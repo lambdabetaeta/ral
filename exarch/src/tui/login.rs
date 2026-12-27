@@ -145,7 +145,7 @@ impl LoginOverlay {
     }
 }
 
-/// What a key press resolved to. No cancel variant: [`Input`] resolves the
+/// The action selected by a key press. [`Input`] handles the
 /// cancel chord before a key ever reaches [`LoginOverlay::key`].
 pub(super) enum LoginAction {
     None,
@@ -544,7 +544,7 @@ pub(super) fn input(
                         let result = result.and_then(|(login, replaced)| {
                             // At once, since this window's own reading may hang.
                             drop(jobs.send(Box::new(|app, _| app.window.accounts(None))));
-                            let unread = crate::house::HOUSE.reread(&store);
+                            let unread = crate::product::EXARCH_PRODUCT.reread(&store);
                             Ok((provider::named(&store, &login)?, replaced, unread))
                         });
                         let _ = jobs.send(Box::new(move |app, ctx| {

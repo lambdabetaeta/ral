@@ -1,4 +1,4 @@
-//! What a line holds reads back as it was written, or is refused where it is wrong.
+//! Log lines round-trip if valid and are rejected otherwise.
 
 use super::super::PhysicalLine;
 use super::*;
@@ -141,7 +141,7 @@ fn an_empty_field_is_not_written() {
     let lasting = line_of(
         LocalControl::Briefed(Brief {
             brief: "b".into(),
-            folders: vec![shared_folder(None)],
+            folders: vec![recorded_folder(None)],
             outcome: None,
             profile: None,
         })
@@ -342,8 +342,8 @@ fn local_rows() -> Vec<LocalRow> {
     all
 }
 
-fn shared_folder(withdrawn: Option<Proof>) -> SharedFolder {
-    SharedFolder {
+fn recorded_folder(withdrawn: Option<Proof>) -> RecordedFolder {
+    RecordedFolder {
         name: "f".into(),
         folder: "/f".into(),
         read_only: true,
@@ -361,10 +361,10 @@ fn briefs() -> [Brief; 8] {
     let proofs = [Proof::Gone, Proof::Vacated, Proof::Readable].map(Some);
     [
         (
-            proofs.map(shared_folder).to_vec(),
+            proofs.map(recorded_folder).to_vec(),
             Some(FolderOutcome::Withdrawn(0)),
         ),
-        (vec![shared_folder(None)], None),
+        (vec![recorded_folder(None)], None),
         (Vec::new(), Some(FolderOutcome::Shared(0))),
         (Vec::new(), Some(FolderOutcome::Refused("r".into()))),
         (

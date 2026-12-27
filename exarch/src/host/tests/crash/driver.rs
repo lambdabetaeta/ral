@@ -396,7 +396,7 @@ fn found(run: &OwnDir, action: Action) -> Launch {
             ..config(run)
         },
         Action::Withdraw => LaunchConfig {
-            ground: testkit::plain_ground().0,
+            folder_host: testkit::plain_folder_host().0,
             ..config(run)
         },
         _ => config(run),

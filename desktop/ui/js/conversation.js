@@ -42,7 +42,7 @@ import { hold, inHand, refreshList } from "./conversations.js";
 /** @typedef {import("./bindings/ConversationRow.ts").ConversationRow} ConversationRow */
 /** @typedef {import("./bindings/Opening.ts").Opening} Opening */
 /** @typedef {import("./bindings/StartOptions.ts").StartOptions} StartOptions */
-/** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
+/** @typedef {import("./bindings/SharedFolderDto.ts").SharedFolderDto} SharedFolderDto */
 /** @typedef {import("./bindings/FolderChange.ts").FolderChange} FolderChange */
 /** @typedef {import("./bindings/FolderOutcome.ts").FolderOutcome} FolderOutcome */
 /** @typedef {import("./folders.js").Pending} Pending */
@@ -53,7 +53,7 @@ import { hold, inHand, refreshList } from "./conversations.js";
 /** The folders the draft shares, as chosen; its session starts with them. */
 /** @type {Drafted[]} */
 let draft = [];
-/** What the pickers stand on: the draft's own choice, then the model in force. */
+/** The model selected for the draft or the active conversation. */
 /** @type {Choice | null} */
 let choice = null;
 // `enterDraft` sets it before the conversation screen shows.
@@ -66,8 +66,8 @@ let remembered = null;
 let choseModel = false;
 // Numbers the questions, so that only the latest one's answer is taken.
 let recalls = 0;
-/** @type {TenureDto[]} */
-let tenures = [];
+/** @type {SharedFolderDto[]} */
+let sharedFolders = [];
 /** Changes sent and not answered. */
 /** @type {Pending[]} */
 let pending = [];
@@ -76,7 +76,7 @@ let requests = 0;
 /** The attempt a new draft left, which the shell holds until the next one starts: its failures are still told. */
 /** @type {string | null} */
 let left = null;
-/** What stands in the message box of each conversation that is not in hand, by its run; the draft's by "". */
+/** Unsent text for each inactive conversation, keyed by run. The draft uses the empty key. */
 /** @type {Map<string, string>} */
 const boxes = new Map();
 /** Which conversation an attempt is on. @type {Map<string, string>} */
@@ -119,7 +119,7 @@ function busy() {
   return (assistant.phase === "accepted" || assistant.phase === "ready") && assistant.job !== null;
 }
 
-/** What a draft would start with. */
+/** The model the draft would use if started now. */
 const draftChoice = () => resolve(getModelMenu(), rememberedOr(getModelMenu(), remembered, choice));
 
 /** Asks what was last chosen where the draft's session would run. */
@@ -169,7 +169,7 @@ export function enterDraft(options, folders, picked) {
 /** Leaves the conversation for a draft; what its ending reports afterwards stays shown. */
 function clearConversation() {
   hold(null);
-  tenures = [];
+  sharedFolders = [];
   pending = [];
   choseModel = false;
   setStatus("");
@@ -228,7 +228,7 @@ export function newConversation() {
     if (screens.conversation.classList.contains("active")) $("message").focus();
     return;
   }
-  const folders = tenures.length === 0 ? draft : [];
+  const folders = sharedFolders.length === 0 ? draft : [];
   left = assistant.attempt;
   swapBox(null);
   clearConversation();
@@ -299,7 +299,7 @@ async function requestRewind(turn) {
   await heed(attempt, rewind(attempt, turn));
 }
 
-/** What comes of a command is news; only its failure is told here.
+/** Updates report command outcomes. This handler reports only submission failures.
  * @param {string} attempt @param {Promise<void>} sent */
 async function heed(attempt, sent) {
   try {
@@ -435,7 +435,7 @@ onConversationEvent(({ attempt, update }) => {
       }
       break;
     case "folders":
-      tenures = update.tenures;
+      sharedFolders = update.folders;
       renderFolders();
       break;
     case "folder_changed": {
@@ -465,7 +465,7 @@ function answered(outcome) {
   switch (outcome.outcome) {
     case "added":
     case "withdrawn": {
-      const said = notice(outcome, tenures);
+      const said = notice(outcome, sharedFolders);
       if (said) addNotice(said);
       break;
     }
@@ -473,8 +473,8 @@ function answered(outcome) {
       addSystemMessage(outcome.message);
       break;
     case "busy":
-      // The tenures published just before name it.
-      confirmStopping(/** @type {TenureDto} */ (tenures.find((t) => t.id === outcome.tenure)), outcome.message);
+      // The preceding folder list contains it.
+      confirmStopping(/** @type {SharedFolderDto} */ (sharedFolders.find((t) => t.id === outcome.folder)), outcome.message);
       break;
     case "ended":
       showEnding(outcome);
@@ -488,21 +488,21 @@ function answered(outcome) {
 }
 
 /** The shell's message names the survivors and says that every one of them will be stopped.
- * @param {TenureDto} tenure @param {string} message */
-async function confirmStopping(tenure, message) {
+ * @param {SharedFolderDto} folder @param {string} message */
+async function confirmStopping(folder, message) {
   const attempt = assistant.attempt;
   const stop = await confirmDialog(message, {
-    title: `Stop sharing “${tenure.name}”?`,
+    title: `Stop sharing “${folder.name}”?`,
     kind: "warning",
     okLabel: "Stop every command",
     cancelLabel: "Keep sharing",
   });
-  if (stop && assistant.attempt === attempt && canCompose()) withdrawFolder(tenure, "stop");
+  if (stop && assistant.attempt === attempt && canCompose()) withdrawFolder(folder, "stop");
 }
 
-/** @param {TenureDto} tenure @param {import("./bindings/Survivors.ts").Survivors} survivors */
-const withdrawFolder = (tenure, survivors) =>
-  request({ change: "withdraw", tenure: tenure.id, survivors }, tenure.label);
+/** @param {SharedFolderDto} folder @param {import("./bindings/Survivors.ts").Survivors} survivors */
+const withdrawFolder = (folder, survivors) =>
+  request({ change: "withdraw", folder: folder.id, survivors }, folder.label);
 
 /** @param {FolderChange} change @param {string} label */
 async function request(change, label) {
@@ -564,7 +564,7 @@ function showEnding(ending) {
 function renderFolders() {
   // Once the attempt ends, no change is in flight: those still pending will never be answered.
   const inFlight = assistant.phase === "ended" ? [] : pending;
-  $("convo-chips").replaceChildren(...chips(tenures, inFlight, draft).map(renderChip));
+  $("convo-chips").replaceChildren(...chips(sharedFolders, inFlight, draft).map(renderChip));
   $("add-folder").hidden = !canCompose();
 }
 
@@ -573,7 +573,7 @@ const leaf = (label) => label.replace(/\/+$/, "").split("/").pop() || label;
 /** @param {Chip} chip */
 function renderChip(chip) {
   const el = document.createElement("span");
-  const locked = chip.kind === "shared" || chip.kind === "reachable" ? chip.tenure.read_only
+  const locked = chip.kind === "shared" || chip.kind === "reachable" ? chip.folder.read_only
     : chip.kind === "chosen" ? confined(chip.folder)
     : chip.read_only;
   const name = document.createElement("span");
@@ -597,16 +597,16 @@ function renderChip(chip) {
   const note = said === null ? [] : [span("chip-note", said)];
   if (chip.kind === "reachable") {
     el.className = "chip reachable";
-    name.textContent = chip.tenure.name;
+    name.textContent = chip.folder.name;
     el.append(...note);
-    el.title = chip.tenure.label + (locked ? "\nRead-only" : "") + "\n" + chip.say;
+    el.title = chip.folder.label + (locked ? "\nRead-only" : "") + "\n" + chip.say;
     return el;
   }
-  const { tenure, leaving } = chip;
+  const { folder, leaving } = chip;
   el.className = "chip" + (leaving ? " pending" : "");
-  name.textContent = tenure.name;
-  el.title = tenure.label + (locked ? "\nRead-only" : "") + (leaving ? "\nStopping sharing…" : "");
-  el.append(...note, stopButton("Stop sharing", tenure.name, () => withdrawFolder(tenure, "spare"), leaving || !canCompose()));
+  name.textContent = folder.name;
+  el.title = folder.label + (locked ? "\nRead-only" : "") + (leaving ? "\nStopping sharing…" : "");
+  el.append(...note, stopButton("Stop sharing", folder.name, () => withdrawFolder(folder, "spare"), leaving || !canCompose()));
   return el;
 }
 

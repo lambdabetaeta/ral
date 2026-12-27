@@ -1,17 +1,17 @@
 //! Exarch's desktop product: coding workspaces on the host or in a VM, under a capability profile.
 
-use desktop::Product;
-use exarch::house::{HOUSE, House};
+use desktop::DesktopApp;
 use exarch::policy::Profile;
+use exarch::product::{EXARCH_PRODUCT, Product};
 use exarch::provider::identity::Login;
 
-pub const PRODUCT: Product = Product {
-    house: House {
+pub const DESKTOP_APP: DesktopApp = DesktopApp {
+    product: Product {
         workspace: Some(|profile, folders, scratch| {
             exarch::policy::for_workspace(profile, folders, scratch).map_err(|e| e.to_string())
         }),
         prompt: |_, own| own().map(naming_files),
-        ..HOUSE
+        ..EXARCH_PRODUCT
     },
     tagline: "Coding workspace agent over local or isolated VM folders.",
     live_pages: false,
@@ -42,22 +42,25 @@ mod tests {
 
     #[test]
     fn every_profile_builds_its_ceiling_policy_and_stack() {
-        let house = &PRODUCT.house;
+        let product = &DESKTOP_APP.product;
         let tmp = tempfile::tempdir().expect("workshop");
         let repo = tmp.path().join("repo");
         std::fs::create_dir(&repo).expect("repo");
         let scratch = Scratch::for_test(EXARCH, "exarch-gui-profiles").expect("scratch");
         let runtime_floor = ral_core::test_helper::core_runtime();
 
-        for &id in PRODUCT.profiles {
-            assert!((house.vm_ceiling)(id).is_ok(), "vm_ceiling failed for {id}");
-            let net = (house.net_policy)(id).expect("net_policy succeeds");
+        for &id in DESKTOP_APP.profiles {
+            assert!(
+                (product.vm_ceiling)(id).is_ok(),
+                "vm_ceiling failed for {id}"
+            );
+            let net = (product.net_policy)(id).expect("net_policy succeeds");
             if id == Profile::Confined {
                 assert!(net.hosts.is_empty());
                 assert!(!net.search);
             }
 
-            let workspace = house.workspace.expect("an app's");
+            let workspace = product.workspace.expect("an app's");
             let (grants, cwd) =
                 workspace(id, &[(repo.clone(), false)], &scratch).expect("workspace succeeds");
             assert_eq!(cwd.as_path(), repo);
@@ -82,7 +85,7 @@ mod tests {
                 "{id} write expectation mismatch"
             );
         }
-        let prompt = (house.prompt)(None, &|| Ok("exarch's own".into())).unwrap();
+        let prompt = (product.prompt)(None, &|| Ok("exarch's own".into())).unwrap();
         assert!(prompt.starts_with("exarch's own") && prompt.contains(NAME_FILES));
     }
 }

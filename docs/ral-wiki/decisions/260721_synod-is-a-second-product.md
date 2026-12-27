@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261125_hot-shared-folders]
 verified_at_commit: eee541e35
 verified_at_date: 2026-12-27
-anchors: [PRODUCT, Product, House, Scratch, SYNOD, Guest, boot_media, secure_host_stack]
+anchors: [DESKTOP_APP, DesktopApp, Product, Scratch, SYNOD, Guest, boot_media, secure_host_stack]
 ---
 
 # Synod is a second product over exarch-as-a-library
@@ -28,7 +28,7 @@ Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reu
 
 Synod owns its grant (a fixed ceiling over the guest's `/work` and scratch, each shared folder admitted on the host), its persona and toolbox, and its prompt assembly. It owns no turn loop, no provider code and no renderer.
 
-The window is the `desktop` crate, which synod shares with `exarch-gui`: a product is a value of plain data handed to that shell ([[map/desktop|desktop]]), and in it a `House` of data and functions, by which exarch founds its exarchates ([[map/exarch|exarch]]). The two products stay distinct thin crates with their own persona, editing scheme, profiles and policy. The crate graph is [[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]].
+The window is the `desktop` crate, which synod shares with `exarch-gui`: a `DesktopApp` configures that shell ([[map/desktop|desktop]]) and carries the `Product` that exarch uses to start its runs ([[map/exarch|exarch]]). The two products stay distinct thin crates with their own persona, editing scheme, profiles and policy. The crate graph is [[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]].
 
 ## Rejected
 
@@ -42,8 +42,8 @@ The window is the `desktop` crate, which synod shares with `exarch-gui`: a produ
 
 ## Where
 
-- `synod/src/lib.rs`: `PRODUCT`; `synod/src/main.rs`: `exarch::main`, then `desktop::run`.
-- `desktop/src/product.rs`: `Product`; `desktop/src/lib.rs`: `run`.
+- `synod/src/lib.rs`: `DESKTOP_APP`; `synod/src/main.rs`: `exarch::main`, then `desktop::run`.
+- `desktop/src/desktop_app.rs`: `DesktopApp`; `desktop/src/lib.rs`: `run`.
 - `exarch/src/app.rs`: `Scratch`, `SYNOD`; `exarch/src/prompt.rs`: `RAL_REFERENCE`, `EDIT_REPLACE`; `exarch/src/policy.rs`: `secure_host_stack`; `exarch/src/net_policy.rs`: `load`; `exarch/src/window.rs`: `begin`, `Opening`, `Window`.
-- `exarch/src/house.rs`: `House`; `exarch/src/vm.rs`: `Guest`, `boot_media`, `available`, `Folder::admit`.
+- `exarch/src/product.rs`: `Product`; `exarch/src/vm.rs`: `Guest`, `boot_media`, `available`, `Folder::admit`.
 - Map: [[map/synod|synod]].

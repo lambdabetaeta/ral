@@ -2,16 +2,16 @@ mod admission;
 pub mod grant;
 pub mod prompt;
 
-use desktop::Product;
-use exarch::house::House;
+use desktop::DesktopApp;
+use exarch::product::Product;
 use exarch::provider::identity::Login;
 use std::time::Duration;
 use vm_manager::RootfsFlavor;
 
 const NAME: &str = "Synod";
 
-pub const PRODUCT: Product = Product {
-    house: House {
+pub const DESKTOP_APP: DesktopApp = DesktopApp {
+    product: Product {
         name: NAME,
         app: exarch::app::SYNOD,
         config_file: "providers.ral",

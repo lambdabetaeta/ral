@@ -4,7 +4,7 @@ mod scratch;
 mod slug;
 
 #[cfg(target_os = "linux")]
-pub(crate) use scratch::Ground;
+pub(crate) use scratch::SharedScratch;
 pub(crate) use scratch::{BINDING, CheckedScratch, random_stem, sweep_dead, valid_stem};
 pub use scratch::{SCRATCH_VAR, Scratch};
 pub(crate) use slug::project_slug;
@@ -23,11 +23,11 @@ pub(crate) const WINDOWS: &str = "windows";
 
 /// The one published record of a run.
 pub const RECORD: &str = "record.jsonl";
-/// What the engines' links and consoles said, in a run's folder.
+/// Log of engine links and consoles in the run directory.
 pub(crate) const ENGINE_LOG: &str = "engine.log";
-/// What fd 2 is redirected to: in a run's folder, or an attached window's cache.
+/// Stderr log in the run directory or attached window's cache.
 pub(crate) const STDERR_LOG: &str = "stderr.log";
-/// What a served exarchate's stdout goes to: a guest's console.
+/// Console log for a served exarchate's stdout.
 pub(crate) const STDOUT_LOG: &str = "stdout.log";
 
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
@@ -133,7 +133,7 @@ impl App {
         }
     }
 
-    /// Where the sockets are that windows reach this application's runs by.
+    /// Directory of the application's run sockets.
     pub(crate) fn windows_dir(self) -> Option<PathBuf> {
         self.xdg_dir(XdgKind::State)
             .map(|state| state.join(WINDOWS))

@@ -2,12 +2,12 @@
 status: active
 verified_at_commit: 044fc1dd4
 verified_at_date: 2026-12-26
-anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Tenure, Withdrawal, Proof]
+anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, SharedFolder, Withdrawal, Proof]
 ---
 
 # Folders are shared and withdrawn while the machine runs
 
-**The machine boots with no folder; every folder, the first included, is mounted and withdrawn while it runs, a withdrawal is certified by a non-lazy guest unmount, and uncertainty ends the machine.** Each sharing is a tenure of its own, and the agent learns of changes through a brief of exarch's own, kept apart from the human's text. One change, step by step: [[internals/a-folder-change|a-folder-change]].
+**The machine boots with no folder; every folder, the first included, is mounted and withdrawn while it runs, a withdrawal is certified by a non-lazy guest unmount, and uncertainty ends the machine.** The agent learns of changes through a brief of exarch's own, kept apart from the human's text. One change, step by step: [[internals/a-folder-change|a-folder-change]].
 
 ## Context
 
@@ -26,7 +26,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
    - The window is bounded: the engines' frozen time is checked against `FROZEN_BUDGET` (10 s), under the engine liveness deadline (25 s), and the host's request deadline (60 s) ends the machine. Liveness is never suspended and no reply is manufactured, so a window that outlasts the liveness deadline reads as the engines' loss.
 4. **Disjoint roots, plain names.** A new root may not equal, contain or lie inside a live root under any spelling. This is load-bearing for authority: no component of a new root's path is then guest-writable when the hypervisor opens it by path, so the guest cannot redirect a share with a symlink ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]). A folder's name is one path component, unique among live folders; device tags never leave the machine layer.
 5. **`/work` is a read-only directory of mountpoints**, made through a root-only writable alias; a write to `/work` itself fails.
-6. **One tenure per sharing.** A *tenure* is one sharing, from addition to withdrawal, and keeps what its withdrawal proved. The host keeps no account of what changed in a folder; the assistant is told to name the files it changed.
+6. **One entry per sharing.** A `SharedFolder` represents one sharing, from addition to withdrawal, and keeps the proof of withdrawal. The host keeps no account of what changed in a folder; the assistant is told to name the files it changed.
 7. **One ordered ingress.** Human messages and folder changes enter one queue; a change waits until the work ahead of it has settled and nobody else works. Stop and recall withdraw messages, never changes.
 8. **The filesystem is the authority; the brief is a courtesy.** Only a human gesture in the window changes folders; no path open to the agent does, and the system prompt names no folder. What is shared is one brief, which the agent is sent whenever its context does not show it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
 9. **Survivors.** A withdrawal blocked by detached commands names them and changes nothing. Withdrawing again with *stop* stops every command in the machine's exec tree, not only those named, and says so first. Engines are never stopped to free a folder.
@@ -50,7 +50,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 ### What a withdrawal claims
 
 - **`Removed`**: the hypervisor removed the device, so nothing in the machine, its kernel included, reaches the folder.
-- **`Vacated`**: no guest process holds the folder and a fresh mount reaches nothing. VZ gives no evidence about handles the guest kernel obtained before the share changed, which matters only to a compromised guest kernel, and the user is told exactly that. A vacated tenure reads as revoked only after an ending whose stop is confirmed; until then its root, and any root inside or around it, cannot be shared again in the session.
+- **`Vacated`**: no guest process holds the folder and a fresh mount reaches nothing. VZ gives no evidence about handles the guest kernel obtained before the share changed, which matters only to a compromised guest kernel, and the user is told exactly that. A vacated share reads as revoked only after an ending whose stop is confirmed; until then its root, and any root inside or around it, cannot be shared again in the session.
 - **An ending** says whether the machine was seen to stop; when it was not, every folder it shared is to be treated as still within reach.
 - **A host withdrawal** has the rebound stack as its only proof: if the stack no longer reads the folder the session cannot reach it, and otherwise (`dangerous`, or a profile grant covering the folder) the withdrawal says so.
 - Never more than is proven: [[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]].
@@ -78,6 +78,6 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `ral-guest/src/folders.rs` (staging, the mark, `Vacated`, certified unmount, holder scan), `maintenance.rs` (freeze, thaw, survivors, `FROZEN_BUDGET`), `init/mounts.rs` (the `ral-mounts` thread), `mount.rs` (`/run/ral`, the alias, `/work`).
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
-- `exarch/src/agent/ground.rs` (`Ground`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `Tenure`, `Mounts`).
-- `exarch/src/ground.rs` (`Shares`, `judge`), `exarch/src/ground/brief.rs` (`brief`); `desktop/src/page/messages.rs` (`Withdrawal`, `RequestId`).
+- `exarch/src/agent/folder_host.rs` (`FolderHost`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `SharedFolder`, `Mounts`).
+- `exarch/src/folders.rs` (`Shares`, `judge`), `exarch/src/folders/brief.rs` (`brief`); `desktop/src/page/messages.rs` (`Withdrawal`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).

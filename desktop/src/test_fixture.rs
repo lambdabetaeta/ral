@@ -1,9 +1,9 @@
-use crate::product::Product;
-use exarch::house::HOUSE;
+use crate::desktop_app::DesktopApp;
+use exarch::product::EXARCH_PRODUCT;
 
 /// A workspace product, as exarch-gui is.
-pub(crate) const WORKSPACE: Product = Product {
-    house: HOUSE,
+pub(crate) const WORKSPACE: DesktopApp = DesktopApp {
+    product: EXARCH_PRODUCT,
     tagline: "",
     live_pages: false,
     mid_session_model_switch: false,

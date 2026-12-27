@@ -1,16 +1,16 @@
 //! Main window creation, origin guard, and Tauri application runner.
 
-use crate::product::Product;
+use crate::desktop_app::DesktopApp;
 use crate::window::{accounts, conversation, highlight, links, live, state};
 use exarch::provider::Holdings;
 use tauri::Manager;
 
-pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>) {
+pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::Wry>) {
     let accounts = state::Accounts::new(
         // Before any thread: this scrubs the keys from the environment.
-        (product.house.wallet())
+        (desktop.product.wallet())
             .and_then(|wallet| wallet.prepare())
-            .map(|store| Holdings::new(store, product.house.app)),
+            .map(|store| Holdings::new(store, desktop.product.app)),
     );
 
     let mut builder = tauri::Builder::default()
@@ -21,18 +21,18 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
                 .open_js_links_on_click(false)
                 .build(),
         )
-        .plugin(navigation_guard(product.live_pages));
+        .plugin(navigation_guard(desktop.live_pages));
 
-    if product.live_pages {
+    if desktop.live_pages {
         builder = builder.register_uri_scheme_protocol(live::SCHEME, live::serve);
     }
 
     builder
-        .manage(product)
+        .manage(desktop)
         .manage(state::Running::default())
         .manage(accounts)
         .manage(state::SignIn::default())
-        .setup(move |app| open_main_window(app.handle(), product.live_pages).map_err(Into::into))
+        .setup(move |app| open_main_window(app.handle(), desktop.live_pages).map_err(Into::into))
         .invoke_handler(tauri::generate_handler![
             accounts::list_accounts,
             accounts::save_key,
@@ -62,7 +62,7 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
             highlight::highlight_ral,
         ])
         .run(context)
-        .unwrap_or_else(|e| panic!("{}'s window could not start: {e}", product.house.name));
+        .unwrap_or_else(|e| panic!("{}'s window could not start: {e}", desktop.product.name));
 }
 
 /// Declared in tauri.conf.json with `create: false`: macOS fixes the webview's

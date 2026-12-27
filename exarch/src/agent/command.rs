@@ -144,7 +144,7 @@ pub(super) fn take_front(
         }
         Command::Folder(change) => {
             // One alone, so that the last to be told of the folders knows what was asked back.
-            if fleet.launch.policy.ground.is_some() && hand.address().id() == FIRST_ID {
+            if fleet.launch.policy.folder_host.is_some() && hand.address().id() == FIRST_ID {
                 return Ok(Some(Decision::Folder(post, change.clone())));
             }
             let why = "folders are shared with a whole exarchate that an app began: nothing \

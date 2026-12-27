@@ -25,8 +25,7 @@ use std::time::Duration;
 /// Why any of the stores did not say what it holds.
 pub type Unread = BTreeSet<String>;
 
-/// Where one product keeps what its accounts screen changes: keys in its
-/// vault, declared endpoints in its declarations file.
+/// A product's account storage: keys in the vault and endpoints in the declarations file.
 #[derive(Clone)]
 pub struct Wallet {
     pub(crate) keychain: Keychain,
@@ -512,7 +511,8 @@ mod tests {
         ral_core::isolated!(
             how_long_exarchates_stay_open_is_written_beside_the_services,
             || alone(|wallet| {
-                let keep = |idle| wallet.keep_open(crate::house::HOUSE.exarchate_idle, idle);
+                let keep =
+                    |idle| wallet.keep_open(crate::product::EXARCH_PRODUCT.exarchate_idle, idle);
                 wallet.add("local", "old", "").unwrap();
                 assert_eq!(keep(None).unwrap(), "7d");
                 assert!(keep(Some("soon")).is_err());

@@ -1,4 +1,4 @@
-//! What a program is, but for its screen.
+//! The settings in which exarch and Synod differ, apart from their interfaces.
 
 use crate::app::{App, EXARCH, Scratch};
 use crate::policy::{Profile, profile_grant};
@@ -22,10 +22,10 @@ use std::time::Duration;
 pub type Workspace =
     fn(Profile, &[(PathBuf, bool)], &Scratch) -> Result<(GrantStack, CwdPath), String>;
 
-/// What writes a system prompt.
+/// A function that writes a system prompt.
 pub type Write<'a> = dyn Fn() -> Result<String, String> + 'a;
 
-pub struct House {
+pub struct Product {
     pub name: &'static str,
     /// Its directories, logs and keychain.
     pub app: App,
@@ -46,15 +46,15 @@ pub struct House {
     /// Else its grants are its own.
     pub takes_base: bool,
     pub vm_ceiling: fn(Profile) -> Result<Grant, String>,
-    /// What a machine may reach.
+    /// The machine's network policy.
     pub net_policy: fn(Profile) -> Result<NetPolicy, String>,
     /// The system prompt, of shells here at the directory given or else in a machine: from exarch's
     /// own, or in its place.
     pub prompt: fn(Option<&CwdPath>, &Write<'_>) -> Result<String, String>,
 }
 
-impl House {
-    /// Where its accounts are kept.
+impl Product {
+    /// Open the product's account store.
     ///
     /// # Errors
     /// The host names no configuration directory.
@@ -69,7 +69,7 @@ impl House {
 }
 
 /// Exarch's own.
-pub const HOUSE: House = House {
+pub const EXARCH_PRODUCT: Product = Product {
     name: "Exarch",
     app: EXARCH,
     config_file: config::CONFIG_FILE,

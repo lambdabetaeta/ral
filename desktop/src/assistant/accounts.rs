@@ -1,7 +1,7 @@
 //! Environment keys outrank saved keys; endpoint declarations contain no keys.
 
+use crate::desktop_app::DesktopApp;
 use crate::page::messages::{Account, AccountList};
-use crate::product::Product;
 use exarch::provider::accounts;
 use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity;
@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 pub(crate) fn list(
     store: &Mutex<CredentialStore>,
-    product: &'static Product,
+    desktop: &'static DesktopApp,
     unread: Unread,
 ) -> AccountList {
     let mut entries = accounts::entries(&store.lock_ignore_poison());
@@ -20,7 +20,7 @@ pub(crate) fn list(
     entries.sort_by_key(|entry| entry.login.is_none());
     AccountList {
         accounts: entries.into_iter().map(Account::from).collect(),
-        vault: Keychain::for_app(product.house.app).vault().to_string(),
+        vault: Keychain::for_app(desktop.product.app).vault().to_string(),
         protocols: identity::protocols()
             .into_iter()
             .map(str::to_string)

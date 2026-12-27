@@ -26,7 +26,7 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 ## Rejected
 
 - **A weak fleet reference in the port.** An upgraded call racing the end would still retain the launch.
-- **Hiding the launch-support modules** (`app`, `card`, `config`, `policy`, `prompt`, `provider`, `record`, `wallet`). The apps give their `House` in terms of these, and draw and choose by them. What constructs a fleet (`host`, `vm`, `config`, a run's lock and its scratch) is hidden.
+- **Hiding the launch-support modules** (`app`, `card`, `config`, `policy`, `prompt`, `provider`, `record`, `wallet`). The apps give their `Product` in terms of these, and draw and choose by them. What constructs a fleet (`host`, `vm`, `config`, a run's lock and its scratch) is hidden.
 
 ## Consequences
 

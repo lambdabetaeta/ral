@@ -6,18 +6,18 @@ covers_paths: [desktop/]
 
 # Map: desktop
 
-**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over the page, assistant and window modules, plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell is a window on one exarchate, in a process of its own ([[design/window|window]]). Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
+**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a `DesktopApp` over the page, assistant and window modules, plus `desktop/ui/`.** Each app passes a `&'static DesktopApp` to `desktop::run`; the shell is a window on one exarchate, in a process of its own ([[design/window|window]]). Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
 
 The layers depend downward only: page messages < assistant < page narration and IPC < window. `test_fixture.rs` holds the `WORKSPACE` product tests run.
 
-## Product
+## Desktop app
 
-- `lib.rs` exports `Product` and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
-- `product.rs`: `Product`: its `House` ([[map/exarch|exarch]]), and what is of the screen: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`; `RuntimeMode` and `StartOptions`.
+- `lib.rs` exports `DesktopApp` and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
+- `desktop_app.rs`: `DesktopApp` holds a `Product` ([[map/exarch|exarch]]) and desktop settings: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`. It also defines `RuntimeMode` and `StartOptions`.
 
 ## Page messages
 
-- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `TenureDto`, `tenures`, `RequestId`, `ConversationRow`.
+- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `SharedFolderDto`, `SharedFolderId`, `shared_folders`, `RequestId`, `ConversationRow`.
 
 ## Assistant
 

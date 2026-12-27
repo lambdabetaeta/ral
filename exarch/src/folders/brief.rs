@@ -1,4 +1,4 @@
-//! What the agent is told of the folders, in a machine and on the host alike.
+//! The folder summary shown to agents on the host or in a machine.
 
 use crate::record::Proof;
 use std::collections::BTreeMap;

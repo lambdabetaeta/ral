@@ -64,10 +64,10 @@ fn root_of(host: &Host) -> AgentAddress {
     host.fleet().log.address(host.children()[0]).unwrap()
 }
 
-/// [`trunk`], its folder changed by [`testkit::plain_ground`].
+/// [`trunk`], its folder changed by [`testkit::plain_folder_host`].
 fn grounded(mut launch: TestLaunch) -> (Agent, mpsc::Receiver<RebindOutcome>) {
-    let (ground, told) = testkit::plain_ground();
-    launch.policy.ground = ground;
+    let (folder_host, told) = testkit::plain_folder_host();
+    launch.policy.folder_host = folder_host;
     launch.policy.returns = false;
     (Agent::for_test_with(launch).unwrap(), told)
 }
@@ -420,9 +420,9 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
 
     let run_dir = scratch.test_sibling("run").unwrap();
     let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
-    let (ground, told) = testkit::test_ground(grants_b.clone(), cwd_b, &updated_system);
+    let (folder_host, told) = testkit::test_folder_host(grants_b.clone(), cwd_b, &updated_system);
     let cfg = LaunchConfig {
-        ground,
+        folder_host,
         tools: crate::provider::Toolset::offered(false),
         ..LaunchConfig::for_test(&run_dir)
     };

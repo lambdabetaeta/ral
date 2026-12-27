@@ -139,7 +139,7 @@ pub enum Memory {
     Mnemon,
 }
 
-/// What an agent is doing — a total state, not a label the next event erases.
+/// The agent's current activity, including idle time.
 ///
 /// Every moment of a session's life is one of these, so a frontend can
 /// always name the one it is in, including the idle one no label ever announced.
@@ -229,7 +229,7 @@ impl Control {
     }
 }
 
-/// What a reader sees happen to an agent's mail, schedules, pins, model and life.
+/// Recorded changes to an agent's mail, schedules, pins, model and life.
 #[derive(Debug, Clone)]
 pub enum Control {
     /// The head of every log and nowhere else.
@@ -278,7 +278,7 @@ pub enum Control {
         key: String,
         card: Option<Card>,
     },
-    /// What the agent is told of its folders, in place of what it was before.
+    /// A replacement folder brief for the agent.
     Briefed(Brief),
     /// `model` is the model in force.
     WindowNarrowed {
@@ -288,7 +288,7 @@ pub enum Control {
     /// The agent's shell is now this engine at a place. Nothing is sent to it before the line is
     /// certified.
     EngineMade(FarEngine),
-    /// What the exarchate's sandbox is made of from here on.
+    /// The new sandbox for the exarchate.
     Sandboxed(Sandbox),
     /// The line is what `window` asked as its `act`th.
     Asked {
@@ -428,7 +428,7 @@ impl fmt::Display for FolderChange {
     }
 }
 
-/// What a change of folders does to the commands that agents left running.
+/// How a folder change handles commands left running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Survivors {
@@ -457,7 +457,7 @@ pub enum ScheduleOrigin {
     ProviderReset,
 }
 
-/// What was said in the conversation and done to it; the `Context` folds it.
+/// Conversation events folded by `Context`.
 #[derive(Debug, Clone)]
 pub enum Transcript {
     /// The system prompt every later request goes out under, until the next.
@@ -506,7 +506,7 @@ pub enum Transcript {
         id: String,
     },
     ToolResult(ToolResult),
-    /// What the call in flight looked at.
+    /// A picture the active call viewed.
     Looked(Picture),
     /// Gists over stretches of turns, taken whole: see
     /// [`context::Stretch`].
@@ -530,8 +530,7 @@ pub enum Voice {
     Human,
     Wakeup,
     Peer,
-    /// What exarch passes on: a child's report, a worker's output, a model's
-    /// own words.
+    /// A report, output or model response passed through by exarch.
     Relay,
 }
 
@@ -575,7 +574,7 @@ impl EnquiryAction {
     }
 }
 
-/// What the view fold draws and the transcript does not say.
+/// Events drawn by the view fold but absent from the transcript.
 ///
 /// Field shapes here are this parcel's own choice: they carry each fact's
 /// "data half" in a form the log can round-trip, never the mark
@@ -599,14 +598,14 @@ pub enum Display {
     HarnessCall {
         verb: EnquiryAction,
         subject: Option<String>,
-        /// What came of it, or what was said; else why it was refused.
+        /// The outcome, reply or reason for refusal.
         outcome: Result<String, String>,
     },
     /// A skill that a script loaded; no act, so no evidence.
     Skill {
         name: String,
     },
-    /// What a call's result told it; the text is in [`Transcript::ToolResult`].
+    /// The call outcome; [`Transcript::ToolResult`] holds the text.
     Verdict {
         call: BlockId,
         verdict: Verdict,
@@ -626,7 +625,7 @@ pub enum Display {
         /// Recorded from a background worker's surface batch.
         deferred: bool,
     },
-    /// What a write or an edit did to one file.
+    /// A change to one file from a write or edit.
     Change {
         change: Change,
         /// Recorded from a background worker's surface batch.
@@ -731,7 +730,7 @@ pub enum Forensic {
     },
 }
 
-/// What a root is staged to do next.
+/// The next action prepared for the root agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
     Continue,
@@ -777,7 +776,7 @@ pub struct LocalPost {
 /// One sharing of a folder, from its beginning on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SharedFolder {
+pub struct RecordedFolder {
     pub name: String,
     /// Its path, as [`ral_core::path::to_text`] gives it.
     pub folder: String,
@@ -786,7 +785,7 @@ pub struct SharedFolder {
     pub withdrawn: Option<Proof>,
 }
 
-/// What is proved of a folder that was taken back.
+/// Evidence about access to a withdrawn folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Proof {
@@ -797,7 +796,7 @@ pub enum Proof {
     Readable,
 }
 
-/// What came of a [`FolderChange`]; a folder is its place in [`Brief::folders`].
+/// The result of a [`FolderChange`], with folders indexed by [`Brief::folders`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FolderOutcome {
@@ -818,13 +817,13 @@ pub enum FolderOutcome {
     },
 }
 
-/// What an agent is told of its folders, with every sharing so far, in order.
+/// The folder brief for an agent, with every sharing in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Brief {
     pub brief: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folders: Vec<SharedFolder>,
+    pub folders: Vec<RecordedFolder>,
     /// Of the change that this line takes; `None` where the exarchate begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<FolderOutcome>,
@@ -898,7 +897,7 @@ pub enum LocalTranscript {
     },
 }
 
-/// What an emitter may write.
+/// Rows an emitter may write.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Authored {
@@ -1037,7 +1036,7 @@ impl From<LocalRow> for Record {
     }
 }
 
-/// What a resumed session picked up: its newest turn and the record's size.
+/// The newest turn and record size when the session resumed.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resumed {
@@ -1100,7 +1099,7 @@ pub enum QuiesceReason {
     Engine(String),
 }
 
-/// What a repair spent of the consecutive-repair budget, as the record keeps it.
+/// Recorded use of the consecutive-repair budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spent {
@@ -1189,8 +1188,7 @@ impl fmt::Display for Sum {
     }
 }
 
-/// Where one record lives: its [`Seq`], and the byte range and [`Sum`] of
-/// its line, so a stale range fails rather than answering with a neighbour.
+/// A record's [`Seq`], byte range and [`Sum`]. The sum detects a stale range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Locus {
@@ -1270,7 +1268,7 @@ impl Commit {
             )
         })
     }
-    /// What the slice's rows spent.
+    /// Total usage recorded in the slice.
     pub(crate) fn usage(&self) -> Usage {
         let mut total = Usage::default();
         for record in &self.0 {
@@ -1361,7 +1359,7 @@ pub(crate) use testkit::read_last_line;
 #[cfg(test)]
 pub(crate) use testkit::{fixture_dir, read_records};
 
-/// What a test of the record needs that touches the host's directories.
+/// Helpers for record tests that access host directories.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {

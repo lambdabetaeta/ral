@@ -24,15 +24,14 @@ mod crash;
 pub(crate) mod enquiry;
 pub mod failure;
 mod file_lock;
-mod founder;
 #[cfg(feature = "vm")]
-pub mod ground;
+pub mod folders;
+mod founder;
 pub(crate) mod headless;
 #[cfg(not(any(test, feature = "test-util")))]
 pub(crate) mod host;
 #[cfg(any(test, feature = "test-util"))]
 pub mod host;
-pub mod house;
 mod kept;
 pub(crate) mod latch;
 pub(crate) mod library;
@@ -41,6 +40,7 @@ pub(crate) mod picture;
 pub(crate) mod place;
 pub mod policy;
 pub(crate) mod port;
+pub mod product;
 pub mod prompt;
 pub mod provider;
 pub mod record;
@@ -67,7 +67,7 @@ use bus::Idle;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use founder::{Founder, Wanted};
 use host::{Host, Stage};
-use house::House;
+use product::Product;
 use provider::credential::CredentialStore;
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
@@ -158,15 +158,15 @@ pub struct SessionInfo<'a> {
     pub at: Option<&'a str>,
 }
 
-/// What an app's `main` calls first: be a re-executed role, or under [`SERVE`] an exarchate of
-/// `house`. Returns only where there is a window to open.
-pub fn main(house: &'static House) {
+/// Dispatch a re-executed role or serve `product` under [`SERVE`].
+/// Returns only when the app should open a window.
+pub fn main(product: &'static Product) {
     exit_if_re_exec_child();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|first| first == SERVE)
     {
-        ral_core::invocation::exit_if_served(Some(run(house)));
+        ral_core::invocation::exit_if_served(Some(run(product)));
     }
     provider::move_credentials();
 }
@@ -174,14 +174,14 @@ pub fn main(house: &'static House) {
 /// How a founder says it, before every other flag.
 const SERVE: &str = "--serve";
 
-/// Do what the command line says, in `house`; the code to exit with, once why it failed is said.
-pub fn run(house: &'static House) -> u8 {
+/// Do what the command line says, in `product`; the code to exit with, once why it failed is said.
+pub fn run(product: &'static Product) -> u8 {
     let matches = cli::Cli::command().get_matches();
     let c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
     // A served one's founder names the program when it prints the failure.
     let served = c.serve;
     provider::move_credentials();
-    let done = dispatch(house, &matches, c);
+    let done = dispatch(product, &matches, c);
     if let Err(why) = &done {
         // A host failure already opens with the name.
         let why = why.strip_prefix("exarch: ").unwrap_or(why);
@@ -193,20 +193,24 @@ pub fn run(house: &'static House) -> u8 {
     done.is_err().into()
 }
 
-fn dispatch(house: &'static House, matches: &ArgMatches, mut c: cli::Cli) -> Result<(), String> {
-    if house.workspace.is_none() && !c.launch.vm && !c.launch.folders.is_empty() {
+fn dispatch(
+    product: &'static Product,
+    matches: &ArgMatches,
+    mut c: cli::Cli,
+) -> Result<(), String> {
+    if product.workspace.is_none() && !c.launch.vm && !c.launch.folders.is_empty() {
         return Err("--folder needs --vm: without a machine the agent works in this folder".into());
     }
-    if !house.takes_base && c.launch.base.is_some() {
+    if !product.takes_base && c.launch.base.is_some() {
         return Err(format!(
             "{} takes no --base: it sets its own permissions",
-            house.name
+            product.name
         ));
     }
-    if house.workspace.is_some() && (c.launch.extend.is_some() || !c.launch.restrict.is_empty()) {
+    if product.workspace.is_some() && (c.launch.extend.is_some() || !c.launch.restrict.is_empty()) {
         return Err(format!(
             "{} takes no --extend and no --restrict",
-            house.name
+            product.name
         ));
     }
     if c.serve {
@@ -257,7 +261,7 @@ fn dispatch(house: &'static House, matches: &ArgMatches, mut c: cli::Cli) -> Res
     }
     if c.detach && !c.serve {
         let words = cli::load_seed(c.prompt, c.launch.file)?;
-        let store = house.wallet()?.swept()?;
+        let store = product.wallet()?.swept()?;
         // One that waits for words is not to outlive a founder who goes before they are heard.
         let mut flags = cli::again(matches, &["prompt", "file"]);
         if words.is_some() {
@@ -268,7 +272,7 @@ fn dispatch(house: &'static House, matches: &ArgMatches, mut c: cli::Cli) -> Res
     if !c.serve && !c.is_headless() {
         return windowed(matches.clone(), c.launch, c.vi);
     }
-    launch(house, c.launch, mode, c.prompt)
+    launch(product, c.launch, mode, c.prompt)
 }
 
 /// Plain `exarch`: a window on an exarchate that it founds or takes up, and on each that he goes
@@ -277,7 +281,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let resume = launch.resume.take();
-    let holdings = Holdings::new(house::HOUSE.wallet()?.prepare()?, app::EXARCH);
+    let holdings = Holdings::new(product::EXARCH_PRODUCT.wallet()?.prepare()?, app::EXARCH);
     let opened = prepare_provider(
         app::EXARCH,
         &launch.on,
@@ -335,7 +339,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
 }
 
 fn launch(
-    house: &'static House,
+    product: &'static Product,
     mut c: cli::Launch,
     mode: Frontend,
     prompt: Option<String>,
@@ -352,18 +356,18 @@ fn launch(
     if setting == Setting::Machine {
         // First, so a host that cannot run a machine refuses before anything is set up.
         #[cfg(feature = "vm")]
-        house.machine()?;
+        product.machine()?;
         #[cfg(not(feature = "vm"))]
         return Err(
             "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
         );
     }
     #[cfg(feature = "vm")]
-    if house.only_in_machine && setting != Setting::Machine && house.machine().is_ok() {
+    if product.only_in_machine && setting != Setting::Machine && product.machine().is_ok() {
         return Err(format!(
             "{name} works only in its own machine, and that machine can run on this computer now, \
              so nothing was started. Quit and reopen {name} to work in the machine.",
-            name = house.name
+            name = product.name
         ));
     }
     #[cfg(not(unix))]
@@ -382,8 +386,8 @@ fn launch(
         })
         .transpose()?;
     // An app's is restored under the profile that it had, and never under a guessed one.
-    if house.workspace.is_some()
-        && house.takes_base
+    if product.workspace.is_some()
+        && product.takes_base
         && c.base.is_none()
         && let Some(resume) = &resume
     {
@@ -396,9 +400,9 @@ fn launch(
         })?;
         c.base = Some(profile.to_string());
     }
-    let wallet = house.wallet()?;
+    let wallet = product.wallet()?;
     let swept = wallet.swept()?;
-    // What the command line leaves open.
+    // Use saved idle limits where the command line does not set them.
     let (agent_idle, exarchate_idle) = wallet.idles()?;
     c.agent_idle = c.agent_idle.or(agent_idle);
     c.exarchate_idle = c.exarchate_idle.or(exarchate_idle);
@@ -406,15 +410,15 @@ fn launch(
     if setting != Setting::Machine {
         boot::face_process_signals(&terminal);
     }
-    let process = Process::take(house, mode, swept)?;
+    let process = Process::take(product, mode, swept)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
     // The log of an app's has none.
-    let had = resume.as_ref().filter(|_| house.workspace.is_none());
+    let had = resume.as_ref().filter(|_| product.workspace.is_none());
     let sandbox = sandbox(&c, cwd, had)?;
     #[cfg(feature = "vm")]
-    if let Some(workspace) = house.workspace
+    if let Some(workspace) = product.workspace
         && setting == Setting::Here
     {
         return run_given(&c, mode, &sandbox, &process, terminal, resume, workspace);
@@ -428,8 +432,8 @@ fn launch(
     }
 }
 
-/// What the launch `c` from the folder `here` is confined by: what the one that it resumes had,
-/// or, where `--base` is typed, what the command line says, in that one's folder.
+/// Reuse the recorded sandbox on resume unless `--base` overrides it.
+/// A resumed launch keeps the recorded working directory.
 fn sandbox(
     c: &cli::Launch,
     here: CwdPath,
@@ -461,38 +465,42 @@ fn sandbox(
     })
 }
 
-/// What a launch takes of its process, once.
+/// Process state acquired once per launch.
 struct Process {
-    house: &'static House,
+    product: &'static Product,
     holdings: Holdings,
-    /// What the process's signals stop, until the run hears them.
+    /// The cancellation scope that receives signals until the run takes over.
     stop: (SessionScope, AmbientForward),
     /// A served one's founder, whose end of the stream cancels `stop`; taken as it is served.
     founder: Cell<Option<FounderStream>>,
 }
 
-/// What a served one hears its founder by, and says to it by.
+/// The served process's input from and output to its founder.
 type FounderStream = (PipeReader, File);
 
 impl Process {
     /// The accounts, and what the project of `folder` runs on.
     fn opened(&self, on: &cli::ModelFlags, folder: &Path, resumed: bool) -> Result<Opened, String> {
-        prepare_provider(self.house.app, on, folder, &self.holdings, resumed)
+        prepare_provider(self.product.app, on, folder, &self.holdings, resumed)
     }
 
     /// Reads the vault, which may hang, only once a signal or the founder's going ends the wait.
-    fn take(house: &'static House, mode: Frontend, swept: CredentialStore) -> Result<Self, String> {
+    fn take(
+        product: &'static Product,
+        mode: Frontend,
+        swept: CredentialStore,
+    ) -> Result<Self, String> {
         let stop = signals::stop();
         let founder = matches!(mode, Frontend::Served { .. })
             .then(|| window::found::aside(stop.0.clone()))
             .transpose()
             .map_err(|why| format!("could not take the founder's stream: {why}"))?;
-        let wallet = house.wallet()?;
+        let wallet = product.wallet()?;
         let store = boot::unless_stopped(&stop.0, move || wallet.read(swept))
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
-            house,
-            holdings: Holdings::new(store, house.app),
+            product,
+            holdings: Holdings::new(store, product.app),
             stop,
             founder: Cell::new(founder),
         })
@@ -538,7 +546,7 @@ fn run_local(
     stage: Option<Stage>,
     mut resume: Option<Resume>,
 ) -> Result<(), String> {
-    let (house, cwd) = (process.house, &sandbox.cwd);
+    let (product, cwd) = (process.product, &sandbox.cwd);
     let kept = (resume.is_some() && c.base.is_none()).then_some(
         "This is the sandbox that it had. To change it, pass --base too, and each --extend and \
          --restrict again.",
@@ -547,8 +555,8 @@ fn run_local(
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some())?;
     // Bound first, so that it goes last.
-    let (_unbegun, run, lock, resumed) = run_of(house.app, resume, cwd.as_path(), mode)?;
-    let scratch = scratch_of(house.app, bound, &run, lock)?;
+    let (_unbegun, run, lock, resumed) = run_of(product.app, resume, cwd.as_path(), mode)?;
+    let scratch = scratch_of(product.app, bound, &run, lock)?;
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
         .map_err(|e| e.with_hints(kept).plain())?;
@@ -592,12 +600,12 @@ fn run_given(
     process: &Process,
     terminal: TerminalState,
     mut resume: Option<Resume>,
-    workspace: house::Workspace,
+    workspace: product::Workspace,
 ) -> Result<(), String> {
-    let house = process.house;
+    let product = process.product;
     let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
-    let (tenures, left) = shares(
-        house,
+    let (folders, left) = shares(
+        product,
         &c.folders,
         &sandbox.cwd,
         profile,
@@ -607,23 +615,23 @@ fn run_given(
     if !left.is_empty() {
         return Err(left.join("\n"));
     }
-    let project = ground::project_of(tenures.first().map(|first| &first.folder)).to_owned();
+    let project = folders::project_of(folders.first().map(|first| &first.folder)).to_owned();
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, &project, resume.is_some())?;
-    let (_unbegun, run, lock, resumed) = run_of(house.app, resume, &project, mode)?;
-    let scratch = scratch_of(house.app, bound, &run, lock)?;
+    let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &project, mode)?;
+    let scratch = scratch_of(product.app, bound, &run, lock)?;
     let floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("this computer cannot run a shell").plain())?;
-    let here = ground::Here {
+    let here = folders::Here {
         workspace,
         scratch: Arc::clone(&scratch),
         baseline: floor.baseline().clone(),
     };
-    let (stack, cwd, system) = here.over(house, profile, &vm::shared_of(&tenures))?;
+    let (stack, cwd, system) = here.grants_for(product, profile, &vm::shared_of(&folders))?;
     let search = !stack.offline() && net_policy::load()?.search;
     let engine = agent::LaunchEngine::home(scratch, cwd, stack, terminal).map_err(|e| e.plain())?;
-    let shares = ground::Shares::new(house, profile, ground::Place::Here(here), tenures);
+    let shares = folders::Shares::new(product, profile, folders::Place::Here(here), folders);
     let launching = Launching {
         info: session_info(c, sandbox, &project, &system),
         c,
@@ -634,12 +642,12 @@ fn run_given(
         search,
         process,
     };
-    let ground: Shared = Mutex::new(Box::new(shares));
-    launching.host(None, resumed, system, Some(ground), |_| Ok(engine))
+    let folder_host: Shared = Mutex::new(Box::new(shares));
+    launching.host(None, resumed, system, Some(folder_host), |_| Ok(engine))
 }
 
 /// The folders of an exarchate, which its agents may be given more of.
-type Shared = Mutex<Box<dyn agent::Ground>>;
+type Shared = Mutex<Box<dyn agent::FolderHost>>;
 
 fn scratch_of(
     app: app::App,
@@ -664,8 +672,10 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
     let machine = Machine::named(at)?;
     let bureau = match machine {
         // Before any thread; a keychain is asked only once a command needs it.
-        Machine::Here(_) => (house::HOUSE.wallet().and_then(|wallet| wallet.swept()))
-            .map(|store| Bureau::Live(Holdings::new(store, app::EXARCH))),
+        Machine::Here(_) => (product::EXARCH_PRODUCT
+            .wallet()
+            .and_then(|wallet| wallet.swept()))
+        .map(|store| Bureau::Live(Holdings::new(store, app::EXARCH))),
         Machine::At { .. } => Err(ELSEWHERE.into()),
     };
     let run = machine.chosen(wanted)?;
@@ -751,8 +761,7 @@ fn restored(seen: &window::Seen) -> &'static str {
     }
 }
 
-/// What is said of the exarchate of the folder `run`, which is over, once whoever resumes it next
-/// finds it free.
+/// Report dissolution and whether the run can resume.
 fn dissolved(run: &str, seen: &window::Seen) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
     if seen.said {
@@ -779,7 +788,7 @@ type Begin<'a> =
     Box<dyn FnOnce(agent::LaunchConfig, String, agent::LaunchEngine) -> io::Result<Begun> + 'a>;
 type Begun = (Host, Vec<(AgentId, PostId)>);
 
-/// What a claimed run is resumed from.
+/// The validated record, admitted state and options for a claimed run.
 type ToResume = (
     recover::ValidatedTree,
     recover::Admitted,
@@ -857,11 +866,11 @@ impl Launching<'_> {
         stage: Option<Stage>,
         resumed: Option<ToResume>,
         system: String,
-        ground: Option<Shared>,
+        folder_host: Option<Shared>,
         reach: impl FnOnce(&Scope) -> Result<agent::LaunchEngine, String>,
     ) -> Result<(), String> {
         let (entered, (host, staged)) = self.begin(stage, resumed, |mut config, begin| {
-            config.ground = ground;
+            config.folder_host = folder_host;
             let engine = reach(&self.process.stop.0)?;
             begin(config, system, engine).map_err(|why| why.to_string())
         })?;
@@ -921,7 +930,7 @@ impl Launching<'_> {
                 let stderr = redirect::stderr_to(run).map_err(unredirected)?;
                 window::found::console(run).map_err(unredirected)?;
                 let founder = self.process.founder.take();
-                let socket = window::socket::Socket::bind(self.process.house.app, &run_name(run));
+                let socket = window::socket::Socket::bind(self.process.product.app, &run_name(run));
                 Entered::Served {
                     stderr,
                     socket: socket.map_err(|why| why.to_string()),
@@ -933,7 +942,7 @@ impl Launching<'_> {
 
     /// Save the model that the run began on, for the next launch here.
     fn remember(&self, provider: &Provider) {
-        if let Ok(project) = self.process.house.app.project(self.info.folder) {
+        if let Ok(project) = self.process.product.app.project(self.info.folder) {
             let _ = provider::state::save(&project, &State::of(provider.selected()));
         }
     }
@@ -974,7 +983,7 @@ impl Launching<'_> {
                 socket,
                 founder: (input, output),
             } => {
-                let house = self.process.house;
+                let product = self.process.product;
                 let stays = matches!(
                     self.mode,
                     Frontend::Served {
@@ -984,8 +993,8 @@ impl Launching<'_> {
                 );
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
-                let hub = hub(house, host(&living), info, run, bureau, alone);
-                let idle = Idle::After(house.exarchate_idle);
+                let hub = hub(product, host(&living), info, run, bureau, alone);
+                let idle = Idle::After(product.exarchate_idle);
                 if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).port().dissolve_when_idle(idle);
                 }
@@ -1026,8 +1035,8 @@ impl Launching<'_> {
             stop: Some(stop.clone()),
             run_dir: self.run.clone(),
             returns: headless,
-            ground: None,
-            sandbox: (self.process.house.workspace.is_none()).then(|| self.info.sandbox.clone()),
+            folder_host: None,
+            sandbox: (self.process.product.workspace.is_none()).then(|| self.info.sandbox.clone()),
             agent_idle: c
                 .agent_idle
                 .unwrap_or(Idle::After(agent::fleet::AGENT_IDLE)),
@@ -1038,7 +1047,7 @@ impl Launching<'_> {
                 provider::Toolset::offered(c.thinking_tool)
             },
             // The apps do not show that work is booked.
-            resume_on_reset: !headless && self.process.house.workspace.is_none(),
+            resume_on_reset: !headless && self.process.product.workspace.is_none(),
             disk_warn_bytes: self.disk_warn_bytes,
             fuel: agent::SPAWN_FUEL,
             search: self.search,
@@ -1110,11 +1119,11 @@ fn prepare_provider(
     })
 }
 
-/// What a window says of the accounts of an exarchate on another machine.
+/// The accounts notice for a run on another machine.
 const ELSEWHERE: &str = "the accounts are kept on the exarchate's machine: use /model, /login, \
                          /providers and /limits in a window there";
 
-/// What a launch without a window to choose a model in is told.
+/// Explain why a launch without a model picker cannot choose a model.
 fn unchosen(why: &str, mode: Frontend) -> String {
     let whom = if mode.is_headless() {
         "for a headless run"
@@ -1127,7 +1136,7 @@ fn unchosen(why: &str, mode: Frontend) -> String {
     )
 }
 
-/// What the window's opening card says of the launch.
+/// The launch details shown on the opening card.
 fn session_info<'a>(
     c: &'a cli::Launch,
     sandbox: &'a policy::Sandbox,
@@ -1158,9 +1167,9 @@ fn about(
     }
 }
 
-/// What serves the windows of `host`'s run.
+/// Start the window server for `host`'s run.
 fn hub(
-    house: &'static House,
+    product: &'static Product,
     host: &Host,
     info: &SessionInfo<'_>,
     run: &OwnDir,
@@ -1168,9 +1177,9 @@ fn hub(
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
     let about = about(info, run, host.resumed().clone(), alone);
-    let project = (house.app.project(info.folder)).map_err(|error| error.to_string());
+    let project = (product.app.project(info.folder)).map_err(|error| error.to_string());
     let bureau = Arc::clone(bureau);
-    let reread = Arc::new(|store: &_| house.reread(store));
+    let reread = Arc::new(|store: &_| product.reread(store));
     window::serve::Hub::new(host.port(), bureau, about, project, reread)
 }
 
@@ -1193,7 +1202,7 @@ fn run_at(
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
-    let app = process.house.app;
+    let app = process.product.app;
     let (_unbegun, run, _lock, mut resumed) = run_of(app, resume, cwd.as_path(), mode)?;
     let stop = &process.stop.0;
     if let Some((tree, _, options)) = &mut resumed {
@@ -1239,10 +1248,10 @@ fn run_vm(
     stage: Option<Stage>,
     mut resume: Option<Resume>,
 ) -> Result<(), String> {
-    let house = process.house;
+    let product = process.product;
     let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
-    let (tenures, left) = shares(
-        house,
+    let (folders, left) = shares(
+        product,
         &c.folders,
         &sandbox.cwd,
         profile,
@@ -1252,24 +1261,24 @@ fn run_vm(
     if let Some(resume) = &mut resume {
         resume.options.shells = recover::Shells::NewMachine { left };
     }
-    let first = tenures.first().map(|first| &first.folder);
-    let folder = if house.workspace.is_some() {
-        ground::project_of(first).to_owned()
+    let first = folders.first().map(|first| &first.folder);
+    let folder = if product.workspace.is_some() {
+        folders::project_of(first).to_owned()
     } else {
         sandbox.cwd.as_path().to_owned()
     };
-    let ceiling = (house.vm_ceiling)(profile)?;
-    let net_policy = (house.net_policy)(profile)?;
+    let ceiling = (product.vm_ceiling)(profile)?;
+    let net_policy = (product.net_policy)(profile)?;
     let opened = process.opened(&c.on, &folder, resume.is_some())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
-    let hypervisor = vm_manager::detect(vm::boot_media(house.app, house.rootfs)?)
+    let hypervisor = vm_manager::detect(vm::boot_media(product.app, product.rootfs)?)
         .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
     // Until here a signal ends the process.
     boot::face_process_signals(&terminal);
-    let (_unbegun, run, lock, resumed) = run_of(house.app, resume, &folder, mode)?;
-    let host_folders: Vec<_> = tenures.iter().map(|had| had.share().folder).collect();
-    let system = (house.prompt)(None, &|| {
+    let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &folder, mode)?;
+    let host_folders: Vec<_> = folders.iter().map(|had| had.share().folder).collect();
+    let system = (product.prompt)(None, &|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)
     })?;
@@ -1283,18 +1292,18 @@ fn run_vm(
         search: net_policy.search,
         process,
     };
-    let shared = vm::shared_of(&tenures);
+    let shared = vm::shared_of(&folders);
     let (entered, (guest, staged)) = launching.begin(stage, resumed, |mut config, begin| {
-        let booted = vm::boot(house.app, &*hypervisor, net_policy)?;
+        let booted = vm::boot(product.app, &*hypervisor, net_policy)?;
         vm::Guest::start(
             &process.stop.0,
             booted,
             ceiling,
             &shared,
             |mounts, engine| {
-                let place = ground::Place::Machine(mounts);
-                let shares = ground::Shares::new(house, profile, place, tenures);
-                config.ground = Some(Mutex::new(Box::new(shares)));
+                let place = folders::Place::Machine(mounts);
+                let shares = folders::Shares::new(product, profile, place, folders);
+                config.folder_host = Some(Mutex::new(Box::new(shares)));
                 begin(config, system, engine)
             },
         )
@@ -1312,19 +1321,19 @@ fn run_vm(
 /// [`vm::opening_folders`]'s.
 #[cfg(feature = "vm")]
 fn shares(
-    house: &House,
+    product: &Product,
     chosen: &[(std::path::PathBuf, bool)],
     launched_in: &CwdPath,
     profile: policy::Profile,
     resume: Option<&Resume>,
     machine: bool,
-) -> Result<(Vec<vm::Tenure>, Vec<String>), String> {
+) -> Result<(Vec<vm::SharedFolder>, Vec<String>), String> {
     let chosen: Vec<_> = match resume {
         Some(resume) if chosen.is_empty() => {
             let had = resume.tree.replay.shared();
-            return Ok(ground::share_again(house, had, profile, machine));
+            return Ok(folders::share_again(product, had, profile, machine));
         }
-        _ if chosen.is_empty() && house.workspace.is_none() => {
+        _ if chosen.is_empty() && product.workspace.is_none() => {
             vec![(launched_in.as_path(), profile.holds(false, machine))]
         }
         _ => (chosen.iter())
@@ -1332,13 +1341,13 @@ fn shares(
             .collect(),
     };
     // An app's were chosen by the path that is shared, and exarch's as they were typed.
-    let admit = |path: &Path| match house.workspace {
-        Some(_) => house.admit_chosen(path, machine),
-        None => house.open(path, machine),
+    let admit = |path: &Path| match product.workspace {
+        Some(_) => product.admit_chosen(path, machine),
+        None => product.open(path, machine),
     };
     vm::opening_folders(chosen, admit)
-        .map(|tenures| (tenures, vec![]))
-        .map_err(|why| match house.workspace {
+        .map(|folders| (folders, vec![]))
+        .map_err(|why| match product.workspace {
             Some(_) => why,
             None => format!("{why} (Without --folder, the launch directory is shared.)"),
         })
@@ -1418,7 +1427,7 @@ mod tests {
     #[test]
     fn the_fleet_starts_with_the_parsed_agent_idle() {
         let process = Process {
-            house: &crate::house::HOUSE,
+            product: &crate::product::EXARCH_PRODUCT,
             holdings: Holdings::offline_for_test(CredentialStore::default()),
             stop: crate::signals::stop(),
             founder: std::cell::Cell::default(),
@@ -1477,8 +1486,8 @@ mod tests {
     #[test]
     fn opening_folders_are_admitted_named_in_order_and_kept_apart() {
         use super::shares;
-        use crate::house::HOUSE;
         use crate::policy::Profile;
+        use crate::product::EXARCH_PRODUCT;
         let tmp = tempfile::tempdir().unwrap();
         let alpha = tmp.path().join("alpha");
         let beta = tmp.path().join("beta");
@@ -1488,9 +1497,14 @@ mod tests {
         }
         let named = |chosen: &[(std::path::PathBuf, bool)], launch: &std::path::Path, profile| {
             let launch = ral_core::path::CwdPath::new(launch.to_owned()).unwrap();
-            shares(&HOUSE, chosen, &launch, profile, None, true).map(|(folders, _)| {
+            shares(&EXARCH_PRODUCT, chosen, &launch, profile, None, true).map(|(folders, _)| {
                 (folders.iter())
-                    .map(|tenure| (tenure.name.as_str().to_owned(), tenure.share().read_only))
+                    .map(|shared_folder| {
+                        (
+                            shared_folder.name.as_str().to_owned(),
+                            shared_folder.share().read_only,
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
         };

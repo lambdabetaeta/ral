@@ -5,8 +5,8 @@ use super::decision::{Decision, Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
     AgentId, Cause, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line, Locus, Node,
-    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Sandbox, Seq, Setting, SharedFolder,
-    Started, Sum, Token, Transcript, fold_transcripts, transcript_witness,
+    NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal, Sandbox, Seq,
+    Setting, Started, Sum, Token, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use crate::policy::Profile;
@@ -468,7 +468,7 @@ impl Ledger {
     }
 }
 
-/// What the folds do not say of a born agent.
+/// Replay state kept separately from the folds for each agent.
 pub(crate) struct Head {
     pub(crate) started: Started,
     /// The stamp of its birth, then of its latest job, input, reply or dispatch.
@@ -537,7 +537,7 @@ impl Replay {
         for commit in &commits {
             for row in commit.records() {
                 if let Record::Control(Control::EngineMade(engine)) = row.value() {
-                    // What an earlier life left was ended, or told of, when this one began.
+                    // Recovery already stopped or reported engines from the previous location.
                     self.engines.retain(|earlier| earlier.is_beside(engine));
                     self.engines.push(engine.clone());
                 }
@@ -589,7 +589,7 @@ impl Replay {
 
     /// The folders that a resume may share: of an older log, which does not say, none.
     #[cfg_attr(not(feature = "vm"), allow(dead_code, reason = "no machine"))]
-    pub(crate) fn shared(&self) -> Vec<SharedFolder> {
+    pub(crate) fn shared(&self) -> Vec<RecordedFolder> {
         let briefed = (self.briefed).map(|agent| self.control(agent).shared().cloned());
         briefed.into_iter().flatten().collect()
     }
@@ -600,7 +600,7 @@ impl Replay {
             .and_then(|agent| self.control(agent).brief()?.profile)
     }
 
-    /// What the exarchate's sandbox was last made of; `None` where nobody recorded it.
+    /// The last recorded sandbox, if any.
     pub(crate) fn sandbox(&self) -> Option<&Sandbox> {
         self.sandbox.as_ref()
     }
@@ -871,7 +871,7 @@ impl Log {
         self.ledger.forest.subtree(agent)
     }
 
-    /// Where the run is kept.
+    /// The run directory.
     pub(crate) fn dir(&self) -> &OwnDir {
         &self.dir
     }

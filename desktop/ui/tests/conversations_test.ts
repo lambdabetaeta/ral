@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 
-import type { TenureDto } from "../js/bindings/TenureDto.ts";
+import type { SharedFolderDto } from "../js/bindings/SharedFolderDto.ts";
 import { chipNote, chips } from "../js/folders.js";
 
 // conversations.js reaches the page through dom.js and core.js, which look elements up on load.
@@ -31,9 +31,9 @@ Deno.test("a setting of one's own is one more choice, as written", () => {
 });
 
 Deno.test("a folder being taken back says whether a job still reads it", () => {
-  const tenure: TenureDto = { id: 0, name: "a", label: "/a", path: "/a", read_only: false, withdrawn: null };
-  const [chip] = chips([tenure], [{ request: 1, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/a" }], []);
+  const folder: SharedFolderDto = { id: 0, name: "a", label: "/a", path: "/a", read_only: false, withdrawn: null };
+  const [chip] = chips([folder], [{ request: 1, change: { change: "withdraw", folder: 0, survivors: "spare" }, label: "/a" }], []);
   equal(chipNote(chip, true), "readable until this job ends");
   equal(chipNote(chip, false), "stopping…");
-  equal(chipNote(chips([tenure], [], [])[0], true), null);
+  equal(chipNote(chips([folder], [], [])[0], true), null);
 });

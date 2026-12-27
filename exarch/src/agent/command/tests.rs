@@ -194,7 +194,7 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     ] if posts.iter().copied().eq([post])));
 }
 
-/// What a change of folders is answered with, where `session` may not make it.
+/// Check that a folder change is refused for this agent.
 fn refused_change(session: &mut Agent) {
     let change = FolderChange::Withdraw {
         folder: 0,
@@ -221,9 +221,9 @@ fn a_change_of_folders_is_refused_where_there_is_no_ground() {
 
 #[test]
 fn a_change_of_folders_is_refused_a_helper() {
-    let (ground, told) = testkit::plain_ground();
+    let (folder_host, told) = testkit::plain_folder_host();
     let mut launch = TestLaunch::new("system");
-    launch.policy.ground = ground;
+    launch.policy.folder_host = folder_host;
     let root = Agent::for_test_with(launch).unwrap();
     let mut helper = testkit::marshalled_child(&root, "helper", "`inherit");
     testkit::take_task(&mut helper.mailbox);

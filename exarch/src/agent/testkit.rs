@@ -7,7 +7,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Joined;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
-    Agent, Ground, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
+    Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
 };
 use crate::bus::Deed;
 use crate::bus::{
@@ -22,7 +22,7 @@ use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
     AgentId, BirthKind, Brief, Cause, FolderChange, FolderOutcome, Forensic, Memory, Post, PostId,
-    Proof, Record, Sender, SharedFolder, Started, Survivors, Transcript, Transient, Voice,
+    Proof, Record, RecordedFolder, Sender, Started, Survivors, Transcript, Transient, Voice,
 };
 use ral_core::Runtime;
 use ral_core::Shell;
@@ -466,7 +466,7 @@ pub(crate) fn attach(agent: &Agent) {
 }
 
 /// One shared folder, whose taking back reboots the root to fixed bounds.
-struct TestGround {
+struct TestFolderHost {
     grants: GrantStack,
     cwd: CwdPath,
     system: String,
@@ -474,9 +474,9 @@ struct TestGround {
     told: mpsc::Sender<RebindOutcome>,
 }
 
-impl Ground for TestGround {
+impl FolderHost for TestFolderHost {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
-        let folder = SharedFolder {
+        let folder = RecordedFolder {
             name: "work".into(),
             folder: "/work".into(),
             read_only: false,
@@ -527,33 +527,33 @@ impl Ground for TestGround {
     }
 }
 
-/// A ground for [`LaunchConfig::ground`], and what each rebinding it makes says.
-pub(crate) fn test_ground(
+/// A test folder host and the receiver for its rebind outcomes.
+pub(crate) fn test_folder_host(
     grants: GrantStack,
     cwd: CwdPath,
     system: &str,
 ) -> (
-    Option<Mutex<Box<dyn Ground>>>,
+    Option<Mutex<Box<dyn FolderHost>>>,
     mpsc::Receiver<RebindOutcome>,
 ) {
     let (told, outcomes) = mpsc::channel();
-    let ground = TestGround {
+    let folder_host = TestFolderHost {
         grants,
         cwd,
         system: system.into(),
         withdrawn: None,
         told,
     };
-    (Some(Mutex::new(Box::new(ground))), outcomes)
+    (Some(Mutex::new(Box::new(folder_host))), outcomes)
 }
 
-/// [`test_ground`], rebinding to no grants where the test stands.
-pub(crate) fn plain_ground() -> (
-    Option<Mutex<Box<dyn Ground>>>,
+/// [`test_folder_host`], rebinding to no grants where the test stands.
+pub(crate) fn plain_folder_host() -> (
+    Option<Mutex<Box<dyn FolderHost>>>,
     mpsc::Receiver<RebindOutcome>,
 ) {
     let cwd = ral_core::host::cwd().expect("a test cwd");
-    test_ground(GrantStack::default(), cwd, "system after rebind")
+    test_folder_host(GrantStack::default(), cwd, "system after rebind")
 }
 
 /// Ask `root` to take the folder back.

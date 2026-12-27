@@ -2,7 +2,7 @@
 
 use super::{
     AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
-    PostId, ScheduleOrigin, Schedules, Selected, SharedFolder, Verb,
+    PostId, RecordedFolder, ScheduleOrigin, Schedules, Selected, Verb,
 };
 use crate::card::Card;
 use std::collections::BTreeMap;
@@ -87,8 +87,8 @@ impl ControlState {
         self.brief.as_ref()
     }
 
-    /// What a restoring may share: nothing asked back, unless the answer was that nothing changed.
-    pub(crate) fn shared(&self) -> impl Iterator<Item = &SharedFolder> {
+    /// Folders eligible to share on resume. A withdrawal request excludes its folder unless the outcome confirms no change.
+    pub(crate) fn shared(&self) -> impl Iterator<Item = &RecordedFolder> {
         (self.brief.iter())
             .flat_map(|brief| brief.folders.iter().enumerate())
             .filter(|(at, folder)| {

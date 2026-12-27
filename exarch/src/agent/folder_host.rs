@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub type Rebind<'a> = dyn FnMut(GrantStack, CwdPath, String, Survivors) -> RebindOutcome + 'a;
 
 /// The folders that a run's shells have.
-pub trait Ground: Send {
+pub trait FolderHost: Send {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief;
 
     /// `rebind` is for a shell on this computer.
@@ -42,20 +42,20 @@ impl Agent {
         change: &FolderChange,
     ) -> Result<bool, Unavailable> {
         let fleet = Arc::clone(&self.fleet);
-        let ground = fleet.launch.policy.ground.as_ref();
-        let mut ground = ground
+        let folder_host = fleet.launch.policy.folder_host.as_ref();
+        let mut folder_host = folder_host
             .expect("taken up where there is a ground")
             .lock_ignore_poison();
-        // What was asked back is never shared again, whatever happens now.
+        // Certify the withdrawal request before changing any shares.
         fleet.log.certify(post.get())?;
         crate::crash::hit(crate::crash::Point::FoldersAsked);
-        let outcome = ground.change(change, &mut |grants, cwd, system, survivors| {
+        let outcome = folder_host.change(change, &mut |grants, cwd, system, survivors| {
             self.rebind(grants, cwd, system, survivors)
         });
         crate::crash::hit(crate::crash::Point::FoldersChanged);
         let ends = matches!(outcome, FolderOutcome::Ended { .. });
-        let brief = ground.brief(Some(outcome));
-        drop(ground);
+        let brief = folder_host.brief(Some(outcome));
+        drop(folder_host);
         self.mailbox.briefed(post, brief)?;
         Ok(!ends)
     }

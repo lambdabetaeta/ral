@@ -4,8 +4,8 @@ use crate::host::Stage;
 use crate::provider::credential::CredentialStore;
 use crate::provider::{Bureau, Holdings};
 use crate::record::{
-    AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
-    Selected, Setting, SharedFolder, Started, commit_line, recover,
+    AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, RecordedFolder,
+    SeedKind, Selected, Setting, Started, commit_line, recover,
 };
 use crate::tests::with_xdg_home;
 use clap::Parser;
@@ -386,7 +386,7 @@ fn said(run: &OwnDir, text: &str) {
     );
 }
 
-fn shared(run: &OwnDir, folders: Vec<SharedFolder>) {
+fn shared(run: &OwnDir, folders: Vec<RecordedFolder>) {
     control(
         run,
         LocalControl::Briefed(Brief {
@@ -439,7 +439,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             let plain = new(0, &Setting::Here, false, Some("alpha"));
             said(&plain, "later");
             let apps = new(1, &Setting::Here, false, None);
-            let folder = SharedFolder {
+            let folder = RecordedFolder {
                 name: "letters".into(),
                 folder: "/letters".into(),
                 read_only: true,
@@ -567,7 +567,7 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
     with_xdg_home(
         "runs::tests::an_apps_list_is_of_every_project_and_removing_one_leaves_nothing",
         |cwd| {
-            let folder = SharedFolder {
+            let folder = RecordedFolder {
                 name: "letters".into(),
                 folder: "/letters".into(),
                 read_only: true,

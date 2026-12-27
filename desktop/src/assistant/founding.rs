@@ -1,7 +1,7 @@
-//! What the dialog chose, said to a program of its own.
+//! Launching an exarch process with the choices from the dialog.
 
+use crate::desktop_app::{RuntimeMode, StartOptions};
 use crate::page::messages::{Choice, ChosenFolder};
-use crate::product::{RuntimeMode, StartOptions};
 use exarch::provider::Holdings;
 use exarch::provider::models::resolve_account;
 use exarch::window::{self, Opening};

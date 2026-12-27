@@ -5,8 +5,8 @@ use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit,
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
     Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome, Forensic,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Presentation, Row, Schedule,
-    ScheduleOrigin, SeedKind, Selected, Sender, SharedFolder, Started, Status, Survivors, Verb,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Presentation, RecordedFolder,
+    Row, Schedule, ScheduleOrigin, SeedKind, Selected, Sender, Started, Status, Survivors, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -735,7 +735,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         assert_eq!(run.facts(), before, "{reason}");
     }
 
-    // What is paid is not owed, a report is its sender's, and the closed are gone.
+    // Settled calls are no longer owed, reports belong to their sender, and closed agents are absent.
     let append = |run: &mut Seeded, line| run.log.append(line, None, AT).unwrap();
     let pay = |run: &Seeded| {
         let paid = run.log.pre(AT).pay(GRAND, Status::Stopped, "done".into());
@@ -965,7 +965,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
 #[test]
 fn what_an_asking_and_its_answer_leave_shared() {
     let told = |outcome| {
-        let folder = SharedFolder {
+        let folder = RecordedFolder {
             name: "work".into(),
             folder: "/work".into(),
             read_only: false,

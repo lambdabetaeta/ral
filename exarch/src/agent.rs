@@ -13,8 +13,8 @@ mod engine_lost;
 pub(crate) mod enquiry;
 mod factory;
 pub mod fleet;
+mod folder_host;
 pub(crate) mod gauge;
-mod ground;
 pub(crate) mod index;
 pub mod nudge;
 pub(crate) mod nursery;
@@ -40,8 +40,8 @@ pub(crate) use engine::Engine;
 pub use engine_lost::EngineLost;
 pub(crate) use factory::{Dialled, Factory, Reaper, undialled};
 #[cfg(feature = "vm")]
-pub use ground::Rebind;
-pub use ground::{Ground, RebindOutcome};
+pub use folder_host::Rebind;
+pub use folder_host::{FolderHost, RebindOutcome};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::fleet::Fleet;
@@ -77,7 +77,7 @@ pub(crate) enum Loss {
     Uncertified,
 }
 
-/// What became of a lost engine's place.
+/// Whether a fresh engine replaced the lost one.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Successor {

@@ -3,7 +3,7 @@
 use crate::failure::one_line;
 use crate::policy::Profile;
 use crate::provider::{Bureau, state::STATE_FILE};
-use crate::record::{self, Sandbox, Setting, SharedFolder, recover};
+use crate::record::{self, RecordedFolder, Sandbox, Setting, recover};
 use crate::window::socket;
 use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir};
@@ -29,8 +29,8 @@ pub struct Entry {
     pub words: Option<String>,
     /// When its log was last written.
     pub used: SystemTime,
-    /// What an app shared before the first message; `None` of one that no app began.
-    pub folders: Option<Vec<SharedFolder>>,
+    /// Folders an app shared before the first message; `None` for runs not started by an app.
+    pub folders: Option<Vec<RecordedFolder>>,
     /// It lives here, and listens.
     pub lives: bool,
     /// Why it cannot be resumed, as far as the first line tells.
@@ -367,7 +367,7 @@ pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
     Ok(Ok((lock, tree)))
 }
 
-/// What every launch leaves in its run's folder beside the log.
+/// Run files a launch creates besides the log.
 const BEFORE_LOG: [&str; 5] = [
     app::RUN_LOCK,
     app::BINDING,

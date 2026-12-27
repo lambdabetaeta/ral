@@ -1,6 +1,6 @@
 //! An office program refuses more than exarch does.
 
-use exarch::ground::Folder;
+use exarch::folders::Folder;
 use ral_core::path::{RealPath, settings_trees, shown, whereabouts};
 use std::path::Path;
 
@@ -10,14 +10,14 @@ use std::path::Path;
 /// [`Folder::admit`]'s, and why a folder is too much to share.
 pub fn admit_documents(path: &Path, name: &str) -> Result<Folder, String> {
     let folder = Folder::admit(path)?;
-    refuse_too_much(folder.root(), &Territory::of_this_host(name)?)?;
+    refuse_too_much(folder.root(), &ProtectedPaths::of_this_host(name)?)?;
     Ok(folder)
 }
 
 /// Refuse home, its ancestors and settings trees, but for a tree's folder of documents, and
 /// a strict descendant of a temp folder that such a tree holds.
-fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String> {
-    let home = &territory.home;
+fn refuse_too_much(root: &RealPath, protected_paths: &ProtectedPaths) -> Result<(), String> {
+    let home = &protected_paths.home;
     if root.contains_folded(home) {
         return Err(if home.contains_folded(root) {
             format!(
@@ -35,7 +35,7 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
         });
     }
 
-    let tmp = &territory.scratch;
+    let tmp = &protected_paths.scratch;
     let in_scratch = tmp.contains(root) && root != tmp;
     let spared = |tree: &RealPath| in_scratch && tree.contains_folded(tmp);
     let settings_refusal = || {
@@ -48,7 +48,12 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
         )
     };
     // Refuse a root that lies in a tree before advising a folder inside one that holds a tree.
-    let trees = || territory.settings.iter().filter(|(tree, _)| !spared(tree));
+    let trees = || {
+        protected_paths
+            .settings
+            .iter()
+            .filter(|(tree, _)| !spared(tree))
+    };
     // `~/.name` is a settings tree: only a temp folder it holds spares what lies in it.
     let dot = |path: &RealPath| {
         (path.relative_to(home)?.into_iter().next())
@@ -72,13 +77,13 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
 }
 
 #[derive(Debug)]
-struct Territory {
+struct ProtectedPaths {
     home: RealPath,
     settings: Vec<(RealPath, Option<RealPath>)>,
     scratch: RealPath,
 }
 
-impl Territory {
+impl ProtectedPaths {
     fn of_this_host(product_name: &str) -> Result<Self, String> {
         Self::of(
             std::env::consts::OS,
@@ -155,10 +160,10 @@ mod tests {
             Self { _dir: dir, home }
         }
 
-        fn territory(&self) -> Territory {
+        fn protected_paths(&self) -> ProtectedPaths {
             let app_data = self.home.join("AppData");
             let at = |path: PathBuf| position(&path, "Synod").expect("a fixture resolves");
-            Territory {
+            ProtectedPaths {
                 settings: ["Roaming", "Local"]
                     .map(|tree| (at(app_data.join(tree)), None))
                     .into(),
@@ -169,7 +174,7 @@ mod tests {
 
         fn judged(&self, root: &Path) -> Result<(), String> {
             let root = position(root, "Synod").expect("a fixture resolves");
-            refuse_too_much(&root, &self.territory())
+            refuse_too_much(&root, &self.protected_paths())
         }
     }
 
@@ -178,7 +183,7 @@ mod tests {
         let dir = workshop("grant-absent-settings");
         let home = dir.path().join("ada");
         std::fs::create_dir(&home).expect("home fixture");
-        let territory = Territory::of(
+        let protected_paths = ProtectedPaths::of(
             "linux",
             Some(&home),
             |_| None,
@@ -189,7 +194,7 @@ mod tests {
         let tree = home.join(".config");
         assert!(!tree.exists(), "the settings tree must be absent: {tree:?}");
         let root = position(&tree.join("autostart"), "Synod").expect("an absent folder resolves");
-        let message = refuse_too_much(&root, &territory)
+        let message = refuse_too_much(&root, &protected_paths)
             .expect_err("a folder inside an absent settings tree must be refused");
         assert!(
             message.contains("keep their own settings"),
@@ -240,11 +245,12 @@ mod tests {
         let home = dir.path().join("ada");
         for moved in ["ada/cfg", "cfg", "tmp/cfg"].map(|at| dir.path().join(at)) {
             let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
-            let territory =
-                Territory::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
+            let protected_paths =
+                ProtectedPaths::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
                     .expect("the territory resolves");
             let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
-            let why = refuse_too_much(&root, &territory).expect_err("a moved settings folder");
+            let why =
+                refuse_too_much(&root, &protected_paths).expect_err("a moved settings folder");
             assert!(why.contains("keep their own settings"), "{why}");
         }
     }
@@ -253,11 +259,11 @@ mod tests {
     fn a_temp_folder_that_is_the_home_spares_nothing_in_it() {
         let dir = workshop("grant-home-temp");
         let home = dir.path().join("ada");
-        let territory =
-            Territory::of("linux", Some(&home), |_| None, &home, "Synod").expect("it resolves");
+        let protected_paths = ProtectedPaths::of("linux", Some(&home), |_| None, &home, "Synod")
+            .expect("it resolves");
         for folder in [".ssh", ".gnupg/private", ".config/autostart"] {
             let root = position(&home.join(folder), "Synod").expect("a fixture resolves");
-            refuse_too_much(&root, &territory).expect_err(folder);
+            refuse_too_much(&root, &protected_paths).expect_err(folder);
         }
     }
 
@@ -267,11 +273,12 @@ mod tests {
         let home = dir.path().join("ada");
         let moved = home.join(".dots").join("config");
         let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
-        let territory = Territory::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
-            .expect("the territory resolves");
+        let protected_paths =
+            ProtectedPaths::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
+                .expect("the territory resolves");
         for outer in [".local", ".dots"] {
             let root = position(&home.join(outer), "Synod").expect("a fixture resolves");
-            let why = refuse_too_much(&root, &territory).expect_err("a settings folder");
+            let why = refuse_too_much(&root, &protected_paths).expect_err("a settings folder");
             assert!(!why.contains("inside it"), "{outer}: {why}");
         }
     }
@@ -288,10 +295,10 @@ mod tests {
         let judged = |root: &Path, config: Option<&Path>| {
             let env = |name: &str| config.filter(|_| name == "XDG_CONFIG_HOME").map(Into::into);
             let temp = dir.path().join("tmp");
-            let territory = Territory::of("macos", Some(&home), env, &temp, "Synod")
+            let protected_paths = ProtectedPaths::of("macos", Some(&home), env, &temp, "Synod")
                 .expect("the territory resolves");
             let root = position(root, "Synod").expect("a fixture resolves");
-            refuse_too_much(&root, &territory)
+            refuse_too_much(&root, &protected_paths)
         };
         for folder in [&drive, &drive.join("Documents"), &drive.join("job")] {
             judged(folder, None).unwrap();
@@ -320,13 +327,15 @@ mod tests {
 
     #[test]
     fn without_a_home_nothing_can_be_judged() {
-        Territory::of("linux", None, |_| None, Path::new("/tmp"), "Synod").expect_err("no home");
+        ProtectedPaths::of("linux", None, |_| None, Path::new("/tmp"), "Synod")
+            .expect_err("no home");
     }
 
     #[cfg(windows)]
     #[test]
     fn this_hosts_startup_folder_is_refused() {
-        let territory = Territory::of_this_host("Synod").expect("the host's territory resolves");
+        let protected_paths =
+            ProtectedPaths::of_this_host("Synod").expect("the host's territory resolves");
         let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) else {
             return;
         };
@@ -335,11 +344,11 @@ mod tests {
             "Synod",
         )
         .expect("the Startup folder resolves");
-        refuse_too_much(&startup, &territory).expect_err("the real Startup folder");
+        refuse_too_much(&startup, &protected_paths).expect_err("the real Startup folder");
         let dir = workshop("grant-real-temp");
         refuse_too_much(
             &position(dir.path(), "Synod").expect("the workshop resolves"),
-            &territory,
+            &protected_paths,
         )
         .expect("a folder inside temp");
     }
@@ -350,7 +359,7 @@ mod tests {
         let repo = dir.path().join("my-repo");
         std::fs::create_dir_all(repo.join(".git")).expect("repo fixture");
         std::fs::write(repo.join("notes.txt"), b"notes").expect("file fixture");
-        let admit = crate::PRODUCT.house.admit;
+        let admit = crate::DESKTOP_APP.product.admit;
         let folder = admit(&repo).expect("an ordinary folder is admitted");
         assert_eq!(folder.root().as_path(), repo);
         let why = admit(&repo.join("notes.txt")).expect_err("a file");

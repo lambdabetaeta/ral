@@ -314,7 +314,7 @@ mod tests {
         use ral_core::test_helper::{Tree, core_shell, stack, trace};
         use std::path::Path;
 
-        /// What a list of places writes.
+        /// Collect explicit paths from the list.
         fn places(list: Option<Vec<Item<WrittenPath>>>) -> Vec<WrittenPath> {
             let one = |item| match item {
                 Item::One(place) => Some(place),
@@ -323,7 +323,7 @@ mod tests {
             list.into_iter().flatten().filter_map(one).collect()
         }
 
-        /// What `grant` reads: writing reads too.
+        /// Collect readable paths, including writable paths.
         fn reads(grant: &Grant) -> Vec<WrittenPath> {
             let allow = &grant.allow;
             places(allow.read.clone())
@@ -347,7 +347,7 @@ mod tests {
             profile.extend(extension.resolve_extension("test", &resolver).unwrap())
         }
 
-        /// What `place` resolves to, as a grant writes it.
+        /// Resolve `place` and express it as an absolute grant path.
         fn resolved(place: &WrittenPath) -> WrittenPath {
             let spelling = resolver_at("/work").resolve_path(place).unwrap();
             absolute(spelling.unwrap().as_str())
@@ -395,10 +395,11 @@ mod tests {
         #[cfg(feature = "vm")]
         #[test]
         fn every_profile_resolves_on_another_machine() {
-            let ground = ral_core::path::FarPath::from_static("/far/.cache/exarch/places/run");
+            let shared_scratch =
+                ral_core::path::FarPath::from_static("/far/.cache/exarch/places/run");
             for (home, sent) in [
                 (guest_abi::layout::HOME, crate::vm::root_env()),
-                ("/far", crate::app::Scratch::far_env(&ground)),
+                ("/far", crate::app::Scratch::far_env(&shared_scratch)),
             ] {
                 let unset = XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""));
                 let sent = sent.iter().map(|(name, value)| (&**name, &**value));

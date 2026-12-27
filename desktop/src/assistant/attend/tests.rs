@@ -4,14 +4,14 @@
 use super::*;
 use crate::test_fixture::{WORKSPACE, workshop};
 use exarch::app::{EXARCH, Scratch};
-use exarch::ground::{Folder, Here, Place, Shares};
+use exarch::folders::{Folder, Here, Place, Shares};
 use exarch::host::{Host, LaunchConfig, LaunchEngine, Stage};
-use exarch::house::{HOUSE, House, Workspace};
 use exarch::policy::{Profile, for_workspace};
+use exarch::product::{EXARCH_PRODUCT, Product, Workspace};
 use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
 use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset, Via};
-use exarch::vm::{Mounts, Tenure};
+use exarch::vm::{Mounts, SharedFolder};
 use exarch::window::scripted;
 use ral_core::authority::policy::Baseline;
 use ral_core::io::terminal::TerminalState;
@@ -27,20 +27,20 @@ use tempfile::TempDir;
 use vm_manager::{StopEvidence, UnmountError, Withdrawn};
 
 /// Every folder change panics.
-static BROKEN: House = House {
+static BROKEN: Product = Product {
     prompt: |_, _| panic!("a change panics"),
-    ..HOUSE
+    ..EXARCH_PRODUCT
 };
 
 mod random;
 
 type Asker = Sender<Heard>;
 
-/// What a test does with the host before the conversation has it.
+/// Test setup that runs before the conversation takes over the host.
 type Before = Box<dyn FnOnce(&Host) + Send>;
 
 struct Play {
-    house: &'static House,
+    product: &'static Product,
     script: Script,
     /// Those of the models switched to.
     spare: Vec<Script>,
@@ -62,7 +62,7 @@ struct Outcome {
 
 fn play(script: Script) -> Play {
     Play {
-        house: &HOUSE,
+        product: &EXARCH_PRODUCT,
         script,
         spare: Vec::new(),
         first: Vec::new(),
@@ -87,15 +87,15 @@ impl Play {
         });
         let place = self.mounts.map_or(here, Place::Machine);
         let shares = Shares::new(
-            self.house,
+            self.product,
             Profile::Reasonable,
             place,
-            vec![Tenure::for_test(dir)],
+            vec![SharedFolder::for_test(dir)],
         );
         let config = LaunchConfig {
             tools: Toolset::offered(false),
             bureau: Arc::new(Bureau::scripted(self.spare)),
-            ground: Some(Mutex::new(Box::new(shares))),
+            folder_host: Some(Mutex::new(Box::new(shares))),
             ..LaunchConfig::for_test(run)
         };
         let engine = LaunchEngine::home(scratch, cwd, grants, TerminalState::default())
@@ -262,7 +262,7 @@ fn add(number: u64, dir: &TempDir) -> Ask {
 
 /// Take back the folder that the conversation began with, as request `number`.
 fn take_back(number: u64) -> Ask {
-    let change = json!({"change": "withdraw", "tenure": 0, "survivors": "spare"});
+    let change = json!({"change": "withdraw", "folder": 0, "survivors": "spare"});
     let change: FolderChange = serde_json::from_value(change).unwrap();
     Ask::Change(serde_json::from_value(json!(number)).unwrap(), change)
 }
@@ -342,7 +342,7 @@ fn a_past_is_only_drawn_and_then_comes_what_there_is_now() {
     before.retain(|update| update["type"] == "events");
     let before = json!(before).to_string();
     assert!(before.contains("first") && before.contains("one") && !before.contains("second"));
-    assert_eq!(out.of("folders")[0]["tenures"].as_array().unwrap().len(), 1);
+    assert_eq!(out.of("folders")[0]["folders"].as_array().unwrap().len(), 1);
     assert!(out.read("second"));
 }
 
@@ -665,7 +665,7 @@ fn outcomes(out: &Outcome) -> (Vec<&str>, &Value) {
         .filter_map(|update| update["outcome"]["outcome"].as_str())
         .collect();
     let list = out.of("folders").pop().expect("a list");
-    (outcomes, &list["tenures"][0]["withdrawn"]["proof"])
+    (outcomes, &list["folders"][0]["withdrawn"]["proof"])
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn what_a_machine_proves_is_shown_once_and_its_refusals_leave_the_folder() {
     let mut lists = Vec::new();
     let out = play.run("attend-proof", |update, page| {
         match update["type"].as_str().unwrap() {
-            "folders" => lists.push(update["tenures"][0]["withdrawn"]["proof"].clone()),
+            "folders" => lists.push(update["folders"][0]["withdrawn"]["proof"].clone()),
             "folder_changed" if update["request"] == json!(2) => ask(page, Ask::End),
             _ => {}
         }
@@ -859,11 +859,11 @@ fn words_on_their_way_back_come_before_the_end() {
 fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were() {
     let extra = workshop("attend-panic-extra");
     let mut play = play(Script::new()).asking([add(1, &extra), say("after")]);
-    play.house = &BROKEN;
+    play.product = &BROKEN;
     let out = play.run("attend-panic", |_, _| {});
     assert!(out.says("a change panics"), "{:?}", out.updates);
     let folders = out.of("folders");
-    let left = folders.last().unwrap()["tenures"].as_array().unwrap();
+    let left = folders.last().unwrap()["folders"].as_array().unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(out.backs(), [json!(["after"])]);
     assert_eq!(out.end, End::Failed);

@@ -1,6 +1,6 @@
 //! Links in the conversation open in the user's own programs.
 
-use crate::product::Product;
+use crate::desktop_app::DesktopApp;
 use tauri::{AppHandle, State};
 
 /// Untrusted links admit only hosted http(s) or mailto; other schemes can execute local files.
@@ -21,11 +21,11 @@ pub(crate) fn link_to_follow(raw: &str, product_name: &str) -> Result<url::Url, 
 #[tauri::command]
 pub(crate) fn open_url(
     app: AppHandle,
-    product: State<'_, &'static Product>,
+    desktop: State<'_, &'static DesktopApp>,
     url: String,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let link = link_to_follow(&url, product.house.name)?;
+    let link = link_to_follow(&url, desktop.product.name)?;
     app.opener()
         .open_url(link.as_str(), None::<&str>)
         .map_err(|e| format!("Could not open {url}: {e}"))

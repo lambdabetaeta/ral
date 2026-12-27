@@ -1,23 +1,23 @@
-//! Where an exarchate's shells are, and the folders that it shares with them.
+//! The machine or directory the shells use, and the folders shared with them.
 
 mod brief;
 
 use crate::app::Scratch;
-use crate::host::{Ground, Rebind, RebindOutcome};
-use crate::house::{House, Workspace};
+use crate::host::{FolderHost, Rebind, RebindOutcome};
 use crate::policy::Profile;
+use crate::product::{Product, Workspace};
 use crate::prompt::{self, EditScheme};
 use crate::provider::state::{self, State};
-use crate::record::{Brief, FolderChange, FolderOutcome, Proof, SharedFolder, Survivors};
+use crate::record::{Brief, FolderChange, FolderOutcome, Proof, RecordedFolder, Survivors};
 pub use crate::vm::Folder;
-use crate::vm::{Mounts, Shared, Tenure, shared_of};
+use crate::vm::{Mounts, Shared, SharedFolder, shared_of};
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, FarPath, shown, whereabouts};
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, Withdrawn};
 
-impl House {
+impl Product {
     /// Whether this computer can run its machine, which takes no time to tell.
     ///
     /// # Errors
@@ -26,7 +26,7 @@ impl House {
         crate::vm::available(self.app, self.rootfs)
     }
 
-    /// What was last chosen where an app's whose first folder is `first` would run.
+    /// The last model chosen for the project identified by `first`.
     pub fn remembered(&self, first: Option<&Path>) -> Option<State> {
         let first = first.map(self.admit).transpose().ok()?;
         let project = self.app.existing_project(project_of(first.as_ref()));
@@ -69,7 +69,7 @@ impl House {
 /// Keys the exarchates begun with no folder: relative, so no folder's project is theirs.
 const NO_FOLDER: &str = "no-folder";
 
-/// Where an app's whose first folder is `first` keeps its log and its model.
+/// The project key for an app's log and model choice.
 pub(crate) fn project_of(first: Option<&Folder>) -> &Path {
     first.map_or_else(|| NO_FOLDER.as_ref(), |folder| folder.root().as_path())
 }
@@ -77,25 +77,25 @@ pub(crate) fn project_of(first: Option<&Folder>) -> &Path {
 /// The folders `had` of an exarchate that is over, each under its name, for the one in its place;
 /// and why any that is gone too, is elsewhere now or is no longer admitted is left out.
 pub(crate) fn share_again(
-    house: &House,
-    had: Vec<SharedFolder>,
+    product: &Product,
+    had: Vec<RecordedFolder>,
     profile: Profile,
     machine: bool,
-) -> (Vec<Tenure>, Vec<String>) {
-    let again = |had: SharedFolder| -> Result<Tenure, String> {
-        let folder = house.admit_chosen(had.folder.as_ref(), machine)?;
+) -> (Vec<SharedFolder>, Vec<String>) {
+    let again = |had: RecordedFolder| -> Result<SharedFolder, String> {
+        let folder = product.admit_chosen(had.folder.as_ref(), machine)?;
         let name = FolderName::new(had.name)?;
         let read_only = profile.holds(had.read_only, machine);
-        Ok(Tenure::new(name, folder, read_only))
+        Ok(SharedFolder::new(name, folder, read_only))
     };
-    let (mut tenures, mut left) = (Vec::new(), Vec::new());
+    let (mut folders, mut left) = (Vec::new(), Vec::new());
     for had in had {
         match again(had) {
-            Ok(tenure) => tenures.push(tenure),
+            Ok(shared_folder) => folders.push(shared_folder),
             Err(why) => left.push(format!("A folder is no longer shared. {why}")),
         }
     }
-    (tenures, left)
+    (folders, left)
 }
 
 pub enum Place {
@@ -112,9 +112,9 @@ pub struct Here {
 
 impl Here {
     /// The sandbox of the shells over `shared`, where they start, and the system prompt.
-    pub(crate) fn over(
+    pub(crate) fn grants_for(
         &self,
-        house: &House,
+        product: &Product,
         profile: Profile,
         shared: &Shared,
     ) -> Result<(GrantStack, CwdPath, String), String> {
@@ -126,21 +126,21 @@ impl Here {
             let edit = EditScheme::Hash;
             prompt::assemble_workspace(&[], &stack, &self.baseline, &cwd, &folders, true, edit)
         };
-        let system = (house.prompt)(Some(&cwd), &own)?;
+        let system = (product.prompt)(Some(&cwd), &own)?;
         Ok((stack, cwd, system))
     }
 }
 
 pub struct Shares {
-    house: &'static House,
+    product: &'static Product,
     profile: Profile,
     place: Place,
     /// Append-only: places here are the log's.
-    tenures: Vec<Tenure>,
+    folders: Vec<SharedFolder>,
     changes: u32,
 }
 
-enum Unmade {
+enum ShareFailure {
     /// Commands left running may hold the folder; nothing changed. Names them.
     Busy(String),
     /// Nothing changed.
@@ -149,7 +149,7 @@ enum Unmade {
     Ended { why: String, stop: StopEvidence },
 }
 
-impl Unmade {
+impl ShareFailure {
     fn refused(error: &vm_manager::Error) -> Self {
         Self::Refused(format!("{}.", error.worded(|path| shown(path))))
     }
@@ -174,16 +174,16 @@ impl Unmade {
     }
 }
 
-impl Ground for Shares {
+impl FolderHost for Shares {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
-        let sharings = (self.tenures.iter()).map(|t| (self.path_of(t), t.share(), t.withdrawn));
+        let sharings = (self.folders.iter()).map(|t| (self.path_of(t), t.share(), t.withdrawn));
         let restarts = matches!(self.place, Place::Here(_));
-        let house = self.house;
+        let product = self.product;
         Brief {
             brief: brief::brief(sharings, self.changes, restarts),
-            folders: self.tenures.iter().map(Tenure::recorded).collect(),
+            folders: self.folders.iter().map(SharedFolder::recorded).collect(),
             outcome,
-            profile: (house.workspace.is_some() && house.takes_base).then_some(self.profile),
+            profile: (product.workspace.is_some() && product.takes_base).then_some(self.profile),
         }
     }
 
@@ -191,7 +191,7 @@ impl Ground for Shares {
         match change {
             FolderChange::Share { folder, read_only } => {
                 match self.judge(folder.as_ref(), *read_only) {
-                    Ok(tenure) => self.share(tenure, rebind),
+                    Ok(shared_folder) => self.share(shared_folder, rebind),
                     Err(why) => FolderOutcome::Refused(why),
                 }
             }
@@ -205,37 +205,37 @@ impl Ground for Shares {
 impl Shares {
     #[must_use]
     pub fn new(
-        house: &'static House,
+        product: &'static Product,
         profile: Profile,
         place: Place,
-        tenures: Vec<Tenure>,
+        folders: Vec<SharedFolder>,
     ) -> Self {
         Self {
-            house,
+            product,
             profile,
             place,
-            tenures,
+            folders,
             changes: 0,
         }
     }
 
-    fn path_of(&self, tenure: &Tenure) -> String {
+    fn path_of(&self, shared_folder: &SharedFolder) -> String {
         match self.place {
             Place::Machine(_) => FarPath::from_static(guest_abi::layout::WORK)
-                .join(tenure.name.as_str())
+                .join(shared_folder.name.as_str())
                 .to_string(),
-            Place::Here(_) => tenure.folder.root().to_string(),
+            Place::Here(_) => shared_folder.folder.root().to_string(),
         }
     }
 
-    fn judge(&self, path: &Path, read_only: bool) -> Result<Tenure, String> {
-        let live = || (self.tenures.iter()).filter(|t| t.shared());
+    fn judge(&self, path: &Path, read_only: bool) -> Result<SharedFolder, String> {
+        let live = || (self.folders.iter()).filter(|t| t.shared());
         crate::vm::room_for(live().count() + 1)?;
         let machine = matches!(self.place, Place::Machine(_));
-        let folder = self.house.admit_chosen(path, machine)?;
+        let folder = self.product.admit_chosen(path, machine)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped.
-        let pinned = (self.tenures.iter())
+        let pinned = (self.folders.iter())
             .find(|t| t.withdrawn == Some(Proof::Vacated) && folder.meets(&t.folder));
         if let Some(vacated) = pinned {
             return Err(format!(
@@ -248,39 +248,39 @@ impl Shares {
         }
         let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
         let read_only = self.profile.holds(read_only, machine);
-        Ok(Tenure::new(name, folder, read_only))
+        Ok(SharedFolder::new(name, folder, read_only))
     }
 
-    fn share(&mut self, tenure: Tenure, rebind: &mut Rebind<'_>) -> FolderOutcome {
-        let label = tenure.folder.root().to_string();
-        let share = tenure.share();
+    fn share(&mut self, shared_folder: SharedFolder, rebind: &mut Rebind<'_>) -> FolderOutcome {
+        let label = shared_folder.folder.root().to_string();
+        let share = shared_folder.share();
         let made = match &self.place {
             Place::Machine(mounts) => {
-                (mounts.mount(&tenure.name, &share)).map_err(|error| match error {
-                    MountError::Refused(error) => Unmade::refused(&error),
-                    MountError::Ended { why, stop } => Unmade::Ended { why, stop },
+                (mounts.mount(&shared_folder.name, &share)).map_err(|error| match error {
+                    MountError::Refused(error) => ShareFailure::refused(&error),
+                    MountError::Ended { why, stop } => ShareFailure::Ended { why, stop },
                 })
             }
             Place::Here(here) => {
-                let mut next = shared_of(&self.tenures);
-                next.insert(tenure.name.clone(), share);
+                let mut next = shared_of(&self.folders);
+                next.insert(shared_folder.name.clone(), share);
                 (self.rebind(here, &next, Survivors::Spare, rebind)).map(drop)
             }
         };
         match made {
             Ok(()) => {
-                self.tenures.push(tenure);
+                self.folders.push(shared_folder);
                 self.changes += 1;
-                FolderOutcome::Shared(self.tenures.len() - 1)
+                FolderOutcome::Shared(self.folders.len() - 1)
             }
-            Err(unmade) => {
+            Err(failure) => {
                 let busy = |by| {
                     FolderOutcome::Refused(format!(
                         "`{label}` was not shared: commands or helpers the assistant left running \
                          ({by}) must finish first."
                     ))
                 };
-                unmade.outcome(busy, Some(label.clone()))
+                failure.outcome(busy, Some(label.clone()))
             }
         }
     }
@@ -291,7 +291,7 @@ impl Shares {
         survivors: Survivors,
         rebind: &mut Rebind<'_>,
     ) -> FolderOutcome {
-        let Some(current) = self.tenures.get(at) else {
+        let Some(current) = self.folders.get(at) else {
             return FolderOutcome::Refused(
                 "There is no record of that folder here, so nothing changed. Look at the shared \
                  folders again."
@@ -316,13 +316,13 @@ impl Shares {
                         Withdrawn::Vacated => Proof::Vacated,
                     })
                     .map_err(|error| match error {
-                        UnmountError::Busy(by) => Unmade::Busy(by),
-                        UnmountError::Refused(error) => Unmade::refused(&error),
-                        UnmountError::Ended { why, stop } => Unmade::Ended { why, stop },
+                        UnmountError::Busy(by) => ShareFailure::Busy(by),
+                        UnmountError::Refused(error) => ShareFailure::refused(&error),
+                        UnmountError::Ended { why, stop } => ShareFailure::Ended { why, stop },
                     })
             }
             Place::Here(here) => {
-                let mut rest = shared_of(&self.tenures);
+                let mut rest = shared_of(&self.folders);
                 rest.remove(&current.name);
                 (self.rebind(here, &rest, survivors, rebind)).map(|stack| {
                     if reads(&stack, &here.baseline, current.folder.root().as_path()) {
@@ -335,11 +335,11 @@ impl Shares {
         };
         match made {
             Ok(proof) => {
-                self.tenures[at].withdrawn = Some(proof);
+                self.folders[at].withdrawn = Some(proof);
                 self.changes += 1;
                 FolderOutcome::Withdrawn(at)
             }
-            Err(unmade) => unmade.outcome(|by| FolderOutcome::Busy { folder: at, by }, None),
+            Err(failure) => failure.outcome(|by| FolderOutcome::Busy { folder: at, by }, None),
         }
     }
 
@@ -350,21 +350,21 @@ impl Shares {
         shared: &Shared,
         survivors: Survivors,
         rebind: &mut Rebind<'_>,
-    ) -> Result<GrantStack, Unmade> {
+    ) -> Result<GrantStack, ShareFailure> {
         let (stack, cwd, system) =
-            (here.over(self.house, self.profile, shared)).map_err(Unmade::Refused)?;
+            (here.grants_for(self.product, self.profile, shared)).map_err(ShareFailure::Refused)?;
         rebound(rebind(stack.clone(), cwd, system, survivors), stack)
     }
 }
 
-fn rebound(outcome: RebindOutcome, stack: GrantStack) -> Result<GrantStack, Unmade> {
+fn rebound(outcome: RebindOutcome, stack: GrantStack) -> Result<GrantStack, ShareFailure> {
     // Only the end of the host certifies a root's teardown, and it comes after this is told.
     let unconfirmed = || StopEvidence::Unconfirmed {
         why: "nothing has yet confirmed that the commands it started have stopped".into(),
     };
     match outcome {
         RebindOutcome::Rebound => Ok(stack),
-        RebindOutcome::Ended { teardown_failures } => Err(Unmade::Ended {
+        RebindOutcome::Ended { teardown_failures } => Err(ShareFailure::Ended {
             why: "commands from before the change could not be confirmed stopped".into(),
             stop: if teardown_failures.is_empty() {
                 unconfirmed()
@@ -374,9 +374,9 @@ fn rebound(outcome: RebindOutcome, stack: GrantStack) -> Result<GrantStack, Unma
                 }
             },
         }),
-        RebindOutcome::Busy { workers } => Err(Unmade::Busy(workers.join(", "))),
-        RebindOutcome::Failed(why) => Err(Unmade::Refused(why)),
-        RebindOutcome::LogRefused(why) => Err(Unmade::Ended {
+        RebindOutcome::Busy { workers } => Err(ShareFailure::Busy(workers.join(", "))),
+        RebindOutcome::Failed(why) => Err(ShareFailure::Refused(why)),
+        RebindOutcome::LogRefused(why) => Err(ShareFailure::Ended {
             why: format!("the conversation's log refused the new instructions: {why}"),
             stop: unconfirmed(),
         }),
@@ -395,22 +395,23 @@ mod tests {
     use super::*;
     use crate::agent::testkit::tmp as workshop;
     use crate::app::EXARCH;
-    use crate::house::HOUSE;
     use crate::policy::for_workspace;
+    use crate::product::EXARCH_PRODUCT;
 
     #[test]
     fn a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again() {
         let test =
-            "ground::tests::a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again";
+            "folders::tests::a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again";
         crate::tests::with_xdg_home(test, |home| {
-            let had = SharedFolder {
+            let had = RecordedFolder {
                 name: "home".into(),
                 folder: Folder::admit(home).unwrap().root().to_string(),
                 read_only: true,
                 withdrawn: None,
             };
-            let (tenures, left) = share_again(&HOUSE, vec![had], Profile::Reasonable, true);
-            assert!(tenures.is_empty() && left[0].contains("a machine may not reach"));
+            let (folders, left) =
+                share_again(&EXARCH_PRODUCT, vec![had], Profile::Reasonable, true);
+            assert!(folders.is_empty() && left[0].contains("a machine may not reach"));
         });
     }
 
@@ -450,7 +451,7 @@ mod tests {
             scratch: Arc::new(scratch),
             baseline: Baseline::default(),
         });
-        let mut shares = Shares::new(&HOUSE, Profile::Dangerous, place, Vec::new());
+        let mut shares = Shares::new(&EXARCH_PRODUCT, Profile::Dangerous, place, Vec::new());
         let asked = FolderChange::Share {
             folder: shown(&folder),
             read_only: true,
@@ -486,10 +487,10 @@ mod tests {
         });
         let place = Place::Machine(Mounts::for_test(mount, unmount));
         let shares = Shares::new(
-            &HOUSE,
+            &EXARCH_PRODUCT,
             Profile::Reasonable,
             place,
-            vec![Tenure::for_test(&folders[0])],
+            vec![SharedFolder::for_test(&folders[0])],
         );
         (dir, folders, shares)
     }
@@ -595,7 +596,7 @@ mod tests {
         let ended = rebound(outcome, GrantStack::default());
         assert!(matches!(
             ended,
-            Err(Unmade::Ended {
+            Err(ShareFailure::Ended {
                 stop: StopEvidence::Unconfirmed { ref why },
                 ..
             }) if why == "worker survived"
@@ -621,7 +622,8 @@ mod tests {
         assert_eq!(proofs(&shares), [Some(Proof::Gone)]);
         // Nor is it when a conversation starts again with its folders.
         let recorded = [(sub.as_path(), false)];
-        let opened = crate::vm::opening_folders(recorded, |path| HOUSE.admit_chosen(path, false));
+        let opened =
+            crate::vm::opening_folders(recorded, |path| EXARCH_PRODUCT.admit_chosen(path, false));
         assert!(opened.is_err_and(|why| why.contains("now leads to")));
     }
 }

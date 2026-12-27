@@ -5,7 +5,7 @@ use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 #[cfg(feature = "vm")]
 pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 #[cfg(feature = "vm")]
-pub use crate::agent::{EngineLost, Ground, LocationError, ReapRefusal, Rebind, RebindOutcome};
+pub use crate::agent::{EngineLost, FolderHost, LocationError, ReapRefusal, Rebind, RebindOutcome};
 pub use crate::agent::{LaunchConfig, LaunchEngine};
 #[cfg(any(test, feature = "test-util"))]
 use crate::bus::AgentAddress;
@@ -79,7 +79,7 @@ impl Host {
         }
     }
 
-    /// What each agent that a resume reopened picked up; empty for a new run.
+    /// Recovery state for each reopened agent; empty for a new run.
     pub(crate) fn resumed(&self) -> &BTreeMap<AgentId, Resumed> {
         &self.resumed
     }
@@ -123,7 +123,7 @@ impl Host {
         &self.fleet
     }
 
-    /// What makes the next sync of the run's log fail.
+    /// Inject a failure at the next log sync.
     #[cfg(any(test, feature = "test-util"))]
     pub fn sync_breaker(&self) -> impl Fn() + Send + 'static {
         let run = Arc::clone(&self.fleet.log);
@@ -308,9 +308,9 @@ impl Launch {
     }
 }
 
-/// What is told of the folders that an exarchate begins with.
+/// The initial report of shared folders.
 fn brief(cfg: &LaunchConfig) -> Option<Brief> {
-    Some(cfg.ground.as_ref()?.lock_ignore_poison().brief(None))
+    Some(cfg.folder_host.as_ref()?.lock_ignore_poison().brief(None))
 }
 
 /// Refuse to carry a launch past a stop; its forwarded cause may not have landed yet.
@@ -325,7 +325,7 @@ fn check_stop(stop: Option<&Scope>) -> io::Result<()> {
     }
 }
 
-/// What a failed launch leaves of its submission.
+/// The state of the submission after a failed launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fate {
     NotStaged,

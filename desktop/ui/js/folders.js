@@ -1,4 +1,4 @@
-/** @typedef {import("./bindings/TenureDto.ts").TenureDto} TenureDto */
+/** @typedef {import("./bindings/SharedFolderDto.ts").SharedFolderDto} SharedFolderDto */
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/FolderChange.ts").FolderChange} FolderChange */
 /** @typedef {import("./bindings/FolderOutcome.ts").FolderOutcome} FolderOutcome */
@@ -7,43 +7,43 @@
 /** @typedef {{ request: RequestId, change: FolderChange, label: string }} Pending */
 /** A folder picked before any session shares it; `label` is the host folder as the user knows it. */
 /** @typedef {{ folder: ChosenFolder, label: string }} Drafted */
-/** @typedef {{ kind: "shared", tenure: TenureDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean } | { kind: "chosen", folder: ChosenFolder, label: string } | { kind: "reachable", tenure: TenureDto, say: string }} Chip */
+/** @typedef {{ kind: "shared", folder: SharedFolderDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean } | { kind: "chosen", folder: ChosenFolder, label: string } | { kind: "reachable", folder: SharedFolderDto, say: string }} Chip */
 
-/** @param {TenureDto[]} tenures */
-const shared = (tenures) => tenures.filter((t) => t.withdrawn === null);
+/** @param {SharedFolderDto[]} folders */
+const shared = (folders) => folders.filter((t) => t.withdrawn === null);
 
-/** The tenures whose withdrawal waits. @param {Pending[]} pending */
-const leaving = (pending) => new Set(pending.flatMap(({ change }) => change.change === "withdraw" ? [change.tenure] : []));
+/** The folders whose withdrawal waits. @param {Pending[]} pending */
+const leaving = (pending) => new Set(pending.flatMap(({ change }) => change.change === "withdraw" ? [change.folder] : []));
 
 /** Those still unanswered once `request` is. @param {Pending[]} pending @param {RequestId} request */
 export const settle = (pending, request) => pending.filter((p) => p.request !== request);
 
-/** A withdrawn folder the session can still read, unless a later tenure of it says so or shares it.
- * @param {TenureDto[]} tenures @returns {Chip[]} */
-const reachable = (tenures) => tenures.flatMap((t, i) => {
+/** A withdrawn folder the session can still read, unless a later sharing of it is readable or still shared.
+ * @param {SharedFolderDto[]} folders @returns {Chip[]} */
+const reachable = (folders) => folders.flatMap((t, i) => {
   if (t.withdrawn?.proof !== "reachable") return [];
-  const superseded = tenures.slice(i + 1).some((u) =>
+  const superseded = folders.slice(i + 1).some((u) =>
     u.path === t.path && (u.withdrawn === null || u.withdrawn.proof === "reachable"));
-  return superseded ? [] : [{ kind: "reachable", tenure: t, say: t.withdrawn.say }];
+  return superseded ? [] : [{ kind: "reachable", folder: t, say: t.withdrawn.say }];
 });
 
 /** Shared folders, marked while a withdrawal waits, then those withdrawn but still reachable,
  * then folders waiting to be added, in request order.
- * Until the shell lists tenures, which it always does once a session starts, the shared folders are `opening`.
- * @param {TenureDto[]} tenures @param {Pending[]} pending @param {Drafted[]} opening @returns {Chip[]} */
-export function chips(tenures, pending, opening) {
+ * Until the shell lists folders, which it always does once a session starts, the shared folders are `opening`.
+ * @param {SharedFolderDto[]} folders @param {Pending[]} pending @param {Drafted[]} opening @returns {Chip[]} */
+export function chips(folders, pending, opening) {
   const left = leaving(pending);
   /** @type {Chip[]} */
-  const sharing = tenures.length === 0
+  const sharing = folders.length === 0
     ? opening.map(({ folder, label }) => ({ kind: "chosen", folder, label }))
-    : shared(tenures).map((tenure) => ({ kind: "shared", tenure, leaving: left.has(tenure.id) }));
+    : shared(folders).map((folder) => ({ kind: "shared", folder, leaving: left.has(folder.id) }));
   /** @type {Chip[]} */
   const adding = pending.flatMap(({ request, change, label }) =>
     change.change === "add" ? [{ kind: "adding", request, label, read_only: change.folder.read_only }] : []);
-  return [...sharing, ...reachable(tenures), ...adding];
+  return [...sharing, ...reachable(folders), ...adding];
 }
 
-/** What a chip says beside its name, `working` while a job runs.
+/** The note beside a folder name. `working` means a job is running.
  * @param {Chip} chip @param {boolean} working @returns {string | null} */
 export function chipNote(chip, working) {
   if (chip.kind === "reachable") return "still reachable";
@@ -51,18 +51,18 @@ export function chipNote(chip, working) {
   return null;
 }
 
-/** The transcript's record of a change made, from the tenures published with its outcome.
- * @param {Extract<FolderOutcome, { outcome: "added" | "withdrawn" }>} outcome @param {TenureDto[]} tenures
+/** The transcript's record of a change made, from the folders published with its outcome.
+ * @param {Extract<FolderOutcome, { outcome: "added" | "withdrawn" }>} outcome @param {SharedFolderDto[]} folders
  * @returns {string | null} */
-export function notice(outcome, tenures) {
-  const tenure = tenures.find((t) => t.id === outcome.tenure);
-  if (!tenure) return null;
+export function notice(outcome, folders) {
+  const folder = folders.find((t) => t.id === outcome.folder);
+  if (!folder) return null;
   switch (outcome.outcome) {
     case "added":
-      return `Now sharing “${tenure.name}”${tenure.read_only ? ", read-only" : ""}.`;
+      return `Now sharing “${folder.name}”${folder.read_only ? ", read-only" : ""}.`;
     // The shell words what the withdrawal proves; never strengthen it here.
     case "withdrawn":
-      return tenure.withdrawn?.say ?? null;
+      return folder.withdrawn?.say ?? null;
     default: {
       /** @type {never} */
       const unhandled = outcome;
