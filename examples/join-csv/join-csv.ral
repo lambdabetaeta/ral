@@ -11,6 +11,9 @@ let [lpath, rpath, key] = args
 let left = from-csv < $lpath
 let right = from-csv < $rpath
 
+for [$left[columns], $right[columns]] { |names|
+    if $[not !{contains $names $key}] { fail [status: 1, message: "$lpath and $rpath need a column $key each"] }
+}
 let added = filter { |c| return $[$c != $key] } $right[columns]
 let clashes = filter { |c| contains $left[columns] $c } $added
 if $[not !{is-empty $clashes}] {

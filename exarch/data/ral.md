@@ -242,7 +242,7 @@ Read with `from-X < PATH`, write with `to-X $v > PATH`:
     to-string $report >> $file         # append
     to-json   $cfg    >  $file         # JSON write, ending in a newline
 
-CSV is a table, `[columns, rows]`; `to-csv` takes the column names, then the rows, and writes those keys in that order:
+CSV is a table, `[columns: …, rows: …]`; `to-csv` takes the column names, then the rows, and writes those keys in that order:
 
     let t = from-csv < $file           # columns: [String], rows: records
     to-csv $t[columns] !{filter { |r| return $[$r[size] != ''] } $t[rows]} > $out

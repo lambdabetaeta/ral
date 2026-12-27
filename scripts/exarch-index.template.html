@@ -111,7 +111,7 @@
           <div class="listing-bar">one call</div>
 <pre><code>let history = spawn "history" { git log --format=%s -200 -- src/widget }
 let hits    = grep-files #'fn render'# src/widget
-[hits: !{take 4 $hits}, fixes: !{filter { |s| re-match #'^fix'# $s } !{lines !{await $history}}}]</code></pre>
+[hits: !{take $[4] $hits}, fixes: !{filter { |s| re-match #'^fix'# $s } !{lines !{await $history}}}]</code></pre>
           <p class="listing-note">The history is read in the background
           while the search runs, and the call answers with one record.</p>
         </div>

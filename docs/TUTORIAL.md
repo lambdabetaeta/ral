@@ -419,7 +419,7 @@ Codecs cross between bytes and values:
 | `from-lines` | a list of strings, one per line |
 | `from-json` | a ral value decoded from JSON |
 | `from-jsonl` | a list of values, one per line of JSON |
-| `from-csv` | `[columns, rows]`: the header's names and the header-keyed rows, checked as records or maps where used |
+| `from-csv` | `[columns: …, rows: …]`: the header's names and the header-keyed rows, checked as records or maps where used |
 | `from-bytes` | a `Bytes` value |
 
 The encoders are `to-line`, `to-string`, `to-lines`, `to-json`, `to-jsonl`,

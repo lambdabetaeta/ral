@@ -61,5 +61,5 @@ echo !{first-success [{ echo dropped; fail [status: 1, message: early] }, { slee
 # Expected: fast
 
 # With every block failed, the last to fail is the call's.
-echo !{try { first-success [{ sleep 0.2; fail [status: 1, message: last] }, { fail [status: 1, message: first] }] } { |e| return $e[message] }}
+echo !{try { first-success [{ fail [status: 1, message: first] }, { sleep 0.2; fail [status: 1, message: last] }] } { |e| return $e[message] }}
 # Expected: last

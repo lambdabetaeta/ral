@@ -1695,7 +1695,7 @@ let checks = both { return !{cargo build -q} } { return !{cargo clippy -q} }
 let data = first-success [{ curl 'https://a.example' }, { curl 'https://b.example' }]
 ```
 
-- `par f items jobs` is the parallel map: at most `jobs` workers at once (`jobs <= 0`: one per item), a new one starting as soon as one settles. The first failure observed is raised at once and the others are cancelled and drained. On success the workers are awaited in input order, replaying their output and collecting values in that order. It requires a value-returning function; to replay output instead of collecting text, write `par { |u| curl $u; return () } $urls 4`.
+- `par f items jobs` is the parallel map: at most `jobs` workers at once (`jobs <= 0`: one per item), a new one starting as soon as one settles. The first failure observed is raised at once and the others are cancelled and drained. On success the workers are awaited in input order, replaying their output and collecting values in that order. It requires a value-returning function; to replay output instead of collecting text, write `par { |u| curl $u; return () } $urls $[4]`.
 - `both first second` runs two value-returning blocks and returns `[fst: …, snd: …]`. It awaits `fst` then `snd`, so it does not fail fast; a failure in either is the call's.
 - `first-success blocks` runs each block in a worker inside a gather and ends as the first to succeed, the others cancelled and drained. A failed one is set aside with its output; if all fail, the last one seen to fail is the call's. Blocks are seen as `first-settled` scans them, so of several already finished the first in the list is taken. An `exit` or a stop in a block ends the call. An empty list is an error. `race` ends as the first to settle, failed or not.
 

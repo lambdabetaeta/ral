@@ -416,7 +416,7 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("from-csv"),
         scheme::from_csv,
-        "from-csv  — decode channel CSV into [columns, rows]: the header's names in the file's order, and the rows, with text cells, checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
+        "from-csv  — decode channel CSV into the record [columns: …, rows: …]: the header's names in the file's order, and the rows, with text cells, checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
         codecs::builtin_from_csv,
     )
     .with_diagnostic(BuiltinDiagnostic::Decoder),
