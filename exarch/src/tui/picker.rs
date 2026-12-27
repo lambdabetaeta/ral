@@ -10,7 +10,7 @@
 //! Display and input only: `model_picker.rs` fetches, and feeds results in
 //! through [`Picker::set_models`] and [`Picker::set_endpoints`].
 
-use super::overlay::{self, Anchor};
+use super::overlay::{self, Anchor, DIM, HOT};
 use super::palette::{CYAN, Col, OVERLAY_BG, RED, SLATE, mix};
 use super::text;
 use crate::provider::identity::{self, Account, AccountId};
@@ -497,11 +497,7 @@ impl Picker {
     }
 
     fn field_label(&self, field: Focus) -> Span<'static> {
-        let style = if self.focus == field {
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(SLATE).add_modifier(Modifier::DIM)
-        };
+        let style = if self.focus == field { HOT } else { DIM };
         Span::styled(FIELD_LABEL.left(field.label()), style)
     }
 
@@ -527,10 +523,7 @@ impl Picker {
         } else {
             format!("{n} match{}", if n == 1 { "" } else { "es" })
         };
-        Line::from(Span::styled(
-            format!("{}{text}", FIELD_LABEL.left("")),
-            Style::default().fg(SLATE).add_modifier(Modifier::DIM),
-        ))
+        Line::from(Span::styled(format!("{}{text}", FIELD_LABEL.left("")), DIM))
     }
 
     fn render_list(&self, f: &mut Frame, area: Rect) {
@@ -538,7 +531,7 @@ impl Picker {
         let border = if focused {
             Style::default().fg(CYAN)
         } else {
-            Style::default().fg(SLATE).add_modifier(Modifier::DIM)
+            DIM
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -599,12 +592,11 @@ impl Picker {
     }
 
     fn unsupported_row(field: Focus) -> Line<'static> {
-        let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
         Line::from(vec![
-            Span::styled(FIELD_LABEL.left(field.label()), dim),
+            Span::styled(FIELD_LABEL.left(field.label()), DIM),
             Span::styled(
                 "not supported by this model",
-                dim.add_modifier(Modifier::ITALIC),
+                DIM.add_modifier(Modifier::ITALIC),
             ),
         ])
     }
@@ -612,7 +604,6 @@ impl Picker {
     fn via_line(&self, width: u16) -> Line<'static> {
         let focused = self.focus == Focus::Via;
         let label = self.field_label(Focus::Via);
-        let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
         let auto_style = |active: bool| {
             if active && focused {
                 Style::default()
@@ -623,7 +614,7 @@ impl Picker {
                     .fg(SLATE)
                     .add_modifier(Modifier::DIM | Modifier::REVERSED)
             } else {
-                dim
+                DIM
             }
         };
 
@@ -632,7 +623,7 @@ impl Picker {
                 label,
                 Span::styled(
                     "OpenRouter routing only",
-                    dim.add_modifier(Modifier::ITALIC),
+                    DIM.add_modifier(Modifier::ITALIC),
                 ),
             ]);
         };
@@ -640,13 +631,13 @@ impl Picker {
         let endpoints: &[ProviderEndpoint] = match self.endpoints.get(&model) {
             Some(EndpointsState::Loaded(endpoints)) => endpoints,
             Some(EndpointsState::Loading) => {
-                return Line::from(vec![label, Span::styled("loading…", dim)]);
+                return Line::from(vec![label, Span::styled("loading…", DIM)]);
             }
             Some(EndpointsState::Failed(reason)) => {
                 return Line::from(vec![
                     label,
                     Span::styled(" auto ", auto_style(true)),
-                    Span::styled(format!("  {reason}"), dim.add_modifier(Modifier::ITALIC)),
+                    Span::styled(format!("  {reason}"), DIM.add_modifier(Modifier::ITALIC)),
                 ]);
             }
             None => &[],
@@ -680,13 +671,13 @@ impl Picker {
             if enabled && focused {
                 Style::default().fg(CYAN)
             } else {
-                dim
+                DIM
             }
         };
         let mut spans = vec![label, Span::styled("← ", arrow(active.is_some()))];
         // Auto leads the tags.
         let at = active.map_or(0, |i| i + 1);
-        let visible = text::window_around(&tags, at, room, dim);
+        let visible = text::window_around(&tags, at, room, DIM);
         let visible = text::truncate_spans(&visible, room);
         let used: usize = visible.iter().map(Span::width).sum();
         spans.extend(visible);
@@ -722,7 +713,7 @@ impl Picker {
         spans.push(Span::raw(" ".repeat(TRACK_W - GLYPHS.len())));
         let chosen = EFFORT_LADDER[self.effort_idx].0;
         let label_style = if focused {
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+            HOT
         } else {
             Style::default().fg(SLATE)
         };
@@ -764,7 +755,7 @@ impl Picker {
             None => "  auto".to_string(),
         };
         let readout_style = if focused {
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+            HOT
         } else {
             Style::default().fg(SLATE)
         };

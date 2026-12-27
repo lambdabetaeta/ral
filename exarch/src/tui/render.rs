@@ -192,7 +192,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         .tabs
         .scrollback(focused)
         .map_or((0, None), Scrollback::gauge);
-    let total_usage = app.total_usage();
+    let total_usage = app.window.log().usage();
     let status_model = status_model(app);
     // Whether `/detach` would leave an exarchate that goes on.
     let leaves = app.window.started() && app.window.run_info().alone.is_none();

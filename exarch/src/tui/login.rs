@@ -6,8 +6,8 @@
 //! `model_picker.rs` makes.
 
 use super::app::{App, CommandCtx, Input, Job, Overlay};
-use super::overlay::{self, Anchor};
-use super::palette::{CYAN, Col, RED, SLATE};
+use super::overlay::{self, Anchor, DIM, HOT};
+use super::palette::{Col, RED};
 use super::providers;
 use super::text;
 use crate::provider::identity::{self, Login};
@@ -16,7 +16,7 @@ use crate::provider::{self, ProviderSource};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::iter;
@@ -229,10 +229,8 @@ impl Station {
 
     fn style(self) -> Style {
         match self {
-            Self::Pending | Self::Complete => {
-                Style::default().fg(SLATE).add_modifier(Modifier::DIM)
-            }
-            Self::Active => hot(),
+            Self::Pending | Self::Complete => DIM,
+            Self::Active => HOT,
         }
     }
 
@@ -309,7 +307,7 @@ impl LoginOverlay {
         columns: &[Method],
     ) -> Vec<Line<'static>> {
         let mut method = if columns.is_empty() {
-            field("method", self.method().noun(), hot(), width)
+            field("method", self.method().noun(), HOT, width)
         } else {
             Vec::new()
         };
@@ -325,7 +323,7 @@ impl LoginOverlay {
         if clipped && height > 1 {
             lines.push(Line::styled(
                 format!("{INDENT}… {start} above · {} below", self.rows.len() - end),
-                dim(),
+                DIM,
             ));
         }
         lines.extend(method);
@@ -368,11 +366,11 @@ impl LoginOverlay {
         let mut spans = vec![
             Span::styled(
                 format!("{INDENT}{}{}", MARKER.left(marker), LABEL.left(lead)),
-                dim(),
+                DIM,
             ),
             Span::styled(
                 names.left(&text::elide_middle(row.label(), names.cells())),
-                if active { hot() } else { dim() },
+                if active { HOT } else { DIM },
             ),
         ];
         let offered = oauth::methods(row.login());
@@ -382,9 +380,9 @@ impl LoginOverlay {
             spans.push(if !offered.contains(&method) {
                 Span::raw(" ".repeat(cell.width()))
             } else if chosen == Some(method) {
-                Span::styled(cell, hot())
+                Span::styled(cell, HOT)
             } else {
-                Span::styled(cell, dim())
+                Span::styled(cell, DIM)
             });
         }
         Line::from(spans)
@@ -396,7 +394,7 @@ impl LoginOverlay {
     fn phase_line(&self) -> Line<'static> {
         let (start, sign_in, exchange) = self.stations();
         Line::from(vec![
-            Span::styled(format!("{INDENT}{}", LABEL.left("step")), dim()),
+            Span::styled(format!("{INDENT}{}", LABEL.left("step")), DIM),
             start.span(),
             Span::styled(" start   ", start.style()),
             sign_in.span(),
@@ -430,7 +428,7 @@ impl LoginOverlay {
                 (Vec::new(), 0)
             }
             Mode::Running(Some(LoginPhase::AwaitingBrowser { url })) => {
-                (field("open", url, dim(), width), 1)
+                (field("open", url, DIM, width), 1)
             }
             Mode::Running(Some(LoginPhase::AwaitingDevice {
                 user_code,
@@ -439,10 +437,10 @@ impl LoginOverlay {
             })) => {
                 // The transcribable value and its lifetime precede the optional
                 // link/track, so even a short viewport keeps them in reach.
-                let mut lines = field("code", user_code, hot(), width);
-                lines.extend(field("expires", expires_in, dim(), width));
+                let mut lines = field("code", user_code, HOT, width);
+                lines.extend(field("expires", expires_in, DIM, width));
                 let required = lines.len();
-                lines.extend(field("open", url, dim(), width));
+                lines.extend(field("open", url, DIM, width));
                 (lines, required)
             }
             Mode::Failed(reason) => (field("error", reason, Style::default().fg(RED), width), 1),
@@ -450,29 +448,15 @@ impl LoginOverlay {
     }
 }
 
-/// The overlay's focal ink: the cursor's choice and the code to carry away.
-fn hot() -> Style {
-    Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
-}
-
-/// The overlay's recessive ink: labels, blurbs, and every value but the one
-/// the user has to carry to another machine.
-fn dim() -> Style {
-    Style::default().fg(SLATE).add_modifier(Modifier::DIM)
-}
-
 /// A labelled row whose value wraps on under the value column, through the
 /// shared display-width-aware [`text::hang`].  Wrapping is what stops
 /// a long value clipping at the bezel and reading as a shorter one.
 fn field(label: &str, text: &str, style: Style, width: usize) -> Vec<Line<'static>> {
-    let head = [Span::styled(
-        format!("{INDENT}{}", LABEL.left(label)),
-        dim(),
-    )];
+    let head = [Span::styled(format!("{INDENT}{}", LABEL.left(label)), DIM)];
     if width < head[0].width() + 8 {
         // Stack the label when its fixed column would leave no readable value.
         // Keep the same Unicode-aware fold, without clipping code characters.
-        let mut rows = vec![Line::styled(label.to_string(), dim())];
+        let mut rows = vec![Line::styled(label.to_string(), DIM)];
         rows.extend(text::wrap_line(
             &Line::styled(text.to_string(), style),
             width.max(1),
@@ -716,7 +700,7 @@ mod tests {
     fn wide_device_values_wrap_without_loss() {
         let code = "界".repeat(40);
         for width in [40, 12] {
-            let lines = field("code", &code, dim(), width);
+            let lines = field("code", &code, DIM, width);
             assert!(lines.iter().all(|line| line.width() <= width));
             assert_eq!(text(&lines).matches('界').count(), 40);
         }

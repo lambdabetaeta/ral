@@ -20,7 +20,7 @@ use super::tabs::{TabRow, Tabs};
 use crate::account_store::Unread;
 use crate::app::EXARCH;
 use crate::launcher::Launcher;
-use crate::provider::{Pick, ProviderSource, Usage};
+use crate::provider::{Pick, ProviderSource};
 use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::window::{ContextRead, ContextRewrite, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
@@ -254,10 +254,6 @@ impl App {
             cwd_basename,
             last_title: String::new(),
         }
-    }
-
-    pub fn total_usage(&self) -> Usage {
-        self.window.log().usage()
     }
 
     /// Whether the focused tab takes input: until its end has been heard here,

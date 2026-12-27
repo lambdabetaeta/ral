@@ -240,9 +240,8 @@ impl Tabs {
     }
 
     /// Flip the standing rung for deliberation and apply it to every view at
-    /// once — every group on screen and every one still to arrive.  Reports
-    /// the rung now in force, which `/thinking` names back to the user.
-    pub(super) fn toggle_thinking(&mut self) -> Detail {
+    /// once — every group on screen and every one still to arrive.
+    pub(super) fn toggle_thinking(&mut self) {
         self.thinking = match self.thinking {
             Detail::Full => Detail::Summary,
             _ => Detail::Full,
@@ -250,7 +249,6 @@ impl Tabs {
         for sb in self.tabs.iter_mut().filter_map(Tab::scrollback_mut) {
             sb.set_thinking_level(self.thinking);
         }
-        self.thinking
     }
 
     /// Freeze the view without mistaking a committed close for finished teardown.
@@ -346,11 +344,7 @@ impl Tabs {
     pub(super) fn census(&self) -> ViewFigures {
         let dead = self.tabs.iter().filter(|t| !t.attended()).count() as u64;
         let live = self.tabs.len() as u64 - dead;
-        ViewFigures {
-            live,
-            dead,
-            agents: live,
-        }
+        ViewFigures { live, dead }
     }
 
     /// Every tab's agent id, for `dbg_trace!`.

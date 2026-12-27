@@ -24,7 +24,6 @@ pub(super) struct ViewFigures {
     /// Views whose agent has died — lingering, or already gone down to
     /// its log path once past `tui::LINGER`.
     pub dead: u64,
-    pub agents: u64,
 }
 
 /// The rows for the accumulators the frontend owns.  Pure in its figures, so
@@ -68,7 +67,7 @@ pub(super) fn frontend_rows(scrollback: ScrollbackFigures, views: ViewFigures) -
         ),
         ProbeRow::new(
             "fleet.agents",
-            views.agents,
+            views.live,
             None,
             Policy::Reap,
             Some("the frontend's tab view; the spawn tree is the authority".to_string()),

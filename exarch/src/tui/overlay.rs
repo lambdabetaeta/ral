@@ -9,6 +9,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding};
 
+/// An overlay's focal ink: the choice, and what is to be carried away.
+pub(super) const HOT: Style = Style::new().fg(CYAN).add_modifier(Modifier::BOLD);
+/// Its recessive ink: labels, and every value but those.
+pub(super) const DIM: Style = Style::new().fg(SLATE).add_modifier(Modifier::DIM);
+
 /// Cells are about 2:1, so every horizontal measure is twice its vertical one.
 const MARGIN: Margin = Margin::new(2, 1);
 const PAD: Margin = Margin::new(4, 1);
@@ -80,7 +85,7 @@ pub(super) fn draw(
     let bezel = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
-        .border_style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD))
+        .border_style(HOT)
         .style(plane)
         .title(
             Line::from(Span::styled(

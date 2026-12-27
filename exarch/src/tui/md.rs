@@ -652,19 +652,13 @@ fn render_table<'a, I: Iterator<Item = Event<'a>>>(
     // Chrome: "│ " + cell + (" │ " + cell) * (n-1) + " │"  =  3n + 1 columns.
     let frame = 3 * n_cols + 1;
     let avail = budget.saturating_sub(frame);
-    let total: usize = widths.iter().sum();
-    if total > avail && total > 0 {
-        // Only the widest column yields, so narrow ones keep their natural width.
-        while widths.iter().sum::<usize>() > avail {
-            if let Some(i) = (0..n_cols)
-                .filter(|&i| widths[i] > 1)
-                .max_by_key(|&i| widths[i])
-            {
-                widths[i] -= 1;
-            } else {
-                break;
-            }
-        }
+    // Only the widest column yields, so narrow ones keep their natural width.
+    while widths.iter().sum::<usize>() > avail
+        && let Some(i) = (0..n_cols)
+            .filter(|&i| widths[i] > 1)
+            .max_by_key(|&i| widths[i])
+    {
+        widths[i] -= 1;
     }
 
     let mut out = Vec::new();

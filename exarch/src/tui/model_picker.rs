@@ -8,10 +8,10 @@
 
 use std::sync::Arc;
 
-use crate::provider::identity::{Account, AccountId};
+use crate::provider::identity::AccountId;
 use crate::provider::listing::{Fetches, lists};
 use crate::provider::models::{Listed, ProviderEndpoint, names};
-use crate::provider::{Named, ProviderSource, Tuning, pricing, unrecorded};
+use crate::provider::{Named, ProviderSource, pricing, unrecorded};
 use crate::record::AgentId;
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
@@ -54,21 +54,6 @@ impl PickerSession {
     }
 }
 
-/// A picker over `accounts` opened on `tuning`, each account asked anew. `None`
-/// when the provider source is scripted and has no catalog.
-fn open(
-    provider_source: &ProviderSource,
-    accounts: Vec<Account>,
-    tuning: &Tuning,
-) -> Option<PickerSession> {
-    let lists = lists(&accounts, &provider_source.stores()?.catalog);
-    Some(PickerSession {
-        picker: Picker::new(accounts, tuning, pricing::caps_or_default),
-        lists,
-        endpoints: Fetches::new(),
-    })
-}
-
 pub(super) fn pick_model(app: &mut App, provider_source: &ProviderSource, ctx: &CommandCtx<'_>) {
     // Open on the focused agent's live tuning; without one, on the launch's or the defaults.
     let tab = app.tabs.focused();
@@ -83,8 +68,16 @@ pub(super) fn pick_model(app: &mut App, provider_source: &ProviderSource, ctx: &
             "no account has a model to pick: /login signs in to a plan, /providers takes a key";
         return app.push_error(tab, none);
     }
-    let Some(session) = open(provider_source, accounts, &tuning) else {
+    // A scripted session has no catalog.
+    let Some(stores) = provider_source.stores() else {
         return;
+    };
+    // It opens on the kept lists, so they are read before any is asked anew.
+    let picker = Picker::new(accounts.clone(), &tuning, pricing::caps_or_default);
+    let session = PickerSession {
+        picker,
+        lists: lists(&accounts, &stores.catalog),
+        endpoints: Fetches::new(),
     };
     app.open(Overlay::Picker(session, tab));
 }

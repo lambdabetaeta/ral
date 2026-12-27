@@ -7,7 +7,7 @@
 
 use super::app::{App, CommandCtx, Input, Overlay};
 use super::login::LoginOverlay;
-use super::overlay::{self, Anchor};
+use super::overlay::{self, Anchor, DIM, HOT};
 use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
 use crate::account_store::{AccountStore, Writing};
@@ -31,8 +31,6 @@ const FORM: [&str; 4] = ["name", "address", "protocol", "key"];
 const PROTOCOL: usize = 2;
 const KEY: usize = 3;
 const FORM_LABEL: Col = Col::wide(9);
-const HOT: Style = Style::new().fg(CYAN).add_modifier(Modifier::BOLD);
-const DIM: Style = Style::new().fg(SLATE).add_modifier(Modifier::DIM);
 
 /// One line of text; a masked one shows a bullet per character.
 #[derive(Default)]
