@@ -37,7 +37,7 @@ A write denial leaves the object shown and readable, so each backend takes writi
 
 - **Linux** lays a read-only bind over it (`Layer::Unwritable`) instead of a mask: a mount point, so it is neither renamed over nor removed, and no hard link leaves it. A link is skipped, its target being bound. Where an outright denial lies inside, its mask goes on afterwards. A read-only bind lets a socket be connected to; from Landlock ABI 9 the ruleset leaves the denied place out ([[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]), and below it a socket inside is as reachable as any that is shown.
 - **macOS** denies `file-write*`, `file-link` and the three socket operations, and neither reading nor running.
-- **Windows** carves it out of the writable grant and grants the written place read-only as well; `ensure_unreachable` then refuses only rights that change something.
+- **Windows** carves it out of the writable grant and grants the written place read-only as well; `ensure_unreachable` then refuses only rights that change something. Where no written place overlaps the denial, nothing is carved and nothing walked ([[internals/windows-appcontainer|windows-appcontainer]]).
 - **The guard and a guest** judge it as any exclusion of the write table.
 
 ## The Linux mask follows the kind of the name

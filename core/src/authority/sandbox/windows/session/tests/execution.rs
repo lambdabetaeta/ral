@@ -92,20 +92,28 @@ fn read_write_and_excluded_arms_execute_under_a_carved_directory() {
     });
 }
 
-/// A write denial is carved out of the writable grant and granted read-only.
+/// A write denial is carved out of the writable grant and granted read-only; one
+/// outside it, which no walk proves, is as little written.
 #[test]
 fn a_write_denied_folder_is_read_and_not_written() {
     with_scoped_state(|| {
         let _session = SessionGuard;
         let proof = crate::require_confinement!();
         let tree = Tree::new();
-        for path in [r"matrix\W\F\key.txt", r"matrix\W\sib\key.txt"] {
+        for path in [
+            r"matrix\W\F\key.txt",
+            r"matrix\W\sib\key.txt",
+            r"matrix\O\key.txt",
+        ] {
             tree.write(path);
         }
         let (root, work) = (tree.at("matrix"), tree.real(r"matrix\W"));
         let read = tree.real("matrix");
-        let mut lists = rules(&[&read, &work], &[&work], &[&tree.real(r"matrix\W\F")]);
-        lists.deny[0].0 = FsOp::Write;
+        let kept = [r"matrix\W\F", r"matrix\O"].map(|dir| tree.real(dir));
+        let mut lists = rules(&[&read, &work], &[&work], &[&kept[0], &kept[1]]);
+        for (from, _) in &mut lists.deny {
+            *from = FsOp::Write;
+        }
         let grant = SandboxProjection {
             fs: FsProjection::Restricted(lists),
             offline: true,
@@ -123,6 +131,7 @@ fn a_write_denied_folder_is_read_and_not_written() {
         for line in [
             r"echo more>W\F\made.txt && type W\F\made.txt",
             r"echo more>>W\F\key.txt && type W\F\key.txt",
+            r"echo more>>O\key.txt && type O\key.txt",
         ] {
             denied(&proof, &sibling, &run(&grant, &root, line), "more");
         }

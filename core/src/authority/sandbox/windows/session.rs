@@ -130,7 +130,7 @@ fn creator_of(name: &str) -> Option<(u32, u64)> {
 /// permitted existing entries. Reject an exclusion at or above an allowance
 /// or image before minting capabilities. Check the final token against each
 /// live exclusion at every launch, including ambient package access and
-/// access through hard links.
+/// access through hard links, but for a write denial that no written place meets.
 #[allow(
     clippy::significant_drop_tightening,
     reason = "the session lock is deliberately held for the whole of `confine`: see the comment at the guard"
@@ -298,14 +298,18 @@ pub(crate) fn confine(
     if !lists.deny.is_empty() {
         let capabilities = super::appcontainer::capability_entries(&filesystem, network.as_deref());
         let access = dacl::ContainerAccess::of(profile_sid.sid(), &capabilities)?;
-        for (from, denied) in &denied {
+        // Writing is given in the written places alone, and the walk reads every object's rights.
+        let given = |(from, at): &&(FsOp, RealPath)| {
+            *from == FsOp::Read || write.iter().any(|place| place.overlaps_folded(at))
+        };
+        for (from, denied) in denied.iter().filter(given) {
             dacl::ensure_unreachable(denied, *from, &access, cancel)?;
         }
     }
     #[cfg(debug_assertions)]
     crate::dbg_trace!(
         "sandbox-win",
-        "confine: {} exclusion(s) proven unreachable in {:?}",
+        "confine: {} exclusion(s) checked in {:?}",
         lists.deny.len(),
         t_deny.elapsed(),
     );
