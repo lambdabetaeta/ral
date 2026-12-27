@@ -158,6 +158,26 @@ fn a_dangling_root_link_is_the_only_entry_and_a_link() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_looping_root_link_is_an_entry_and_nothing_is_reached_through_it() {
+    let (_tmp, root) = tmp();
+    let at = root.join("cycle");
+    link(&at, &at);
+    for follows in [false, true] {
+        let walk = |root: &Path| {
+            let walk = Walk::all(&lexical(root));
+            run(if follows { walk.follow_links() } else { walk }, open())
+        };
+        let entries = walk(&at);
+        assert!(matches!(
+            &entries[..],
+            [WalkEntry { found: Found::Seen(stat), .. }] if stat.kind == Kind::Symlink
+        ));
+        assert!(walk(&at.join("x"))[0].found.unread().is_some());
+    }
+}
+
 #[test]
 fn a_directory_the_region_refuses_is_not_entered() {
     let (_tmp, root) = tmp();

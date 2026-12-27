@@ -424,15 +424,15 @@ impl<F: Filter> Entries<F> {
         self.walk.max_depth.is_none_or(|max| depth < max) && self.walk.filter.enters(state)
     }
 
-    /// A root that could not be entered: a file, a link to nothing, or a
-    /// directory the walk could not enter, with `why`.
+    /// A root that could not be entered: a file, a link to nothing or round in
+    /// a loop, or a directory the walk could not enter, with `why`.
     fn shallow_root(&self, root: &LexicalPath, why: io::Error) -> Found {
         let followed = walk(root, LeafMode::Follow);
-        // A followed walk that reaches nothing — an absent leaf, or `NotFound`
-        // on the way — is retried without following: a link to nothing is the entry.
+        // A followed walk that reaches nothing — an absent leaf, `NotFound` on
+        // the way, or a loop — is retried without following: the link is the entry.
         let reached = match &followed {
             Ok(located) => located.trace().kind().is_some(),
-            Err(e) => e.kind() != io::ErrorKind::NotFound,
+            Err(e) => e.kind() != io::ErrorKind::NotFound && !crate::path::is_loop(e),
         };
         let located = if reached {
             followed
