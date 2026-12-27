@@ -194,7 +194,7 @@ impl StateFailure {
             Self::Depth { kind: DepthKind::NativeReentry, .. } => vec!["a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function".into()],
             Self::CaptureLimit(_) => vec![
                 "did you mean to write this to a file? `cmd > out.txt` keeps every byte".into(),
-                "for a worker, redirect inside its block: `spawn { cmd > out.log }`".into(),
+                "for a worker, redirect inside its block: `spawn { cmd >~ out.log }`".into(),
             ],
             Self::WorkerCut { stream, .. } => {
                 let redirect = if *stream == StandardStream::Stderr { "2> err.log" } else { ">~ out.log" };
@@ -242,7 +242,7 @@ mod tests {
                 ),
                 &[
                     "did you mean to write this to a file? `cmd > out.txt` keeps every byte",
-                    "for a worker, redirect inside its block: `spawn { cmd > out.log }`",
+                    "for a worker, redirect inside its block: `spawn { cmd >~ out.log }`",
                 ],
             );
         }

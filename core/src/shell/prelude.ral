@@ -245,8 +245,9 @@ let both = { |a b|
 ## first-success <blocks>  — run several blocks at once and behave as the
 ## first to succeed, cancelling the rest; if all fail, as the last one seen to
 ## fail.  Of several already finished, the first in the list is seen first.  A
-## failure set aside drops its output.  `exit` or a stop in a block ends the
-## call.  `race` behaves as the first to finish, failed or not.
+## failure set aside drops its output; a success whose output was cut at 16 MiB
+## fails the call, as `await` does.  `exit` or a stop in a block ends the call.
+## `race` behaves as the first to finish, failed or not.
 let first-success = { |blocks|
     let _next = { |handles|
         let k = first-settled $handles
