@@ -223,14 +223,15 @@ fn a_name_reached_by_a_link_that_the_grant_writes_allows_no_file() {
     assert!(!world.runs(&stack([layer]), &format!("out/x/{tool}")));
 }
 
-/// Two programs of the same name: what `PATH` finds first stays denied, though
-/// it lies in the project, and so is what it would find without the project.
+/// Three programs of the same name: what `PATH` finds first stays denied, though
+/// it lies in the project, and so is each that it finds outside the project.
 #[test]
-fn a_denied_name_denies_what_is_first_on_path_and_what_is_first_outside_the_writing() {
+fn a_denied_name_denies_what_is_first_on_path_and_all_outside_the_writing() {
     let world = World::new();
     let tool = |dir: &str| format!("{dir}/jq{}", std::env::consts::EXE_SUFFIX);
     let other = |dir: &str| format!("{dir}/other{}", std::env::consts::EXE_SUFFIX);
-    for dir in ["work/sub", "out/sys"] {
+    let found = ["work/sub", "out/sys", "out/x"];
+    for dir in found {
         std::fs::hard_link(world.tree.path(&tool(dir)), world.tree.path(&other(dir))).unwrap();
     }
     let mut grant = building(vec![
@@ -238,12 +239,58 @@ fn a_denied_name_denies_what_is_first_on_path_and_what_is_first_outside_the_writ
         Target::Dir(absolute(world.tree.path("out"))),
     ]);
     grant.deny.run = listed([jq()]);
-    let resolver = world.resolver(&["work/sub", "out/sys", "out/x"]);
-    let held = stack([grant.resolve("test", &resolver).unwrap()]);
-    for dir in ["work/sub", "out/sys"] {
+    let held = stack([grant.resolve("test", &world.resolver(&found)).unwrap()]);
+    for dir in found {
         assert!(!world.runs(&held, &tool(dir)), "{dir}");
         #[cfg(unix)]
         assert!(!world.runs(&held, &other(dir)), "{dir}");
+    }
+}
+
+/// As a virtual environment links `python`: the project's link is excused by the
+/// system's own, which leads to the same program under another name.
+#[cfg(unix)]
+#[test]
+fn a_denied_name_led_by_the_project_is_excused_by_a_later_link_of_that_name() {
+    let world = World::new();
+    world.link("work/bin/jq", "secret/key");
+    world.link("out/bin/jq", "secret/key");
+    let mut grant = building(vec![]);
+    grant.deny.run = listed([jq()]);
+    let resolver = world.resolver(&["work/bin", "out/bin"]);
+    assert!(grant.resolve("test", &resolver).is_ok());
+}
+
+/// As Ubuntu links `rm`: a program that the denied name leads to is denied
+/// behind a decoy, and so is a link of that name to any program, but not one
+/// that a folder of that name leads to.
+#[cfg(unix)]
+#[test]
+fn a_denied_name_denies_what_links_of_that_name_lead_to() {
+    let world = World::new();
+    for (link, to) in [
+        ("out/bin/jq", "secret/key"),
+        ("out/y/link/jq", "out/x/f"),
+        ("out/jq", "out/x"),
+    ] {
+        world.link(link, to);
+    }
+    world.executable("out/x/f");
+    let resolver = world.resolver(&["out/sys", "out/bin"]);
+    for allowed in [
+        Target::Dir(absolute(world.tree.path("."))),
+        Target::Name("jq".into()),
+    ] {
+        let mut grant = building(vec![allowed, Target::Dir(absolute(world.tree.path("out")))]);
+        grant.allow.read = listed([absolute(world.tree.path("."))]);
+        grant.deny.run = listed([jq()]);
+        let held = stack([grant.resolve("test", &resolver).unwrap()]);
+        for denied in ["secret/key", "out/bin/jq", "out/y/link/jq"] {
+            assert!(!world.runs(&held, denied), "{denied}");
+        }
+        for allowed in ["out/x/f", "out/jq/f"] {
+            assert!(world.runs(&held, allowed), "{allowed}");
+        }
     }
 }
 

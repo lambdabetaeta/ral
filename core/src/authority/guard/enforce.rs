@@ -7,6 +7,7 @@ use crate::authority::policy::{
 };
 use crate::path::{Excluded, LexicalPath, MatchedBy, Trace};
 use std::fmt::{self, Display};
+use std::path::Path;
 
 pub(crate) use crate::fact::Denial;
 use crate::fact::{FsExclusion, SingleOrNested, Withholding};
@@ -107,10 +108,11 @@ pub(crate) fn check_exec_name(
     grants: &GrantStack,
     baseline: &Baseline,
     shown: &str,
+    called: &Path,
     trace: &Trace,
 ) -> Result<(), Box<Denial>> {
     grants
-        .admit_name(baseline, trace)
+        .admit_name(baseline, called, trace)
         .map_err(|why| Box::new(exec_denial(grants, baseline, shown, None, why)))
 }
 

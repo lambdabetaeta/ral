@@ -333,7 +333,8 @@ pub fn admits_exec(
     baseline: &crate::authority::policy::Baseline,
     path: impl AsRef<Path>,
 ) -> bool {
-    stack.admit_name(baseline, &trace(path)).is_ok()
+    let path = path.as_ref();
+    stack.admit_name(baseline, path, &trace(path)).is_ok()
 }
 
 /// The test process's working directory, which a test shell is rooted at.

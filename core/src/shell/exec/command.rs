@@ -298,13 +298,13 @@ fn try_file(
         Ok(located) => located,
         Err(Unreached { error, trace }) => {
             if let Some(trace) = trace {
-                check_exec_name(grants, baseline, shown, &trace).map_err(|denial| {
-                    LookupFailure::Refused {
+                check_exec_name(grants, baseline, shown, spelled.as_path(), &trace).map_err(
+                    |denial| LookupFailure::Refused {
                         at,
                         denial,
                         no_allowed_directory: false,
-                    }
-                })?;
+                    },
+                )?;
             }
             return Err(match error.kind() {
                 ErrorKind::NotFound | ErrorKind::NotADirectory => LookupFailure::ABSENT,

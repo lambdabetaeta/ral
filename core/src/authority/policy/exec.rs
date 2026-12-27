@@ -16,7 +16,7 @@ use crate::path::{
     Unjudged, command_name_key,
 };
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A program admitted for execution and reading under the same stack.
 #[derive(Debug)]
@@ -52,7 +52,11 @@ impl GrantStack {
         baseline: &Baseline,
         program: Program,
     ) -> Result<Admitted, ExecDenial> {
-        run_withheld(&rules(self), program.subject())?;
+        let called = match &program {
+            Program::Tool(_) => None,
+            Program::File { arg0, .. } => Some(arg0.as_path()),
+        };
+        run_withheld(&rules(self), called, program.subject())?;
         let program = match program {
             Program::Tool(name) => {
                 self.tool_read(baseline).map_err(ExecDenial::Read)?;
@@ -70,10 +74,16 @@ impl GrantStack {
         Ok(Admitted { program })
     }
 
-    /// [`admit`](Self::admit) of a name a walk reached no object at: the same
-    /// two judgments at the name's transcript, minting nothing.
-    pub(crate) fn admit_name(&self, baseline: &Baseline, trace: &Trace) -> Result<(), ExecDenial> {
-        run_withheld(&rules(self), Subject::Program(path::Subject::Access(trace)))?;
+    /// [`admit`](Self::admit) of `called`, where a walk of it reached no object: the
+    /// same two judgments at the walk's transcript, minting nothing.
+    pub(crate) fn admit_name(
+        &self,
+        baseline: &Baseline,
+        called: &Path,
+        trace: &Trace,
+    ) -> Result<(), ExecDenial> {
+        let subject = Subject::Program(path::Subject::Access(trace));
+        run_withheld(&rules(self), Some(called), subject)?;
         self.read(baseline, trace).map_err(ExecDenial::Read)
     }
 
@@ -85,9 +95,16 @@ impl GrantStack {
     }
 }
 
-/// Why `rules` withholds `subject`'s run, before what running it reads is asked.
-fn run_withheld(rules: &ExecRules, subject: Subject<'_>) -> Result<(), ExecDenial> {
-    rules.0.admits(subject).map_err(ExecDenial::Run)
+/// Why `rules` withholds the run of `subject`, `called` so where it is a file,
+/// before what running it reads is asked.
+fn run_withheld(
+    rules: &ExecRules,
+    called: Option<&Path>,
+    subject: Subject<'_>,
+) -> Result<(), ExecDenial> {
+    (called.map_or(Ok(()), |called| rules.admits_name(called)))
+        .and_then(|()| rules.0.admits(subject))
+        .map_err(ExecDenial::Run)
 }
 
 /// What a grant judges, and what the launcher runs.
@@ -499,6 +516,18 @@ impl ExecRules {
         let allow = items(self.0.allows().map(ExecAllow::key));
         let deny = items(self.0.denies().map(|deny| Some(deny.key())));
         [said(allow, &[Item::Any]), said(deny, &[])]
+    }
+
+    /// Whether no veto holds the last name of `called`, which a link may bear.
+    fn admits_name(&self, called: &Path) -> Result<(), Withheld<ExecDeny>> {
+        let name = path::file_name(called).and_then(|name| path::utf8(name.as_ref()).ok());
+        let vetoed = |deny: &&ExecDeny| matches!(deny, ExecDeny::Name(veto) if name.is_some_and(|name| veto.refuses(name)));
+        self.0.denies().find(vetoed).map_or(Ok(()), |veto| {
+            Err(Withheld::Excluded {
+                scope: Box::new(veto.clone()),
+                matched_by: MatchedBy::Name,
+            })
+        })
     }
 
     /// Every program, by `any`: the unit of the meet.
