@@ -828,7 +828,7 @@ pub struct Brief {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<FolderOutcome>,
     /// The profile that an app shares its folders under; `None` where no app began it or the app's
-    /// grants are its own, and in older logs.
+    /// grants are its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Profile>,
 }
@@ -838,43 +838,19 @@ pub struct Brief {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalControl {
     JobOpened,
-    JobSettled {
-        job: JobId,
-        stopped: bool,
-    },
+    JobSettled { job: JobId, stopped: bool },
     Posted(LocalPost),
-    Taken {
-        posts: NonEmpty<PostId>,
-    },
-    Withdrawn {
-        posts: NonEmpty<PostId>,
-    },
-    Scheduled {
-        label: String,
-        schedule: Schedule,
-    },
-    Unscheduled {
-        label: String,
-    },
-    ModelChanged {
-        selected: Selected,
-    },
-    Pinned {
-        key: String,
-        card: Option<Card>,
-    },
+    Taken { posts: NonEmpty<PostId> },
+    Withdrawn { posts: NonEmpty<PostId> },
+    Scheduled { label: String, schedule: Schedule },
+    Unscheduled { label: String },
+    ModelChanged { selected: Selected },
+    Pinned { key: String, card: Option<Card> },
     Briefed(Brief),
-    WindowNarrowed {
-        model: String,
-        context_window: u64,
-    },
+    WindowNarrowed { model: String, context_window: u64 },
     EngineMade(FarEngine),
     Sandboxed(#[serde(with = "ral_core::data::datum::as_datum")] Sandbox),
-    Asked {
-        window: Token,
-        #[serde(rename = "act")]
-        action: u64,
-    },
+    Asked { window: Token, action: u64 },
 }
 
 /// The transcript rows one agent writes alone; see [`Transcript`].
@@ -904,7 +880,7 @@ pub enum LocalTranscript {
         #[serde(with = "message")]
         message: ChatMessage,
         stop_reason: Option<String>,
-        #[serde(rename = "thinker", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         reply_author: Option<ReplyAuthor>,
     },
     ToolDispatched {
@@ -926,7 +902,6 @@ pub enum LocalTranscript {
 #[serde(rename_all = "snake_case")]
 pub enum Authored {
     Transcript(LocalTranscript),
-    #[serde(rename = "present")]
     Side(SideRow),
 }
 

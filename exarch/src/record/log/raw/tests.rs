@@ -803,9 +803,9 @@ fn a_refused_line_names_the_path_and_the_rule() {
     let decision = |decision: &str| line(&format!(r#"{{"decision":{decision}}}"#));
     let control = |row: &str| local(&format!(r#"{{"control":{row}}}"#));
     let transcript = |row: &str| local(&format!(r#"{{"authored":{{"transcript":{row}}}}}"#));
-    let present = |row: &str| local(&format!(r#"{{"authored":{{"present":{row}}}}}"#));
-    let forensic = |row: &str| present(&format!(r#"{{"forensic":{row}}}"#));
-    let mark = |mark: &str| present(&format!(r#"{{"display":{{"card":{{"card":[{mark}]}}}}}}"#));
+    let side = |row: &str| local(&format!(r#"{{"authored":{{"side":{row}}}}}"#));
+    let forensic = |row: &str| side(&format!(r#"{{"forensic":{row}}}"#));
+    let mark = |mark: &str| side(&format!(r#"{{"display":{{"card":{{"card":[{mark}]}}}}}}"#));
     let custom = |data: &str| {
         transcript(&format!(
             r#"{{"assistant_message":{{"turn":1,"message":{{"role":"Assistant","parts":[{{"custom":{{"data":{data}}}}}]}}}}}}"#
@@ -820,21 +820,21 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             forensic(r#"{"turn_started":{"turn":1,"tuning":{},"via":["a","a"]}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "turn_started": field "via": upstream "a" is given twice"#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "forensic": tag "turn_started": field "via": upstream "a" is given twice"#,
         ),
         (
             forensic(
                 r#"{"provider_error":{"error":{"refused":{"limit":"rate","received":"nonsense"}}}}"#,
             ),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "provider_error": field "error": tag "refused": field "received": failed to parse four digit integer as year: invalid digit, expected 0-9 but got n"#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "forensic": tag "provider_error": field "error": tag "refused": field "received": failed to parse four digit integer as year: invalid digit, expected 0-9 but got n"#,
         ),
         (
             forensic(r#"{"engine_replacing":{"cause":[{"int":"x"}]}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": element 0: tag "int": expected JSON number, got string"#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "forensic": tag "engine_replacing": field "cause": element 0: tag "int": expected JSON number, got string"#,
         ),
         (
             forensic(r#"{"engine_replacing":{"cause":[{"int":3}]}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": expected one of the tags "refused", "lost", got the integer 3"#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "forensic": tag "engine_replacing": field "cause": expected one of the tags "refused", "lost", got the integer 3"#,
         ),
         (
             local(""),
@@ -858,15 +858,15 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             mark(r#"{"diff":{"path":"p","diff":{"hunks":[{"other":0}]}}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "display": tag "card": field "card": element 0: tag "diff": field "diff": field "hunks": element 0: unknown field "other"; expected "old", "new", "rows""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "display": tag "card": field "card": element 0: tag "diff": field "diff": field "hunks": element 0: unknown field "other"; expected "old", "new", "rows""#,
         ),
         (
             mark(r#"{"raw":{"other":0}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "display": tag "card": field "card": element 0: tag "raw": unknown field "other"; expected "bytes""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "display": tag "card": field "card": element 0: tag "raw": unknown field "other"; expected "bytes""#,
         ),
         (
             forensic(r#"{"provider_error":{"error":{"api":{"other":0}}}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "provider_error": field "error": tag "api": unknown field "other"; expected "model", "cause""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "side": tag "forensic": tag "provider_error": field "error": tag "api": unknown field "other"; expected "model", "cause""#,
         ),
         (
             r#"{"at_unix_ms":0,"at_unix_ms":1}"#.into(),
@@ -878,7 +878,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             decision(r#"{"retire":{}}"#),
-            r#"field "line": tag "decision": unknown tag "retire"; expected "found", "birth", "message", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
+            r#"field "line": tag "decision": unknown tag "retire"; expected "start", "birth", "message", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
         ),
         (
             local(r#"{"record":{}}"#),
@@ -915,7 +915,7 @@ fn a_deep_datum_before_a_refused_row_does_not_overflow() {
     on_a_tiny_stack(|| {
         let deep = format!(r#"[{}"unit"]"#, r#"{"list":1},"#.repeat(DEEP));
         let first = format!(
-            r#"{{"authored":{{"present":{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}}}}}"#
+            r#"{{"authored":{{"side":{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}}}}}"#
         );
         let second = r#"{"authored":{"transcript":{"gisted":{"gists":[{"span":{"from":2,"to":1},"text":"t","by":"agent"}]}}}}"#;
         assert_eq!(

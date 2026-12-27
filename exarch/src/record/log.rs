@@ -587,7 +587,7 @@ impl Replay {
         &self.location
     }
 
-    /// The folders that a resume may share: of an older log, which does not say, none.
+    /// The folders that a resume may share: none where the log has no brief.
     #[cfg_attr(not(feature = "vm"), allow(dead_code, reason = "no machine"))]
     pub(crate) fn shared(&self) -> Vec<RecordedFolder> {
         let briefed = (self.briefed).map(|agent| self.control(agent).shared().cloned());

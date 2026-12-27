@@ -472,7 +472,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
 
             let here = "resume it without --at";
             let expected = [
-                (&damaged, "", None, "older version, or damaged"),
+                (&damaged, "", None, "another version, or damaged"),
                 (&placed, "at a place", None, "--at 'jail'"),
                 (&toolless, "without tools", None, "resume it with --chat"),
                 (&apps, "beta", Some(vec![folder]), ""),

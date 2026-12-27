@@ -79,7 +79,7 @@ pub(crate) fn list(
                 )
             }
             Err(_) => {
-                let why = "made by an older version, or damaged";
+                let why = "made by another version, or damaged";
                 (None, None, Some(why.into()))
             }
         };

@@ -55,7 +55,7 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
     if matches!(replay.location(), ShellLocation::Here | ShellLocation::Chat) {
         (started.grants.open()).map_err(|why| {
             unusable(format!(
-                "has grants this exarch does not read ({}); was this session recorded by an older exarch?",
+                "has grants this exarch does not read ({}); was this session recorded by another version of exarch?",
                 why.plain()
             ))
         })?;

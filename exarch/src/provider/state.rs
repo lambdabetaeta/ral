@@ -26,10 +26,8 @@ pub struct State {
     /// `ChatGPT` login that is the account id, not the login email two
     /// accounts can share.
     pub provider: String,
-    /// The account's name at save time — a snapshot, defaulted empty for a
-    /// file written before this field existed. The one thing a stale
+    /// The account's name at save time — a snapshot. The one thing a stale
     /// selection can still say about itself once its account is gone.
-    #[serde(default)]
     pub provider_name: String,
     pub model: String,
     /// The upstreams the model was served via, rechecked against its
@@ -195,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_state_is_none_and_an_older_one_still_resolves() {
+    fn an_unreadable_state_is_none() {
         let dir = OwnDir::for_test("state").unwrap();
         let read = |text: &str| {
             std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
@@ -208,11 +206,6 @@ mod tests {
             read(r#"{"provider":"p","model":"m","via":["a","a"]}"#),
             None
         );
-        // It predates `provider_name`, and carried an effort.
-        let older = read(r#"{"provider":"anthropic","model":"model-a","effort":"high"}"#);
-        let anthropic = Account::built_in("anthropic");
-        let found = older.unwrap().account(std::slice::from_ref(&anthropic));
-        assert_eq!(found, Some(anthropic));
     }
 
     #[test]

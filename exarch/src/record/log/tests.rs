@@ -113,7 +113,7 @@ fn a_deep_reply_round_trips_through_a_physical_line() {
 
 #[test]
 fn the_seal_covers_original_body_bytes_not_a_reencoding() {
-    let body = br#"{ "line" : {"local":{"agent":0,"rows":[{"authored":{"present":{"forensic":{"error":{"text":"\u0062ravo"}}}}}]}} , "at_unix_ms" : 18446744073709551615 }"#;
+    let body = br#"{ "line" : {"local":{"agent":0,"rows":[{"authored":{"side":{"forensic":{"error":{"text":"\u0062ravo"}}}}}]}} , "at_unix_ms" : 18446744073709551615 }"#;
     let bytes = raw::sealed_fixture(body);
     let sealed = unseal(&bytes).unwrap();
     assert_eq!(sealed.body().source(), body);

@@ -52,13 +52,14 @@ impl RecordReadFailure {
 impl RecordLineFailure {
     pub(crate) fn describe(&self) -> String {
         const INTACT: &str = "the lines before it are intact, and nothing from it on can be read.";
-        const OLDER: &str = "was this session recorded by an older exarch? Older sessions can be neither resumed nor exported.";
         match self {
             Self::JsonSyntax(value) => format!(
                 "is corrupt: it is not JSON ({value}), so the file was damaged or edited after it was written; {INTACT}"
             ),
             Self::InvalidEnvelope(value) => {
-                format!("is not a commit this exarch writes ({value}); {OLDER}")
+                format!(
+                    "is not a commit this exarch writes ({value}): the file was damaged, or another version of exarch wrote it. This one can neither resume nor export this session."
+                )
             }
             Self::SealMismatch { sealed, actual } => format!(
                 "is corrupt: its commit hashes to {actual:?} but was sealed as {sealed:?}, so the file changed after it was written (edited by hand, or damaged on disk); {INTACT}"

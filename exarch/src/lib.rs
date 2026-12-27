@@ -404,8 +404,8 @@ fn launch(
     {
         let profile = resume.tree.replay.profile().ok_or_else(|| {
             format!(
-                "{} cannot be reopened: it was begun by an older version, which did not record the \
-                 permissions it worked under. Begin a new one, or name them with --base.",
+                "{} cannot be reopened: its log does not record the permissions it worked \
+                 under. Begin a new one, or name them with --base.",
                 resume.run
             )
         })?;

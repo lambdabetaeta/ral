@@ -139,10 +139,11 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         ..launch_config(&dir, 3)
     };
     let (outcomes, assembled) = recover("lost-helpers", cfg, tree, admitted);
-    for (id, says) in ids
-        .iter()
-        .zip(["recorded by an older exarch", "openrouter", "invalid cron"])
-    {
+    for (id, says) in ids.iter().zip([
+        "recorded by another version of exarch",
+        "openrouter",
+        "invalid cron",
+    ]) {
         assert!(
             matches!(&outcomes[id], Outcome::Lost(why) if why.contains(says)),
             "{says}"

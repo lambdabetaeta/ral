@@ -161,11 +161,9 @@ impl ShellLocation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
-    #[serde(rename = "found")]
     Start {
         started: Started,
         /// Whether its agents have tools; a chat's have none.
-        #[serde(rename = "resumable")]
         tools: bool,
         /// The place where the run's shells are, if not here.
         #[serde(skip_serializing_if = "Option::is_none")]

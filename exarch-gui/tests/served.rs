@@ -119,16 +119,16 @@ fn an_apps_exarchate_keeps_to_its_folders_also_when_resumed() {
     assert!(told.contains(&shut.display().to_string()), "{told}");
 }
 
-/// `log` as an older exarch left it, which recorded no profile.
+/// `log` with no recorded profile.
 fn without_profile(log: &str) -> String {
-    let older = |line: &str| {
+    let strip = |line: &str| {
         let (_, commit) = line.split_once(r#","commit":"#).unwrap();
         let commit = commit.strip_suffix('}').unwrap();
         let commit = commit.replace(r#","profile":"read-only""#, "");
         let sum = &blake3::hash(commit.as_bytes()).to_hex()[..16];
         format!("{{\"sum\":\"{sum}\",\"commit\":{commit}}}\n")
     };
-    log.lines().map(older).collect()
+    log.lines().map(strip).collect()
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn an_apps_exarchate_is_restored_under_the_profile_that_it_had() {
 
     std::fs::write(run.join("record.jsonl"), without_profile(&log(&run))).unwrap();
     let told = refused(app(&resume));
-    assert!(told.contains("did not record the permissions"), "{told}");
+    assert!(told.contains("does not record the permissions"), "{told}");
 }
 
 #[test]
