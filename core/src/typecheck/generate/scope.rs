@@ -5,8 +5,8 @@ use crate::ir::{Comp, CompKind, Fields, FieldsNode, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::Pattern;
 use crate::ty::{Binders, Ty};
-use crate::typecheck::builtins::{Arm, audit_record};
-use crate::typecheck::error::{Reason, TypeErrorKind, Unwritten};
+use crate::typecheck::builtins::audit_record;
+use crate::typecheck::error::{ArmTarget, Reason, TypeErrorKind, Unwritten};
 use crate::typecheck::table::{Form, Key, KeyRule, Table, declared};
 use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
@@ -183,12 +183,16 @@ impl Generator {
             return node;
         };
         match key.holds {
-            KeyRule::CatchAll => self.arm(value, Arm::CatchAll, at),
+            KeyRule::CatchAll => self.arm(value, ArmTarget::EveryCommand, at),
             KeyRule::Handlers if let Val::Map(entries) = value => {
                 let nodes = super::in_span_order(entries.shape())
                     .into_iter()
                     .map(|(label, value)| {
-                        let node = self.arm(&value.item, Arm::Named(label), value.span);
+                        let node = self.arm(
+                            &value.item,
+                            ArmTarget::Command(Arc::clone(label)),
+                            value.span,
+                        );
                         (label.clone(), Spanned::with_span(value.span, node))
                     })
                     .collect();

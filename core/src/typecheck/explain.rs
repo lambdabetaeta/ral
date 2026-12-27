@@ -171,10 +171,9 @@ impl TypeErrorKind {
             Self::IndexOnLiteral { literal, key } => format!(
                 "`[{key}]` reads from {literal} itself: an index attaches to the one word right before it"
             ),
-            Self::DeadPipeEdge { feed } => format!(
-                "the pipe writes into a stdin this `{}` replaces",
-                feed.spelling()
-            ),
+            Self::DeadPipeEdge { feed } => {
+                format!("the pipe writes into a stdin this `{feed}` replaces")
+            }
         }
     }
 

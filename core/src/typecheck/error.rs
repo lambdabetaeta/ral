@@ -243,27 +243,6 @@ pub enum Reason {
     },
 }
 
-/// Which stage-root redirect answers a stage's reads, and so leaves nothing
-/// for the pipe feeding it.  Only these two forms bind standard input; the
-/// writing modes cannot appear here.
-#[derive(Debug, Clone, Copy)]
-pub enum StdinFeed {
-    /// `< f` — a file supplies the stage's standard input.
-    File,
-    /// `<< w` — a word supplies it.
-    HereString,
-}
-
-impl StdinFeed {
-    /// How the user spelled it.
-    pub(crate) fn spelling(self) -> &'static str {
-        match self {
-            Self::File => "<",
-            Self::HereString => "<<",
-        }
-    }
-}
-
 /// The part of a refused spread target that the rewrite can name.
 #[derive(Debug, Clone)]
 pub enum SpreadHead {
@@ -466,7 +445,8 @@ pub enum TypeErrorKind {
     /// answers every read the stage makes, for the stage's whole run, so the
     /// producer on the other side of the `|` works for nobody.
     DeadPipeEdge {
-        feed: StdinFeed,
+        /// The redirect as written, `<` or `<<`.
+        feed: &'static str,
     },
 }
 

@@ -7,7 +7,7 @@ use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::ty::{Head, Kind, Label, Ty, Typed as _};
 use crate::typecheck::builtins::exit_case_ty;
-use crate::typecheck::error::{Join, Reason, StdinFeed, TypeErrorKind};
+use crate::typecheck::error::{Join, Reason, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
 use std::sync::Arc;
 
@@ -500,17 +500,13 @@ fn first_written<T>(redirects: &Redirects<T>) -> &'static str {
     }
 }
 
-fn stage_root_stdin_feed(stage: &Comp) -> Option<StdinFeed> {
+fn stage_root_stdin_feed(stage: &Comp) -> Option<&'static str> {
     let redirects = match &Generator::discard_tail(stage).item {
         CompKind::Exec(exec) => &exec.redirects,
         CompKind::Redirect { redirects, .. } => redirects,
         _ => return None,
     };
-    match redirects.stdin {
-        Some(StdinSource::File(_)) => Some(StdinFeed::File),
-        Some(StdinSource::Here(_)) => Some(StdinFeed::HereString),
-        None => None,
-    }
+    (redirects.stdin.is_some()).then(|| first_written(redirects))
 }
 
 #[cfg(test)]

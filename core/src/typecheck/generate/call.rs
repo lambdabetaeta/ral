@@ -7,9 +7,9 @@ use crate::ir::{
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, Scheme, SiteCell, ValIx};
-use crate::typecheck::builtins::{ArgvAdmits, Arm, BuiltinDiagnostic, Convention, Decl, Manifest};
+use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl, Manifest};
 use crate::typecheck::error::{
-    Argument, Callee, ExtraArgs, Reason, Slot, SpreadHead, TypeError, TypeErrorKind,
+    Argument, ArmTarget, Callee, ExtraArgs, Reason, Slot, SpreadHead, TypeError, TypeErrorKind,
 };
 use crate::typecheck::explain::decider;
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource, named};
@@ -640,13 +640,18 @@ impl Generator {
         in_source_order(generated).into()
     }
 
-    /// Check `block` against `arm`'s parameter spine and `Command` tail.
-    pub(in crate::typecheck) fn arm(&mut self, block: &Val, arm: Arm<'_>, at: Option<Span>) -> Val {
-        let params = arm.params(&mut self.u);
-        let params_why = Reason::HandlerParams(arm.standing());
+    /// Check `block`, an arm for `target`, against its parameters and a `Command` tail.
+    pub(in crate::typecheck) fn arm(
+        &mut self,
+        block: &Val,
+        target: ArmTarget,
+        at: Option<Span>,
+    ) -> Val {
+        let params = target.params(&mut self.u);
+        let params_why = Reason::HandlerParams(target.clone());
         let block = Spanned::with_span(at, block);
         let cmd = self.u.command();
-        let stands_in = Reason::StandsIn(arm.standing());
+        let stands_in = Reason::StandsIn(target);
         if matches!(block.item, Val::Thunk(_)) {
             let value = self.u.fresh_ty();
             let producer = self.produces(value);

@@ -54,47 +54,25 @@ pub enum ArgvAdmits {
     Words,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Arm<'a> {
-    Named(&'a Name),
-    CatchAll,
+impl ArmTarget {
+    /// The parameters of an arm in this place: a catch-all's are the command's
+    /// name and its argv, a named command's the argv alone.
+    pub(super) fn params(&self, u: &mut Unifier) -> Vec<TyId> {
+        let argv = u.embed_ty(&Ty::argv());
+        match self {
+            Self::Command(_) => vec![argv],
+            Self::EveryCommand => vec![u.embed_ty(&Ty::string()), argv],
+        }
+    }
 }
 
-/// A named command's handler type: `[String] → Command`.
-fn command_handler() -> CompTy {
-    CompTy::fun(Ty::argv(), CompTy::command())
-}
-
-impl Arm<'_> {
-    pub(crate) fn ty(self) -> CompTy {
-        match self {
-            Self::Named(_) => command_handler(),
-            Self::CatchAll => CompTy::fun(Ty::string(), command_handler()),
-        }
-    }
-
-    /// The parameters of [`Self::ty`], embedded in `u`.
-    pub(crate) fn params(self, u: &mut Unifier) -> Vec<TyId> {
-        let ty = self.ty();
-        let mut params = Vec::new();
-        let mut at = &ty;
-        while let CompTyNode::Fun(param, rest) = at.node() {
-            params.push(u.embed_ty(param));
-            at = rest;
-        }
-        params
-    }
-
-    pub(crate) fn standing(self) -> ArmTarget {
-        match self {
-            Self::Named(name) => ArmTarget::Command(Arc::clone(name)),
-            Self::CatchAll => ArmTarget::EveryCommand,
-        }
-    }
+/// What takes a named command's argv: `[String] → Command`.
+fn argv_ty() -> Ty {
+    Ty::thunk(CompTy::fun(Ty::argv(), CompTy::command()))
 }
 
 pub(super) fn handlers_ty() -> Ty {
-    Ty::map(Ty::thunk(command_handler()))
+    Ty::map(argv_ty())
 }
 
 /// The names that are read as literals, with a `$` or without, so nothing
@@ -195,7 +173,7 @@ impl Decl {
                 }
             }
             let mut scheme = Binders::close(|binders| match self.convention {
-                Convention::Argv(_) => Ty::thunk(command_handler()),
+                Convention::Argv(_) => argv_ty(),
                 Convention::Value(rule) => {
                     let ty = rule(binders);
                     match ty.node() {

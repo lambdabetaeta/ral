@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Arm::ty` fixes the two types, `Arm::params` and `Arm::standing` read them (`core/src/typecheck/builtins.rs`).
+- `ArmTarget::params` gives the parameters of each place (`core/src/typecheck/builtins.rs`); `Generator::arm` holds an arm to them and to a `Command` tail (`core/src/typecheck/generate/call.rs`).
 - `Generator::arm` checks a written arm against its parameter spine and a computed one by its type (`core/src/typecheck/generate/call.rs`); `within`'s `handlers:` and `handler:` and the rc's `handlers:` all go through it (`core/src/typecheck/generate/scope.rs`, `core/src/typecheck/table.rs`).
 - A `handlers:` map that is not written entry by entry is checked by one equation against `Map(U([String] → Command))` (`handlers_ty`).
 
