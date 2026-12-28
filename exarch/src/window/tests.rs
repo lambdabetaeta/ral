@@ -401,9 +401,8 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
 
 #[test]
 fn a_late_window_hands_out_the_past_as_it_reads_it() {
-    let run = OwnDir::for_test("window-past").unwrap();
-    let host = start(&run, Script::new(), Vec::new());
-    let directory = host.directory();
+    let host = testkit::host(testkit::trunk(false));
+    let (directory, run) = (host.directory(), host.run_dir());
     let ([main, kept, later], (reach, open)) = hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
@@ -424,7 +423,7 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
     let open_at_the_end = directory.standing().unwrap().1;
     assert_eq!(open_at_the_end, BTreeSet::from([main, kept, later]));
 
-    let of_main: Vec<_> = (folded(&run).1.iter())
+    let of_main: Vec<_> = (folded(run).1.iter())
         .filter(|slice| slice.agent() == main && slice.number() <= reach.written.commit)
         .map(Commit::number)
         .collect();

@@ -449,8 +449,8 @@ impl Hub {
             let mut words: Vec<_> = (declined.into_iter())
                 .map(|(action, why)| ToWindow::Declined { action, why })
                 .collect();
-            // Certification before the states: a birth is certified before its creator can die,
-            // so the window opens the new tab before it closes the old.
+            // Certification before the states: an agent has one only once its birth is certified,
+            // so its tab is open by then, and before its creator's is closed.
             if live.reach.certified != told.reach.certified {
                 words.push(ToWindow::Certified(live.reach.certified.commit));
             }

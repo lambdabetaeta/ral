@@ -648,24 +648,12 @@ impl Window {
     fn announce_births(&mut self) {
         let certified = self.greeting.certified;
         let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= certified);
-        for (agent, slices) in due.collect::<Vec<_>>() {
+        for (agent, slices) in due {
             let _ = self.born.insert(agent);
             self.events.push_back(WindowEvent::Born(agent));
             self.events
                 .extend(slices.into_iter().map(WindowEvent::Slice));
-            if let Some(live) = self.live.get(&agent) {
-                let (fault, gone) = (live.vitals.fault.clone(), live.vitals.gone.clone());
-                self.announce(agent, fault, gone);
-            }
         }
-    }
-
-    fn announce(&mut self, agent: AgentId, fault: Option<String>, gone: Option<Vec<String>>) {
-        self.events.push_back(WindowEvent::LiveState);
-        self.events
-            .extend(fault.map(|fault| WindowEvent::Fault(agent, fault)));
-        self.events
-            .extend(gone.map(|why| WindowEvent::Gone(agent, why)));
     }
 
     fn apply_live_update(&mut self, update: LiveUpdate) -> io::Result<()> {
@@ -687,8 +675,13 @@ impl Window {
         answer.apply(&mut live.answer)?;
         thought.apply(&mut live.thought)?;
         live.vitals = vitals;
+        // Whoever is not born by now never will be.
         if self.born.contains(&agent) {
-            self.announce(agent, fault, gone);
+            self.events.push_back(WindowEvent::LiveState);
+            self.events
+                .extend(fault.map(|fault| WindowEvent::Fault(agent, fault)));
+            self.events
+                .extend(gone.map(|why| WindowEvent::Gone(agent, why)));
         }
         Ok(())
     }

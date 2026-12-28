@@ -350,15 +350,14 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     /// The messages not yet taken up, oldest first.
     fn waiting(&self) -> Vec<String> {
         // What waits while the past is drawn may be long taken up.
-        let mut messages = match &self.run {
-            DriverPhase::Live(live) => live.window.waiting(ROOT),
-            _ => Vec::new(),
-        };
-        messages.extend(self.held.iter().filter_map(|held| match held {
+        if let DriverPhase::Live(live) = &self.run {
+            return live.window.waiting(ROOT);
+        }
+        let words = self.held.iter().filter_map(|held| match held {
             Request::Send(text) => Some(text.clone()),
             _ => None,
-        }));
-        messages
+        });
+        words.collect()
     }
 
     fn show_queue(&mut self) {
