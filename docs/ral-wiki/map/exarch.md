@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 38cb312e9
+generated_at_commit: d2cda8b38
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/lib.rs, exarch/src/launch.rs, exarch/src/launch/, exarch/src/redirect.rs, exarch/src/redirect/, exarch/src/runs.rs, exarch/src/runs/, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/launcher.rs, exarch/src/mcp.rs, exarch/src/mcp/, exarch/src/folders.rs, exarch/src/folders/, exarch/src/product.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/child_stderr.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/place.rs, exarch/src/place/, exarch/src/agent_directory.rs, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/src/window.rs, exarch/src/window/, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/place.ral, exarch/data/skills/, exarch-gui/]
 ---
@@ -51,7 +51,7 @@ The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[i
 
 A window is a fold of the run's log and a sender of actions, over a stream of bytes ([[design/window|window]]); the TUI is one.
 
-- `window.rs`: `Opening`, a stream awaiting its greeting; dropping it abandons the opening; `Window` (`open`, `on` a stream that is there already, `wait`, `within`, the actions), its `WindowEvent` and `LiveState`, and `Dial` and `transcript`. The reader notifies the window of incoming messages. An agent's slices wait until its birth is certified; a session closed before the greeting is not shown.
+- `window.rs`: `Opening`, a stream awaiting its greeting; dropping it abandons the opening; `Window` (`open`, `on` a stream that is there already, `wait`, `within`, the actions), its `WindowEvent` and `LiveState`, and `Dial` and `transcript`. The reader notifies the window of incoming messages. An agent's slices wait until its birth is certified; of a session closed before the greeting only the slices come.
 - `window/away.rs`: `Redial`, by which `Window::heal` lets a window dial a lost stream again (`lose`, `come_back`), `Away`, the time until it is back, with its waits and its thread, and `LostLink`, what is shown of it.
 - `window/replica.rs`: `Replica`, the file in which a window on another machine keeps the log ([[design/window|window]]): locked, hashed and swept by `open`, read back by `next` once the exarchate `greeted` it as the log's, and written by `append`.
 - `window/accounts.rs`: `AccountQuestion` and `AccountAnswer`, what a window asks of the accounts and hears; `answer` gives the parts as they come, on a thread of the `Hub` or, before there is an exarchate, of the TUI.

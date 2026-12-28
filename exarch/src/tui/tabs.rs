@@ -352,12 +352,6 @@ impl Tabs {
         let live = self.tabs.len() as u64 - dead;
         ViewFigures { live, dead }
     }
-
-    /// Every tab's agent id, for `dbg_trace!`.
-    #[cfg(debug_assertions)]
-    pub(super) fn ids(&self) -> Vec<AgentId> {
-        self.tabs.iter().map(|t| t.id).collect()
-    }
 }
 
 #[cfg(test)]

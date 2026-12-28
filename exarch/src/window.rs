@@ -139,6 +139,7 @@ pub struct LiveState {
     reason = "a slice is handed on whole without an extra allocation"
 )]
 pub enum WindowEvent {
+    /// Not of one that was closed, or cut, when the window came: its slices come without.
     Born(AgentId),
     /// Between the slices from before the resume and those since.
     Resumed(AgentId, Resumed),
@@ -175,7 +176,7 @@ pub struct Window {
     greeting: Greeting,
     greeted: Instant,
     born: BTreeSet<AgentId>,
-    /// The slices of the agents not yet born here: each waits for its birth to
+    /// The slices of the agents yet to be born here: each waits for its birth to
     /// be certified.
     held: BTreeMap<AgentId, Vec<Commit>>,
     live: BTreeMap<AgentId, LiveState>,
@@ -661,13 +662,13 @@ impl Window {
                 live.answer.clear();
                 live.thought.clear();
             }
-            if self.born.contains(&commit.agent()) {
-                self.events.push_back(WindowEvent::Slice(commit));
-            } else if commit.number() > self.greeting.written.commit
-                || self.greeting.open.contains(&commit.agent())
-            {
-                // History opens no tab for a closed session or a cut root.
+            let unborn = !self.born.contains(&commit.agent())
+                && (commit.number() > self.greeting.written.commit
+                    || self.greeting.open.contains(&commit.agent()));
+            if unborn {
                 self.held.entry(commit.agent()).or_default().push(commit);
+            } else {
+                self.events.push_back(WindowEvent::Slice(commit));
             }
         }
         self.announce_births();

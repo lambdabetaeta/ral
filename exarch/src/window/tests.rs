@@ -326,7 +326,7 @@ fn a_window_types_stops_recalls_and_quits() {
     });
 }
 
-/// Which agents a new window is shown, and each one's slices and resume mark.
+/// Which agents are born in a new window, and each one's slices and resume mark.
 fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
     let mut window = Window::open(dial).unwrap();
     let mut shown = BTreeMap::<AgentId, (usize, Vec<bool>)>::new();
@@ -345,7 +345,9 @@ fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
                 let since = resumed
                     .get(&slice.agent())
                     .is_some_and(|at| slice.bytes().end > at.bytes);
-                shown.get_mut(&slice.agent()).unwrap().1.push(since);
+                if let Some((_, slices)) = shown.get_mut(&slice.agent()) {
+                    slices.push(since);
+                }
             }
             _ => {}
         }
@@ -354,7 +356,7 @@ fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
 }
 
 #[test]
-fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
+fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resumed() {
     let run = OwnDir::for_test("window-late").unwrap();
     let host = start(&run, Script::new(), Vec::new());
     let first = hub(&host);
@@ -412,7 +414,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
 fn a_late_window_hands_out_the_past_as_it_reads_it() {
     let host = testkit::host(testkit::trunk(false));
     let (directory, run) = (host.directory(), host.run_dir());
-    let ([main, kept, later], (reach, open)) = hub(&host).host(|dial| {
+    let ([main, shut, kept, later], (reach, open)) = hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
@@ -424,7 +426,7 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
         );
         let standing = directory.standing().unwrap();
         let later = open_session(&mut window, main, "later");
-        ([main, kept, later], standing)
+        ([main, shut, kept, later], standing)
     });
     assert_eq!(open, BTreeSet::from([main, kept]));
     // A run that is ending hides nobody.
@@ -480,7 +482,8 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
         _ => None,
     });
     assert!(births.eq([main, kept, later]));
-    assert!(slices(&events).all(|slice| [main, kept].contains(&slice.agent())));
+    let told: BTreeSet<_> = slices(&events).map(Commit::agent).collect();
+    assert_eq!(told, BTreeSet::from([main, shut, kept]));
 }
 
 /// No line says that a root was cut.

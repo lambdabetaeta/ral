@@ -94,6 +94,7 @@ impl Scenario {
         );
         let mut config = LaunchConfig::for_test(run);
         config.tools = Toolset::offered(false);
+        config.fuel = 1;
         config.provider_source = Arc::new(ProviderSource::scripted(self.spare));
         config.folder_host = Some(Mutex::new(Box::new(shares)));
         let engine = LaunchEngine::home(scratch, cwd, grants, TerminalState::default())
@@ -363,6 +364,33 @@ fn a_past_is_only_drawn_and_then_comes_what_there_is_now() {
     assert!(before.contains("first") && before.contains("one") && !before.contains("second"));
     assert_eq!(out.of("folders")[0]["folders"].as_array().unwrap().len(), 1);
     assert!(out.read("second"));
+}
+
+#[test]
+fn a_past_shows_what_a_closed_helper_changed() {
+    let start = "exarch-agents `start [prompt: 'go', name: 'scout', type: `amnemon, \
+                 grant: `inherit, model: `inherit]\n\
+                 let _ = retry $[1000000] { exarch-agents `read 'scout' }\n\
+                 exarch-agents `dismiss 'scout'";
+    // The first agent waits in its call, so the second is the helper's.
+    let change = "to-string 'two' > 'b.txt'\nexarch-agents `reply 'done'";
+    let script = Script::new()
+        .then(call(start))
+        .then(call(change))
+        .then(Reply::text("over"));
+    let mut scenario = scenario(script);
+    scenario.past = Some(("go", "\"over\""));
+    let out = scenario.run("attend-helper", |update, page| {
+        if update["type"] == "opening" {
+            ask(page, Request::End);
+        }
+    });
+    let _ = out.line("\"dismiss\"", 0);
+    let events = out.of("events").into_iter();
+    let mut events = events.flat_map(|update| update["events"].as_array().unwrap());
+    assert!(
+        events.any(|event| event["type"] == "process_card" && event.to_string().contains("b.txt"))
+    );
 }
 
 #[test]
