@@ -4,7 +4,7 @@
 use super::away::Redial;
 use super::messages::{Greeting, ToWindow, send};
 use super::replica::Replica;
-use super::socket::SocketStream;
+use super::socket::{Reading, SocketStream};
 use super::start::named;
 use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
 use crate::app::{App, EXARCH, ManagedRun, RunLock, parse_run_name};
@@ -48,7 +48,7 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         carry(io::stdin(), &*to_run);
         let _ = to_run.shutdown(Shutdown::Write);
     });
-    carry(&*to_window, io::stdout());
+    carry(Reading(&to_window), io::stdout());
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use crate::record::{JobId, Recorded, Token};
 use crate::window::Ends;
 use crate::window::away::Redial;
 use crate::window::messages::{NumberedAction, SentAction, ToRun};
-use crate::window::socket::{SocketStream, UnixStream};
+use crate::window::socket::{Reading, SocketStream, UnixStream};
 use ral_core::test_helper::eventually;
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write as _};
@@ -28,10 +28,10 @@ pub(super) fn link(
     let hub = Arc::clone(hub);
     thread::spawn(move || drop(hub.serve(from_window, to_window, false)));
     let (near, far) = UnixStream::pair()?;
-    let (mut said, mut told) = (far.try_clone()?, far);
+    let (said, mut told) = (far.try_clone()?, far);
     thread::spawn(move || {
         let (mut buffer, mut held) = ([0; 512], Vec::new());
-        while let Ok(read @ 1..) = said.read(&mut buffer) {
+        while let Ok(read @ 1..) = Reading(&said).read(&mut buffer) {
             let passed = read.min(up);
             up -= passed;
             let _ = to_run.write_all(&buffer[..passed]);
@@ -375,7 +375,8 @@ fn a_window_that_is_dropped_ends_its_thread_wherever_that_is() {
                 None => return Err(io::Error::other("no route")),
                 Some(true) => link(&hub, WHOLE, mpsc::channel().1)?,
                 Some(false) => {
-                    let (near, mut far) = UnixStream::pair()?;
+                    let (near, far) = UnixStream::pair()?;
+                    let mut far = SocketStream::new(far, None);
                     // It leaves when the window does, as a relay and a run do.
                     thread::spawn(move || io::copy(&mut far, &mut io::sink()));
                     SocketStream::new(near, None).ends()

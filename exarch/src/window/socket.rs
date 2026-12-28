@@ -10,11 +10,13 @@ use crate::record::Token;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
 use ral_core::path::XdgKind;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 pub(super) use std::os::unix::net::{UnixListener, UnixStream};
@@ -24,6 +26,8 @@ pub(super) use uds_windows::{UnixListener, UnixStream};
 const SUFFIX: &str = ".sock";
 /// How long a run that lives may take over its greeting.
 pub(super) const PATIENCE: Duration = Duration::from_secs(2);
+/// How often a wait for a socket looks at it anew.
+const LOOK: Duration = Duration::from_millis(500);
 
 /// A run's socket; the name goes when this does.
 pub(crate) struct Socket {
@@ -156,6 +160,29 @@ pub(super) fn survey(app: App) -> io::Result<Vec<(String, Option<String>)>> {
     Ok(runs)
 }
 
+/// Reads a stream once there is something to read, or its end. The read itself never waits: on
+/// Windows one that begins to just as the far end speaks or leaves may not hear of it, ever.
+pub(super) struct Reading<'a>(pub(super) &'a UnixStream);
+
+impl Read for Reading<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // A Mac does not tell it once the far end has closed, and then no read waits.
+        let limit = self.0.read_timeout().unwrap_or_default();
+        let began = Instant::now();
+        loop {
+            let left = limit.map_or(LOOK, |limit| limit.saturating_sub(began.elapsed()));
+            let wait = Timespec::try_from(left.min(LOOK)).map_err(io::Error::other)?;
+            // Not `IN`, which on Windows also tells of urgent data, that no read here takes.
+            match poll(&mut [PollFd::new(self.0, PollFlags::RDNORM)], Some(&wait)) {
+                Ok(0) if left.is_zero() => return Err(ErrorKind::TimedOut.into()),
+                Ok(0) | Err(Errno::INTR) => {}
+                Ok(_) => return self.0.read(buffer),
+                Err(why) => return Err(why.into()),
+            }
+        }
+    }
+}
+
 /// One direction of a stream between a window and its run, and its clone the other; whichever goes
 /// first ends both, so that neither waits for the other, nor for the far end.
 #[derive(Clone)]
@@ -197,7 +224,7 @@ impl Drop for SocketStream {
     }
 }
 
-/// Whether a read outlasted its time, which Windows calls `TimedOut`.
+/// Whether a read outlasted its time, which each system says in its own way.
 fn outlasted(why: &io::Error) -> bool {
     matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
@@ -206,7 +233,7 @@ impl Read for SocketStream {
     /// The end of a link is an error, in its last words: it says nothing of the run.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let link = self.link.as_deref();
-        let read = match ((&*self.stream).read(buffer), link) {
+        let read = match (Reading(&self.stream).read(buffer), link) {
             // The far end left before it had read all that was said to it.
             (Err(why), _) if why.kind() == ErrorKind::ConnectionReset => 0,
             (Err(why), Some((_, limit))) if outlasted(&why) => {
@@ -249,8 +276,9 @@ pub(super) fn no_greeting(limit: Duration) -> io::Error {
     io::Error::new(ErrorKind::TimedOut, why)
 }
 
-pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
+pub(super) fn greeting(stream: UnixStream) -> io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
+    let mut stream = SocketStream::new(stream, None);
     // Of no shape, so that one who only looks is not counted as a window.
     let hello = ToRun::Hello {
         shape: 0,
@@ -343,6 +371,33 @@ mod tests {
                 reach(EXARCH, "../elsewhere").unwrap_err();
             }
         );
+    }
+
+    /// The words and the end come before, while and after the read begins to wait.
+    #[test]
+    fn a_read_hears_the_last_words_and_the_end_whenever_they_come() {
+        use std::sync::mpsc;
+        let (hand, streams) = mpsc::channel();
+        let (reading, began) = mpsc::channel();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in streams {
+                reading.send(()).unwrap();
+                let mut heard = Vec::new();
+                let read = SocketStream::new(stream, None).read_to_end(&mut heard);
+                ended.send(read.map(|_| heard)).unwrap();
+            }
+        });
+        for spins in (0..4096).step_by(16) {
+            let (near, mut far) = UnixStream::pair().unwrap();
+            hand.send(near).unwrap();
+            began.recv().unwrap();
+            (0..spins).for_each(|_| std::hint::spin_loop());
+            far.write_all(b"last").unwrap();
+            drop(far);
+            let heard = end.recv_timeout(Duration::from_secs(20));
+            assert_eq!(heard.expect("the end was missed").unwrap(), b"last");
+        }
     }
 
     #[cfg(unix)]

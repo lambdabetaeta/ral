@@ -84,6 +84,7 @@ keyring    = "4.1"
 vm-manager = { path = "../vm-manager", optional = true }
 netgate    = { path = "../netgate", optional = true }
 guest-abi  = { path = "../guest-abi" }
+rustix     = { workspace = true, features = ["event"] }
 
 # Unix-only bundled tools (id / kill / stat / timeout / test / tac).  Pulled
 # in through `ral-core/coreutils-unix-only` only on Unix targets — the
