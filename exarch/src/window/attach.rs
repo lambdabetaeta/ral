@@ -204,12 +204,10 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
     let name = named(run);
     let deadline = Instant::now() + ENDING;
     let Some(mut window) = living(app, &name)? else {
-        let gone = |why: &io::Error| why.kind() == io::ErrorKind::NotFound;
-        let lives = || !socket::reach(app, &name).is_err_and(|why| gone(&why));
-        if !lives() {
-            return Err(socket::silent(&name).to_string());
-        }
-        while lives() {
+        let reached = || socket::reach(app, &name);
+        drop(reached().map_err(|why| why.to_string())?);
+        // It is ending already.
+        while reached().is_ok() {
             if Instant::now() > deadline {
                 return Err(UNSAID.into());
             }

@@ -219,8 +219,9 @@ impl Resume {
 }
 
 /// The run that `--resume` means: `target`, or the last used that is fit for the location
-/// `launched`. One that is held, damaged or not to be read is not passed over for an older one, but refused when it is
-/// opened. Without a target, an interactive launch passes over headless runs and apps'.
+/// `launched`. One that is held, damaged or not to be read is not passed over for an older one, but
+/// refused when it is opened. Without a target, an interactive launch passes over headless runs and
+/// apps'.
 pub(crate) fn chosen(
     cwd: &Path,
     target: Option<&Path>,

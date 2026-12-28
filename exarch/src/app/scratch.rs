@@ -492,7 +492,10 @@ fn sweep(root: &OwnDir, mine: &str) -> Result<(), String> {
         swept = swept.and(removed);
     }
     swept.map_err(|why| {
-        format!("scratch of an exarchate that is over is still there, until a later start can remove it: {why}")
+        format!(
+            "scratch of an exarchate that is over is still there, until a later start can remove \
+             it: {why}"
+        )
     })
 }
 

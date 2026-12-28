@@ -129,7 +129,7 @@ pub(crate) fn reach(app: App, run: &str) -> io::Result<UnixStream> {
 }
 
 /// Why `run` is not reached, at whose socket nobody is.
-pub(super) fn silent(run: &str) -> io::Error {
+fn silent(run: &str) -> io::Error {
     io::Error::new(
         ErrorKind::NotFound,
         format!(
