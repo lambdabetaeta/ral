@@ -87,6 +87,8 @@ fn spawn_reaper_thread(reader: os_pipe::PipeReader) {
 fn run_with_restart(mut reader: os_pipe::PipeReader) -> ! {
     // ral's parent may have left it blocked in every thread.
     let _ = SigSet::from(NixSignal::SIGCHLD).thread_unblock();
+    // XNU may have left an earlier exit's signal with a thread that blocks it.
+    wake();
     let failure = loop {
         let run = std::panic::AssertUnwindSafe(|| reaper_loop(&mut reader));
         if let Ok(failure) = std::panic::catch_unwind(run) {
