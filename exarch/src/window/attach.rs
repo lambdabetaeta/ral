@@ -35,12 +35,12 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         return Ok(());
     };
     let to_window = match socket::reach(EXARCH, run) {
+        Ok(reached) => Arc::new(reached),
         // Said in the stream, so that a window does not take it for a cut link.
-        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+        Err(why) => {
             let refused = ToWindow::Refused(why.to_string());
             return send(&mut io::stdout(), &refused).map_err(|why| why.to_string());
         }
-        reached => Arc::new(reached.map_err(|why| why.to_string())?),
     };
     let to_run = Arc::clone(&to_window);
     let _upward = thread::spawn(move || {
