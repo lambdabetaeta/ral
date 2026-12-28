@@ -113,7 +113,7 @@ pub(crate) struct Greeting {
     pub(crate) written: Cursor,
     /// The log is certified through this line.
     pub(crate) certified: u64,
-    /// Who may still be written to at `written`: no line says that a root was cut.
+    /// Who is open at `written`, but for those whose root was cut, which no line says.
     pub(crate) open: BTreeSet<AgentId>,
     /// How many troubles were before this window's time.
     pub(crate) troubles: usize,

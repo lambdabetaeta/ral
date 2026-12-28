@@ -4,7 +4,7 @@ use super::messages::{Greeting, RunInfo, SHAPE, ToWindow, send, shape_of};
 use super::serve::Hub;
 use super::socket::Socket;
 use super::window_log::tests::{WAIT, config, folded, held};
-use super::{Dial, Window, WindowEvent, WindowLog, next_line, transcript};
+use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, SavedModel};
 use crate::agent_directory::{LiveStates, LiveUpdate, SentStates, TextUpdate, Vitals};
@@ -27,7 +27,7 @@ use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -401,11 +401,10 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
 
 #[test]
 fn a_late_window_hands_out_the_past_as_it_reads_it() {
-    use std::io::Write as _;
-
     let run = OwnDir::for_test("window-past").unwrap();
     let host = start(&run, Script::new(), Vec::new());
-    let ([main, shut, kept, later], reach, open) = hub(&host).host(|dial| {
+    let directory = host.directory();
+    let ([main, kept, later], (reach, open)) = hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
@@ -415,75 +414,65 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
         );
-        let directory = host.directory();
-        let last = directory.reach().written.commit;
-        directory.certify(last).unwrap();
-        let (reach, open) = directory.standing().unwrap();
+        let standing = directory.standing().unwrap();
         let later = open_session(&mut window, main, "later");
-        ([main, shut, kept, later], reach, open)
+        ([main, kept, later], standing)
     });
-    assert!(open.iter().copied().eq([main, kept]), "{open:?}");
+    assert_eq!(open, BTreeSet::from([main, kept]));
+    // A run that is ending hides nobody.
+    directory.end_run();
+    let open_at_the_end = directory.standing().unwrap().1;
+    assert_eq!(open_at_the_end, BTreeSet::from([main, kept, later]));
 
+    let of_main: Vec<_> = (folded(&run).1.iter())
+        .filter(|slice| slice.agent() == main && slice.number() <= reach.written.commit)
+        .map(Commit::number)
+        .collect();
+    let read = *of_main.last().unwrap();
+    assert!(read < reach.written.commit);
     let record = run.read(RECORD).unwrap();
     let lines: Vec<_> = record.split_inclusive(|&byte| byte == b'\n').collect();
-    let half = usize::try_from(reach.written.commit / 2).unwrap();
-    let mut log = WindowLog::new();
-    let main_early: Vec<_> = (lines[..half].iter())
-        .flat_map(|line| log.read(line, |_, _| {}).unwrap())
-        .filter(|commit| commit.agent() == main)
-        .map(|commit| commit.number())
-        .collect();
-    let [first, rest] = [&lines[..half], &lines[half..]].map(<[_]>::concat);
-
-    let (input, mut to_window) = std::io::pipe().unwrap();
+    let (early, rest) = lines.split_at(usize::try_from(read).unwrap());
+    let (mut said, mut rest) = (Vec::new(), rest.concat());
     let greeting = Greeting {
         written: reach.written,
         certified: reach.certified.commit,
         open,
         ..said_greeting()
     };
-    send(&mut to_window, &ToWindow::Greeting(greeting)).unwrap();
-    let feeding = std::thread::spawn(move || {
-        to_window.write_all(&first).unwrap();
-        to_window
-    });
-    let ends: super::Ends = (Box::new(input), Box::new(std::io::sink()));
-    let mut window = Window::on(ends, || {}).unwrap();
-    let mut heard = Vec::new();
-    let mut events = until(&mut window, |_, event| {
-        heard.extend(
-            slices(std::slice::from_ref(event))
-                .filter(|slice| slice.agent() == main)
-                .map(Commit::number),
-        );
-        heard.len() == main_early.len()
-    });
-    assert_eq!(heard, main_early);
-    assert!(matches!(events[0], WindowEvent::Born(agent) if agent == main));
-
-    let mut to_window = feeding.join().unwrap();
-    let feeding = std::thread::spawn(move || {
-        to_window.write_all(&rest).unwrap();
-        send(&mut to_window, &ToWindow::Trouble("all lines".into())).unwrap();
-        to_window
-    });
-    events.extend(until(&mut window, |_, event| {
-        matches!(event, WindowEvent::Trouble(_))
-    }));
-    let births = |events: &[WindowEvent]| -> Vec<AgentId> {
-        (events.iter())
-            .filter_map(|event| match event {
-                WindowEvent::Born(agent) => Some(*agent),
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(births(&events), [main, kept]);
-    assert!(slices(&events).all(|slice| slice.agent() != shut));
-    let mut to_window = feeding.join().unwrap();
+    send(&mut said, &ToWindow::Greeting(greeting)).unwrap();
+    said.extend(early.concat());
     let last = u64::try_from(lines.len()).unwrap();
-    send(&mut to_window, &ToWindow::Certified(last)).unwrap();
-    assert_eq!(born(&mut window), later);
+    send(&mut rest, &ToWindow::Certified(last)).unwrap();
+    // The rest is sent once `gate` goes.
+    let (until_then, gate) = std::io::pipe().unwrap();
+    let input = std::io::Cursor::new(said)
+        .chain(until_then)
+        .chain(std::io::Cursor::new(rest));
+    let mut window = Window::on((Box::new(input), Box::new(std::io::sink())), || {}).unwrap();
+
+    let mut events = until(&mut window, |window, _| {
+        window.log().written().commit == read && window.events.is_empty()
+    });
+    assert!(matches!(events[0], WindowEvent::Born(agent) if agent == main));
+    let heard = slices(&events).filter(|slice| slice.agent() == main);
+    assert!(heard.map(Commit::number).eq(of_main));
+
+    drop(gate);
+    events.extend(until(
+        &mut window,
+        |_, event| matches!(event, WindowEvent::Born(agent) if *agent == later),
+    ));
+    assert!(
+        window.certified(last),
+        "it was born before its birth was certified"
+    );
+    let births = events.iter().filter_map(|event| match event {
+        WindowEvent::Born(agent) => Some(*agent),
+        _ => None,
+    });
+    assert!(births.eq([main, kept, later]));
+    assert!(slices(&events).all(|slice| [main, kept].contains(&slice.agent())));
 }
 
 /// No line says that a root was cut.

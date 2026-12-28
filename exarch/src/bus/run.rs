@@ -101,6 +101,12 @@ impl State {
         self.live_agents.values().any(|live| live.bars)
     }
 
+    /// Whether `agent` is open under an uncut root.
+    fn open(&self, agent: AgentId) -> bool {
+        (self.log.node(agent))
+            .is_some_and(|node| node.is_open() && !self.cuts.contains_key(&node.root))
+    }
+
     pub(super) fn others_work(&self, agent: AgentId) -> bool {
         (self.live_agents.iter()).any(|(&id, live)| id != agent && live.active)
     }
@@ -210,11 +216,7 @@ impl Guard<'_> {
 
     /// Whether the run goes on and `agent` is open under an uncut root.
     fn writable(&self, agent: AgentId) -> bool {
-        !self.run.root.is_cancelled()
-            && self
-                .log
-                .node(agent)
-                .is_some_and(|node| node.is_open() && !self.cuts.contains_key(&node.root))
+        !self.run.root.is_cancelled() && self.open(agent)
     }
 
     /// A run that has ended takes no line, nor does an agent that is closed or cut.
@@ -668,11 +670,12 @@ impl Run {
         Ok(self.dir.open(RECORD)?)
     }
 
-    /// How far the log is written and certified, and who may still be written to there.
+    /// How far the log is written and certified, and who is open there. Of a run that is ending
+    /// too, for a cancellation is made outside the lock.
     pub(crate) fn standing(&self) -> Result<(LogCursors, BTreeSet<AgentId>), Unavailable> {
         let guard = self.lock()?;
         let ids = guard.log.forest().iter().map(|(id, _)| id);
-        let open = ids.filter(|&id| guard.writable(id)).collect();
+        let open = ids.filter(|&id| guard.open(id)).collect();
         Ok((guard.reach(), open))
     }
 
