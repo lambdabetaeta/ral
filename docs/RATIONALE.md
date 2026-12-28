@@ -97,6 +97,7 @@ it from context.**
 
 - `$name` retrieves a value. It never performs command lookup.
 - `!$block` forces a stored command.
+- `^` runs the program that a text names; a path at the head is short for it.
 - A bound name in head position is application, a convenient implicit force, and
   so is a returned block given the arguments left over; an arm of `if` or `case`
   is the other.

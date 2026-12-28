@@ -1,1 +1,44 @@
 ^/bin/echo ran
+
+let d = temp-dir
+mkdir "$d/my tools" "$d/sub"
+to-string "#!/bin/sh\necho ran \"\$@\"\n" > "$d/my tools/x"
+chmod +x "$d/my tools/x"
+let t = "$d/my tools/x"
+
+# A path with a space, computed and held, alone and in a pipeline
+within [dir: $d] { ^'./my tools/x' spaced }
+^"$d/my tools/x" computed
+^$t held
+^$t piped | cat
+
+# No handler is asked, and a deny by name still vetoes
+within [handler: { |name _| echo "handled $name" }] { ^$t unhandled }
+try { grant [deny: [run: [`name x]]] { ^$t } } { |e| echo 'denied by name' $e[status] }
+
+# The audit cannot tell `./x` from `^'./x'`
+let argvs = { |report| map { |c| return $c[argv] } !{commands $report} }
+within [dir: "$d/my tools"] {
+    let bare = audit { ./x }
+    let caret = audit { ^'./x' }
+    echo $[!{$argvs $bare} == !{$argvs $caret}]
+}
+
+# A program is looked up before any stage starts
+within [dir: $d, env: [:, HOME: $d]] {
+    try { /bin/sh -c 'echo ran > f' | ^"$d/nope" } { |e| echo $e[status] }
+    try { /bin/sh -c 'echo ran > f' | ~/nope } { |e| echo $e[status] }
+    echo !{exists f}
+}
+
+# ... unless a `!{…}` computes it, in its stage
+let before = cwd
+echo here | ^!{ cd "$d/sub"; return 'cat' }
+echo $[!{cwd} == $before]
+
+try { ^'/no such/x' a } { |e| echo $e[frame] $e[status] }
+try { %var1 ~/x } { |e| echo $e[message] }
+try { within [env: [:, HOME: '']] { ~/x } } { |e| echo $e[status] $e[message] }
+try { ^'' } { |e| echo $e[status] $e[message] }
+
+rm -rf $d

@@ -108,6 +108,16 @@ argument, or `return`, it is a string:
     let colours = [red, green, blue]
     echo green
 
+To run a program named by a quoted or computed text, put `^` before it:
+
+    ^'./my tools/run' --all
+    ^"$dir/bin/x" a
+    let tool = 'rg'            # quoted: the name, not what it prints
+    ^$tool TODO
+
+A path at the head, `./configure`, is short for `^./configure`. `^ls` also
+reaches the program `ls` when a binding has taken the name.
+
 Bindings are immutable. A later `let` shadows an earlier binding; it does not
 change it:
 
