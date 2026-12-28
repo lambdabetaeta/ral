@@ -372,6 +372,8 @@ impl SourceDb {
 
     /// The [`Source`] `id` names, or `None` for an id this registry does not
     /// hold, as [`FileId::DUMMY`].
+    // `Shell::shows` seldom comes here; inlined, it would slow every step.
+    #[inline(never)]
     pub fn get(&self, id: FileId) -> Option<&Arc<Source>> {
         self.sources.get(&id).map(|kept| &kept.0)
     }
