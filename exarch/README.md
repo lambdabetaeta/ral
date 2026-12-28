@@ -65,8 +65,8 @@ ANTHROPIC_API_KEY=…  cargo run -p exarch
 A window on a new exarchate opens, with a prompt (`▸`). Each line is a new
 message to the focused agent. All agents of an exarchate share one `record.jsonl` under
 `$XDG_STATE_HOME/exarch/<project>/<exarchate>/`; exarch prints its path at the end.
-`/export <path>` renders the focused agent's certified transcript without
-flushing the record. `/quit` dissolves the exarchate; `/detach`, or closing the
+`/export <path>` writes the focused agent's transcript to a new file, once the record of it
+is safe on the disk. `/quit` dissolves the exarchate; `/detach`, or closing the
 terminal, leaves it to go on, and `exarch attach` comes back to it.
 
 `exarch export <exarchate> [--agent <ID|NAME>] [--out <PATH>]` reads an
@@ -350,11 +350,12 @@ long an agent that another started rests before it ends (5h). Both may be set in
 `/detach`, a closed terminal or a lost connection leave the exarchate alone; `/quit`
 ends it, from any window, and so does `exarch dissolve NAME` on the exarchate's own
 computer, which waits up to 30 s until it is over. Several windows may be open on
-one. `/model`, `/login`, `/providers` and `/limits` work in every window on the
-exarchate's own computer, and there alone: the accounts are kept on that machine.
-Each reads the saved keys and sign-ins anew, and so does the exarchate: a key
-withdrawn in one window is dropped at once by that window's exarchate, and by others
-when one of the four is next used in a window on them.
+one. `/model` and `/limits` work in every window, and show the accounts of the
+exarchate's own computer. `/login` and `/providers` change those, and work on that
+computer alone; elsewhere they say what to type there. Where one of the four works, the
+exarchate then reads the saved keys and sign-ins anew: a key withdrawn in one window is
+dropped at once by that window's exarchate, and by others when one of the four is next
+used in a window on them.
 An exarchate that plain `exarch` starts is like any other. With `--vm` or `--at`, the
 machine is started, or the place reached, before the window opens.
 

@@ -157,7 +157,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":18,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":19,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
@@ -414,6 +414,21 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
     }
     starter.post("print the environment");
     starter.until("parsnip");
+    // Its account, whose key is in no store, is there for whoever asks.
+    let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
+    other.greeted();
+    for window in [&mut starter, &mut other] {
+        window.send(r#"{"ask":{"number":1,"question":"models"}}"#);
+        let listed = window.until(r#"{"loaded""#);
+        assert!(listed.contains(r#""id":"fake""#), "{listed}");
+        let upstreams = r#"{"upstreams":{"account":"fake","model":"scripted"}}"#;
+        window.send(&format!(
+            r#"{{"ask":{{"number":2,"question":{upstreams}}}}}"#
+        ));
+        window.until(r#"{"upstreams""#);
+        window.send(r#"{"ask":{"number":3,"question":"limits"}}"#);
+        window.until(r#"["fake",{"Ok":[]}]"#);
+    }
     let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
     // The agent's command has printed its environment there.
     assert!(
@@ -421,11 +436,38 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
         "{}",
         model.heard()
     );
-    for said in [&starter.heard, &log] {
+    for said in [&starter.heard, &other.heard, &log] {
         for secret in [KEY, GONE, "EXARCH_KEYS"] {
             assert!(!said.contains(secret), "{secret}: {said}");
         }
     }
+}
+
+/// The first blank says that ssh has asked for all that it wants, and the next that the link lives.
+#[cfg(unix)]
+#[test]
+fn a_link_speaks_before_the_exarchate_greets_and_while_that_takes_long() {
+    use std::io::Read as _;
+    let home = Home::new();
+    // It is asked for nothing, and only makes the folder.
+    home.listed();
+    let run = "2026-12-24-101502-4711";
+    let socket = home
+        .at(".local/state/exarch/windows")
+        .join(format!("{run}.sock"));
+    let _mute = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let mut link = home
+        .exarch(&["window", run])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = [0; 2];
+    let read = link.stdout.as_mut().unwrap().read_exact(&mut said);
+    let _ = link.kill();
+    let _ = link.wait();
+    read.unwrap();
+    assert_eq!(said, *b"  ");
 }
 
 #[test]

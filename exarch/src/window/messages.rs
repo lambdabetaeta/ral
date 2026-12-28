@@ -2,6 +2,7 @@
 //! unchanged and begin `{"sum":`; other lines are JSON objects tagged by a
 //! kind other than `sum`.
 
+use super::accounts::{AccountAnswer, AccountQuestion};
 use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate};
 use crate::card::Card;
 use crate::provider::PickByName;
@@ -12,7 +13,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 18;
+pub(crate) const SHAPE: u32 = 19;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -31,6 +32,10 @@ pub(crate) enum ToRun {
     /// Read the accounts anew, and use `gone` no more from now on.
     Accounts {
         gone: Option<String>,
+    },
+    Ask {
+        number: u64,
+        question: AccountQuestion,
     },
     /// End the run.
     Quit {},
@@ -110,6 +115,11 @@ pub(crate) enum ToWindow {
     Declined {
         action: u64,
         why: String,
+    },
+    /// To this window's [`ToRun::Ask`] of that number, in one or more parts.
+    Answer {
+        number: u64,
+        answer: AccountAnswer,
     },
     Trouble(String),
     /// The link lives, though there is nothing to tell.

@@ -8,7 +8,8 @@ use super::commands;
 use super::gesture::{Effect, GestureState, Toast};
 use super::login::{self, LoginOverlay};
 use super::matrix::{self, Matrix, Nav};
-use super::model_picker::{self, PickerSession};
+use super::model_picker;
+use super::picker::Picker;
 use super::prompt::{PromptDrag, PromptState};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::{ScrollbackFigures, frontend_rows};
@@ -20,9 +21,9 @@ use super::tabs::{TabRow, Tabs};
 use crate::account_store::StoreErrors;
 use crate::app::EXARCH;
 use crate::launcher::Launcher;
-use crate::provider::{Pick, ProviderSource};
+use crate::provider::{PickByName, ProviderSource};
 use crate::record::{AgentId, Commit, Event, Resumed};
-use crate::window::{ContextRead, ContextRewrite, Dial, Window, WindowEvent};
+use crate::window::{AccountAnswer, ContextRead, ContextRewrite, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnError;
@@ -40,7 +41,7 @@ const SCROLL_STEP: isize = 3;
 /// The handles a submitted line is serviced against, bundled so the command
 /// path — `route_submit` into `pick_model` / `login` — threads one context.
 pub(crate) struct CommandCtx<'a> {
-    /// This computer's accounts, or why the window has none.
+    /// This computer's accounts, to be changed, or why the window changes none.
     pub(crate) provider_source: Result<&'a ProviderSource, &'a str>,
     /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
@@ -62,7 +63,7 @@ struct PendingCopy {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Handoff {
     /// Start an exarchate with this model.
-    Start(Box<Pick>),
+    Start(Box<PickByName>),
     /// Take up the earlier exarchate of this name.
     Take(String),
     /// End the exarchate of this name, which lives.
@@ -163,7 +164,8 @@ pub(super) fn key_action(k: &KeyEvent, enter_submits: bool) -> KeyAction {
 
 /// The one modal overlay that may be open at a time.
 pub(super) enum Overlay {
-    Picker(PickerSession, AgentId),
+    /// With the tab that it is for.
+    Picker(Picker, AgentId),
     Login(LoginOverlay),
     Rewind(RewindOverlay),
     Providers(ProvidersOverlay),
@@ -194,6 +196,8 @@ pub(crate) struct App {
     pub(super) waiting: Vec<String>,
     /// Told already, and still so at the last reading of the accounts.
     unread: StoreErrors,
+    /// The tab of each `/limits` that is not answered yet.
+    pub(super) awaiting_limits: Vec<AgentId>,
     /// At most one, a later one taking its place.
     pending_copy: Option<PendingCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
@@ -239,6 +243,7 @@ impl App {
             prompt_state: prompt,
             waiting: Vec::new(),
             unread: StoreErrors::new(),
+            awaiting_limits: Vec::new(),
             pending_copy: None,
             overlay: None,
             overlay_gen: 0,
@@ -378,7 +383,7 @@ impl App {
         let mut overlay = self.overlay.take()?;
         let mut handoff = None;
         let keep = match &mut overlay {
-            Overlay::Picker(s, tab) => model_picker::input(s, *tab, input, self, &mut handoff),
+            Overlay::Picker(p, tab) => model_picker::input(p, *tab, input, self, &mut handoff),
             Overlay::Login(l) => login::input(l, input, self, ctx),
             Overlay::Rewind(r) => rewind::input(r, input, self),
             Overlay::Providers(p) => providers::input(p, input, self, ctx),
@@ -422,7 +427,9 @@ impl App {
                 &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
             ),
             WindowEvent::Slice(commit) => self.commit(&commit),
-            WindowEvent::LiveState | WindowEvent::Link => {}
+            WindowEvent::LiveState => {}
+            WindowEvent::Answer(number, answer) => self.answered(number, answer),
+            WindowEvent::Link => self.link_changed(),
             WindowEvent::Fault(id, why) => {
                 if !self.tabs.lingering(id) {
                     self.push_error(id, &why);
@@ -470,6 +477,49 @@ impl App {
             WindowEvent::Lost(why) => return Err(io::Error::other(why)),
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// What was asked over a lost link is not answered.
+    fn link_changed(&mut self) {
+        if self.window.lost_link().is_some() {
+            if !std::mem::take(&mut self.awaiting_limits).is_empty() {
+                let lost = "the link was lost before /limits was answered";
+                self.push_error(self.tabs.focused(), lost);
+            }
+        } else if let Some(Overlay::Picker(picker, _)) = &mut self.overlay {
+            picker.ask_anew();
+        }
+    }
+
+    /// Show an answer. The `number` of what a picker asked is its [`Self::overlay_gen`], so that a
+    /// later one hears nothing of it; that of a `/limits` is its tab's.
+    pub(super) fn answered(&mut self, number: u64, answer: AccountAnswer) {
+        let picker = match &mut self.overlay {
+            Some(Overlay::Picker(picker, _)) if number == self.overlay_gen => Some(picker),
+            _ => None,
+        };
+        match (answer, picker) {
+            (AccountAnswer::Limits(readings), _) => {
+                let tab = AgentId::new(number);
+                if let Some(at) = self.awaiting_limits.iter().position(|&asked| asked == tab) {
+                    let _ = self.awaiting_limits.swap_remove(at);
+                }
+                if !self.tabs.lingering(tab) {
+                    self.push_chrome(tab, Chrome::Framed(commands::limits_card(&readings)));
+                }
+            }
+            (AccountAnswer::Models(accounts), Some(picker)) => picker.set_accounts(accounts),
+            (AccountAnswer::Upstreams { model, found }, Some(picker)) => {
+                picker.set_endpoints(&model, found.into());
+            }
+            _ => {}
+        }
+    }
+
+    /// No tab takes typing any more. The end of the exarchate, which ends the window, may yet be
+    /// long in coming, or not come over a lost link.
+    pub(super) fn may_only_leave(&self) -> bool {
+        self.tabs.census().live == 0
     }
 
     /// Open the newborn's tab, a root's under the session card.
@@ -634,6 +684,9 @@ impl App {
         let prefix = self.prefix.take();
         if self.overlay.is_some() {
             return self.overlay_input(&input_of(&k), ctx);
+        }
+        if self.may_only_leave() && ctrl_key(&k, 'd') {
+            return Some(Handoff::Detach);
         }
         if copy_key(&k) && self.copy_prompt_selection() {
             return None;

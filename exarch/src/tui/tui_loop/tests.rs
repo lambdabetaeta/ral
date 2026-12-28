@@ -6,9 +6,10 @@ use crate::host::{Host, LaunchConfig, LaunchEngine};
 use crate::provider::{Toolset, scripted::Script};
 use crate::record::{AgentId, Memory};
 use crate::tui::App;
-use crate::tui::app::Handoff;
 use crate::tui::app::tests::{WAIT, app_for_host, ctx, text, until};
-use crate::window::WindowEvent;
+use crate::tui::app::{Handoff, Overlay};
+use crate::tui::matrix::Matrix;
+use crate::window::{AccountAnswer, WindowEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::own::OwnDir;
 use std::sync::Arc;
@@ -56,11 +57,20 @@ fn without_a_link_nothing_waits_for_the_run_and_the_words_are_kept() {
             unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
             let host = testkit::host(testkit::trunk(false));
             let (mut app, _served) = app_for_host(&host);
+            // The exarchate of a script has no accounts, and answers nothing.
+            assert_eq!(submit(&mut app, "/limits"), None);
             app.window.cut_off();
+            while let Some(event) = app.window.within(Duration::ZERO) {
+                let _ = app.hear(event).unwrap();
+            }
+            assert_eq!(submit(&mut app, "/model"), None);
+            assert!(app.overlay.is_none());
             assert_eq!(submit(&mut app, "/quit"), None);
             assert_eq!(submit(&mut app, "/export notes.md"), None);
             let shown = text(&mut app, AgentId::new(0));
             for why in [
+                "the link was lost before /limits was answered",
+                "not asked: there is no link",
                 "could not be told to end",
                 "nothing was exported: no link to box",
             ] {
@@ -76,6 +86,50 @@ fn without_a_link_nothing_waits_for_the_run_and_the_words_are_kept() {
             assert!(kept.contains("parsley"), "{kept}");
         }
     );
+}
+
+#[test]
+fn with_no_agent_left_ctrl_d_leaves() {
+    let host = testkit::host(testkit::trunk(false));
+    let (mut app, _served) = app_for_host(&host);
+    let leave = |app: &mut App| {
+        let key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        app.key(key, &ctx())
+    };
+    assert_eq!(leave(&mut app), None);
+    app.tabs.freeze(AgentId::new(0));
+    assert_eq!(leave(&mut app), Some(Handoff::Detach));
+    app.matrix = Matrix::Navigating(AgentId::new(0));
+    assert_eq!(leave(&mut app), Some(Handoff::Detach));
+}
+
+#[test]
+fn an_answer_goes_to_whoever_asked_and_to_no_later_picker() {
+    let host = testkit::host(testkit::trunk(false));
+    let (mut app, _served) = app_for_host(&host);
+    submit(&mut app, "/model");
+    let first = app.overlay_gen;
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
+    submit(&mut app, "/model");
+    let loads = |app: &App| match &app.overlay {
+        Some(Overlay::Picker(picker, _)) => picker.is_loading(),
+        _ => panic!("the picker is open"),
+    };
+    app.answered(first, AccountAnswer::Models(Vec::new()));
+    assert!(loads(&app));
+    app.answered(app.overlay_gen, AccountAnswer::Models(Vec::new()));
+    assert!(!loads(&app));
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
+    for _ in 0..2 {
+        submit(&mut app, "/limits");
+    }
+    let main = AgentId::new(0);
+    for (tab, waiting, cards) in [(7, 2, 0), (0, 1, 1), (0, 0, 2)] {
+        app.answered(tab, AccountAnswer::Limits(Vec::new()));
+        assert_eq!(app.awaiting_limits.len(), waiting);
+        let shown = text(&mut app, main).matches("no accounts to check").count();
+        assert_eq!(shown, cards);
+    }
 }
 
 #[test]

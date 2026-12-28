@@ -20,7 +20,8 @@ use crate::product::EXARCH_PRODUCT;
 use crate::provider::ProviderSource;
 use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::record::Memory;
-use crate::window::{ContextRead, ContextRewrite};
+use crate::window::accounts::answer;
+use crate::window::{AccountQuestion, ContextRead, ContextRewrite};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
 
@@ -90,28 +91,28 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::No,
         help: "Switch the model or provider.",
-        command: |_| Command::Accounts(Accounts::Model),
+        command: |_| Command::Model,
     },
     Spec {
         name: "/login",
         aliases: &[],
         arg: Arg::No,
         help: "Sign in to a plan: ChatGPT, Codex or Grok.",
-        command: |_| Command::Accounts(Accounts::Login),
+        command: |_| Command::Login,
     },
     Spec {
         name: "/providers",
         aliases: &[],
         arg: Arg::No,
         help: "Manage providers: API keys, custom endpoints, plan sign-ins.",
-        command: |_| Command::Accounts(Accounts::Providers),
+        command: |_| Command::Providers,
     },
     Spec {
         name: "/limits",
         aliases: &[],
         arg: Arg::No,
         help: "Show what is left of each subscription's ration.",
-        command: |_| Command::Accounts(Accounts::Limits),
+        command: |_| Command::Limits,
     },
     Spec {
         name: "/new",
@@ -194,7 +195,10 @@ pub(super) enum Command {
     Clear,
     Copy,
     Export(String),
-    Accounts(Accounts),
+    Model,
+    Limits,
+    Login,
+    Providers,
     /// `/new` and `/branch`: the focused agent opens a root session of its
     /// fleet.
     Open(Memory, Option<String>),
@@ -208,45 +212,30 @@ pub(super) enum Command {
     Quit,
 }
 
-/// The commands that need the accounts.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Accounts {
-    Model,
-    Login,
-    Providers,
-    Limits,
-}
-
-impl Accounts {
-    /// [`Self::show`] once the stores are read anew, here and by the exarchate.
-    fn run(self, app: &mut App, provider_source: &ProviderSource, ctx: &CommandCtx<'_>) {
-        let Some(stores) = provider_source.stores().cloned() else {
-            return self.show(app, provider_source, ctx);
-        };
-        let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
-        // The exarchate's own reading waits for none of this window's.
-        app.window.accounts(None);
-        std::thread::spawn(move || {
-            let unread = EXARCH_PRODUCT.reread(&stores.store);
-            let _ = jobs.send(Box::new(move |app, ctx| {
-                app.report_store_errors(unread);
-                if let Ok(provider_source) = ctx.provider_source
-                    && (self == Self::Limits || app.overlay_gen == opened)
-                {
-                    self.show(app, provider_source, ctx);
-                }
-            }));
-        });
-    }
-
-    fn show(self, app: &mut App, provider_source: &ProviderSource, ctx: &CommandCtx<'_>) {
-        match self {
-            Self::Model => pick_model(app, provider_source, ctx),
-            Self::Login => login::login(app),
-            Self::Providers => providers::providers(app, provider_source),
-            Self::Limits => cmd_limits(app, provider_source),
-        }
-    }
+/// Once the stores are read anew, here and by the exarchate, open what changes the accounts, on the
+/// machine that keeps them.
+fn change_accounts(app: &mut App, ctx: &CommandCtx<'_>, open: fn(&mut App, &ProviderSource)) {
+    let provider_source = match ctx.provider_source {
+        Ok(provider_source) => provider_source,
+        Err(why) => return app.push_error(app.tabs.focused(), why),
+    };
+    let Some(stores) = provider_source.stores().cloned() else {
+        return open(app, provider_source);
+    };
+    let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
+    // The exarchate's own reading waits for none of this window's.
+    app.window.accounts(None);
+    std::thread::spawn(move || {
+        let unread = EXARCH_PRODUCT.reread(&stores.store);
+        let _ = jobs.send(Box::new(move |app, ctx| {
+            app.report_store_errors(unread);
+            if let Ok(provider_source) = ctx.provider_source
+                && app.overlay_gen == opened
+            {
+                open(app, provider_source);
+            }
+        }));
+    });
 }
 
 /// The command a token names, by its own name or by one of its aliases.
@@ -422,33 +411,32 @@ pub(super) fn cmd_focus(app: &mut App, arg: &str) {
     }
 }
 
-/// Fetch allowances in the background and show one card, including per-account errors.
-fn cmd_limits(app: &mut App, provider_source: &ProviderSource) {
-    let id = app.tabs.focused();
-    match provider_source.stores().cloned() {
-        None => app.push_error(
-            id,
-            "this session replays a scripted provider and surveys no accounts",
-        ),
-        Some(stores) => {
-            let jobs = app.jobs.clone();
-            std::thread::spawn(move || {
-                let card = limits_card(&stores.survey_allowances());
-                let _ = jobs.send(Box::new(move |app, _| {
-                    if !app.tabs.lingering(id) {
-                        app.push_chrome(id, Chrome::Framed(card));
-                    }
-                }));
-            });
-        }
+/// Ask the exarchate about its accounts, or, before there is one, this computer's own; for the
+/// `number`, see [`App::answered`].
+pub(super) fn ask(app: &mut App, ctx: &CommandCtx<'_>, number: u64, question: AccountQuestion) {
+    if app.window.started() {
+        return app.window.ask(number, question);
     }
+    let launcher = ctx
+        .launcher
+        .expect("it opened a window without an exarchate");
+    let (stores, jobs) = (launcher.stores.clone(), app.jobs.clone());
+    std::thread::spawn(move || {
+        let reread = |store: &_| {
+            let unread = EXARCH_PRODUCT.reread(store);
+            let _ = jobs.send(Box::new(move |app, _| app.report_store_errors(unread)));
+        };
+        answer(&stores, question, reread, |answer| {
+            let _ = jobs.send(Box::new(move |app, _| app.answered(number, answer)));
+        });
+    });
 }
 
 /// One section per account — its label as the heading — over its rows.
 ///
 /// Unmetered accounts draw no section; when every account is one, the card
 /// names them in a sentence rather than reading as a claim of no limit.
-fn limits_card(readings: &[(String, Result<Vec<Allowance>, String>)]) -> Card {
+pub(super) fn limits_card(readings: &[(String, Result<Vec<Allowance>, String>)]) -> Card {
     let now = Timestamp::now();
     if readings
         .iter()
@@ -550,15 +538,21 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 
 /// Act on a well-formed command.  A view command (`/help`, `/legend`, `/copy`,
 /// `/export`, `/thinking`) touches only the App, clipboard or file, so it runs
-/// here on the UI thread, and so do those of [`Accounts`], where the window has
-/// them; `/quit` and `/detach` leave the frontend, the first having asked the
+/// here on the UI thread; `/quit` and `/detach` leave the frontend, the first having asked the
 /// run to end. A session command becomes its [`ContextRead`] or [`ContextRewrite`] and is
 /// sent to the run for the focused agent.  `/rewind` is both: its picker runs
 /// here, and the choice is sent to the run.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let sessionless = matches!(
         command,
-        Command::Accounts(_) | Command::Help | Command::Legend | Command::Resume | Command::Quit
+        Command::Model
+            | Command::Limits
+            | Command::Login
+            | Command::Providers
+            | Command::Help
+            | Command::Legend
+            | Command::Resume
+            | Command::Quit
     );
     if !app.window.started() && !sessionless {
         app.push_error(app.tabs.focused(), NO_MODEL);
@@ -571,10 +565,17 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),
         Command::Export(path) => cmd_export(app, &path, ctx),
-        Command::Accounts(command) => match ctx.provider_source {
-            Ok(provider_source) => command.run(app, provider_source, ctx),
-            Err(why) => app.push_error(app.tabs.focused(), why),
-        },
+        Command::Model | Command::Limits if app.window.lost_link().is_some() => {
+            app.push_error(app.tabs.focused(), "not asked: there is no link");
+        }
+        Command::Model => pick_model(app, ctx),
+        Command::Limits => {
+            let tab = app.tabs.focused();
+            app.awaiting_limits.push(tab);
+            ask(app, ctx, tab.get(), AccountQuestion::Limits);
+        }
+        Command::Login => change_accounts(app, ctx, |app, _| login::login(app)),
+        Command::Providers => change_accounts(app, ctx, providers::providers),
         Command::Clear => app.post_rewrite(ContextRewrite::Clear),
         Command::Close => app.post_rewrite(ContextRewrite::Close),
         Command::Detach | Command::Resume

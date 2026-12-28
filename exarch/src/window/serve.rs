@@ -2,6 +2,7 @@
 //! It never holds its lock while reading the log or writing to a window, so a
 //! window that does not read delays only itself.
 
+use super::accounts::{AccountQuestion, answer};
 use super::messages::{
     Greeting, NumberedAction, Past, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, measured,
     send, shape_of,
@@ -45,8 +46,8 @@ pub(crate) struct Hub {
 
 /// What the hub alone knows. Each change wakes `Live`'s waiters.
 struct State {
-    /// For each window, refusals that have not yet been sent.
-    declined: BTreeMap<u64, Vec<(u64, String)>>,
+    /// For each window, what is said to it alone and has not yet been sent.
+    replies: BTreeMap<u64, Vec<ToWindow>>,
     /// How many windows have been served.
     served: u64,
     /// All has ended.
@@ -105,7 +106,7 @@ impl Hub {
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
-            declined: BTreeMap::new(),
+            replies: BTreeMap::new(),
             served: 0,
             ended: false,
         };
@@ -273,9 +274,9 @@ impl Hub {
         let mut state = self.state();
         state.served += 1;
         let number = state.served;
-        let _ = state.declined.insert(number, Vec::new());
+        let _ = state.replies.insert(number, Vec::new());
         drop(state);
-        let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
+        let left = Finally(|| drop(self.change(|state| state.replies.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
         let (lines, certify) = mpsc::channel();
         thread::scope(|scope| {
@@ -331,20 +332,24 @@ impl Hub {
                 ToRun::Hello { .. } => return Err(broken("the window said hello twice")),
                 ToRun::NumberedAction(action) => {
                     let asked = action.number;
-                    match self.act(window.clone(), action) {
-                        Ok(line) => line,
-                        Err(why) => {
-                            self.change(|state| {
-                                let declined = state.declined.get_mut(&number);
-                                declined.expect("listened to").push((asked, why));
-                            });
-                            None
-                        }
-                    }
+                    self.act(window.clone(), action).unwrap_or_else(|why| {
+                        self.reply(number, ToWindow::Declined { action: asked, why });
+                        None
+                    })
                 }
                 ToRun::Sync(line) => Some(line),
                 ToRun::Accounts { gone } => {
-                    self.reread_accounts(gone.as_deref());
+                    if let (Some(gone), Some(stores)) = (gone, self.provider_source.stores()) {
+                        stores.store.lock_ignore_poison().suspend(&gone);
+                    }
+                    self.read_accounts(None);
+                    None
+                }
+                ToRun::Ask {
+                    number: asked,
+                    question,
+                } => {
+                    self.read_accounts(Some((number, asked, question)));
                     None
                 }
                 ToRun::Quit {} => {
@@ -358,24 +363,40 @@ impl Hub {
         Ok(())
     }
 
-    /// `gone` is dropped before the next word is obeyed; the stores, which may hang, are read
-    /// on a thread that nobody joins, and which holds neither the hub nor so the run's folder.
-    fn reread_accounts(self: &Arc<Self>, gone: Option<&str>) {
-        let Some(stores) = self.provider_source.stores() else {
+    /// Say `word` to window `number` alone, if that is still there.
+    fn reply(&self, number: u64, word: ToWindow) {
+        self.change(|state| {
+            if let Some(replies) = state.replies.get_mut(&number) {
+                replies.push(word);
+            }
+        });
+    }
+
+    /// Read the stores anew, or answer what a window `asked` under a number. The stores and the
+    /// services may hang, so that is done on a thread that nobody joins, and which holds neither
+    /// the hub nor so the run's folder.
+    fn read_accounts(self: &Arc<Self>, asked: Option<(u64, u64, AccountQuestion)>) {
+        let Some(stores) = self.provider_source.stores().cloned() else {
             return;
         };
-        let store = Arc::clone(&stores.store);
-        if let Some(gone) = gone {
-            store.lock_ignore_poison().suspend(gone);
-        }
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
         let reading = thread::Builder::new().spawn(move || {
-            let unread = reread(&store);
-            if let Some(hub) = hub.upgrade() {
-                for why in unread {
-                    hub.directory.live().trouble(why);
+            let reread = |store: &_| {
+                let unread = reread(store);
+                if let Some(hub) = hub.upgrade() {
+                    for why in unread {
+                        hub.directory.live().trouble(why);
+                    }
                 }
-            }
+            };
+            let Some((window, number, question)) = asked else {
+                return reread(&stores.store);
+            };
+            answer(&stores, question, reread, |answer| {
+                if let Some(hub) = hub.upgrade() {
+                    hub.reply(window, ToWindow::Answer { number, answer });
+                }
+            });
         });
         if let Err(why) = reading {
             let trouble = format!("the accounts could not be read anew: {why}");
@@ -452,16 +473,13 @@ impl Hub {
     ) -> Option<(u64, Vec<ToWindow>)> {
         let beat = Instant::now() + quiet;
         let found = self.directory.live().wait(Some(beat), |live| {
-            let (declined, ended) = {
+            let (mut words, ended) = {
                 let mut state = self.state();
-                let Some(declined) = state.declined.get_mut(&number) else {
+                let Some(replies) = state.replies.get_mut(&number) else {
                     return Some(None);
                 };
-                (mem::take(declined), state.ended)
+                (mem::take(replies), state.ended)
             };
-            let mut words: Vec<_> = (declined.into_iter())
-                .map(|(action, why)| ToWindow::Declined { action, why })
-                .collect();
             // Certification before the states: an agent has one only once its birth is certified,
             // so its tab is open by then, and before its creator's is closed.
             if live.reach.certified.commit != told.certified {
@@ -674,7 +692,7 @@ mod tests {
         let run_info = RunInfo::for_test(BTreeMap::new());
         let directory = AgentDirectory::new(Arc::clone(&agent.fleet.log));
         let hub = Hub::new(directory.clone(), provider_source, run_info, unread());
-        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
+        let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
         let log = &mut agent.body.log;
         log.append_user("go".into(), Voice::Human).unwrap();
         agent.emitter().transient(Transient::Token("Hi".into()));
@@ -702,7 +720,7 @@ mod tests {
         let run_info = RunInfo::for_test(BTreeMap::new());
         let directory = AgentDirectory::new(Arc::clone(run));
         let hub = Hub::new(directory, provider_source, run_info, unread());
-        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
+        let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
         let last = testkit::end_uncertified(&agent);
         run.before_sync(|| {
             thread::sleep(Duration::from_millis(300));
@@ -733,7 +751,7 @@ mod tests {
             RunInfo::for_test(BTreeMap::new()),
             unread(),
         );
-        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
+        let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
         let mut told = WindowProgress::default();
         let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let at = |wanted: fn(&ToWindow) -> bool| words.iter().position(wanted).expect("it is told");

@@ -270,6 +270,16 @@ impl Drop for Pane {
     }
 }
 
+/// Kill the one child of `window`.
+fn lose_link(window: &Pane) {
+    let child = Command::new("pgrep")
+        .args(["-P", &window.pid().as_raw_nonzero().to_string()])
+        .output();
+    let child = String::from_utf8(child.unwrap().stdout).unwrap();
+    let link = Pid::from_raw(child.trim().parse().unwrap());
+    kill_process(link.unwrap(), Signal::KILL).unwrap();
+}
+
 #[test]
 fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     let held = |last: &str, _| {
@@ -321,7 +331,18 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     assert_eq!((there.posts("marmalade"), withdrawn()), (2, 1));
 
     two.enter("/model");
-    two.shows("accounts are kept");
+    two.shows("second");
+    two.press("\x1b[B");
+    two.press("\r");
+    soon("switch", || {
+        log_in(&there.ssh.home())
+            .contains(r#""model":"second""#)
+            .then_some(())
+    });
+    two.enter("/limits");
+    two.shows("publishes a ration");
+    two.enter("/login");
+    two.shows("exarch attach");
     one.enter("/rewind");
     one.press("\r");
     let rewound = |line: &Value| !rows(line, "rewound").is_empty();
@@ -400,15 +421,7 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     let client = there.ssh.home().with_file_name("ssh.conf");
     let away = client.with_extension("away");
     std::fs::rename(&client, &away).unwrap();
-    let window = Command::new("pgrep")
-        .args(["-P", &cut.pid().as_raw_nonzero().to_string()])
-        .output();
-    let link: i32 = String::from_utf8(window.unwrap().stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    kill_process(Pid::from_raw(link).unwrap(), Signal::KILL).unwrap();
+    lose_link(&cut);
     cut.shows("no link to there since ");
     cut.enter("/quit");
     cut.shows("could not be told to end");
@@ -420,6 +433,16 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
         cut.press("\r");
         (there.posts("parsley") == 1).then_some(())
     });
+    // An open picker asks anew once the link is back.
+    cut.enter("/model");
+    cut.shows("second");
+    let config = there.ssh.home().join(".config/exarch/config.ral");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let source = source.replacen("  fake: ", "  newcomer: ", 1);
+    std::fs::write(config, source).unwrap();
+    lose_link(&cut);
+    cut.shows("newcomer");
+    cut.press("\x1b");
     let back = format!("exarch attach {run} --at there");
     let history = there
         .lap

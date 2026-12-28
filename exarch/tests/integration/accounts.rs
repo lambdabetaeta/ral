@@ -57,6 +57,8 @@ fn a_broken_configuration_stops_no_window_from_attaching() {
     let mut other = Pane::open(&mut here.exarch(&["attach"]));
     other.shows("answer0");
     other.enter("/model");
+    other.shows("MODEL");
+    other.press("\x1b");
     other.shows("config.ral");
     other.enter("quince");
     other.shows("answer1");

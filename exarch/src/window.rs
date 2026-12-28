@@ -1,6 +1,8 @@
 //! A window on a run: a fold of the run's log and a sender of actions, over a
-//! stream of bytes. It asks the run nothing and reads no transcript.
+//! stream of bytes. It asks the run for nothing but its accounts.
 
+pub(crate) mod accounts;
+pub use accounts::{AccountAnswer, AccountModels, AccountQuestion};
 pub(crate) mod attach;
 pub use attach::{dissolve, reopen};
 mod away;
@@ -159,6 +161,8 @@ pub enum WindowEvent {
     },
     Certified,
     Trouble(String),
+    /// A part of what answers the question of that number.
+    Answer(u64, AccountAnswer),
     /// There is no link any more, or there is again, as [`Window::lost_link`] says.
     Link,
     Ended,
@@ -569,6 +573,14 @@ impl Window {
         let _ = self.actions.send(&ToRun::Accounts { gone });
     }
 
+    /// Ask about the exarchate's accounts. The answers bear the `number`; those that a lost link had
+    /// not brought never come.
+    pub(crate) fn ask(&mut self, number: u64, question: AccountQuestion) {
+        if self.away.is_none() {
+            let _ = self.actions.send(&ToRun::Ask { number, question });
+        }
+    }
+
     /// Tell the run to end. This window then ends with its stream; if it returns `false`, the run
     /// was not told, and the window goes on.
     pub fn quit(&mut self) -> bool {
@@ -612,6 +624,9 @@ impl Window {
             ToWindow::Certified(line) => self.certify_to(line),
             ToWindow::Declined { action, why } => {
                 self.events.extend(self.actions.declined(action, why));
+            }
+            ToWindow::Answer { number, answer } => {
+                self.events.push_back(WindowEvent::Answer(number, answer));
             }
             ToWindow::Trouble(trouble) => {
                 self.greeting.troubles += 1;
@@ -729,7 +744,14 @@ pub(crate) fn transcript(
     let (input, mut out) = dial()?;
     hello(&mut out, Token::mint()?, None);
     let mut input = BufReader::new(input);
-    let mut certified = greeting(&mut input)?.certified;
+    let greeting = greeting(&mut input)?;
+    if greeting.written.commit < line {
+        return Err(broken(
+            "the exarchate was begun again, and its log has lost its last lines: a window opened \
+             now shows what is left",
+        ));
+    }
+    let mut certified = greeting.certified;
     send(&mut out, &ToRun::Sync(line))?;
     out.flush()?;
     let mut ledger = Ledger::new();

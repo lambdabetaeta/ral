@@ -13,8 +13,7 @@ use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{
-    Account, Choice, Pick, PickByName, ProviderSource, Tuning, UpstreamList, scripted_service,
-    state,
+    Account, PickByName, ProviderSource, Tuning, UpstreamList, scripted_service, state,
 };
 use crate::record::recover::{self, OldShellStatus};
 use crate::record::{
@@ -111,6 +110,15 @@ fn hub(host: &Host) -> Arc<Hub> {
         RunInfo::for_test(resumed),
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     )
+}
+
+fn named(account: &Account, model: &str, via: Option<UpstreamList>) -> PickByName {
+    PickByName {
+        account: account.id.as_str().into(),
+        model: model.into(),
+        via,
+        tuning: Tuning::default(),
+    }
 }
 
 fn save_in(host: &Host, project: Result<OwnDir, String>, line: u64) {
@@ -547,13 +555,6 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
 #[test]
 fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
     let account = Account::of_service(scripted_service());
-    let choice = Choice {
-        account,
-        model: "other-model".into(),
-        via: None,
-    };
-    let tuning = Tuning::default();
-    let pick = Pick { choice, tuning };
     let project = OwnDir::for_test("window-project").unwrap();
     for saved in [Ok(project.clone()), Err("no project here".to_owned())] {
         let run = OwnDir::for_test("window-model").unwrap();
@@ -563,7 +564,7 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
         hub(&host).host(|dial| {
             let mut window = Window::open(dial).unwrap();
             let main = born(&mut window);
-            window.model(main, PickByName::of(&pick));
+            window.model(main, named(&account, "other-model", None));
             let events = until(&mut window, |_, event| {
                 matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
                     matches!(row.value(), Record::Control(Control::ModelChanged { .. }))
@@ -588,14 +589,7 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
 
 #[test]
 fn a_switch_is_not_saved_over_a_later_lines() {
-    let pick = Pick {
-        choice: Choice {
-            account: Account::of_service(scripted_service()),
-            model: "other-model".into(),
-            via: None,
-        },
-        tuning: Tuning::default(),
-    };
+    let account = Account::of_service(scripted_service());
     let project = OwnDir::for_test("window-later").unwrap();
     let run = OwnDir::for_test("window-later-model").unwrap();
     let host = start(&run, Script::new(), vec![Script::new()]);
@@ -603,7 +597,7 @@ fn a_switch_is_not_saved_over_a_later_lines() {
     hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        window.model(main, PickByName::of(&pick));
+        window.model(main, named(&account, "other-model", None));
         // Taken after the switch is done with.
         window.read(main, ContextRead::Context);
         let _ = until(&mut window, |_, event| {
@@ -620,13 +614,6 @@ fn a_switch_is_not_saved_over_a_later_lines() {
 #[test]
 fn the_run_saves_nothing_of_a_failed_switch() {
     let account = Account::built_in("openrouter");
-    let choice = Choice {
-        account,
-        model: "unbuildable".into(),
-        via: Some(UpstreamList::parse("novita").unwrap()),
-    };
-    let tuning = Tuning::default();
-    let pick = Pick { choice, tuning };
     let project = OwnDir::for_test("window-failed-switch").unwrap();
     let run = OwnDir::for_test("window-failed-model").unwrap();
     let host = start(&run, Script::new(), Vec::new());
@@ -634,7 +621,8 @@ fn the_run_saves_nothing_of_a_failed_switch() {
     hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        window.model(main, PickByName::of(&pick));
+        let via = UpstreamList::parse("novita").unwrap();
+        window.model(main, named(&account, "unbuildable", Some(via)));
         let _ = until(&mut window, |_, event| {
             matches!(event, WindowEvent::Declined { why, .. } if why.contains("unbuildable"))
                 || matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
@@ -1071,4 +1059,15 @@ fn a_line_cut_short_is_the_end_of_the_stream() {
     let mut said = &b"{\"sync\":1}\n{\"quit\":{}}"[..];
     assert!(next_line(&mut said).unwrap().is_some());
     assert!(next_line(&mut said).unwrap().is_none());
+}
+
+/// A power cut may shorten the log that a window has read, and the exarchate be begun again.
+#[test]
+fn an_export_of_lines_that_the_log_has_lost_does_not_wait_for_them() {
+    let host = testkit::host(testkit::trunk(false));
+    let line = host.directory().reach().written.commit + 100;
+    hub(&host).host(|dial| {
+        let why = transcript(dial, AgentId::new(0), line, |_| Ok(())).unwrap_err();
+        assert!(why.to_string().contains("lost its last lines"), "{why}");
+    });
 }

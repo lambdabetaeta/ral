@@ -445,6 +445,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             | WindowEvent::Certified
             | WindowEvent::LiveState
             | WindowEvent::Link
+            | WindowEvent::Answer(..)
             | WindowEvent::Resumed(..) => {}
             WindowEvent::Ended => {
                 if let Some((.., message)) = self.due.take() {

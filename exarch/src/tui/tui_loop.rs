@@ -10,7 +10,7 @@ use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::{
     launcher::NextWindow,
-    provider::Pick,
+    provider::PickByName,
     record::AgentId,
     window::{Window, WindowEvent, WindowLog},
 };
@@ -20,7 +20,8 @@ use std::ops::ControlFlow;
 
 use super::{
     App,
-    app::{CommandCtx, Handoff, Job, Overlay},
+    app::{CommandCtx, Handoff, Job},
+    model_picker::ask_for_picker,
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
     render::{draw, emit_tab_title},
@@ -46,7 +47,7 @@ pub(crate) enum WindowExit {
     /// For a window on this.
     For(NextWindow),
     /// Start with the chosen model and keep the unsent prompt.
-    Picked(Box<Pick>, String),
+    Picked(Box<PickByName>, String),
 }
 
 /// Show the run's agents in `window` until the run is over or the user leaves.
@@ -171,7 +172,7 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
 
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.
 enum Exit {
-    Start(Box<Pick>),
+    Start(Box<PickByName>),
     For(NextWindow),
     Quit,
     Detach,
@@ -260,11 +261,7 @@ fn ui_loop(
             })?;
             dirty = true;
         }
-        if let (Some(Overlay::Picker(s, _)), Ok(provider_source)) =
-            (&mut tui.app.overlay, ctx.provider_source)
-        {
-            s.poll(provider_source);
-        }
+        ask_for_picker(&mut tui.app, ctx);
         dirty |= taken > 0;
         let now_waiting = tui.app.focused_waiting();
         dirty |= now_waiting != prev_waiting;

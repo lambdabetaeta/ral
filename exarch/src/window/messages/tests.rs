@@ -7,13 +7,19 @@ use super::{
 };
 use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate, TextUpdate, Vitals};
 use crate::card::{Card, Mark};
+use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope};
+use crate::provider::listing::ModelsState;
+use crate::provider::models::ProviderEndpoint;
 use crate::provider::{PickByName, Tuning, UpstreamList};
 use crate::record::{
     AgentId, AgentState, Authored, BirthKind, Cursor, Decision, FolderChange, Forensic, JobId,
     Line, LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token,
     ViewEvent, commit_line, sample_lines,
 };
+use crate::window::{AccountAnswer, AccountModels, AccountQuestion};
+use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 /// The names of a type's variants, and a value's. A new variant does not
 /// compile until it is named here, and then fails until it has a sample.
@@ -49,11 +55,13 @@ kinds! {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
-    to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Quit }
+    to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
+    question: AccountQuestion { Models, Upstreams, Limits }
     asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
     to_window_kind: ToWindow {
-        Greeting, Refused, LiveUpdate, Certified, Declined, Trouble, Beat, Ended,
+        Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
+    answer: AccountAnswer { Models, Upstreams, Limits }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -168,6 +176,19 @@ fn to_run() -> Vec<ToRun> {
         },
         ToRun::Quit {},
     ]);
+    let questions = [
+        AccountQuestion::Models,
+        AccountQuestion::Upstreams {
+            account: "openrouter".into(),
+            model: "m".into(),
+        },
+        AccountQuestion::Limits,
+    ];
+    all_sampled(&questions, |asked| ("question", question(asked)));
+    to_run.extend(questions.map(|question| ToRun::Ask {
+        number: 1,
+        question,
+    }));
     to_run.extend(actions.into_iter().map(|action| {
         ToRun::NumberedAction(NumberedAction {
             number: 1,
@@ -180,7 +201,56 @@ fn to_run() -> Vec<ToRun> {
 }
 
 fn to_window() -> Vec<ToWindow> {
-    let to_window = vec![
+    let states = [
+        ModelsState::Loading,
+        ModelsState::Loaded(vec!["m".into()]),
+        ModelsState::Failed("why".into()),
+    ];
+    let models = states.map(|models| AccountModels {
+        id: "openrouter".into(),
+        label: "openrouter".into(),
+        routes: true,
+        models,
+    });
+    let endpoint = ProviderEndpoint {
+        provider_name: "Up".into(),
+        tag: "up/fp8".into(),
+        context_length: Some(1),
+        quantization: Some("fp8".into()),
+    };
+    let upstreams = |found| AccountAnswer::Upstreams {
+        model: "m".into(),
+        found,
+    };
+    let allowances = [
+        Allowance {
+            scope: Scope::Window(Some(Duration::from_hours(5))),
+            used: Consumption::Fraction(0.5),
+            resets_at: Some(Timestamp::UNIX_EPOCH),
+        },
+        Allowance {
+            scope: Scope::Budget {
+                kind: BudgetKind::Other,
+                reset: Some(BudgetReset::Daily),
+            },
+            used: Consumption::Spent {
+                cents: 1,
+                cap: Some(2),
+            },
+            resets_at: None,
+        },
+    ];
+    let answers = [
+        AccountAnswer::Models(models.into()),
+        upstreams(Ok(vec![endpoint])),
+        upstreams(Err("why".into())),
+        AccountAnswer::Limits(vec![
+            ("openrouter".into(), Ok(allowances.into())),
+            ("codex".into(), Err("why".into())),
+        ]),
+    ];
+    all_sampled(&answers, |said| ("answer", answer(said)));
+    let mut to_window = vec![
         ToWindow::Greeting(Greeting {
             shape: SHAPE,
             now: 2,
@@ -231,6 +301,7 @@ fn to_window() -> Vec<ToWindow> {
         ToWindow::Beat {},
         ToWindow::Ended {},
     ];
+    to_window.extend(answers.map(|answer| ToWindow::Answer { number: 1, answer }));
     all_sampled(&to_window, |word| ("down", to_window_kind(word)));
     to_window
 }

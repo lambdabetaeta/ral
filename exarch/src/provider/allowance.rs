@@ -11,10 +11,12 @@ use crate::provider::identity::{Account, Meter, label};
 use crate::provider::{Admission, Pool};
 use jiff::Timestamp;
 use ral_core::text::plural;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// One allowance, in the scope and period the provider reports.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Allowance {
     pub scope: Scope,
     pub used: Consumption,
@@ -25,7 +27,8 @@ pub struct Allowance {
 }
 
 /// Calendar budgets and server-defined windows are different periods.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Scope {
     Window(Option<Duration>),
     Budget {
@@ -43,7 +46,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BudgetKind {
     #[serde(rename = "key_limit")]
     Key,
@@ -75,7 +78,7 @@ impl BudgetKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, strum::IntoStaticStr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum BudgetReset {
@@ -86,7 +89,8 @@ pub enum BudgetReset {
 
 /// How much of an allowance is gone. Two arms because two disclosures exist:
 /// some providers publish a proportion and keep the denominator to themselves.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Consumption {
     /// A proportion, `0.0..=1.0`. The denominator is undisclosed, not one.
     Fraction(f64),

@@ -438,9 +438,9 @@ pub enum Command {
     },
     /// Open a window on an exarchate that lives.
     ///
-    /// It is like the window that began it, but on another machine there is no `/model`,
-    /// `/login`, `/providers` or `/limits`. `/detach`, or closing the terminal, leaves the
-    /// exarchate alone; `/quit` ends it.
+    /// It is like the window that began it, but on another machine there is no `/login` or
+    /// `/providers`. `/detach`, or closing the terminal, leaves the exarchate alone; `/quit` ends
+    /// it.
     Attach {
         /// The folder it works in, by path or name, or the beginning of its own name; not needed
         /// where only one lives.

@@ -81,7 +81,7 @@ pub fn scripted(home: &Home) -> (Model, Sender<String>) {
 pub fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":18,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":19,"window":"{window:032x}"}}}}"#)
 }
 
 pub struct Stream {

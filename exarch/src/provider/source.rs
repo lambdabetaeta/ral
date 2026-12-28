@@ -99,7 +99,7 @@ pub struct Pick {
 }
 
 /// The part of a [`Pick`] sent to the run, which finds the account.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PickByName {
     /// Its id.
@@ -107,22 +107,6 @@ pub struct PickByName {
     pub model: String,
     pub via: Option<UpstreamList>,
     pub tuning: Tuning,
-}
-
-impl PickByName {
-    pub fn of(pick: &Pick) -> Self {
-        let Choice {
-            account,
-            model,
-            via,
-        } = &pick.choice;
-        Self {
-            account: account.id.as_str().into(),
-            model: model.clone(),
-            via: via.clone(),
-            tuning: pick.tuning.clone(),
-        }
-    }
 }
 
 /// Where a session's providers come from.

@@ -7,16 +7,17 @@
 //! grayed, and its value kept for the next model that admits it; the selection
 //! built from the pick leaves it out.
 //!
-//! Display and input only: `model_picker.rs` fetches, and feeds results in
-//! through [`Picker::set_models`] and [`Picker::set_endpoints`].
+//! Display and input only: `model_picker.rs` asks, and the answers come in
+//! through [`Picker::set_accounts`] and [`Picker::set_endpoints`].
 
 use super::overlay::{self, Anchor, DIM, HOT};
 use super::palette::{CYAN, Col, OVERLAY_BG, RED, SLATE, mix};
 use super::text;
-use crate::provider::identity::{self, Account, AccountId};
-use crate::provider::models::{ProviderEndpoint, names};
+use crate::provider::listing::{EndpointsState, ModelsState};
+use crate::provider::models::ProviderEndpoint;
 use crate::provider::pricing::{ModelCaps, Param};
-use crate::provider::{Choice, EFFORT_LADDER, Pick, Tuning, UpstreamList, effort_label};
+use crate::provider::{EFFORT_LADDER, PickByName, Tuning, UpstreamList, effort_label};
+use crate::window::{AccountModels, AccountQuestion};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -24,16 +25,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use crate::provider::listing::{EndpointsState, ModelsState};
-
 /// An upstream, bound to the model it was chosen for and inert off it.
 struct Upstream {
     model: String,
     tag: String,
 }
 
-/// A rendered list row: a listed model and the account that lists it.
-type Row = (Account, String);
+/// A rendered list row: the id of an account, and a model that it lists.
+type Row = (String, String);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Focus {
@@ -159,9 +158,10 @@ fn upstream_label(endpoint: &ProviderEndpoint) -> String {
 
 pub struct Picker {
     query: String,
-    /// In declaration order; also what [`identity::label`] disambiguates in.
-    providers: Vec<Account>,
-    models: BTreeMap<AccountId, ModelsState>,
+    /// Whether the accounts have been asked for.
+    asked: bool,
+    /// In declaration order; `None` until they are told.
+    accounts: Option<Vec<AccountModels>>,
     /// Keyed by `OpenRouter` model id.
     endpoints: BTreeMap<String, EndpointsState>,
     /// The rows matching the query, best first; see [`Self::refilter`].
@@ -179,24 +179,16 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// Open over `providers` on the tuning in force, with the lists kept so far.
-    pub fn new(providers: Vec<Account>, initial: &Tuning, caps: fn(&str) -> ModelCaps) -> Self {
-        let models = providers
-            .iter()
-            .map(|account| {
-                let kept = account.listing().map(|listed| names(&listed));
-                let state = kept.map_or(ModelsState::Loading, ModelsState::Loaded);
-                (account.id.clone(), state)
-            })
-            .collect();
+    /// Open on the tuning in force.
+    pub fn new(initial: &Tuning, caps: fn(&str) -> ModelCaps) -> Self {
         let effort_idx = EFFORT_LADDER
             .iter()
             .position(|(label, _)| effort_label(&initial.effort) == Some(*label))
             .unwrap_or(0);
-        let mut picker = Self {
+        Self {
             query: String::new(),
-            providers,
-            models,
+            asked: false,
+            accounts: None,
             endpoints: BTreeMap::new(),
             rows: Vec::new(),
             selected: 0,
@@ -206,25 +198,22 @@ impl Picker {
             temperature: initial.temperature,
             top_p: initial.top_p,
             caps,
-        };
-        picker.refilter();
-        picker
-    }
-
-    fn label(&self, account: &Account) -> String {
-        identity::label(account, &self.providers)
-    }
-
-    /// Record a provider's list, which no failure replaces. The highlight stays
-    /// on its row while that is still listed.
-    pub fn set_models(&mut self, id: &AccountId, state: ModelsState) {
-        if let (ModelsState::Failed(_), Some(ModelsState::Loaded(_))) =
-            (&state, self.models.get(id))
-        {
-            return;
         }
+    }
+
+    fn accounts(&self) -> &[AccountModels] {
+        self.accounts.as_deref().unwrap_or_default()
+    }
+
+    fn account(&self, (id, _): &Row) -> &AccountModels {
+        let listed = self.accounts().iter().find(|account| account.id == *id);
+        listed.expect("the rows are made from the accounts")
+    }
+
+    /// The highlight stays on its row while that is still listed.
+    pub fn set_accounts(&mut self, accounts: Vec<AccountModels>) {
         let held = self.rows.get(self.selected).cloned();
-        self.models.insert(id.clone(), state);
+        self.accounts = Some(accounts);
         self.refilter();
         if let Some(at) = held.and_then(|held| self.rows.iter().position(|row| *row == held)) {
             self.selected = at;
@@ -240,17 +229,29 @@ impl Picker {
         self.endpoints.insert(model.to_string(), state);
     }
 
-    /// The highlighted `OpenRouter` model, until its endpoints are recorded:
-    /// the driver's cue to fetch, deduped by seeding `Loading`.
-    pub fn model_needing_endpoints(&self) -> Option<(Account, String)> {
-        let (account, model) = self.highlighted_routed()?;
-        (!self.endpoints.contains_key(model)).then(|| (account.clone(), model.clone()))
+    /// What it lacks: the accounts, and who serves the highlighted model. Each is said once.
+    pub fn question(&mut self) -> Option<AccountQuestion> {
+        if !std::mem::replace(&mut self.asked, true) {
+            return Some(AccountQuestion::Models);
+        }
+        let (account, model) = self.highlighted_routed()?.clone();
+        if self.endpoints.contains_key(&model) {
+            return None;
+        }
+        self.set_endpoints(&model, EndpointsState::Loading);
+        Some(AccountQuestion::Upstreams { account, model })
+    }
+
+    /// The link is back, and what was asked before is not answered any more.
+    pub fn ask_anew(&mut self) {
+        self.asked = false;
+        (self.endpoints).retain(|_, state| !matches!(state, EndpointsState::Loading));
     }
 
     pub fn is_loading(&self) -> bool {
-        self.providers
-            .iter()
-            .any(|account| matches!(self.models.get(&account.id), Some(ModelsState::Loading)))
+        self.accounts.as_ref().is_none_or(|accounts| {
+            (accounts.iter()).any(|account| matches!(account.models, ModelsState::Loading))
+        })
     }
 
     fn highlighted_model(&self) -> Option<String> {
@@ -258,10 +259,10 @@ impl Picker {
     }
 
     /// The highlighted row iff its service routes, as `OpenRouter` alone does.
-    fn highlighted_routed(&self) -> Option<&(Account, String)> {
+    fn highlighted_routed(&self) -> Option<&Row> {
         self.rows
             .get(self.selected)
-            .filter(|(account, _)| account.service.routes)
+            .filter(|row| self.account(row).routes)
     }
 
     fn highlighted_routed_model(&self) -> Option<String> {
@@ -297,7 +298,7 @@ impl Picker {
     }
 
     /// One key; Enter on a listed row picks it. The driver handles cancel.
-    pub fn key(&mut self, code: ratatui::crossterm::event::KeyCode) -> Option<Pick> {
+    pub fn key(&mut self, code: ratatui::crossterm::event::KeyCode) -> Option<PickByName> {
         use ratatui::crossterm::event::KeyCode;
         match code {
             KeyCode::Enter => return self.apply(),
@@ -323,17 +324,15 @@ impl Picker {
         None
     }
 
-    fn apply(&self) -> Option<Pick> {
+    fn apply(&self) -> Option<PickByName> {
         let (account, model) = self.rows.get(self.selected)?;
-        Some(Pick {
-            choice: Choice {
-                account: account.clone(),
-                model: model.clone(),
-                // A listed endpoint has a tag, so this refuses nothing.
-                via: self
-                    .active_via()
-                    .and_then(|tag| UpstreamList::try_from(vec![tag.to_owned()]).ok()),
-            },
+        Some(PickByName {
+            account: account.clone(),
+            model: model.clone(),
+            // A listed endpoint has a tag, so this refuses nothing.
+            via: self
+                .active_via()
+                .and_then(|tag| UpstreamList::try_from(vec![tag.to_owned()]).ok()),
             tuning: Tuning {
                 effort: EFFORT_LADDER[self.effort_idx].1.clone(),
                 temperature: self.temperature,
@@ -420,15 +419,12 @@ impl Picker {
     /// selection into them.
     fn refilter(&mut self) {
         let mut rows: Vec<(String, Row)> = Vec::new();
-        for account in &self.providers {
-            if let Some(ModelsState::Loaded(models)) = self.models.get(&account.id) {
-                let label = self.label(account);
-                for model in models {
-                    rows.push((
-                        format!("{label} / {model}"),
-                        (account.clone(), model.clone()),
-                    ));
-                }
+        for account in self.accounts() {
+            if let ModelsState::Loaded(models) = &account.models {
+                rows.extend(models.iter().map(|model| {
+                    let row = (account.id.clone(), model.clone());
+                    (format!("{} / {model}", account.label), row)
+                }));
             }
         }
         self.rows =
@@ -439,15 +435,20 @@ impl Picker {
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
     }
 
-    /// Headline and reason of each failed listing.
+    /// Headline and reason of each failed listing, or of there being none.
     fn notes(&self) -> impl Iterator<Item = (String, String)> {
-        (self.providers.iter()).filter_map(|account| match self.models.get(&account.id) {
-            Some(ModelsState::Failed(reason)) => Some((
-                format!("{} could not list its models", self.label(account)),
+        let none = matches!(self.accounts.as_deref(), Some([])).then(|| {
+            let remedy = "/login signs in to a plan, /providers takes a key";
+            ("no account has a model to pick".into(), remedy.into())
+        });
+        let failed = (self.accounts().iter()).filter_map(|account| match &account.models {
+            ModelsState::Failed(reason) => Some((
+                format!("{} could not list its models", account.label),
                 reason.clone(),
             )),
             _ => None,
-        })
+        });
+        none.into_iter().chain(failed)
     }
 
     // --- rendering -----------------------------------------------------------
@@ -548,7 +549,7 @@ impl Picker {
         let label_width = self
             .rows
             .iter()
-            .map(|(account, _)| Span::raw(self.label(account)).width())
+            .map(|row| Span::raw(self.account(row).label.as_str()).width())
             .max()
             .unwrap_or(0)
             .min(width / 2);
@@ -559,7 +560,7 @@ impl Picker {
             .enumerate()
             .skip(start)
             .take(window)
-            .map(|(i, (account, model))| {
+            .map(|(i, row)| {
                 let selected = Style::default().fg(OVERLAY_BG).bg(CYAN);
                 let style = |color| {
                     if i == self.selected {
@@ -569,11 +570,11 @@ impl Picker {
                     }
                 };
                 let model = text::truncate_spans(
-                    &[Span::styled(model.clone(), style(CYAN))],
+                    &[Span::styled(row.1.clone(), style(CYAN))],
                     width.saturating_sub(label_width + 2),
                 );
                 let label = text::truncate_spans(
-                    &[Span::styled(self.label(account), style(SLATE))],
+                    &[Span::styled(self.account(row).label.clone(), style(SLATE))],
                     label_width,
                 );
                 let padding = width

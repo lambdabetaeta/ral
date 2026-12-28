@@ -122,7 +122,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
     // Both strips are owned lines, so this frame's rows are read here and
     // dropped before the transcript's own `&mut` borrow of the focused view.
     let rows = app.rows();
-    let prompt_hint = prompt_hint(app.is_steerable(), app.tabs.focused_name());
+    let prompt_hint = prompt_hint(app);
     let queued_lines = queued_lines(app, area);
     let tab_h = matrix_height(app, area, queued_lines.len(), rows.len());
     let cursor = app.matrix_cursor(&rows);
@@ -301,7 +301,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         }
         // Last, so the overlay floats over every strip already painted.
         match overlay {
-            Some(Overlay::Picker(s, _)) => s.picker.render(f, area),
+            Some(Overlay::Picker(p, _)) => p.render(f, area),
             Some(Overlay::Login(l)) => l.render(f, area),
             Some(Overlay::Rewind(r)) => r.render(f, area),
             Some(Overlay::Providers(p)) => p.render(f, area),
@@ -438,12 +438,18 @@ fn paint_hover(app: &App, rows: &mut [Row], places: &[RowPos]) {
 
 /// The watch-only banner for a tab without a live agent in the prompt slot,
 /// or `None` where the textarea is editable.
-fn prompt_hint(steerable: bool, name: &str) -> Option<Line<'static>> {
-    if steerable {
+fn prompt_hint(app: &App) -> Option<Line<'static>> {
+    if app.is_steerable() {
         return None;
     }
+    let hint = if app.may_only_leave() {
+        " no agent is left: Ctrl-D leaves ".into()
+    } else {
+        let name = app.tabs.focused_name();
+        format!(" watching {name}: Tab to choose another agent ")
+    };
     Some(Line::from(Span::styled(
-        format!(" watching {name}: Tab to choose another agent "),
+        hint,
         Style::default()
             .fg(SLATE)
             .add_modifier(Modifier::DIM | Modifier::ITALIC),

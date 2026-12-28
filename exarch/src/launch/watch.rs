@@ -2,7 +2,7 @@
 
 use super::prepare_provider;
 use crate::launcher::{Launcher, NextWindow};
-use crate::provider::{Pick, PickByName, ProviderSource, ProviderStores};
+use crate::provider::{PickByName, ProviderSource, ProviderStores};
 use crate::record::{self, AgentId};
 use crate::window::{
     self,
@@ -53,7 +53,7 @@ pub(super) fn windowed(
     // Until here a signal ends the process.
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-    let (mut picked, mut unsent) = (None::<Box<Pick>>, Vec::new());
+    let (mut picked, mut unsent) = (None::<Box<PickByName>>, Vec::new());
     loop {
         let window = match next_window {
             NextWindow::Window(window) => *window,
@@ -63,7 +63,7 @@ pub(super) fn windowed(
             if window.started() {
                 // No flag says all of it.
                 if let Some(pick) = picked.take() {
-                    window.model(root, PickByName::of(&pick));
+                    window.model(root, *pick);
                 }
                 // Never by the box, where they could be a command.
                 if let Some(words) = words.take() {
@@ -84,7 +84,8 @@ pub(super) fn windowed(
         )? {
             tui::WindowExit::For(next) => (next_window, picked) = (next, None),
             tui::WindowExit::Picked(pick, text) => {
-                next_window = launcher.start_new(Ok(pick.choice.clone()))?;
+                let named = launcher.provider_source.pick((*pick).clone());
+                next_window = launcher.start_new(named.map(|pick| pick.choice).map_err(Some))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
             tui::WindowExit::Ended if words.is_some() => {
@@ -189,6 +190,6 @@ fn watch(
     Ok(left)
 }
 
-/// The accounts notice for a run on another machine.
-const ELSEWHERE: &str = "the accounts are kept on the exarchate's machine: use /model, /login, \
-                         /providers and /limits in a window there";
+/// What `/login` and `/providers` say in a window on an exarchate of another machine.
+const ELSEWHERE: &str = "keys and sign-ins are changed on the exarchate's own machine: type \
+                         `exarch attach` there, and /login or /providers in that window";

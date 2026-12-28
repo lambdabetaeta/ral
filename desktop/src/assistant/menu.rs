@@ -27,8 +27,6 @@ where
 {
     let asked = store.lock_ignore_poison().available();
     let failed = fetch_lists(&asked, catalog)
-        .settle()
-        .into_iter()
         .filter_map(|(id, result)| Some((id, result.err()?)))
         .collect();
     // Read again: an account removed during the wait is not brought back.

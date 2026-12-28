@@ -12,7 +12,7 @@ use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
 use crate::provider::credential::CredentialStore;
 use crate::{clock, config};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write as _};
 use std::net::Shutdown;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -24,12 +24,18 @@ const END: &str = ".";
 const ENDING: Duration = Duration::from_secs(30);
 /// How long a link to a place may be silent: several of the exarchate's beats.
 const DEADLINE: Duration = Duration::from_secs(20);
+/// How often, and how many times, `exarch window` says a blank for an exarchate that has not
+/// greeted yet: it may still be beginning, or be reading a long log.
+const BLANKS: (Duration, usize) = (Duration::from_secs(5), 12);
 
 /// `exarch window`: carry a window's bytes to `run`'s socket and back, or list what runs here.
 pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
+    // JSON begins with any blank. Once a link has spoken, ssh asks for no password any more, and
+    // the window waits no longer than its `DEADLINE`.
+    let blank = || write!(io::stdout(), " ").and_then(|()| io::stdout().flush());
+    blank().map_err(|why| why.to_string())?;
     let Some(run) = run else {
-        let runs = socket::survey(EXARCH).map_err(|why| why.to_string())?;
-        for (run, greeting) in runs {
+        for (run, greeting) in socket::survey(EXARCH).map_err(|why| why.to_string())? {
             ral_core::outln!("{run} {}", greeting.unwrap_or_default());
         }
         ral_core::outln!("{END}");
@@ -48,11 +54,25 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         carry(io::stdin(), &*to_run);
         let _ = to_run.shutdown(Shutdown::Write);
     });
-    carry(Reading(&to_window), io::stdout());
+    let (every, times) = BLANKS;
+    let mut from_run = BufReader::new(Reading(&to_window));
+    let _ = to_window.set_read_timeout(Some(every));
+    for _ in 0..times {
+        if !from_run
+            .fill_buf()
+            .is_err_and(|why| socket::outlasted(&why))
+        {
+            break;
+        }
+        blank().map_err(|why| why.to_string())?;
+    }
+    let _ = to_window.set_read_timeout(None);
+    carry(from_run, io::stdout());
     Ok(())
 }
 
 /// The host application or remote place where runs live.
+#[derive(Clone)]
 pub(crate) enum Machine {
     Here(App),
     At { name: String, place: Place },
@@ -81,40 +101,41 @@ impl Machine {
         Ok(Self::At { name, place })
     }
 
-    pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
-        Ok(match self {
-            Self::Here(app) => SocketStream::new(socket::reach(*app, run)?, None),
-            Self::At { place, .. } => linked(place, &["window", run])?,
+    fn stream(&self, run: &str) -> io::Result<SocketStream> {
+        match self {
+            Self::Here(app) => Ok(SocketStream::new(socket::reach(*app, run)?, None)),
+            Self::At { place, .. } => linked(place, &["window", run]),
         }
-        .ends())
+    }
+
+    /// A stream to `run` where nobody can be asked for a password, so that a link is given up when
+    /// it is silent, from the start.
+    pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
+        let stream = self.stream(run)?;
+        stream.limit();
+        Ok(stream.ends())
     }
 
     /// How a window on `run` finds it again, unless it is on this machine.
     pub(crate) fn redial(&self, run: &str) -> Option<Redial> {
-        let Self::At { name, place } = self else {
+        let Self::At { name, .. } = self else {
             return None;
         };
-        let (place, run) = (place.clone(), run.to_owned());
-        Some(Redial {
-            place: name.clone(),
-            dial: Arc::new(move || {
-                let half = linked(&place, &["window", &run])?;
-                half.limit();
-                Ok(half.ends())
-            }),
-        })
+        let (place, machine, run) = (name.clone(), self.clone(), run.to_owned());
+        let dial = Arc::new(move || machine.dial(&run));
+        Some(Redial { place, dial })
     }
 
     /// A window on `run`, which keeps the log if the place says so and no other window does.
     pub(crate) fn open(&self, run: &str) -> io::Result<Window> {
         let kept = matches!(self, Self::At { place, .. } if place.replica == Some(true));
         let replica = || Replica::open(&EXARCH.windows().ok()?, run).ok();
-        Window::on(self.dial(run)?, kept.then(replica).flatten())
+        Window::on(self.stream(run)?.ends(), kept.then(replica).flatten())
     }
 
     fn runs(&self) -> Result<Vec<LiveRun>, String> {
         let runs = match self {
-            Self::Here(app) => socket::survey(*app).map_err(|why| why.to_string())?,
+            Self::Here(app) => (socket::survey(*app).map_err(|why| why.to_string())?).collect(),
             Self::At { name, place } => {
                 listed(place).map_err(|why| format!("the place '{name}': {why}"))?
             }
@@ -269,12 +290,13 @@ fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
     let mut runs = Vec::new();
     for line in BufReader::new(linked(place, &["window"])?).lines() {
         let line = line?;
+        let line = line.trim_start();
         if line == END {
             return Ok(runs);
         }
         let run = (line.split_once(' ')).filter(|(run, _)| parse_run_name(run).is_some());
         let Some((run, greeting)) = run else {
-            let said = one_line(&line);
+            let said = one_line(line);
             return Err(io::Error::other(format!("it answers with {said:?}")));
         };
         let greeting = (!greeting.is_empty()).then(|| greeting.to_owned());

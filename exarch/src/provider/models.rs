@@ -53,7 +53,8 @@ impl ListedModel {
 /// One upstream `OpenRouter` can serve a given model through — a tag of the
 /// `/model` overlay's via row, distilled from the per-model `/endpoints`
 /// listing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderEndpoint {
     pub provider_name: String,
     /// The full endpoint tag `provider.order` takes, variant included, e.g.
@@ -408,7 +409,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 
     /// `model`'s serving providers if already fetched this session.
-    pub fn cached_endpoints(&self, model: &str) -> Option<Vec<ProviderEndpoint>> {
+    pub(super) fn cached_endpoints(&self, model: &str) -> Option<Vec<ProviderEndpoint>> {
         self.endpoints.lock_ignore_poison().get(model).cloned()
     }
 

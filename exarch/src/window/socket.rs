@@ -144,20 +144,17 @@ fn silent(run: &str) -> io::Error {
 }
 
 /// Every run of `app` on this machine that is not known to be dead, with the line of its greeting,
-/// if it gave one in time.
-pub(super) fn survey(app: App) -> io::Result<Vec<(String, Option<String>)>> {
-    let mut runs = Vec::new();
-    for entry in app.windows()?.list()? {
+/// if it gave one in time: each as it is found, since they may take long together.
+pub(super) fn survey(app: App) -> io::Result<impl Iterator<Item = (String, Option<String>)>> {
+    let entries = app.windows()?.list()?;
+    Ok(entries.into_iter().filter_map(move |entry| {
         let run = entry.name.strip_suffix(SUFFIX);
-        let Some(run) = run.filter(|run| parse_run_name(run).is_some()) else {
-            continue;
-        };
+        let run = run.filter(|run| parse_run_name(run).is_some())?;
         match reach(app, run) {
-            Err(dead) if dead.kind() == ErrorKind::NotFound => {}
-            reached => runs.push((run.to_owned(), reached.and_then(greeting).ok())),
+            Err(dead) if dead.kind() == ErrorKind::NotFound => None,
+            reached => Some((run.to_owned(), reached.and_then(greeting).ok())),
         }
-    }
-    Ok(runs)
+    }))
 }
 
 /// Reads a stream once there is something to read, or its end. The read itself never waits: on
@@ -225,7 +222,7 @@ impl Drop for SocketStream {
 }
 
 /// Whether a read outlasted its time, which each system says in its own way.
-fn outlasted(why: &io::Error) -> bool {
+pub(super) fn outlasted(why: &io::Error) -> bool {
     matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 
@@ -349,7 +346,7 @@ mod tests {
                         .to_string()
                         .contains("no exarchate")
                 );
-                assert_eq!(survey(EXARCH).unwrap(), []);
+                assert_eq!(survey(EXARCH).unwrap().count(), 0);
                 drop(Socket::bind(EXARCH, RUN).unwrap());
 
                 // Neither a link, a FIFO nor a folder is a dead run's.
@@ -419,13 +416,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_may_be_slow_to_speak_but_is_given_up_once_it_falls_silent() {
-        let beats = "sleep 1.1; for i in 1 2 3 4; do echo; sleep 0.3; done; sleep 60";
-        let ssh = ["sh", "-c", beats, "ssh"].map(str::to_owned);
+        // One write, so that no pause of a busy machine is taken for silence.
+        let words = "sleep 1.1; printf 1234; sleep 60";
+        let ssh = ["sh", "-c", words, "ssh"].map(str::to_owned);
         let (near, link) = Link::open(&ssh, &["window"]).unwrap();
         let mut half = SocketStream::new(near, Some((link, Duration::from_secs(1))));
+        // The limit is on each silence, and not on the whole.
+        for word in b"1234" {
+            let mut heard = [0];
+            half.read_exact(&mut heard).unwrap();
+            assert_eq!(heard, [*word]);
+            std::thread::sleep(Duration::from_millis(400));
+        }
         let mut heard = Vec::new();
         let why = half.read_to_end(&mut heard).unwrap_err().to_string();
-        assert_eq!(heard, b"\n\n\n\n");
+        assert_eq!(heard, b"");
         assert_eq!(
             why,
             "nothing came over the link for 1 s, so it was given up"
@@ -435,7 +440,8 @@ mod tests {
         let (near, link) = Link::open(&["sleep", "60"].map(str::to_owned), &[]).unwrap();
         let mut half = SocketStream::new(near, Some((link, Duration::from_millis(100))));
         half.limit();
-        half.read_to_end(&mut heard).unwrap_err();
+        let why = half.read_to_end(&mut heard).unwrap_err().to_string();
+        assert!(why.contains("given up"), "{why}");
     }
 
     #[test]
