@@ -6,6 +6,15 @@ use ral_core::data::Bytes;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
+/// The keywords whose members are named schemas.
+const NAMED: [&str; 5] = [
+    "properties",
+    "$defs",
+    "definitions",
+    "patternProperties",
+    "dependentSchemas",
+];
+
 /// The headers of a call with `arguments`, or why the tool cannot be called so. Where they are
 /// null, the marks of `schema` alone are judged.
 pub(super) fn headers(schema: &str, arguments: &Value) -> Result<HeaderMap, String> {
@@ -50,10 +59,7 @@ fn collect<'a>(
         Value::Object(members) => members,
         _ => return Ok(()),
     };
-    // Elsewhere it may be a name in `$defs` and its like, which has a schema.
-    if let Some(name) = members.get("x-mcp-header")
-        && (reached || !name.is_object())
-    {
+    if let Some(name) = members.get("x-mcp-header") {
         let kind = members.get("type").and_then(Value::as_str);
         let scalar = matches!(kind, Some("string" | "integer" | "boolean"));
         let header = (name
@@ -73,10 +79,11 @@ fn collect<'a>(
     members.iter().try_for_each(|(key, below)| match below {
         // What these hold is data and no schema.
         _ if matches!(&**key, "default" | "examples" | "const" | "enum") => Ok(()),
-        Value::Object(properties) if key == "properties" => {
-            (properties.iter()).try_for_each(|(name, property)| {
+        // Their members are names, which may be spelled like a keyword.
+        Value::Object(named) if NAMED.contains(&&**key) => {
+            (named.iter()).try_for_each(|(name, schema)| {
                 let given = given.get(name).unwrap_or(&Value::Null);
-                collect(property, reached, given, marks)
+                collect(schema, reached && key == "properties", given, marks)
             })
         }
         _ => collect(below, false, given, marks),
@@ -120,6 +127,7 @@ mod tests {
             (r#"{"properties":{"a":{"items":@}}}"#, false),
             (r#"{"anyOf":[{"properties":{"a":@}}]}"#, false),
             (r#"{"$defs":{"d":@}}"#, false),
+            (r#"{"$defs":{"default":@}}"#, false),
             (
                 r#"{"properties":{"a":{"items":{"x-mcp-header":false}}}}"#,
                 false,

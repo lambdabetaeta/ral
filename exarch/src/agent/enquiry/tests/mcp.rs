@@ -111,7 +111,10 @@ fn a_call_that_outlasts_the_run_may_have_run_and_one_that_was_not_sent_did_not()
     offer(&peer);
     let call = format!("mcp-call '{address}' search [:]");
     let late = run(&mut agent, &call, 2);
-    assert!(late.contains("may have run"), "{late}");
+    assert!(
+        late.contains("may have run") && !late.contains("retry"),
+        "{late}"
+    );
     peer.stay();
     offer(&peer);
     let unknown = run(&mut agent, &format!("mcp-call '{address}' other [:]"), 60);

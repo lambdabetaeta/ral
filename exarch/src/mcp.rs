@@ -251,13 +251,13 @@ mod tests {
         // Of a depth that no stack bears.
         let deep = format!("{}1e400{}", "[ ".repeat(10_000), "]".repeat(10_000));
         let odd = r#"{"type":"audio","data":"!"}"#;
-        let content = r#"{"type":"text","text":"one"},{"type":"image","data":"aGk=","mimeType":"image/png"},
+        let content = r#"{"type":"text","text":""},{"type":"text","text":"one"},{"type":"image","data":"aGk=","mimeType":"image/png"},
             {"type":"resource","resource":{"uri":"u","blob":"aGk="}}"#;
         trial.result(&format!(
             r#"{{"content":[{content},{odd},{deep}],"structuredContent":{deep}}}"#
         ));
         let Answer { text, json, data } = trial.call("t", eu()).unwrap();
-        assert!(json == deep && text == format!("one\n{odd}\n{deep}"));
+        assert!(json == deep && text == format!("\none\n{odd}\n{deep}"));
         let [(png, a), (octets, b)] = [&data[0], &data[1]].map(|blob| (&*blob.mime, &*blob.bytes));
         assert_eq!((png, octets), ("image/png", "application/octet-stream"));
         assert!(a == b"hi" && b == b"hi");
@@ -318,6 +318,7 @@ mod tests {
             format!(r#"{{"error":{{"code":{code},"message":"no","data":{{"supported":["x"]}}}}}}"#)
         };
         let result = |result: &str| format!(r#"{{"result":{result}}}"#);
+        let half = r#"{"content":[{"type":"text","text":"half"}],"isError":true}"#;
         let long = "é\\n".repeat(20_000);
         let long = format!(r#"{{"content":[{{"type":"text","text":"{long}"}}],"isError":true}}"#);
         for (status, body, end, says) in [
@@ -335,6 +336,8 @@ mod tests {
             (409, error(-32603), "repeat it", "no"),
             (403, error(-32603), "no tool ran", "no"),
             (200, "<html>".into(), "repeat it", "2026-07-28"),
+            (200, result("{}"), "repeat it", "content"),
+            (422, result(half), "half", "half"),
             (
                 200,
                 result(r#"{"resultType":"ask"}"#),

@@ -151,7 +151,10 @@ pub(crate) fn dispatch(
 
 /// Whether `name` is meant as an MCP server's address, which no service or account is.
 fn is_address(name: &str) -> bool {
-    name.starts_with("https://") || name.starts_with("http://")
+    let scheme = name
+        .split_once(':')
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    matches!(scheme.as_deref(), Some("https" | "http"))
 }
 
 /// Ask for the token of the server at `address`, having said where it will go, and keep it.
@@ -1148,6 +1151,18 @@ mod tests {
     use clap::Parser;
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn an_address_is_known_by_its_scheme_in_any_case() {
+        assert!(super::is_address("HTTPS://me:pass@host/"));
+        for name in [
+            "openai-codex",
+            "me@example.test",
+            "xai-grok:https://id.example/a",
+        ] {
+            assert!(!super::is_address(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_shell_that_is_away_calls_only_a_server_with_a_saved_token() {

@@ -19,7 +19,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 ## `report.rs`
 
-- `tool_result(ran, births, audit, workers, timeout_secs)` is the model-facing ending of a run that reached evaluation; `render` composes the stderr suffix in one order: the engine's rendering, the exit, timeout or panic tip, the audit, then the orphaned-worker sentence (`orphan_note`, at most `NAMED` survivors, the rest counted). A value without a note adds nothing; after a note only the orphan sentence follows. Its exit byte is `Ending::code()` ([[design/endings|endings]]).
+- `tool_result(ran, births, audit, workers, timeout_secs)` is the model-facing ending of a run that reached evaluation (after a timeout it advises to run the call anew only where no act stands); `render` composes the stderr suffix in one order: the engine's rendering, the exit, timeout or panic tip, the audit, then the orphaned-worker sentence (`orphan_note`, at most `NAMED` survivors, the rest counted). A value without a note adds nothing; after a note only the orphan sentence follows. Its exit byte is `Ending::code()` ([[design/endings|endings]]).
 - `rejection` renders a static refusal; `fault` renders a faulted report. `record_trail` replays check-time observations through `&mut dyn Host`.
 - A timed-out call keeps its effects and bindings ([[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]]); the tip says so and names the remedy.
 - `clip.rs`: the head and tail cut shared by `rejection`, `fault` and `agent::digest`.

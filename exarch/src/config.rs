@@ -56,7 +56,7 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
 }
 
 /// What a config file declares.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Declared {
     pub(crate) services: Vec<Service>,
     pub(crate) places: Vec<(String, Place)>,
@@ -226,8 +226,8 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
         }
     }
     if !mcp.is_empty() {
-        let addresses = (mcp.iter()).map(|address| quoted(&address.to_string(), "address", label));
-        let addresses: Vec<_> = addresses.collect::<Result<_, _>>()?;
+        let addresses = (mcp.iter()).map(|at| ral_core::syntax::quoted(&at.to_string(), 0));
+        let addresses: Vec<_> = addresses.collect();
         let _ = writeln!(declarations, "  {MCP}: [{}],", addresses.join(", "));
     }
     if declarations.is_empty() {
@@ -492,7 +492,7 @@ mod tests {
         let written = || Declared {
             services: services.clone(),
             places: vec![("a jail".to_owned(), jail.clone())],
-            mcp: ["https://mcp.example.com/mcp", "http://localhost:8931/"]
+            mcp: ["https://mcp.example.com/o'brien", "http://localhost:8931/"]
                 .map(|address| address.parse().unwrap())
                 .into(),
             ..Declared::default()

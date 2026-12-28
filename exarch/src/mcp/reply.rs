@@ -158,7 +158,8 @@ impl Server<'_> {
         let text = redacted(&String::from_utf8_lossy(reply), &secrets);
         let message: Option<Message<'_>> = serde_json::from_str(&text).ok();
         let result = message.as_ref().and_then(|message| message.result);
-        if let Some(result) = result.filter(|_| status.is_success()) {
+        // Whatever the status: a tool may have done half of its work.
+        if let Some(result) = result {
             return complete(result.get());
         }
         let fault = message.and_then(|message| message.error);
@@ -221,7 +222,7 @@ pub(super) struct Page {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Called<'a> {
-    #[serde(borrow, default)]
+    #[serde(borrow)]
     content: Vec<&'a RawValue>,
     #[serde(default, deserialize_with = "written")]
     structured_content: String,
@@ -253,7 +254,7 @@ impl Block {
 /// The answer in the `result` of a `tools/call`. A block that is not read stays the JSON that it is.
 pub(super) fn answer(result: &str) -> Result<Answer, McpFailure> {
     let called: Called<'_> = read(result)?;
-    let (mut text, mut data) = (String::new(), Vec::new());
+    let (mut text, mut between, mut data) = (String::new(), "", Vec::new());
     for written in called.content {
         let block: Block = serde_json::from_str(written.get()).unwrap_or_default();
         let (told, blob) = match &*block.r#type {
@@ -266,9 +267,7 @@ pub(super) fn answer(result: &str) -> Result<Answer, McpFailure> {
             data.push(blob);
             continue;
         }
-        if !text.is_empty() {
-            text.push('\n');
-        }
+        text.push_str(std::mem::replace(&mut between, "\n"));
         text.push_str(told.as_deref().unwrap_or_else(|| written.get()));
     }
     let json = called.structured_content;

@@ -113,14 +113,18 @@ impl AccountStore {
     }
 
     /// Change the declarations as the file has them now: another process may have written it since
-    /// this one read it.
+    /// this one read it. The file is written whole, so where nothing changes it is left alone.
     fn redeclare(
         &self,
         change: impl FnOnce(&mut Declared) -> Result<(), String>,
     ) -> Result<(), String> {
         let _lock = self.keychain.lock()?;
-        let mut declared = config::load_declared(&self.declarations, self.label)?;
+        let before = config::load_declared(&self.declarations, self.label)?;
+        let mut declared = before.clone();
         change(&mut declared)?;
+        if declared == before {
+            return Ok(());
+        }
         config::save_declared(&self.declarations, declared, self.label)
     }
 
@@ -509,6 +513,16 @@ mod tests {
                 std::fs::write(account_store.keys(), edited).unwrap();
                 let refusal = account_store.mcp_token(&own).unwrap_err();
                 assert!(!refusal.contains("the-token"), "{refusal}");
+                // Of one that is not listed, the user's own program stays.
+                let program = "return [places: [here: [run: [sh], cwd: !{cwd}]]]";
+                let file = account_store.declarations.path();
+                let written = std::fs::read(file).unwrap();
+                std::fs::write(file, program).unwrap();
+                account_store
+                    .forget_mcp_token(&at("https://b.example/"))
+                    .unwrap();
+                assert_eq!(std::fs::read_to_string(file).unwrap(), program);
+                std::fs::write(file, written).unwrap();
                 // A vault that refuses leaves it listed.
                 std::fs::write(account_store.keys(), "{").unwrap();
                 assert!(account_store.forget_mcp_token(&own).is_err());

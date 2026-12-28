@@ -54,8 +54,12 @@ fn wall_composes_rendering_remedy_audit_and_orphan_in_order() {
     let workers = [running(1, "sleep 20")];
     let (out, exit) = render(&walled, &born(&[1]), Some(AUDIT), &workers, 5);
     assert_eq!(exit, 124);
-    let at = ["error: sleep 30", "recovery:", "audit:", "sleep 20"].map(|part| out.find(part));
+    let at = ["error: sleep 30", "timed out", "audit:", "sleep 20"].map(|part| out.find(part));
     assert!(at[0].is_some() && at.is_sorted(), "{at:?}: {out:?}");
+    // To run the call anew would repeat the act.
+    assert!(!out.contains("retry"), "{out:?}");
+    let (out, _) = render(&walled, &born(&[1]), None, &workers, 5);
+    assert!(out.contains("retry with a higher"), "{out:?}");
 }
 
 /// Only a deadline's stop earns the timeout tip; a reader-gone stop says nothing.

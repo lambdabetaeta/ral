@@ -118,7 +118,9 @@ fn render(
         Ending::Err(record) if matches!(record.reason().failure(), Some(Failure::Exited(_))) => {
             out.push_str(&exit_tip(*single_command));
         }
-        Ending::Stopped(CancelCause::TimedOut) => out.push_str(&timeout_tip(timeout_secs)),
+        Ending::Stopped(CancelCause::TimedOut) => {
+            out.push_str(&timeout_tip(timeout_secs, audit.is_none()));
+        }
         Ending::Panic(_) => out.push_str(PANIC_TIP),
         _ => {}
     }
@@ -156,18 +158,29 @@ pub(crate) fn fault(rendered: &str, audit: Option<&str>) -> String {
     )
 }
 
-fn timeout_tip(timeout_secs: u64) -> String {
-    format!(
+/// How to go on, and how to run the call anew where that repeats no act.
+fn timeout_tip(timeout_secs: u64, repeatable: bool) -> String {
+    let resume = if repeatable {
+        "from there"
+    } else {
+        "after the work that stands"
+    };
+    let mut tip = format!(
         "\nthis call timed out after {timeout_secs}s at the point above. The steps \
          before it completed and their definitions are still bound; the step it names \
-         did not complete, and the steps after it did not run: resume from there \
-         rather than replaying this call.\n\
-         recovery: if the command is simply slow and there is nothing to overlap it \
-         with, retry with a higher `timeout_secs`. If other work can run alongside it, \
-         spawn it instead (`let h = spawn \"title\" {{ … }}`) and let the run return: \
-         the host notifies you when it settles, and `await $h` \
-         behaves as if the block had run there.\n"
-    )
+         did not complete, and the steps after it did not run: resume {resume} \
+         rather than replaying this call.\n"
+    );
+    if repeatable {
+        tip.push_str(
+            "recovery: if the command is simply slow and there is nothing to overlap it \
+             with, retry with a higher `timeout_secs`. If other work can run alongside it, \
+             spawn it instead (`let h = spawn \"title\" { … }`) and let the run return: \
+             the host notifies you when it settles, and `await $h` \
+             behaves as if the block had run there.\n",
+        );
+    }
+    tip
 }
 
 fn exit_tip(single_command: bool) -> String {
