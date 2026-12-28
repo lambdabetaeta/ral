@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 76f689f41
-generated_at_date: 2026-12-27
+generated_at_commit: 5449d8d42
+generated_at_date: 2026-12-28
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -15,7 +15,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Composition: `policy.rs`
 
-- `Sandbox { cwd, base, extend, restrict }` is what an exarchate's sandbox is made of, each file by value (`Read`, with the paths that it `use`s); the log keeps it ([[internals/resume|resume]]). `for_invocation(scratch, sandbox, own)` resolves its grants, at a launch and at a resume alike, against the cwd and scratch, the cwd said to be written by earlier runs ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_places()` and returns the stack. `lib.rs` passes `sandbox::pinned_arg0()` as `own`.
+- `Sandbox { cwd, base, extend, restrict }` is what an exarchate's sandbox is made of, each file by value (`Read`, with the paths that it `use`s); the log keeps it ([[internals/resume|resume]]). `for_invocation(scratch, sandbox, own)` resolves its grants, at a launch and at a resume alike, against the cwd and scratch, the cwd said to be written by earlier runs ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_places()` and returns the stack. `launch.rs` passes `sandbox::pinned_arg0()` as `own`.
 - `for_workspace(profile, folders, scratch)` is exarch-gui's host stack and cwd. Below `dangerous` it extends the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, each resolved from typed `Grant`, so no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
 - **Ceiling.** `profile::resolve` resolves the named profile with the grant of the `--extend` file, through `Grant::resolve_extended`, as one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
 - **Restricts.** The `--restrict` files are pushed as peers (`GrantStack::push_peers`), so their order says nothing ([[design/authority-tables|authority-tables]]).

@@ -1,9 +1,11 @@
 //! Starts and resumes exarchates for a window, from its command line.
 
+use crate::cli::Frontend;
+use crate::host::Stage;
 use crate::provider::{self, Choice, ProviderSource, ProviderStores, Tuning};
 use crate::record::recover;
 use crate::window::{Window, attach, start, words::RunInfo};
-use crate::{Frontend, app, card, cli, runs};
+use crate::{app, card, cli, runs};
 use clap::ArgMatches;
 use ral_core::own::OwnDir;
 use ral_core::path::CwdPath;
@@ -142,7 +144,7 @@ impl Launcher {
             detached: false,
             words_follow: false,
         };
-        let options = crate::resume_options(served, None);
+        let options = resume_options(served, None);
         let (run, location) = (self.folder(name)?, self.launch.location());
         drop(app::RunLock::soon(&run));
         let claimed = runs::claim(app::EXARCH, run, options, &location)?;
@@ -153,5 +155,18 @@ impl Launcher {
         less.extend(["base", "extend", "restrict", "folders"]);
         less.extend(model.iter().map(String::as_str));
         Ok(self.restored(&claimed.run, &less))
+    }
+}
+
+pub(crate) fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptions {
+    recover::ResumeOptions {
+        now: app::now_unix_ms(),
+        headless: mode.is_headless(),
+        seed: stage.map(|s| {
+            let (kind, text) = s.seed();
+            (kind, text.to_owned())
+        }),
+        resume_on_reset: !mode.is_headless(),
+        shells: recover::Shells::Here,
     }
 }

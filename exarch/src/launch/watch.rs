@@ -1,0 +1,188 @@
+//! The windows on an exarchate: plain `exarch`, and `exarch attach`.
+
+use super::prepare_provider;
+use crate::launcher::{Launcher, NextWindow};
+use crate::provider::{Named, Pick, ProviderSource, ProviderStores};
+use crate::record::{self, AgentId};
+use crate::window::{
+    self,
+    attach::{Machine, dissolved, restored},
+};
+use crate::{app, boot, cli, product, tui};
+use clap::ArgMatches;
+use ral_core::io::terminal::TerminalState;
+use ral_core::syntax::quoted_any;
+use std::io::{self, IsTerminal};
+
+/// Plain `exarch`: a window on an exarchate that it starts or takes up, and on each that he goes
+/// to from there.
+pub(super) fn windowed(
+    matches: ArgMatches,
+    mut launch: cli::Launch,
+    vi: bool,
+) -> Result<(), String> {
+    let mut words = cli::load_seed(None, launch.file.take())?;
+    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let resume = launch.resume.take();
+    let stores = ProviderStores::new(
+        product::EXARCH_PRODUCT.account_store()?.prepare()?,
+        app::EXARCH,
+    );
+    let opened = prepare_provider(
+        app::EXARCH,
+        &launch.on,
+        cwd.as_path(),
+        &stores,
+        resume.is_some(),
+    )?;
+    let launcher = Launcher {
+        matches,
+        launch,
+        cwd,
+        stores,
+        provider_source: opened.provider_source,
+        tuning: opened.tuning,
+    };
+    let mut next_window = match resume {
+        Some(target) => launcher.resumed(target.as_deref())?,
+        None => launcher.start_new(opened.choice)?,
+    };
+    if !io::stdout().is_terminal() {
+        return Err("a window needs a terminal, and --prompt or --detach none".into());
+    }
+    // Until here a signal ends the process.
+    let (_mode, terminal, _warn) = TerminalState::probe_from_env();
+    boot::face_process_signals(&terminal);
+    let (mut picked, mut unsent) = (None::<Box<Pick>>, Vec::new());
+    loop {
+        let window = match next_window {
+            NextWindow::Window(window) => *window,
+            NextWindow::Flags(flags) => launcher.start(&flags)?,
+        };
+        let begin = |window: &mut window::Window, root| {
+            if window.started() {
+                // No flag says all of it.
+                if let Some(pick) = picked.take() {
+                    window.model(root, Named::of(&pick));
+                }
+                // Never by the box, where they could be a command.
+                if let Some(words) = words.take() {
+                    window.post(root, words);
+                }
+            }
+            std::mem::take(&mut unsent)
+        };
+        let (here, provider_source) = (Machine::Here(app::EXARCH), Ok(&*launcher.provider_source));
+        match watch(
+            &here,
+            Some(&launcher),
+            window,
+            provider_source,
+            vi,
+            tui::enter,
+            begin,
+        )? {
+            tui::Left::For(next) => (next_window, picked) = (next, None),
+            tui::Left::Picked(pick, text) => {
+                next_window = launcher.start_new(Ok(pick.choice.clone()))?;
+                (picked, unsent) = (Some(pick), vec![text]);
+            }
+            tui::Left::Ended if words.is_some() => {
+                return Err(
+                    "the exarchate ended before what --file says could be said to it".into(),
+                );
+            }
+            tui::Left::Ended | tui::Left::Quit | tui::Left::Detached => return Ok(()),
+        }
+    }
+}
+
+/// `exarch attach`: a window on a run, until he leaves it or the run is over.
+pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
+    let machine = Machine::named(at)?;
+    let provider_source = match machine {
+        // Before any thread; a keychain is asked only once a command needs it.
+        Machine::Here(_) => (product::EXARCH_PRODUCT
+            .account_store()
+            .and_then(|account_store| account_store.swept()))
+        .map(|store| ProviderSource::Live(ProviderStores::new(store, app::EXARCH))),
+        Machine::At { .. } => Err(ELSEWHERE.into()),
+    };
+    let run = machine.chosen(wanted)?;
+    let dial = || machine.dial(&run);
+    let window =
+        window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
+    let provider_source = provider_source.as_ref().map_err(String::as_str);
+    let screen = || {
+        // From here a terminal that closes ends the window, and not the process before it has
+        // kept the draft.
+        let (_mode, terminal, _warn) = TerminalState::probe_from_env();
+        boot::face_process_signals(&terminal);
+        tui::enter()
+    };
+    let begin = |_: &mut window::Window, _| Vec::new();
+    watch(&machine, None, window, provider_source, vi, screen, begin).map(drop)
+}
+
+/// Show `window` until he leaves it or the exarchate is over, and say what becomes of that; for
+/// the rest as [`tui::run`].
+fn watch(
+    machine: &window::attach::Machine,
+    launcher: Option<&Launcher>,
+    window: window::Window,
+    provider_source: Result<&ProviderSource, &str>,
+    vi: bool,
+    screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
+    begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
+) -> Result<tui::Left, String> {
+    use tui::Left;
+    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let window::words::RunInfo { run, alone, .. } = window.run_info().clone();
+    let name = window::start::named(&run);
+    let started = window.started();
+    let dial = || match &alone {
+        Some(why) => Err(io::Error::other(why.clone())),
+        None => machine.dial(&name),
+    };
+    let ctx = tui::CommandCtx {
+        provider_source,
+        cwd: &cwd,
+        dial: &dial,
+        launcher,
+    };
+    let list = machine.typed("list");
+    let again = machine.typed(&format!("attach {name}"));
+    let (left, log) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
+        let ended = launcher.map_or_default(|launcher| {
+            let flag = launcher.launch.location().flag();
+            let run = quoted_any(&run);
+            format!(". If it has ended: exarch{flag} --resume {run}")
+        });
+        format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}{ended}")
+    })?;
+    match left {
+        _ if !started => {}
+        Left::Ended => {
+            if launcher.is_some() && log.said() {
+                ral_core::outln!("Record: {run}/{}\n{}", record::RECORD, log.usage());
+            }
+            ral_core::outln!("{}", dissolved(&run, &log));
+        }
+        Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
+        _ if launcher.is_some() && !log.said() || alone.is_some() => {
+            let restored = restored(&log);
+            ral_core::outln!("The exarchate ends with this window{restored}.");
+        }
+        _ => {
+            ral_core::outln!("You have left {name}. To come back: {again}");
+            if matches!(machine, Machine::Here(_)) {
+                window::start::warn_of_logout();
+            }
+        }
+    }
+    Ok(left)
+}
+
+/// The accounts notice for a run on another machine.
+const ELSEWHERE: &str = "the accounts are kept on the exarchate's machine: use /model, /login, \
+                         /providers and /limits in a window there";

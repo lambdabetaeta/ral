@@ -63,11 +63,11 @@ fn frontends_reach_agents_through_the_agent_directory() {
         }
     }
     for (m, deps) in &graph {
-        if !matches!(m.as_str(), "lib" | "folders" | "product")
+        if !matches!(m.as_str(), "launch" | "folders" | "product")
             && let Some(at) = deps.get("vm")
         {
             panic!(
-                "module `{m}` depends on `vm` at {at}, but only `lib`, `folders` and `product` may"
+                "module `{m}` depends on `vm` at {at}, but only `launch`, `folders` and `product` may"
             );
         }
     }

@@ -355,6 +355,36 @@ pub(crate) fn again(matches: &ArgMatches, less: &[&str]) -> Vec<OsString> {
     given.flat_map(words).collect()
 }
 
+/// How a launch without a window of its own is attended.
+#[derive(Clone, Copy)]
+pub(crate) enum Frontend {
+    Headless(OutputFormat),
+    /// The starter's window is on stdin and stdout, others come by the socket.
+    Served {
+        /// `--detach` started it, so without a socket it is refused.
+        detached: bool,
+        /// Until those words are heard, it is not to outlive its starter.
+        words_follow: bool,
+    },
+}
+
+impl Frontend {
+    pub(crate) fn of(c: &Cli) -> Self {
+        if c.is_headless() {
+            Self::Headless(c.output_format)
+        } else {
+            Self::Served {
+                detached: c.detach,
+                words_follow: c.words_follow,
+            }
+        }
+    }
+
+    pub(crate) fn is_headless(self) -> bool {
+        matches!(self, Self::Headless(_))
+    }
+}
+
 /// An out-of-band action that runs and exits instead of starting a session.
 #[derive(Subcommand, Debug)]
 pub enum Command {

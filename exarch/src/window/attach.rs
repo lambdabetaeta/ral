@@ -4,8 +4,8 @@
 use super::socket::Half;
 use super::start::named;
 use super::words::Greeting;
-use super::{Ends, Opening, Window, WindowEvent, begin, greeted, socket};
-use crate::app::{App, EXARCH, ManagedRun, parse_run_name};
+use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
+use crate::app::{App, EXARCH, ManagedRun, RunLock, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
 use crate::provider::credential::CredentialStore;
@@ -222,7 +222,7 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
         match left.and_then(|left| window.within(left)) {
             Some(WindowEvent::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
             Some(WindowEvent::Ended) => {
-                return Ok((wrong, crate::dissolved(window.run(), window.log())));
+                return Ok((wrong, dissolved(window.run(), window.log())));
             }
             None | Some(WindowEvent::Lost(_)) => {
                 return Err(wrong + UNSAID);
@@ -301,4 +301,22 @@ pub(crate) fn list(at: Option<String>) -> Result<(), String> {
         ral_core::outln!("{}", run.line());
     }
     Ok(())
+}
+
+pub(crate) fn restored(log: &WindowLog) -> &'static str {
+    if log.resumable() {
+        "; `--resume` restores it"
+    } else {
+        ""
+    }
+}
+
+/// What to say of the dissolved run. Where it can be resumed, returns once its lock
+/// has had a chance to come free.
+pub(crate) fn dissolved(run: &str, log: &WindowLog) -> String {
+    // The folder of one to which nothing was said goes only if its lock is free.
+    if log.said() {
+        let _ = ManagedRun::named(run.as_ref()).map(|it| RunLock::soon(&it.run));
+    }
+    format!("The exarchate is dissolved{}.", restored(log))
 }
