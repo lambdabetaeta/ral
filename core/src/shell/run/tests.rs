@@ -385,20 +385,15 @@ fn a_text_lives_as_long_as_its_code_or_an_error_in_it() {
 #[test]
 fn a_text_goes_once_its_last_block_does() {
     let mut shell = core_shell();
-    for n in 0..5 {
-        shell
-            .run(captured(format!("return $[{n} + 1]")))
-            .expect_ran();
-        assert_eq!(texts(&shell), 0);
+    for source in ["return $[1 + 1]", "echo one command", "let n = 1"] {
+        shell.run(captured(source)).expect_ran();
+        assert_eq!(texts(&shell), 0, "{source}");
     }
     shell.run(captured("let f = { return 1 }")).expect_ran();
     shell.run(captured("let g = $f")).expect_ran();
     shell.run(captured("let f = 2")).expect_ran();
-    shell.run(captured("return 0")).expect_ran();
     assert_eq!(texts(&shell), 1, "g is f's block");
     shell.run(captured("let g = 3")).expect_ran();
-    // The rollback of the last run still held it.
-    shell.run(captured("return 0")).expect_ran();
     assert_eq!(texts(&shell), 0);
 }
 

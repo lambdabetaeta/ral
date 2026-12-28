@@ -10,7 +10,7 @@ use crate::source::{Passage, Source};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::num::NonZeroU8;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod record;
 pub use record::exit_case;
@@ -44,7 +44,7 @@ impl Error {
     /// expecting a trailing newline (`eprint!`, `write_all`, a protocol payload)
     /// keeps it as is; one that stores it for a later `println!`/`eprintln!`
     /// must `trim_end()` first, or that newline doubles.
-    pub fn render(&self, compact_root: Option<&Arc<Source>>, exit_hints: &ExitHints) -> String {
+    pub fn render(&self, compact_root: Option<&Weak<Source>>, exit_hints: &ExitHints) -> String {
         render(&self.diagnosis(exit_hints), compact_root)
     }
 
@@ -140,7 +140,7 @@ impl Break {
 
 impl<V> Ending<V, Error, Stop> {
     /// Values, exits and reader-gone stops render silently.
-    pub fn render(&self, compact_root: Option<&Arc<Source>>, exit_hints: &ExitHints) -> String {
+    pub fn render(&self, compact_root: Option<&Weak<Source>>, exit_hints: &ExitHints) -> String {
         match self {
             Self::Ok(_) | Self::Exited(_) => String::new(),
             Self::Err(error) => render(&error.diagnosis(exit_hints), compact_root),
@@ -179,11 +179,11 @@ fn resolve_witness(at: Option<&Provenance>, witness: Option<&Passage>) -> Option
     })
 }
 
-fn render(d: &Diagnosis<'_>, compact_root: Option<&Arc<Source>>) -> String {
+fn render(d: &Diagnosis<'_>, compact_root: Option<&Weak<Source>>) -> String {
     let (message, notes) = d.compose();
-    let stays_in = |root| {
+    let stays_in = |root: &Weak<Source>| {
         d.at.and_then(Provenance::at)
-            .is_none_or(|at| Arc::ptr_eq(&at.source, root))
+            .is_none_or(|at| Arc::as_ptr(&at.source) == root.as_ptr())
     };
     if compact_root.is_some_and(stays_in) {
         d.compact(&message, &notes)
@@ -283,7 +283,7 @@ mod tests {
         error
     }
 
-    fn render(error: &Error, compact: Option<&Arc<Source>>) -> String {
+    fn render(error: &Error, compact: Option<&Weak<Source>>) -> String {
         crate::io::ansi::strip(&error.render(compact, &ExitHints::default()))
     }
 
@@ -351,7 +351,7 @@ mod tests {
             .with_hint("second site")
             .with_context("inner")
             .with_context("outer");
-        let single = passage("single", "sh", 0..2).source;
+        let single = Weak::new();
         for compact in [None, Some(&single)] {
             let report = hinted.render(compact, &exit_hints);
             let report = crate::io::ansi::strip(&report);
@@ -403,7 +403,7 @@ mod tests {
         let mut here = at.clone();
         here.span = passage("", "", 5..8).span;
         let twin = passage("<stdin>", "other\nuse\n", 6..9);
-        let root = Some(&at.source);
+        let root = Arc::downgrade(&at.source);
         let place = WitnessSite::At(CallSite {
             script: "<stdin>".into(),
             line: 2,
@@ -420,7 +420,7 @@ mod tests {
             assert_eq!((&*fact.to_string(), &*fact.record().message), (said, said));
             assert_eq!(ErrorFact::decode(&fact.clone().encode()).unwrap(), fact);
             assert_eq!(error.describe(), "boom");
-            for compact in [None, root] {
+            for compact in [None, Some(&root)] {
                 let report = render(&error, compact);
                 in_order(&report, &[&format!("context: {said}")]);
                 assert_eq!(

@@ -162,7 +162,7 @@ mod tests {
         let shell = crate::test_helper::core_shell();
         let report = RunReport::Ran {
             ending,
-            compact: Some(crate::test_helper::passage("s", "sh", 0..2).source),
+            compact: Some(std::sync::Weak::new()),
             captured: None,
             trail: Vec::new(),
         };

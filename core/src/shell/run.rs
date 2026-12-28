@@ -18,7 +18,7 @@ use crate::shell::runtime::{
 };
 use crate::source::{CallSite, Source as SourceText, Span};
 use crate::typecheck::Unit;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod notices;
 mod output_files;
@@ -79,8 +79,8 @@ pub enum RunReport {
     Checked { trail: Vec<Observation> },
     Ran {
         ending: End,
-        /// The text of a run of one command.
-        compact: Option<Arc<SourceText>>,
+        /// The text of a run of one command; only an error in it keeps it.
+        compact: Option<Weak<SourceText>>,
         captured: Option<Captured>,
         /// Observations from the dispatch scope; empty if unrequested or panicked.
         trail: Vec<Observation>,
@@ -147,7 +147,7 @@ impl Shell {
         for fact in aside.local.audit.take_trail() {
             self.local.audit.push(fact);
         }
-        self.session.sources.clone_from(&aside.session.sources);
+        self.session.sources = aside.session.sources;
         report
     }
 
@@ -245,7 +245,7 @@ impl Shell {
                 let compact = root
                     .at()
                     .filter(|_| top.is_single_command())
-                    .and_then(|span| self.sources().get(span.file).cloned());
+                    .and_then(|span| self.sources().get(span.file).map(Arc::downgrade));
 
                 // Renew leases only when the source reaches evaluation.
                 if self.session.bindings.armed() {
@@ -313,7 +313,7 @@ impl Shell {
         foreground: ScopeNode,
         wall: Option<Deadline>,
         root: Provenance<Span>,
-        compact: Option<Arc<SourceText>>,
+        compact: Option<Weak<SourceText>>,
         body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
     ) -> RunReport {
         let RunRequest {
