@@ -1,10 +1,10 @@
 use super::*;
 use crate::agent::testkit::{
-    HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, observe,
-    take_task, torn_down, waits, workers,
+    HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, here,
+    only_commit, take_task, torn_down, waits, workers,
 };
 use crate::agent::{Agent, Prompt};
-use crate::bus::{FleetBus, PostDetail};
+use crate::bus::PostDetail;
 use crate::card::testkit::card_value;
 use crate::record::{Cause, Commit, Control, Record, Sender, Status, Transcript};
 use ral_core::fact::WorkerState;
@@ -13,15 +13,6 @@ use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use ral_core::test_access::cancel_worker_for_cleanup;
 use ral_core::test_helper::eventually;
 use std::time::Duration;
-
-fn attach_sink(session: &Agent) -> FleetBus {
-    let feed = observe(session);
-    assert!(matches!(
-        feed.rx().try_recv_past_log().unwrap(),
-        crate::bus::Signal::Born(..)
-    ));
-    feed
-}
 
 fn surface(id: u64, title: &str) -> DoneEvent {
     DoneEvent {
@@ -36,7 +27,8 @@ fn vetted(session: &Agent, done: DoneEvent) -> Option<Prompt> {
     session.prompt_for_input(&Sender::Surface, "", Some(&PostDetail::Done(done)))
 }
 
-fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) -> Commit {
+fn take_line(session: &mut Agent, accepted: bool) -> Commit {
+    let since = here(&session.fleet.log);
     let before = session.emitter().sync_count();
     assert_eq!(session.take_exchange().is_some(), accepted);
     assert_eq!(
@@ -44,22 +36,12 @@ fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) 
         before,
         "take-up does not sync"
     );
-    let crate::bus::Signal::Commit(commits) = rx.try_recv_past_log().unwrap() else {
-        panic!("one take-up commit");
-    };
-    assert!(commits.rest.is_empty());
-    assert!(
-        rx.try_recv_past_log().is_err(),
-        "take-up emits only one line"
-    );
-    commits.first
+    only_commit(&session.fleet.log, since)
 }
 
 #[test]
 fn a_child_report_is_taken_with_its_display_and_prompt() {
     let mut session = Agent::for_test("system").unwrap();
-    let feed = attach_sink(&session);
-    let rx = feed.rx();
     let helper = session.fresh_child_named("helper").unwrap();
     let report = || {
         helper
@@ -70,8 +52,7 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
     let address = session.mailbox.address().clone();
     report();
     let accepted = address.queued_posts();
-    drop(rx.drain_pending());
-    let take = take_line(&mut session, rx, true);
+    let take = take_line(&mut session, true);
     let records = take.values();
     assert!(
         matches!(records.as_slice(), [
@@ -88,20 +69,15 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
 #[test]
 fn surface_batch_without_done_event_records_cards_and_wakes_model() {
     let mut session = Agent::for_test("system").unwrap();
-    let feed = attach_sink(&session);
-    let rx = feed.rx();
     let (tail, done) = crate::shell_eval::surface::deferred(&[card_value(vec![])]);
     let recorder = session.emitter();
     let before = recorder.sync_count();
+    let since = here(&session.fleet.log);
     session
         .mailbox
         .address()
         .post_surface(session.generation(), done, tail);
-    let crate::bus::Signal::Commit(delivery) = rx.try_recv_past_log().unwrap() else {
-        panic!("one delivery line");
-    };
-    assert!(delivery.rest.is_empty());
-    let delivery = delivery.first;
+    let delivery = only_commit(&session.fleet.log, since);
     assert!(matches!(
         delivery.values().as_slice(),
         [
@@ -110,7 +86,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
         ]
     ));
     assert_eq!(recorder.sync_count(), before, "delivery does not sync");
-    let take = take_line(&mut session, rx, true);
+    let take = take_line(&mut session, true);
     assert_eq!(take.number(), delivery.number() + 1);
     assert!(matches!(take.values().as_slice(), [
         Record::Control(Control::JobOpened),
@@ -142,10 +118,8 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
         ),
     ] {
         let mut session = Agent::for_test("system").unwrap();
-        let feed = attach_sink(&session);
         let posted = spawned(&mut session, source);
-        drop(feed.rx().drain_pending());
-        let take = take_line(&mut session, feed.rx(), true);
+        let take = take_line(&mut session, true);
         let records = take.values();
         let [
             Record::Control(Control::JobOpened),
@@ -177,10 +151,8 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
 #[test]
 fn a_claimed_worker_does_not_wake_the_model() {
     let mut session = Agent::for_test("system").unwrap();
-    let feed = attach_sink(&session);
     let posted = spawned(&mut session, "let h = spawn \"claimed\" { 7 }\nawait $h");
-    drop(feed.rx().drain_pending());
-    let take = take_line(&mut session, feed.rx(), false);
+    let take = take_line(&mut session, false);
     assert!(
         matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().copied().eq([posted]))
@@ -194,7 +166,6 @@ fn a_claimed_worker_does_not_wake_the_model() {
 fn a_completion_without_its_worker_is_taken_without_a_prompt() {
     for lost in [false, true] {
         let mut session = Agent::for_test("system").unwrap();
-        let feed = attach_sink(&session);
         if lost {
             session.engine().transport().disconnect(dropped());
         }
@@ -202,8 +173,7 @@ fn a_completion_without_its_worker_is_taken_without_a_prompt() {
         session
             .address()
             .post_surface(session.generation(), done, vec![]);
-        drop(feed.rx().drain_pending());
-        let take = take_line(&mut session, feed.rx(), false);
+        let take = take_line(&mut session, false);
         assert_eq!(take.values().len(), 1);
         assert!(at_rest(&session) && session.address().is_live());
         assert_eq!(session.disconnect_cause(), lost.then(dropped));

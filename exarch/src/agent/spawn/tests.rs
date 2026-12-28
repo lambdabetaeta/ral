@@ -3,14 +3,13 @@ use crate::agent::Agent;
 use crate::agent::main_loop::hooks::panic_on_run;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{
-    Command, ContextRewrite, FollowUp, Next, OfferedItem, PostDetail, Signal, commits_after,
-};
+use crate::bus::run_commits;
+use crate::bus::{Command, ContextRewrite, FollowUp, Next, OfferedItem, PostDetail, commits_after};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
     AgentId, Cause, Control, Forensic, Life, Post, PostId, RECORD, Record, Sender, Status,
-    Transcript, Transient, recover,
+    Transcript, recover,
 };
 use ral_core::carrier::Transport as _;
 use ral_core::data::FOValue;
@@ -126,7 +125,8 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     take_task(&mut child.mailbox);
     let mut grandchild = marshalled_child(&child, "grandchild", "`inherit");
     calls(&mut grandchild, &["test-clear-block-forever"]);
-    let feed = observe(&parent);
+    let run = parent.fleet.log.clone();
+    let since = here(&run);
     open_job(&mut parent);
     let grandchild = launch_child(&mut child, grandchild, None);
     let working = || grandchild.inspect(|view| view.mail().job()).unwrap();
@@ -136,6 +136,10 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     let helper = launch_child(&mut parent, child, None);
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
     assert!(!grandchild.is_live());
+    // Told before the parent takes its next step, which settles its job.
+    let (reason, failures) = until_died(&run, helper.id());
+    let settles = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
+    assert!(!rows(run_commits(&run, Some(since))).iter().any(settles));
     assert!(
         parent.fleet.log.name("grandchild").is_ok(),
         "the grandchild was joined and retired"
@@ -152,24 +156,23 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert_eq!(told.unwrap(), (Some(outcome.clone()), false));
     assert!(matches!(next(&mut parent), Next::Settled { .. }));
 
-    let signals = feed.rx().drain_pending();
-    let end = |signal: &&Signal| matches!(signal, Signal::Commit(slices) if slices.first.number() == post.get());
-    let Some(Signal::Commit(end)) = signals.iter().find(end) else {
-        panic!("one publication for both closes and the report");
+    let commits = run_commits(&run, Some(since));
+    let line: Vec<_> = commits
+        .iter()
+        .filter(|c| c.number() == post.get())
+        .collect();
+    let [first, rest @ ..] = line.as_slice() else {
+        panic!("one line for both closes and the report");
     };
-    let [helper_close, parent_report] = end.rest.as_slice() else {
+    let [helper_close, parent_report] = rest else {
         panic!("a three-part decision");
     };
     assert_eq!(
-        [
-            end.first.agent(),
-            helper_close.agent(),
-            parent_report.agent()
-        ],
+        [first.agent(), helper_close.agent(), parent_report.agent()],
         [grandchild.id(), helper.id(), parent.id()]
     );
     assert!(matches!(
-        end.first.values().as_slice(),
+        first.values().as_slice(),
         [Record::Control(Control::SessionClosed)]
     ));
     assert!(matches!(helper_close.values().as_slice(), [
@@ -186,15 +189,14 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert!(on_disk.iter().flat_map(|commit| commit.values()).any(
         |row| matches!(row, Record::Forensic(Forensic::Error { text: error }) if error == text)
     ));
-    let died = signals.iter().position(|signal| {
-        matches!(signal,
-        Signal::Transient(id, Transient::Died { reason: Cause::Panicked(error), failures })
-            if *id == helper.id() && error == text && failures.is_empty())
-    });
-    let settled = signals.iter().position(|signal| matches!(signal, Signal::Commit(slices)
-        if slices.iter().any(|commit| commit.agent() == parent.id()
-            && commit.values().iter().any(|r| matches!(r, Record::Control(Control::JobSettled { .. }))))));
-    assert!(died.is_some() && died < settled);
+    assert!(matches!(&reason, Cause::Panicked(error) if error == text));
+    assert_eq!(failures, [] as [String; 0]);
+    assert!(
+        commits
+            .iter()
+            .any(|commit| commit.agent() == parent.id()
+                && commit.values().iter().any(|r| settles(r)))
+    );
 }
 
 #[test]
@@ -221,9 +223,8 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     let child = parent.fresh_child_named("helper").unwrap();
     let close = Command::ContextRewrite(ContextRewrite::Close);
     child.address().act(UserAction::Command(close)).unwrap();
-    let feed = observe(&parent);
     let helper = launch_child(&mut parent, child, None);
-    let (_, reason, _) = until_died(feed.rx(), helper.id());
+    let (reason, _) = until_died(&parent.fleet.log, helper.id());
     assert_eq!(reason, Cause::Ended);
     assert!(parent.fleet.log.name("helper").is_ok());
     let closed = parent.fleet.log.closed_at(helper.id()).unwrap();
@@ -244,7 +245,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
     ] {
         let agent = trunk(false);
         let id = agent.id();
-        let feed = observe(&agent);
+        let run = agent.fleet.log.clone();
         let recorder = agent.emitter();
         let text = "uncertified suffix".into();
         if at_rest {
@@ -262,7 +263,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
             matches!(joined.as_slice(), [failure] if failure.contains(says)),
             "{joined:?}"
         );
-        let (_, reason, failures) = until_died(feed.rx(), id);
+        let (reason, failures) = until_died(&run, id);
         assert!(matches!(reason, Cause::Recording(_)), "{reason:?}");
         assert_eq!(failures, joined);
     }
@@ -271,7 +272,6 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
 #[test]
 fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() {
     let agent = trunk(false);
-    let feed = observe(&agent);
     let recorder = agent.emitter().clone();
     let id = agent.id();
     let post = agent
@@ -284,7 +284,7 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
     assert_eq!(before, post.get());
     let fleet = agent.fleet.clone();
     let paid = recorder.sync_count();
-    drop(feed.rx().drain_pending());
+    let since = here(&fleet.log);
     recorder.before_sync(|| Err(std::io::Error::other("close sync failed")));
     let failures = attend_test(agent).unwrap().join();
     assert_eq!(failures.len(), 1);
@@ -294,14 +294,14 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
         1,
         "only the close attempts S6"
     );
-    let signals = feed.rx().drain_pending();
-    assert!(matches!(signals.as_slice(), [..,
-        Signal::Commit(slices),
-        Signal::Log(_),
-        Signal::Transient(fault_id, Transient::Fault { text }),
-        Signal::Transient(died_id, Transient::Died { reason: Cause::Recording(_), failures: reported }),
-    ] if slices.rest.is_empty() && slices.first.agent() == id && slices.first.number() == before + 1
-        && *fault_id == id && *died_id == id && text.contains("close sync failed") && *reported == failures));
+    let close = only_commit(&fleet.log, since);
+    assert_eq!((close.agent(), close.number()), (id, before + 1));
+    let (reason, reported) = until_died(&fleet.log, id);
+    assert!(matches!(reason, Cause::Recording(_)), "{reason:?}");
+    assert_eq!(reported, failures);
+    let (_, vitals) = seen(&fleet.log, id).expect("its death is told");
+    let fault = vitals.fault.expect("its fault is told");
+    assert!(fault.contains("close sync failed"), "{fault}");
     assert_eq!(recorder.certified(), before);
     let dir = fleet.launch.run_dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
@@ -341,7 +341,6 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
     let child = parent.fresh_child_named("cut-before-flush").unwrap();
     let id = child.id();
     let engine = Arc::clone(child.engine().identity());
-    let feed = observe(&parent);
     let recorder = parent.emitter();
     let text = "pending flush".into();
     let _ = recorder.emit(Forensic::SystemNote { text }).unwrap();
@@ -361,7 +360,7 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
         let run = &parent.fleet.log;
         run.exit_root(parent.id(), Cause::Cancelled);
         let owner = attend_test(child).unwrap();
-        let (_, reason, failures) = until_died(feed.rx(), id);
+        let (reason, failures) = until_died(&run, id);
         assert_eq!((reason, failures), (Cause::Cancelled, vec![]));
         release.send(()).unwrap();
         assert_eq!(owner.join(), [] as [String; 0]);
@@ -380,7 +379,7 @@ fn a_panicking_root_cuts_without_certifying_its_error_row() {
     let recorder = agent.emitter().clone();
     let before = recorder.certified();
     let host = host(agent);
-    let (_, reason, failures) = until_died(host.feed(), host.children()[0]);
+    let (reason, failures) = until_died(&host.fleet().log, host.children()[0]);
     assert!(
         matches!(&reason, Cause::Panicked(text) if text.starts_with(WORKER_PANIC_PREFIX)),
         "{reason:?}"
@@ -413,7 +412,6 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     open_job(&mut parent);
     let parent_job = parent.address().inspect(|view| view.mail().job());
     let parent_job = parent_job.unwrap().unwrap();
-    let feed = observe(&parent);
     let helper = launch_child(&mut parent, child, None);
     held.wait_entered();
     let prefix = parent.run_dir().read(RECORD).unwrap();
@@ -449,6 +447,6 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     let mail = saved.replay.control(helper.id()).mail();
     assert!(matches!(mail.life(), Life::Working(_)));
     assert!(mail.owes(Some(parent.id())) && mail.status().is_none());
-    let (_, reason, reported) = until_died(feed.rx(), helper.id());
+    let (reason, reported) = until_died(&parent.fleet.log, helper.id());
     assert_eq!((&reason, reported), (fault.cause(), failures));
 }

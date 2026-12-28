@@ -7,7 +7,7 @@ use super::*;
 use crate::agent::Prompt;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{AgentLog, Command, ContextRead, Lease, Signal, commits};
+use crate::bus::{AgentLog, Command, ContextRead, Lease, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
 use crate::record::{
@@ -278,7 +278,7 @@ fn steering_context_and_open_take_in_order_between_requests() {
         handle.say("third").unwrap();
     });
     let before = session.emitter().sync_count();
-    let feed = observe(&session);
+    session.fleet.log.listen();
     let outcome = session.deliberate(&exchange);
     let hatched = session.fleet.log.named("walk-child");
     let hatched = hatched.expect("the hatch starts a root");
@@ -348,18 +348,14 @@ fn steering_context_and_open_take_in_order_between_requests() {
     );
     assert!(line.iter().any(|record| matches!(record,
         Record::Display(ViewEvent::HarnessCall { verb, .. }) if *verb == EnquiryAction::New)));
-    let signals = feed.rx().drain_pending();
-    let at = |line: &Commit| {
+    let said = session.fleet.log.said();
+    let born = |line: &Commit| {
         let number = line.number();
-        let holds = |signal: &Signal| {
-            matches!(signal, Signal::Commit(commits)
-            if commits.iter().any(|commit| commit.agent() == session.id() && commit.number() == number))
-        };
-        signals.iter().position(holds).unwrap()
+        let told = said.iter().find(|told| told.line == number);
+        let agents = &told.expect("each line is told").agents;
+        (agents.get(&hatched.id())).is_some_and(|agent| agent.seen.is_some())
     };
-    let born = |signal: &Signal| matches!(signal, Signal::Born(id, _) if *id == hatched.id());
-    let birth = signals.iter().position(born).unwrap();
-    assert!(at(open) < birth && birth < at(steer3));
+    assert!(!born(open) && born(steer3));
 }
 
 #[test]

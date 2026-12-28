@@ -1,7 +1,7 @@
 //! A call to a tool the request did not advertise.
 
 use super::*;
-use crate::agent::testkit::{chat_trunk, open_tool_batch, ral_call};
+use crate::agent::testkit::{chat_trunk, here, open_tool_batch, ral_call, records_after};
 use crate::record::{Forensic, Record, Transcript};
 use ral_core::process::SessionScope;
 
@@ -18,13 +18,11 @@ fn an_unoffered_tool_is_answered_as_unknown_and_noted() {
         (Agent::for_test("system").unwrap(), bash),
         (chat_trunk(), ral_call("c1", "pwd")),
     ] {
-        let feed = crate::agent::testkit::observe(&session);
         open_tool_batch(&mut session, vec![call.clone()]);
-        let rx = feed.rx();
-        crate::bus::drain_records(rx);
+        let since = here(&session.fleet.log);
         let unknown = format!("unknown tool `{}`", call.fn_name);
         tools::dispatch(&mut session, &SessionScope::default().child(), call).unwrap();
-        let records = crate::bus::drain_records(rx);
+        let records = records_after(&session.fleet.log, since);
         assert!(
             matches!(
                 records.as_slice(),

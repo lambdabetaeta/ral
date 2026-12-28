@@ -277,7 +277,7 @@ pub(super) fn scripted_child() {
                 }
                 send(&mut stream, TERMINATED);
             } else {
-                let _ = super::super::until_settled(&host);
+                let _ = super::super::until_settled(&host, super::super::begun(&host));
             }
         }
         Action::Clear => {
@@ -504,24 +504,13 @@ fn timer(run: &OwnDir) -> Host {
 }
 
 fn await_control(host: &Host, wanted: impl Fn(&Control) -> bool) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let signal = host
-            .feed()
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
-        if let crate::bus::Signal::Commit(slices) = signal {
-            for slice in slices {
-                if slice.agent() == ROOT
-                    && slice.records().iter().any(
-                        |row| matches!(row.value(), Record::Control(control) if wanted(control)),
-                    )
-                {
-                    return;
-                }
-            }
-        }
-    }
+    let found = |record: &_| matches!(record, Record::Control(control) if wanted(control));
+    let since = super::super::begun(host);
+    let _ = testkit::until_lines(&host.fleet().log, since, |commits, _| {
+        (commits.iter())
+            .filter(|commit| commit.agent() == ROOT)
+            .any(|commit| commit.values().into_iter().any(found))
+    });
 }
 
 static MARKER_BUILTINS: [BuiltinEntry; 1] = [BuiltinEntry::new(

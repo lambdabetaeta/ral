@@ -11,8 +11,8 @@ use crate::agent::{
 };
 use crate::bus::UserAction;
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Command, Declined, FleetBus, FollowUp, Lease,
-    NameReservation, Next, OfferedItem, PostDetail, Signal,
+    AgentAddress, AgentLog, AgentMailbox, Command, Declined, FollowUp, Lease, LiveStates,
+    NameReservation, Next, OfferedItem, PostDetail, Run, Vitals, run_commits,
 };
 use crate::card::{Card, Mark};
 use crate::failure::{AgentFailure, EngineStep};
@@ -21,8 +21,9 @@ use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
-    AgentId, BirthKind, Brief, Cause, FolderChange, FolderOutcome, Forensic, Memory, Post, PostId,
-    Proof, Record, RecordedFolder, Sender, Started, Survivors, Transcript, Transient, Voice,
+    AgentId, BirthKind, Brief, Cause, Commit, Cursor, FolderChange, FolderOutcome, Forensic,
+    Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender, Started, Survivors,
+    Transcript, Transient, Voice,
 };
 use ral_core::Runtime;
 use ral_core::Shell;
@@ -225,22 +226,58 @@ pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentMailbox, name: &str) -
     test_agent(fleet, name, Some(parent)).expect("a fresh child of a live parent")
 }
 
-/// The reason and failures `agent` died with, and all published before it.
-pub(crate) fn until_died(
-    rx: &crate::bus::BusReceiver,
-    agent: AgentId,
-) -> (Vec<Signal>, Cause, Vec<String>) {
+/// Where `run`'s log stands.
+pub(crate) fn here(run: &Run) -> Cursor {
+    run.reach().written
+}
+
+/// Each record of `commits`, in order.
+pub(crate) fn rows(commits: Vec<Commit>) -> Vec<Record> {
+    (commits.into_iter())
+        .flat_map(Commit::into_records)
+        .map(Recorded::into_value)
+        .collect()
+}
+
+/// Each record `run` has written past `since`.
+pub(crate) fn records_after(run: &Run, since: Cursor) -> Vec<Record> {
+    rows(run_commits(run, Some(since)))
+}
+
+/// The one commit of `run` past `since`: one line, of one agent.
+pub(crate) fn only_commit(run: &Run, since: Cursor) -> Commit {
+    let commits = run_commits(run, Some(since));
+    <[Commit; 1]>::try_from(commits)
+        .map(|[commit]| commit)
+        .unwrap_or_else(|commits| panic!("one commit, not {commits:?}"))
+}
+
+/// The commits of `run` past `since`, once `done` holds of them.
+pub(crate) fn until_lines(
+    run: &Run,
+    since: Cursor,
+    mut done: impl FnMut(&[Commit], &LiveStates) -> bool,
+) -> Vec<Commit> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let found = run.live().wait(Some(deadline), |state| {
+        let commits = run_commits(run, Some(since));
+        done(&commits, &state.agents).then_some(commits)
+    });
+    found.expect("the run gets there before the deadline")
+}
+
+/// The reason and failures `agent` died with.
+pub(crate) fn until_died(run: &Run, agent: AgentId) -> (Cause, Vec<String>) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut before = Vec::new();
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left).expect("the agent dies") {
-            Signal::Transient(id, Transient::Died { reason, failures }) if id == agent => {
-                return (before, reason, failures);
-            }
-            signal => before.push(signal),
-        }
-    }
+    let died = run
+        .live()
+        .wait(Some(deadline), |state| state.agents.death(agent).cloned());
+    died.expect("the agent dies")
+}
+
+/// As [`crate::bus::LiveStates::seen`].
+pub(crate) fn seen(run: &Run, agent: AgentId) -> Option<(u64, Vitals)> {
+    run.live().look(|state| state.agents.seen(agent))
 }
 
 /// Pin a card under `key`.
@@ -448,14 +485,6 @@ pub(crate) fn host(root: Agent) -> Host {
     let host = Host::claim(root.fleet.clone());
     super::spawn::launch_test(root).expect("test host launches its root");
     host
-}
-
-/// Claim the fleet feed of a directly driven owner.
-pub(crate) fn observe(agent: &Agent) -> FleetBus {
-    agent
-        .fleet
-        .take_feed()
-        .expect("a test fleet's unclaimed feed")
 }
 
 /// Say that `agent` has ended, with a line of the log not certified, whose number is returned.

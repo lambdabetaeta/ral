@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::nursery::ChildThread;
-use crate::agent::testkit::{torn_down, until_died};
+use crate::agent::testkit::{here, only_commit, seen, torn_down, until_died};
 use crate::bus::UserAction;
-use crate::bus::{Command, ContextRewrite, Signal, WORKER_PANIC_PREFIX};
+use crate::bus::{Command, ContextRewrite, WORKER_PANIC_PREFIX};
 use crate::record::{AgentId, Control, PostId, Record, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
 use ral_core::sync::LockExt;
@@ -99,34 +99,27 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
 }
 
 #[test]
-fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
+fn a_launched_root_announces_birth_input_and_death() {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     let root = Agent::for_test_with(launch).unwrap();
     let handle = root.address().clone();
     let fleet = root.fleet.clone();
     let cursor = fleet.log.written().unwrap();
-    let feed = fleet.take_feed().expect("the fleet's first feed claim");
-    assert!(fleet.take_feed().is_none());
-    let rx = feed.rx();
     let id = handle.id();
     assert_eq!(id, AgentId::new(0));
-    let Signal::Born(agent, parent) = rx.try_recv().unwrap() else {
-        panic!("the first root attaches before any other signal");
-    };
-    assert_eq!(agent, id);
-    assert_eq!(parent, None);
+    let born = fleet.log.live().look(|state| state.agents.foremost());
+    assert!(
+        matches!(born, Some((root, ..)) if root == id),
+        "born a root"
+    );
     let recorder = fleet.log.emitter(id);
     recorder.assert_synced_through(cursor.commit);
-    assert!(rx.drain_pending().is_empty(), "nothing follows the birth");
+    assert_eq!(here(&fleet.log), cursor, "nothing follows the birth");
     let post = handle.say("first input").unwrap();
-    let Signal::Commit(slices) = rx.try_recv().unwrap() else {
-        panic!("the first input is posted after birth");
-    };
-    assert!(slices.rest.is_empty());
-    let posted = &slices.first;
+    let posted = only_commit(&fleet.log, cursor);
     assert_eq!(posted.agent(), id);
-    assert_eq!(PostId::of(posted), post);
+    assert_eq!(PostId::of(&posted), post);
     assert!(matches!(posted.values().as_slice(),
         [Record::Control(Control::Asked { .. }), Record::Control(Control::Posted(post))]
             if post.text == "first input"
@@ -138,12 +131,14 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
             ContextRewrite::Close,
         )))
         .unwrap();
-    let (before, _, failures) = until_died(rx, id);
-    assert!(
-        !before
-            .iter()
-            .any(|signal| matches!(signal, Signal::Born(..)))
-    );
+    let (_, failures) = until_died(&fleet.log, id);
+    let told = || {
+        (
+            here(&fleet.log),
+            seen(&fleet.log, id).map(|(writes, _)| writes),
+        )
+    };
+    let at_death = told();
     let closed = recorder.closed_at();
     recorder.assert_synced_through(closed.expect("the close lands before death is told"));
     assert_eq!(failures, [] as [String; 0]);
@@ -151,5 +146,5 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     assert!(fleet.log.all_names_free());
     assert!(fleet.log.named(handle.name()).is_err());
     assert!(fleet.log.name(handle.name()).is_ok());
-    assert!(rx.drain_pending().is_empty(), "nothing follows the death");
+    assert_eq!(told(), at_death, "nothing follows the death");
 }

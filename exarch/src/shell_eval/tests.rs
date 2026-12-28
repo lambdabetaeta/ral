@@ -2,6 +2,7 @@
 
 use super::surface::SurfaceApplier;
 use super::*;
+use crate::agent::testkit::{here, records_after};
 use crate::bus::{Emitter, FleetBus, Run};
 use crate::card::{Change, Row, Tag};
 use crate::record::{AgentId, Decision, Record, Started, ViewEvent};
@@ -611,10 +612,10 @@ fn shared_project_skills_are_listed_and_loaded_from_a_subdirectory() {
     );
 }
 
-fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
+fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
     let dir = ral_core::own::OwnDir::for_test("surface-feed").unwrap();
     let root = SessionScope::default();
-    let (publisher, feed) = FleetBus::session();
+    let (publisher, _feed) = FleetBus::session();
     let started = Started {
         name: "surface".into(),
         selected: crate::record::ModelSelection::for_test("surface"),
@@ -634,16 +635,17 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
     recorder
         .attach_for_test("surface", None, &root.child())
         .unwrap();
-    observe(recorder, &feed)
+    observe(recorder)
 }
 
 /// The records a run that must succeed leaves, by the whole path from core's
 /// surface to the row.
 fn surfaced(engine: &IdentityTransport, cmd: &str) -> Vec<Record> {
-    with_surface_feed(|recorder, feed| {
+    with_recorder(|recorder| {
+        let since = here(recorder.run());
         let result = run_shell_direct(engine, cmd, 30, &recorder);
         assert_eq!(result.exit, 0, "{cmd}: {}", stderr(&result));
-        crate::bus::drain_records(feed.rx())
+        records_after(recorder.run(), since)
     })
 }
 
@@ -818,8 +820,9 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
     let (_dir, root) = tree(&[("lib.ral", "let answer = 42\n")]);
     let path = shown(root.join("lib.ral"));
     let engine = under(reading_all_but(&root));
-    with_surface_feed(|recorder, feed| {
-        let mut applier = SurfaceApplier::new(recorder);
+    with_recorder(|recorder| {
+        let since = here(recorder.run());
+        let mut applier = SurfaceApplier::new(recorder.clone());
         let source = format!("let never_bound = 1\nuse '{path}'");
         let within = SessionScope::default().child();
         let Ok(Report::Static {
@@ -846,7 +849,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
         assert_eq!(check.fields.get("path"), Some(&path));
         report::record_trail(&trail, &mut applier);
-        let recorded = observations(&crate::bus::drain_records(feed.rx()));
+        let recorded = observations(&records_after(recorder.run(), since));
         assert_eq!(recorded, [event.what]);
         assert!(report::rejection(&rendered).contains("no command ran"));
         assert!(!bound(&engine, "never_bound"));

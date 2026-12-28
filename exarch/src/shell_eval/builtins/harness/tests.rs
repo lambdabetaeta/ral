@@ -1,8 +1,8 @@
 use crate::agent::testkit::{
-    close_exchange, observe, ral_call, schedules, scripted, set_provider, single_input,
+    close_exchange, ral_call, schedules, scripted, set_provider, single_input,
 };
 use crate::agent::{Agent, roster};
-use crate::bus::{FleetBus, FollowUp, PostDetail};
+use crate::bus::{FollowUp, PostDetail};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Post, Sender, Status};
 use ral_core::data::FOValue;
@@ -12,9 +12,8 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn trunk() -> (FleetBus, Agent) {
-    let session = Agent::for_test("system").unwrap();
-    (observe(&session), session)
+fn trunk() -> Agent {
+    Agent::for_test("system").unwrap()
 }
 
 fn eval(session: &mut Agent, source: &str) -> String {
@@ -80,7 +79,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
 /// names.
 #[test]
 fn the_context_helps_own_examples_decode() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     for round in 0..36 {
         close_exchange(&mut session, &format!("prompt {round}"), "noted");
     }
@@ -113,7 +112,7 @@ fn the_context_helps_own_examples_decode() {
 /// A script receives an integer where the help promises `Int`.
 #[test]
 fn the_contexts_numbers_are_integers() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     close_exchange(&mut session, "prompt", "noted");
     let sum = ok(
         &mut session,
@@ -129,7 +128,7 @@ fn the_contexts_numbers_are_integers() {
 /// A malformed request is refused at its call site and starts or books nothing.
 #[test]
 fn a_malformed_request_is_refused_where_it_is_written() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     for (source, names) in [
         (
             "exarch-agents `start [prompt: 'hi', name: 't', type: `amnemon, grnat: `confined, model: `inherit]",
@@ -172,7 +171,7 @@ fn a_malformed_request_is_refused_where_it_is_written() {
 
 #[test]
 fn a_structured_reply_reaches_the_parent_through_its_notice_and_read() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     let item = report_of(
         &mut session,
         "finder",
@@ -195,7 +194,7 @@ fn a_structured_reply_reaches_the_parent_through_its_notice_and_read() {
 
 #[test]
 fn a_booked_wakeup_is_tabled_then_posted() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     let table = ok(
         &mut session,
         "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: 'wake']",
@@ -224,7 +223,7 @@ fn a_booked_wakeup_is_tabled_then_posted() {
 /// what its parent did.
 #[test]
 fn a_helper_reads_its_own_pins_and_not_its_parents() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     ok(&mut session, r#"exarch-tasks `add "parent task""#);
     report_of(
         &mut session,
@@ -242,7 +241,7 @@ fn a_helper_reads_its_own_pins_and_not_its_parents() {
 
 #[test]
 fn the_task_kit_keeps_every_field_until_it_is_cleared() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     for source in [
         r#"let f = { exarch-tasks `add "fix the parser" }; !{f}"#,
         r#"exarch-tasks `add "write docs""#,
@@ -273,7 +272,7 @@ fn the_task_kit_keeps_every_field_until_it_is_cleared() {
 
 #[test]
 fn clearing_tasks_leaves_a_card_the_kit_does_not_know() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     ok(
         &mut session,
         "exarch-pins `set [key: 'tasks', body: `card ['mine']]",
@@ -285,7 +284,7 @@ fn clearing_tasks_leaves_a_card_the_kit_does_not_know() {
 
 #[test]
 fn the_goal_is_a_pin_until_it_is_cleared() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     ok(&mut session, "exarch-goal `set 'ship it'");
     let read = ok(&mut session, "exarch-pins `read 'goal'");
     assert_shows(&read, &["`some", "ship it"]);
@@ -296,7 +295,7 @@ fn the_goal_is_a_pin_until_it_is_cleared() {
 
 #[test]
 fn a_foreign_card_under_tasks_fails_the_kit_didactically() {
-    let (_feed, mut session) = trunk();
+    let mut session = trunk();
     ok(
         &mut session,
         r#"exarch-pins `set [key: "tasks", body: `card [`text [spans: [[text: "not task shaped"]]]]]"#,

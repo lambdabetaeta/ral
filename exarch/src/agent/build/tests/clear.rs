@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::nudge::Facts;
 use crate::bus::UserAction;
-use crate::bus::{AgentAddress, Command, ContextRewrite, FollowUp, Next, OfferedItem, Signal};
+use crate::bus::{AgentAddress, Command, ContextRewrite, FollowUp, Next, OfferedItem, run_commits};
 use crate::card::testkit::card_value;
 use crate::record::{Commit, Control, PostId, Sender, Status, Transcript, ViewEvent, Voice};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -118,15 +118,6 @@ fn drive_clear(
     }
 }
 
-fn single_commit(event: Signal, id: AgentId) -> Commit {
-    let Signal::Commit(slices) = event else {
-        panic!("expected a single-agent commit");
-    };
-    assert!(slices.rest.is_empty());
-    assert_eq!(slices.first.agent(), id);
-    slices.first
-}
-
 #[test]
 fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input() {
     let mut parent = Agent::for_test("system").unwrap();
@@ -200,8 +191,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     use ral_core::shell::runtime::{Done, DoneEvent, Observation, Observed, WorkerId};
 
     let mut agent = Agent::for_test("system").unwrap();
-    let feed = observe(&agent);
-    drop(feed.rx().drain_pending());
+    let since = here(&agent.fleet.log);
     let before = agent.emitter().sync_count();
     let read = Observed::Read(Read {
         path: "a.rs".into(),
@@ -230,7 +220,8 @@ fn worker_delivery_groups_visible_records_without_syncing() {
             card(b"after").encode(),
         ])
         .unwrap();
-    let line = single_commit(feed.rx().try_recv_past_log().unwrap(), agent.id());
+    let line = only_commit(&agent.fleet.log, since);
+    assert_eq!(line.agent(), agent.id());
     assert!(matches!(line.values().as_slice(), [
         Record::Control(Control::Posted(post)),
         Record::Display(ViewEvent::Card { card: first }),
@@ -238,7 +229,6 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         Record::Display(ViewEvent::Card { card: last }),
     ] if post.sender == Sender::Surface && bytes(first) == b"before" && bytes(last) == b"after"
         && Observation::decode(value).is_ok_and(|recorded| recorded == read)));
-    assert!(feed.rx().try_recv_past_log().is_err(), "one line");
     assert_eq!(agent.emitter().sync_count(), before);
     assert!(
         matches!(agent.mailbox.drain().front(), Some(OfferedItem::Input { extra: Some(PostDetail::Done(event)), .. })
@@ -265,9 +255,8 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let queued = address.queued_posts();
         let old = crate::agent::engine::deferred_sink(&address, agent.generation());
         let next = crate::agent::engine::deferred_sink(&address, agent.generation() + 1);
-        let feed = observe(&agent);
-        let rx = feed.rx();
-        drop(rx.drain_pending());
+        let run = agent.fleet.log.clone();
+        let since = here(&run);
         let recorder = agent.emitter();
         let before = recorder.sync_count();
 
@@ -277,9 +266,11 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             queued,
             "future generation is refused"
         );
-        assert!(rx.try_recv_past_log().is_err());
+        assert_eq!(here(&run), since);
         old.deliver(vec![card_value(vec![])]).unwrap();
-        let delivery = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
+        let delivery = only_commit(&run, since);
+        assert_eq!(delivery.agent(), agent.id());
+        let delivered = here(&run);
         let line = delivery.values();
         assert!(matches!(
             line.as_slice(),
@@ -322,7 +313,11 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 assert_eq!(successor, crate::agent::Successor::Here);
             }
         }
-        let cut = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
+        let commits = run_commits(&run, Some(delivered));
+        let [cut, fresh] = commits.as_slice() else {
+            panic!("{fence:?} writes its fence line, then the fresh delivery: {commits:?}");
+        };
+        assert_eq!([cut.agent(), fresh.agent()], [agent.id(); 2]);
         let line = cut.values();
         let ((
             Fence::Clear,
@@ -354,7 +349,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         };
         assert!(posts.iter().copied().eq([posted]));
         assert_eq!(cut.number(), delivery.number() + 1);
-        let fresh = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
+        let written = here(&run);
         let line = fresh.values();
         assert!(matches!(
             line.as_slice(),
@@ -369,12 +364,13 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         old.deliver(vec![card_value(vec![])]).unwrap();
         assert_eq!(
             agent.address().queued_posts(),
-            [human, PostId::of(&fresh)],
+            [human, PostId::of(fresh)],
             "the fresh post survives the swap"
         );
         assert_eq!(agent.emitter().sync_count(), before + 1);
-        assert!(
-            rx.try_recv_past_log().is_err(),
+        assert_eq!(
+            here(&run),
+            written,
             "a stale delivery appends and syncs nothing"
         );
     }

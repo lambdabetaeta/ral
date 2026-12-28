@@ -284,6 +284,14 @@ impl LiveStates {
         states
     }
 
+    /// How often `agent` was written, and what it does now.
+    #[cfg(test)]
+    pub(crate) fn seen(&self, agent: AgentId) -> Option<(u64, Vitals)> {
+        self.0
+            .get(&agent)
+            .map(|live| (live.rev, live.vitals.clone()))
+    }
+
     /// The bytes of unfinished text held.
     #[cfg(test)]
     pub(crate) fn kept(&self) -> usize {

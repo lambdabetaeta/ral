@@ -1,7 +1,7 @@
 //! The pins family, and the surfaces it records beside.
 
 use super::*;
-use crate::agent::testkit;
+use crate::agent::testkit::{self, here, records_after};
 use crate::record::Control;
 
 fn pin_card(text: &str) -> Card {
@@ -102,7 +102,7 @@ fn live_surfaces_record_their_log_twins() {
     };
 
     with_enquiries(|d, _agent| {
-        let feed = d.fleet.take_feed().expect("the fleet's one feed");
+        let since = here(&d.fleet.log);
         let read = Observed::Read(ral_core::fact::Read {
             path: "a.rs".into(),
         });
@@ -136,18 +136,7 @@ fn live_surfaces_record_their_log_twins() {
         d.ask(pin_set_req("tasks", "hi")).unwrap();
         d.ask(pin_clear_req("tasks")).unwrap();
 
-        let mut facts = Vec::new();
-        for signal in feed.rx().drain_pending() {
-            match signal {
-                Signal::Commit(commits) => facts.extend(
-                    commits
-                        .into_iter()
-                        .flat_map(crate::record::Commit::into_records)
-                        .map(crate::record::Recorded::into_value),
-                ),
-                Signal::Transient(..) | Signal::Born(..) | Signal::Log(_) => {}
-            }
-        }
+        let facts = records_after(&d.fleet.log, since);
         assert!(
             matches!(facts.as_slice(), [
                 Record::Display(ViewEvent::Observation { deferred: false, .. }),

@@ -3,6 +3,8 @@
 #[cfg(test)]
 use super::emitter::Emitter;
 use super::live::Live;
+#[cfg(test)]
+use super::live::Vitals;
 use super::live_agent::{LiveAgent, View};
 use super::mailbox::{AgentAddress, AgentIdentity, PostDetail};
 use super::name::NameEntry;
@@ -85,6 +87,8 @@ pub(crate) struct AgentUpdate {
     pub(crate) recallable: Vec<String>,
     pub(crate) pins: Pins,
     pub(crate) selected: ModelSelection,
+    /// As [`super::live::LiveStates::seen`].
+    pub(crate) seen: Option<(u64, Vitals)>,
 }
 
 impl State {
@@ -372,6 +376,7 @@ impl Guard<'_> {
                 recallable,
                 pins: control.pins().clone(),
                 selected: control.model().selected().clone(),
+                seen: self.run.live().look(|state| state.agents.seen(id)),
             };
             (id, said)
         });

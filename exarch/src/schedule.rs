@@ -669,16 +669,16 @@ mod tests {
     use crate::bus::UserAction;
 
     use crate::agent::testkit::{
-        drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
+        drain_one, here, host, ral_call, rows, scripted, set_provider, take_job, take_task, trunk,
+        until_lines,
     };
     use crate::bus::{
-        AgentIdentity, AgentLog, AgentMailbox, Command, ContextRewrite, Next, PostDetail,
-        ReportsTo, Signal,
+        AgentIdentity, AgentLog, AgentMailbox, Command, ContextRewrite, Next, PostDetail, ReportsTo,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
-        AgentId, AgentState, Cause, Commit, Control, Forensic, JobId, Post, Record, SeedKind,
-        Sender, Status, Transcript, Transient, Voice,
+        AgentId, AgentState, Cause, Commit, Control, Cursor, Forensic, JobId, Post, Record,
+        SeedKind, Sender, Status, Transcript, Transient, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;
@@ -1037,33 +1037,17 @@ mod tests {
         take_wakeup(&mut mailbox);
     }
 
-    fn job_records(host: &crate::host::Host) -> Vec<Record> {
-        let mut records = Vec::new();
-        loop {
-            match host
-                .feed()
-                .recv_timeout(SYNC_TIMEOUT)
-                .expect("the job must settle")
-            {
-                Signal::Commit(line) => {
-                    records.extend(
-                        line.into_iter()
-                            .flat_map(Commit::into_records)
-                            .map(crate::record::Recorded::into_value),
-                    );
-                    if records
-                        .iter()
-                        .any(|row| matches!(row, Record::Control(Control::JobSettled { .. })))
-                    {
-                        return records;
-                    }
-                }
-                Signal::Transient(_, Transient::Died { .. } | Transient::Fault { .. }) => {
-                    panic!("the root must stay live until its job settles");
-                }
-                _ => {}
-            }
-        }
+    /// What the root records past `since`, until a job of its settles.
+    fn job_records(host: &crate::host::Host, since: Cursor) -> Vec<Record> {
+        let settled = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
+        let root = AgentId::new(0);
+        let log = &host.fleet().log;
+        rows(until_lines(log, since, |commits, agents| {
+            let stands = agents.death(root).is_none()
+                && agents.seen(root).is_none_or(|(_, v)| v.fault.is_none());
+            assert!(stands, "the root must stay live until its job settles");
+            rows(commits.to_vec()).iter().any(settled)
+        }))
     }
 
     fn settled_job(records: &[Record]) -> JobId {
@@ -1097,7 +1081,8 @@ mod tests {
         set_provider(&mut agent, scripted("test-model", script));
         let address = agent.address().clone();
         let host = host(agent);
-        let records = job_records(&host);
+        let since = host.fleet().log.live().look(|state| state.begun);
+        let records = job_records(&host, since);
         assert!(records.iter().any(|record| matches!(record,
             Record::Transcript(Transcript::UserPrompt { voice: Voice::Wakeup, text, .. })
                 if text.contains("wake for now")
@@ -1111,47 +1096,36 @@ mod tests {
     }
 
     fn wait_for_scheduled_rest(host: &crate::host::Host) -> JobId {
-        let mut first_job = None;
-        loop {
-            match host
-                .feed()
-                .recv_timeout(SYNC_TIMEOUT)
-                .expect("the agent must wait for its schedule")
-            {
-                Signal::Commit(line) => {
-                    for recorded in line.iter().flat_map(crate::record::Commit::records) {
-                        match recorded.value() {
-                            Record::Control(Control::JobOpened) => {
-                                assert!(
-                                    first_job
-                                        .replace(JobId::from(recorded.locus().seq().commit()))
-                                        .is_none()
-                                );
-                            }
-                            Record::Forensic(Forensic::Error { .. } | Forensic::Nudge { .. }) => {
-                                panic!("an armed schedule must not produce errors or nudges");
-                            }
-                            Record::Control(
-                                Control::JobSettled { .. } | Control::Status { .. },
-                            ) => {
-                                panic!("an armed schedule must keep the returning job open");
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Signal::Transient(_, Transient::State(AgentState::Ready))
-                    if first_job.is_some() =>
-                {
-                    break;
-                }
-                Signal::Transient(_, Transient::Died { .. } | Transient::Fault { .. }) => {
-                    panic!("the scheduled root must stay live")
-                }
-                _ => {}
-            }
-        }
-        first_job.expect("the human prompt opened a job")
+        let root = AgentId::new(0);
+        let log = &host.fleet().log;
+        let since = log.live().look(|state| state.begun);
+        let answered =
+            |r: &Record| matches!(r, Record::Transcript(Transcript::AssistantMessage { .. }));
+        let commits = until_lines(log, since, |commits, agents| {
+            let records = rows(commits.to_vec());
+            assert!(
+                !records.iter().any(|record| matches!(
+                    record,
+                    Record::Forensic(Forensic::Error { .. } | Forensic::Nudge { .. })
+                        | Record::Control(Control::JobSettled { .. } | Control::Status { .. })
+                )),
+                "an armed schedule keeps the job open, without errors or nudges"
+            );
+            let (_, vitals) = agents.seen(root).expect("a born root");
+            assert!(
+                agents.death(root).is_none() && vitals.fault.is_none(),
+                "the scheduled root must stay live"
+            );
+            records.iter().any(answered) && vitals.state == AgentState::Ready
+        });
+        let opened: Vec<_> = (commits.iter())
+            .flat_map(Commit::records)
+            .filter(|r| matches!(r.value(), Record::Control(Control::JobOpened)))
+            .collect();
+        let [opened] = opened.as_slice() else {
+            panic!("the human prompt opened one job: {opened:?}");
+        };
+        JobId::from(opened.locus().seq().commit())
     }
 
     #[test]
@@ -1190,13 +1164,14 @@ mod tests {
             })
             .unwrap();
         // A due timer would race the rest; the human's post is the next input.
+        let since = here(&host.fleet().log);
         host.fleet()
             .log
             .address(host.children()[0])
             .unwrap()
             .say("reply now")
             .unwrap();
-        let records = job_records(&host);
+        let records = job_records(&host, since);
         assert!(
             !records
                 .iter()
@@ -1215,10 +1190,11 @@ mod tests {
                 .unwrap(),
             2
         );
+        let since = here(&host.fleet().log);
         address
             .stage_for_test(SeedKind::Prompt, "fresh prompt".into())
             .unwrap();
-        let fresh = job_records(&host);
+        let fresh = job_records(&host, since);
         assert_ne!(settled_job(&fresh), first_job);
         assert!(fresh.iter().any(|record| matches!(record,
             Record::Control(Control::Status { status: Status::Replied(value) })

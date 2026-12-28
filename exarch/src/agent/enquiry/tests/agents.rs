@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::gauge::Gauges;
 use crate::agent::nursery::{ChildThread, Nursery};
-use crate::agent::testkit::{helper_of, replying, take_job, take_task, torn_down};
+use crate::agent::testkit::{helper_of, replying, seen, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
 use std::collections::BTreeMap;
@@ -128,7 +128,6 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
     const WAIT: Duration = Duration::from_secs(5);
     for cut in [false, true] {
         with_spawnable_enquiries(3, |enquiries, fleet, mailbox| {
-            let feed = fleet.take_feed().unwrap();
             let actor = mailbox.address().clone();
             let (syncing, at_sync) = mpsc::channel();
             let (sealed, at_seal) = mpsc::channel();
@@ -192,13 +191,9 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
             }
             assert!(offered.front().is_none(), "no duplicate Join or report");
             assert_eq!(enquiries.body.nursery.join(id), [] as [String; 0]);
-            let events = feed.rx().drain_pending();
-            assert!(
-                !events
-                    .iter()
-                    .any(|event| matches!(event, Signal::Born(born, _) if *born == id))
-            );
-            assert_eq!(events.iter().filter(|event| matches!(event, Signal::Transient(dead, Transient::Died { .. }) if *dead == id)).count(), 1);
+            let (writes, vitals) = seen(&fleet.log, id).expect("its death is told");
+            assert!(vitals.gone.is_some());
+            assert_eq!(writes, 1, "one death, and no birth before it");
             assert!(
                 !agent_records(&fleet.log.emitter(id))
                     .iter()

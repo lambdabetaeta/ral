@@ -3,7 +3,7 @@ use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::AgentAddress;
-use crate::bus::{AgentLog, AgentMailbox, FollowUp, Next, Signal, commits};
+use crate::bus::{AgentLog, AgentMailbox, FollowUp, Next, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{Add, Message, Name, Pin, Selection, Spec, Start};
@@ -13,7 +13,7 @@ use crate::provider::{
 };
 use crate::record::Status;
 use crate::record::{Cause, Memory, SeedKind, Voice};
-use crate::record::{Line, Record, Transient, ViewEvent};
+use crate::record::{Line, Record, ViewEvent};
 use crate::record::{Post, Sender};
 use crate::schedule::{RequestedTrigger, parse_duration};
 use ral_core::data::datum::tag;

@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::arrival::join;
 use crate::agent::nursery::ChildThread;
-use crate::bus::PostDetail;
+use crate::bus::{PostDetail, run_commits};
 use crate::record::Post;
 use crate::record::{PostId, RECORD, Sender};
 use ral_core::process::CancelCause;
@@ -53,7 +53,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let mut parent = trunk(false);
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[1]", "$[2]"]));
-    let feed = observe(&parent);
+    let since = here(&parent.fleet.log);
     let handle = launch_child(&mut parent, helper, None);
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
     assert_eq!(next_child(&mut parent), replied(1));
@@ -63,17 +63,14 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
     handle.as_owner().close(Cause::Ended, None).unwrap();
     assert_eq!(parent.body.nursery.join(handle.id()), [] as [String; 0]);
-    let signals = feed.rx().drain_pending();
-    let marks = signals.iter().filter_map(|signal| match signal {
-        Signal::Commit(commits) => {
-            let mut rows = commits.iter().flat_map(|commit| commit.values());
-            let prompt = |r| matches!(r, &Record::Transcript(Transcript::UserPrompt { .. }));
-            let settled = |r| matches!(r, &Record::Control(Control::JobSettled { .. }));
-            rows.find_map(|r| {
-                (prompt(r).then_some("prompt")).or_else(|| settled(r).then_some("settled"))
-            })
-        }
-        _ => None,
+    let commits = run_commits(&parent.fleet.log, Some(since));
+    let marks = commits.iter().filter_map(|commit| {
+        let mut rows = commit.values().into_iter();
+        let prompt = |r| matches!(r, &Record::Transcript(Transcript::UserPrompt { .. }));
+        let settled = |r| matches!(r, &Record::Control(Control::JobSettled { .. }));
+        rows.find_map(|r| {
+            (prompt(r).then_some("prompt")).or_else(|| settled(r).then_some("settled"))
+        })
     });
     assert!(marks.eq(["prompt", "settled", "prompt", "settled"]));
 }
@@ -134,7 +131,6 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     .unwrap();
     dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = parent.fresh_child_named("helper").unwrap();
-    let feed = observe(&parent);
     let ran = child.ral(
         &SessionScope::default().child(),
         "let h = spawn \"held\" { test-uncertified-helper-worker }",
@@ -150,11 +146,10 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("ended without certified engine teardown"));
     assert_eq!(parent.run_dir().read(RECORD).unwrap(), prefix);
-    let signals = feed.rx().drain_pending();
-    assert!(signals.iter().any(|s| matches!(s, Signal::Transient(id, Transient::Died { reason: Cause::Ended, failures: reported }) if *id == handle.id() && *reported == failures)));
-    assert!(!signals.iter().any(
-        |s| matches!(s, Signal::Transient(id, Transient::Fault { .. }) if *id == handle.id())
-    ));
+    let died = until_died(&parent.fleet.log, handle.id());
+    assert_eq!(died, (Cause::Ended, failures));
+    let (_, vitals) = seen(&parent.fleet.log, handle.id()).expect("its death is told");
+    assert_eq!(vitals.fault, None);
     worker.release();
     poll_until(|| {
         entries
@@ -191,12 +186,12 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     );
     let post = PostId::of(&projected);
     assert_eq!(parent.address().queued_posts(), [post]);
-    let feed = observe(&parent);
+    let since = here(&parent.fleet.log);
     assert!(
         parent.take_exchange().is_some(),
         "joined helper's report remains admissible"
     );
-    assert!(records_for(feed.rx(), parent.id()).iter().any(|r| matches!(
+    assert!(records_since(&parent, since).iter().any(|r| matches!(
         r,
         Record::Display(ViewEvent::SubagentDone {
             outcome: Status::Failed(Cause::Ended),

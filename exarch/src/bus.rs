@@ -36,7 +36,7 @@ pub use sink::Sink;
 
 pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]
-pub(crate) use emitter::{commits, commits_after};
+pub(crate) use emitter::{commits, commits_after, run_commits};
 pub(crate) use lease::Lease;
 #[cfg(test)]
 pub(crate) use live::LiveStates;

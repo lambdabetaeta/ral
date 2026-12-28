@@ -43,7 +43,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     let [certified, uncertified] =
         ["certified", "uncertified"].map(|id| writing(id, &dir.path().join(id)));
     open_tool_batch(&mut session, vec![certified.clone(), uncertified.clone()]);
-    let feed = observe(&session);
+    let (run, id) = (session.fleet.log.clone(), session.id());
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let sync_then = |name: &'static str, result: std::io::Result<()>| {
@@ -64,6 +64,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     recorder.assert_synced_through(line.expect("the dispatch is committed").number());
     assert_eq!(dir.read("certified").unwrap(), b"dispatched");
 
+    let (written, _) = seen(&run, id).expect("a born agent");
     sync_then(
         "uncertified",
         Err(std::io::Error::other("dispatch sync failed")),
@@ -75,14 +76,9 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         Err(Uncommitted::Unavailable(ref failure)) if failure.to_string().contains("dispatch sync failed")
     ));
     assert!(dir.stat("uncertified").is_none());
-    let evaluating = |signal: &crate::bus::Signal| {
-        matches!(
-            signal,
-            crate::bus::Signal::Transient(_, Transient::State(AgentState::Evaluating))
-        )
-    };
-    let signals = feed.rx().drain_pending();
-    assert_eq!(signals.iter().filter(|s| evaluating(s)).count(), 1);
+    let (writes, vitals) = seen(&run, id).expect("a born agent");
+    assert_eq!(vitals.state, AgentState::Evaluating);
+    assert_eq!(writes, written, "no second shell was told of");
     let context = session.body.log.context();
     assert!(context.pending_calls().eq(["uncertified"]));
     assert!(context.in_flight().is_some(), "the dispatch line survived");

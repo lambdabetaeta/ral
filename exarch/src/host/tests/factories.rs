@@ -1,6 +1,6 @@
 //! One life, led over an engine in this process and over one across a socket.
 
-use super::until_settled;
+use super::{begun, until_settled};
 use crate::agent::testkit::{self, dropped, ral_call, scope_has, scripted, view_text};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, RebindOutcome};
 use crate::app::{EXARCH, RunLock, Scratch};
@@ -123,7 +123,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     .unwrap();
     let root = host.children()[0];
     host.fleet().log.address(root).unwrap().say("look").unwrap();
-    let told = until_settled(&host);
+    let told = until_settled(&host, begun(&host));
     assert!(
         told.iter().any(
             |row| matches!(row, Record::Transcript(Transcript::ToolResult(result))
@@ -206,8 +206,9 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let model = || scripted("test-model", Script::new().then(done()).then(done()));
     let says = |host: &Host, words: &str| {
         let root = host.children()[0];
+        let since = testkit::here(&host.fleet().log);
         host.fleet().log.address(root).unwrap().say(words).unwrap();
-        until_settled(host)
+        until_settled(host, since)
     };
     let names = |folders: &[RecordedFolder]| -> Vec<(String, bool)> {
         let named = |folder: &RecordedFolder| (folder.name.clone(), folder.read_only);
@@ -239,10 +240,8 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     // Only the first agent changes the folders.
     let second = host.fleet().log.address(host.children()[1]).unwrap();
     let _ = testkit::withdraw(&second, Survivors::Stop).unwrap();
-    super::await_signal(&host, |signal| {
-        let refused = matches!(signal, crate::agent_directory::Signal::Commit(commits)
-            if format!("{commits:?}").contains("Ask its first agent"));
-        refused.then_some(())
+    let _ = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+        format!("{commits:?}").contains("Ask its first agent")
     });
     let _ = testkit::withdraw(&root, Survivors::Stop).unwrap();
     let _ = says(&host, "hello again");

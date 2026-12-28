@@ -1,5 +1,6 @@
 use super::*;
-use crate::bus::{Publisher, Run, Signal};
+use crate::agent::testkit;
+use crate::bus::{FleetBus, Run, run_commits};
 use crate::failure::RecordingFailure;
 use crate::provider::ModelSelection;
 use crate::record::context::Context;
@@ -12,37 +13,6 @@ use std::sync::mpsc;
 
 const ROOT: AgentId = AgentId::new(0);
 
-#[derive(Debug)]
-enum Event {
-    Born(AgentId),
-    Commit(Box<NonEmpty<Commit>>),
-    State(AgentId),
-}
-
-/// The run's feed, read back as events.
-struct Capture {
-    publisher: Arc<Publisher>,
-    feed: FleetBus,
-}
-
-impl Capture {
-    fn new() -> Self {
-        let (publisher, feed) = FleetBus::session();
-        Self { publisher, feed }
-    }
-
-    fn drain(&self) -> Vec<Event> {
-        std::iter::from_fn(|| self.feed.rx().try_recv().ok())
-            .filter_map(|signal| match signal {
-                Signal::Born(agent, _) => Some(Event::Born(agent)),
-                Signal::Commit(commits) => Some(Event::Commit(Box::new(commits))),
-                Signal::Transient(agent, _) => Some(Event::State(agent)),
-                Signal::Log(_) => None,
-            })
-            .collect()
-    }
-}
-
 fn head(name: &str) -> Started {
     Started {
         name: name.into(),
@@ -54,18 +24,18 @@ fn head(name: &str) -> Started {
 
 /// A started run, its session scope and its feed.
 pub(in crate::bus) fn started(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>) {
-    let (dir, scope, capture, run, _) = start(name);
-    (dir, scope, capture.feed, run)
+    let (dir, scope, feed, run, _) = start(name);
+    (dir, scope, feed, run)
 }
 
-fn start(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
+fn start(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>, Commit) {
     let dir = OwnDir::for_test(name).unwrap();
     let scope = SessionScope::default();
-    let capture = Capture::new();
+    let (publisher, feed) = FleetBus::session();
     let (run, commit) = Run::start(
         &dir,
         &scope,
-        capture.publisher.clone(),
+        publisher,
         Decision::Start {
             started: head("root"),
             tools: true,
@@ -76,7 +46,12 @@ fn start(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
         },
     )
     .unwrap();
-    (dir, scope, capture, run, commit)
+    (dir, scope, feed, run, commit)
+}
+
+/// How often `agent` was written beside the log, if at all.
+fn writes(run: &Run, agent: AgentId) -> Option<u64> {
+    testkit::seen(run, agent).map(|(writes, _)| writes)
 }
 
 pub(in crate::bus) fn helper(run: &Run) -> (AgentId, Commit) {
@@ -103,7 +78,7 @@ pub(in crate::bus) fn helper(run: &Run) -> (AgentId, Commit) {
 
 #[test]
 fn attachment_is_ordered_with_its_cursor_and_certificate() {
-    let (_dir, scope, capture, run, first) = start("attachment");
+    let (_dir, scope, _feed, run, first) = start("attachment");
     let root = run.emitter(ROOT);
     let home = scope.child();
     let (child, born) = helper(&run);
@@ -113,23 +88,25 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
         child_emit.attach_for_test("helper", Some(ROOT), &child_home),
         Err(Unavailable::Ended)
     ));
-    assert!(capture.drain().is_empty());
+    assert_eq!([writes(&run, ROOT), writes(&run, child)], [None; 2]);
     root.attach_for_test("root", None, &home).unwrap();
-    assert!(matches!(capture.drain().as_slice(), [Event::Born(id)] if *id == ROOT));
+    assert_eq!([writes(&run, ROOT), writes(&run, child)], [Some(1), None]);
     root.assert_synced_through(first.number());
     run.certify(born.number()).unwrap();
     child_emit
         .attach_for_test("helper", Some(ROOT), &child_home)
         .unwrap();
     child_emit.transient(Transient::Boundary);
-    assert!(matches!(capture.drain().as_slice(),
-        [Event::Born(id), Event::State(source)]
-        if *id == child && *source == child));
+    assert_eq!(
+        [writes(&run, ROOT), writes(&run, child)],
+        [Some(1), Some(2)],
+        "born, then its event"
+    );
 }
 
 #[test]
-fn a_line_publishes_once_with_ordered_participants() {
-    let (_dir, scope, capture, run, _) = start("publication");
+fn a_line_is_written_once_with_ordered_participants() {
+    let (_dir, scope, _feed, run, _) = start("publication");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -139,7 +116,7 @@ fn a_line_publishes_once_with_ordered_participants() {
     child_emit
         .attach_for_test("helper", Some(ROOT), &home.child())
         .unwrap();
-    drop(capture.drain());
+    let since = testkit::here(&run);
     let message = Decision::Message {
         actor: child,
         target: ROOT,
@@ -152,22 +129,22 @@ fn a_line_publishes_once_with_ordered_participants() {
         ],
     };
     let line = run.write(message, None).unwrap();
-    let events = capture.drain();
-    let [Event::Commit(slices)] = events.as_slice() else {
-        panic!("one publication: {events:?}");
+    let written = run_commits(&run, Some(since));
+    let [first, second] = written.as_slice() else {
+        panic!("one line of two participants: {written:?}");
     };
-    assert_eq!(slices.first.agent(), child);
-    assert_eq!(slices.rest[0].agent(), ROOT);
+    assert_eq!(first.agent(), child);
+    assert_eq!(second.agent(), ROOT);
     assert_eq!(
         (line.commits[0].number(), line.commits[1].number()),
-        (slices.first.number(), slices.first.number())
+        (first.number(), first.number())
     );
-    assert_eq!(slices.rest[0].records().first.locus().seq().index(), 1);
+    assert_eq!(second.records().first.locus().seq().index(), 1);
 }
 
 #[test]
 fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree() {
-    let (dir, scope, capture, run, head) = start("refusal");
+    let (dir, scope, _feed, run, head) = start("refusal");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -194,12 +171,12 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
         Cause::Recording(RecordingFailure::Refused(_))
     ));
     assert!(run.health().is_ok());
-    assert!(matches!(capture.drain().as_slice(), [Event::Born(..)]));
+    assert_eq!(writes(&run, ROOT), Some(1), "only its birth");
 }
 
 #[test]
 fn a_transcript_needs_its_owners_context_before_writing() {
-    let (dir, _scope, _capture, run, _) = start("context-witness");
+    let (dir, _scope, _feed, run, _) = start("context-witness");
     let root = run.emitter(ROOT);
     let mut context =
         Context::born(ROOT, (*dir).clone(), [], None, None).expect("no row to refuse");
@@ -226,15 +203,16 @@ fn a_transcript_needs_its_owners_context_before_writing() {
 
 #[test]
 fn reopening_uses_the_scanned_handles_and_cursor() {
-    let (dir, scope, capture, run, _) = start("reopen");
+    let (dir, scope, _feed, run, _) = start("reopen");
     let (child, _) = helper(&run);
     let later = run.emitter(child).emit(Forensic::Cancelled).unwrap();
+    let publisher = Arc::clone(run.publisher());
     drop(run);
     let tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let cursor = tree.replay.written();
     let draft = Draft::new(tree.replay, 0);
     let log = draft.install(tree.file).log;
-    let run = Run::new(log, &scope, capture.publisher);
+    let run = Run::new(log, &scope, publisher);
     run.certify(cursor.commit).unwrap();
     let next = run
         .emitter(ROOT)
@@ -247,11 +225,10 @@ fn reopening_uses_the_scanned_handles_and_cursor() {
 
 #[test]
 fn a_close_detaches_but_its_line_still_certifies() {
-    let (_dir, scope, capture, run, _) = start("detach-at-close");
+    let (_dir, scope, _feed, run, _) = start("detach-at-close");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
-    drop(capture.drain());
     let close = Decision::Close {
         target: ROOT,
         closed: Vec::new(),
@@ -264,15 +241,16 @@ fn a_close_detaches_but_its_line_still_certifies() {
     assert!(matches!(root.admit(), Err(Unavailable::Ended)));
     assert!(!run.releasable(ROOT));
     root.transient(Transient::Boundary);
+    assert_eq!(writes(&run, ROOT), Some(1), "a closed agent tells nothing");
     run.certify(close.number()).unwrap();
     assert!(run.releasable(ROOT));
-    assert!(matches!(capture.drain().as_slice(), [Event::Commit(slices)]
-        if slices.first.number() == close.number()));
+    let certified = run.live().look(|state| state.reach.certified);
+    assert_eq!(certified.commit, close.number());
 }
 
 #[test]
 fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary() {
-    let (_dir, _scope, _capture, run, _) = start("flush-append");
+    let (_dir, _scope, _feed, run, _) = start("flush-append");
     let root = run.emitter(ROOT);
     let first = root
         .emit(Forensic::Cancelled)
@@ -313,7 +291,7 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
 
 #[test]
 fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
-    let (_dir, scope, capture, run, head) = start("failed-flush");
+    let (_dir, scope, _feed, run, head) = start("failed-flush");
     let root = run.emitter(ROOT);
     root.before_sync(|| Err(io::Error::other("injected sync failure")));
     let dirty = root.emit(Forensic::Cancelled).unwrap();
@@ -326,12 +304,14 @@ fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
     assert!(Arc::ptr_eq(&first, &again));
     run.certify(head.number()).unwrap();
     assert!(scope.child().is_cancelled());
-    assert!(capture.drain().is_empty());
+    let certified = run.live().look(|state| state.reach.certified);
+    assert_eq!(certified.commit, head.number());
+    assert_eq!(writes(&run, ROOT), None);
 }
 
 #[test]
 fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
-    let (dir, scope, _capture, run, head) = start("partial-append");
+    let (dir, scope, _feed, run, head) = start("partial-append");
     let root = run.emitter(ROOT);
     let notified = run.notifications();
     root.fail_after(3);
@@ -355,18 +335,22 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
 
 #[test]
 fn an_unattached_line_is_announced_and_its_certification_after_it() {
-    let (_dir, _scope, feed, run) = started("bus-reach");
+    let (_dir, _scope, _feed, run) = started("bus-reach");
     let starting = run.written().unwrap();
     let note = Forensic::SystemNote { text: "n".into() };
     let line = run.emitter(ROOT).emit(note).unwrap().locus().seq().commit();
     let written = run.written().unwrap();
     assert_eq!(written.commit, line);
+    let reach = || {
+        run.live()
+            .look(|state| (state.reach.written, state.reach.certified))
+    };
+    assert_eq!(reach(), (written, starting));
     run.certify(line).unwrap();
-    let reaches: Vec<_> = std::iter::from_fn(|| feed.rx().try_recv().ok())
-        .map(|signal| match signal {
-            Signal::Log(reach) => (reach.written, reach.certified),
-            _ => panic!("an unattached agent is shown nothing"),
-        })
-        .collect();
-    assert_eq!(reaches, [(written, starting), (written, written)]);
+    assert_eq!(reach(), (written, written));
+    assert_eq!(
+        writes(&run, ROOT),
+        None,
+        "an unattached agent is shown nothing"
+    );
 }

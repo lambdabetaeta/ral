@@ -7,11 +7,14 @@ use super::*;
 use crate::agent::nursery::ChildThread;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{Command, ContextRead, ContextRewrite, Signal};
+use crate::bus::{Command, ContextRead, ContextRewrite, SentStates};
 use crate::bus::{Declined, UserAction};
 use crate::provider::Usage;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Forensic, Memory, Record, Sender, Survivors, Transcript, Voice};
+use crate::record::{
+    AgentId, Commit, Control, Cursor, Forensic, Memory, Record, Sender, Survivors, Transcript,
+    Voice,
+};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -38,16 +41,21 @@ fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
     assert!(fleet.join_children().is_empty(), "drop consumes every join");
 }
 
-/// The next thing on the feed that `pick` accepts.
-fn await_signal<T>(host: &Host, mut pick: impl FnMut(Signal) -> Option<T>) -> T {
+/// The agents of `host` that have been born.
+fn born(host: &Host) -> Vec<AgentId> {
+    let born =
+        (host.fleet().log.live()).look(|state| state.agents.changed(&mut SentStates::default()));
+    born.into_iter().map(|update| update.agent).collect()
+}
+
+/// The agent born to `host` besides `known`.
+fn await_born(host: &Host, known: &[AgentId]) -> AgentId {
     let deadline = Instant::now() + WAIT;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let signal = host.feed().recv_timeout(left).expect("the awaited signal");
-        if let Some(picked) = pick(signal) {
-            return picked;
-        }
-    }
+    let born = host.fleet().log.live().wait(Some(deadline), |state| {
+        let mut all = state.agents.changed(&mut SentStates::default()).into_iter();
+        all.find_map(|update| (!known.contains(&update.agent)).then_some(update.agent))
+    });
+    born.expect("an agent is born")
 }
 
 /// Ask `root` to take a folder back, and hear what its rebinding said.
@@ -74,6 +82,7 @@ fn with_folder_host(mut launch: TestLaunch) -> (Agent, mpsc::Receiver<RebindOutc
 
 fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
     let main = host.children()[0];
+    let known = born(host);
     host.fleet()
         .log
         .address(main)
@@ -85,10 +94,7 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
             },
         )))
         .unwrap();
-    let child = await_signal(host, |signal| match signal {
-        Signal::Born(id, None) if id != main => Some(id),
-        _ => None,
-    });
+    let child = await_born(host, &known);
     let child = host.fleet().log.address(child).unwrap();
     assert_eq!(child.name(), expected_name);
     child
@@ -114,11 +120,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
             ContextRewrite::Close,
         )))
         .unwrap();
-    await_signal(&host, |signal| {
-        matches!(signal, Signal::Transient(id, crate::record::Transient::Died { .. })
-            if id == first.id())
-        .then_some(())
-    });
+    let _ = testkit::until_died(&fleet.log, first.id());
     assert!(!first.is_live());
     assert_eq!(host.children(), children, "ended children remain adopted");
 
@@ -178,20 +180,23 @@ fn end_preserves_join_failures() {
     assert_eq!(Arc::strong_count(&fleet), 1);
 }
 
-fn until_settled(host: &Host) -> Vec<Record> {
+/// Where the log stood when `host`'s run began.
+fn begun(host: &Host) -> Cursor {
+    host.fleet().log.live().look(|state| state.begun)
+}
+
+/// What the first root recorded past `since`, once a job of its has settled.
+fn until_settled(host: &Host, since: Cursor) -> Vec<Record> {
     let root = host.children()[0];
     let settled = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
-    let mut records = Vec::new();
-    await_signal(host, |signal| {
-        let Signal::Commit(commits) = signal else {
-            return None;
-        };
-        let commits = commits.into_iter().filter(|commit| commit.agent() == root);
-        let rows = commits.flat_map(crate::record::Commit::into_records);
-        records.extend(rows.map(crate::record::Recorded::into_value));
-        records.iter().any(settled).then_some(())
-    });
-    records
+    let mine = |commits: &[Commit]| {
+        let mine = commits.iter().filter(|commit| commit.agent() == root);
+        testkit::rows(mine.cloned().collect())
+    };
+    let log = &host.fleet().log;
+    mine(&testkit::until_lines(log, since, |commits, _| {
+        mine(commits).iter().any(settled)
+    }))
 }
 
 #[cfg(unix)]
@@ -228,25 +233,14 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
     let id = host.children()[0];
     let directory = host.directory();
     host.fleet().log.address(id).unwrap().say("go").unwrap();
-    let deadline = Instant::now() + WAIT;
+    let settled = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
+    let commits = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+        testkit::rows(commits.to_vec()).iter().any(settled)
+    });
     let mut expected = Usage::default();
-    loop {
-        let signal = host
-            .feed()
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("the stopped exchange settles");
-        if let Signal::Commit(commits) = signal {
-            let mut settled = false;
-            for record in commits.iter().flat_map(crate::record::Commit::records) {
-                match record.value() {
-                    Record::Forensic(Forensic::UsageDelta { usage, .. }) => expected += *usage,
-                    Record::Control(Control::JobSettled { .. }) => settled = true,
-                    _ => {}
-                }
-            }
-            if settled {
-                break;
-            }
+    for record in testkit::rows(commits) {
+        if let Record::Forensic(Forensic::UsageDelta { usage, .. }) = record {
+            expected += usage;
         }
     }
     assert_eq!(
@@ -302,7 +296,7 @@ fn a_due_wakeup_opens_a_job_at_rest() {
         )
         .unwrap();
     let host = testkit::host(root);
-    let records = until_settled(&host);
+    let records = until_settled(&host, begun(&host));
     let opened = |r: &&Record| matches!(r, Record::Control(Control::JobOpened));
     assert_eq!(records.iter().filter(opened).count(), 1);
     assert!(records.iter().any(|record| matches!(record,
@@ -361,32 +355,32 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         .address(host.children()[0])
         .expect("a live root");
     let id = root.id();
-    loop {
-        let Signal::Commit(commits) = host.feed().recv_timeout(WAIT).expect("the root clears")
-        else {
-            continue;
-        };
-        if let Some(commit) = commits.iter().find(|commit| {
-            commit.agent() == id
-                && commit
-                    .records()
-                    .iter()
-                    .any(|record| matches!(record.value(), Record::Transcript(Transcript::Cleared)))
-        }) {
-            assert!(commit.records().iter().any(|record| matches!(
-                record.value(),
-                Record::Control(Control::Withdrawn { .. })
-            )));
-            assert_eq!(
-                commits.first.agent(),
-                helper.id(),
-                "descendants close before the epoch owner"
-            );
-            break;
-        }
-    }
+    let cleared = |commit: &&Commit| {
+        let clears = |record: &_| matches!(record, Record::Transcript(Transcript::Cleared));
+        commit.agent() == id && commit.values().into_iter().any(clears)
+    };
+    let commits = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+        commits.iter().any(|commit| cleared(&commit))
+    });
+    let commit = commits.iter().find(cleared).expect("just seen");
+    assert!(
+        commit
+            .records()
+            .iter()
+            .any(|record| matches!(record.value(), Record::Control(Control::Withdrawn { .. })))
+    );
+    let first = commits.iter().find(|c| c.number() == commit.number());
+    assert_eq!(
+        first.map(Commit::agent),
+        Some(helper.id()),
+        "descendants close before the epoch owner"
+    );
+    let since = Cursor {
+        commit: commit.number(),
+        end: commit.bytes().end,
+    };
     assert!(!helper.is_live());
-    let records = until_settled(&host);
+    let records = until_settled(&host, since);
     let prompts: Vec<_> = records
         .iter()
         .filter_map(|record| match record {
@@ -473,11 +467,12 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         .unwrap()
         .say("turn one")
         .unwrap();
-    let first = until_settled(&host);
+    let first = until_settled(&host, begun(&host));
     assert!(first.iter().any(|r| testkit::answers(r, "turn one ok")));
 
     let outcome = rebind(&root_of(&host), &told, Survivors::Spare);
     assert_eq!(outcome, RebindOutcome::Rebound);
+    let since = testkit::here(&host.fleet().log);
     let recipe = host.fleet().launch.recipe();
     assert!(recipe.template.starts_with("rebound-system"));
     assert_eq!(
@@ -491,7 +486,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         .unwrap()
         .say("turn two")
         .unwrap();
-    let second = until_settled(&host);
+    let second = until_settled(&host, since);
     assert!(second.iter().any(|r| testkit::answers(r, "turn two ok")));
     let results: Vec<_> = second
         .iter()
@@ -562,7 +557,7 @@ fn a_finished_worker_does_not_hold_a_rebind() {
     let host = testkit::host(root);
     let root = root_of(&host);
     root.say("start worker").unwrap();
-    let _ = until_settled(&host);
+    let _ = until_settled(&host, begun(&host));
     let outcome = ral_core::test_helper::eventually(WAIT, || {
         let outcome = rebind(&root, &told, Survivors::Spare);
         (!matches!(outcome, RebindOutcome::Busy { .. })).then_some(outcome)
@@ -594,7 +589,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     let host = testkit::host(root);
     let root = root_of(&host);
     root.say("start worker").unwrap();
-    let _ = until_settled(&host);
+    let _ = until_settled(&host, begun(&host));
 
     let busy = rebind(&root, &told, Survivors::Spare);
     assert!(

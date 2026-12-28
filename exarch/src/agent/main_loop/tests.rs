@@ -2,10 +2,10 @@ use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{AgentAddress, Command, ContextRead, Signal};
+use crate::bus::{AgentAddress, Command, ContextRead, commits_after};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Record, Transcript, ViewEvent, Voice};
+use crate::record::{Control, Cursor, Record, Transcript, ViewEvent, Voice};
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -63,18 +63,8 @@ fn count(records: &[Record], wanted: fn(&Record) -> bool) -> usize {
     records.iter().filter(|record| wanted(record)).count()
 }
 
-fn records_for(rx: &crate::bus::BusReceiver, id: crate::record::AgentId) -> Vec<Record> {
-    rx.drain_pending()
-        .into_iter()
-        .filter_map(|signal| match signal {
-            Signal::Commit(commits) => Some(commits),
-            _ => None,
-        })
-        .flatten()
-        .filter(|commit| commit.agent() == id)
-        .flat_map(crate::record::Commit::into_records)
-        .map(crate::record::Recorded::into_value)
-        .collect()
+fn records_since(agent: &Agent, since: Cursor) -> Vec<Record> {
+    rows(commits_after(agent.emitter(), Some(since)))
 }
 
 #[test]
@@ -90,7 +80,6 @@ fn a_writer_failure_cuts_the_run_and_does_not_manufacture_a_report() {
     assert!(!parent.address().is_live());
     assert_eq!(parent.address().queued_posts(), []);
     assert_eq!(helper.run_dir().read(crate::record::RECORD).unwrap(), bytes);
-    let feed = observe(&parent);
     let address = launch_child(&mut parent, helper, None);
     let [fault] = parent
         .body
@@ -98,8 +87,9 @@ fn a_writer_failure_cuts_the_run_and_does_not_manufacture_a_report() {
         .join(address.id())
         .try_into()
         .unwrap_or_else(|failures: Vec<_>| panic!("one writer failure: {failures:?}"));
-    assert!(feed.rx().drain_pending().iter().any(|signal| matches!(signal,
-        Signal::Transient(id, Transient::Died { reason: Cause::Recording(_), failures }) if *id == address.id() && failures == std::slice::from_ref(&fault))));
+    let (reason, failures) = until_died(&parent.fleet.log, address.id());
+    assert!(matches!(reason, Cause::Recording(_)), "{reason:?}");
+    assert_eq!(failures, std::slice::from_ref(&fault));
     assert!(address.inspect(|view| view.report().is_none()).unwrap());
 }
 
@@ -121,21 +111,20 @@ fn ordinary_log_refusal_repairs_and_remains_usable() {
 #[test]
 fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
     let mut agent = Agent::for_test("system").unwrap();
-    let feed = observe(&agent);
-    let rx = feed.rx();
     agent.address().say("initial job").unwrap();
     let _prior = take_job(&mut agent.mailbox).unwrap();
     agent.address().say("old").unwrap();
     agent.address().say("fragment").unwrap();
     let posts = agent.address().queued_posts();
-    drop(rx.drain_pending());
+    let since = here(&agent.fleet.log);
     let before = agent.emitter().sync_count();
     let exchange = agent.take_exchange().unwrap();
     assert_eq!(agent.emitter().sync_count(), before);
-    assert!(matches!(records_for(rx, agent.id()).as_slice(), [
+    assert!(matches!(records_since(&agent, since).as_slice(), [
         Record::Control(Control::Taken { posts: taken }),
         Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, .. }),
     ] if taken.iter().copied().eq(posts) && text == "old\nfragment"));
+    let since = here(&agent.fleet.log);
     let job = agent
         .address()
         .inspect(|view| view.mail().job())
@@ -147,7 +136,7 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(agent.address().queued(), ["fresh"]);
     assert!(
-        !records_for(rx, agent.id())
+        !records_since(&agent, since)
             .iter()
             .any(|record| matches!(record, Record::Forensic(Forensic::TurnStarted { .. })))
     );
@@ -173,14 +162,14 @@ fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
         script.then(Reply::text("prose, no reply"))
     });
     set_provider(&mut helper, scripted("test-model", script));
-    let feed = observe(&helper);
+    let since = here(&helper.fleet.log);
     let exchange = helper.take_exchange().expect("the birth task");
     let outcome = helper.exchange(&exchange);
     assert!(matches!(outcome, AgentOutcome::Failed(Cause::NoReply)));
     settle(&mut helper, outcome);
     let report = helper.address().inspect(|view| view.report().cloned());
     assert_eq!(report.unwrap(), Some(Status::Failed(Cause::NoReply)));
-    let records = records_for(feed.rx(), helper.id());
+    let records = records_since(&helper, since);
     let nudge = |r: &Record| matches!(r, Record::Forensic(Forensic::Nudge { .. }));
     let prompt = |r: &Record| matches!(r, Record::Transcript(Transcript::UserPrompt { .. }));
     assert_eq!(count(&records, nudge), 3);
@@ -200,7 +189,7 @@ fn an_agent_that_runs_nothing_comes_to_rest_and_says_so() {
         Reply::tool_calls(vec![call])
     };
     let mut agent = trunk(false);
-    let feed = observe(&agent);
+    let since = here(&agent.fleet.log);
     let script = Script::new()
         .then(cut())
         .then(unknown())
@@ -211,7 +200,7 @@ fn an_agent_that_runs_nothing_comes_to_rest_and_says_so() {
         .then(cut());
     set_provider(&mut agent, scripted("test-model", script));
     let _ = human_exchange(&mut agent, "write it all");
-    let records = records_for(feed.rx(), agent.id());
+    let records = records_since(&agent, since);
     assert_eq!(
         count(&records, is_nudge),
         3,
@@ -239,7 +228,7 @@ fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     let mut agent = Agent::for_test("system").unwrap();
     let script = Script::new().then(Reply::panicking());
     set_provider(&mut agent, scripted("test-model", script));
-    let feed = observe(&agent);
+    let since = here(&agent.fleet.log);
     let panicked = human_exchange(&mut agent, "crash");
     assert!(
         matches!(&panicked, AgentOutcome::Failed(Cause::Panicked(text)) if text.starts_with(WORKER_PANIC_PREFIX))
@@ -250,13 +239,13 @@ fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     let recovered = human_exchange(&mut agent, "recover");
     assert!(matches!(recovered, AgentOutcome::Replied));
     let told = |r: &Record| matches!(r, Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX));
-    assert_eq!(count(&records_for(feed.rx(), agent.id()), told), 1);
+    assert_eq!(count(&records_since(&agent, since), told), 1);
 }
 
 #[test]
 fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
     let mut agent = trunk(false);
-    let feed = observe(&agent);
+    let since = here(&agent.fleet.log);
     agent.ral(
         &SessionScope::default().child(),
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "ship the reminder"]]]]"#,
@@ -267,16 +256,16 @@ fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
         .then(Reply::text("still working"));
     set_provider(&mut agent, scripted("test-model", script));
     let _ = human_exchange(&mut agent, "continue");
-    assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 1);
+    assert_eq!(count(&records_since(&agent, since), is_nudge), 1);
     let messages = serde_json::to_string(&agent.rendered_messages()).unwrap();
     assert!(messages.contains("There is pinned state: ship the reminder"));
 
     let mut chat = chat_trunk();
-    let feed = observe(&chat);
+    let since = here(&chat.fleet.log);
     let script = Script::new().then(Reply::empty());
     set_provider(&mut chat, scripted("test-model", script));
     let _ = human_exchange(&mut chat, "hello");
-    assert_eq!(count(&records_for(feed.rx(), chat.id()), is_nudge), 0);
+    assert_eq!(count(&records_since(&chat, since), is_nudge), 0);
 }
 
 /// A finished worker brings nobody back, claimed or not.
@@ -294,12 +283,12 @@ fn a_finished_worker_leaves_the_empty_answer_to_be_nudged() {
         (!agent.address().queued_posts().is_empty()).then_some(())
     })
     .unwrap();
-    let feed = observe(&agent);
+    let since = here(&agent.fleet.log);
     let script = Script::new().then(Reply::empty()).then(Reply::text("said"));
     set_provider(&mut agent, scripted("test-model", script));
     let exchange = agent.take_exchange().expect("the completion is taken up");
     let _ = agent.exchange(&exchange);
-    assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 1);
+    assert_eq!(count(&records_since(&agent, since), is_nudge), 1);
 }
 
 /// The words were said, so the exchange is over, whatever became of the link.
@@ -317,7 +306,7 @@ fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
     assert!(!agent.ral(&SessionScope::default().child(), pin, 5).failed);
     let script = Script::new().then(Reply::text("said"));
     set_provider(&mut agent, scripted("test-model", script));
-    let feed = observe(&agent);
+    let since = here(&agent.fleet.log);
     frozen.store(true, Ordering::SeqCst);
     agent.address().say("go on").unwrap();
     let exchange = agent.take_exchange().expect("an input is taken up");
@@ -333,7 +322,7 @@ fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
         over.send(()).unwrap();
     });
     frozen.store(false, Ordering::SeqCst);
-    assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 0);
+    assert_eq!(count(&records_since(&agent, since), is_nudge), 0);
 }
 
 /// Whether its result was claimed is asked of the shell, and told all the same.
@@ -367,21 +356,16 @@ fn a_notice_over_a_silent_link_is_taken_up_without_waiting_for_the_shell() {
 #[test]
 fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
     let mut agent = Agent::for_test("system").unwrap();
-    let feed = observe(&agent);
-    let rx = feed.rx();
-    assert!(matches!(rx.try_recv().unwrap(), Signal::Born(..)));
+    assert!(seen(&agent.fleet.log, agent.id()).is_some());
     let now = jiff::Timestamp::now();
     let mut booking = None;
     for hours in [5, 6] {
         let at = now.checked_add(Duration::from_hours(hours)).unwrap();
+        let since = here(&agent.fleet.log);
         let before = agent.emitter().sync_count();
         agent.resume_at(at, Limit::Allowance).unwrap();
         assert_eq!(agent.emitter().sync_count() - before, 1);
-        let Signal::Commit(commits) = rx.try_recv_past_log().unwrap() else {
-            panic!("one resume booking decision")
-        };
-        assert!(commits.rest.is_empty());
-        let commit = commits.first;
+        let commit = only_commit(&agent.fleet.log, since);
         assert!(matches!(commit.values().as_slice(), [
             Record::Control(Control::Scheduled { label, schedule }), Record::Forensic(Forensic::SystemNote { .. }),
         ] if label == RESUME_LABEL && schedule.origin == ScheduleOrigin::ProviderReset && schedule.next_unix_ms == u64::try_from(at.as_millisecond()).unwrap()));

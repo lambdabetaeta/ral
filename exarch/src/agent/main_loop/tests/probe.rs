@@ -10,8 +10,7 @@ use std::sync::Arc;
 #[test]
 fn an_engine_lost_during_provider_streaming_cancels_nothing() {
     let mut session = trunk(false);
-    let feed = crate::agent::testkit::observe(&session);
-    let rx = feed.rx();
+    let since = here(&session.fleet.log);
     let transport = Arc::clone(session.engine().identity());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -70,7 +69,5 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
         "the post-exchange probe does not replace at rest"
     );
     assert_eq!(session.disconnect_cause(), Some(dropped()));
-    assert!(
-        (crate::bus::drain_records(rx).iter()).any(|r| crate::agent::testkit::answers(r, "done"))
-    );
+    assert!((records_since(&session, since).iter()).any(|r| answers(r, "done")));
 }

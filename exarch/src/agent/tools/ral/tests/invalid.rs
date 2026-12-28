@@ -1,7 +1,7 @@
 //! Malformed calls get an answer without dispatch; writer failures get none.
 
 use super::*;
-use crate::agent::testkit::{open_tool_batch, ral_call};
+use crate::agent::testkit::{here, open_tool_batch, ral_call, records_after};
 use crate::record::{Record, Transcript};
 
 fn owe_call(session: &mut Agent, input: &Value) {
@@ -23,12 +23,10 @@ fn call(session: &mut Agent, input: &Value) -> Result<bool, Uncommitted> {
 fn a_malformed_call_is_recorded_and_answered_without_dispatch() {
     let mut session = Agent::for_test("system").unwrap();
     let input = json!({ "description": "no command" });
-    let feed = crate::agent::testkit::observe(&session);
-    let rx = feed.rx();
     owe_call(&mut session, &input);
-    crate::bus::drain_records(rx);
+    let since = here(&session.fleet.log);
     call(&mut session, &input).unwrap();
-    let records = crate::bus::drain_records(rx);
+    let records = records_after(&session.fleet.log, since);
     assert!(
         matches!(
             records.as_slice(),

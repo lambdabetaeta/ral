@@ -1,8 +1,9 @@
 //! When the host's brief is said.
 
 use super::*;
-use crate::agent::testkit::{human_child, marshalled_child};
+use crate::agent::testkit::{here, human_child, marshalled_child};
 use crate::bus::UserAction;
+use crate::bus::run_commits;
 use crate::bus::{Command, ContextRewrite};
 use crate::record::{FolderChange, Memory, RecordedFolder};
 
@@ -139,16 +140,15 @@ fn it_is_said_again_after_a_clear() {
             ContextRewrite::Close,
         )))
         .unwrap();
-    let feed = observe(&session);
-    drop(feed.rx().drain_pending());
+    // The agent's end must not take the log with it.
+    let fleet = session.fleet.clone();
+    let run = fleet.log.clone();
+    let since = here(&run);
     let joined = crate::agent::spawn::attend_test(session).unwrap().join();
     assert_eq!(joined, [] as [String; 0]);
-    let signals = feed.rx().drain_pending().into_iter();
-    let lines = signals.filter_map(|signal| match signal {
-        Signal::Commit(commits) => Some(commits),
-        Signal::Born(..) | Signal::Log(_) | Signal::Transient(..) => None,
-    });
-    let records = lines.flatten().flat_map(Commit::into_records);
+    let records = run_commits(&run, Some(since))
+        .into_iter()
+        .flat_map(Commit::into_records);
     let again = records.filter(|record| {
         matches!(
             record.value(),

@@ -1,9 +1,8 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Agent, TestLaunch};
-use crate::agent_directory::Signal;
 use crate::bus::UserAction;
-use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after};
+use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after, run_commits};
 use crate::provider::scripted::Script;
 use crate::provider::{
     Account, Choice, Login, Pick, ProviderSource, Tuning, UpstreamList, unrecorded,
@@ -18,9 +17,9 @@ use std::sync::Arc;
 #[test]
 fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let session = Agent::for_test("system").unwrap();
-    let feed = testkit::observe(&session);
-    let rx = feed.rx();
-    assert!(matches!(rx.try_recv().unwrap(), Signal::Born(..)));
+    let (run, id) = (session.fleet.log.clone(), session.id());
+    let born = testkit::seen(&run, id).map(|(writes, _)| writes);
+    assert!(born.is_some());
     let dir = session.run_dir();
     let before = dir.read(RECORD).unwrap();
     let recorder = session.emitter();
@@ -50,7 +49,7 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     );
     assert!(!handle.is_live());
     assert_eq!(dir.read(RECORD).unwrap(), before);
-    assert!(rx.try_recv().is_err());
+    assert_eq!(testkit::seen(&run, id).map(|(writes, _)| writes), born);
 }
 
 fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
@@ -94,29 +93,19 @@ fn clear_and_close_commit_each_take_with_its_effect() {
         )))
         .unwrap();
     let id = handle.id();
-    let _fleet = session.fleet.clone();
+    let fleet = session.fleet.clone();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
-    let feed = testkit::observe(&session);
-    let rx = feed.rx();
-    drop(rx.drain_pending());
+    let since = testkit::here(&fleet.log);
     assert_eq!(
         attend_test(session).unwrap().join(),
         [] as [std::string::String; 0]
     );
-    let signals = rx.drain_pending();
-    let lines: Vec<_> = signals
-        .iter()
-        .filter_map(|signal| match signal {
-            Signal::Commit(slices) => Some(slices),
-            _ => None,
-        })
-        .collect();
-    let [clear_line, close_line] = lines.as_slice() else {
+    let commits = run_commits(&fleet.log, Some(since));
+    let lines: Vec<_> = commits.chunk_by(|a, b| a.number() == b.number()).collect();
+    let [[cleared], [closed]] = lines.as_slice() else {
         panic!("one decision per command, with no terminal line");
     };
-    assert!(clear_line.rest.is_empty() && close_line.rest.is_empty());
-    let (cleared, closed) = (&clear_line.first, &close_line.first);
     assert_eq!((cleared.agent(), closed.agent()), (id, id));
     assert!(
         matches!(cleared.records().first.value(), Record::Control(Control::Taken { posts })
@@ -162,23 +151,19 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
         .unwrap();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
-    let feed = testkit::observe(&session);
-    drop(feed.rx().drain_pending());
+    let fleet = session.fleet.clone();
+    let since = testkit::here(&fleet.log);
     let teardown = attend_test(session).unwrap().join();
     assert_eq!(teardown, [] as [String; 0]);
     assert_eq!(recorder.sync_count() - before, 1, "only the close syncs");
-    let mut signals = feed
-        .rx()
-        .drain_pending()
-        .into_iter()
-        .filter(|signal| matches!(signal, Signal::Commit(_)));
-    let Some(Signal::Commit(take)) = signals.next() else {
-        panic!("the command takes");
+    let commits = run_commits(&fleet.log, Some(since));
+    let [take, close] = commits.as_slice() else {
+        panic!("the command takes, then the close, with no job and no request: {commits:?}");
     };
     let [
         Record::Control(Control::Taken { posts }),
         Record::Display(ViewEvent::Resources { card }),
-    ] = take.first.values()[..]
+    ] = take.values()[..]
     else {
         panic!("the card on the take line: {take:?}");
     };
@@ -187,14 +172,10 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
         panic!("the agent's resource matrix")
     };
     assert!(rows.iter().any(|row| row.label == "workers.running"));
-    let Some(Signal::Commit(close)) = signals.next() else {
-        panic!("the close");
-    };
     assert!(matches!(
-        close.first.values().last(),
+        close.values().last(),
         Some(Record::Control(Control::SessionClosed))
     ));
-    assert!(signals.next().is_none(), "no job, no request");
 }
 
 #[test]

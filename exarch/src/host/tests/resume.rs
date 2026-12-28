@@ -1,6 +1,6 @@
 //! A process-boundary resume through the host's real launch path.
 
-use super::{WAIT, until_settled};
+use super::{WAIT, begun, until_settled};
 use crate::agent::testkit::{self, ral_call};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch};
@@ -111,25 +111,21 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     let [(root, seed)] = staged[..] else {
         panic!("one root must be staged")
     };
-    let crate::agent_directory::Signal::Born(id, parent) = host.feed().recv_timeout(WAIT).unwrap()
-    else {
-        panic!("the first event is the root birth")
-    };
-    assert_eq!(id, root);
     assert_eq!(host.children().len(), 2);
-    assert_eq!(parent, None);
+    for child in host.children() {
+        assert!(testkit::seen(&host.fleet.log, child).is_some(), "born");
+        let address = host.fleet.log.address(child).unwrap();
+        assert!(address.parent().is_none(), "a root");
+    }
+    assert_eq!(host.children()[0], root);
     assert!(host.resumed()[&root].bytes > 0);
     host.fleet
         .log
         .emitter(root)
         .assert_synced_through(seed.get());
-    let crate::agent_directory::Signal::Born(second, _) = host.feed().recv_timeout(WAIT).unwrap()
-    else {
-        panic!("the second root attaches before any owner attends");
-    };
-    assert_eq!(second, host.children()[1]);
+    let second = host.children()[1];
     assert_eq!(host.fleet.log.address(second).unwrap().name(), "agent-1");
-    let live = until_settled(&host);
+    let live = until_settled(&host, begun(&host));
     assert!(live.iter().any(|row| matches!(row, Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
     assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Relay, text, .. }) if text == "Carry on where you left off.")));
     assert!(live.iter().any(|row| testkit::answers(row, "continued")));
@@ -281,7 +277,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     // Launched into the root's nursery, so that the root takes its report.
     let _ = testkit::launch_child(&mut root, child, None);
     let host = testkit::host(root);
-    let _ = until_settled(&host);
+    let _ = until_settled(&host, begun(&host));
     assert_eq!(host.end(), [] as [std::string::String; 0]);
     let before = root_rows(&run);
 
@@ -328,7 +324,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         .unwrap()
         .say("look")
         .unwrap();
-    let records = until_settled(&host);
+    let records = until_settled(&host, begun(&host));
     let result = |wanted: &str| {
         records
             .iter()
@@ -369,7 +365,7 @@ fn resume_child() {
         .unwrap()
         .say("before the kill")
         .unwrap();
-    let _ = until_settled(&host);
+    let _ = until_settled(&host, begun(&host));
     let second = super::open_unnamed(&host, "agent-1");
     // A bar in the idle second root's hand keeps the next prompt pending.
     let _bar = host.fleet().log.bar(second.id());

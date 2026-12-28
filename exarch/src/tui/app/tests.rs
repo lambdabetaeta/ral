@@ -5,7 +5,7 @@ use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_a
 use crate::agent_directory::AgentDirectory;
 use crate::bus::PostDetail;
 use crate::bus::UserAction;
-use crate::bus::{FleetBus, FollowUp, Next, OfferedItem};
+use crate::bus::{FollowUp, Next, OfferedItem};
 use crate::host::Host;
 use crate::provider::Usage;
 use crate::record::{AgentState, Transient};
@@ -31,23 +31,19 @@ pub(in crate::tui) struct Served(pub(in crate::tui) Box<Dial<'static>>);
 
 pub(in crate::tui) fn serve(
     directory: AgentDirectory,
-    feed: FleetBus,
     resumed: BTreeMap<AgentId, Resumed>,
 ) -> Served {
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(resumed);
-        let project = Err("no project in this fixture".into());
-        let save = project;
         let hub = Hub::new(
             directory,
             provider_source,
             run_info,
-            save,
             Arc::new(|_| crate::account_store::StoreErrors::new()),
         );
-        hub.host(feed.rx(), |dial| {
+        hub.host(|dial| {
             for answer in asked {
                 let _ = answer.send(dial());
             }
@@ -110,13 +106,8 @@ pub(in crate::tui) fn app() -> (App, Served, TestAgent) {
 /// a tab too, so the root is focused.
 fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
-    let feed = fleet.take_feed().unwrap();
     let root = test_agent(&fleet, "main", None).unwrap();
-    let served = serve(
-        AgentDirectory::new(fleet.log.clone()),
-        feed,
-        BTreeMap::new(),
-    );
+    let served = serve(AgentDirectory::new(fleet.log.clone()), BTreeMap::new());
     let mut app = open(&served);
     until(&mut app, |app| app.window.lives(root.id()));
     app.tabs.set_focus(root.id());
@@ -125,10 +116,8 @@ fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
 
 /// An app on the run of one directly driven `agent`.
 pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
-    let feed = crate::agent::testkit::observe(agent);
     let served = serve(
         AgentDirectory::new(agent.fleet.log.clone()),
-        feed,
         BTreeMap::new(),
     );
     (open(&served), served)
@@ -136,7 +125,7 @@ pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
 
 pub(in crate::tui) fn app_for_host(host: &mut Host) -> (App, Served) {
     let resumed = host.resumed().clone();
-    let served = serve(host.directory(), host.take_feed(), resumed);
+    let served = serve(host.directory(), resumed);
     (open(&served), served)
 }
 
