@@ -1,4 +1,6 @@
+use super::edit::{builtin_edit_hash, builtin_edit_replace, no_unique_match, window_hashes};
 use super::*;
+use crate::failure::{EditFailure, ExarchFailure, LiteralMiss};
 
 fn dressed_shell() -> Shell {
     let mut runtime = ral_core::test_helper::core_runtime();

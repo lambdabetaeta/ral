@@ -1,6 +1,6 @@
 ---
-generated_at_commit: d2ef25112
-generated_at_date: 2026-12-25
+generated_at_commit: e2b0f3572
+generated_at_date: 2026-12-28
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/picture.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
 
@@ -9,10 +9,10 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
 **exarch's builtins are Rust atoms in `shell_eval/builtins.rs` and harness verbs in `shell_eval/builtins/harness.rs` answered by the enquiry handler; this page names where each family lives.** Core never inspects these entries ([[design/builtins|builtins]]); each verb's type and refusals are its `help` and `explain` text.
 
 - `shell_eval/builtins.rs`: `builtins()` returns the `Builtins` carrying `EXARCH_BUILTINS` and `HARNESS_BUILTINS`. `boot::engine_runtime` installs it on either carrier, `ENGINE_TAG` (`"exarch-agent"`) names its engine definition in `EngineSpec`, and the prompt's builtin index reads the same builtins.
-- Atoms in `builtins.rs`, by family:
+- Atoms in `builtins.rs` and `builtins/edit.rs`, by family:
   - read: `view-text`, `view-hash`, and `exarch-look`, which reads at most one byte past `picture::MOST_BYTES` and enquires `Request::Look`, so that a refusal is an error the script can catch. A file it cannot read is enquired about too, with a few words of why, so the host draws the refused act; the script's error is then the read's own; no worker or pipeline stage may call it.
   - search: `grep-files`, `grep-hidden`, `explore-dir`, `find-files`. Every walk is core's (`Shell::admitted_walk` over `Walk::search`); exarch owns the matching and the ranking, and `next_read` reports an entry the walk could not read on stderr and skips it.
-  - edit: `edit-hash`, `edit-replace`. A witness is `line_hash` refined by `window_hashes`; the algorithm is [[design/hash-addressed-editing|hash-addressed-editing]], the batch rule [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]].
+  - edit, in `builtins/edit.rs`: `edit-hash`, `edit-replace`. A witness is `line_hash` refined by `window_hashes`; the algorithm is [[design/hash-addressed-editing|hash-addressed-editing]], the batch rule [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]].
   - surface: `exarch-surface` is core's `builtin_surface` under exarch's name.
   - skills: `skill-list`, which surfaces nothing, and `skill`, which surfaces `` `skill `` once the body is in hand.
 - Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_rewrite`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
