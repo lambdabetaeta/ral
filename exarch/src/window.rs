@@ -182,8 +182,9 @@ fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: im
     let rest = std::iter::from_fn(|| hear(&mut input).transpose())
         .filter(|next| !matches!(next, Ok(Incoming::Word(ToWindow::Beat {}))));
     for next in std::iter::once(greeting).chain(rest) {
-        let failed = next.is_err();
-        if incoming.send(next).is_err() || failed {
+        // After `Ended` a far link still ends in an error, which is nothing to tell.
+        let last = matches!(next, Err(_) | Ok(Incoming::Word(ToWindow::Ended {})));
+        if incoming.send(next).is_err() || last {
             break;
         }
         notify();
