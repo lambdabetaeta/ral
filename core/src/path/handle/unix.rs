@@ -318,6 +318,10 @@ pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
     )?)
 }
 
+/// What a user namespace shows for every group that it has no name for: a file
+/// that shows it may be in any of them.
+const UNNAMED_GROUP: u32 = 65534;
+
 /// `file` given the owner and permission bits of `old`, and its group where that
 /// is permitted.
 ///
@@ -327,8 +331,8 @@ pub(super) fn copy_permissions(old: &File, file: &File) -> io::Result<()> {
     let (old, new) = (rustix::fs::fstat(old)?, rustix::fs::fstat(file)?);
     // The group first, while the file is surely ours; both before the mode,
     // since a change of either clears the set-id bits.
-    let group_kept =
-        old.st_gid == new.st_gid || chown(file, None, Some(Gid::from_raw(old.st_gid)))?;
+    let group_kept = old.st_gid != UNNAMED_GROUP
+        && (old.st_gid == new.st_gid || chown(file, None, Some(Gid::from_raw(old.st_gid)))?);
     if old.st_uid != new.st_uid && !chown(file, Some(Uid::from_raw(old.st_uid)), None)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
