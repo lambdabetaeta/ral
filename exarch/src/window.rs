@@ -168,8 +168,6 @@ pub struct Window {
     actions: ActionSender,
     greeting: Greeting,
     greeted: Instant,
-    /// The log is certified through this line.
-    certified: u64,
     born: BTreeSet<AgentId>,
     /// The slices of the agents not yet born here: each waits for its birth to
     /// be certified.
@@ -301,7 +299,6 @@ impl Window {
         Self {
             log: WindowLog::new(),
             actions,
-            certified: greeting.certified,
             greeting,
             greeted: Instant::now(),
             born: BTreeSet::new(),
@@ -519,7 +516,7 @@ impl Window {
     }
 
     pub fn certified(&self, line: u64) -> bool {
-        line <= self.certified
+        line <= self.greeting.certified
     }
 
     /// Ask that the log be certified through `line`; [`WindowEvent::Certified`] answers.
@@ -596,9 +593,9 @@ impl Window {
             ToWindow::Ended {} => self.end(Stream::Ended),
             ToWindow::Greeting(greeting) if let Some(away) = &mut self.away => {
                 away.written = Some(greeting.written);
+                self.greeting.certified = greeting.certified;
                 // Its own clock stood still while the machine slept.
                 (self.greeting.now, self.greeted) = (greeting.now, Instant::now());
-                self.certified = greeting.certified;
             }
             ToWindow::Greeting(_) | ToWindow::Refused(_) => {
                 return Err(broken("the exarchate greeted twice"));
@@ -641,7 +638,7 @@ impl Window {
     }
 
     fn certify_to(&mut self, line: u64) {
-        self.certified = line;
+        self.greeting.certified = line;
         self.announce_births();
         self.events.extend(self.actions.certified(line));
         self.events.push_back(WindowEvent::Certified);
@@ -649,7 +646,7 @@ impl Window {
 
     /// Hand out the birth of each held agent whose first line is certified, and all held of it.
     fn announce_births(&mut self) {
-        let certified = self.certified;
+        let certified = self.greeting.certified;
         let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= certified);
         for (agent, slices) in due.collect::<Vec<_>>() {
             let _ = self.born.insert(agent);
@@ -711,11 +708,10 @@ pub(crate) fn transcript(
     let (input, mut out) = dial()?;
     hello(&mut out, Token::mint()?, None);
     let mut input = BufReader::new(input);
-    let _ = greeting(&mut input)?;
+    let mut certified = greeting(&mut input)?.certified;
     send(&mut out, &ToRun::Sync(line))?;
     out.flush()?;
     let mut ledger = Ledger::new();
-    let mut certified = 0;
     while ledger.written().commit < line || certified < line {
         match hear(&mut input)? {
             Some(Incoming::Line(bytes)) if ledger.written().commit < line => {
