@@ -173,17 +173,13 @@ fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() 
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
-/// The verdict on `root`, whose live state first holds a channel fault, while
-/// `interfere` plays the outside world.
-fn verdict_after_fault(
+/// The verdict on `root` while `interfere` plays the outside world.
+fn verdict_on(
     root: Agent,
     interfere: impl FnOnce(AgentAddress) + Send + 'static,
 ) -> Result<(), String> {
-    let id = root.id();
     let seed = stage(&root, "please work");
     let address = root.address().clone();
-    let text = "earlier channel fault".into();
-    root.fleet.log.live().hear(id, Transient::Fault { text });
     let host = testkit::host(root);
     let watchdog = watch(address.clone());
     let outside = std::thread::spawn(move || interfere(address));
@@ -195,26 +191,26 @@ fn verdict_after_fault(
 }
 
 #[test]
-fn the_verdict_is_the_seeds_status_or_the_roots_end_and_never_an_earlier_fault() {
+fn the_verdict_is_the_seeds_status_or_the_roots_end() {
     let refusal = || crate::provider::ProviderError::Api {
         model: "test-model".into(),
         cause: testkit::service_response(400, "request refused"),
     };
     let replies = frontend_root(reply_script("42"), true);
-    assert_eq!(verdict_after_fault(replies, |_| {}), Ok(()));
+    assert_eq!(verdict_on(replies, |_| {}), Ok(()));
     let refused = frontend_root(Script::new().then(Reply::error(refusal())), true);
     assert_eq!(
-        verdict_after_fault(refused, |_| {}),
+        verdict_on(refused, |_| {}),
         Err(refusal().to_cause().describe())
     );
-    let stopped = verdict_after_fault(blocking_root(), |root| {
+    let stopped = verdict_on(blocking_root(), |root| {
         until(|| job(&root).is_some());
         assert_eq!(root.stop(job(&root).unwrap()).unwrap(), Some(Vec::new()));
         until(|| job(&root).is_none());
         assert!(root.is_live(), "a stop does not end the root's life");
     });
     assert_eq!(stopped, Err("the agent was stopped".to_owned()));
-    let ended = verdict_after_fault(blocking_root(), |root| {
+    let ended = verdict_on(blocking_root(), |root| {
         until(|| job(&root).is_some());
         root.run().exit_root(root.id(), Cause::Cancelled);
     });

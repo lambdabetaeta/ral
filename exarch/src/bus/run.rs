@@ -85,8 +85,8 @@ pub(crate) struct AgentUpdate {
     pub(crate) recallable: Vec<String>,
     pub(crate) pins: Pins,
     pub(crate) selected: ModelSelection,
-    /// As [`super::live::LiveStates::seen`].
-    pub(crate) seen: Option<(u64, Vitals)>,
+    /// Once its birth is told.
+    pub(crate) vitals: Option<Vitals>,
 }
 
 impl State {
@@ -358,7 +358,8 @@ impl Guard<'_> {
                 recallable,
                 pins: control.pins().clone(),
                 selected: control.model().selected().clone(),
-                seen: self.run.live().look(|state| state.agents.seen(id)),
+                vitals: (self.run.live)
+                    .look(|state| state.agents.seen(id).map(|(_, vitals)| vitals)),
             };
             (id, said)
         });
@@ -487,8 +488,6 @@ impl Run {
     pub(crate) fn new(log: Log, scope: &SessionScope) -> Arc<Self> {
         let certified = log.written();
         let dir = log.dir().clone();
-        let live = Live::default();
-        live.begin(certified);
         let run = Self {
             state: Mutex::new(State {
                 log,
@@ -506,7 +505,7 @@ impl Run {
             }),
             changed: Condvar::new(),
             failure: FirstFailure::default(),
-            live,
+            live: Live::new(certified),
             root: scope.clone(),
             dir,
             #[cfg(test)]
@@ -658,11 +657,6 @@ impl Run {
         self.live.advance(&[], guard.reach());
         drop(guard);
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reach(&self) -> LogCursors {
-        self.state.lock_ignore_poison().reach()
     }
 
     /// The run log, open for reading.

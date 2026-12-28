@@ -353,7 +353,7 @@ fn steering_context_and_open_take_in_order_between_requests() {
         let number = line.number();
         let told = said.iter().find(|told| told.line == number);
         let agents = &told.expect("each line is told").agents;
-        (agents.get(&hatched.id())).is_some_and(|agent| agent.seen.is_some())
+        (agents.get(&hatched.id())).is_some_and(|agent| agent.vitals.is_some())
     };
     assert!(!born(open) && born(steer3));
 }

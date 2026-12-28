@@ -49,9 +49,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     let failure = recorder.emit(ViewEvent::Thinking { text }).unwrap_err();
     let directory = host.directory();
     let (_, failures) = (directory.live())
-        .wait(Some(Instant::now() + WAIT), |state| {
-            state.agents.death(id).cloned()
-        })
+        .wait(Some(Instant::now() + WAIT), |state| state.agents.death(id))
         .expect("the root died");
     assert!(failures.contains(&failure.to_string()));
     assert!(address.say("no next job").is_err());

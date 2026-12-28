@@ -15,7 +15,6 @@ use crate::record::{
 use crate::shell_eval::user_json;
 use ral_core::{data::FOValue, own::OwnDir};
 use serde_json::value::RawValue;
-use std::collections::BTreeSet;
 use std::io::{self, BufRead as _, BufReader, Write};
 use std::time::Instant;
 
@@ -51,8 +50,6 @@ pub struct Headless<'a> {
     reply: Option<ral_core::data::FOValue>,
     panicked: bool,
     shell_silent: bool,
-    /// Whose fault has been told.
-    faulted: BTreeSet<AgentId>,
     fold: Blocks,
     seed: Seed,
 }
@@ -91,7 +88,6 @@ impl<'a> Headless<'a> {
             reply: None,
             panicked: false,
             shell_silent: false,
-            faulted: BTreeSet::new(),
             fold: Blocks::default(),
             seed: Seed::Pending(seed),
         }
@@ -160,7 +156,7 @@ impl<'a> Headless<'a> {
     /// seed's fate is known.
     fn attend(&mut self, directory: &AgentDirectory) -> Result<(), String> {
         let live = directory.live();
-        let begun = live.look(|state| state.begun.commit);
+        let begun = live.begun().commit;
         let unread = |why: io::Error| format!("the run's log cannot be read: {why}");
         let mut log = BufReader::new(directory.record().map_err(unread)?);
         let (mut ledger, mut sent) = (Ledger::new(), SentStates::default());
@@ -169,8 +165,8 @@ impl<'a> Headless<'a> {
                 .wait(None, |state| {
                     let updates = state.agents.changed(&mut sent);
                     let death = state.agents.death(self.root_id);
-                    (state.reach.written > ledger.written() || !updates.is_empty())
-                        .then(|| (state.reach.written, updates, death.cloned()))
+                    let news = state.reach.written > ledger.written() || !updates.is_empty();
+                    news.then_some((state.reach.written, updates, death))
                 })
                 .expect("a wait without a deadline ends only in a find");
             // Lines first: what streams at this look follows all of them.
@@ -242,7 +238,8 @@ impl<'a> Headless<'a> {
     /// Print what an agent does that no line says.
     fn hear(&mut self, update: LiveUpdate) {
         let (answer, vitals) = (update.answer, update.vitals);
-        if update.agent == self.root_id {
+        // What the root does once the seed's fate is known is of another job.
+        if update.agent == self.root_id && !self.finished() {
             if let Some(mut printed) = self.printed.take() {
                 // What is not kept is of an attempt that broke.
                 if answer.keep < printed.len() {
@@ -262,9 +259,8 @@ impl<'a> Headless<'a> {
                 });
             }
         }
-        if let Some(fault) = vitals.fault
-            && self.faulted.insert(update.agent)
-        {
+        // Told but once, for it comes with its agent's death, the last that is heard of it.
+        if let Some(fault) = vitals.fault {
             self.note(fault);
         }
     }

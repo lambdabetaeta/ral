@@ -60,7 +60,7 @@ pub(super) fn take_front(
                 Ok(client) => {
                     let follow_up = FollowUp::Model(client.selected().clone());
                     if let Some(line) = take(offered, &mut body.log, follow_up, Vec::new())? {
-                        let certified = body.log.emitter().certify();
+                        let certified = fleet.log.certify(line);
                         save_switch(fleet, line, client.selected(), &certified);
                         certified?;
                         body.client = client;

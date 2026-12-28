@@ -150,15 +150,15 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let writer = agent.emitter().clone();
     let run = Arc::clone(address.run());
     let mut failures = agent.end(reason.clone());
-    if let Some(fault) = writer.fault() {
-        reason = fault.cause().clone();
+    let mut fault = None;
+    if let Some(failure) = writer.fault() {
+        reason = failure.cause().clone();
         if !matches!(reason, Cause::Ended | Cause::Cancelled) {
-            let text = fault.to_string();
-            run.live()
-                .hear(address.id(), Transient::Fault { text: text.clone() });
+            let text = failure.to_string();
             if !failures.contains(&text) {
-                failures.push(text);
+                failures.push(text.clone());
             }
+            fault = Some(text);
         }
     }
     drop(agent);
@@ -166,6 +166,7 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
         address.id(),
         Transient::Died {
             reason,
+            fault,
             failures: failures.clone(),
         },
     );

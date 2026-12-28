@@ -180,7 +180,7 @@ fn end_preserves_join_failures() {
 
 /// Where the log stood when `host`'s run began.
 fn begun(host: &Host) -> Cursor {
-    host.fleet().log.live().look(|state| state.begun)
+    host.fleet().log.live().begun()
 }
 
 /// What the first root recorded past `since`, once a job of its has settled.

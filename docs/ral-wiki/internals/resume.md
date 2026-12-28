@@ -1,5 +1,5 @@
 ---
-verified_at_commit: fb581adaf
+verified_at_commit: faf3e1f9f
 verified_at_date: 2026-12-28
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::head, ProviderSource::account_for]
 ---
@@ -95,7 +95,7 @@ A startup write is uncertain exactly when `record.jsonl` exists afterwards.
 
 - Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, told birth or name reservation. Live and retained helpers sit in their nursery in birth order, so a later namesake shadows an earlier one.
 - Restore armed timers, attach parents first, then release the parked owners children first. A staged seed is lent before timers that have fired and records a human-voiced prompt for real text or a relayed prompt for `--continue`. Imports alone start no exchange; live input, including a later timer event, can start one ([[invariants/restart-is-not-input|restart is not input]]). A stop seen at any check aborts the launch.
-- Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or an unreadable log can end the wait; a nonterminal fault and any helper status cannot.
+- Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or an unreadable log can end the wait; a helper's status or death cannot.
 
 ## Crash evidence
 

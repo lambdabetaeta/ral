@@ -822,6 +822,7 @@ fn a_helpers_failed_teardown_is_news_and_its_panic_alone_is_not() {
     let panic = || Cause::Panicked("boom".into());
     let died = |failures| Transient::Died {
         reason: panic(),
+        fault: None,
         failures,
     };
     live_states.hear(root, died(Vec::new()), 0);

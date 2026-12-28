@@ -19,16 +19,14 @@ pub struct LogCursors {
 }
 
 /// Written by the run, not always under its lock. A leaf: no writer locks under it.
-#[derive(Default)]
 pub(crate) struct Live {
+    begun: Cursor,
     state: Mutex<State>,
     changed: Condvar,
 }
 
 #[derive(Default)]
 pub(crate) struct State {
-    /// Where the log stood when the run began.
-    pub(crate) begun: Cursor,
     pub(crate) reach: LogCursors,
     pub(crate) usage: Usage,
     pub(crate) agents: LiveStates,
@@ -36,17 +34,30 @@ pub(crate) struct State {
 }
 
 impl Live {
+    /// Of a run that begins on a log that stands, certified, at `begun`.
+    pub(super) fn new(begun: Cursor) -> Self {
+        let state = State {
+            reach: LogCursors {
+                written: begun,
+                certified: begun,
+            },
+            ..State::default()
+        };
+        Self {
+            begun,
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Where the log stood when the run began.
+    pub(crate) fn begun(&self) -> Cursor {
+        self.begun
+    }
+
     fn change(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.state.lock_ignore_poison());
         self.changed.notify_all();
-    }
-
-    /// The run begins on a log that stands, certified, at `begun`.
-    pub(super) fn begin(&self, begun: Cursor) {
-        self.change(|state| {
-            state.begun = begun;
-            (state.reach.written, state.reach.certified) = (begun, begun);
-        });
     }
 
     pub(super) fn born(&self, agent: AgentId, root: bool) {
@@ -124,8 +135,8 @@ struct Activity {
     answer: StreamingText,
     thought: StreamingText,
     vitals: Vitals,
-    /// Why its life ended, and what went wrong in that.
-    death: Option<(Cause, Vec<String>)>,
+    /// Why its life ended; [`Vitals::gone`] says what went wrong in that.
+    death: Option<Cause>,
 }
 
 impl Activity {
@@ -145,7 +156,8 @@ struct StreamingText {
 impl StreamingText {
     fn clear(&mut self) {
         if !self.text.is_empty() {
-            self.text.clear();
+            // Its memory too, for the dead are kept.
+            self.text = String::new();
             self.cuts += 1;
         }
     }
@@ -183,9 +195,12 @@ impl LiveStates {
         live
     }
 
-    /// Apply a transient event to the live state. The match is exhaustive, so a new
-    /// kind of event must say what it does here.
+    /// Apply a transient event to the live state; of the dead there is no more to hear.
+    /// The match is exhaustive, so a new kind of event must say what it does here.
     pub(crate) fn hear(&mut self, agent: AgentId, transient: Transient, now: u64) {
+        if (self.0.get(&agent)).is_some_and(|live| live.death.is_some()) {
+            return;
+        }
         match transient {
             Transient::Token(text) => {
                 let live = self.touch(agent, now);
@@ -207,22 +222,24 @@ impl LiveStates {
                 self.touch(agent, now).vitals.silent = silent.then_some(now);
             }
             Transient::Boundary => self.touch(agent, now).cut(),
-            Transient::Died { reason, failures } => {
+            Transient::Died {
+                reason,
+                fault,
+                mut failures,
+            } => {
                 let live = self.touch(agent, now);
                 live.cut();
-                let mut gone = failures.clone();
                 // A root's death is a failure by its reason alone; a helper's is
                 // its parent's affair.
                 if live.root
-                    && gone.is_empty()
+                    && failures.is_empty()
                     && !matches!(reason, Cause::Ended | Cause::Cancelled)
                 {
-                    gone.push(reason.explain());
+                    failures.push(reason.explain());
                 }
-                live.vitals.gone = Some(gone);
-                live.death = Some((reason, failures));
+                (live.vitals.fault, live.vitals.gone) = (fault, Some(failures));
+                live.death = Some(reason);
             }
-            Transient::Fault { text } => self.touch(agent, now).vitals.fault = Some(text),
         }
     }
 
@@ -268,9 +285,10 @@ impl LiveStates {
             .collect()
     }
 
-    /// Why `agent`'s life ended, if it has, with what went wrong in that.
-    pub(crate) fn death(&self, agent: AgentId) -> Option<&(Cause, Vec<String>)> {
-        self.0.get(&agent)?.death.as_ref()
+    /// Why `agent`'s life ended, if it has, and what went wrong in that.
+    pub(crate) fn death(&self, agent: AgentId) -> Option<(Cause, Vec<String>)> {
+        let live = self.0.get(&agent)?;
+        live.death.clone().zip(live.vitals.gone.clone())
     }
 
     /// Return changes since `sent` and advance it.
@@ -289,23 +307,6 @@ impl LiveStates {
             }
         }
         states
-    }
-
-    /// How often `agent` was written, and what it does now.
-    #[cfg(test)]
-    pub(crate) fn seen(&self, agent: AgentId) -> Option<(u64, Vitals)> {
-        self.0
-            .get(&agent)
-            .map(|live| (live.rev, live.vitals.clone()))
-    }
-
-    /// The bytes of unfinished text held.
-    #[cfg(test)]
-    pub(crate) fn kept(&self) -> usize {
-        self.0
-            .values()
-            .map(|live| live.answer.text.len() + live.thought.text.len())
-            .sum()
     }
 }
 

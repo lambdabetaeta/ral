@@ -9,6 +9,23 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(10);
 const AGENT: AgentId = AgentId::new(0);
 
+impl LiveStates {
+    /// How often `agent` was written, and what it does now.
+    pub(crate) fn seen(&self, agent: AgentId) -> Option<(u64, Vitals)> {
+        self.0
+            .get(&agent)
+            .map(|live| (live.rev, live.vitals.clone()))
+    }
+
+    /// The bytes of memory that unfinished text takes.
+    pub(crate) fn kept(&self) -> usize {
+        self.0
+            .values()
+            .map(|live| live.answer.text.capacity() + live.thought.text.capacity())
+            .sum()
+    }
+}
+
 /// The agents that a reader from the start is told of.
 fn told(live: &Live) -> Vec<LiveUpdate> {
     live.look(|state| state.agents.changed(&mut SentStates::default()))
@@ -16,7 +33,7 @@ fn told(live: &Live) -> Vec<LiveUpdate> {
 
 /// Park a waiter until `seen`, then `write`, and hear that it woke.
 fn wakes(seen: impl Fn(&State) -> bool + Send + Sync, write: impl FnOnce(&Live)) {
-    let live = Live::default();
+    let live = Live::new(Cursor::start());
     let (looked, first) = mpsc::channel();
     thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -106,22 +123,31 @@ fn whoever_sees_the_run_ended_sees_its_last_line() {
 
 #[test]
 fn a_death_keeps_its_cause_and_words_a_roots_failure() {
-    let live = Live::default();
+    let live = Live::new(Cursor::start());
     live.born(AGENT, true);
     let reason = Cause::Panicked("boom".into());
+    live.hear(AGENT, Transient::Token("unfinished".into()));
     let died = Transient::Died {
         reason: reason.clone(),
+        fault: None,
         failures: Vec::new(),
     };
     live.hear(AGENT, died);
-    let kept = live.look(|state| state.agents.death(AGENT).cloned());
-    assert_eq!(kept, Some((reason.clone(), Vec::new())));
-    assert_eq!(told(&live)[0].vitals.gone, Some(vec![reason.explain()]));
+    let words = vec![reason.explain()];
+    let death = || live.look(|state| state.agents.death(AGENT));
+    assert_eq!(death(), Some((reason, words.clone())));
+    assert_eq!(told(&live)[0].vitals.gone, Some(words));
+    assert_eq!(live.look(|state| state.agents.kept()), 0);
+    // A connection may tell of its silence as late as this.
+    let writes = || live.look(|state| state.agents.seen(AGENT).unwrap().0);
+    let at_death = writes();
+    live.hear(AGENT, Transient::ShellSilent(true));
+    assert_eq!(writes(), at_death, "the dead do nothing more");
 }
 
 #[test]
 fn a_reader_that_does_not_read_holds_up_nobody() {
-    let live = Arc::new(Live::default());
+    let live = Arc::new(Live::new(Cursor::start()));
     let mut sent = SentStates::default();
     live.born(AGENT, true);
     drop(live.look(|state| state.agents.changed(&mut sent)));
@@ -153,7 +179,7 @@ fn a_reader_that_does_not_read_holds_up_nobody() {
 
 #[test]
 fn usage_accumulates_and_says_what_was_not_told() {
-    let live = Live::default();
+    let live = Live::new(Cursor::start());
     let paid = Usage {
         input: 100,
         output: 20,

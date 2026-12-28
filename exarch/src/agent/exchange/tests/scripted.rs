@@ -476,7 +476,7 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
         "one per request"
     );
     let id = session.id();
-    let evaluating = |line: &RunUpdate| matches!(&line.agents[&id].seen, Some((_, vitals)) if vitals.state == AgentState::Evaluating);
+    let evaluating = |line: &RunUpdate| matches!(&line.agents[&id].vitals, Some(vitals) if vitals.state == AgentState::Evaluating);
     let said = session.fleet.log.said();
     assert!(!said.is_empty() && !said.iter().any(evaluating));
     assert_eq!(dispatched(&facts), [] as [&str; 0]);

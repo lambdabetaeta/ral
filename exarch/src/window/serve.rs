@@ -260,11 +260,10 @@ impl Hub {
         let Ok(_visit) = visit.transpose() else {
             return Ok(());
         };
-        let first = self.state().served == 0;
-        let troubles = if first {
-            0
-        } else {
+        let troubles = if self.has_greeted() {
             (self.directory.live()).look(|live| live.troubles.len())
+        } else {
+            0
         };
         send(&mut output, &ToWindow::Greeting(self.greeting()))?;
         output.flush()?;
@@ -688,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_goes_before_the_certification_that_settles_a_later_act() {
+    fn a_refusal_goes_before_certification_and_that_before_what_the_agents_do() {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let hub = Hub::new(
@@ -703,6 +702,8 @@ mod tests {
         let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let at = |wanted: fn(&ToWindow) -> bool| words.iter().position(wanted).expect("it is told");
         let refused = at(|word| matches!(word, ToWindow::Declined { .. }));
-        assert!(refused < at(|word| matches!(word, ToWindow::Certified(_))));
+        let certified = at(|word| matches!(word, ToWindow::Certified(_)));
+        let done = at(|word| matches!(word, ToWindow::LiveUpdate(_)));
+        assert!(refused < certified && certified < done);
     }
 }

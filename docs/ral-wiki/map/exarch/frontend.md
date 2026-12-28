@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8b079fdef
+generated_at_commit: faf3e1f9f
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/action/, exarch/src/bus/emitter.rs, exarch/src/bus/emitter/, exarch/src/bus/live.rs, exarch/src/bus/live/, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/agent_log.rs, exarch/src/bus/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -38,7 +38,7 @@ The flow is [[internals/session-record|session-record]].
 
 ## Headless
 
-- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker and `OutputFormat` for ral text or JSON. It waits on `Live` and reads from the log the root's lines since the run began (`State::begun`). Each look takes the lines first and then the states, so an answer committed before its last words were seen is completed from its line. The seed's fate ends the wait, and a death seen after it is no part of the verdict. What came and went between two looks, a silence of the shell or the last words of an attempt that broke, is not told. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
+- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker and `OutputFormat` for ral text or JSON. It waits on `Live` and reads from the log the root's lines since the run began (`Live::begun`). Each look takes the lines first and then the states, so an answer committed before its last words were seen is completed from its line. The seed's fate ends the wait, and nothing that the root does after it is shown or is part of the verdict. What came and went between two looks, a silence of the shell or the last words of an attempt that broke, is not told. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
 
 ## See also
 

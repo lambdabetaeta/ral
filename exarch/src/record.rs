@@ -1044,19 +1044,17 @@ pub enum Transient {
     /// A live reasoning token.
     Thinking(String),
     State(AgentState),
-    /// Ends a request, after what it logs, and a failed attempt: a printer drops
-    /// the unfinished texts it still holds, since no record will cover them.
+    /// Ends a request, after what it logs, and a failed attempt: texts unfinished
+    /// then are dropped, since no line will bear them.
     Boundary,
+    /// The end of its life: why, why it could not record, if so, and what went wrong.
     Died {
         reason: Cause,
+        fault: Option<String>,
         failures: Vec<String>,
     },
     /// The agent's shell has fallen silent, or is heard again.
     ShellSilent(bool),
-    /// A session's terminal recording failure, announced by its owner.
-    Fault {
-        text: String,
-    },
 }
 
 /// One tool result as the model sees it: the rendered, per-section-capped

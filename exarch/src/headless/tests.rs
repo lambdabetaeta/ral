@@ -163,6 +163,14 @@ fn take_seed(h: &mut Headless<'_>) {
     ));
 }
 
+fn died(reason: Cause, fault: Option<&str>) -> Transient {
+    Transient::Died {
+        reason,
+        fault: fault.map(str::to_owned),
+        failures: vec![],
+    }
+}
+
 /// A run's live states, as headless looks at them.
 #[derive(Default)]
 struct Looks(LiveStates, SentStates);
@@ -267,7 +275,7 @@ fn an_answer_is_shown_once_on_a_terminal_or_off_it() {
         run.look(&mut h, &[]);
         run.happen(ROOT, said("one "));
         run.look(&mut h, &[]);
-        run.happen(ROOT, Transient::Fault { text: "!".into() });
+        run.happen(HELPER, died(Cause::Ended, Some("!")));
         run.look(&mut h, &[]);
         // Its end is committed before anyone looks.
         run.happen(ROOT, said("two"));
@@ -295,6 +303,20 @@ fn an_answer_is_shown_once_on_a_terminal_or_off_it() {
 }
 
 #[test]
+fn what_the_root_does_after_its_reply_is_not_shown() {
+    let (mut out, mut err) = (io::sink(), Vec::new());
+    let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, true);
+    take_seed(&mut h);
+    let mut run = Looks::default();
+    let reply = status_row(ROOT, 5, Status::Replied(FOValue::Unit));
+    // It goes on with a helper's report before anyone looks.
+    run.happen(ROOT, Transient::Token("noted".into()));
+    run.look(&mut h, &[reply]);
+    assert_eq!(h.verdict(certifies), Ok(()));
+    assert_eq!(String::from_utf8(err).unwrap(), "");
+}
+
+#[test]
 fn cards_and_faults_reach_stderr_and_fail_nothing() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
@@ -304,10 +326,7 @@ fn cards_and_faults_reach_stderr_and_fail_nothing() {
     h.commit(&row(ROOT, 1, Record::Display(ViewEvent::Card { card })));
     // A helper that began and ended between two looks.
     let mut run = Looks::default();
-    let text = "disk is full".into();
-    run.happen(HELPER, Transient::Fault { text });
-    let (reason, failures) = (Cause::Ended, vec![]);
-    run.happen(HELPER, Transient::Died { reason, failures });
+    run.happen(HELPER, died(Cause::Ended, Some("disk is full")));
     run.look(&mut h, &[]);
     take_seed(&mut h);
     h.commit(&status_row(ROOT, 5, Status::Replied(FOValue::Unit)));
@@ -372,10 +391,7 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     take_seed(&mut h);
     h.commit(&status_row(helper, 5, Status::Stopped));
     let mut run = Looks::default();
-    let (reason, failures) = (Cause::Panicked("helper".into()), vec![]);
-    run.happen(helper, Transient::Died { reason, failures });
-    let text = "nonterminal".into();
-    run.happen(root, Transient::Fault { text });
+    run.happen(helper, died(Cause::Panicked("helper".into()), None));
     run.look(&mut h, &[]);
     assert!(!h.finished());
     h.commit(&status_row(root, 6, Status::Replied(FOValue::Unit)));

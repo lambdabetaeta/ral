@@ -1081,7 +1081,7 @@ mod tests {
         set_provider(&mut agent, scripted("test-model", script));
         let address = agent.address().clone();
         let host = host(agent);
-        let since = host.fleet().log.live().look(|state| state.begun);
+        let since = host.fleet().log.live().begun();
         let records = job_records(&host, since);
         assert!(records.iter().any(|record| matches!(record,
             Record::Transcript(Transcript::UserPrompt { voice: Voice::Wakeup, text, .. })
@@ -1098,7 +1098,7 @@ mod tests {
     fn wait_for_scheduled_rest(host: &crate::host::Host) -> JobId {
         let root = AgentId::new(0);
         let log = &host.fleet().log;
-        let since = log.live().look(|state| state.begun);
+        let since = log.live().begun();
         let answered =
             |r: &Record| matches!(r, Record::Transcript(Transcript::AssistantMessage { .. }));
         let commits = until_lines(log, since, |commits, agents| {

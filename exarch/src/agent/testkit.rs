@@ -228,7 +228,7 @@ pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentMailbox, name: &str) -
 
 /// Where `run`'s log stands.
 pub(crate) fn here(run: &Run) -> Cursor {
-    run.reach().written
+    run.live().look(|state| state.reach.written)
 }
 
 /// Each record of `commits`, in order.
@@ -272,7 +272,7 @@ pub(crate) fn until_died(run: &Run, agent: AgentId) -> (Cause, Vec<String>) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let died = run
         .live()
-        .wait(Some(deadline), |state| state.agents.death(agent).cloned());
+        .wait(Some(deadline), |state| state.agents.death(agent));
     died.expect("the agent dies")
 }
 
@@ -494,9 +494,10 @@ pub(crate) fn end_uncertified(agent: &Agent) -> u64 {
     agent.emitter().emit_or_end(Forensic::SystemNote { text });
     agent.emitter().transient(Transient::Died {
         reason: Cause::Ended,
+        fault: None,
         failures: Vec::new(),
     });
-    agent.fleet.log.reach().written.commit
+    here(&agent.fleet.log).commit
 }
 
 /// Attach another directly driven log to its fleet.

@@ -4,6 +4,7 @@ use crate::agent::{Agent, TestLaunch};
 use crate::bus::UserAction;
 use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after, run_commits};
 use crate::provider::scripted::Script;
+use crate::provider::state;
 use crate::provider::{
     Account, Choice, Login, Pick, ProviderSource, Tuning, UpstreamList, unrecorded,
 };
@@ -11,7 +12,9 @@ use crate::record::{
     Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors, Transcript,
     ViewEvent,
 };
+use ral_core::own::OwnDir;
 use ral_core::process::RootCause;
+use ral_core::sync::LockExt as _;
 use std::sync::Arc;
 
 #[test]
@@ -292,6 +295,30 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
             assert_eq!(recorded, old);
         }
     }
+}
+
+#[test]
+fn a_switch_that_cannot_be_certified_is_not_saved_and_that_is_told() {
+    let mut session = minting(vec![Script::new()], None);
+    let project = OwnDir::for_test("uncertified-switch").unwrap();
+    let saved = &session.fleet.launch.policy.saved_model;
+    saved.lock_ignore_poison().project = Ok(project.clone());
+    let command = Command::Model(routed_pick());
+    session.address().act(UserAction::Command(command)).unwrap();
+    let Next::Command(mut offered) = session.mailbox.next() else {
+        panic!("a queued command offers a hand");
+    };
+    let recorder = session.body.log.emitter();
+    recorder.before_sync(|| Err(std::io::Error::other("the disk is full")));
+    let (body, fleet) = (&mut session.body, &session.fleet);
+    assert!(super::take_front(&mut offered, body, &session.state, fleet, None).is_err());
+    assert_eq!(state::load(&project), None);
+    let troubles = fleet.log.live().look(|state| state.troubles.clone());
+    assert!(
+        matches!(&troubles[..], [why] if why.contains("switched-model is not saved")
+            && why.contains("the disk is full")),
+        "{troubles:?}"
+    );
 }
 
 #[test]

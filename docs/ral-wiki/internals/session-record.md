@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 8b079fdef
+verified_at_commit: faf3e1f9f
 verified_at_date: 2026-12-28
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, AgentDirectory::act, Window, Hub]
 ---
@@ -52,7 +52,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 ## Publication and certification
 
 - The append gives `Live` its slices, their usage and the new cursors in one change, without waiting for a reader; so does each advance of the certified cursor ([[invariants/a-commit-is-published-under-its-append|commit publication]]).
-- Attachment checks health, scope, cuts and that the birth line is certified, and tells `Live` of the birth. Transients require attachment; terminal `Died` and `Fault`, and a silent shell, go to `Live` directly. `AgentDirectory::{reach, usage}`, the hub and headless read it.
+- Attachment checks health, scope, cuts and that the birth line is certified, and tells `Live` of the birth. Transients require attachment; a death and a silent shell go to `Live` directly. A death is one change: its cause, why the agent could not record, if so, and what went wrong. Nothing is heard of the agent after it. `AgentDirectory::{reach, usage}`, the hub and headless read it.
 - The written cursor is provisional. `Run::certify(line)` returns at once for a covered line, even after the run has failed. Otherwise one sync at a time samples the written cursor, flushes outside the lock and advances the certified cursor to that sample, never to a racing append. Appends proceed during a sync; a failed or panicked sync latches the failure and wakes every waiter. Asking for a line not yet written is an error that latches nothing.
 - Certify before each model attempt or shell dispatch and before returning a durable acknowledgement. An owner about to park certifies its own last line, not a streaming sibling's.
 - Whoever is about to release a line has it certified first: headless its reply, the agent that switched its model choice before saving it (never over a later line's, `LaunchConfig::saved_model`), a window a copy or an export, the desktop a settled job's end. A failure is reported and nothing is released. Drawing may show provisional lines. A window does not wait: it asks, holds the copy, and does it when it hears that the line is certified.
