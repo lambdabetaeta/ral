@@ -1,9 +1,11 @@
 //! [`CredentialStore::resolve_and_scrub`] reads the real environment and
 //! scrubs every key from it, so each scenario runs in a process of its own.
 
+use exarch::app::EXARCH;
 use exarch::provider::Account;
 use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity::{AccountId, Auth, Service, ServiceName, built_in_services};
+use exarch::provider::keychain::Keychain;
 
 fn service(name: &str) -> AccountId {
     AccountId::of_service(&ServiceName::declared(name).unwrap())
@@ -41,6 +43,13 @@ fn tail(store: &CredentialStore, id: &AccountId) -> Option<String> {
     let (environment, saved) = account(store, id).tails();
     assert_eq!(saved, None, "{id}");
     environment
+}
+
+/// The programs that these tests start are built as this one is.
+#[test]
+fn no_test_reads_the_keys_of_whoever_runs_it() {
+    let vault = Keychain::for_app(EXARCH).vault();
+    assert!(vault.contains("keys.json"), "{vault}");
 }
 
 /// Both opencode services share one variable; a malformed key is unusable, yet

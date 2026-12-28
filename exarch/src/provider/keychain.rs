@@ -150,8 +150,8 @@ impl Keychain {
     }
 
     fn has_credential_manager() -> bool {
-        // No test asks the vault of whoever runs it.
-        !cfg!(test) && keyring::Entry::store_status().is_ok()
+        // No test asks the vault of whoever runs it, nor does a program that one starts.
+        !cfg!(any(test, feature = "test-util")) && keyring::Entry::store_status().is_ok()
     }
 
     /// Where this app's keys land with no credential manager to hold them,
