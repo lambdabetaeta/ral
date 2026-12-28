@@ -5,7 +5,7 @@ use crate::carrier::testkit::{
 };
 use crate::carrier::{Host, IdentityTransport, SocketTransport, Transport, dispatch_to_report};
 use crate::data::datum::untag;
-use crate::fact::{ExitCode as _, FrameTooLarge, OWN_FAILURE, WorkerState};
+use crate::fact::{ExitCode as _, FrameTooLarge, OWN_FAILURE, Reason, WorkerState};
 use crate::path::EnginePath;
 use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{CancelCause, SessionScope};

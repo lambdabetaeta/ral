@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
     ConnectionFault, FrameFailure, OWN_FAILURE, ProbeFailure, ProtocolFailure, ProtocolOperation,
-    ProtocolPeer, ProtocolPhase, Reason,
+    ProtocolPeer, ProtocolPhase,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{self, WriteError};
@@ -202,9 +202,7 @@ fn refusal(probing: bool) -> Event {
     if probing {
         Event::Reading(Err(ProbeFailure::Busy))
     } else {
-        Event::Report(Report::refused(Reason::Protocol(Box::new(
-            ProtocolFailure::Busy,
-        ))))
+        Event::Report(Report::refused(ProtocolFailure::Busy.into()))
     }
 }
 

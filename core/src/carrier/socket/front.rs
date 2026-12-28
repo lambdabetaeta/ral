@@ -99,7 +99,7 @@ impl Drop for RecordEnd<'_> {
 }
 
 fn unencodable(operation: ProtocolOperation, cause: crate::fact::FrameTooLarge) -> Reason {
-    Reason::Protocol(Box::new(ProtocolFailure::Unencodable { operation, cause }))
+    ProtocolFailure::Unencodable { operation, cause }.into()
 }
 
 impl SocketTransport {

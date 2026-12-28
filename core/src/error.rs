@@ -217,10 +217,7 @@ impl Error {
 
     /// `operation` refused its input for `cause`.
     pub fn invalid(operation: &str, cause: impl Into<InvalidCause>) -> Self {
-        Self::new(Reason::Invalid(Box::new(InvalidFailure::new(
-            operation.into(),
-            cause,
-        ))))
+        Self::new(InvalidFailure::new(operation.into(), cause))
     }
 
     /// Prepend a projection to an invalid input's path.
@@ -244,11 +241,11 @@ impl Error {
 
     /// Project I/O at its source boundary, preserving custom path/owned causes.
     pub fn io(operation: IoOperation, subject: IoSubject, error: &io::Error) -> Self {
-        Self::new(Reason::Io(Box::new(IoFailure {
+        Self::new(IoFailure {
             operation,
             subject,
             cause: crate::io::failure(error),
-        })))
+        })
     }
 
     /// The failure's own provenance, else the register's frame.

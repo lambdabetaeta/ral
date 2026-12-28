@@ -76,8 +76,7 @@ pub enum HookRegistrationFailure {
 
 impl From<HookRegistrationFailure> for crate::error::Error {
     fn from(failure: HookRegistrationFailure) -> Self {
-        let failure = StateFailure::HookRegistration(failure);
-        Self::new(crate::fact::Reason::State(Box::new(failure)))
+        Self::new(StateFailure::HookRegistration(failure))
     }
 }
 

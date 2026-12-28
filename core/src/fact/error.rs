@@ -125,7 +125,7 @@ pub enum Reason {
     Invariant(Box<InvariantFailure>),
 }
 
-/// Each cause as a reason: the box keeps `Reason` small, and is no one's concern.
+/// Each cause as a reason. The box keeps `Reason` small.
 macro_rules! reasons {
     ($($case:ident($cause:ty)),+ $(,)?) => {$(
         impl From<$cause> for Reason {
@@ -139,7 +139,6 @@ macro_rules! reasons {
 reasons! {
     Denied(Denial),
     Evaluation(EvalFailure),
-    Host(HostFailure),
     Invalid(InvalidFailure),
     Invariant(InvariantFailure),
     Io(IoFailure),
