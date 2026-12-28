@@ -5,8 +5,8 @@ pub use crate::bus::{
     BusReceiver, Command, ContextRead, ContextRewrite, LogCursors, Signal, Sink, Vitals,
 };
 #[cfg(test)]
-pub(crate) use crate::bus::{Emitter, channel, commits};
-pub(crate) use crate::bus::{LiveStates, LiveUpdate, SentStates, TextUpdate};
+pub(crate) use crate::bus::{Emitter, LiveStates, channel, commits};
+pub(crate) use crate::bus::{LiveUpdate, SentStates, TextUpdate};
 
 use crate::bus::{Live, Run, Visit};
 use crate::provider::{ModelSelection, Usage};

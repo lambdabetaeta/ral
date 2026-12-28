@@ -57,19 +57,14 @@ pub fn scripted(
         };
         let provider_source = Arc::clone(host.provider_source());
         let reread = Arc::new(|_: &_| StoreErrors::new());
-        let hub = Hub::new(
-            host.directory(),
-            provider_source,
-            run_info,
-            Ok(project),
-            reread,
-        );
+        host.save_models_in(project);
+        let hub = Hub::new(host.directory(), provider_source, run_info, reread);
         thread::scope(|scope| {
             let _window = scope.spawn(|| {
                 drop(hub.serve(from_window, to_window, true));
                 hub.end_run();
             });
-            let uncertified = hub.follow(host.feed());
+            let uncertified = hub.await_roots();
             let _ = hub.ended(uncertified, host.end());
         });
     })?;

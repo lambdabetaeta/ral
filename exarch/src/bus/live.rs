@@ -21,10 +21,6 @@ pub(crate) struct State {
     pub(crate) reach: LogCursors,
     pub(crate) usage: Usage,
     pub(crate) agents: LiveStates,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the hub tells these from the next step")
-    )]
     pub(crate) troubles: Vec<String>,
 }
 
@@ -76,20 +72,12 @@ impl Live {
         self.change(|state| state.usage += usage);
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a model's saver tells these from the next step")
-    )]
     pub(crate) fn trouble(&self, why: String) {
         self.change(|state| state.troubles.push(why));
     }
 
     /// Have every waiter look again, after a change to what it reads beside this state. The
     /// lock is taken first, so a waiter has either not looked yet or is waiting.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the hub calls this from the next step")
-    )]
     pub(crate) fn wake(&self) {
         self.change(|_| {});
     }
@@ -100,13 +88,6 @@ impl Live {
 
     /// What `look` first finds, asked now and after every change; `None` at `deadline`.
     /// `look` runs under the lock, so it must not block.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the hub and headless wait here from the next step"
-        )
-    )]
     pub(crate) fn wait<T>(
         &self,
         deadline: Option<Instant>,

@@ -1,4 +1,4 @@
-//! The hub tracks each agent's live state and sends changes to windows.
+//! The hub sends each window the log's lines, and what [`crate::bus::Live`] holds beside them.
 //! It never holds its lock while reading the log or writing to a window, so a
 //! window that does not read delays only itself.
 
@@ -11,21 +11,21 @@ use super::{Dial, Ends};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
 use crate::agent_directory::{
-    ActionId, AgentDirectory, BusReceiver, Command, LiveStates, LiveUpdate, LogCursors, SentStates,
-    Signal, UserAction,
+    ActionId, AgentDirectory, Command, LiveUpdate, LogCursors, SentStates, UserAction,
 };
 use crate::app::now_unix_ms;
+use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
-use crate::provider::{ProviderSource, state};
-use crate::record::{Commit, Cursor, Record, Token};
-use ral_core::own::OwnDir;
-use ral_core::sync::{CondvarExt as _, LockExt as _};
+use crate::record::{Cursor, Token};
+use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::panic::resume_unwind;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use std::{mem, thread};
 
@@ -42,16 +42,12 @@ pub(crate) struct Hub {
     reread: Reread,
     provider_source: Arc<ProviderSource>,
     run_info: RunInfo,
-    /// The path to save a model change, or the reason it cannot be saved.
-    project: Result<OwnDir, String>,
+    /// Taken under [`crate::bus::Live`]'s lock, and never held while that one is taken.
     state: Mutex<State>,
-    changed: Condvar,
 }
 
+/// What the hub alone knows. Each change wakes `Live`'s waiters.
 struct State {
-    reach: LogCursors,
-    live_states: LiveStates,
-    troubles: Vec<String>,
     /// For each window, refusals that have not yet been sent.
     declined: BTreeMap<u64, Vec<(u64, String)>>,
     /// How many windows have been served.
@@ -106,13 +102,9 @@ impl Hub {
         directory: AgentDirectory,
         provider_source: Arc<ProviderSource>,
         run_info: RunInfo,
-        project: Result<OwnDir, String>,
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
-            reach: directory.reach(),
-            live_states: LiveStates::default(),
-            troubles: Vec::new(),
             declined: BTreeMap::new(),
             served: 0,
             ended: false,
@@ -122,26 +114,26 @@ impl Hub {
             reread,
             provider_source,
             run_info,
-            project,
             state: Mutex::new(state),
-            changed: Condvar::new(),
         })
     }
 
-    /// Follow `feed`, and serve every stream dialled, while `body` runs, which
-    /// must drop its windows before it returns.
+    /// Serve every stream dialled while `body` runs, which must drop its windows
+    /// before it returns, and end at the last root's death or at `body`'s return.
     #[cfg(test)]
-    pub(crate) fn host<T>(
-        self: &Arc<Self>,
-        feed: &BusReceiver,
-        body: impl FnOnce(&Dial<'_>) -> T,
-    ) -> T {
+    pub(crate) fn host<T>(self: &Arc<Self>, body: impl FnOnce(&Dial<'_>) -> T) -> T {
+        let left = AtomicBool::new(false);
         thread::scope(|scope| {
-            let _follower = scope.spawn(|| {
-                let uncertified = self.follow(feed);
-                let _ = self.ended(uncertified, Vec::new());
+            let _ender = scope.spawn(|| {
+                self.directory.live().wait(None, |live| {
+                    (live.agents.ended() || left.load(Ordering::SeqCst)).then_some(())
+                });
+                let _ = self.ended(self.certify_last(), Vec::new());
             });
-            let _unfollow = Finally(|| feed.close());
+            let _leave = Finally(|| {
+                left.store(true, Ordering::SeqCst);
+                self.directory.live().wake();
+            });
             body(&|| -> io::Result<Ends> {
                 let (from_window, to_run) = io::pipe()?;
                 let (from_run, to_window) = io::pipe()?;
@@ -198,30 +190,19 @@ impl Hub {
         self.state().served > 0
     }
 
-    /// Tell every window of `why`; what is told before any has come, the first hears.
-    pub(crate) fn trouble(&self, why: String) {
-        self.change(|state| state.troubles.push(why));
-    }
-
     /// Say the last word, once all has ended, and before it what went wrong in that, which it
-    /// returns: the `failures`, and what [`Self::follow`] says if none of them does.
+    /// returns: the `failures`, and what [`Self::await_roots`] says if none of them does.
     pub(crate) fn ended(
         &self,
         uncertified: Option<String>,
         mut failures: Vec<String>,
     ) -> Vec<String> {
         failures.extend(uncertified.filter(|why| !failures.contains(why)));
-        self.change(|state| {
-            state.troubles.extend_from_slice(&failures);
-            state.ended = true;
-        });
+        for why in &failures {
+            self.directory.live().trouble(why.clone());
+        }
+        self.change(|state| state.ended = true);
         failures
-    }
-
-    /// The bytes of unfinished text that the hub holds.
-    #[cfg(test)]
-    pub(super) fn kept(&self) -> usize {
-        self.state().live_states.kept()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -230,84 +211,22 @@ impl Hub {
 
     fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let changed = change(&mut self.state());
-        self.changed.notify_all();
+        self.directory.live().wake();
         changed
     }
 
-    /// Take in `feed` until every root is dead, and certify the log's last line, or say why it is
+    /// Wait until every root is dead, and certify the log's last line, or say why it is
     /// not: no root may be left whose fault would.
-    pub(crate) fn follow(&self, feed: &BusReceiver) -> Option<String> {
-        loop {
-            let next = match feed.try_recv() {
-                Ok(signal) => Ok(signal),
-                // Nothing is queued, so every birth has been heard.
-                Err(_) if self.state().live_states.ended() => break,
-                Err(_) => feed.recv(),
-            };
-            let Ok(signal) = next else { return None };
-            self.hear(signal);
-        }
-        // Before the last word, so that whatever was asked is settled.
+    pub(crate) fn await_roots(&self) -> Option<String> {
+        (self.directory.live()).wait(None, |live| live.agents.ended().then_some(()));
+        self.certify_last()
+    }
+
+    /// Before the last word, so that whatever was asked is settled.
+    fn certify_last(&self) -> Option<String> {
         let last = self.directory.reach().written.commit;
         let certified = self.directory.certify(last);
-        let reach = self.directory.reach();
-        self.change(|state| state.reach = reach);
         certified.err().map(|why| why.to_string())
-    }
-
-    fn hear(&self, signal: Signal) {
-        match signal {
-            Signal::Commit(commits) => {
-                // A switched model is saved before its line can be seen.
-                commits.iter().for_each(|commit| self.save_switch(commit));
-                // One change, so that no window sees a line and its unfinished copy apart.
-                self.change(|state| {
-                    for commit in &commits {
-                        state.live_states.record(commit);
-                        let line = Cursor {
-                            commit: commit.number(),
-                            end: commit.bytes().end,
-                        };
-                        state.reach.written = state.reach.written.max(line);
-                    }
-                });
-            }
-            Signal::Born(id, parent) => {
-                self.change(|state| state.live_states.born(id, parent.is_none(), now_unix_ms()));
-            }
-            Signal::Transient(id, transient) => {
-                self.change(|state| state.live_states.hear(id, transient, now_unix_ms()));
-            }
-            // One queued before the hub was made may be older.
-            Signal::Log(reach) => self.change(|state| state.reach = state.reach.max(reach)),
-        }
-    }
-
-    /// A switch that landed is the model the next launch opens on, once certified.
-    fn save_switch(&self, commit: &Commit) {
-        for record in commit.records() {
-            let Record::Control(control) = record.value() else {
-                continue;
-            };
-            let Some(switched) = control.switched_to() else {
-                continue;
-            };
-            let saved = self
-                .directory
-                .certify(commit.number())
-                .map_err(|why| why.to_string())
-                .and_then(|()| {
-                    let project = self.project.as_ref().map_err(Clone::clone)?;
-                    state::save(project, &switched)
-                });
-            if let Err(why) = saved {
-                let trouble = format!(
-                    "the choice of {} is not saved, so the next launch opens on the one before: {why}",
-                    switched.model
-                );
-                self.trouble(trouble);
-            }
-        }
     }
 
     /// Serve one window over `input` and `output`, until the run is over or
@@ -340,9 +259,11 @@ impl Hub {
         let Ok(_visit) = visit.transpose() else {
             return Ok(());
         };
-        let troubles = match &*self.state() {
-            State { served: 0, .. } => 0,
-            state => state.troubles.len(),
+        let first = self.state().served == 0;
+        let troubles = if first {
+            0
+        } else {
+            (self.directory.live()).look(|live| live.troubles.len())
         };
         send(&mut output, &ToWindow::Greeting(self.greeting()))?;
         output.flush()?;
@@ -361,9 +282,9 @@ impl Hub {
             sent_states: SentStates::default(),
             troubles,
         };
-        // Before this window can act, and so end an agent.
-        let gone = state.live_states.gone();
         drop(state);
+        // Before this window can act, and so end an agent.
+        let gone = (self.directory.live()).look(|live| live.agents.gone());
         let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
         let (lines, certify) = mpsc::channel();
@@ -384,10 +305,8 @@ impl Hub {
     }
 
     fn greeting(&self) -> Greeting {
-        let (written, foremost) = {
-            let state = self.state();
-            (state.reach.written, state.live_states.foremost())
-        };
+        let (written, foremost) =
+            (self.directory.live()).look(|live| (live.reach.written, live.agents.foremost()));
         let session = foremost.and_then(|(agent, state, since)| {
             let model = self.directory.selected(agent)?.model;
             Some(Session {
@@ -459,12 +378,14 @@ impl Hub {
         let reading = thread::Builder::new().spawn(move || {
             let unread = reread(&store);
             if let Some(hub) = hub.upgrade() {
-                hub.change(|state| state.troubles.extend(unread));
+                for why in unread {
+                    hub.directory.live().trouble(why);
+                }
             }
         });
         if let Err(why) = reading {
             let trouble = format!("the accounts could not be read anew: {why}");
-            self.trouble(trouble);
+            self.directory.live().trouble(trouble);
         }
     }
 
@@ -545,36 +466,36 @@ impl Hub {
         told: &mut WindowProgress,
         quiet: Duration,
     ) -> Option<(u64, Vec<ToWindow>)> {
-        let mut state = self.state();
         let beat = Instant::now() + quiet;
-        loop {
+        let found = self.directory.live().wait(Some(beat), |live| {
+            let (declined, ended) = {
+                let mut state = self.state();
+                let Some(declined) = state.declined.get_mut(&number) else {
+                    return Some(None);
+                };
+                (mem::take(declined), state.ended)
+            };
             // A refusal comes first: certifying a later action settles all earlier ones.
-            let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
-            let mut words: Vec<_> = declined
+            let mut words: Vec<_> = (declined.into_iter())
                 .map(|(action, why)| ToWindow::Declined { action, why })
                 .collect();
             // Then certification: a birth is certified before its creator can die,
             // so the window opens the new tab before it closes the old.
-            if state.reach.certified != told.reach.certified {
-                words.push(ToWindow::Certified(state.reach.certified.commit));
+            if live.reach.certified != told.reach.certified {
+                words.push(ToWindow::Certified(live.reach.certified.commit));
             }
-            let live_states = state.live_states.changed(&mut told.sent_states);
-            words.extend(live_states.into_iter().map(ToWindow::LiveUpdate));
-            let troubles = state.troubles[told.troubles..].iter().cloned();
+            let updates = live.agents.changed(&mut told.sent_states);
+            words.extend(updates.into_iter().map(ToWindow::LiveUpdate));
+            let troubles = live.troubles[told.troubles..].iter().cloned();
             words.extend(troubles.map(ToWindow::Trouble));
-            if state.ended {
+            if ended {
                 words.push(ToWindow::Ended {});
             }
-            let due = state.reach.written.end - told.reach.written.end;
-            (told.reach, told.troubles) = (state.reach, state.troubles.len());
-            if due > 0 || !words.is_empty() {
-                return Some((due, words));
-            }
-            let Some(left) = beat.checked_duration_since(Instant::now()) else {
-                return Some((0, vec![ToWindow::Beat {}]));
-            };
-            state = self.changed.wait_timeout_ignore_poison(state, left).0;
-        }
+            let due = live.reach.written.end - told.reach.written.end;
+            (told.reach, told.troubles) = (live.reach, live.troubles.len());
+            (due > 0 || !words.is_empty()).then_some(Some((due, words)))
+        });
+        found.unwrap_or_else(|| Some((0, vec![ToWindow::Beat {}])))
     }
 }
 
@@ -594,7 +515,7 @@ mod tests {
     use crate::app::EXARCH;
     use crate::provider::ProviderStores;
     use crate::provider::accounts::find;
-    use crate::record::{AgentId, NonEmpty, Record, Transient};
+    use crate::record::{Transient, Voice};
     use crate::window::window_log::tests::WAIT;
 
     fn unread() -> Reread {
@@ -626,14 +547,15 @@ mod tests {
                 let host = testkit::host(testkit::trunk(false));
                 let provider_source = Arc::new(ProviderSource::scripted([]));
                 let run_info = RunInfo::for_test(BTreeMap::new());
-                let none = Err("none".into());
-                let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
-                hub.trouble("said before any window came".into());
+                let hub = Hub::new(host.directory(), provider_source, run_info, unread());
+                host.directory()
+                    .live()
+                    .trouble("said before any window came".into());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<HubHandle>| {
                     let mut window = thread::scope(|scope| {
-                        let _following = scope.spawn(|| hub.follow(host.feed()));
+                        let _following = scope.spawn(|| hub.await_roots());
                         let _end = Finally(|| hub.end_run());
                         let mut window = attach::living(EXARCH, RUN)?.expect("it lives");
                         assert!(matches!(window.within(WAIT), Some(WindowEvent::Born(_))));
@@ -687,10 +609,9 @@ mod tests {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::Live(stores));
         let run_info = RunInfo::for_test(BTreeMap::new());
-        let none = Err("none".into());
-        let hub = Hub::new(host.directory(), provider_source, run_info, none, reread);
+        let hub = Hub::new(host.directory(), provider_source, run_info, reread);
         let began = Instant::now();
-        hub.host(host.feed(), |_| {
+        hub.host(|_| {
             let (from_window, mut to_run) = io::pipe().unwrap();
             let (from_run, to_window) = io::pipe().unwrap();
             let served = Arc::clone(&hub);
@@ -727,18 +648,18 @@ mod tests {
 
     #[test]
     fn a_delta_and_its_line_in_one_round_leave_nothing_but_a_beat_to_tell() {
-        let host = testkit::host(testkit::trunk(false));
+        let mut agent = testkit::trunk(false);
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(BTreeMap::new());
-        let none = Err("none".into());
-        let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
+        let directory = AgentDirectory::new(Arc::clone(&agent.fleet.log));
+        let hub = Hub::new(directory.clone(), provider_source, run_info, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
-        let id = AgentId::new(0);
-        hub.hear(Signal::Born(id, None));
-        hub.hear(Signal::Transient(id, Transient::Token("Hi".into())));
-        let rows = NonEmpty::one(Record::from(testkit::answer_row("Hi")));
-        let commit = Commit::placeholder(id, 9, rows);
-        hub.hear(Signal::Commit(NonEmpty::one(commit)));
+        let log = &mut agent.body.log;
+        log.append_user("go".into(), Voice::Human).unwrap();
+        agent.emitter().transient(Transient::Token("Hi".into()));
+        let message = genai::chat::ChatMessage::assistant("Hi");
+        let log = &mut agent.body.log;
+        log.append_assistant(message, None, None).unwrap();
         let mut told = untold();
         let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let update = words.iter().find_map(|word| match word {
@@ -746,7 +667,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(update.expect("it is told").answer.add, "");
-        assert_eq!(hub.state().reach.written.commit, 9);
+        assert_eq!(told.reach.written, directory.reach().written);
         let next = hub.round(1, &mut told, Duration::ZERO);
         assert!(matches!(next, Some((0, words)) if matches!(words[..], [ToWindow::Beat {}])));
     }
@@ -755,13 +676,11 @@ mod tests {
     #[test]
     fn the_last_certification_is_told_before_the_end() {
         let agent = testkit::trunk(false);
-        let feed = testkit::observe(&agent);
         let run = &agent.fleet.log;
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(BTreeMap::new());
-        let none = Err("none".into());
         let directory = AgentDirectory::new(Arc::clone(run));
-        let hub = Hub::new(directory, provider_source, run_info, none, unread());
+        let hub = Hub::new(directory, provider_source, run_info, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let last = testkit::end_uncertified(&agent);
         run.before_sync(|| {
@@ -779,7 +698,7 @@ mod tests {
                 }
             }
         });
-        assert_eq!(hub.follow(feed.rx()), None);
+        assert_eq!(hub.await_roots(), None);
         telling.recv_timeout(WAIT).expect("it is told");
     }
 
@@ -787,12 +706,10 @@ mod tests {
     fn a_refusal_goes_before_the_certification_that_settles_a_later_act() {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let project = Err("no project".into());
         let hub = Hub::new(
             host.directory(),
             provider_source,
             RunInfo::for_test(BTreeMap::new()),
-            project,
             unread(),
         );
         let declined = vec![(1, "no".into())];

@@ -19,7 +19,7 @@ use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(in crate::window) const WAIT: Duration = Duration::from_secs(20);
 
@@ -35,7 +35,7 @@ pub(in crate::window) fn folded(dir: &OwnDir) -> (WindowLog, Vec<Commit>) {
     (log, commits)
 }
 
-/// Wait on the feed until `done` says so of the log.
+/// Wait on the run until `done` says so of the log.
 fn until(
     host: &Host,
     mut done: impl FnMut(&WindowLog, &[Commit]) -> bool,
@@ -45,7 +45,13 @@ fn until(
         if done(&log, &commits) {
             return (log, commits);
         }
-        host.feed().recv_timeout(WAIT).expect("the awaited line");
+        let read = log.written().commit;
+        let deadline = Some(Instant::now() + WAIT);
+        (host.directory().live())
+            .wait(deadline, |live| {
+                (live.reach.written.commit > read).then_some(())
+            })
+            .expect("the awaited line");
     }
 }
 

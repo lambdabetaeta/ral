@@ -10,10 +10,13 @@ use crate::bus::{
 };
 use crate::failure::{ContextFailure, EngineStep};
 use crate::provider::Pick;
+use crate::provider::state::{self, State};
 use crate::record::{
-    Authored, Cause, FolderChange, Forensic, LocalTranscript, PostId, Unavailable, ViewEvent,
+    Authored, Cause, FolderChange, Forensic, LocalTranscript, ModelSelection, PostId, Unavailable,
+    ViewEvent,
 };
 use ral_core::process::Scope;
+use ral_core::sync::LockExt as _;
 use std::sync::Arc;
 
 /// A committed decision to apply after releasing `OfferedItems`.
@@ -56,8 +59,10 @@ pub(super) fn take_front(
             {
                 Ok(client) => {
                     let follow_up = FollowUp::Model(client.selected().clone());
-                    if take(offered, &mut body.log, follow_up, Vec::new())? {
-                        body.log.emitter().certify()?;
+                    if let Some(line) = take(offered, &mut body.log, follow_up, Vec::new())? {
+                        let certified = body.log.emitter().certify();
+                        save_switch(fleet, line, client.selected(), &certified);
+                        certified?;
                         body.client = client;
                     }
                 }
@@ -73,7 +78,7 @@ pub(super) fn take_front(
             match body.log.context().rewindable(anchor) {
                 Ok(()) => {
                     let tail = vec![LocalTranscript::Rewound { anchor }.into()];
-                    if take(offered, &mut body.log, FollowUp::Nothing, tail)? {
+                    if take(offered, &mut body.log, FollowUp::Nothing, tail)?.is_some() {
                         body.nudges = body.nudges.reborn();
                         body.gauges.context_edited();
                     }
@@ -159,16 +164,41 @@ pub(super) fn take_front(
     Ok(None)
 }
 
-/// Whether the command was still pending and is now committed.
+/// Save the switch that became `line` for the next launch, once `certified`, unless a
+/// later line's is saved.
+fn save_switch(
+    fleet: &Fleet,
+    line: u64,
+    selected: &ModelSelection,
+    certified: &Result<(), Unavailable>,
+) {
+    let saved = (certified.as_ref().map_err(ToString::to_string)).and_then(|()| {
+        let mut saved = fleet.launch.policy.saved_model.lock_ignore_poison();
+        if line > saved.line {
+            let project = saved.project.as_ref().map_err(Clone::clone)?;
+            state::save(project, &State::of(selected))?;
+            saved.line = line;
+        }
+        drop(saved);
+        Ok(())
+    });
+    if let Err(why) = saved {
+        fleet.log.live().trouble(format!(
+            "the choice of {} is not saved, so the next launch opens on the one before: {why}",
+            selected.model
+        ));
+    }
+}
+
+/// The command's line, if it was still pending and is now committed.
 fn take(
     offered: &mut OfferedItems<'_>,
     log: &mut AgentLog,
     follow_up: FollowUp,
     tail: Vec<Authored>,
-) -> Result<bool, Unavailable> {
-    Ok(offered
-        .take(follow_up, tail, Some(log.context_mut()))?
-        .is_some())
+) -> Result<Option<u64>, Unavailable> {
+    let taken = offered.take(follow_up, tail, Some(log.context_mut()))?;
+    Ok(taken.map(|(commit, _)| commit.number()))
 }
 
 fn refuse(

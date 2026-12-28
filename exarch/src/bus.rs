@@ -38,7 +38,9 @@ pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]
 pub(crate) use emitter::{commits, commits_after};
 pub(crate) use lease::Lease;
-pub(crate) use live::{Live, LiveStates, LiveUpdate, SentStates, TextUpdate};
+#[cfg(test)]
+pub(crate) use live::LiveStates;
+pub(crate) use live::{Live, LiveUpdate, SentStates, TextUpdate};
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
     AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,

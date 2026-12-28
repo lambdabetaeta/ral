@@ -118,6 +118,17 @@ impl Host {
         self.finish()
     }
 
+    /// Save switched models in `project`.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn save_models_in(&self, project: OwnDir) {
+        self.fleet
+            .launch
+            .policy
+            .saved_model
+            .lock_ignore_poison()
+            .project = Ok(project);
+    }
+
     #[cfg(test)]
     pub(crate) fn fleet(&self) -> &Arc<Fleet> {
         &self.fleet

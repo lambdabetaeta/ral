@@ -6,7 +6,7 @@ use super::socket::Socket;
 use super::window_log::tests::{WAIT, config, folded, held};
 use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
-use crate::agent::{Agent, LaunchConfig, LaunchEngine};
+use crate::agent::{Agent, LaunchConfig, LaunchEngine, SavedModel};
 use crate::agent_directory::{LiveStates, LiveUpdate, TextUpdate, Vitals};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
@@ -25,6 +25,7 @@ use crate::window::{ContextRead, ContextRewrite};
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
+use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::sync::{Arc, mpsc};
@@ -98,16 +99,20 @@ fn scratch(run: &OwnDir) -> Arc<Scratch> {
     Arc::new(Scratch::start(EXARCH, run, lock).unwrap())
 }
 
-fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
+fn hub(host: &Host) -> Arc<Hub> {
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let resumed = host.resumed().clone();
     Hub::new(
         host.directory(),
         provider_source,
         RunInfo::for_test(resumed),
-        project,
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     )
+}
+
+fn save_in(host: &Host, project: Result<OwnDir, String>, line: u64) {
+    let saved = &host.fleet().launch.policy.saved_model;
+    *saved.lock_ignore_poison() = SavedModel { project, line };
 }
 
 fn start(run: &OwnDir, script: Script, scripts: Vec<Script>) -> Host {
@@ -127,8 +132,8 @@ fn start(run: &OwnDir, script: Script, scripts: Vec<Script>) -> Host {
 fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
     const ROUNDS: usize = 500;
     let host = testkit::host(testkit::trunk(false));
-    let hub = hub(&host, Err("no project".into()));
-    hub.host(host.feed(), |dial| {
+    let hub = hub(&host);
+    hub.host(|dial| {
         let mut eager = Window::open(dial).unwrap();
         let mut frozen = Window::open(dial).unwrap();
         // Never read, and dropped with the run's writer stuck on it.
@@ -152,9 +157,9 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
             emit.transient(Transient::Token(tail.into()));
         }
         let last = written.last().unwrap().1;
-        let kept = hub.kept();
+        let kept = (host.directory().live()).look(|live| live.agents.kept());
         let most = agents.len() * line.len();
-        assert!(kept <= most, "the hub keeps {kept} bytes");
+        assert!(kept <= most, "the run keeps {kept} bytes");
 
         let sees_all = |window: &mut Window| {
             let events = until(window, |window, _| {
@@ -198,8 +203,8 @@ fn a_window_types_stops_recalls_and_quits() {
         .then(recalled)
         .then(closed);
     let host = start(&run, script, Vec::new());
-    let hub = hub(&host, Err("no project".into()));
-    hub.host(host.feed(), |dial| {
+    let hub = hub(&host);
+    hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let mut other = Window::open(dial).unwrap();
         let main = born(&mut window);
@@ -341,8 +346,8 @@ fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
 fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
     let run = OwnDir::for_test("window-late").unwrap();
     let host = start(&run, Script::new(), Vec::new());
-    let first = hub(&host, Err("no project".into()));
-    let (main, kept) = first.host(host.feed(), |dial| {
+    let first = hub(&host);
+    let (main, kept) = first.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
@@ -380,8 +385,8 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
         &options,
     )
     .unwrap();
-    let second = hub(&host, Err("no project".into()));
-    second.host(host.feed(), |dial| {
+    let second = hub(&host);
+    second.host(|dial| {
         let shown = late(dial);
         assert!(shown.keys().copied().eq(vec![main, kept]), "{shown:?}");
         for (agent, (before, since)) in shown {
@@ -396,8 +401,8 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
 #[test]
 fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
     let host = testkit::host(testkit::trunk(false));
-    let hub = hub(&host, Err("no project".into()));
-    hub.host(host.feed(), |dial| {
+    let hub = hub(&host);
+    hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let cut = open_session(&mut window, main, "cut");
@@ -415,19 +420,16 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
 fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
-    let feed = testkit::observe(&agent);
     let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
-    let project = Err("no project".into());
     let run_info = RunInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
         directory,
         provider_source,
         run_info,
-        project,
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
-    hub.host(feed.rx(), |dial| {
+    hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
         window.post(id, "go".into());
@@ -479,7 +481,8 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
         let run = OwnDir::for_test("window-model").unwrap();
         let host = start(&run, Script::new(), vec![Script::new()]);
         let fails = saved.is_err();
-        hub(&host, saved).host(host.feed(), |dial| {
+        save_in(&host, saved, 0);
+        hub(&host).host(|dial| {
             let mut window = Window::open(dial).unwrap();
             let main = born(&mut window);
             window.model(main, PickByName::of(&pick));
@@ -496,12 +499,44 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
                     let _ = until(&mut window, |_, event| trouble(event));
                 }
             } else {
-                assert_eq!(state::load(&project).unwrap().model, "other-model");
+                let saved = || state::load(&project).filter(|saved| saved.model == "other-model");
+                ral_core::test_helper::eventually(WAIT, saved).expect("it is saved");
             }
             window.quit();
             let _ = ended(&mut window);
         });
     }
+}
+
+#[test]
+fn a_switch_is_not_saved_over_a_later_lines() {
+    let pick = Pick {
+        choice: Choice {
+            account: Account::of_service(scripted_service()),
+            model: "other-model".into(),
+            via: None,
+        },
+        tuning: Tuning::default(),
+    };
+    let project = OwnDir::for_test("window-later").unwrap();
+    let run = OwnDir::for_test("window-later-model").unwrap();
+    let host = start(&run, Script::new(), vec![Script::new()]);
+    save_in(&host, Ok(project.clone()), u64::MAX);
+    hub(&host).host(|dial| {
+        let mut window = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        window.model(main, PickByName::of(&pick));
+        // Taken after the switch is done with.
+        window.read(main, ContextRead::Context);
+        let _ = until(&mut window, |_, event| {
+            matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
+                matches!(row.value(), Record::Display(ViewEvent::Context { .. }))
+            }))
+        });
+        assert_eq!(state::load(&project), None);
+        window.quit();
+        let _ = ended(&mut window);
+    });
 }
 
 #[test]
@@ -517,7 +552,8 @@ fn the_run_saves_nothing_of_a_failed_switch() {
     let project = OwnDir::for_test("window-failed-switch").unwrap();
     let run = OwnDir::for_test("window-failed-model").unwrap();
     let host = start(&run, Script::new(), Vec::new());
-    hub(&host, Ok(project.clone())).host(host.feed(), |dial| {
+    save_in(&host, Ok(project.clone()), 0);
+    hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         window.model(main, PickByName::of(&pick));
@@ -538,7 +574,7 @@ fn the_run_saves_nothing_of_a_failed_switch() {
 #[test]
 fn a_window_of_another_shape_is_greeted_and_then_left() {
     let host = testkit::host(testkit::trunk(false));
-    let hub = hub(&host, Err("no project".into()));
+    let hub = hub(&host);
     let hello = |hello: &str| {
         let mut said = Vec::new();
         let served = hub.serve(format!("{hello}\n").as_bytes(), &mut said, true);
@@ -661,19 +697,16 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
 fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
-    let feed = testkit::observe(&agent);
     let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
-    let save = Err("no project".into());
     let hub = Hub::new(
         directory,
         provider_source,
         run_info,
-        save,
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
-    hub.host(feed.rx(), |dial| {
+    hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
         body(&mut agent, dial, window, id);
@@ -861,19 +894,16 @@ fn a_failed_start_says_why_and_one_given_up_is_ended() {
 fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let agent = testkit::trunk(false);
     let id = agent.id();
-    let feed = testkit::observe(&agent);
     let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
-    let save = Err("no project".into());
     let hub = Hub::new(
         directory,
         provider_source,
         run_info,
-        save,
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
-    hub.host(feed.rx(), |dial| {
+    hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
         window.post(id, "go".into());
@@ -907,8 +937,8 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         None,
     )
     .unwrap();
-    let hub = hub(&host, Err("no project".into()));
-    hub.host(host.feed(), |dial| {
+    let hub = hub(&host);
+    hub.host(|dial| {
         let mut windows = [(); 2].map(|()| Window::open(dial).unwrap());
         let main = born(&mut windows[0]);
         assert_eq!(born(&mut windows[1]), main);

@@ -611,7 +611,6 @@ impl PendingLaunch<'_> {
                     let selected = host.directory().selected(root);
                     headless::Headless::new(root, &mut out, &mut err, terminal).run(
                         &host.directory(),
-                        host.feed(),
                         info,
                         selected.as_ref(),
                         run,
@@ -642,7 +641,7 @@ impl PendingLaunch<'_> {
                 let lone = alone.is_some();
                 let hub = hub(product, host(&living), info, run, provider_source, alone);
                 if let Some(why) = &self.uncleared {
-                    hub.trouble(why.clone());
+                    host(&living).directory().live().trouble(why.clone());
                 }
                 let idle = IdleLimit::After(product.exarchate_idle);
                 if let IdleLimit::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
@@ -673,7 +672,7 @@ impl PendingLaunch<'_> {
                     if starter.is_err() {
                         hub.end_run();
                     }
-                    let uncertified = hub.follow(host(&living).feed());
+                    let uncertified = hub.await_roots();
                     let failures = hub.ended(uncertified, end(living));
                     let starter = starter.map(drop);
                     let starter = starter
@@ -835,10 +834,9 @@ fn hub(
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
     let run_info = run_info(info, run, host.resumed().clone(), alone);
-    let project = (product.app.project(info.folder)).map_err(|error| error.to_string());
     let provider_source = Arc::clone(provider_source);
     let reread = Arc::new(|store: &_| product.reread(store));
-    window::serve::Hub::new(host.directory(), provider_source, run_info, project, reread)
+    window::serve::Hub::new(host.directory(), provider_source, run_info, reread)
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.

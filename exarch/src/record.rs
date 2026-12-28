@@ -219,16 +219,6 @@ impl From<Forensic> for Record {
     }
 }
 
-impl Control {
-    /// Only a landed switch saves a choice for the next launch.
-    pub(crate) fn switched_to(&self) -> Option<crate::provider::state::State> {
-        let Self::ModelChanged { selected } = self else {
-            return None;
-        };
-        Some(crate::provider::state::State::of(selected))
-    }
-}
-
 /// Recorded changes to an agent's mail, schedules, pins, model and life.
 #[derive(Debug, Clone)]
 pub enum Control {
