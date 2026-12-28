@@ -5,13 +5,13 @@ use super::messages::Rejoin;
 use super::{Dial, Ends, Incoming, hello, read};
 use crate::failure::one_line;
 use crate::record::{Cursor, Token};
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::Zoned;
 use std::convert::Infallible;
 use std::io::{self, BufReader};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::thread;
 use std::time::Duration;
-use std::{fmt, thread};
 
 /// How a window on an exarchate at another machine finds it again.
 pub(crate) struct Redial {
@@ -27,23 +27,10 @@ const PAUSES: [u64; 4] = if cfg!(test) {
     [1, 2, 4, 30]
 };
 
-/// What a window without a link knows of it.
-pub struct LostLink {
-    place: String,
-    since: Timestamp,
-    why: String,
-}
-
-impl fmt::Display for LostLink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { place, since, why } = self;
-        let since = since.to_zoned(TimeZone::system()).strftime("%H:%M");
-        write!(f, "no link to {place} since {since}, trying again: {why}")
-    }
-}
-
 pub(super) struct Away {
-    pub(super) link: LostLink,
+    /// What he is told of it.
+    pub(super) said: String,
+    since: Zoned,
     /// How often it was dialled in vain.
     failed: usize,
     /// Dropped, it ends the wait for the next dial.
@@ -64,8 +51,8 @@ impl Away {
         rejoin: (Token, Rejoin),
     ) -> io::Result<(Self, Receiver<io::Result<Incoming>>)> {
         let (since, failed) = before.map_or_else(
-            || (Timestamp::now(), 0),
-            |before| (before.link.since, before.failed + 1),
+            || (Zoned::now(), 0),
+            |before| (before.since, before.failed + 1),
         );
         let pause = Duration::from_secs(PAUSES[failed.min(PAUSES.len() - 1)]);
         let (wait, stop) = mpsc::channel();
@@ -73,13 +60,15 @@ impl Away {
         let dial = Arc::clone(&redial.dial);
         let _dialling = thread::Builder::new()
             .spawn(move || dial_again(pause, &stop, &*dial, rejoin, sender))?;
-        let link = LostLink {
-            place: redial.place.clone(),
-            since,
-            why: one_line(&why.to_string()),
-        };
+        let said = format!(
+            "no link to {} since {}, trying again: {}",
+            redial.place,
+            since.strftime("%H:%M"),
+            one_line(&why.to_string())
+        );
         let away = Self {
-            link,
+            said,
+            since,
             failed,
             _wait: wait,
             written: None,

@@ -194,7 +194,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         .map_or((0, None), Scrollback::gauge);
     let total_usage = app.window.log().usage();
     let status = match app.window.lost_link() {
-        Some(lost) => Line::styled(lost.to_string(), Style::default().fg(RED_HOT)),
+        Some(lost) => Line::styled(lost.to_owned(), Style::default().fg(RED_HOT)),
         None => rule_line(
             s.text.width.min(READ_W) as usize,
             state,

@@ -4,7 +4,6 @@
 pub(crate) mod attach;
 pub use attach::{dissolve, reopen};
 mod away;
-pub use away::LostLink;
 use away::{Away, Redial};
 #[cfg(any(test, feature = "test-util"))]
 mod scripted;
@@ -27,7 +26,7 @@ use messages::{
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
-use send::{ActionSender, LOST, refused};
+use send::{ActionSender, refused};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
@@ -314,9 +313,9 @@ impl Window {
         self.redial = redial;
     }
 
-    /// While the link to the run is lost, and is dialled again.
-    pub fn lost_link(&self) -> Option<&LostLink> {
-        self.away.as_ref().map(|away| &away.link)
+    /// What to say while the link to the run is lost, and is dialled again.
+    pub fn lost_link(&self) -> Option<&str> {
+        self.away.as_ref().map(|away| away.said.as_str())
     }
 
     /// Whether there is an exarchate, and not only a window before one.
@@ -558,13 +557,8 @@ impl Window {
             let why = "not sent: there is no link".into();
             return self.events.push_back(refused(agent, action, why));
         }
-        // One that may come back learns from the log whether it was taken.
-        if let Err(number) = self.actions.act(agent, action)
-            && self.redial.is_none()
-        {
-            self.events
-                .extend(self.actions.declined(number, LOST.into()));
-        }
+        let heals = self.redial.is_some();
+        self.events.extend(self.actions.act(agent, action, heals));
     }
 
     fn end(&mut self, stream: Stream) {

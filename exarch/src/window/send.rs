@@ -11,20 +11,26 @@ use crate::record::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-pub(super) const LOST: &str = "the window has lost the exarchate; nothing was sent";
+const LOST: &str = "the window has lost the exarchate; nothing was sent";
 
 pub(super) struct ActionSender {
     window: Token,
     last: u64,
     /// `None` before there is a run, and once the window has hung up.
     out: Option<Box<dyn Write + Send>>,
-    /// Sent and not yet settled.
-    unsettled: BTreeMap<u64, (AgentId, SentAction)>,
-    /// Line and action numbers waiting for certification.
-    borne: Vec<(u64, u64)>,
+    /// By their numbers.
+    unsettled: BTreeMap<u64, Unsettled>,
     /// The posts this window sent.
     posted: BTreeSet<(AgentId, PostId)>,
     held: Vec<ReturnedPrompts>,
+}
+
+/// An action that was sent, until it is refused or the line that bears it is certified.
+struct Unsettled {
+    agent: AgentId,
+    action: SentAction,
+    /// The line that bears it, once that is read.
+    line: Option<u64>,
 }
 
 /// Words to give back once their `line` is certified; `lost` if nobody asked for them.
@@ -51,7 +57,6 @@ impl ActionSender {
             last: 0,
             out,
             unsettled: BTreeMap::new(),
-            borne: Vec::new(),
             posted: BTreeSet::new(),
             held: Vec::new(),
         }
@@ -68,20 +73,31 @@ impl ActionSender {
         self.out = None;
     }
 
-    /// Send `action`, or return its number if the stream has failed.
-    pub(super) fn act(&mut self, agent: AgentId, action: SentAction) -> Result<(), u64> {
+    /// Send `action`. If the stream fails, it is refused, unless the window `heals`: then the log
+    /// says whether it was taken.
+    pub(super) fn act(
+        &mut self,
+        agent: AgentId,
+        action: SentAction,
+        heals: bool,
+    ) -> Option<WindowEvent> {
         self.last += 1;
         let number = self.last;
-        let _ = self.unsettled.insert(number, (agent, action.clone()));
+        let sent = Unsettled {
+            agent,
+            action: action.clone(),
+            line: None,
+        };
+        let _ = self.unsettled.insert(number, sent);
         let action = ToRun::NumberedAction(NumberedAction {
             number,
             agent,
             action,
         });
-        if self.send(&action) {
-            Ok(())
+        if self.send(&action) || heals {
+            None
         } else {
-            Err(number)
+            self.declined(number, LOST.into())
         }
     }
 
@@ -103,11 +119,10 @@ impl ActionSender {
     /// All being read that the log held when the run greeted this window again: what no line of
     /// it bears was not taken, and is given back or named.
     pub(super) fn untaken(&mut self) -> Vec<WindowEvent> {
-        let borne: BTreeSet<u64> = self.borne.iter().map(|&(_, number)| number).collect();
-        let untaken = (self.unsettled).extract_if(.., |number, _| !borne.contains(number));
+        let untaken = (self.unsettled).extract_if(.., |_, sent| sent.line.is_none());
         // The latest first, since each is put before what is in the box.
         let mut untaken: Vec<_> = untaken
-            .map(|(_, (agent, action))| {
+            .map(|(_, Unsettled { agent, action, .. })| {
                 let what = match &action {
                     SentAction::Post(_) => "your message, which is in the box".into(),
                     other => format!("this: {other}"),
@@ -135,18 +150,15 @@ impl ActionSender {
     }
 
     pub(super) fn unsettled(&self) -> Vec<String> {
-        let sent = self
-            .unsettled
-            .values()
-            .map(|(_, action)| action.to_string());
+        let sent = self.unsettled.values().map(|sent| sent.action.to_string());
         let back = self.held.iter().flat_map(|held| held.texts.clone());
         sent.chain(back).collect()
     }
 
     /// Whether a Stop or a recall of `agent` is unsettled.
     pub(super) fn taking_back(&self, agent: AgentId) -> bool {
-        (self.unsettled.values()).any(|(of, sent)| {
-            *of == agent && matches!(sent, SentAction::Recall | SentAction::Stop(_))
+        (self.unsettled.values()).any(|sent| {
+            sent.agent == agent && matches!(sent.action, SentAction::Recall | SentAction::Stop(_))
         })
     }
 
@@ -158,10 +170,9 @@ impl ActionSender {
 
     /// Iterate over sent actions for `agent` not yet seen in the log, in order.
     fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &SentAction> {
-        let borne = |number| self.borne.iter().any(|&(_, borne)| borne == number);
-        (self.unsettled.iter())
-            .filter(move |&(&number, &(of, _))| of == agent && !borne(number))
-            .map(|(_, (_, action))| action)
+        (self.unsettled.values())
+            .filter(move |sent| sent.agent == agent && sent.line.is_none())
+            .map(|sent| &sent.action)
     }
 
     /// The posts for `agent` that no line seen bears yet, in order.
@@ -185,7 +196,7 @@ impl ActionSender {
     /// A refused post gives its words back; a refused Stop or recall wanted
     /// what is so already.
     pub(super) fn declined(&mut self, number: u64, why: String) -> Option<WindowEvent> {
-        let (agent, action) = self.unsettled.remove(&number)?;
+        let Unsettled { agent, action, .. } = self.unsettled.remove(&number)?;
         let moot = matches!(action, SentAction::Recall | SentAction::Stop(_));
         (!moot).then(|| refused(agent, action, why))
     }
@@ -205,8 +216,11 @@ impl ActionSender {
             Control::Asked { window, action } => Some((*window == self.window).then_some(*action)),
             _ => None,
         });
-        self.borne
-            .extend(asked.flatten().map(|number| (line, number)));
+        if let Some(number) = asked.flatten()
+            && let Some(sent) = self.unsettled.get_mut(&number)
+        {
+            sent.line = Some(line);
+        }
         let (mut withdrawn, mut closed) = (Vec::new(), false);
         for row in rows() {
             match row {
@@ -247,10 +261,7 @@ impl ActionSender {
 
     /// The log is certified through `line`: what that settles, and what comes back.
     pub(super) fn certified(&mut self, line: u64) -> impl Iterator<Item = WindowEvent> {
-        let settled = self.borne.extract_if(.., |(at, _)| *at <= line);
-        if let Some(number) = settled.map(|(_, number)| number).max() {
-            self.unsettled.retain(|&sent, _| sent > number);
-        }
+        (self.unsettled).retain(|_, sent| sent.line.is_none_or(|at| at > line));
         self.held
             .extract_if(.., move |held| held.line <= line)
             .map(|held| WindowEvent::Back {

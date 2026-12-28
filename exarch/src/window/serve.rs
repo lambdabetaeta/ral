@@ -450,11 +450,10 @@ impl Hub {
                 };
                 (mem::take(declined), state.ended)
             };
-            // A refusal comes first: certifying a later action settles all earlier ones.
             let mut words: Vec<_> = (declined.into_iter())
                 .map(|(action, why)| ToWindow::Declined { action, why })
                 .collect();
-            // Then certification: a birth is certified before its creator can die,
+            // Certification before the states: a birth is certified before its creator can die,
             // so the window opens the new tab before it closes the old.
             if live.reach.certified != told.reach.certified {
                 words.push(ToWindow::Certified(live.reach.certified.commit));
@@ -704,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_goes_before_certification_and_that_before_what_the_agents_do() {
+    fn certification_goes_before_what_the_agents_do() {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let hub = Hub::new(
@@ -713,14 +712,12 @@ mod tests {
             RunInfo::for_test(BTreeMap::new()),
             unread(),
         );
-        let declined = vec![(1, "no".into())];
-        let _ = hub.change(|state| state.declined.insert(1, declined));
+        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let mut told = WindowProgress::default();
         let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let at = |wanted: fn(&ToWindow) -> bool| words.iter().position(wanted).expect("it is told");
-        let refused = at(|word| matches!(word, ToWindow::Declined { .. }));
         let certified = at(|word| matches!(word, ToWindow::Certified(_)));
         let done = at(|word| matches!(word, ToWindow::LiveUpdate(_)));
-        assert!(refused < certified && certified < done);
+        assert!(certified < done);
     }
 }
