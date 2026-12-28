@@ -1687,7 +1687,7 @@ impl<'s, 't> Parser<'s, 't> {
         }
         // `$[…]` is a value wherever it stands, whatever it unboxes to.
         if matches!(self.peek(), Token::Expr(_)) {
-            return Ok(Head::Value(Box::new(self.parse_atom()?)));
+            return Ok(Head::Value(Box::new(self.head_atom(false)?.1)));
         }
         if let Some(error) = self.shell_assignment() {
             return Err(error);

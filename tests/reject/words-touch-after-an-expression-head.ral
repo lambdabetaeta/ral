@@ -1,0 +1,4 @@
+# codes: P0002
+# at: 4:7
+# contains: or write one: ^"$[dir]/x"
+$[dir]/x a
