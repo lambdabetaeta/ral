@@ -16,18 +16,8 @@ editors/tree-sitter-ral/package-lock.json
 *.swp
 *.swo
 *~
-# generated site pages (scripts/render-site.py)
-site/index.html
-site/examples.html
-site/tutorial.html
-site/spec.html
-site/rationale.html
-site/plugins.html
-site/exarch/index.html
-site/exarch/profiles.html
-site/synod/index.html
-# generated wiki sub-site (scripts/wiki/build.sh — Quartz v5)
-site/wiki/
+# the generated website (website/build.py) and wiki (scripts/wiki/build.sh)
+/site/
 
 CLAUDE.md
 /AGENTS.md

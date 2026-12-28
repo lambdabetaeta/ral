@@ -1,0 +1,149 @@
+/* Two inks: --ink is for what is, --does for what does something. */
+
+@font-face { font-family: Neohellenic; src: url(fonts/GFSNeohellenic.woff2); font-display: swap }
+@font-face { font-family: Neohellenic; src: url(fonts/GFSNeohellenicBold.woff2); font-weight: 700; font-display: swap }
+@font-face { font-family: Neohellenic; src: url(fonts/GFSNeohellenicItalic.woff2); font-style: italic; font-display: swap }
+@font-face { font-family: Julia; src: url(fonts/JuliaMono-RegularLatin.woff2); font-display: swap }
+@font-face { font-family: Julia; src: url(fonts/JuliaMono-BoldLatin.woff2); font-weight: 700; font-display: swap }
+@font-face {
+  font-family: Symbols; src: url(fonts/RubricSymbols.woff2); font-weight: 400 700; font-display: swap;
+  unicode-range: U+370-3FF, U+2070-209F, U+20D0-20DC, U+2190-23FF, U+2500-25FF, U+2700-27FF, U+2A00-2AFF;
+}
+
+:root {
+  color-scheme: light dark;
+  --paper: #fff;
+  --ink: #17121a;
+  --does: #b5121b;
+  --aside: #6a5f70;
+  --line: #d9d2de;
+  --mono: Julia, Symbols, ui-monospace, monospace;
+  --edge: clamp(1.1rem, 4vw, 4rem);
+}
+.night { display: none }
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #26112c; --ink: #e6e1ec; --does: #ecbb4b; --aside: #b3a3bd; --line: #563c60 }
+  .day { display: none }
+  .night { display: inline }
+}
+@media (prefers-contrast: more) {
+  :root { --aside: var(--ink); --line: var(--ink) }
+}
+
+* { box-sizing: border-box }
+html { scroll-padding-top: 4rem; text-size-adjust: 100% }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 1.25rem/1.5 Neohellenic, "Gill Sans", sans-serif; word-spacing: -.06em;
+  overflow-wrap: break-word;
+}
+h1, h2, h3, h4, h5 { margin: 0; font-weight: 400; line-height: 1.15; text-wrap: balance }
+p, ul, ol, dl, figure, pre { margin: 0 }
+strong { font-weight: 700 }
+code, pre, kbd, dfn { font-family: var(--mono); font-style: normal; word-spacing: 0 }
+code { font-size: .8em }
+pre code, dfn, kbd { font-size: 1em }
+
+/* What does something. */
+a, pre b { color: var(--does) }
+a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .18em }
+a:hover { text-decoration-thickness: 2px }
+pre i { color: var(--aside); font-style: normal }
+:focus-visible { outline: 2px solid var(--does); outline-offset: 3px }
+.skip { position: absolute; left: -100vw }
+.skip:focus { left: var(--edge); top: .5rem; background: var(--paper) }
+
+pre { font-size: .95rem; line-height: 1.55; overflow-x: auto; tab-size: 4 }
+figcaption { color: var(--aside); font-size: 1rem }
+.console { border-left: 1px solid var(--line); padding-left: 1rem; line-height: 1.2 }
+.console kbd::before { content: "$ "; color: var(--aside) }
+
+header { padding: 1.4rem var(--edge) }
+header nav { display: flex; flex-wrap: wrap; gap: .2rem 2.5rem; align-items: baseline }
+header span { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; align-items: baseline }
+header span:first-child { font-size: 1.6rem }
+header a { text-decoration: none }
+header a:hover { text-decoration: underline }
+[aria-current] { color: var(--ink) }
+footer { margin-top: 5rem; padding: 1.5rem var(--edge) 3rem; border-top: 1px solid var(--line); color: var(--aside); font-size: 1rem }
+footer p { max-width: 46rem }
+
+/* Programs beside what is said of them. */
+section {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.4rem clamp(2rem, 5vw, 5rem);
+  padding: 0 var(--edge); margin-top: clamp(3.5rem, 8vw, 6.5rem); max-width: 96rem;
+}
+section:first-child { margin-top: clamp(1.5rem, 4vw, 3.5rem) }
+section h1 { font-size: clamp(2.4rem, 6vw, 4.6rem); line-height: 1.05; word-spacing: -.12em; max-width: 16em }
+section h2 { font-size: clamp(1.8rem, 3vw, 2.5rem); word-spacing: -.1em }
+.said, .shown { display: grid; grid-template-columns: minmax(0, 1fr); gap: .9rem; align-content: start }
+.said p, .said ul { max-width: 34rem }
+.said ul { padding-left: 1.1rem }
+.said li + li { margin-top: .5rem }
+.shown { gap: 1.2rem }
+@media (min-width: 60rem) {
+  section { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) }
+  .said:only-child { grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0 normal }
+  .said:only-child > :is(h1, h2) { grid-row: 1 / span 9 }
+  .said:only-child > :not(h1, h2) { grid-column: 2; margin-bottom: .9rem }
+}
+
+/* The opening: a large program, then the key to its two colours. */
+section:first-child .shown pre { font-size: clamp(1rem, 2.5vw, 1.75rem); line-height: 1.55 }
+section:first-child .shown + .said > p:first-child { font-size: clamp(1.8rem, 3vw, 2.5rem); line-height: 1.15; word-spacing: -.1em }
+section:first-child .shown + .said > p:first-child em { font-style: normal; color: var(--does) }
+@media (min-width: 60rem) {
+  section:first-child { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); row-gap: 3rem }
+  section:first-child > .said:first-child { grid-column: 1 / -1 }
+}
+
+/* A document beside its contents. */
+.reference { padding: 0 var(--edge) }
+.reference main { min-width: 0; display: flow-root }
+.reference main > :not(pre, figure, .wide, .pair) { max-width: 46rem }
+.reference h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); margin: 1.5rem 0 1.5rem }
+.reference h2 { font-size: 2.1rem; margin: 3.5rem 0 1rem }
+.reference h3 { font-size: 1.6rem; margin: 2.6rem 0 .8rem }
+.reference h4 { font-size: 1.3rem; font-weight: 700; margin: 2rem 0 .6rem }
+.reference main > * + :is(p, ul, ol, pre, figure, .wide, blockquote) { margin-top: .9rem }
+.reference blockquote { margin: 0; padding-left: 1.2rem; border-left: 1px solid var(--line) }
+.reference main :is(ul, ol) { padding-left: 1.4rem }
+.reference main pre { padding-left: 1.4rem }
+.reference figcaption { padding-left: 1.4rem }
+.wide { overflow-x: auto }
+table { border-collapse: collapse; font-size: 1.1rem; line-height: 1.4 }
+th { text-align: left; font-weight: 700 }
+th, td { padding: .4rem 1.2rem .4rem 0; vertical-align: top; border-bottom: 1px solid var(--line) }
+:target { text-decoration: underline var(--does) 2px; text-underline-offset: .2em }
+
+.contents { position: sticky; top: 0; z-index: 1; background: var(--paper); font-size: 1.1rem; line-height: 1.3 }
+.contents summary { padding: .6rem 0; color: var(--does); cursor: pointer; border-bottom: 1px solid var(--line) }
+.contents nav { max-height: 75vh; overflow-y: auto; padding: .8rem 0 }
+.contents h2 { font-size: 1.1rem; font-weight: 700; margin: 1rem 0 .4rem }
+.contents :is(ol, ul) { list-style: none; padding: 0 }
+.contents ol ol { padding-left: 1rem }
+.contents a { display: block; padding: .15rem 0; color: inherit; text-decoration: none }
+.contents a:hover, .contents a > b { color: var(--does); font-weight: 400 }
+.contents a[aria-current] { text-decoration: underline var(--does) 2px }
+.contents input { width: 100%; margin-bottom: .8rem; font: inherit; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--ink); padding: .3rem 0 }
+.folded ol ol ol, .folded ul { display: none }
+.folded .here > ol { display: block }
+.filtered :is(ol, ol ol ol, ul) { display: block; padding-left: 0 }
+.filtered :is(a, h2) { display: none }
+.filtered a.match { display: block }
+.contents input::placeholder { color: var(--aside); opacity: 1 }
+.contents input:focus { outline-offset: 0 }
+.contents input::-webkit-search-cancel-button { display: none }
+@media (min-width: 64rem) {
+  .reference { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 4rem }
+  .contents summary { display: none }
+  .contents { align-self: start }
+  .contents nav { max-height: 100vh; padding: 1rem 1rem 2rem 3px }
+}
+
+/* The same program in ral and in bash. */
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 42rem), 1fr)); gap: 1.2rem 2rem; margin: 1.2rem 0 }
+
+@media print {
+  header, footer, .contents { display: none }
+}

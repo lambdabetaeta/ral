@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    path { fill: none; stroke: #17121a; stroke-width: 3; stroke-linecap: round }
+    .does { stroke: #b5121b; stroke-width: 4 }
+    @media (prefers-color-scheme: dark) { path { stroke: #e6e1ec } .does { stroke: #ecbb4b } }
+  </style>
+  <path class="does" d="M6 5v14M6 26.5v.5"/>
+  <path d="M19 4c-4 0-4 2-4 6s-1 6-3 6c2 0 3 2 3 6s0 6 4 6M23 4c4 0 4 2 4 6s1 6 3 6c-2 0-3 2-3 6s0 6-4 6"/>
+</svg>

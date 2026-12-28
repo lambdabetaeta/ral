@@ -1,4 +1,4 @@
-<p align="center"><img src="site/assets/logo.svg" alt="ral" width="240"></p>
+<p align="center"><img src="website/logo.svg" alt="ral" width="200"></p>
 
 # ral
 

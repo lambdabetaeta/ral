@@ -1,5 +1,5 @@
 name: Site tools
-description: What `just site` needs beyond cargo; render-site.py has no highlighting fallback.
+description: What `just site` needs that the runner lacks.
 runs:
   using: composite
   steps:

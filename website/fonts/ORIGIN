@@ -1,0 +1,9 @@
+GFSNeohellenic*.woff2   the TrueType files of fonts.google.com/specimen/GFS+Neohellenic,
+                        compressed as WOFF2 and otherwise unchanged.
+JuliaMono-*Latin.woff2  from JuliaMono-webfonts.tar.gz of JuliaMono v0.63.2, unchanged.
+RubricSymbols.woff2     a subset of JuliaMono-Regular.woff2 of the same release: the Greek,
+                        mathematical and box-drawing characters. It has a name of its own
+                        because the licence reserves the name JuliaMono.
+
+Each is under the SIL Open Font License 1.1: OFL-GFS-Neohellenic.txt for the first,
+OFL-JuliaMono.txt for the others.

@@ -80,10 +80,15 @@ editors:
 _bindings:
     cargo test -p desktop --quiet export_bindings
 
-# Render the static site into site/.
+# Render the static site into site/ (needs uv, tree-sitter, node and a C compiler).
 [private]
 site:
-    uv run scripts/render-site.py
+    uv run website/build.py
+
+# Run the transcripts that the site shows, and write what they print into website/pages/ (needs ral on PATH).
+[private, unix]
+site-replay:
+    uv run website/build.py --replay
 
 # Build the wiki into site/wiki/ with Quartz; `just wiki --serve` previews it.
 [private]
