@@ -44,12 +44,12 @@ Answer "CreateProcessSecurityEnvironment in processmodel.dll, Windows build $($v
     $export = [IntPtr]::Zero
     $loaded = [Runtime.InteropServices.NativeLibrary]::TryLoad("$env:SystemRoot\System32\processmodel.dll", [ref]$dll)
     if (-not ($loaded -and [Runtime.InteropServices.NativeLibrary]::TryGetExport(
-                $dll, 'CreateProcessSecurityEnvironment', [ref]$export))) { return 'no' }
+                $dll, 'CreateProcessSecurityEnvironment', [ref]$export))) { return 'no (processmodel.dll does not load or does not export it)' }
     # An export can be present while its feature is off.
     $query = Add-Type -Namespace Probe -Name ApiSet -PassThru -MemberDefinition (
         '[DllImport("api-ms-win-core-apiquery-l2-1-0.dll")] public static extern bool IsApiSetImplemented(string name);')
     if ($query::IsApiSetImplemented('api-win-appmodel-processmodel~securityenvironment')) { 'yes' }
-    else { 'exported, but its API set is not implemented' }
+    else { 'no (exported, but its API set is not implemented)' }
 }
 
 Answer 'DNS lookup through the system resolver with the network denied' {
