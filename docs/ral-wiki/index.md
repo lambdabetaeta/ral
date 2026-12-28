@@ -42,7 +42,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/records-and-maps|records-and-maps]] — A written key is a name and a computed key is data: records type labels, maps type data, and the two never unify.
 - [[design/codecs|codecs]] — A program crosses between bytes and values only by naming a codec: a decoder reads to EOF and returns data, an encoder writes, and line readers share one rule.
 - [[design/capture|capture]] — Only a binding turns a command's output into a value, and it decides once, from the right-hand side's inferred head, reading left to right.
-- [[design/name-resolution|name-resolution]] — A bare head tries bindings, handlers and programs in order; caret and path heads go straight to program lookup.
+- [[design/name-resolution|name-resolution]] — A bare head tries bindings, handlers and programs in order; a `^` head, which a path head is short for, goes straight to program lookup.
 - [[design/modules|modules]] — `use` links a module as a closed unit at check time, re-read at every check and run under the prelude alone; cycles and excessive depth are refused.
 - [[design/builtins|builtins]] — A name is a builtin exactly when the value language cannot express it; its manifest row binds its declared type to its body.
 - [[design/scoping|scoping]] — Bindings are lexical and ambient state is dynamic; an arm retains the caller's state but runs under an outer prefix of its handler stack.

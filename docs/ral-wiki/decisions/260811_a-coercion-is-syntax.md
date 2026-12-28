@@ -23,7 +23,7 @@ anchors: [captured_string, suspended, Prim::Decode, synthetic, is_synthetic, syn
 ## Decision
 
 - The coercion is `Capture(M)` bound to a synthetic name and read by the primitive `Prim::Decode`. **It resolves no command.**
-- The binder `%decode<n>` starts with `%`, outside the identifier alphabet, so no binding, handler or `within [handlers: …]` frame can write, shadow or intercept it, and no shadowing or PATH check can meet it.
+- The binder `!decode<n>` starts with `!`, outside the identifier alphabet, so no binding, handler or `within [handlers: …]` frame can write, shadow or intercept it, and no shadowing or PATH check can meet it.
 - The primitive takes a value, not an argument list: no arity to get wrong, no spread. It takes over the captured buffer, so the coercion copies nothing.
 - The user's own spelling of the same composite, `M | from-string`, still means whatever the session says `from-string` means: they wrote the name, so the name is theirs.
 - **Suspension is the second coercion.** A function-typed right-hand side has its function tail `T` replaced by `return {T}` ([[internals/type-inference|type-inference]]), so `M to x. N` meets `M : F A` in the tree and no runtime rule boxes a function. It resolves no command and binds no name, so no session can reach it.
