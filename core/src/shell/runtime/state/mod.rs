@@ -194,7 +194,11 @@ impl Shell {
 
     /// Whether `span` lies in one of the session's sources, and not in the prelude.
     pub(crate) fn shows(&self, span: Span) -> bool {
-        self.session.sources.get(span.file).is_some()
+        // Asked at every step: most lie in the prelude or in the register's own text.
+        let here = self.local.audit.call_site().at();
+        span.file != FileId::DUMMY
+            && (here.is_some_and(|at| at.file == span.file)
+                || self.session.sources.get(span.file).is_some())
     }
 
     /// The innermost visible frame, holding its text.
