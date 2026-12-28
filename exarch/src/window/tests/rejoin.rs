@@ -364,7 +364,7 @@ fn a_window_that_is_dropped_ends_its_thread_wherever_that_is() {
         let mut window = cut_once(&hub, WHOLE).0;
         let _ = born(&mut window);
         let (held, dials) = (Arc::new(()), Arc::new(AtomicU64::new(0)));
-        let (counted, hub, mute) = (Arc::clone(&dials), Arc::clone(&hub), Mutex::new(Vec::new()));
+        let (counted, hub) = (Arc::clone(&dials), Arc::clone(&hub));
         let token = Arc::clone(&held);
         heal(&mut window, move || {
             counted.fetch_add(1, Ordering::SeqCst);
@@ -372,8 +372,9 @@ fn a_window_that_is_dropped_ends_its_thread_wherever_that_is() {
                 None => return Err(io::Error::other("no route")),
                 Some(true) => link(&hub, WHOLE, mpsc::channel().1)?,
                 Some(false) => {
-                    let (near, far) = UnixStream::pair()?;
-                    mute.lock_ignore_poison().push(far);
+                    let (near, mut far) = UnixStream::pair()?;
+                    // It leaves when the window does, as a relay and a run do.
+                    thread::spawn(move || io::copy(&mut far, &mut io::sink()));
                     SocketStream::new(near, None).ends()
                 }
             };
