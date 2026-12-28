@@ -10,7 +10,7 @@ use crate::path::site::{Audited, Silent};
 use crate::site::site;
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, PROC_SUPER_MAGIC, RawMode, StatVfsMountFlags, Statx,
-    StatxFlags, StatxTimestamp,
+    StatxFlags, StatxTimestamp, XattrFlags,
 };
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
@@ -208,6 +208,35 @@ pub(super) fn derive(
         Audited::Reopen,
         rustix::fs::open(path, oflags(access) | OFlags::CLOEXEC, Mode::empty())
     )?))
+}
+
+const ACCESS_ACL: &str = "system.posix_acl_access";
+
+/// The access ACL of `file`, as the kernel spells it; `None` where the mode says all.
+pub(super) fn access_acl(file: &File) -> io::Result<Option<Vec<u8>>> {
+    // The longest value that the kernel gives.
+    let mut acl = vec![0; 1 << 16];
+    // An `O_PATH` descriptor takes no `fgetxattr`.
+    let path = crate::path::proc_fd_path(file.as_raw_fd());
+    match rustix::fs::getxattr(path, ACCESS_ACL, &mut acl[..]) {
+        Ok(len) => {
+            acl.truncate(len);
+            Ok(Some(acl))
+        }
+        Err(Errno::NODATA | Errno::NOTSUP | Errno::NOSYS) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `file` given the access ACL of `old`, or none if it has none; `false` where
+/// that cannot be. An ACL speaks of its file's group, so it goes only with that.
+pub(super) fn copy_acl(old: &File, file: &File, group_kept: bool) -> io::Result<bool> {
+    Ok(match access_acl(old)? {
+        Some(acl) => {
+            group_kept && rustix::fs::fsetxattr(file, ACCESS_ACL, &acl, XattrFlags::empty()).is_ok()
+        }
+        None => access_acl(file)?.is_none() || rustix::fs::fremovexattr(file, ACCESS_ACL).is_ok(),
+    })
 }
 
 /// Whether the held object is on procfs, wherever that is mounted; one that cannot be asked is.

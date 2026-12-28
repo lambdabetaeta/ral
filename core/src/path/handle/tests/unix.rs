@@ -1054,6 +1054,51 @@ fn a_public_staged_write_keeps_the_group() {
     assert_eq!((kept.gid(), kept.mode() & 0o7777), (other.as_raw(), 0o2660));
 }
 
+/// A named user has a right that the group has not, and the folder has an ACL to hand down.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_public_staged_write_has_the_acl_of_the_old_file_and_no_other() {
+    use rustix::fs::{XattrFlags, setxattr};
+    let dir = laid(&["named=old", "plain=old"]);
+    dir.set_mode("plain", 0o640);
+    let entry = |tag: u16, rights: u16, id: u32| {
+        [
+            &tag.to_le_bytes()[..],
+            &rights.to_le_bytes(),
+            &id.to_le_bytes(),
+        ]
+        .concat()
+    };
+    // The owner, user 1, the group, the mask and the others.
+    let entries = [(1, 6, !0), (2, 6, 1), (4, 0, !0), (16, 6, !0), (32, 0, !0)];
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    acl.extend(
+        entries
+            .into_iter()
+            .flat_map(|(tag, rights, id)| entry(tag, rights, id)),
+    );
+    for (at, kind) in [("named", "access"), ("", "default")] {
+        let name = format!("system.posix_acl_{kind}");
+        match setxattr(dir.join(at), name, &acl, XattrFlags::empty()) {
+            Err(rustix::io::Errno::NOTSUP) => {
+                eprintln!("skip: the filesystem has no ACLs");
+                return;
+            }
+            set => set.unwrap(),
+        }
+    }
+    for (name, acl, mode) in [("named", Some(acl), 0o660), ("plain", None, 0o640)] {
+        dir.located(name)
+            .stage(Visibility::Public)
+            .unwrap()
+            .publish()
+            .unwrap();
+        let file = std::fs::File::open(dir.join(name)).unwrap();
+        assert_eq!(host::access_acl(&file).unwrap(), acl, "{name}");
+        assert_eq!(dir.mode(name), mode, "{name}");
+    }
+}
+
 /// The root directory stands for a file of another user.
 #[test]
 fn a_file_that_cannot_keep_its_owner_is_refused_by_name() {

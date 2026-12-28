@@ -322,13 +322,15 @@ pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
 /// that shows it may be in any of them.
 const UNNAMED_GROUP: u32 = 65534;
 
-/// `file` given the owner and permission bits of `old`, and its group where that
-/// is permitted.
+/// `file` given the owner and permission bits of `held`, and its group where that
+/// is permitted; on Linux its access ACL too, without which only the owner's bits
+/// are given.
 ///
 /// # Errors
-/// `PermissionDenied` where this user may not give it the owner.
-pub(super) fn copy_permissions(old: &File, file: &File) -> io::Result<()> {
-    let (old, new) = (rustix::fs::fstat(old)?, rustix::fs::fstat(file)?);
+/// `PermissionDenied` where this user may not give it the owner; the read's, where
+/// the ACL cannot be read.
+pub(super) fn copy_permissions(held: &File, file: &File) -> io::Result<()> {
+    let (old, new) = (rustix::fs::fstat(held)?, rustix::fs::fstat(file)?);
     // The group first, while the file is surely ours; both before the mode,
     // since a change of either clears the set-id bits.
     let group_kept = old.st_gid != UNNAMED_GROUP
@@ -340,6 +342,11 @@ pub(super) fn copy_permissions(old: &File, file: &File) -> io::Result<()> {
         ));
     }
     let mode = Mode::from_raw_mode(old.st_mode);
+    // Before the mode: an ACL that a file has from its folder changes what the bits mean.
+    #[cfg(target_os = "linux")]
+    if !host::copy_acl(held, file, group_kept)? {
+        return Ok(rustix::fs::fchmod(file, mode & Mode::RWXU)?);
+    }
     let mode = if group_kept {
         mode
     } else {
