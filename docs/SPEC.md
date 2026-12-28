@@ -3980,9 +3980,15 @@ A script path or `-c` takes precedence over `-s` and `-i` (but see `-i --check`,
 
 A program read from standard input has consumed that stream to its end before it starts, so a later read of standard input finds nothing. A script and `-c` leave standard input to the program.
 
-After `SCRIPT`, every token is an argument of the script, even one that begins with `-`. `--` before the script path ends the options. A lone `-` names a file of that name; it does not mean standard input. In `-c CODE [ARG …]`, `CODE` is the whole source and every later token is an argument, `--` included. Options come before `-c`. In a cluster of short options put `c` last (`-ec`, `-lc`): text written after `c` is the source, so `-ce` runs `e`.
+How the command line divides:
 
-The arguments are what `args` returns (§14.1). One that is not UTF-8 is refused with status 125, and so is the path of a script, module, startup file or plugin, naming it.
+- After `SCRIPT`, every token is an argument of the script, even one that begins with `-`.
+- `--` before the script path ends the options.
+- A lone `-` names a file of that name; it does not mean standard input.
+- In `-c CODE [ARG …]`, `CODE` is the whole source and every later token is an argument, `--` included.
+- Options come before `-c`. In a cluster of short options put `c` last (`-ec`, `-lc`): text written after `c` is the source, so `-ce` runs `e`.
+
+The arguments are what `args` returns (§14.1). An argument that is not UTF-8 is refused with status 125. So is a path of a script, module, startup file or plugin that is not UTF-8, and the refusal names it.
 
 ### 21.2 Flags
 
@@ -4019,7 +4025,9 @@ ral --audit script.ral
 ral --audit --pretty -c 'echo hello'
 ```
 
-The run records everything, as `audit` does (§13), and prints one JSON object on fd 2 when it has ended. The object has two fields. `outcome` is how the whole command-line dispatch ended, and `trail` is its flat list of observations, in settlement order. `outcome` is one of:
+The run records everything, as `audit` does (§13), and prints one JSON object on fd 2 when it has ended. The object has two fields. `outcome` is how the whole command-line dispatch ended, and `trail` is its flat list of observations, in settlement order.
+
+`outcome` is one of:
 
 - `` `ok value `` or `` `err record ``, for an evaluated program;
 - `` `exited n ``, `` `stopped cause `` or `` `panic text ``;
@@ -4044,7 +4052,12 @@ a
 
 Compact mode writes one document and a newline; `--pretty` writes the same data indented. The program's output is not suppressed: fd 1 stays its standard output and its own writes to fd 2 stay its standard error. So the JSON shares fd 2 with the program's bytes and with any `RAL_TIMING` lines, and fd 2 is not promised to be a stream of JSON alone.
 
-`--audit` prints only the report, never a separate diagnostic, unless the script or a profile cannot be read or a profile is refused: that gets its diagnostic and no report. A runtime error's explanation is in `` `err ``; a parse, elaboration or type refusal carries the rendered diagnostic and status in `` `static ``, and the trail keeps what checking observed (a module read denial is stamped at its `use`). Because `--audit` reads output through pipes, a program that asks what its standard output is may act otherwise.
+`--audit` prints only the report, never a separate diagnostic. The exception is a script or profile that cannot be read, or a profile that is refused: that gets its diagnostic and no report. Otherwise the report carries the explanation:
+
+- a runtime error's is in `` `err ``;
+- a parse, elaboration or type refusal carries the rendered diagnostic and status in `` `static ``, and the trail keeps what checking observed (a module read denial is stamped at its `use`).
+
+Because `--audit` reads output through pipes, a program that asks what its standard output is may act otherwise.
 
 ### 21.5 Capability profiles
 
@@ -4067,27 +4080,47 @@ ral --capabilities read-only.ral script.ral
 ral --capabilities base.ral,offline.ral script.ral
 ```
 
-Each profile is a regular file, which is parsed, checked, run and decoded. It is checked against the builtins and the prelude, and runs under them: it sees no rc or session bindings. Its `let`s stay its own; its value is its last phrase. A `cd` in it, or a worker it spawns, ends with it, and it reads none of the program's input. It may `use` modules.
+Each profile is a regular file, which is parsed, checked, run and decoded. It is checked against the builtins and the prelude, and runs under them: it sees no rc or session bindings. Its value is its last phrase. It may `use` modules. Its `let`s stay its own, a `cd` in it or a worker it spawns ends with it, and it reads none of the program's input.
 
-The options are those of `grant`, each optional, under the rule for written options (§10.1). The last phrase, reached through any `let`s and `;`, must be a record literal whose keys are all written (its values may be computed), with or without `return`, or `()`, which sets nothing; a bare `return` reads as `()`. A file with no phrase, empty or only comments, is refused (T0077), since it would restrict nothing. So is any other last phrase, a bound record, a spread, a map, a block or a `let`, since it hides which keys the profile states.
+The options are those of `grant`, each optional, under the rule for written options (§10.1). The last phrase, reached through any `let`s and `;`, must be one of:
+
+- a record literal whose keys are all written (its values may be computed), with or without `return`;
+- `()`, which sets nothing; a bare `return` reads as `()`.
+
+A file with no phrase, empty or only comments, is refused (T0077), since it would restrict nothing. So is any other last phrase, such as a bound record, a spread, a map, a block or a `let`, since it hides which keys the profile states.
 
 A value that only running can judge, a path or a name (§12.1), is refused when it is decoded. A refusal, by the checker or at decoding, refuses the whole profile: the session does not start, and the program does not run.
 
 Every profile is resolved against the home and working directory in force when profiles load. A relative profile path names a file in the directory `ral` was started in, even when a startup file has moved since.
 
-Each profile is its own permanent layer on the session's grant stack. They stand side by side: the session may do what every one of them admits, so their order says nothing, listing one twice changes nothing, and none narrows another. One that leaves writing at `` `any `` is still held, as it loads, against what the others let be written (§12.2). In particular a profile that speaks of files reads what its own `run` lets run (§12.3), not what only another profile's does: where one profile restricts programs alone and another files alone, a program runs only if the second reads it. A later `grant` nests inside every profile and can narrow what they admit, never widen it.
+Each profile is its own permanent layer on the session's grant stack. The layers stand side by side: the session may do what every one of them admits. So their order says nothing, listing one twice changes nothing, and none narrows another. A later `grant` nests inside every profile and can narrow what they admit, never widen it.
+
+Profiles still bear on each other here:
+
+- A profile that leaves writing at `` `any `` is still held, as it loads, against what the others let be written (§12.2).
+- A profile that speaks of files reads what its own `run` lets run (§12.3), not what only another profile's does. Where one profile restricts programs alone and another files alone, a program runs only if the second reads it.
 
 ### 21.6 The environment
 
-ral seeds the environment at boot. Inherited values win. A variable the host does not bind takes a default for `PATH`, `TERM` and `LANG`; `HOME`, `USER` and `SHELL` come from the host alone, and where the host has none the variable stays unbound, so `~` is then an error naming `HOME`, never a directory. An unbound `LOGNAME` takes `USER`'s value. ral increments `SHLVL` and sets `OS_NAME`, `OS_ARCH` and `OS_FAMILY`, and keeps the terminal and multiplexer variables it recognises. On Windows `USERPROFILE` stands in for an unbound `HOME`.
+ral seeds the environment at boot. Inherited values win. For a variable the host does not bind:
 
-ral reads the environment as text. A variable whose value is not UTF-8 is absent from `env` and from ral's own lookups, and reaches child programs with its bytes untouched. At startup ral warns when `PATH` or `HOME` is set but not UTF-8: command search or `~` cannot use it. `PWD` and `OLDPWD` are ral's (§10.2).
+- `PATH`, `TERM` and `LANG` take a default;
+- `HOME`, `USER` and `SHELL` come from the host alone, and where the host has none the variable stays unbound, so `~` is then an error naming `HOME`, never a directory;
+- an unbound `LOGNAME` takes `USER`'s value;
+- on Windows, `USERPROFILE` stands in for an unbound `HOME`.
 
-Two variables change how `ral` itself behaves. `RAL_INTERACTIVE_MODE` is read at startup and is `auto` (the default), `minimal` (also `dumb` and `plain`) or `full`; §23.3 says what each does. An unknown value is read as `auto`; the interactive shell warns of it, and a batch run does not. `RAL_TIMING`, when present, prints the phases of a batch run and their times on standard error.
+ral also increments `SHLVL`, sets `OS_NAME`, `OS_ARCH` and `OS_FAMILY`, and keeps the terminal and multiplexer variables it recognises.
+
+ral reads the environment as text. A variable whose value is not UTF-8 is absent from `env` and from ral's own lookups, and reaches child programs with its bytes untouched. At startup ral warns when `PATH` or `HOME` is set but not UTF-8, since command search or `~` cannot use it. `PWD` and `OLDPWD` are ral's (§10.2).
+
+Two variables change how `ral` itself behaves.
+
+- `RAL_INTERACTIVE_MODE` is read at startup and is `auto` (the default), `minimal` (also `dumb` and `plain`) or `full`; §23.3 says what each does. An unknown value is read as `auto`. The interactive shell warns of it, and a batch run does not.
+- `RAL_TIMING`, when present, prints the phases of a batch run and their times on standard error.
 
 ### 21.7 Exit status
 
-A run exits with the status of its ending (§7.4). An unhandled error prints its diagnostic first (§22). A program refused by syntax or type, and an unreadable script or `--capabilities` file, exit 125 with the reason (a wrong command line: §21.2), and a panic of ral prints its message. A script's workers count too (§11.4).
+A run exits with the status of its ending (§7.4). An unhandled error prints its diagnostic first (§22). A program refused by syntax or type, and an unreadable script or `--capabilities` file, exit 125 with the reason (for a wrong command line see §21.2). A panic of ral prints its message. A script's workers count too (§11.4).
 
 ## 22. Diagnostics
 
@@ -4104,9 +4137,13 @@ A source-aware diagnostic has a stable code, the source name with the range unde
 | `R…` | runtime |
 | `U…` | a module that cannot be linked |
 
-Parsing stops at its first error. Elaboration reports every error of a source at once, in source order, before any type is checked, and so does type checking after it. Positions are given in characters. Where a range cannot be placed in the file it came from, ral prints the code, message and help without a caret. A type error is reported before any of the program runs; a runtime failure keeps the innermost source position it has while it unwinds, and code from another file is diagnosed against that file.
+Parsing stops at its first error. Elaboration reports every error of a source at once, in source order, before any type is checked, and type checking after it does the same. A type error is reported before any of the program runs. A runtime failure keeps the innermost source position it has while it unwinds, and code from another file is diagnosed against that file. Positions are given in characters. Where a range cannot be placed in the file it came from, ral prints the code, message and help without a caret.
 
-A type error is placed as near its cause as the source allows. In a table or list written out, as the options of `grant` are, it stands at the entry that is wrong. A refused argument is told by the name of its parameter, with the place that made the parameter's type what it is. An error on a name that was bound to a call returning `()` says so. What a refused definition binds may have any type, so one mistake is not reported again at each use.
+A type error is placed as near its cause as the source allows. In a table or list written out, as the options of `grant` are, it stands at the entry that is wrong. The report follows these rules too:
+
+- A refused argument is told by the name of its parameter, with the place that made the parameter's type what it is.
+- An error on a name that was bound to a call returning `()` says so.
+- What a refused definition binds may have any type, so one mistake is not reported again at each use.
 
 ```text
 $ cat d.ral
@@ -4130,13 +4167,20 @@ error: boom
 hint: REPAIR
 ```
 
-The `hint:` lines appear only where the error carries hints or advice (§7.7). A stop, and a worker's `timed-out` or `cancelled` error, add the status: `error: interrupted (exit status 130)`. Programs of more than one command, startup files, handlers and other stored sources use the source-aware form.
+The `hint:` lines appear only where the error carries hints or advice (§7.7). A stop, and a worker's `timed-out` or `cancelled` error, add the status: `error: interrupted (exit status 130)`.
+
+Programs of more than one command, startup files, handlers and other stored sources use the source-aware form.
 
 Colour is presentation. It is off where the terminal cannot show it or the usual no-colour conditions apply.
 
 A confined command that fails can get a hint from the platform:
 
-- On macOS the hint is drawn from the sandbox's own denial records, read from a bounded log window that begins just before the spawn; a descendant's records are not included. It lists at most three distinct records, each the operation and what it names: a path, fully resolved, so a symlink in a granted directory does not make the link's own directory enough; a program; or a service, with the base profile's reason for withholding it where one is recorded. One sentence then says which part of a grant withholds a path, a program, the network, the GPU or a service.
+- On macOS the hint is drawn from the sandbox's own denial records, read from a bounded log window that begins just before the spawn; a descendant's records are not included. It lists at most three distinct records, each giving the operation and what it names:
+  - a path, fully resolved, so that a symlink in a granted directory does not make the link's own directory enough;
+  - a program;
+  - or a service, with the base profile's reason for withholding it where one is recorded.
+
+  One sentence then says which part of a grant withholds a path, a program, the network, the GPU or a service.
 - On Linux x86-64 and aarch64, a command killed by `SIGSYS` or exiting 159 gets the list of calls the seccomp filter kills and why, the foreign system-call ABIs among them. The hint rests on the ending alone: it names no particular call, and an ordinary program can exit 159.
 - On Windows a command that ends with an access-denied code gets a hint that a filesystem access was refused. Windows keeps no log that names the path.
 
@@ -4152,7 +4196,13 @@ The shell reads lines until the parser has a complete program, joining them with
 
 `-l`, `--login`, or on Unix an `argv[0]` whose basename starts with `-`, asks for a login session. It affects only an interactive one: `ral -l -c CODE` and `ral -l SCRIPT` are ordinary batch runs and read no startup file.
 
-On Unix a login session first runs `/bin/sh -l`, which reads `/etc/profile` and `~/.profile`, and adopts the environment it reports: new and changed variables are set, removed ones unset, and `SHLVL`, `PWD`, `OLDPWD` and `_` ignored as that shell's bookkeeping. On any failure ral warns and keeps the environment it started with, so a broken profile leaves a shell. Installers that write only to `~/.zprofile` or `~/.bashrc` are not seen. A profile's umask and resource limits are not adopted; the rc's `umask:` and `limits:` set them. Windows adopts nothing.
+On Unix a login session first runs `/bin/sh -l`, which reads `/etc/profile` and `~/.profile`, and adopts the environment it reports:
+
+- new and changed variables are set, and removed ones unset;
+- `SHLVL`, `PWD`, `OLDPWD` and `_` are ignored as that shell's bookkeeping;
+- a profile's umask and resource limits are not adopted; the rc's `umask:` and `limits:` set them.
+
+On any failure ral warns and keeps the environment it started with, so a broken profile still leaves a shell. What installers write only to `~/.zprofile` or `~/.bashrc` is not seen. Windows adopts nothing.
 
 Then every interactive session:
 
@@ -4163,11 +4213,23 @@ Then every interactive session:
 
 Startup files are trusted setup, so they run before the profiles, which then cap the rest of the session, the `startup` block included. The command line's `--editor` and `--recursion-limit` win over the rc's settings. `--norc`, also `--noprofile`, skips the login environment, the rc and `plugins.ral`.
 
-A read, parse, type or runtime failure in a startup file, a refused setting or a refused manifest is reported and does not stop the shell from starting: a refused rc sets nothing, and the shell starts with defaults. `exit` in a startup file ends the session with its status; in the `startup` block it does not, being a fault of a hook.
+A read, parse, type or runtime failure in a startup file, a refused setting or a refused manifest is reported and does not stop the shell from starting. A refused rc sets nothing, and the shell starts with defaults. `exit` in a startup file ends the session with its status; in the `startup` block it does not, since there it is a fault of a hook.
 
 ### 23.2 Display
 
-After a line that returns, `()` prints nothing, `Bytes` are written as they are, and any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` alone prints as its text, and a number alone as its digits. Every other value prints in ral's own syntax, laid out to the available width, with long lists and deeply nested collections cut short and marked. Inside another value a string is quoted as source (§4.3) and each number stands in its own `$[…]`: `` [name: 'web', ports: [$[80], $[443]], state: `up $[3]] ``. So where nothing is cut, a list, record, map or tag made of numbers, `Bool`s, `()`, strings and more of the same prints as one word of ral that evaluates to that value, every `Float` bit for bit. A non-empty map prints, and so pastes back, as a record. So two values do not paste back: a list of maps with different keys, and decoded data that mixes types in one list or map. Only a result itself is printed whole: a `String` or `Bytes` inside a list, map or tag loses its middle past 72 characters, to a mark that counts what was left out, unless the mark would be longer. A list of two or more records with one field sequence prints one record a line, each field padded to its column, unless a field holds a newline, so a `workers` result reads as a table and still pastes back.
+After a line that returns, what is printed depends on the result:
+
+- `()` prints nothing.
+- `Bytes` are written as they are.
+- Any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` alone prints as its text, and a number alone as its digits. Every other value prints in ral's own syntax.
+
+A value in ral's syntax is laid out to the available width, with long lists and deeply nested collections cut short and marked. Inside another value a string is quoted as source (§4.3) and each number stands in its own `$[…]`: `` [name: 'web', ports: [$[80], $[443]], state: `up $[3]] ``.
+
+So where nothing is cut, a list, record, map or tag made of numbers, `Bool`s, `()`, strings and more of the same prints as one word of ral that evaluates to that value, every `Float` bit for bit. A non-empty map prints, and so pastes back, as a record. Consequently two values do not paste back: a list of maps with different keys, and decoded data that mixes types in one list or map.
+
+Only a result itself is printed whole. A `String` or `Bytes` inside a list, map or tag loses its middle past 72 characters, to a mark that counts what was left out, unless the mark would be longer.
+
+A list of two or more records with one field sequence prints one record a line, each field padded to its column, unless a field holds a newline. So a `workers` result reads as a table and still pastes back.
 
 The session also binds `TERMINAL`, a record of `Bool`s that say what the terminal can do (`stdin-tty`, `ui-ansi-ok`, `ui-hyperlinks-ok`, `ui-clipboard-write-ok`, and so on). A script has no such binding.
 
@@ -4178,17 +4240,30 @@ The session also binds `TERMINAL`, a record of `Bool`s that say what the termina
 | `minimal` | the terminal's own line input, with a `> ` continuation prompt; no raw mode, completion, editor keys, suggestions or highlighting |
 | `readline` | the default: history, completion, vi or emacs editing, plugin keys, suggestions and highlighting |
 
-`--editor` chooses, then the rc's `editor:`, then `readline`. The terminal is stronger than the choice: a standard input or output that is not a terminal, `RAL_INTERACTIVE_MODE=minimal`, or `TERM=dumb` (unless the mode is `full`) forces `minimal`. A dumb terminal is sent no title unless the mode is `full`. A terminal title `ral: <directory>` is set before each prompt where the terminal takes one.
+`--editor` chooses, then the rc's `editor:`, then `readline`. The terminal is stronger than the choice. Each of these forces `minimal`: a standard input or output that is not a terminal, `RAL_INTERACTIVE_MODE=minimal`, or `TERM=dumb` (unless the mode is `full`).
+
+A dumb terminal is sent no title unless the mode is `full`. A terminal title `ral: <directory>` is set before each prompt where the terminal takes one.
 
 ### 23.4 Completion
 
-The full editor completes variables, names in command position, and paths. It reaches inside an open `$[…]` and inside the splice that an open `"…"` ends with. A quoted word completes as a path; a `"…"` that holds a splice is offered nothing. Variables come from live non-private bindings. Command candidates also include installed builtins, handlers, executables on `PATH`, and the working directory's subdirectories, offered with a trailing `/`. At the head, a path that needs quoting is written after `^`, as `^'./my tools/'`. After `^`, only programs are offered: those on `PATH` and the bundled commands. Relative paths are read against ral's working directory. A candidate matches by prefix, ignoring case unless the typed text has a capital; candidates that extend the typed text are listed alphabetically, and only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
+The full editor completes variables, names in command position, and paths.
+
+- It reaches inside an open `$[…]` and inside the splice that an open `"…"` ends with.
+- A quoted word completes as a path; a `"…"` that holds a splice is offered nothing.
+- Variables come from live non-private bindings.
+- Command candidates also include installed builtins, handlers, executables on `PATH`, and the working directory's subdirectories, offered with a trailing `/`.
+- At the head, a path that needs quoting is written after `^`, as `^'./my tools/'`. After `^`, only programs are offered: those on `PATH` and the bundled commands.
+- Relative paths are read against ral's working directory.
+
+A candidate matches by prefix, ignoring case unless the typed text has a capital. Candidates that extend the typed text are listed alphabetically. Only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
 
 Tab inserts the only candidate, or the longest common start of all when that is longer than what was typed. Otherwise it lists the candidates above the prompt, in columns, one screenful at most, and says how many it left out. It asks no question and does not page, so signals and workers' output are not held up while a line is edited.
 
 ### 23.5 History
 
-History is kept in ral's state directory, `$XDG_STATE_HOME/ral/history`, normally `~/.local/state/ral/history`; a host with no state directory keeps none. An input, without the spaces at its ends, is appended as it is entered, before it runs, and the file is never rewritten. So a killed session loses nothing and concurrent sessions do not erase one another. A session starts from the last megabyte of the file and sees no other session's later entries. An input that repeats the last one it knows is omitted. If the file cannot be read, ral says so and the session keeps its history to itself; if it cannot be written, ral says so once and still tries each input. The file holds one entry a line, with `\` written `\\` and a newline `\n`; ral creates it readable by its user alone.
+History is kept in ral's state directory, `$XDG_STATE_HOME/ral/history`, normally `~/.local/state/ral/history`; a host with no state directory keeps none. An input, without the spaces at its ends, is appended as it is entered, before it runs, and the file is never rewritten. So a killed session loses nothing and concurrent sessions do not erase one another.
+
+A session starts from the last megabyte of the file and sees no other session's later entries. An input that repeats the last one it knows is omitted. If the file cannot be read, ral says so and the session keeps its history to itself; if it cannot be written, ral says so once and still tries each input. The file holds one entry a line, with `\` written `\\` and a newline `\n`; ral creates it readable by its user alone.
 
 ### 23.6 Keys at the prompt
 
@@ -4244,7 +4319,7 @@ Windows accepts `` umask: `inherit `` and a `limits:` of all `` `inherit ``, and
 
 ### 24.2 How the rc is checked
 
-The rc's last phrase may be any expression of the rc's type. It is checked through binds, `;`, every arm of `if`, `case`, `try` and `exits`, and the bodies of `guard`, `within`, `grant` and `gather`, each against the rc's type. A record literal at a tail, or `()`, is checked key by key, which changes where an error is reported and never what is accepted:
+The rc's last phrase may be any expression of the rc's type. It is checked through binds, `;`, every arm of `if`, `case`, `try` and `exits`, and the bodies of `guard`, `within`, `grant` and `gather`, each against the rc's type. A record literal at a tail, or `()`, is checked key by key. This changes where an error is reported and never what is accepted:
 
 | Fault | Reported as |
 |---|---|
@@ -4253,9 +4328,13 @@ The rc's last phrase may be any expression of the rc's type. It is checked throu
 | missing keys, `()` or an empty file | one T0081 naming them all, with a hint that supplies their empty values |
 | a last phrase that is a top-level `let` | T0077 |
 
-A tail that is not written, such as `return $cfg` or `return [...$base, bell: true]`, is met with the rc's type as a whole. A nested total table may be computed, as in `limits: $limits`, and a written one, or `()`, is checked key by key: `limits: ()` is one T0081 naming its three keys. A clash is worded by the innermost key whose value clashed: a nested table by its own keys, a setting by its tags.
+A tail that is not written, such as `return $cfg` or `return [...$base, bell: true]`, is met with the rc's type as a whole. A nested total table may be computed, as in `limits: $limits`. A written one, or `()`, is checked key by key: `limits: ()` is one T0081 naming its three keys. A clash is worded by the innermost key whose value clashed: a nested table by its own keys, a setting by its tags.
 
-A value of another type than §24.1's table states, such as a `prompt:` block that takes a parameter, is refused before the rc runs. A record at `handlers:`, where a map belongs, is refused with the map spelling, as in `within` (§10.1). Domains a type cannot state, octal masks, positive limits, colour names and reserved variable names, are refused when the rc's value is read.
+A value is also refused in these cases:
+
+- A value of another type than §24.1's table states, such as a `prompt:` block that takes a parameter, is refused before the rc runs.
+- A record at `handlers:`, where a map belongs, is refused with the map spelling, as in `within` (§10.1).
+- Domains a type cannot state (octal masks, positive limits, colour names and reserved variable names) are refused when the rc's value is read.
 
 The rc is judged whole before anything is committed: it is run and its settings decoded, and only then are they installed. An rc that fails or is refused sets nothing and publishes no `let`. An accepted rc publishes its top-level `let`s, with their types, as session bindings. Effects before a runtime failure, an `exit` or a refusal are not undone.
 
@@ -4263,7 +4342,7 @@ The prompt block's writes are captured, so they never reach the terminal. A prom
 
 ## 25. Plugins and the editor
 
-A plugin is a module (§14.2). By convention it exports `plugin`: a function from its options to its manifest, or the manifest itself where it takes none, and every other top-level name, its imports' included, begins with `_`. Nothing enforces the convention: ral knows a plugin only through the manifest's type, the hook events and the plugins file.
+A plugin is a module (§14.2). By convention it exports `plugin`, which is a function from its options to its manifest, or the manifest itself where it takes none. By the same convention every other top-level name, its imports' included, begins with `_`. Nothing enforces the convention: ral knows a plugin only through the manifest's type, the hook events and the plugins file.
 
 ```ral
 # hello.ral
@@ -4306,9 +4385,9 @@ H = {P → Returns[ν] R}        the event fixes the payload P and the result R 
 
 `adds:` lists what the plugin adds: command handlers, a keybinding, or a hook on one of six events. A tag may be listed any number of times. A plugin that adds nothing writes `adds: []`.
 
-Only the grades are free. One instance of the manifest's type serves every element of `plugins:`, so two handlers of one event whose grades are fixed, one to a command and one to a value, clash (§19.8); ending the command handler in `return ()` lets them share a list. Nothing else is free: were a hook's result free, two plugins that are each valid could clash when listed together.
+Only the grades are free in this type. One instance of the manifest's type serves every element of `plugins:`. So two handlers of one event whose grades are fixed, one to a command and one to a value, clash (§19.8); ending the command handler in `return ()` lets them share a list. Nothing else is free: were a hook's result free, two plugins that are each valid could clash when listed together.
 
-A type error inside a plugin's code is the module's, reported at its `use`. A manifest written inside a plugin's function is not checked against the manifest's type in the plugin's file; the function's type is met with it where the plugins file applies the function, and a wrong manifest is reported at its `plugins:` element.
+A type error inside a plugin's code is the module's, reported at its `use`. A manifest written inside a plugin's function is not checked against the manifest's type in the plugin's file. The function's type is met with it where the plugins file applies the function, and a wrong manifest is reported at its `plugins:` element.
 
 **Options are a list of tags**, as `adds:` is. The function folds over the list from its defaults with a `case` of one arm per option, so an option left out keeps its default and `[]` keeps all. The `case` is closed, so a misspelled or unknown option is refused statically where the function is applied. An option may hold a block.
 
@@ -4328,9 +4407,20 @@ return [plugins: [
 
 `shipped.ral` is an ordinary module that exports each plugin ral ships under its name; ral knows nothing of it.
 
-The file is read after the rc is applied, so it sees the rc's `let`s and `env:`. Its own `let`s stay its own. Absent, it means no plugins, and ral neither creates it nor says anything. `--norc` skips it; a refused rc does not. A relative path in it is read against its own directory, and resolution, check-time grants, cycles, depth and module errors are `use`'s (§14.3). A `_` name stays out of `help`. A computed or conditional list is ordinary ral.
+The file is read after the rc is applied, so it sees the rc's `let`s and `env:`. Its own `let`s stay its own. Absent, it means no plugins, and ral neither creates it nor says anything. `--norc` skips it; a refused rc does not.
 
-A written list without a spread is checked element by element against one instance of the manifest's type, so a wrong manifest is reported at its element; a literal manifest is checked key by key, and a written `adds:` entry by entry. A clash is worded by what clashed: an event's payload or result by the events, a `` `key `` entry by the binding's form, a `` `handlers `` entry by the handler map, a missing key with its empty value where it has one, an unknown key or tag with the nearest within two edits, and a value or element that is no manifest by what it is.
+A relative path in it is read against its own directory. Resolution, check-time grants, cycles, depth and module errors are `use`'s (§14.3). A `_` name stays out of `help`. A computed or conditional list is ordinary ral.
+
+A written list without a spread is checked element by element against one instance of the manifest's type, so a wrong manifest is reported at its element. A literal manifest is checked key by key, and a written `adds:` entry by entry. A clash is worded by what clashed:
+
+| What clashed | Worded by |
+|---|---|
+| an event's payload or result | the events |
+| a `` `key `` entry | the binding's form |
+| a `` `handlers `` entry | the handler map |
+| a missing key | the key, with its empty value where it has one |
+| an unknown key or tag | the nearest within two edits |
+| a value or element that is no manifest | what it is |
 
 ### 25.3 Installing
 
@@ -4340,13 +4430,17 @@ A plugin's top level runs at its `use`, and its function runs when the file's la
 - its key notations, sequences and guards are valid (§25.5);
 - each command handler is a block, and each event's or binding's handler a block or a builtin of one parameter. The file's check stands for their types.
 
-A failure refuses the whole file, naming its plugin: nothing is installed, ral says so, and the rc stands. `exit` ends the session. Otherwise the hooks and command handlers are committed together. Where the session, after its capability profiles, lacks `editor` `` `read `` or `` `write `` (§12.6), the keybindings and the `buffer-change` and `complete` hooks are left out, and ral says so. One plugin may be listed twice, say at two keys, unless its command handlers then clash. Plugins stay for the session; a new plugin needs a new session.
+A failure refuses the whole file, naming its plugin: nothing is installed, ral says so, and the rc stands. `exit` ends the session. Otherwise the hooks and command handlers are committed together.
+
+Where the session, after its capability profiles, lacks `editor` `` `read `` or `` `write `` (§12.6), the keybindings and the `buffer-change` and `complete` hooks are left out, and ral says so.
+
+One plugin may be listed twice, say at two keys, unless its command handlers then clash. Plugins stay for the session; a new plugin needs a new session.
 
 A plugin's command handlers are handlers (§10.4, §10.5). `explain name` still reports one that a binding hides, under `shadows:`.
 
 ### 25.4 Hooks
 
-Every hook takes one argument, its event's payload, and returns its event's result: `pre-exec`, `post-exec` and `chpwd` receive one record each, not separate arguments. `adds:` tags the handler with the event, as in `` [`chpwd $h, `prompt $p] ``. Since the manifest's type fixes every payload and result, an unknown event, a wrong arity, a read of a field the payload lacks and a result of another type are refused before anything runs.
+Every hook takes one argument, its event's payload, and returns its event's result: `pre-exec`, `post-exec` and `chpwd` receive one record each, not separate arguments. `adds:` tags the handler with the event, as in `` [`chpwd $h, `prompt $p] ``. The manifest's type fixes every payload and result, so an unknown event, a wrong arity, a read of a field the payload lacks and a result of another type are all refused before anything runs.
 
 `Line` is `[left: String, right: String]`, the line split at the cursor. `Keymap` is `` `emacs `` or `` `vi ``.
 
@@ -4361,15 +4455,27 @@ Every hook takes one argument, its event's payload, and returns its event's resu
 
 `chpwd` hooks do not run where either directory's name is not UTF-8, and ral says so. A `cd` undone by a `within [dir: …]`, or `cd .`, fires nothing.
 
-A `Mark` is `` `ghost String ``, suggestion text shown after the line, or `` `paint [start: Int, end: Int, style: Style] ``, which covers the characters `start` to `end` of the whole line, counted as Unicode characters and clamped to the line. `Style` is one of `` `command ``, `` `builtin ``, `` `prelude ``, `` `argument ``, `` `option ``, `` `path-exists ``, `` `path-missing ``, `` `string ``, `` `number ``, `` `comment ``, `` `error ``, `` `match ``, `` `bracket-1 ``, `` `bracket-2 `` and `` `bracket-3 ``. The marks of all hooks are taken together, in order: the last non-empty ghost shows, and a later paint covers an earlier.
+A `Mark` is one of:
 
-An event may have any number of hooks, from one plugin or several. They run in plugin list order, and within a plugin in `adds:` order. A fault, a timeout, a stop, or an `exit`, which ends no session from a hook, is attributed to `plugin 'name' hook 'event'`, and a key handler's to `plugin 'name' hook 'key ctrl-t'`. A failed hook is reported, and does not stop the later hooks or replace the command's status.
+- `` `ghost String ``: suggestion text shown after the line;
+- `` `paint [start: Int, end: Int, style: Style] ``: covers the characters `start` to `end` of the whole line, counted as Unicode characters and clamped to the line.
+
+`Style` is one of `` `command ``, `` `builtin ``, `` `prelude ``, `` `argument ``, `` `option ``, `` `path-exists ``, `` `path-missing ``, `` `string ``, `` `number ``, `` `comment ``, `` `error ``, `` `match ``, `` `bracket-1 ``, `` `bracket-2 `` and `` `bracket-3 ``. The marks of all hooks are taken together, in order: the last non-empty ghost shows, and a later paint covers an earlier.
+
+An event may have any number of hooks, from one plugin or several. They run in plugin list order, and within a plugin in `adds:` order. A fault, a timeout, a stop or an `exit` (which ends no session from a hook) is attributed to `plugin 'name' hook 'event'`, and a key handler's to `plugin 'name' hook 'key ctrl-t'`. A failed hook is reported, and does not stop the later hooks or replace the command's status.
 
 - `prompt` hooks compose: each success feeds the next, and a failure leaves the prompt as it was. Their writes are captured. The faults of one render print together, once while they repeat.
-- `pre-exec` hooks fold over the line: each receives what the previous one returned, and the last result is what runs. A hook that only observes returns its line, `{ |e| …; return $e[src] }`. A failed hook leaves the line as it was, so no hook can stop every line. A line is refused by rewriting it to a failing one, such as `"fail [status: 1, message: 'refused']"`, whose status reaches `post-exec` in the ordinary way. `post-exec`'s `src` is the line that ran.
+- `pre-exec` hooks fold over the line: each receives what the previous one returned, and the last result is what runs. A hook that only observes returns its line, `{ |e| …; return $e[src] }`. A failed hook leaves the line as it was, so no hook can stop every line. A line is refused by rewriting it to a failing one, such as `"fail [status: 1, message: 'refused']"`, whose status reaches `post-exec` in the ordinary way.
+- `post-exec`'s `src` is the line that ran.
 - `complete` hooks do not run where the whole line fails to lex by the editor's rules. A `Candidate` is `[replacement: String, display: String]`: the source to insert and the text shown in the menu. The first hook in order that returns a non-empty list claims the word; its candidates are offered unfiltered and no later hook runs. A chosen candidate replaces the word from its start to the cursor, leaving what is to the right.
 
-`buffer-change` and `complete` run on the editing path, so ral brakes each. Three failures in a row turn that hook off for the session, with a notice; a run over its budget (100 ms for `buffer-change`, 500 ms for `complete`) is a failure, as is a stop, and a success starts the count again. Both run aside, so nothing they do flows back into the session, and what they or a `prompt` hook print is dropped.
+`buffer-change` and `complete` run on the editing path, so ral brakes each:
+
+- A run over its budget (100 ms for `buffer-change`, 500 ms for `complete`) is a failure, as is a stop.
+- Three failures in a row turn that hook off for the session, with a notice.
+- A success starts the count again.
+
+Both run aside, so nothing they do flows back into the session. What they or a `prompt` hook print is dropped.
 
 ### 25.5 Keybindings
 
@@ -4381,9 +4487,15 @@ Next = [`run: String | `edit: Line | `say: String]
 
 - `` `run src `` runs `src` as an input line: shown after the prompt, recorded in history and passed through `pre-exec` and `post-exec`.
 - `` `edit line `` opens the editor on `line`.
-- `` `say text `` (`Next::Print` in Rust) prints `text` above the prompt. Those directly behind an `` `edit `` print above the line it opens.
+- `` `say text `` prints `text` above the prompt. Those directly behind an `` `edit `` print above the line it opens.
 
-A list with no `` `run `` and no `` `edit ``, `[]` among them, gives the line back as it was. The session holds one queue of these, and a new list goes in front of it. A failed `` `run `` does not stop what follows. A Ctrl-C, in a line, in a hook it fires or at the editor, drops every queued `` `run `` and keeps the rest; so does a handler that fails or is stopped, which leaves the line as it was and prints its fault, its other effects staying. What a worker prints while a key's handler runs lands above the next prompt.
+A list with no `` `run `` and no `` `edit ``, `[]` among them, gives the line back as it was. The session holds one queue of these, and a new list goes in front of it.
+
+- A failed `` `run `` does not stop what follows.
+- A Ctrl-C, in a line, in a hook the line fires or at the editor, drops every queued `` `run `` and keeps the rest.
+- A handler that fails or is stopped drops every queued `` `run `` and keeps the rest too. It leaves the line as it was and prints its fault; its other effects stay.
+
+What a worker prints while a key's handler runs lands above the next prompt.
 
 A key notation is one or more chords separated by white space:
 
@@ -4395,17 +4507,39 @@ key      := one character | f1…f12 | space | tab | enter | escape | up
           | down | left | right | home | end | delete | backspace
 ```
 
-A modifier counts only while something follows its dash, so `ctrl--` is ctrl with `-`. `shift` applies to keys that are not characters; for a character the shifted character is itself the key, so `A` and not `shift-a`. `ctrl` with an uppercase letter is refused, being the same key to a terminal as the lowercase one; so are `ctrl-h`, `ctrl-i`, `ctrl-m`, `ctrl-[` and `ctrl-space`, which a terminal sends as backspace, tab, enter, escape and `ctrl-@`, and a control character written as the key. Each refusal names the spelling to use. A sequence of several chords begins with `ctrl-x`, the prefix the editor leaves free.
+A modifier counts only while something follows its dash, so `ctrl--` is ctrl with `-`. `shift` applies to keys that are not characters; for a character the shifted character is itself the key, so `A` and not `shift-a`.
 
-Ctrl-C and Ctrl-D with no other modifier are reserved, alone or in a sequence. So are the editor's own keys: `ctrl-j`, `shift-enter` and `alt-enter` insert a newline, and `ctrl-g` and `ctrl-x ctrl-e` open the external editor. A sequence that one of these begins, or that begins one of them, such as `ctrl-x` alone, is refused too, since the shorter would shadow the longer.
+Some spellings are refused, each with a message naming the spelling to use:
 
-Bindings form one ordered table: plugin list order, then `adds:` order, then the editor's own action. Every binding states its `guard`; a missing one is refused statically. `` `always `` claims the keys unconditionally, and `` `when 'REGEX' `` only where the expression matches the text left of the cursor. Every unmodified key but F1 to F12 has an editor action already and so needs `` `when ``. Modified chords and function keys may be `` `always ``. A binding that can never fire loads with a warning that names the binding claiming its keys first: an earlier `` `always `` binding on the same keys, or an `` `always `` binding on a proper prefix of its sequence.
+- `ctrl` with an uppercase letter, which a terminal cannot tell from the lowercase one;
+- `ctrl-h`, `ctrl-i`, `ctrl-m`, `ctrl-[` and `ctrl-space`, which a terminal sends as backspace, tab, enter, escape and `ctrl-@`;
+- a control character written as the key.
+
+A sequence of several chords begins with `ctrl-x`, the prefix the editor leaves free.
+
+Reserved, alone or in a sequence:
+
+- Ctrl-C and Ctrl-D with no other modifier;
+- the editor's own keys: `ctrl-j`, `shift-enter` and `alt-enter`, which insert a newline, and `ctrl-g` and `ctrl-x ctrl-e`, which open the external editor.
+
+A sequence that one of these begins, or that begins one of them, such as `ctrl-x` alone, is refused too, since the shorter would shadow the longer.
+
+Bindings form one ordered table: plugin list order, then `adds:` order, then the editor's own action. Every binding states its `guard`; a missing one is refused statically. `` `always `` claims the keys unconditionally, and `` `when 'REGEX' `` only where the expression matches the text left of the cursor.
+
+Every unmodified key but F1 to F12 has an editor action already and so needs `` `when ``. Modified chords and function keys may be `` `always ``. A binding that can never fire loads with a warning that names the binding claiming its keys first: an earlier `` `always `` binding on the same keys, or an `` `always `` binding on a proper prefix of its sequence.
 
 The minimal editor runs no `buffer-change` or `complete` hook and no keybinding, and shows no suggestion or highlight. Command handlers and the `pre-exec`, `post-exec`, `chpwd` and `prompt` hooks work in both.
 
 ### 25.6 `_ed-*`
 
-The `_ed-*` builtins are what a plugin asks of its session beyond what it is passed. They exist only in the interactive shell, and `help` hides them. Each needs the `editor` verbs of §12.6 that the table names, checked before its first effect. `_ed-state` works in a plugin's hook and nowhere else; `_ed-tui` where the run holds the terminal; the rest anywhere in the shell, but `_ed-history`, `_ed-clipboard` and `_ed-state` not in a worker or a pipeline stage.
+The `_ed-*` builtins are what a plugin asks of its session beyond what it is passed. They exist only in the interactive shell, and `help` hides them. Each needs the `editor` verbs of §12.6 that the table names, checked before its first effect. Where each works:
+
+| Builtin | Where |
+|---|---|
+| `_ed-state` | in a plugin's hook and nowhere else; not in a worker or a pipeline stage |
+| `_ed-tui` | where the run holds the terminal |
+| `_ed-history`, `_ed-clipboard` | anywhere in the shell, but not in a worker or a pipeline stage |
+| `_ed-parse`, `_ed-hyperlink` | anywhere in the shell |
 
 | Builtin | Type | Does | Verbs |
 |---|---|---|---|
@@ -4418,11 +4552,25 @@ The `_ed-*` builtins are what a plugin asks of its session beyond what it is pas
 
 `Parsed` is `[before: String, current: Int, prefix: String, word: Line, words: [String]]`.
 
-Each entry of `plugins:` has one state cell, shared by all its hooks, so two entries have two, even of one plugin. `default` is what the first call starts from. The cell holds first-order data, and every call checks what it holds against the type it is used at before `updater` runs (§9.4).
+**State.** Each entry of `plugins:` has one state cell, shared by all its hooks, so two entries have two, even of one plugin. `default` is what the first call starts from. The cell holds first-order data, and every call checks what it holds against the type it is used at before `updater` runs (§9.4).
 
-`_ed-parse` uses the lexer, taking open strings and groups without adding closing characters. The simple command is bounded by `|`, `?`, `;`, newlines and braces. `words` are its word texts; `current` is the index, from zero, of the first word the cursor lies in or touches; `before` is the source up to that word; and `word` is that word as written, delimiters included, split at the cursor. Where the cursor touches no word, `words` gains an empty word at `current`, `before` runs to the cursor, and `word` and `prefix` are empty. On a word, `prefix` is the text of the last word lexed from the text left of the cursor, if that word starts where this one does, and else empty; at the line's end it is the whole word's text. Word texts and prefixes drop quote delimiters: single and hash quotes give their contents, and double quotes keep the written escapes and splices, unevaluated. A fault only in the text left of the cursor leaves `prefix` empty; a fault in the whole line (a bad escape, an unfinished `$(…)`) leaves `words`, `prefix`, `before` and `word` empty and `current` zero.
+**Parsing.** `_ed-parse` uses the lexer, taking open strings and groups without adding closing characters. The simple command is bounded by `|`, `?`, `;`, newlines and braces. `Parsed` describes that command:
 
-`_ed-tui` runs the block with its standard output captured, while a program in it uses the terminal. The block's value is ignored. The captured bytes are decoded as text, lossily, after one trailing LF or CRLF is removed; a lone CR stays. A failure of the block passes on, and output past 16 MiB is one. A cancelled picker says so by its status, which `exits` reads (§8.6): `exits [1, 130] { … } { |_| return [] }` around `fzf`. `_ed-tui` works only in a run that may use the terminal, a key handler or an input line with its command handlers; elsewhere it fails: there is no terminal to lend.
+- `words`: its word texts;
+- `current`: the index, from zero, of the first word the cursor lies in or touches;
+- `before`: the source up to that word;
+- `word`: that word as written, delimiters included, split at the cursor;
+- `prefix`: on a word, the text of the last word lexed from the text left of the cursor, if that word starts where this one does, and else empty. At the line's end it is the whole word's text.
+
+Where the cursor touches no word, `words` gains an empty word at `current`, `before` runs to the cursor, and `word` and `prefix` are empty.
+
+Word texts and prefixes drop quote delimiters: single and hash quotes give their contents, and double quotes keep the written escapes and splices, unevaluated.
+
+A fault only in the text left of the cursor leaves `prefix` empty. A fault in the whole line (a bad escape, an unfinished `$(…)`) leaves `words`, `prefix`, `before` and `word` empty and `current` zero.
+
+**Terminal programs.** `_ed-tui` runs the block with its standard output captured, while a program in it uses the terminal. The block's value is ignored. The captured bytes are decoded as text, lossily, after one trailing LF or CRLF is removed; a lone CR stays. A failure of the block passes on, and output past 16 MiB is one. A cancelled picker says so by its status, which `exits` reads (§8.6): `exits [1, 130] { … } { |_| return [] }` around `fzf`.
+
+`_ed-tui` works only in a run that may use the terminal, a key handler or an input line with its command handlers; elsewhere it fails: there is no terminal to lend.
 
 Terminals differ: the clipboard may return `false`, a hyperlink may be plain text, and colour, suggestions and paints may be dropped. None of this changes what the language does.
 
@@ -4444,7 +4592,9 @@ Under that name `ral` reads no source before it chooses where to go. The first r
 /usr/local/bin/ral-sh -l                       # ral
 ```
 
-The `/bin/sh` branch passes the arguments on without requiring UTF-8 and replaces the process with `/bin/sh` itself, never searching `PATH`; if the invoked name began with `-`, `sh` is called as `-sh`. If it cannot, the status is 127 where there is no `/bin/sh` and 126 otherwise. The `ral` branch does not exec: the same process goes on as `ral`, which sees the leading `-` itself, so a login through it adopts the POSIX environment as in §23.1. The setuid refusal applies first, under either name.
+The `/bin/sh` branch passes the arguments on without requiring UTF-8 and replaces the process with `/bin/sh` itself, never searching `PATH`; if the invoked name began with `-`, `sh` is called as `-sh`. If it cannot, the status is 127 where there is no `/bin/sh` and 126 otherwise.
+
+The `ral` branch does not exec: the same process goes on as `ral`, which sees the leading `-` itself, so a login through it adopts the POSIX environment as in §23.1. The setuid refusal applies first, under either name.
 
 ## 27. Other hosts
 
@@ -4468,7 +4618,13 @@ The language is the core builtins and the prelude; a host may install more names
 
 Exarch's builtins are `exarch-surface`, `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `view-text`, `view-hash`, `edit-hash`, `edit-replace`, `grep-files`, `grep-hidden`, `find-files`, `explore-dir`, `exarch-look`, `skill` and `skill-list`, with a documented library written in ral. A portable script assumes none of them.
 
-In exarch a top-level name unused for 256 calls is removed, unless it holds a live handle, and a binding of 1 MiB or more draws a notice. Each call also has a wall-clock limit, after which it is a `timed out` stop, and runs with `NO_COLOR`; its observations keep no captured bytes. Exarch treats Ctrl-C or Escape as an interrupt while a request is active; while it is idle a key may close its interface instead.
+In exarch:
+
+- a top-level name unused for 256 calls is removed, unless it holds a live handle;
+- a binding of 1 MiB or more draws a notice;
+- each call has a wall-clock limit, after which it is a `timed out` stop;
+- each call runs with `NO_COLOR`, and its observations keep no captured bytes;
+- Ctrl-C or Escape is an interrupt while a request is active; while it is idle a key may close its interface instead.
 
 The `watch` builtin is missing where a host captures each run's output and discards the sink with the run, since a worker cannot safely write to it (§11.7).
 
