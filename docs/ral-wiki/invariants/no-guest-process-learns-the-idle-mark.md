@@ -8,7 +8,7 @@ On macOS a withdrawn slot is proved idle by staging it and finding the boot's ra
 
 ## Where
 
-- `Mark` has a private field and a `Debug` that prints no mark (`guest-abi/src/mounts.rs`); the host's idle-share errors name the directory, never the mark (`vm-manager/src/lifecycle.rs`).
+- `IdleMark` has a private field and a `Debug` that prints no mark (`guest-abi/src/mounts.rs`); the host's idle-share errors name the directory, never the mark (`vm-manager/src/lifecycle.rs`).
 - A share is staged only at `/run/ral/stage`, under the root-only `/run/ral`, and moved onto `/work/<name>`, so the idle share is never visible to an unprivileged process (`ral-guest/src/folders.rs`, `mount.rs`); the `ral-mounts` listener accepts host peers only (`ral-guest/src/init/mounts.rs`).
 - Pinned by `the_stage_and_the_alias_are_root_only_and_work_is_not` (`ral-guest/src/mount.rs`).
 

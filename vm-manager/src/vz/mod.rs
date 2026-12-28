@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchQueueAttr};
-use guest_abi::mounts::{FolderName, Mark, Survivors, Tag};
+use guest_abi::mounts::{FolderName, IdleMark, Survivors, Tag};
 use guest_abi::ports;
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -97,7 +97,7 @@ pub fn entitled() -> bool {
 }
 
 /// 128 bits from the system's randomness, fresh each boot.
-fn fresh_mark() -> Result<Mark, Error> {
+fn fresh_mark() -> Result<IdleMark, Error> {
     let mut bits = [0u8; 16];
     // SAFETY: getentropy writes at most `bits.len()` bytes, which is under its 256-byte limit.
     if unsafe { libc::getentropy(bits.as_mut_ptr().cast(), bits.len()) } != 0 {
@@ -114,7 +114,7 @@ fn fresh_mark() -> Result<Mark, Error> {
         .flat_map(|byte| [byte >> 4, byte & 0xf])
         .map(|nibble| char::from(b"0123456789abcdef"[usize::from(nibble)]))
         .collect();
-    Ok(Mark::new(digits).expect("16 bytes in hexadecimal are a mark's 32 digits"))
+    Ok(IdleMark::new(digits).expect("16 bytes in hexadecimal are a mark's 32 digits"))
 }
 
 impl Hypervisor for Vz {
@@ -449,7 +449,7 @@ fn reshare(
 /// VZ's half of sharing: fixed slots, each on the idle share until it serves a folder.
 struct Slots {
     commands: Sender<Command>,
-    mark: Mark,
+    mark: IdleMark,
     /// Freed on withdrawal, before the guest's `Vacated`: `Shares` ends the machine unless that
     /// confirms the slot idle, so a free slot is always an idle one.
     taken: [bool; MAX_FOLDERS],
@@ -521,7 +521,7 @@ impl ShareBackend for Slots {
         Ok(())
     }
 
-    fn idle(&self) -> Option<&Mark> {
+    fn idle(&self) -> Option<&IdleMark> {
         Some(&self.mark)
     }
 

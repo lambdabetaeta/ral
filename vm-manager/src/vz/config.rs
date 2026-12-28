@@ -190,7 +190,7 @@ pub(super) fn ns_error(error: &objc2_foundation::NSError) -> String {
 mod tests {
     use super::*;
     use crate::spec::SIZE;
-    use guest_abi::mounts::Mark;
+    use guest_abi::mounts::IdleMark;
 
     struct Fixture {
         plan: Plan,
@@ -210,7 +210,7 @@ mod tests {
         })
         .unwrap();
         let idle = session
-            .idle(&Mark::new("0123456789abcdef0123456789abcdef".to_owned()).unwrap())
+            .idle(&IdleMark::new("0123456789abcdef0123456789abcdef".to_owned()).unwrap())
             .unwrap();
         let plan = Plan {
             kernel: make("kernel", 4096),

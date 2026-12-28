@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use guest_abi::layout::WORK;
-use guest_abi::mounts::{FolderName, Mark, Reply, Survivors, Tag};
+use guest_abi::mounts::{FolderName, IdleMark, Reply, Survivors, Tag};
 use rustix::fs::{Mode, OFlags, mkdir, open, rmdir, statfs, syncfs};
 use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags, mount_move};
@@ -52,7 +52,7 @@ pub(crate) fn mount(
     tag: &Tag,
     name: &FolderName,
     read_only: bool,
-    idle: Option<&Mark>,
+    idle: Option<&IdleMark>,
 ) -> Result<(), Refusal> {
     let taken = exists(&alias(name)).map_err(|err| {
         Refusal::Failed(format!(
@@ -81,7 +81,7 @@ pub(crate) fn mount(
 }
 
 /// The staged share must not show the mark.
-fn applied(tag: &Tag, name: &FolderName, mark: &Mark) -> Result<(), String> {
+fn applied(tag: &Tag, name: &FolderName, mark: &IdleMark) -> Result<(), String> {
     match shows(mark) {
         Ok(false) => Ok(()),
         Ok(true) => Err(format!(
@@ -99,7 +99,7 @@ fn applied(tag: &Tag, name: &FolderName, mark: &Mark) -> Result<(), String> {
 }
 
 /// After a withdrawal (VZ): a fresh mount of `tag` must show the mark.
-pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &Mark) -> Result<(), Refusal> {
+pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &IdleMark) -> Result<(), Refusal> {
     stage(tag, true).map_err(|why| {
         Refusal::InDoubt(format!(
             "{why}, so the guest cannot confirm that the host withdrew it"
@@ -403,7 +403,7 @@ fn unstage() -> Result<(), Refusal> {
 }
 
 /// Whether the staged root holds the mark. Neither the mark nor the listing is ever reported.
-fn shows(mark: &Mark) -> io::Result<bool> {
+fn shows(mark: &IdleMark) -> io::Result<bool> {
     exists(&Path::new(STAGE).join(mark.as_str()))
 }
 

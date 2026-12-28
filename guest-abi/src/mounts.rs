@@ -31,12 +31,12 @@ pub struct FolderName(String);
 
 /// The idle share's mark, fresh each boot.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Mark(String);
+pub struct IdleMark(String);
 
 /// Never prints the mark: a guest process that learns it could fake `Vacated`.
-impl fmt::Debug for Mark {
+impl fmt::Debug for IdleMark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Mark(…)")
+        f.write_str("IdleMark(…)")
     }
 }
 
@@ -82,7 +82,7 @@ impl FolderName {
     }
 }
 
-impl Mark {
+impl IdleMark {
     /// # Errors
     /// Refuses text that is not 32 lowercase hexadecimal digits, quoting it.
     pub fn new(text: String) -> Result<Self, String> {
@@ -187,14 +187,14 @@ pub enum Request {
         tag: Tag,
         name: FolderName,
         read_only: bool,
-        idle: Option<Mark>,
+        idle: Option<IdleMark>,
     },
     Unmount {
         name: FolderName,
         survivors: Survivors,
     },
     /// After a withdrawal (VZ): `tag` must no longer serve a folder.
-    Vacated { tag: Tag, idle: Mark },
+    Vacated { tag: Tag, idle: IdleMark },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,7 +252,7 @@ impl Request {
                 read_only: cursor.flag("read_only")?,
                 idle: cursor
                     .flag("idle")?
-                    .then(|| cursor.typed("idle", Mark::new))
+                    .then(|| cursor.typed("idle", IdleMark::new))
                     .transpose()?,
             },
             UNMOUNT => Self::Unmount {
@@ -261,7 +261,7 @@ impl Request {
             },
             VACATED => Self::Vacated {
                 tag: cursor.typed("tag", Tag::new)?,
-                idle: cursor.typed("idle", Mark::new)?,
+                idle: cursor.typed("idle", IdleMark::new)?,
             },
             other => {
                 return Err(cursor.bad(
@@ -325,8 +325,8 @@ mod tests {
         FolderName::new(text.to_owned()).unwrap()
     }
 
-    fn mark() -> Mark {
-        Mark::new("0123456789abcdef0123456789abcdef".to_owned()).unwrap()
+    fn mark() -> IdleMark {
+        IdleMark::new("0123456789abcdef0123456789abcdef".to_owned()).unwrap()
     }
 
     fn unmount() -> Request {
@@ -458,7 +458,7 @@ mod tests {
         type Checked = fn(String) -> Option<String>;
         const TAG: Checked = |text| Tag::new(text).err();
         const NAME: Checked = |text| FolderName::new(text).err();
-        const MARK: Checked = |text| Mark::new(text).err();
+        const MARK: Checked = |text| IdleMark::new(text).err();
         let upper = "0123456789ABCDEF0123456789abcdef";
         for (check, text, rule) in [
             (TAG, "", "is empty"),

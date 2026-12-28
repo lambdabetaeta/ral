@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use guest_abi::mounts::Mark;
+use guest_abi::mounts::IdleMark;
 
 use crate::error::{Error, FileOp, GuestConsole, HostFile};
 use crate::machine::Socket;
@@ -173,7 +173,7 @@ impl SessionDisk {
 
     /// Makes the idle share; its errors name the directory, never the mark.
     #[cfg(any(test, target_os = "macos"))]
-    pub(crate) fn idle(&self, mark: &Mark) -> Result<PathBuf, Error> {
+    pub(crate) fn idle(&self, mark: &IdleMark) -> Result<PathBuf, Error> {
         let idle = self.dir.join(IDLE);
         let refused = || Error::host_file(HostFile::SessionDirectory, FileOp::Create, &idle);
         private_directory(&idle).map_err(refused())?;
@@ -264,7 +264,7 @@ fn idle_marks(idle: &Path) -> io::Result<Vec<PathBuf>> {
             let entry = entry?;
             let name = entry.file_name();
             let marked = site!(Silent::IdleShare, &name => to_str())
-                .is_some_and(|name| Mark::new(name.to_owned()).is_ok());
+                .is_some_and(|name| IdleMark::new(name.to_owned()).is_ok());
             if marked && entry.file_type()?.is_file() && !is_reparse(&entry) {
                 Ok(entry.path())
             } else {
@@ -638,7 +638,9 @@ mod tests {
         let second = SessionDisk::create(parent.path(), |disk| disk.set_len(8)).unwrap();
         assert_ne!(first.path().parent(), second.path().parent());
         assert_eq!(first.path().metadata().unwrap().len(), 8);
-        let idle = first.idle(&Mark::new(MARK.to_owned()).unwrap()).unwrap();
+        let idle = first
+            .idle(&IdleMark::new(MARK.to_owned()).unwrap())
+            .unwrap();
         assert_eq!(fs::read(idle.join(MARK)).unwrap(), b"");
         drop((first, second));
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);

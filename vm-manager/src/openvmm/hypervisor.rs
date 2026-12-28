@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use guest_abi::mounts::{FolderName, Mark, Survivors, Tag};
+use guest_abi::mounts::{FolderName, IdleMark, Survivors, Tag};
 use guest_abi::ports;
 
 use super::afunix::{self, Address, Listener};
@@ -453,7 +453,7 @@ impl ShareBackend for Devices {
         )
     }
 
-    fn idle(&self) -> Option<&Mark> {
+    fn idle(&self) -> Option<&IdleMark> {
         None
     }
 

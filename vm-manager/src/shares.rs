@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use guest_abi::mounts::{FolderName, Mark, Reply, Request, Survivors, Tag};
+use guest_abi::mounts::{FolderName, IdleMark, Reply, Request, Survivors, Tag};
 use guest_abi::packet;
 
 use crate::error::Error;
@@ -76,7 +76,7 @@ pub(crate) trait ShareBackend {
     fn withdraw(&mut self, device: &Self::Device) -> Result<(), Outcome>;
     /// `Some` on VZ: every exposure and withdrawal is then confirmed by the guest against the mark,
     /// and a withdrawal is `Withdrawn::Vacated`; `None` (`OpenVMM`) gives `Withdrawn::Removed`.
-    fn idle(&self) -> Option<&Mark>;
+    fn idle(&self) -> Option<&IdleMark>;
     /// Stops the machine at once.
     fn end(&mut self) -> StopEvidence;
 }
@@ -365,7 +365,7 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
-        idle: Option<Mark>,
+        idle: Option<IdleMark>,
         next: u32,
         log: Vec<String>,
         expose: Option<fn() -> Outcome>,
@@ -399,7 +399,7 @@ mod tests {
             Ok(())
         }
 
-        fn idle(&self) -> Option<&Mark> {
+        fn idle(&self) -> Option<&IdleMark> {
             self.idle.as_ref()
         }
 
@@ -411,7 +411,7 @@ mod tests {
 
     fn vz() -> Fake {
         Fake {
-            idle: Some(Mark::new(MARK.to_owned()).unwrap()),
+            idle: Some(IdleMark::new(MARK.to_owned()).unwrap()),
             ..Fake::default()
         }
     }
@@ -459,7 +459,7 @@ mod tests {
             tag,
             name: name.clone(),
             read_only: false,
-            idle: idle.map(|mark| Mark::new(mark.to_owned()).unwrap()),
+            idle: idle.map(|mark| IdleMark::new(mark.to_owned()).unwrap()),
         }
     }
 
@@ -560,7 +560,7 @@ mod tests {
         };
         let vacated = Request::Vacated {
             tag: tag("s0"),
-            idle: Mark::new(MARK.to_owned()).unwrap(),
+            idle: IdleMark::new(MARK.to_owned()).unwrap(),
         };
         let expected = [mount(&name("A"), tag("s0"), Some(MARK)), unmount, vacated];
         assert_eq!(session.requests(), expected);
