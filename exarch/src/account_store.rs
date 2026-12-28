@@ -514,7 +514,7 @@ mod tests {
                 let refusal = account_store.mcp_token(&own).unwrap_err();
                 assert!(!refusal.contains("the-token"), "{refusal}");
                 // Of one that is not listed, the user's own program stays.
-                let program = "return [places: [here: [run: [sh], cwd: !{cwd}]]]";
+                let program = "let at = '/w'\nreturn [places: [here: [run: [sh], cwd: $at]]]";
                 let file = account_store.declarations.path();
                 let written = std::fs::read(file).unwrap();
                 std::fs::write(file, program).unwrap();
