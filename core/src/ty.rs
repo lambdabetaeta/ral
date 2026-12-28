@@ -3,9 +3,9 @@
 
 mod exec_arg;
 mod fmt;
+mod graph;
 mod kind;
 mod scheme;
-mod site;
 mod typed;
 
 use crate::syntax::Name;
@@ -13,14 +13,14 @@ use std::sync::{Arc, LazyLock};
 
 pub use exec_arg::RefusedArg;
 pub(crate) use fmt::show;
-pub(crate) use kind::Head;
-pub use kind::Kind;
-pub use scheme::{Binders, Scheme};
-pub use site::{
+pub use graph::{
     CompIx, CompShape, Fields, GradeShape, Graph, Ix, Node, Nodes, Roots, Site, SiteCell, Tail,
     ValIx, ValShape,
 };
-pub(crate) use site::{MAX_UNIFY_DEPTH, RawGraph, on_graph_stack};
+pub(crate) use graph::{MAX_UNIFY_DEPTH, RawGraph, on_graph_stack};
+pub(crate) use kind::Head;
+pub use kind::Kind;
+pub use scheme::{Binders, Scheme};
 pub use typed::{
     Typed, closed_record, closed_variant, open_record, open_variant, optional_ty, record_row,
     variant_row,

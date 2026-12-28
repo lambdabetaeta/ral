@@ -41,6 +41,6 @@ Hindley–Milner cannot know the shape of a value decoded from JSON, CSV or the 
 
 - `core/src/shell/builtins.rs`: `BOUNDARY_BUILTINS`; `core/src/builtin.rs`: `BuiltinEntry::boundary`; `core/src/typecheck/builtins.rs`: `Decl::is_boundary`.
 - `core/src/typecheck/generate/call.rs`: `Generator::boundary`; `core/src/typecheck.rs`: `typecheck` seals each call's site.
-- `core/src/ty/site.rs`: `Site`; `core/src/shell/runtime/admit.rs`: `Site::admit`; `core/src/shell/evaluator.rs`: `readmit`.
+- `core/src/ty/graph.rs`: `Site`; `core/src/shell/runtime/admit.rs`: `Site::admit`; `core/src/shell/evaluator.rs`: `readmit`.
 
 See [[design/codecs|codecs]] and [[design/records-and-maps|records and maps]].

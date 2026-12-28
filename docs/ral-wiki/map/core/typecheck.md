@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 34bcf63c1
+generated_at_commit: 485189254
 generated_at_date: 2026-12-28
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
@@ -19,7 +19,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 - `unify.rs`, `unify/` — the `Unifier`: CBPV, row, kind and grade unification; `generalize`, `instantiate`, `SchemeId`; failed equations return a boxed `UnifyError` and roll back ([[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]]).
   - `unify/store.rs` — ranked union-find arenas per sort (`Rank`, `Slot`), the grade watch table and the undo trail; `transactional` and `probe`.
   - `unify/graph.rs` — the representation boundary: `embed_ty`, `import_scheme`, `snapshot_scheme`, `snapshot_site`, and `show_tys`/`show_comps` for diagnostics.
-  - `MAX_UNIFY_DEPTH` is defined in `ty/site.rs`; the unifier enforces it as `TypeTooDeep`.
+  - `MAX_UNIFY_DEPTH` is defined in `ty/graph.rs`; the unifier enforces it as `TypeTooDeep`.
 - `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: builtin declarations and their closed schemes; `Manifest::value` and `argv_builtin` find a declaration by its convention; `builtin_type_hint` shows their types.
 - `table.rs`, `table/` — `Table`, `Key`, `KeyRule`, `Vocab`, and the tables `WITHIN`, `GRANT`, `RC`, `PLUGINS`: the declared shape of an option record. A total table is a closed record type, a partial one is only written ([[design/records-and-maps|records-and-maps]]). `table/grant.rs` holds `GRANT`, `EXEC`, `FS`; `table/manifest.rs` holds the plugin `MANIFEST` and `ADDS`, the vocabulary of what a plugin adds, generated from `hook_events!` (reading `fact::hook` rather than `shell` or `protocol`, [[invariants/core-is-layered|core-is-layered]]).
 - `error.rs` — `TypeError`, `TypeErrorKind`, `Reason`, `ArmTarget`, `Collection`; kinds that show types hold a multi-root `Graph`, never a `Ty` tree.

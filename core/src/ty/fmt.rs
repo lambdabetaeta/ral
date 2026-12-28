@@ -4,8 +4,8 @@
 //! all roots of their snapshot. Variables are named in order of appearance;
 //! cycles print with `μ` binders.
 
+use super::graph::{CompIx, CompShape, Fields, GradeShape, Ix, Nodes, Tail, ValIx, ValShape};
 use super::scheme::Scheme;
-use super::site::{CompIx, CompShape, Fields, GradeShape, Ix, Nodes, Tail, ValIx, ValShape};
 use super::{CompTyVar, GradeVar, Kind, RowVar, TAG_PREFIX, TyVar, Var, on_graph_stack};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -401,7 +401,7 @@ impl fmt::Display for Scheme {
 
 #[cfg(test)]
 mod tests {
-    use super::super::site::{Graph, Node, RawGraph};
+    use super::super::graph::{Graph, Node, RawGraph};
     use super::*;
 
     fn scheme(vals: Vec<ValShape>, comps: Vec<CompShape>) -> Scheme {

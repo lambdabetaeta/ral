@@ -11,7 +11,7 @@
 
 ## Where
 
-- `on_compile_stack` and `COMPILE_STACK` (`core/src/compile.rs`); `NESTING_DEPTH_LIMIT`, `on_term_stack` and `has_stack` (`core/src/syntax.rs`); the `Drop`s of `Ast` (`core/src/syntax/ast.rs`) and `CompKind` (`core/src/ir.rs`); `MAX_UNIFY_DEPTH` and `on_graph_stack` (`core/src/ty/site.rs`).
+- `on_compile_stack` and `COMPILE_STACK` (`core/src/compile.rs`); `NESTING_DEPTH_LIMIT`, `on_term_stack` and `has_stack` (`core/src/syntax.rs`); the `Drop`s of `Ast` (`core/src/syntax/ast.rs`) and `CompKind` (`core/src/ir.rs`); `MAX_UNIFY_DEPTH` and `on_graph_stack` (`core/src/ty/graph.rs`).
 - Test: `a_term_deeper_than_the_callers_stack_compiles` (`core/tests/integration/api/deep_terms.rs`).
 
 ## See also

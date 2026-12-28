@@ -37,7 +37,7 @@ Inference must choose two things that change the checked program: whether a `let
 
 ## Where
 
-- `core/src/ty/site.rs`: `Graph` (`Graph::new`), `Site`, `SiteCell`. `core/src/ty/scheme.rs`: `Scheme`. `core/src/ty/fmt.rs`: `show`, the one type renderer.
+- `core/src/ty/graph.rs`: `Graph` (`Graph::new`), `Site`, `SiteCell`. `core/src/ty/scheme.rs`: `Scheme`. `core/src/ty/fmt.rs`: `show`, the one type renderer.
 - `core/src/typecheck/unify.rs`: `Unifier`, `SchemeId`, `generalize`, `instantiate`, `monomorphic`, `unify_producers`; `unify/store.rs`: `Rank`, the arena and its undo trail; `unify/graph.rs`: `import_scheme`, `snapshot_scheme`, `snapshot_site`.
 - `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`: `Generator`, `comp_in`, `generalizing`, `bind_rhs`, `finish`, `join_target`.
 - `core/src/typecheck.rs`: `typecheck`, `undecided_exports`.

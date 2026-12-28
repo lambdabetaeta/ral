@@ -8,9 +8,9 @@ A scheme that named nodes of a dropped unifier would alias unrelated types when 
 
 ## Where
 
-- `Graph::new` (`core/src/ty/site.rs`), reached by `Unifier::snapshot_scheme` (`core/src/typecheck/unify/graph.rs`), `Binders::close` (`core/src/ty/scheme.rs`).
+- `Graph::new` (`core/src/ty/graph.rs`), reached by `Unifier::snapshot_scheme` (`core/src/typecheck/unify/graph.rs`), `Binders::close` (`core/src/ty/scheme.rs`).
 - `Unadmitted::admit` (`core/src/marshal/read/ir.rs`), for the schemes and sites of a parent's image and of the baked prelude ([[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]]).
-- Tests: `a_dangling_index_of_either_sort_is_refused_where_it_is_written`, `a_cycle_is_refused_unless_it_passes_through_data`, `a_variable_is_described_once` (`core/src/ty/site.rs`); `binders_close_preserves_duplicate_spine_labels_and_rejects_dangling_graphs` (`core/src/ty/scheme.rs`).
+- Tests: `a_dangling_index_of_either_sort_is_refused_where_it_is_written`, `a_cycle_is_refused_unless_it_passes_through_data`, `a_variable_is_described_once` (`core/src/ty/graph.rs`); `binders_close_preserves_duplicate_spine_labels_and_rejects_dangling_graphs` (`core/src/ty/scheme.rs`).
 
 ## See also
 

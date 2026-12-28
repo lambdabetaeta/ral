@@ -5,10 +5,10 @@
 //! applicable, and are universally quantified (`weak == false`) or
 //! unit-scoped residuals (`weak == true`).
 
-use super::kind::Kind;
-use super::site::{
+use super::graph::{
     CompIx, CompShape, Fields, GradeShape, Graph, Ix, Node, RawGraph, Tail, ValIx, ValShape,
 };
+use super::kind::Kind;
 use super::{
     CompTy, CompTyNode, CompTyVar, Grade, GradeVar, Row, RowNode, RowVar, Ty, TyNode, TyVar,
 };
