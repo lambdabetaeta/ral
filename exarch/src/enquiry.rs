@@ -2,6 +2,7 @@
 
 use crate::card::{Card, encode_card, text_for_number, value_to_card};
 use crate::failure::{CardFailure, DecodeRefusal, check_name};
+use crate::mcp::{self, Address};
 use crate::record::{Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn};
 use crate::schedule::{CronSchedule, RequestedTrigger, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
@@ -24,6 +25,8 @@ pub(crate) enum Request {
     Pins(PinsRequest),
     Context(ContextRequest),
     Look(Look),
+    McpList(Address),
+    McpCall(McpCall),
 }
 
 /// The argument codec for `exarch-<class>`.
@@ -47,6 +50,8 @@ impl Request {
             Self::Context(ContextRequest::Grep(_)) => is::<GrepHits>,
             Self::Context(ContextRequest::Gist(_)) => is::<String>,
             Self::Look(_) => is::<()>,
+            Self::McpList(_) => is::<mcp::Listing>,
+            Self::McpCall(_) => is::<mcp::Answer>,
         }
     }
 }
@@ -488,6 +493,14 @@ pub(crate) struct Look {
     pub(crate) read: Result<Bytes, String>,
 }
 
+/// `mcp-call`.
+#[derive(Datum)]
+pub(crate) struct McpCall {
+    pub(crate) address: Address,
+    pub(crate) tool: String,
+    pub(crate) arguments: FOValue,
+}
+
 /// Which nodes a `` `grep `` covers.
 #[derive(Datum, Typed)]
 pub(crate) enum GrepScope {
@@ -678,6 +691,11 @@ mod tests {
             Request::Pins(PinsRequest::Clear(key())),
             Request::Pins(PinsRequest::Read(key())),
             Request::Pins(PinsRequest::List),
+            Request::McpCall(McpCall {
+                address: "https://mcp.example.com/mcp".parse().unwrap(),
+                tool: "search".into(),
+                arguments: restriction(),
+            }),
         ] {
             let encoded = request.encode();
             let back = Request::decode(&encoded).unwrap_or_else(|why| panic!("{why}: {encoded:?}"));

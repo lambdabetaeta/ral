@@ -635,7 +635,7 @@ mod tests {
         let named = running(&[Target::Dir(absolute("/usr"))]);
         let narrowing = layer(Grant {
             deny: Side {
-                net: Some(vec![AnyWord::Any]),
+                net: Some(vec![Item::Any]),
                 ..Side::default()
             },
             ..Grant::default()

@@ -34,7 +34,7 @@
 
 - **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, messaging, scheduling, pinning and replying are ral builtins that enquire of the host.
 - `exarch-agents` offers `list`, `start`, `message`, `stop`, `dismiss`, `reply` and `read`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows the agents descended from the reader's root, the agent started by the human.
-- `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]).
+- `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]). `mcp-list` and `mcp-call` enquire of the host too, but act on the world ([[design/mcp|mcp]]).
 
 ## Names
 

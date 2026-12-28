@@ -16,7 +16,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::Scope;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 /// Handles enquiries and renders surface events for one shell run.
 pub(crate) struct Dispatch<'a> {
@@ -24,6 +24,8 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) owner: &'a AgentMailbox,
     pub(crate) fleet: &'a Arc<Fleet>,
     exchange: &'a Scope,
+    /// When the run's time is up.
+    until: Instant,
     acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
     surface: SurfaceApplier,
 }
@@ -34,6 +36,7 @@ impl<'a> Dispatch<'a> {
         owner: &'a AgentMailbox,
         fleet: &'a Arc<Fleet>,
         exchange: &'a Scope,
+        until: Instant,
     ) -> Self {
         let surface = SurfaceApplier::new(body.log.emitter().clone());
         Self {
@@ -41,6 +44,7 @@ impl<'a> Dispatch<'a> {
             owner,
             fleet,
             exchange,
+            until,
             acts: Vec::new(),
             surface,
         }
@@ -158,6 +162,8 @@ impl Host for Dispatch<'_> {
             Request::Context(ContextRequest::Grep(grep)) => self.context_grep(&grep),
             Request::Context(ContextRequest::Gist(gists)) => self.context_gist(gists.0),
             Request::Look(look) => self.look(look),
+            Request::McpList(address) => self.mcp_list(&address),
+            Request::McpCall(call) => self.mcp_call(&call),
         }
     }
 }
@@ -165,6 +171,7 @@ impl Host for Dispatch<'_> {
 mod agents;
 mod context;
 mod look;
+mod mcp;
 mod pins;
 mod schedules;
 

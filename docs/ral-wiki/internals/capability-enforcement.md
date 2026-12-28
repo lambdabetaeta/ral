@@ -16,7 +16,7 @@ The mechanisms are [[internals/path-judgment|path-judgment]], [[internals/exec-j
 
 - `check_exec`, which returns the `Admitted` token every launch needs; only `GrantStack::admit` mints one ([[invariants/nothing-launches-unjudged|nothing-launches-unjudged]]).
 - `Shell::locate` and its siblings (`locate_dir`, `locate_existing`, `locate_if_admitted`), which every read and open goes through. Each walks the name, then `GrantStack::judge` takes the transcript and returns the handle vouched for the operation. A probe of a name the walk found nothing at is judged on the name, so a denied absent name reads as denied. Heads are judged the same way, by `check_exec_name`, before any kind or error is disclosed.
-- the verbs of `editor` and `shell`: one `Flag`, checked by `check_flag` through `Shell::check`.
+- the verbs of `editor` and `shell`, and a call to an MCP server: one `Flag`, checked by `check_flag` through `Shell::check`.
 - on the sandbox's side, `SandboxProjection::of`, the part of the policy the OS can render, folded from the same tables.
 
 ## The fold keeps the layers apart
@@ -59,7 +59,7 @@ No backend adds an exception to an authored exclusion: a policy that relied on a
 |---|---|---|---|---|
 | `read`, `write` | ral's own reads and writes | bwrap mounts | Seatbelt profile | AppContainer token with capability SIDs |
 | `run` | every head, before the spawn | Landlock `Execute` ruleset | Seatbelt `process-exec` clauses | none: the guard alone |
-| `net` | none: ral dispatches no network operation | `--unshare-net` | omitted network rules | withheld network capabilities |
+| `net` | none for programs; `apt install` and a host's MCP call ask first | `--unshare-net` | omitted network rules | withheld network capabilities |
 | `gpu` | none | no GPU node in the sandbox's `/dev` | omitted IOKit, Metal and cache rules | not withholdable: projects as left on (`WITHHOLDS_GPU`) |
 
 Where a platform has a mechanism for a restriction a grant states but the host cannot build it, the launch is refused rather than run wider; where a platform has none (Windows `run`, `gpu`), the gap is declared in [[design/sandbox-limits|sandbox-limits]]. On Linux the first two rows below are *promises*: a bwrap that cannot launch, lacks descriptor mounts or mounts through a symlinked destination, or a kernel without Landlock under an exec opinion, refuses with `sandbox confinement unavailable`. The rest are invariants of a wrapped launch, applied where the host can build them and never a reason to refuse:

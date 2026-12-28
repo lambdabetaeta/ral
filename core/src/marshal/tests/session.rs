@@ -3,7 +3,7 @@ use super::{
     unexpected_profile,
 };
 use crate::authority::grant::freeze::{GrantResolver, PathBase};
-use crate::authority::grant::value::{AnyWord, Grant, Side, listed};
+use crate::authority::grant::value::{Grant, Item, Side, listed};
 use crate::authority::policy::{Baseline, FsOp, Layer};
 use crate::fact::{ActualValue, DecodeCause, Expected, ValueShape};
 use crate::marshal;
@@ -189,7 +189,7 @@ fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
         assert_eq!(resolver.scratch(), Some(SCRATCH));
         let offline = Grant {
             deny: Side {
-                net: Some(vec![AnyWord::Any]),
+                net: Some(vec![Item::Any]),
                 ..Side::default()
             },
             ..Grant::default()

@@ -3,11 +3,13 @@
 use super::*;
 use crate::provider::Provider;
 use crate::provider::scripted::Script;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const PLACEHOLDER_PREFIX: &str = "@@EXARCH_";
 const TAUGHT: [&str; 4] = ["Agents", "Roles", "Spawned", "Reply"];
+
+static NONE: BTreeSet<Address> = BTreeSet::new();
 
 /// `(spawned, returns, spawns)` as a [`Grants`].
 fn grants(held: [bool; 3], roles: &Roles) -> Grants<'_> {
@@ -17,6 +19,7 @@ fn grants(held: [bool; 3], roles: &Roles) -> Grants<'_> {
         returns,
         spawns,
         roles,
+        mcp: &NONE,
     }
 }
 

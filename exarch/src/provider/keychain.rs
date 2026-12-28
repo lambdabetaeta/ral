@@ -7,6 +7,8 @@
 //! key-bearing service's account id *is* its service name, so `anthropic`,
 //! `deepseek` and every declared endpoint keep the entry name they have
 //! always had; a `ChatGPT` login holds no key and never reaches this store.
+//! An MCP server's token has its address for id, which no service name can be,
+//! since [`ServiceName::declared`](super::identity::ServiceName) refuses a colon.
 //!
 //! A headless box has no credential manager, and asking it is an error,
 //! not a lie to paper over: [`Keychain::vault`] answers where secrets on
@@ -25,7 +27,6 @@
 use crate::app::App;
 use crate::file_lock::FileLock;
 use crate::provider::credential::Secret;
-use crate::provider::identity::Service;
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind, shown};
 use std::collections::BTreeMap;
@@ -59,13 +60,12 @@ impl Keychain {
         )
     }
 
-    /// The key saved for `service`, or `None` when none is. One that was not saved for this
-    /// address is an error within, saying what to do.
+    /// The key saved under `id`, or `None` when none is. One that was not saved for `address`
+    /// is an error within, saying what to do.
     ///
     /// # Errors
     /// A sentence naming the vault that cannot say whether it holds one.
-    pub fn read(self, service: &Service) -> Result<Option<Result<Secret, String>>, String> {
-        let id = service.name.as_str();
+    pub fn read(self, id: &str, address: &str) -> Result<Option<Result<Secret, String>>, String> {
         let kept = match self.entry(id)? {
             Some(entry) => match entry.get_password() {
                 Err(keyring::Error::NoEntry) => None,
@@ -77,13 +77,13 @@ impl Keychain {
         };
         Ok(kept.map(|kept| {
             kept.rsplit_once('\n')
-                .filter(|(address, _)| *address == service.endpoint)
+                .filter(|(saved_for, _)| *saved_for == address)
                 .and_then(|(_, key)| Secret::key(key))
                 .ok_or_else(|| {
                     format!(
-                        "the key saved for {id} is not used, since it was not saved for {}: type \
-                         it again, or clear it, where the accounts are listed",
-                        service.endpoint
+                        "the key saved for {id} is not used, since it was not saved for {address}: \
+                         type it again, or clear it, where the accounts are listed (an MCP token: \
+                         with `exarch login` and `exarch logout`)"
                     )
                 })
         }))

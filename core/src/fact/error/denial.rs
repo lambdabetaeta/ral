@@ -1,6 +1,7 @@
 //! Authority refusals contain requests and causes, never runtime errors.
 
 use super::shared::PinnedBinary;
+use crate::authority::grant::value::Server;
 use crate::authority::policy::FsOp;
 use crate::data::datum::Datum;
 use crate::fact::{Check, Resource};
@@ -31,7 +32,7 @@ pub enum Denial {
         op: FsOp,
         cause: FsRefusal,
     },
-    #[error("{}", withheld(.who, *.flag, *.denied))]
+    #[error("{}", withheld(.who, .flag, *.denied))]
     Flag {
         who: String,
         flag: Flag,
@@ -114,11 +115,14 @@ fn unreached(requested: &str, op: FsOp, cause: &FsRefusal) -> String {
     }
 }
 
-fn withheld(who: &str, flag: Flag, denied: bool) -> String {
+fn withheld(who: &str, flag: &Flag, denied: bool) -> String {
     let key = flag.key();
     match flag {
         Flag::Shell(ShellVerb::Detach) => {
             format!("{who}: an active grant withholds it, so nothing here may outlive this session")
+        }
+        Flag::Server(server) if denied => {
+            format!("denied: a grant's `deny: [net: [`any]]` withholds {who} at {server}")
         }
         _ if denied => format!("denied: a grant's `deny: [{key}]` withholds {who}"),
         _ => format!("denied: {who} requires `allow: [{key}]`"),
@@ -291,11 +295,12 @@ impl Denial {
                 (Resource::Fs, fields)
             }
             Self::Flag { flag, .. } => {
-                let (resource, verb) = match flag {
-                    Flag::Shell(verb) => (Resource::Shell, <&str>::from(*verb)),
-                    Flag::Editor(verb) => (Resource::Editor, <&str>::from(*verb)),
+                let (resource, key, named) = match flag {
+                    Flag::Shell(verb) => (Resource::Shell, "verb", <&str>::from(*verb)),
+                    Flag::Editor(verb) => (Resource::Editor, "verb", <&str>::from(*verb)),
+                    Flag::Server(Server::Mcp(address)) => (Resource::Net, "server", &**address),
                 };
-                let fields = std::collections::BTreeMap::from([("verb".into(), verb.into())]);
+                let fields = std::collections::BTreeMap::from([(key.into(), named.into())]);
                 (resource, fields)
             }
             Self::Offline { requested } => {
@@ -362,7 +367,9 @@ impl Denial {
                     "Would `spawn` do, since it ends when the session does?"
                 }
                 _ if *denied => EXCLUSION,
-                Flag::Shell(ShellVerb::Chdir) | Flag::Editor(_) => return Vec::new(),
+                Flag::Shell(ShellVerb::Chdir) | Flag::Editor(_) | Flag::Server(_) => {
+                    return Vec::new();
+                }
             },
             Self::Offline { .. } => {
                 "nothing inside can lift it: install outside the grant that withholds `net`, or ask whoever wrote it"

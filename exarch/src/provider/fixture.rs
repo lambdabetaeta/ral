@@ -128,6 +128,10 @@ impl Peer {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 heard.send(Request::read(&mut stream).await?).ok()?;
                 while let Some(text) = saying.recv().await? {
+                    if text.is_empty() {
+                        while stream.read(&mut [0]).await.is_ok_and(|n| n > 0) {}
+                        break;
+                    }
                     let _ = stream.write_all(text.as_bytes()).await;
                 }
             }
@@ -162,6 +166,11 @@ impl Peer {
 
     pub fn hang_up(&self) {
         self.said.send(None).unwrap();
+    }
+
+    /// Take no other connection until the client has closed this one.
+    pub fn stay(&self) {
+        self.say("");
     }
 
     pub async fn request(&mut self) -> Request {

@@ -22,6 +22,11 @@ use ral_core::protocol::Marshalled;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A run's time that no test lives to see.
+pub(super) fn later() -> std::time::Instant {
+    std::time::Instant::now() + Duration::from_secs(3600)
+}
+
 fn with_fleet_enquiries<R>(
     fuel: u32,
     configure: impl FnOnce(&mut crate::agent::fleet::Launch),
@@ -39,7 +44,7 @@ fn with_fleet_enquiries<R>(
     let address = agent.address().clone();
     let owner = address.as_owner();
     let exchange = ral_core::process::SessionScope::default();
-    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, &exchange);
+    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, &exchange, later());
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
     fleet.log.exit_root(address.id(), Cause::Ended);
     let failures = agent.body.nursery.join_all();
@@ -365,6 +370,7 @@ fn reply_req(value: FOValue) -> Request {
 
 mod agents;
 mod context;
+mod mcp;
 mod pins;
 mod schedules;
 #[cfg(unix)]

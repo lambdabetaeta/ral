@@ -24,7 +24,7 @@ impl RefUnwindSafe for Pool {}
 impl Pool {
     /// Build the process engine and set the price catalog loading.
     pub(super) fn new(app: App) -> Arc<Self> {
-        let mut pool = Self::with_client(super::tls::client());
+        let mut pool = Self::with_client(super::tls::client(false));
         pool.catalog_dir = app.own(XdgKind::State).ok();
         pool.runtime
             .spawn(super::pricing::keep_asking(pool.catalog_dir.clone()));

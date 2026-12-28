@@ -7,8 +7,10 @@ use crate::bus::IdleLimit;
 use crate::cli::{self, Frontend};
 use crate::host::{Host, Stage};
 use crate::launcher::resume_options;
+use crate::mcp::Address;
 use crate::product::{self, Product, Shells};
-use crate::provider::credential::CredentialStore;
+use crate::provider::credential::{CredentialStore, Secret};
+use crate::provider::identity::Login;
 use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
 use crate::provider::{self, Choice, Provider, ProviderSource, ProviderStores, Tuning};
@@ -30,7 +32,7 @@ use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use std::{
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, IsTerminal, PipeReader},
     path::Path,
@@ -70,22 +72,50 @@ pub(crate) fn dispatch(
                 service,
                 account,
                 device_auth,
+            } if is_address(&service) => {
+                if account.is_some() || device_auth {
+                    return Err(
+                        "an MCP server's address stands alone: its token is asked for".into(),
+                    );
+                }
+                save_token(product, &service.parse()?)
+            }
+            cli::Command::Login {
+                service,
+                account,
+                device_auth,
             } => {
+                let service = Login::named(&service)?;
                 // A browser started here is not to have the keys.
                 let _ = CredentialStore::resolve_and_scrub(None);
                 provider::oauth::login(service, account, device_auth)
             }
+            cli::Command::Logout {
+                account: Some(address),
+                ..
+            } if is_address(&address) => {
+                product
+                    .account_store()?
+                    .forget_mcp_token(&address.parse()?)?;
+                ral_core::errln!("No token is saved for {address} now.");
+                Ok(())
+            }
             cli::Command::Logout { account, all } => provider::oauth::logout(account, all),
             cli::Command::Accounts => {
                 let accounts = provider::oauth::accounts();
-                if accounts.is_empty() {
+                for account in &accounts {
+                    ral_core::outln!("{}", provider::identity::label(account, &accounts));
+                }
+                let servers = product.account_store()?.mcp_servers()?;
+                for server in &servers {
+                    ral_core::outln!("{server}");
+                }
+                if accounts.is_empty() && servers.is_empty() {
                     ral_core::errln!(
-                        "No accounts signed in. Run exarch login <service> to add one (openai-chatgpt, openai-codex, xai-grok)."
+                        "No accounts signed in and no MCP token saved. Run exarch login <service> \
+                         (openai-chatgpt, openai-codex, xai-grok), or exarch login ADDRESS for an \
+                         MCP server."
                     );
-                } else {
-                    for account in &accounts {
-                        ral_core::outln!("{}", provider::identity::label(account, &accounts));
-                    }
                 }
                 Ok(())
             }
@@ -117,6 +147,26 @@ pub(crate) fn dispatch(
         return watch::windowed(matches.clone(), c.launch, c.vi);
     }
     launch(product, c.launch, mode, c.prompt)
+}
+
+/// Whether `name` is meant as an MCP server's address, which no service or account is.
+fn is_address(name: &str) -> bool {
+    name.starts_with("https://") || name.starts_with("http://")
+}
+
+/// Ask for the token of the server at `address`, having said where it will go, and keep it.
+fn save_token(product: &Product, address: &Address) -> Result<(), String> {
+    let account_store = product.account_store()?;
+    account_store.save_mcp_token(address, || {
+        ral_core::errln!(
+            "The token will be sent to {}, and is stored in {}.",
+            address.url().authority(),
+            account_store.keychain.vault()
+        );
+        cli::read_secret("Token: ")
+    })?;
+    ral_core::errln!("Saved the token for {address}.");
+    Ok(())
 }
 
 fn launch(
@@ -242,9 +292,45 @@ fn sandbox(
     })
 }
 
+/// The MCP servers that a launch's shells may call.
+#[derive(Clone, Copy)]
+enum Reach {
+    /// Any: these shells are on this computer, and could send the request themselves.
+    Any,
+    /// Those with a saved token: a shell that is away is not believed about its grant, and a
+    /// call leaves from this computer all the same.
+    Saved,
+    /// None: the shells are away, and the profile is offline.
+    Nothing,
+}
+
+impl Reach {
+    fn away(offline: bool) -> Self {
+        if offline { Self::Nothing } else { Self::Saved }
+    }
+
+    fn token(self, product: &Product, address: &Address) -> Result<Option<Secret>, String> {
+        let saved = || product.account_store()?.mcp_token(address);
+        match self {
+            Self::Any => saved(),
+            Self::Saved => saved()?.map(Some).ok_or_else(|| {
+                "a shell in a machine or at a place calls only https servers that a token is saved \
+                 for: a person saves one with `exarch login ADDRESS`"
+                    .into()
+            }),
+            Self::Nothing => Err(
+                "this exarchate's profile is offline, so its shells in a machine or at a place \
+                 call no MCP server"
+                    .into(),
+            ),
+        }
+    }
+}
+
 /// Process state acquired once per launch.
 struct Process {
     product: &'static Product,
+    mcp_servers: BTreeSet<Address>,
     stores: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
     stop: (SessionScope, AmbientForward),
@@ -279,10 +365,12 @@ impl Process {
             .transpose()
             .map_err(|why| format!("could not take the starting window's stream: {why}"))?;
         let account_store = product.account_store()?;
+        let mcp_servers = account_store.mcp_servers()?;
         let store = boot::unless_stopped(&stop.0, move || account_store.read(swept))
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             product,
+            mcp_servers,
             stores: ProviderStores::new(store, product.app),
             stop,
             starter: Cell::new(starter),
@@ -340,6 +428,7 @@ fn run_local(
         opened,
         disk_warn_bytes,
         search,
+        reach: Reach::Any,
         uncleared,
         process,
     };
@@ -396,6 +485,7 @@ fn run_given(
         opened,
         disk_warn_bytes,
         search,
+        reach: Reach::Any,
         uncleared,
         process,
     };
@@ -482,6 +572,7 @@ struct PendingLaunch<'a> {
     opened: LaunchAccounts,
     disk_warn_bytes: Option<u64>,
     search: bool,
+    reach: Reach,
     /// As [`app::Scratch::uncleared`].
     uncleared: Option<String>,
     process: &'a Process,
@@ -685,6 +776,7 @@ impl PendingLaunch<'_> {
     /// The launch's configuration under the parsed command line, which `stop` stops.
     fn config(&self, stop: &Scope) -> agent::LaunchConfig {
         let (c, headless) = (self.c, self.mode.is_headless());
+        let (reach, product) = (self.reach, self.process.product);
         agent::LaunchConfig {
             stop: Some(stop.clone()),
             run_dir: self.run.clone(),
@@ -705,6 +797,8 @@ impl PendingLaunch<'_> {
             disk_warn_bytes: self.disk_warn_bytes,
             fuel: agent::SPAWN_FUEL,
             search: self.search,
+            mcp_token: Arc::new(move |address| reach.token(product, address)),
+            mcp_servers: self.process.mcp_servers.clone(),
             provider_source: Arc::clone(&self.opened.provider_source),
             roles: self.opened.roles.clone(),
             saved_model: Mutex::new(agent::SavedModel {
@@ -881,6 +975,7 @@ fn run_at(
         opened,
         disk_warn_bytes,
         search,
+        reach: Reach::away(profile.offline()),
         uncleared: None,
         process,
     };
@@ -946,6 +1041,7 @@ fn run_vm(
         opened,
         disk_warn_bytes,
         search: net_policy.search,
+        reach: Reach::away(profile.offline()),
         uncleared: None,
         process,
     };
@@ -1037,12 +1133,13 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{LaunchAccounts, PendingLaunch, Process, session_info};
+    use super::{LaunchAccounts, PendingLaunch, Process, Reach, session_info};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::bus::IdleLimit;
     use crate::cli::Frontend;
     use crate::host::Host;
+    use crate::mcp::Address;
     use crate::provider::ProviderStores;
     use crate::provider::credential::CredentialStore;
     use crate::provider::roles::Roles;
@@ -1053,12 +1150,37 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_shell_that_is_away_calls_only_a_server_with_a_saved_token() {
+        crate::tests::with_xdg_home(
+            "launch::tests::a_shell_that_is_away_calls_only_a_server_with_a_saved_token",
+            |_| {
+                let product = &crate::product::EXARCH_PRODUCT;
+                let [saved, unsaved] = ["https://a.example/mcp", "https://b.example/mcp"]
+                    .map(|address| address.parse::<Address>().unwrap());
+                let store = product.account_store().unwrap();
+                store
+                    .save_mcp_token(&saved, || Ok("the-token".into()))
+                    .unwrap();
+                for (reach, reaches) in [
+                    (Reach::Any, [true, true]),
+                    (Reach::away(false), [true, false]),
+                    (Reach::away(true), [false, false]),
+                ] {
+                    let found = [&saved, &unsaved].map(|at| reach.token(product, at).is_ok());
+                    assert_eq!(found, reaches);
+                }
+            },
+        );
+    }
+
+    #[test]
     fn the_fleet_starts_with_the_parsed_agent_idle() {
         let process = Process {
             product: &crate::product::EXARCH_PRODUCT,
             stores: ProviderStores::offline_for_test(CredentialStore::default()),
             stop: crate::signals::stop(),
             starter: std::cell::Cell::default(),
+            mcp_servers: std::collections::BTreeSet::new(),
         };
         let start = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
@@ -1080,6 +1202,7 @@ mod tests {
                 },
                 disk_warn_bytes: None,
                 search: false,
+                reach: Reach::Any,
                 uncleared: None,
                 process: &process,
             }

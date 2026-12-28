@@ -2072,7 +2072,8 @@ A grant takes `allow` and `deny`, each optional, and each of these takes `read`,
 | --- | --- |
 | `read`, `write` | places (§12.2) |
 | `run` | targets (§12.3) |
-| `net`, `gpu` | `` `any `` alone |
+| `net` | `` `any ``, and in `allow` MCP servers (§12.5) |
+| `gpu` | `` `any `` alone |
 | `editor`, `shell` | verbs (§12.6) |
 
 Every list in `allow` takes `` `any `` too.
@@ -2288,7 +2289,7 @@ On Linux, under grants that restrict (§28.1), ral opens no process's memory, to
 
 ### 12.5 `net` and `gpu`
 
-Each has no parts, so its one word is `` `any ``:
+`gpu` has no parts, so its one word is `` `any ``. `net` takes `` `any `` too, and in `allow` alone single MCP servers:
 
 ```ral
 grant [deny: [net: [`any], gpu: [`any]]] { echo 'offline' }
@@ -2298,7 +2299,9 @@ grant [deny: [net: [`any], gpu: [`any]]] { echo 'offline' }
 
 `allow: [net: []]` withholds too, but an extension that allows the network lifts it, which no extension does to a `deny`. A nested grant lifts neither.
 
-ral has no network primitive of its own, so there is no separate check, except that a guest's `apt install` is refused before it launches anything (§30.3). If the host cannot withhold the network, ral refuses the confined launch rather than run it online. What withholding the GPU removes on each system, and where it cannot be enforced, is §29 to §32.
+``allow: [net: [`mcp 'https://…']]`` allows one MCP server and withholds the rest of the network: programs see none, for the call is the host's to make, on the shell's verdict. The address is compared as text. `` `any `` holds every server, and ``deny: [net: [`any]]`` withholds them all. In `deny`, `` `mcp `` is an unknown tag, refused when the grant runs, since a program would reach the server all the same.
+
+ral has no network primitive of its own, so there is no separate check, except that a guest's `apt install` is refused before it launches anything (§30.3), and that a host asks the shell before it calls an MCP server. If the host cannot withhold the network, ral refuses the confined launch rather than run it online. What withholding the GPU removes on each system, and where it cannot be enforced, is §29 to §32.
 
 ### 12.6 `editor` and `shell`
 
@@ -2398,7 +2401,7 @@ There is no `kind` field: the tag of `what` is the kind, so a reader uses `case`
              new-bytes: [`some: Bytes | `none: Unit], old-bytes: [`some: Bytes | `none: Unit]]
 | `read:    [path: String]
 | `grep:    [scope: String, pattern: String]
-| `check:   [resource: [`exec: Unit | `fs: Unit | `shell: Unit | `editor: Unit | `deputy: Unit],
+| `check:   [resource: [`exec: Unit | `fs: Unit | `shell: Unit | `editor: Unit | `net: Unit | `deputy: Unit],
              decision: [`denied: Unit | `flagged: Unit], fields: Map String]
 | `worker:  [id: Int, title: String]
 | `act:     [verb: String, subject: [`some: String | `none: Unit], payload: String, refused: Bool] ]
@@ -2442,7 +2445,7 @@ A write is observed when its body settles, or as `failed` where the target never
 
 ### 13.3 Capability decisions
 
-Whether a decision is recorded depends on the decision, not the grant. Whenever a trail is open (`audit` or `--audit`, §21.4), every **denial** by ral of `exec`, `fs`, `shell` or `editor` is recorded as a `` `check ``. No allowed check is ever recorded, since the command, read or write that it let through already attests it. There is nothing to ask for or switch off, so no grant can hide a denial from a trail that its caller opened.
+Whether a decision is recorded depends on the decision, not the grant. Whenever a trail is open (`audit` or `--audit`, §21.4), every **denial** by ral of `exec`, `fs`, `shell`, `editor` or `net` (a call to an MCP server) is recorded as a `` `check ``. No allowed check is ever recorded, since the command, read or write that it let through already attests it. There is nothing to ask for or switch off, so no grant can hide a denial from a trail that its caller opened.
 
 A check is a leaf, with equal `start` and `end`, no arguments and no I/O. A denial is never encoded as a status and writes no `stderr` bytes. An `exec` check identifies the command by the name shown, never by the program it resolves to or by its arguments. A file check identifies the operation and the path as requested, so a refusal discloses no link's target. A denied `exec` also reaches the host's surface sink (§27), trail or no trail; other denials reach the trail alone, although a command that an `fs` denial refused still appears as a failed `` `command ``.
 

@@ -27,10 +27,7 @@ pub(in crate::provider) fn worded(error: &(dyn Error + 'static)) -> ServiceFailu
 /// `error` and everything it wraps. A genai error at any depth is worded by
 /// its own arm, never by its `Display`, which can carry the request. Every text
 /// that is not ours has `secrets` struck from it before it is cut.
-pub(in crate::provider) fn worded_struck(
-    error: &(dyn Error + 'static),
-    secrets: &[&Secret],
-) -> ServiceFailure {
+pub(crate) fn worded_struck(error: &(dyn Error + 'static), secrets: &[&Secret]) -> ServiceFailure {
     if let Some(error) = error.downcast_ref::<genai::Error>() {
         return genai_error(error, secrets);
     }

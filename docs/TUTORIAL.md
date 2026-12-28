@@ -876,8 +876,9 @@ others, which stay as they were; `deny` only takes away.
 - `read:` and `write:` list places, and are one subject: to write is also to
   read, so `allow: [read: …]` alone writes nothing. `deny: [read: …]` also stops
   writing and running there; `deny: [write: …]` stops writing alone;
-- `net:` and `gpu:` list only `` `any ``: a grant withholds the network with
-  `` deny: [net: [`any]] ``, and the GPU likewise;
+- `net:` and `gpu:` list `` `any ``: a grant withholds the network with
+  `` deny: [net: [`any]] ``, and the GPU likewise. An `allow` may instead name
+  MCP servers, `` net: [`mcp 'https://…'] ``, and programs then stay offline;
 - `editor:` and `shell:` list verbs, for example `` shell: [`chdir] ``.
   `` `detach `` is a `shell` verb: it permits work that outlives the session,
   so an `allow: [shell: …]` without it refuses that work.

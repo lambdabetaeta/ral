@@ -974,7 +974,7 @@ mod tests {
         link_dir(Path::new("/proc/self/mem"), &tmp.path().join(".ignore"));
         let offline = Grant {
             deny: Side {
-                net: Some(vec![crate::authority::grant::value::AnyWord::Any]),
+                net: Some(vec![crate::authority::grant::value::Item::Any]),
                 ..Side::default()
             },
             ..Grant::default()

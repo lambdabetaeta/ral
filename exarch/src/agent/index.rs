@@ -1,9 +1,11 @@
 //! Per-agent resolution of the launch's prompt: the builtin index filtered by
 //! the agent's own grants, its name, and the sections those grants teach.
 
+use crate::mcp::Address;
 use crate::prompt::{BUILTIN_INDEX_PLACEHOLDER, NAME_PLACEHOLDER};
 use crate::provider::roles::Roles;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 /// One agent's construction-fixed authorities — the same facts the enquiries reads
 /// when refusing, so prompt and refusal cannot disagree.
@@ -12,6 +14,8 @@ pub(crate) struct Grants<'a> {
     pub returns: bool,
     pub spawns: bool,
     pub roles: &'a Roles,
+    /// The MCP servers that a token is saved for, whatever the grant says of them.
+    pub mcp: &'a BTreeSet<Address>,
 }
 
 /// Each grant admits a family of verbs to the index and, where the family has
@@ -26,7 +30,7 @@ pub(crate) struct Grants<'a> {
 /// only when *neither* grant holds, while the sections that teach it each
 /// gate on their own grant alone.
 type Section = Option<(&'static str, Cow<'static, str>)>;
-fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 5] {
+fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
     let returns = g.returns;
     [
         (g.spawns || returns, &["exarch-agents"], None),
@@ -44,6 +48,11 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 5] {
             Some(("Roles", Cow::Owned(g.roles.prompt()))),
         ),
         (
+            !g.mcp.is_empty(),
+            &[],
+            Some(("MCP servers", Cow::Owned(servers(g.mcp)))),
+        ),
+        (
             g.spawned,
             &[],
             Some((
@@ -57,6 +66,12 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 5] {
             Some(("Reply", Cow::Borrowed(include_str!("../../data/reply.md")))),
         ),
     ]
+}
+
+fn servers(mcp: &BTreeSet<Address>) -> String {
+    let listed: Vec<_> = mcp.iter().map(|address| format!("\n- {address}")).collect();
+    let about = "A token is saved for these, which `mcp-list` and `mcp-call` take by address:\n";
+    format!("{about}{}", listed.concat())
 }
 
 /// Every verb the product installs, resolved once from a booted engine's

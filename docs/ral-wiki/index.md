@@ -81,6 +81,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/window|window]] — A window folds the run's log into a `WindowLog` and sends actions; an accepted action is recorded in the log.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
+- [[design/mcp|mcp]] — exarch is a client of MCP servers that keeps nothing: a server is an address, a call lists and then asks once, and every failure says whether the tool may have run.
 - [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.
 - [[design/hash-addressed-editing|hash-addressed-editing]] — An agent edits a line by a stateless witness, the digest of the smallest window of neighbours that makes the line unique, or of the whole file; a batch commits only if all resolve.
 - [[design/pins|pins]] — A pin is agent-owned state in a keyed slot, overwritten rather than appended, and read back only as the canonical card it renders.
@@ -305,6 +306,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]] — A child inherits its actor's context as it stood before the birth line, less a turn that owes results; nothing enters from another agent afterwards.
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
+- [[invariants/a-saved-token-is-sent-only-to-its-own-address|a-saved-token-is-sent-only-to-its-own-address]] — The token saved for an MCP server is read only for the address that it was saved for, which is `https`.
 - [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]] — Host builtins do their file I/O below the redirect frame, so a redirect observation always means model-written ral.
 - [[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]] — A provider retry is a note for people; it never commits a model message.
 - [[invariants/a-report-accompanies-the-debt-it-settles|a-report-accompanies-the-debt-it-settles]] — A helper payment, self-close, recovery opening or recovery close posts exactly one parent report on its own line iff it owes a reply.

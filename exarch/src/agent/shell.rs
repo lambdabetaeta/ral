@@ -9,6 +9,7 @@ use ral_core::carrier::{DispatchLoss, WaitError};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
+use std::time::{Duration, Instant};
 
 pub(crate) struct Evaluated {
     pub text: String,
@@ -44,7 +45,10 @@ impl Agent {
         self.emitter()
             .transient(Transient::State(AgentState::Evaluating));
         let aside = self.body.nudges.asking();
-        let mut dispatch = Dispatch::new(&mut self.body, &self.mailbox, &self.fleet, exchange);
+        // Capped, since the model names the timeout and the clock cannot name every instant.
+        let until = Instant::now() + Duration::from_secs(timeout_secs.min(u32::MAX.into()));
+        let mut dispatch =
+            Dispatch::new(&mut self.body, &self.mailbox, &self.fleet, exchange, until);
         let report = shell_eval::run_shell(
             engine.transport(),
             &source,

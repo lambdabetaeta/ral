@@ -13,7 +13,8 @@ use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::LazyLock};
-pub(super) use wording::{worded, worded_struck};
+pub(super) use wording::worded;
+pub(crate) use wording::worded_struck;
 
 type Body = Box<serde_json::Value>;
 

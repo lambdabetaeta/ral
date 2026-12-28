@@ -168,7 +168,7 @@ fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
 
 /// A layer that withholds the net and reads one folder.
 fn granted() -> crate::authority::policy::Layer {
-    use crate::authority::grant::value::{AnyWord, Grant, Side, listed};
+    use crate::authority::grant::value::{Grant, Item, Side, listed};
     use crate::test_helper::{Tree, absolute};
     crate::test_helper::layer(Grant {
         allow: Side {
@@ -176,7 +176,7 @@ fn granted() -> crate::authority::policy::Layer {
             ..Side::default()
         },
         deny: Side {
-            net: Some(vec![AnyWord::Any]),
+            net: Some(vec![Item::Any]),
             ..Side::default()
         },
     })

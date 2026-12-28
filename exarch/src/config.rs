@@ -17,6 +17,7 @@
 //! there is no route to the network, so the in-process guard suffices.
 
 use crate::bus::IdleLimit;
+use crate::mcp::Address;
 use crate::place::Place;
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Service, ServiceName, built_in};
@@ -30,6 +31,7 @@ use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Value, View};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 pub(crate) const CONFIG_FILE: &str = "config.ral";
@@ -60,12 +62,16 @@ pub(crate) struct Declared {
     pub(crate) places: Vec<(String, Place)>,
     pub(crate) agent_idle: Option<IdleLimit>,
     pub(crate) exarchate_idle: Option<IdleLimit>,
+    /// The MCP servers that a token was saved for, since a vault cannot be listed.
+    pub(crate) mcp: BTreeSet<Address>,
 }
 
-/// The entry that holds the places, so no service can have its name.
 const PLACES: &str = "places";
 const AGENT_IDLE: &str = "agent-idle";
 const EXARCHATE_IDLE: &str = "exarchate-idle";
+const MCP: &str = "mcp";
+/// The entries that are no services, so no service can have their names.
+const SETTINGS: [&str; 4] = [PLACES, AGENT_IDLE, EXARCHATE_IDLE, MCP];
 
 /// The place `name` of the user's own `config.ral`: it names a program to run, so no other
 /// file declares one.
@@ -164,9 +170,9 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
         places,
         agent_idle,
         exarchate_idle,
+        mcp,
     } = declared;
-    let taken = [PLACES, AGENT_IDLE, EXARCHATE_IDLE];
-    if let Some(service) = (services.iter()).find(|one| taken.contains(&one.name.as_str())) {
+    if let Some(service) = (services.iter()).find(|one| SETTINGS.contains(&one.name.as_str())) {
         return Err(format!(
             "A service cannot be called {}: {label} has a setting by that name. \
              Is there another name for it?",
@@ -219,6 +225,11 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
             let _ = writeln!(declarations, "  {name}: '{idle}',");
         }
     }
+    if !mcp.is_empty() {
+        let addresses = (mcp.iter()).map(|address| quoted(&address.to_string(), "address", label));
+        let addresses: Vec<_> = addresses.collect::<Result<_, _>>()?;
+        let _ = writeln!(declarations, "  {MCP}: [{}],", addresses.join(", "));
+    }
     if declarations.is_empty() {
         // `[]` would be a list.
         declarations.push(':');
@@ -231,6 +242,7 @@ const PREAMBLE: &str = "\
 # Each entry is one service to talk to: where it lives, and how it speaks.
 # Never a key: one is read from NAME_API_KEY, else the saved keys.
 # `places` holds the places that `exarch --at NAME` reaches.
+# `mcp` lists the MCP servers that `exarch login ADDRESS` saved a token for.
 ";
 
 /// `text` as a single-quoted ral string — refused outright if it holds a
@@ -322,7 +334,7 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Declared, String>
         ));
     };
     let services = (map.iter())
-        .filter(|(name, _)| ![PLACES, AGENT_IDLE, EXARCHATE_IDLE].contains(&&**name))
+        .filter(|(name, _)| !SETTINGS.contains(&&**name))
         .map(|(name, declaration)| decode_one(name, declaration, display, label))
         .collect::<Result<_, _>>()?;
     let places = match map.get(PLACES) {
@@ -347,6 +359,16 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Declared, String>
         places,
         agent_idle: idle(AGENT_IDLE)?,
         exarchate_idle: idle(EXARCHATE_IDLE)?,
+        mcp: match map.get(MCP) {
+            // Nor is what is written here shown.
+            Some(servers) => decode_data(servers, "").map_err(|_| {
+                format!(
+                    "{label} {display}: '{MCP}' must be a list of servers' addresses, each as \
+                     `exarch login ADDRESS` takes it, such as ['https://mcp.example.com/mcp']"
+                )
+            })?,
+            None => BTreeSet::new(),
+        },
     })
 }
 
@@ -470,6 +492,9 @@ mod tests {
         let written = || Declared {
             services: services.clone(),
             places: vec![("a jail".to_owned(), jail.clone())],
+            mcp: ["https://mcp.example.com/mcp", "http://localhost:8931/"]
+                .map(|address| address.parse().unwrap())
+                .into(),
             ..Declared::default()
         };
         let source = declarations_source(written(), LABEL).expect("write");
@@ -492,6 +517,20 @@ mod tests {
         ] {
             let error = read(&format!("return [places: {places}]")).unwrap_err();
             assert!(error.contains(refusal), "{places}: {error}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_address_is_refused_unrepeated() {
+        for servers in [
+            "'sk-secret'",
+            "['sk-secret']",
+            "['https://sk-secret@mcp.example.com/mcp']",
+            "[`sk-secret]",
+        ] {
+            let error = read(&format!("return [mcp: {servers}]")).unwrap_err();
+            assert!(error.contains("'mcp'"), "{error}");
+            assert!(!error.to_lowercase().contains("sk-secret"), "{error}");
         }
     }
 

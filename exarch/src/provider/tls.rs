@@ -48,12 +48,12 @@ const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same dead-peer detection for HTTP/1.1, which h2 PINGs do not reach.
 const TCP_KEEP_ALIVE: Duration = Duration::from_secs(30);
 
-/// A `reqwest::Client` bound to [`config`], handed to the genai transport and
-/// the model listing. It neither follows redirects nor retries a request.
-/// It sets no *total* request timeout: [`READ_TIMEOUT`] and the keep-alives
-/// are what bound a hung request, so a slow one is never cut off.
-pub(crate) fn client() -> reqwest::Client {
-    site!(Silent::ProviderClient, reqwest::Client::builder())
+/// Every client's settings: bound to [`config`], it neither follows redirects
+/// nor retries a request. It sets no *total* request timeout: [`READ_TIMEOUT`]
+/// and the keep-alives are what bound a hung request, so a slow one is never cut off.
+/// `direct` goes past any proxy, to what is on this computer.
+pub(crate) fn client(direct: bool) -> reqwest::Client {
+    let settings = site!(Silent::ProviderClient, reqwest::Client::builder())
         .use_preconfigured_tls(config())
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -61,7 +61,11 @@ pub(crate) fn client() -> reqwest::Client {
         .tcp_keepalive(TCP_KEEP_ALIVE)
         .http2_keep_alive_interval(H2_KEEP_ALIVE_INTERVAL)
         .http2_keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT)
-        .http2_keep_alive_while_idle(true)
-        .build()
-        .expect("preconfigured rustls reqwest client")
+        .http2_keep_alive_while_idle(true);
+    let settings = if direct {
+        settings.no_proxy()
+    } else {
+        settings
+    };
+    (settings.build()).expect("preconfigured rustls reqwest client")
 }

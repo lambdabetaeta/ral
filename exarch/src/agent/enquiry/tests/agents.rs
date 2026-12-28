@@ -1,5 +1,6 @@
 //! The agents family: spawn, status reads, Stop and Dismiss.
 
+use super::later;
 use super::*;
 use crate::agent::gauge::Gauges;
 use crate::agent::nursery::{ChildThread, Nursery};
@@ -416,7 +417,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         let great_grandchild = helper_of(&fleet, &grandchild.mailbox, "great-grandchild");
         let mut body = actor_body(&fleet, &mid);
         let exchange = ral_core::process::SessionScope::default();
-        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange);
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange, later());
         for outside in ["main", "sibling", "mid"] {
             let error = enquiries.ask(stop(outside)).unwrap_err();
             assert_eq!(
@@ -539,7 +540,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
         let mut sibling = helper_of(&fleet, root, "sibling");
         let mut body = actor_body(&fleet, &mid);
         let exchange = ral_core::process::SessionScope::default();
-        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange);
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange, later());
         let (_, syncs) = cursor(&enquiries);
         enquiries.ask(message_req("main", "hi")).unwrap();
         assert_eq!(cursor(&enquiries).1, syncs + 1);

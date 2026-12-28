@@ -10,7 +10,7 @@
 ## Why the guard alone is not enough
 
 - **It is blind after the spawn.** Once ral starts `sh`, the guard's work is done: `sh` may read, write and re-exec freely. Confining that needs the kernel.
-- **Some dimensions have no guard.** ral dispatches no network operation and no GPU access, so `net` and `gpu` are held by the sandbox alone.
+- **Some dimensions have no guard.** ral dispatches no network operation of a program's and no GPU access, so there `net` and `gpu` are held by the sandbox alone.
 - **Bundled tools are children.** A bundled tool runs as a re-exec of ral's image, so its own reads and writes are the kernel's to confine, like an external's.
 
 ## Why the sandbox alone is not enough

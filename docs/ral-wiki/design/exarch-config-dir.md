@@ -11,6 +11,7 @@
 
 - `config.ral` declares a custom provider's endpoint, key variable and protocol; a known provider needs no entry ([[design/providers|providers]]). It is evaluated without authority ([[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]).
 - Its `places` name the machines and containers where an engine may run, each by the program that reaches it ([[design/places|places]]). Only this file declares one, and the accounts screen, which rewrites the file, keeps them.
+- Its `mcp` lists the MCP servers that `exarch login ADDRESS` saved a token for, since a vault cannot be listed; the token is in the vault alone ([[invariants/a-saved-token-is-sent-only-to-its-own-address|a-saved-token-is-sent-only-to-its-own-address]]).
 - `AGENTS.md` is the user's global instructions, the outermost file of the Workspace section ([[design/agents-md-injection|agents-md-injection]]).
 
 ## The trust model

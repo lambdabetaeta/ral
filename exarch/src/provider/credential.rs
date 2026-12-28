@@ -24,6 +24,7 @@ use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
 use genai::resolver::AuthData;
 use ral_core::sync::LockExt;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -89,29 +90,33 @@ impl From<&str> for Secret {
 /// `text`, with every spelling of each of `secrets` struck and the rest as it
 /// was. One under 8 bytes is no secret: a local server is typed `x` or `EMPTY`,
 /// and no issuer hands out so short a token.
-pub(super) fn redacted(text: &str, secrets: &[&Secret]) -> String {
-    let strike = |text: &str| {
-        secrets
-            .iter()
-            .map(|secret| secret.expose())
-            .filter(|secret| secret.len() >= 8)
-            .fold(text.to_owned(), |text, secret| {
-                let quoted = serde_json::to_string(secret).expect("string JSON");
-                text.replace(&quoted[1..quoted.len() - 1], "[redacted]")
-                    .replace(secret, "[redacted]")
-            })
+pub(crate) fn redacted(text: &str, secrets: &[&Secret]) -> String {
+    (secrets.iter().map(|secret| secret.expose()))
+        .filter(|secret| secret.len() >= 8)
+        .fold(text.to_owned(), |text, secret| {
+            spelled(secret)
+                .replace_all(&text, "[redacted]")
+                .into_owned()
+        })
+}
+
+/// What reads as `secret`, each character as itself or as JSON may escape it (`\/`, `\u0041`).
+fn spelled(secret: &str) -> Regex {
+    let one = |c: char| {
+        let slash = if matches!(c, '"' | '\\' | '/') {
+            r"\\?"
+        } else {
+            ""
+        };
+        let itself = regex::escape(c.encode_utf8(&mut [0; 4]));
+        let units = (c.encode_utf16(&mut [0; 2]).iter())
+            .map(|unit| format!(r"\\u(?i:{unit:04x})"))
+            .collect::<Vec<_>>()
+            .concat();
+        format!("(?:{slash}{itself}|{units})")
     };
-    let struck = strike(text);
-    // JSON may spell a character as it likes (`\/`, `\u0041`): its one
-    // serialisation is searched too.
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&struck) {
-        let written = value.to_string();
-        let restruck = strike(&written);
-        if restruck != written {
-            return restruck;
-        }
-    }
-    struck
+    let pattern: String = secret.chars().map(one).collect();
+    (RegexBuilder::new(&pattern).size_limit(usize::MAX).build()).expect("escaped characters")
 }
 
 /// Account authentication and state learned from its service.
@@ -778,14 +783,19 @@ mod tests {
                 "no [redacted] here",
             ),
             (
+                "sk-live-0123",
+                r#"{"k": "C:\\sk-live-0123"}"#,
+                r#"{"k": "C:\\[redacted]"}"#,
+            ),
+            (
                 "sk/live/0123",
                 r#"{"k": "sk\/live\/0123"}"#,
-                r#"{"k":"[redacted]"}"#,
+                r#"{"k": "[redacted]"}"#,
             ),
             (
                 "sk-live-0123",
-                r#"{"k": "\u0073k-live-0123"}"#,
-                r#"{"k":"[redacted]"}"#,
+                r#"{"k": "\u0073k-live-\u00301\u00323"}"#,
+                r#"{"k": "[redacted]"}"#,
             ),
         ] {
             assert_eq!(redacted(text, &[&secret.into()]), told, "{text}");

@@ -92,12 +92,10 @@ impl Scenario {
             place,
             vec![SharedFolder::for_test(dir)],
         );
-        let config = LaunchConfig {
-            tools: Toolset::offered(false),
-            provider_source: Arc::new(ProviderSource::scripted(self.spare)),
-            folder_host: Some(Mutex::new(Box::new(shares))),
-            ..LaunchConfig::for_test(run)
-        };
+        let mut config = LaunchConfig::for_test(run);
+        config.tools = Toolset::offered(false);
+        config.provider_source = Arc::new(ProviderSource::scripted(self.spare));
+        config.folder_host = Some(Mutex::new(Box::new(shares)));
         let engine = LaunchEngine::home(scratch, cwd, grants, TerminalState::default())
             .map_err(|e| e.plain())?;
         let provider = Arc::new(Provider::scripted("test-model", self.script));

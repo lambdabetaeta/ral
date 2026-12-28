@@ -214,6 +214,37 @@ not an oversight: it keeps one config/state layout across every platform
 rather than a Windows-specific Known Folders migration with no functional
 payoff. Set `XDG_CONFIG_HOME`/`XDG_STATE_HOME` to relocate either.
 
+## MCP servers
+
+The agent calls the tools of an [MCP](https://modelcontextprotocol.io) server
+from its shell, with `mcp-list` and `mcp-call`. A server is its address:
+`https`, or `http` for one on this computer. Nothing is declared, and exarch
+speaks protocol revision 2026-07-28 alone. A server that runs on stdin and
+stdout is a command, and needs nothing from exarch.
+
+`exarch login https://mcp.example.com/mcp` saves a token for the server at that
+address: it is asked for without echo, or read from stdin, and is kept where the
+keys are. It is sent to that address and no other, and reaches no shell.
+`exarch accounts` lists the address, the agent is told of it, and
+`exarch logout ADDRESS` forgets it. A server that needs no token needs no login.
+
+- **Choose the narrowest address.** Some servers have one for part of their
+  tools, or for reading alone.
+- **Give the token only what the work needs.** No grant bounds what a token
+  allows inside the server: copying a private repository into a public one is,
+  to exarch, one call like any other.
+- **A token is for `https` alone.** At an `http` address on this computer
+  whatever program has the port would get it, one that the agent started too. So
+  a server there is given its credentials as it is started, or is run on stdin
+  and stdout.
+- **One server in a grant.** `` allow: [net: [`mcp ADDRESS]] `` lets the agent
+  call that server and use no other network; its programs stay offline.
+- **From a machine or a place,** whose calls leave from this computer, only an
+  address with a saved token may be called, and none where the exarchate's
+  profile is offline.
+
+No real server has been tried: exarch has been run against a stand-in only.
+
 ## A shell elsewhere
 
 `exarch --at NAME` keeps the exarchate's record and your keys here and runs the

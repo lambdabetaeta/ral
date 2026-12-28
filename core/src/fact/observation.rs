@@ -175,6 +175,7 @@ pub enum Resource {
     Fs,
     Shell,
     Editor,
+    Net,
     Deputy,
 }
 
@@ -183,7 +184,7 @@ impl Resource {
     /// being refused.
     pub fn decision(self) -> Decision {
         match self {
-            Self::Exec | Self::Fs | Self::Shell | Self::Editor => Decision::Denied,
+            Self::Exec | Self::Fs | Self::Shell | Self::Editor | Self::Net => Decision::Denied,
             Self::Deputy => Decision::Flagged,
         }
     }

@@ -13,6 +13,7 @@ use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::IdleLimit;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
+use crate::mcp::{Address, McpToken};
 use crate::provider::{ModelSelection, Provider, Toolset};
 use crate::record::{AgentId, Resumed, Sandbox, Started};
 use ral_core::authority::grant::value::Grant;
@@ -29,6 +30,7 @@ use ral_core::path::{CwdPath, EnginePath, RemotePath};
 use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{FreshSession, RecordedGrants};
 use std::{
+    collections::BTreeSet,
     io,
     sync::{Arc, Mutex, mpsc::SyncSender},
 };
@@ -63,6 +65,9 @@ pub struct LaunchConfig {
     pub disk_warn_bytes: Option<u64>,
     pub fuel: u32,
     pub search: bool,
+    pub(crate) mcp_token: McpToken,
+    /// The MCP servers that the prompt names.
+    pub(crate) mcp_servers: BTreeSet<Address>,
     pub provider_source: Arc<crate::provider::ProviderSource>,
     pub roles: crate::provider::roles::Roles,
     pub saved_model: Mutex<SavedModel>,
@@ -86,6 +91,8 @@ impl LaunchConfig {
             disk_warn_bytes: None,
             fuel: 0,
             search: false,
+            mcp_token: Arc::new(|_| Err("a test run calls no MCP server".into())),
+            mcp_servers: BTreeSet::new(),
             provider_source: Arc::new(crate::provider::ProviderSource::scripted([])),
             roles: crate::provider::roles::Roles::default(),
             saved_model: Mutex::new(SavedModel {

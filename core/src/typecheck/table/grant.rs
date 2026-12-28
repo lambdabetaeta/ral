@@ -80,9 +80,9 @@ pub(crate) static DIR_TARGET: Vocab = Vocab {
 
 static NET: Vocab = Vocab {
     id: Vocabulary::Net,
-    row: |_| with_any(Vec::new()),
-    untagged: "`net` takes a list: `` deny: [net: [`any]] `` withholds the network",
-    payload: "`` `any `` takes no payload",
+    row: |_| with_any(vec![("mcp".to_owned(), Ty::string())]),
+    untagged: "`net` takes a list: `` deny: [net: [`any]] `` withholds the network, and `` allow: [net: [`mcp 'https://…']] `` allows one MCP server alone",
+    payload: "`` `mcp `` takes a server's address, as in `` `mcp 'https://…' ``; `` `any `` takes none",
     within: &[],
 };
 

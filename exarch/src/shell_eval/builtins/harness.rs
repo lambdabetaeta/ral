@@ -1,11 +1,14 @@
 //! Harness builtin type schemes and request/answer validation.
 
 use crate::enquiry::{
-    AgentsRequest, ContextRequest, Family, GrepScope, Launch, PinsRequest, Request,
+    AgentsRequest, ContextRequest, Family, GrepScope, Launch, McpCall, PinsRequest, Request,
     SchedulesRequest, Start, Word,
 };
+use crate::mcp::{self, Address};
 use crate::record::{RecordedGist, Span};
 use crate::schedule::ScheduleInfo;
+use ral_core::authority::grant::value::Server;
+use ral_core::authority::policy::Flag;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -156,6 +159,41 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     }
 }
 
+/// The server that `verb` was given, where the grant lets this shell call it: judged here, since a
+/// `grant { }` may be open here.
+fn server(verb: &str, arg: &Value, shell: &mut Shell) -> Settled<Address> {
+    let address = Address::decode(&first_order(verb, arg)?)
+        .map_err(|cause| decode_error(verb, ProtocolData::Request, cause))?;
+    shell.check(Flag::Server(Server::Mcp(address.to_string())), verb)?;
+    Ok(address)
+}
+
+fn builtin_mcp_list(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    let request = Request::McpList(server("mcp-list", &args[0], shell)?);
+    ask("mcp-list", request, mooring, shell)
+}
+
+fn builtin_mcp_call(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    let call = McpCall {
+        address: server("mcp-call", &args[0], shell)?,
+        tool: args[1].as_str("mcp-call")?.to_string(),
+        arguments: first_order("mcp-call", &args[2])?,
+    };
+    ask("mcp-call", Request::McpCall(call), mooring, shell)
+}
+
+/// `mcp-list :: Str → F Listing`
+fn scheme_mcp_list(_: &mut Binders) -> Ty {
+    thunk(fun(Ty::string(), pure(mcp::Listing::ty())))
+}
+
+/// `mcp-call :: ∀α:data. Str → Str → α → F Answer`
+fn scheme_mcp_call(binders: &mut Binders) -> Ty {
+    let arguments = Ty::var(binders.ty(Kind::Data));
+    let answer = pure(mcp::Answer::ty());
+    thunk(fun(Ty::string(), fun(Ty::string(), fun(arguments, answer))))
+}
+
 /// Enquiry arguments and answers must be first-order data at every depth.
 fn argument_row(binders: &mut Binders) -> RowVar {
     binders.row(true)
@@ -274,7 +312,7 @@ fn scheme_context(binders: &mut Binders) -> Ty {
 
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
-static HARNESS_BUILTINS_ARR: [BuiltinEntry; 4] = [
+static HARNESS_BUILTINS_ARR: [BuiltinEntry; 6] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-agents"),
         scheme_agents,
@@ -539,6 +577,28 @@ A gist is no evidence: open it before you quote the user, edit what it names, or
 call something done. An order in a gist should name its turn, and open says
 whether a person spoke there.",
         boundary_family::<ContextRequest>,
+    ),
+    BuiltinEntry::new(
+        Cow::Borrowed("mcp-list"),
+        scheme_mcp_list,
+        r"mcp-list <address>  — the tools of the MCP server at ADDRESS: [tools: [[name: String, description: <some String | none>, input: String, output: <some String | none>]], refused: [[name: String, why: String]]]. input and output are a tool's JSON schemas, as text; what is refused cannot be called, and why says why.
+
+    let offers = mcp-list 'https://mcp.example.com/mcp'
+    map { |t| $t[name] } $offers[tools]
+
+A server is its address, https:// anywhere or http:// on this computer; nothing is declared. Where it needs a token, a person saves one with `exarch login ADDRESS`, for https:// alone. In a grant, net: [`mcp ADDRESS] allows calls to that server and no other network: programs stay offline. Foreground only: inside spawn { … }, par or a pipeline it errors.",
+        BuiltinBody::Static(builtin_mcp_list),
+    ),
+    BuiltinEntry::new(
+        Cow::Borrowed("mcp-call"),
+        scheme_mcp_call,
+        r"mcp-call <address> <tool> <arguments>  — call TOOL of the MCP server at ADDRESS, with ARGUMENTS as a record or a map ([:] for none): [text: String, json: String, data: [[mime: String, bytes: Bytes]]]. text joins the tool's text, data holds its images, audio and files, and json is its structured result as the server wrote it, or ''. JSON stays text:
+
+    let r = mcp-call 'https://mcp.example.com/mcp' search [query: 'is:open']
+    let v = echo $r[json] | from-json
+
+A tool's own error is a failure in its words. A call is sent once: where a failure says that it may have run, look before you repeat it. `explain mcp-list` says what a server's address is, and how one gets a token or a grant. Foreground only: inside spawn { … }, par or a pipeline it errors.",
+        BuiltinBody::Static(builtin_mcp_call),
     ),
 ];
 pub static HARNESS_BUILTINS: &[BuiltinEntry] = &HARNESS_BUILTINS_ARR;

@@ -38,6 +38,7 @@ pub(crate) mod latch;
 mod launch;
 mod launcher;
 pub(crate) mod library;
+pub(crate) mod mcp;
 pub mod net_policy;
 pub(crate) mod picture;
 pub(crate) mod place;

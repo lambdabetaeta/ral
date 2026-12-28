@@ -51,6 +51,13 @@ pub(crate) fn said<T: PartialEq>(list: Vec<T>, silence: &[T]) -> Option<Vec<T>> 
     (list != silence).then_some(list)
 }
 
+/// One server of the network, which `allow` alone lists.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Datum)]
+pub enum Server {
+    /// An MCP server's address, compared as text: `` `mcp 'https://…' ``.
+    Mcp(String),
+}
+
 /// The one word of a subject that has no parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum AnyWord {
@@ -68,7 +75,7 @@ pub struct Side {
     #[datum(optional)]
     pub run: Option<Vec<Item<Target>>>,
     #[datum(optional)]
-    pub net: Option<Vec<AnyWord>>,
+    pub net: Option<Vec<Item<Server>>>,
     #[datum(optional)]
     pub gpu: Option<Vec<AnyWord>>,
     #[datum(optional)]
@@ -98,7 +105,7 @@ impl Grant {
             allow.write.get_or_insert_with(any);
         }
         allow.run.get_or_insert_with(any);
-        allow.net.get_or_insert_with(|| vec![AnyWord::Any]);
+        allow.net.get_or_insert_with(any);
         allow.gpu.get_or_insert_with(|| vec![AnyWord::Any]);
         allow.editor.get_or_insert_with(any);
         allow.shell.get_or_insert_with(any);
@@ -120,10 +127,14 @@ impl Datum for Grant {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["allow", "deny"])?;
         let side = |key| optional_field(v, key).map(Option::unwrap_or_default);
-        Ok(Self {
-            allow: side("allow")?,
-            deny: side("deny")?,
-        })
+        let (allow, deny): (Side, Side) = (side("allow")?, side("deny")?);
+        // A program would reach a denied server all the same.
+        let mut net = deny.net.iter().flatten();
+        if let Some(at) = net.position(|item| matches!(item, Item::One(_))) {
+            let refused = unknown_tag("mcp", &["any"]).index(at.into());
+            return Err(refused.field("net").field("deny"));
+        }
+        Ok(Self { allow, deny })
     }
 }
 
@@ -151,6 +162,13 @@ const PRINT: PrintParams = PrintParams {
 /// A grant value, or a part of one, as ral prints a value.
 fn printed(value: &FOValue) -> String {
     pretty_print(value, &PRINT)
+}
+
+/// As [`printed`]: `` `mcp 'https://…' ``.
+impl std::fmt::Display for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&printed(&self.clone().encode()))
+    }
 }
 
 /// As [`printed`]: `` `dir `absolute '/opt/bin' ``.
@@ -230,6 +248,7 @@ mod tests {
     use crate::authority::grant::toolchains::Toolchain;
     use crate::authority::policy::{EditorVerb, Layer, ShellVerb};
     use crate::environ::EnvVars;
+    use crate::fact::DecodeCause;
     use crate::test_helper::{Tree, absolute};
     use strum::VariantArray;
 
@@ -324,6 +343,7 @@ mod tests {
                     .chain(selectors.map(Target::Select))
                     .collect::<Vec<_>>()
             };
+            let servers = ["https://a", "https://b"].map(|a| Server::Mcp(a.into()));
             let side = |rng: &mut fastrand::Rng, any: bool| {
                 // The root is first, so a denial skips it.
                 let skip = usize::from(!any);
@@ -331,7 +351,8 @@ mod tests {
                     read: drawn(rng, &places[skip..], any),
                     write: drawn(rng, &places[skip..], any),
                     run: drawn(rng, &targets(&dirs[skip..]), any),
-                    net: whole(rng),
+                    // A denial names no server.
+                    net: drawn(rng, if any { &servers } else { &[] }, true),
                     gpu: whole(rng),
                     editor: drawn(rng, EditorVerb::VARIANTS, true),
                     shell: drawn(rng, ShellVerb::VARIANTS, true),
@@ -407,6 +428,17 @@ mod tests {
                 "{base:?} extended by {extension:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_denial_names_no_server() {
+        let mut grant = Grant::default();
+        grant.deny.net = listed([Server::Mcp("https://a".into())]);
+        let why = Grant::decode(&grant.encode()).unwrap_err();
+        assert!(
+            matches!(*why.cause, DecodeCause::UnknownTag { .. }),
+            "{why:?}"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod context;
 mod credential;
 mod edit;
 mod engine;
+mod mcp;
 mod picture;
 mod policy;
 mod record;
@@ -27,6 +28,7 @@ pub(crate) use credential::{
 };
 pub(crate) use edit::{EditFailure, LiteralMiss};
 pub(crate) use engine::{EngineCause, EngineFailure, EngineStep};
+pub(crate) use mcp::McpFailure;
 pub(crate) use picture::PictureFailure;
 pub(crate) use policy::{EscapedLoad, PolicyFailure};
 pub(crate) use record::{RecordLineFailure, RecordReadFailure};
@@ -43,6 +45,7 @@ use ral_core::fact::{ActualValue, Count, HostCause, Reason};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecodeRefusal {
     AgentName(String),
+    Address(String),
     Cron(CronFailure),
     Duration(DurationFailure),
     TurnSpan(InvertedTurnSpan),
@@ -70,6 +73,7 @@ pub(crate) enum ExarchFailure {
     Edit(EditFailure),
     Skill(SkillFailure),
     Picture(PictureFailure),
+    Mcp(McpFailure),
 }
 
 /// Why an act was refused, as its row says it: the failure's own words, without
@@ -101,6 +105,7 @@ impl HostCause for ExarchFailure {
             Self::Edit(value) => format!("edit: {}", value.describe()),
             Self::Skill(value) => format!("skill: {}", value.describe()),
             Self::Picture(value) => format!("exarch-look: {}", value.describe()),
+            Self::Mcp(value) => format!("mcp: {value}"),
         }
     }
 
@@ -113,7 +118,7 @@ impl HostCause for ExarchFailure {
             Self::Recording(cause) => cause.advice(),
             Self::Context(cause) => cause.advice(),
             Self::Schedule(cause) => cause.advice(),
-            Self::Policy(_) | Self::Engine(_) => Vec::new(),
+            Self::Policy(_) | Self::Engine(_) | Self::Mcp(_) => Vec::new(),
         }
     }
 }
@@ -124,6 +129,7 @@ impl HostCause for DecodeRefusal {
     fn describe(&self) -> String {
         match self {
             Self::AgentName(name) => describe_invalid_agent_name(name),
+            Self::Address(why) => why.clone(),
             Self::Cron(c) => c.describe(),
             Self::Duration(c) => c.describe(),
             Self::TurnSpan(c) => c.to_string(),

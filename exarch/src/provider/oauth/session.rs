@@ -13,14 +13,14 @@ use crate::failure::{
 use crate::file_lock::FileLock;
 use crate::provider::credential::Secret;
 use crate::provider::identity::AccountId;
-use crate::provider::{Admission, Submission};
+use crate::provider::{Admission, EXECUTOR, Submission};
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
 use std::fs::TryLockError;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
@@ -29,13 +29,6 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 const DEADLINE: Duration = Duration::from_secs(30);
 /// A submitted exchange has this budget, whatever the lease wait consumed.
 const EXCHANGE_BUDGET: Duration = Duration::from_secs(30);
-static EXECUTOR: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("build OAuth runtime")
-});
 static GATE: AsyncMutex<()> = AsyncMutex::const_new(());
 type Registry = BTreeMap<(PathBuf, AccountId), Arc<SharedSession>>;
 // Ambiguous and unsaved outcomes outlive their last consumer.

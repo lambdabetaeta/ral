@@ -547,10 +547,10 @@ mod tests {
                 },
                 ..Grant::default()
             });
-            let detach = Flag::Shell(ShellVerb::Detach);
-            assert!(!stack([profile.clone()]).permits(detach));
+            let detach = || Flag::Shell(ShellVerb::Detach);
+            assert!(!stack([profile.clone()]).permits(detach()));
             let extended = extend(profile, "return [allow: [shell: [`detach]]]");
-            assert!(stack([extended]).permits(detach));
+            assert!(stack([extended]).permits(detach()));
         }
 
         /// The profile restricts fs alone, so every program runs that it reads.

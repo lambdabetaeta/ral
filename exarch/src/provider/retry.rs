@@ -81,7 +81,7 @@ pub(super) async fn retry_with_backoff<T, D: FnMut(Delta<'_>)>(
 }
 
 /// A scope has no waker; the 50 ms poll is the cancellation latency.
-pub(super) async fn wait_for_cancel(cancel: &Scope) {
+pub(crate) async fn wait_for_cancel(cancel: &Scope) {
     while !cancel.is_cancelled() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

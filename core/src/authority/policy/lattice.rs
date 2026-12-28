@@ -6,7 +6,7 @@
 use super::exec::{ExecRules, nest};
 use super::fs::FsLayer;
 use super::table::{Allows, Denies, Table, Withheld};
-use crate::authority::grant::value::{AnyWord, Grant, Item, Side, said};
+use crate::authority::grant::value::{AnyWord, Grant, Item, Server, Side, said};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
@@ -133,45 +133,48 @@ pub enum ShellVerb {
     Detach,
 }
 
-/// A builtin verb subject to the stack's restrictions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Datum)]
+/// What a builtin asks the stack for by name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub enum Flag {
     Editor(EditorVerb),
     Shell(ShellVerb),
+    Server(Server),
 }
 
 impl Flag {
     /// The key as a side of a grant spells it, for example `` shell: [`detach] ``.
-    pub fn key(self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Self::Editor(v) => format!("editor: [`{}]", <&str>::from(v)),
             Self::Shell(v) => format!("shell: [`{}]", <&str>::from(v)),
+            Self::Server(server) => format!("net: [{server}]"),
         }
     }
 }
 
 /// What a grant gives or withholds by its name alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub(crate) enum Privilege {
+    /// The whole network, every server with it.
     Net,
     Gpu,
     Verb(Flag),
 }
 
 impl Allows for Privilege {
-    type Subject<'a> = Self;
+    type Subject<'a> = &'a Self;
 
-    fn contains(&self, subject: Self) -> bool {
-        *self == subject
+    fn contains(&self, subject: &Self) -> bool {
+        self == subject || matches!((self, subject), (Self::Net, Self::Verb(Flag::Server(_))))
     }
 
-    fn own(&self) -> Self {
-        *self
+    fn own(&self) -> &Self {
+        self
     }
 }
 
 impl Denies<Self> for Privilege {
-    fn matches(&self, subject: Self) -> Option<MatchedBy> {
+    fn matches(&self, subject: &Self) -> Option<MatchedBy> {
         self.contains(subject).then_some(MatchedBy::Name)
     }
 }
@@ -189,8 +192,11 @@ impl Side {
         }
         let editor = verbs(self.editor.as_deref()).map(|&v| Flag::Editor(v));
         let shell = verbs(self.shell.as_deref()).map(|&v| Flag::Shell(v));
-        (self.net.iter().flatten().map(|_| Privilege::Net))
-            .chain(self.gpu.iter().flatten().map(|_| Privilege::Gpu))
+        let net = self.net.iter().flatten().map(|item| match item {
+            Item::Any => Privilege::Net,
+            Item::One(server) => Privilege::Verb(Flag::Server(server.clone())),
+        });
+        net.chain(self.gpu.iter().flatten().map(|_| Privilege::Gpu))
             .chain(editor.chain(shell).map(Privilege::Verb))
     }
 }
@@ -321,11 +327,13 @@ impl Layer {
 
     /// True iff some subject does not denote `t`.
     pub fn is_restrictive(&self) -> bool {
-        !(self.files.is_top() && self.run.is_top() && self.powers == Self::root().powers)
+        let every_power =
+            (Self::root().powers.allows()).all(|power| self.powers.admits(power).is_ok());
+        !(self.files.is_top() && self.run.is_top() && every_power)
     }
 
     fn restricts_beyond_files(&self) -> bool {
-        let withheld = |power| self.powers.withheld(power).is_some();
+        let withheld = |power| self.powers.withheld(&power).is_some();
         !self.run.is_top() || withheld(Privilege::Net) || withheld(Privilege::Gpu)
     }
 
@@ -345,7 +353,13 @@ impl Layer {
     pub fn written(&self) -> Grant {
         let Grant { allow, deny } = self.files.written();
         let [run, not_run] = self.run.written();
-        let [net, not_net] = self.words(&[(Privilege::Net, AnyWord::Any)]);
+        let [net, not_net] = self.words(&[(Privilege::Net, Item::Any)]);
+        let servers = self.powers.allows().filter_map(|power| match power {
+            Privilege::Verb(Flag::Server(server)) => Some(Item::One(server.clone())),
+            _ => None,
+        });
+        let net = net.unwrap_or_else(|| vec![Item::Any]);
+        let net = said(net.into_iter().chain(servers).collect(), &[Item::Any]);
         let [gpu, not_gpu] = self.words(&[(Privilege::Gpu, AnyWord::Any)]);
         let [editor, not_editor] = self.words(&every(Flag::Editor));
         let [shell, not_shell] = self.words(&every(Flag::Shell));
@@ -372,7 +386,7 @@ impl Layer {
     /// What each side lists of a subject whose powers are `all`.
     fn words<T: Clone + PartialEq>(&self, all: &[(Privilege, T)]) -> [Option<Vec<T>>; 2] {
         let of = |side: fn(Evidence) -> bool| -> Vec<T> {
-            let held = (all.iter()).filter(|(power, _)| side(self.powers.evidence(*power)));
+            let held = (all.iter()).filter(|(power, _)| side(self.powers.evidence(power)));
             held.map(|(_, word)| word.clone()).collect()
         };
         let (allow, deny) = (of(|e| e.positive), of(|e| e.negative));
@@ -569,23 +583,23 @@ impl GrantStack {
             .any(|peers| (peers.iter().filter(everywhere)).any(Layer::restricts_beyond_files))
     }
 
-    /// Whether any layer withholds the network.
+    /// Whether any layer withholds the network: one server allowed leaves programs offline.
     pub fn offline(&self) -> bool {
-        self.withheld(Privilege::Net).is_some()
+        self.withheld(&Privilege::Net).is_some()
     }
 
     /// Whether any layer withholds the GPU.
     pub fn gpu_withheld(&self) -> bool {
-        self.withheld(Privilege::Gpu).is_some()
+        self.withheld(&Privilege::Gpu).is_some()
     }
 
     /// Any layer can withhold `flag`.
     pub fn permits(&self, flag: Flag) -> bool {
-        self.withheld(Privilege::Verb(flag)).is_none()
+        self.withheld(&Privilege::Verb(flag)).is_none()
     }
 
     /// Why the layers together withhold `power`, a denial first.
-    pub(crate) fn withheld(&self, power: Privilege) -> Option<Withheld<Privilege>> {
+    pub(crate) fn withheld(&self, power: &Privilege) -> Option<Withheld<Privilege>> {
         let powers = self.layers().map(|layer| layer.powers.clone());
         powers.reduce(Meet::meet)?.withheld(power)
     }

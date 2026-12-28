@@ -13,10 +13,10 @@ pub(crate) enum Silent {
     /// by definition, so no shell overlay applies.  It raises no card: it
     /// reads variables, not objects.
     HostSection,
-    /// The one HTTPS client the genai transport and the model listing share.
-    /// It raises no card: per-turn machinery carrying the conversation to the
-    /// provider, which the transcript already is, so a card here would card
-    /// the transcript's own delivery.
+    /// The HTTPS client the genai transport and the model listing share, and one with
+    /// its settings for each MCP request. It raises no card: per-turn machinery carrying
+    /// the conversation to the provider, or a call to a server, both in the log already,
+    /// so a card here would card the transcript's own delivery.
     ProviderClient,
     /// A client for the one-shot fetch of the public model catalogue: prices
     /// and context windows, no session data either way.  It raises no card:

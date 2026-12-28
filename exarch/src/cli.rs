@@ -6,12 +6,13 @@ use crate::bus::IdleLimit;
 use crate::headless::OutputFormat;
 use crate::place;
 use crate::prompt::EditScheme;
-use crate::provider::identity::Login;
 use crate::record::ShellLocation;
 use crate::site::{Silent, site};
 use clap::parser::ValueSource;
 use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::ffi::OsString;
+use std::io::{self, IsTerminal as _, Read as _};
 
 const ABOUT: &str = concat!(
     "A coding agent whose only tool is the ral shell.\n\n",
@@ -388,32 +389,35 @@ impl Frontend {
 /// An out-of-band action that runs and exits instead of starting a session.
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Sign in to a plan: openai-chatgpt, openai-codex or xai-grok.
+    /// Sign in to a plan (openai-chatgpt, openai-codex, xai-grok), or save an MCP server's token.
     ///
     /// Add an account, or name one of this service's accounts to renew its sign-in. `/model`
-    /// chooses between accounts, and `/login` signs in from a window.
+    /// chooses between accounts, and `/login` signs in from a window. For an MCP server, give its
+    /// address: the token is asked for, or read from stdin.
     Login {
-        /// The sign-in service: openai-chatgpt, openai-codex or xai-grok.
-        #[arg(value_parser = Login::named)]
-        service: Login,
+        /// The sign-in service (openai-chatgpt, openai-codex, xai-grok), or an MCP server's address.
+        #[arg(value_name = "SERVICE|ADDRESS")]
+        service: String,
         /// An account to sign in again, by its email address or account ID.
         account: Option<String>,
         /// Use a device code instead of a browser (Codex and Grok only).
         #[arg(long)]
         device_auth: bool,
     },
-    /// Sign out of a plan.
+    /// Sign out of a plan, or forget an MCP server's token.
     ///
-    /// Name an account, or give `--all`. With neither, the one account signed in is signed out;
-    /// where there are several, you are asked which.
+    /// Name an account or a server's address, or give `--all`, which signs out of the plans. With
+    /// neither, the one account signed in is signed out; where there are several, you are asked
+    /// which.
     Logout {
-        /// The account to sign out, by its email address or account ID.
+        /// The account to sign out, by its email address or account ID, or an MCP server's address.
+        #[arg(value_name = "ACCOUNT|ADDRESS")]
         account: Option<String>,
         /// Sign out of every account of every service.
         #[arg(long, conflicts_with = "account")]
         all: bool,
     },
-    /// List the accounts signed in, of every service.
+    /// List the accounts signed in, of every service, and the MCP servers with a saved token.
     Accounts,
     /// Write out one agent's transcript from an exarchate's record.
     ///
@@ -507,6 +511,43 @@ pub fn load_seed(
     Ok(seed.filter(|s| !s.trim().is_empty()))
 }
 
+/// One line of stdin, which is not shown as it is typed.
+///
+/// # Errors
+/// The line could not be read, or was abandoned.
+pub(crate) fn read_secret(prompt: &str) -> Result<String, String> {
+    let failed = |error: io::Error| format!("could not read the line: {error}");
+    let line = if io::stdin().is_terminal() {
+        // A signal ends the wait and not the process, which has the terminal to restore.
+        ral_core::process::install_handlers();
+        let (stop, _signals) = crate::signals::stop();
+        ral_core::err!("{prompt}");
+        enable_raw_mode().map_err(failed)?;
+        let line = crate::boot::unless_stopped(&stop, secret_line);
+        disable_raw_mode().map_err(failed)?;
+        ral_core::errln!();
+        line.transpose()
+    } else {
+        secret_line().map(Some)
+    };
+    (line.map_err(failed)?.flatten()).ok_or_else(|| "abandoned, so nothing was saved".into())
+}
+
+/// The bytes up to a line's end. A control character but Backspace abandons the line, Ctrl-C and
+/// Escape among them, which raw mode gives as bytes.
+fn secret_line() -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    for byte in io::stdin().lock().bytes() {
+        match byte? {
+            b'\r' | b'\n' => break,
+            0x08 | 0x7f => drop(line.pop()),
+            control if control.is_ascii_control() => return Ok(None),
+            byte => line.push(byte),
+        }
+    }
+    String::from_utf8(line).map(Some).map_err(io::Error::other)
+}
+
 /// A `--folder` value as the path and whether it is shared read-only.
 ///
 /// # Errors
@@ -577,7 +618,6 @@ mod tests {
             &["--resume", "--continue", "--prompt", "do it"],
             &["--resume", "--continue", "--file", "prompt.ral"],
             &["login"],
-            &["login", "openai"],
             &["logout", "person@example.test", "--all"],
             &["accounts", "openai-codex"],
             // Options unavailable in a guest session.
@@ -679,7 +719,7 @@ mod tests {
             let cli = parse(&["login", login.service().name.as_str()]).unwrap();
             assert!(matches!(cli.command, Some(Command::Login {
                 service, account: None, device_auth: false,
-            }) if service == login));
+            }) if service == login.service().name.as_str()));
         }
         for args in [
             [
@@ -697,8 +737,8 @@ mod tests {
         ] {
             assert!(
                 matches!(parse(&args).unwrap().command, Some(Command::Login {
-                service: Login::Codex, account: Some(account), device_auth: true,
-            }) if account == "work@example.test")
+                service, account: Some(account), device_auth: true,
+            }) if service == "openai-codex" && account == "work@example.test")
             );
         }
     }

@@ -73,7 +73,13 @@ fn socket_engine_enquiry_is_answered_through_the_drain_loop() {
     let engine = socket_engine();
     let mut parent = Agent::for_test("system").unwrap();
     let exchange = SessionScope::default();
-    let mut host = Dispatch::new(&mut parent.body, &parent.mailbox, &parent.fleet, &exchange);
+    let mut host = Dispatch::new(
+        &mut parent.body,
+        &parent.mailbox,
+        &parent.fleet,
+        &exchange,
+        std::time::Instant::now() + std::time::Duration::from_secs(3600),
+    );
     dispatched(&engine, "exarch-agents `list", &mut host);
     engine
         .end(&SessionScope::default())

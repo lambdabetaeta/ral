@@ -5,7 +5,7 @@ use super::exec::{ExecRules, Subject};
 use super::fs::FsAllow;
 use super::*;
 use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
-use crate::authority::grant::value::{AnyWord, Grant, Item, Side, Target, listed};
+use crate::authority::grant::value::{AnyWord, Grant, Item, Server, Side, Target, listed};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::path::{self, Excluded, GrantSpelling, Trace};
@@ -260,7 +260,7 @@ fn a_layer_restricts_unless_every_axis_denotes_top() {
         extending(exec_of(vec![], vec![bad()])),
         layer(Grant {
             deny: Side {
-                net: Some(vec![AnyWord::Any]),
+                net: Some(vec![Item::Any]),
                 ..Side::default()
             },
             ..Grant::default()
@@ -285,7 +285,8 @@ fn the_default_layer_withholds_every_verb() {
     assert_eq!(nothing.files, FsLayer::default());
     let stack = test_helper::stack([nothing]);
     for flag in every_flag() {
-        assert!(!stack.permits(flag), "{}", flag.key());
+        let key = flag.key();
+        assert!(!stack.permits(flag), "{key}");
     }
     assert!(stack.offline());
     assert!(stack.gpu_withheld());
@@ -522,7 +523,7 @@ fn an_extension_unions_verbs_and_keeps_either_veto() {
                 ..Side::default()
             },
             deny: Side {
-                net: one_in(&mut rng, 2).then(|| vec![AnyWord::Any]),
+                net: one_in(&mut rng, 2).then(|| vec![Item::Any]),
                 gpu: one_in(&mut rng, 2).then(|| vec![AnyWord::Any]),
                 ..Side::default()
             },
@@ -536,14 +537,13 @@ fn an_extension_unions_verbs_and_keeps_either_veto() {
             let listed = match flag {
                 Flag::Editor(v) => names(extension.allow.editor.as_deref(), v),
                 Flag::Shell(v) => names(extension.allow.shell.as_deref(), v),
+                Flag::Server(_) => unreachable!("not one of them"),
             };
-            assert_eq!(e.permits(flag), b.permits(flag) || listed, "{flag:?}");
+            let [b, e] = [&b, &e].map(|stack| stack.permits(flag.clone()));
+            assert_eq!(e, b || listed, "{flag:?}");
         }
-        let [net, gpu] = [
-            (&base.deny.net, &extension.deny.net),
-            (&base.deny.gpu, &extension.deny.gpu),
-        ]
-        .map(|(b, e)| b.is_some() || e.is_some());
+        let net = base.deny.net.or(extension.deny.net).is_some();
+        let gpu = base.deny.gpu.or(extension.deny.gpu).is_some();
         assert_eq!(e.offline(), net);
         assert_eq!(e.gpu_withheld(), gpu);
     }
@@ -669,7 +669,8 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
         if one_in(rng, 4) {
             grant.allow.write = Some(vec![Item::Any]);
         }
-        (grant.deny.net, grant.deny.gpu) = (whole(rng), whole(rng));
+        grant.deny.net = one_in(rng, 4).then(|| vec![Item::Any]);
+        grant.deny.gpu = whole(rng);
         test_helper::layer(grant)
     };
     let mut fewer = 0;
@@ -811,6 +812,42 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
     }
 }
 
+// ── One server of the network ─────────────────────────────────────────────
+
+/// Servers meet by name, `any` holds each, and one alone leaves programs offline.
+#[test]
+fn a_server_is_a_part_of_the_network() {
+    let server = |address: &str| Item::One(Server::Mcp(address.into()));
+    let net = |allow: Vec<Item<Server>>, deny: Option<Vec<Item<Server>>>| {
+        let [allow, deny] = [Some(allow), deny].map(|net| Side {
+            net,
+            ..Side::default()
+        });
+        layer(Grant { allow, deny })
+    };
+    let (a, ab) = (
+        net(vec![server("a")], None),
+        net(vec![server("a"), server("b")], None),
+    );
+    let both = net(vec![Item::Any, server("a")], None);
+    let denied = net(vec![Item::Any, server("a")], Some(vec![Item::Any]));
+    let none = net(vec![], None);
+    for (layers, held) in [
+        ([&a, &ab], [true, false, false]),
+        ([&ab, &both], [true, true, false]),
+        ([&both, &both], [true, true, true]),
+        ([&a, &none], [false; 3]),
+        ([&a, &denied], [false; 3]),
+    ] {
+        let stack = test_helper::stack(layers.map(Clone::clone));
+        let holds =
+            ["a", "b", "c"].map(|address| stack.permits(Flag::Server(Server::Mcp(address.into()))));
+        assert_eq!(holds, held, "{layers:?}");
+        assert_eq!(stack.offline(), !held[2], "{layers:?}");
+    }
+    assert!(a.is_restrictive() && !both.is_restrictive());
+}
+
 // ── The grant stack as data ───────────────────────────────────────────────
 
 mod datum {
@@ -895,7 +932,7 @@ mod datum {
         populated.push_peers(peers.into());
         let withheld = Grant {
             deny: Side {
-                net: Some(vec![AnyWord::Any]),
+                net: Some(vec![Item::Any]),
                 gpu: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },

@@ -1,6 +1,6 @@
-//! One product's persisted account holdings: keys in its vault, declared
-//! endpoints in its declarations file. It sits above both [`crate::config`]
-//! and [`crate::provider`].
+//! One product's persisted account holdings: keys and MCP tokens in its vault,
+//! declared endpoints and MCP servers in its declarations file. It sits above
+//! both [`crate::config`] and [`crate::provider`].
 //!
 //! A change checks everything before it writes anything, and writes its store: it is in force once
 //! the stores are read again, as [`AccountStore::change`] does after it. The vault is touched with the
@@ -9,8 +9,9 @@
 use crate::app::App;
 use crate::bus::IdleLimit;
 use crate::config::Declared;
+use crate::mcp::Address;
 use crate::provider::accounts::{checked_key, declare_endpoint, find};
-use crate::provider::credential::CredentialStore;
+use crate::provider::credential::{CredentialStore, Secret};
 use crate::provider::identity::{Auth, Service, key_services};
 use crate::provider::keychain::{Keychain, OS_VAULT_NAME};
 use crate::provider::oauth;
@@ -123,6 +124,55 @@ impl AccountStore {
         config::save_declared(&self.declarations, declared, self.label)
     }
 
+    /// The MCP servers that a token was saved for.
+    pub(crate) fn mcp_servers(&self) -> Result<BTreeSet<Address>, String> {
+        Ok(config::load_declared(&self.declarations, self.label)?.mcp)
+    }
+
+    /// The token saved for `address`, which may stop to ask the person.
+    pub(crate) fn mcp_token(&self, address: &Address) -> Result<Option<Secret>, String> {
+        let address = address.to_string();
+        self.keychain.read(&address, &address)?.transpose()
+    }
+
+    /// Declare the server at `address` and keep the token that `ask` gives for it.
+    pub(crate) fn save_mcp_token(
+        &self,
+        address: &Address,
+        ask: impl FnOnce() -> Result<String, String>,
+    ) -> Result<(), String> {
+        if address.is_here() {
+            return Err(
+                "a token is kept for an https address alone: at an http address on this \
+                 computer any program may answer, an agent's own too"
+                    .into(),
+            );
+        }
+        let id = address.to_string();
+        let token = checked_key(&id, &ask()?)?;
+        // `redacted` strikes nothing shorter.
+        if token.expose().len() < 8 {
+            return Err(format!(
+                "the token for {id} is shorter than 8 bytes: was the whole of it entered?"
+            ));
+        }
+        // First, so that no token is kept where the file cannot name its server.
+        self.redeclare(|declared| {
+            declared.mcp.insert(address.clone());
+            Ok(())
+        })?;
+        self.keychain.store(&id, &id, &token)
+    }
+
+    /// Forget the token for `address`; where the vault refuses, the server stays listed.
+    pub(crate) fn forget_mcp_token(&self, address: &Address) -> Result<(), String> {
+        self.keychain.forget(&address.to_string())?;
+        self.redeclare(|declared| {
+            declared.mcp.remove(address);
+            Ok(())
+        })
+    }
+
     fn declared(&self) -> Result<Vec<Service>, String> {
         Ok(config::load_declared(&self.declarations, self.label)?.services)
     }
@@ -155,7 +205,7 @@ impl AccountStore {
             Err(why) => drop(unread.insert(format!("no sign-in was read: {why}"))),
         }
         for service in key_services().chain(declared) {
-            let key = match self.keychain.read(&service) {
+            let key = match self.keychain.read(service.name.as_str(), &service.endpoint) {
                 Ok(kept) => kept.and_then(|own| own.map_err(|why| unread.insert(why)).ok()),
                 Err(why) => {
                     unread.insert(why);
@@ -420,6 +470,53 @@ mod tests {
                 );
                 account_store.forget_key(&store, "local").unwrap();
                 assert_eq!(account_store.reread(&store), (None, String::new()));
+            })
+        );
+    }
+
+    #[test]
+    fn a_token_is_read_for_its_own_address_until_it_is_forgotten() {
+        ral_core::isolated!(
+            a_token_is_read_for_its_own_address_until_it_is_forgotten,
+            || alone(|account_store| {
+                let at = |address: &str| address.parse::<Address>().unwrap();
+                let own = at("https://mcp.example.com/mcp");
+                for (address, token) in [
+                    (&own, "1234567"),
+                    (&at("http://127.0.0.1:1/mcp"), "a-long-token"),
+                ] {
+                    let refusal = account_store
+                        .save_mcp_token(address, || Ok(token.into()))
+                        .unwrap_err();
+                    assert!(!refusal.contains(token), "{refusal}");
+                }
+                assert_eq!(account_store.mcp_servers(), Ok([].into()));
+                account_store
+                    .save_mcp_token(&own, || Ok(" the-token\n".into()))
+                    .unwrap();
+                assert_eq!(account_store.mcp_token(&own), Ok(Some("the-token".into())));
+                assert_eq!(account_store.mcp_servers(), Ok([own.clone()].into()));
+                for other in [
+                    "https://mcp.example.com/other",
+                    "https://mcp.example.com:8443/mcp",
+                ] {
+                    assert_eq!(account_store.mcp_token(&at(other)), Ok(None), "{other}");
+                }
+                let kept = std::fs::read_to_string(account_store.keys()).unwrap();
+                // The entry's address line, edited by hand.
+                let edited = kept.replace(r"/mcp\n", r"/other\n");
+                assert_ne!(edited, kept);
+                std::fs::write(account_store.keys(), edited).unwrap();
+                let refusal = account_store.mcp_token(&own).unwrap_err();
+                assert!(!refusal.contains("the-token"), "{refusal}");
+                // A vault that refuses leaves it listed.
+                std::fs::write(account_store.keys(), "{").unwrap();
+                assert!(account_store.forget_mcp_token(&own).is_err());
+                assert_eq!(account_store.mcp_servers(), Ok([own.clone()].into()));
+                std::fs::write(account_store.keys(), kept).unwrap();
+                account_store.forget_mcp_token(&own).unwrap();
+                assert_eq!(account_store.mcp_servers(), Ok([].into()));
+                assert_eq!(account_store.mcp_token(&own), Ok(None));
             })
         );
     }

@@ -57,7 +57,7 @@ impl SpawnGrant {
 mod tests {
     use super::*;
     use crate::authority::grant::freeze::PathBase;
-    use crate::authority::grant::value::{AnyWord, Side, listed};
+    use crate::authority::grant::value::{Item, Side, listed};
     use crate::authority::policy::{FsAllow, FsOp};
 
     fn tight_only(profile: &str, _: &GrantResolver) -> Result<Layer, Error> {
@@ -73,7 +73,7 @@ mod tests {
 
     fn offline() -> Layer {
         let deny = Side {
-            net: Some(vec![AnyWord::Any]),
+            net: Some(vec![Item::Any]),
             ..Side::default()
         };
         crate::test_helper::layer(Grant {

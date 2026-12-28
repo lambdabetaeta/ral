@@ -101,6 +101,7 @@ impl Launch {
                     returns: who.returns(),
                     spawns: who.fuel > 0,
                     roles: &self.policy.roles,
+                    mcp: &self.policy.mcp_servers,
                 },
                 &who.name,
             )

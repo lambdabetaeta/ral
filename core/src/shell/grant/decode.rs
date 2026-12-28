@@ -234,7 +234,7 @@ mod tests {
     /// reads back, and a key none declares is refused in its table's words.
     #[test]
     fn decode_knows_the_keys_grant_declares() {
-        use crate::authority::grant::value::{AnyWord, Side, Target};
+        use crate::authority::grant::value::{AnyWord, Item, Side, Target};
         fn keys(value: &Value) -> Vec<&str> {
             value.as_map("test").unwrap().keys().collect()
         }
@@ -248,7 +248,7 @@ mod tests {
             read: path(),
             write: path(),
             run: listed([Target::Name(program.into())]),
-            net: Some(vec![AnyWord::Any]),
+            net: Some(vec![Item::Any]),
             gpu: Some(vec![AnyWord::Any]),
             editor: listed([]),
             shell: listed([]),

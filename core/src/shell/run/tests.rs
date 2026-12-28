@@ -1,5 +1,5 @@
 use super::*;
-use crate::authority::grant::value::{AnyWord, Grant, Side, Target, listed};
+use crate::authority::grant::value::{Grant, Item, Side, Target, listed};
 use crate::fact::Observed;
 use crate::fact::Reason;
 use crate::process::cancel::TestClock;
@@ -994,7 +994,7 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
 fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
     let offline = || Grant {
         deny: Side {
-            net: Some(vec![AnyWord::Any]),
+            net: Some(vec![Item::Any]),
             ..Side::default()
         },
         ..Grant::default()

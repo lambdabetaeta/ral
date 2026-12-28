@@ -178,7 +178,7 @@ pub(crate) fn fs_denial(
 
 /// Flags do not introduce an audit observation.
 pub(crate) fn check_flag(grants: &GrantStack, flag: Flag, who: &str) -> Result<(), Denial> {
-    let withheld = grants.withheld(Privilege::Verb(flag));
+    let withheld = grants.withheld(&Privilege::Verb(flag.clone()));
     withheld.map_or(Ok(()), |why| {
         let denied = matches!(why, Withheld::Excluded { .. });
         Err(Denial::flag(who.into(), flag, denied))

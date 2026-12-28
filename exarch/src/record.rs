@@ -51,7 +51,7 @@ pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocat
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
 pub(crate) use forest::{End, Forest, Node};
-pub(crate) use inflight::{act_line, evidence};
+pub(crate) use inflight::{act_line, escape_line_breaks, evidence};
 pub(crate) use log::{AgentActivity, AppendError, Appended, Draft, Ledger, Log, Replay};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
@@ -540,6 +540,7 @@ pub enum EnquiryAction {
     Unpin,
     Gist,
     Look,
+    McpCall,
 }
 
 impl EnquiryAction {
@@ -559,6 +560,7 @@ impl EnquiryAction {
             Self::Unpin => "unpin",
             Self::Gist => "gist",
             Self::Look => "look",
+            Self::McpCall => "mcp-call",
         }
     }
 }

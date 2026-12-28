@@ -242,7 +242,7 @@ impl Scopes {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{AnyWord, Grant, Side};
+    use crate::authority::grant::value::{AnyWord, Grant, Item, Side};
     use crate::carrier::testkit::{BARE, attach, definition};
     use crate::fact::ProtocolData;
     use crate::fact::Reason;
@@ -361,7 +361,7 @@ mod tests {
     fn only_narrowings_above_the_launch_ceiling_are_recorded() {
         let ceiling = layer(Grant {
             deny: Side {
-                net: Some(vec![AnyWord::Any]),
+                net: Some(vec![Item::Any]),
                 ..Side::default()
             },
             ..Grant::default()
@@ -392,7 +392,7 @@ mod tests {
     fn a_machines_ceiling_holds_over_every_origin_and_is_no_narrowing() {
         let offline = layer(Grant {
             deny: Side {
-                net: Some(vec![AnyWord::Any]),
+                net: Some(vec![Item::Any]),
                 ..Side::default()
             },
             ..Grant::default()

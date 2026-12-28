@@ -1,5 +1,5 @@
 use super::*;
-use crate::authority::grant::value::{AnyWord, Grant, Side, Target, listed};
+use crate::authority::grant::value::{Grant, Item, Side, Target, listed};
 use crate::compile::{CompileError, compile_and_typecheck, no_modules};
 use crate::fact::{Check, Observed, Resource};
 use crate::host::test_support::with_vars_cleared;
@@ -168,7 +168,7 @@ fn an_offline_grant_refuses_and_records_it() {
     let mut shell = core_shell();
     let offline = Grant {
         deny: Side {
-            net: Some(vec![AnyWord::Any]),
+            net: Some(vec![Item::Any]),
             ..Side::default()
         },
         ..Grant::default()

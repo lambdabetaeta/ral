@@ -195,6 +195,9 @@ pub(crate) fn act_line(
         EnquiryAction::Unpin => "cleared pin",
         EnquiryAction::Gist => "given gists over",
         EnquiryAction::Look => "looked at",
+        EnquiryAction::McpCall => {
+            return format!("called {}, which may have run", subject.unwrap_or_default());
+        }
     };
     let subject = named(subject);
     let agent = born.map_or_else(String::new, |id| format!(" (agent {id})"));
@@ -235,7 +238,7 @@ fn change_line(change: &Change) -> String {
     }
 }
 
-fn escape_line_breaks(text: &str) -> String {
+pub(crate) fn escape_line_breaks(text: &str) -> String {
     text.replace('\r', "\\r").replace('\n', "\\n")
 }
 

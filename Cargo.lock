@@ -1926,6 +1926,7 @@ dependencies = [
  "strum",
  "syntect",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tui-math",
  "two-face",

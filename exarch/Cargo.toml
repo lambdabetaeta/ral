@@ -36,6 +36,7 @@ clipboard  = { workspace = true }
 libc       = { workspace = true }
 serde      = { workspace = true }
 serde_json = { workspace = true }
+thiserror  = "2"
 clap       = { workspace = true }
 strum      = { version = "0.28", features = ["derive"] }
 shlex      = { workspace = true }

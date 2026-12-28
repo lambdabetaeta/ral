@@ -179,7 +179,8 @@ impl Event {
                 | EnquiryAction::Unschedule
                 | EnquiryAction::Pin
                 | EnquiryAction::Unpin
-                | EnquiryAction::Gist,
+                | EnquiryAction::Gist
+                | EnquiryAction::McpCall,
                 Ok(said),
             ) => Self::new(Sign::Out, verb, subject, said),
         }

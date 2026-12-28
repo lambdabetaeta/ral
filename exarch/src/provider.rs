@@ -34,6 +34,7 @@ mod transport;
 mod usage;
 pub mod via;
 
+pub(crate) use error::worded_struck;
 pub use error::{Limit, ProviderError, Refusal};
 pub use identity::{
     Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Prices, Service,
@@ -43,6 +44,7 @@ pub use identity::{built_in, built_in_services, scripted_service};
 pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::PATIENCE;
+pub(crate) use retry::wait_for_cancel;
 pub use source::PickByName;
 pub use source::{Choice, Pick, ProviderSource, ProviderStores};
 pub use stream::{Delta, Served, StepOut};
@@ -69,8 +71,17 @@ use ral_core::path::XdgKind;
 use ral_core::sync::LockExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
+
+/// For what outlives its asker or may hang, so it is never dropped.
+pub(crate) static EXECUTOR: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build the shared runtime")
+});
 
 /// A model request or an auxiliary request.
 #[derive(Clone, Copy)]
@@ -100,7 +111,7 @@ async fn fetch_json<T: DeserializeOwned>(
     let response = request
         .send()
         .await
-        .map_err(|e| error::worded_struck(&e, secrets).message)?;
+        .map_err(|e| worded_struck(&e, secrets).message)?;
     json_body(response, secrets).await
 }
 
@@ -122,7 +133,7 @@ async fn json_body<T: DeserializeOwned>(
     let bytes = response
         .bytes()
         .await
-        .map_err(|e| unreadable(error::worded_struck(&e, secrets).message))?;
+        .map_err(|e| unreadable(worded_struck(&e, secrets).message))?;
     // Not serde_json's words: they can quote a token.
     json::from_slice(&bytes).map_err(|e| unreadable(redacted(&e.to_string(), secrets)))
 }

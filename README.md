@@ -117,7 +117,8 @@ copy [docs/plugins.example.ral](docs/plugins.example.ral) to
 ## Around the shell
 
 - **[exarch](exarch/README.md)** — a coding agent whose only tool is ral; its
-  sandbox is `grant`.
+  sandbox is `grant`. It calls the tools of MCP servers from that
+  shell ([how](exarch/README.md#mcp-servers)).
 - **[synod](https://lambdabetaeta.github.io/ral/synod/)** — exarch for office work: grant it a folder and it does the job
   there, inside a real VM.
 - **[plugins/](plugins)** — autosuggestions, fzf pickers, zoxide, written in ral;
