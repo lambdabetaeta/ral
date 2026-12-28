@@ -5,8 +5,8 @@ use std::io::{self, Read as _};
 use std::sync::Arc;
 use std::time::Duration;
 
+use guest_abi::egress::NetPolicy;
 use guest_abi::tunnel::{Inbound, Outbound, carry};
-use ral_core::egress::NetPolicy;
 
 use crate::connect;
 use crate::ledger::{AuditLog, Record};
@@ -142,8 +142,8 @@ fn refuse(mut inbound: Inbound, mut outbound: Outbound, audit: &AuditLog, host: 
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use guest_abi::egress::Host;
     use guest_abi::tunnel::split;
-    use ral_core::egress::Host;
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::os::unix::net::UnixStream;
     use std::thread;

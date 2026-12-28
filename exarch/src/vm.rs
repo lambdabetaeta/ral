@@ -19,6 +19,7 @@ use crate::host::{
 use crate::record::AgentId;
 use crate::record::{Proof, RecordedFolder, ShellLocation};
 use crate::site::{Silent, site};
+use guest_abi::egress::NetPolicy;
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
 };
@@ -26,7 +27,6 @@ use netgate::Gate;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
-use ral_core::egress::NetPolicy;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnDir;
 use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, to_text, walk_dir, whereabouts};
@@ -896,7 +896,7 @@ mod tests {
 
     fn net_config(run_dir: &OwnDir) -> netgate::Config {
         netgate::Config {
-            policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
+            policy: Arc::new(guest_abi::egress::NetPolicy::for_test(&[])),
             audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
                 .expect("audit ledger"),
             dialer: Arc::new(netgate::System),

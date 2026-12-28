@@ -9,9 +9,9 @@
 //! no-authority grant as [`crate::config::load_declared`].
 
 use crate::policy::Profile;
+use guest_abi::egress::{Host, NetPolicy};
 use ral_core::Value;
 use ral_core::data::datum::Datum;
-use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
 

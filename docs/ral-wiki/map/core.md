@@ -1,7 +1,7 @@
 ---
-generated_at_commit: 6c9cd2106937b7b4ad62801b165bd1dc46b52815
-generated_at_date: 2026-12-23
-covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src/shell/boot.rs, core/src/shell/run.rs, core/src/shell/run/news.rs, core/src/shell/load.rs, core/src/host.rs, core/src/host/site.rs, core/src/host/test_support.rs, core/src/environ.rs, core/src/egress.rs, core/src/shell/run/tests.rs, core/src/fact.rs, core/src/fact/ending.rs, core/src/fact/fs.rs, core/src/fact/hook.rs, core/src/fact/observation.rs, core/src/fact/worker.rs, core/src/site.rs, core/src/sync.rs, core/src/sync/, core/src/text.rs, core/src/test_access.rs, core/src/test_helper.rs, core/src/test_helper/]
+generated_at_commit: e9c1e6196
+generated_at_date: 2026-12-28
+covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src/shell/boot.rs, core/src/shell/run.rs, core/src/shell/run/news.rs, core/src/shell/load.rs, core/src/host.rs, core/src/host/site.rs, core/src/host/test_support.rs, core/src/environ.rs, core/src/shell/run/tests.rs, core/src/fact.rs, core/src/fact/ending.rs, core/src/fact/fs.rs, core/src/fact/hook.rs, core/src/fact/observation.rs, core/src/fact/worker.rs, core/src/site.rs, core/src/sync.rs, core/src/sync/, core/src/text.rs, core/src/test_access.rs, core/src/test_helper.rs, core/src/test_helper/]
 ---
 
 # Map: core (ral-core)
@@ -22,7 +22,6 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 - `shell/run.rs` — `Shell::run` takes a `Run` or `RunRequest<'a>` and returns a `RunReport`. The request pairs a protocol run with local sinks and a borrowed enquiry handler. `RunStdin::Inherit` reads process stdin only in a console-owning session ([[internals/a-run-end-to-end|a-run-end-to-end]]); `shell/run/news.rs` words what a command left running.
 - `shell/load.rs` — check-time module linking and the session entries `extend_session`, `stage_session`, `evaluate_closed`, returning `Result<_, LoadError>` (`Compile { context, rejection } | Run(Break)`) so static diagnostics are never erased ([[design/modules|modules]]).
 - `host.rs`, `environ.rs` — `host` is the one reader of the process's environment, cwd, user, home and XDG bases; `environ` holds ral's rules over them (`EnvVars`, `Reserved`, `ChildEnv`). `host::withhold` hides a variable from every shell and its children.
-- `egress.rs` — `Host` and `NetPolicy`, pure CONNECT destination data ([[design/egress|egress]]).
 - `fact.rs` — the records ral reads back, each owning its encoding and its ral type: `fact/ending.rs` (`Ending`), `fact/fs.rs` (`DirEntry`, `FileInfo`), `fact/hook.rs` (`hook_events!`, `HookEvent`, `HookPayload`, `Guard`, each event's payload and result, among them `Line`, `Mark`, `CommandAt` and `Completion`, a key's `KeyPress` and `Next`, and the editor's `Keymap` and `InputMode` ([[map/repl/plugins|plugins]])), `fact/observation.rs` (`Observation`, the one record an observed effect takes on the surface, the audit trail and the protocol), `fact/worker.rs` (`Owner`, `WorkerState`, `WorkerRow`); `fact/error` is in [[map/core/diagnostics|diagnostics]].
 - `text.rs` — leaf text primitives the whole tree shares: byte and character offsets, plurals, near-name suggestions, and the fuzzy `rank` and `rank_by` that ral's completer and exarch's pickers use.
 - `site.rs`, `sync.rs` — the typed-site vocabulary and the lock-poison policy (`sync` names `site` alone; [[invariants/a-banned-call-is-exempt-only-at-a-typed-site|typed sites]], [[invariants/poison-is-ignored-unless-the-lock-restates-the-outside|poison]]).

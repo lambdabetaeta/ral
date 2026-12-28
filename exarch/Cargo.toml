@@ -20,7 +20,7 @@ path = "src/main.rs"
 default = ["vm"]
 diffutils = ["ral-core/diffutils"]
 ripgrep = ["ral-core/ripgrep"]
-test-util = ["ral-core/test-util"]
+test-util = ["ral-core/test-util", "guest-abi/test-util"]
 vm = ["dep:vm-manager", "dep:netgate"]
 
 [dependencies]

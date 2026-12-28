@@ -5,7 +5,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
-use ral_core::egress::Host;
+use guest_abi::egress::Host;
 
 use crate::refusal::Refusal;
 use crate::site::{Silent, site};

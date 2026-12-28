@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use ral_core::egress::Host;
+use guest_abi::egress::Host;
 
 use crate::refusal::Refusal;
 

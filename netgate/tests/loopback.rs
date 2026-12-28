@@ -14,11 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use guest_abi::egress::{Host, NetPolicy};
 use guest_abi::ports::TUNNELS;
 use guest_abi::relay::{deaf_pair, pair};
 use guest_abi::tunnel::{Inbound, Outbound, carry, split};
 use netgate::{AuditLog, Config, Dialer, Gate, LEDGER, refusal};
-use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::{OwnDir, TestDir};
 
 /// Must match the private `gate::CAP`.

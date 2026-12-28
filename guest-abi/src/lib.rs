@@ -4,6 +4,7 @@
 
 pub mod boot;
 pub mod codec;
+pub mod egress;
 pub mod init;
 pub mod layout;
 pub mod mounts;

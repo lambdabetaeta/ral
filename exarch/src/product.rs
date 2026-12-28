@@ -7,9 +7,9 @@ use crate::provider::credential::CredentialStore;
 #[cfg(feature = "vm")]
 use crate::vm::Folder;
 use crate::{config, net_policy};
+use guest_abi::egress::NetPolicy;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
-use ral_core::egress::NetPolicy;
 use ral_core::path::CwdPath;
 #[cfg(feature = "vm")]
 use std::path::Path;

@@ -39,7 +39,7 @@ impl Stratum {
 /// Every edge must descend (`rank(to) < rank(from)`) or stay inside a `Knot`,
 /// so strata `0..=5` cannot reach `shell` (stratum 6) transitively.
 const STRATA: &[Stratum] = &[
-    Stratum::Apart(&["egress", "prelude_manifest", "role", "site", "text"]),
+    Stratum::Apart(&["prelude_manifest", "role", "site", "text"]),
     Stratum::Apart(&["sync"]),
     Stratum::Knot(
         "platform",

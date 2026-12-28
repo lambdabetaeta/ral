@@ -1,6 +1,6 @@
 ---
-generated_at_commit: d2ef25112
-generated_at_date: 2026-12-26
+generated_at_commit: e9c1e6196
+generated_at_date: 2026-12-28
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -12,6 +12,7 @@ covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 
 The leaf every party links, over std and `rustix`; `lib.rs` lists what bumps `boot::CONTRACT` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 
+- `egress.rs` — `Host` and `NetPolicy`, pure CONNECT destination data ([[design/egress|egress]]).
 - `boot.rs` — `CONTRACT`, `Boot`; `command_line` writes and `Boot::read` reads the `ral.` kernel words.
 - `ports.rs` — vsock ports `CONTROL`, `NET`, `FACTORY`, `MOUNTS`, `INIT` (`1732`); `PROXY` (`127.0.0.1:3128`), where a guest's programs find the proxy; `TUNNELS` (32), the most PID 1 carries at once.
 - `layout.rs` — guest paths and ids: `WORK`, `SCRATCH`, `HOME`, `GUEST_ID`, `EXEC_CGROUP`, `DETACHED_CGROUP`, `session_cgroup`, `ENGINE_FD`.
@@ -36,7 +37,7 @@ Binary-only Linux PID 1 over `guest-abi`.
 
 ## netgate/
 
-The host's `CONNECT` gate, given one stream for each of a guest's connections, over `ral-core` (`NetPolicy`) and `guest-abi` (`TUNNELS`, `tunnel`).
+The host's `CONNECT` gate, given one stream for each of a guest's connections, over `ral-core` (`own`, `sync`) and `guest-abi` (`NetPolicy`, `TUNNELS`, `tunnel`).
 
 - `lib.rs` — re-exports `Gate`, `Config`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
 - `judge.rs` — `serve`, one connection from its `CONNECT` to its close; `refusal`, what a guest reads of an unlisted host.
