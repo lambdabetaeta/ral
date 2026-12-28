@@ -1,0 +1,5 @@
+# codes: T0071
+# at: 5:5
+# absent: `$!var
+# The binder of an expanded `~` is the compiler's, and no text can name it.
+~/x $var1

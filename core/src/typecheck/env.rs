@@ -87,10 +87,12 @@ impl TyEnv {
         }
     }
 
+    /// The names in scope that source text can spell.
     pub(super) fn binding_names(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .iter()
             .flat_map(|scope| scope.bindings.keys().map(AsRef::as_ref))
+            .filter(|name| !crate::ir::is_synthetic(name))
     }
 
     pub(super) fn is_handled(&self, name: &str) -> bool {
