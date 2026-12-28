@@ -58,7 +58,7 @@ A fourth place that raises is a defect. A lone command, a direct pipeline stage 
 - **The spawn** (`Program::exec_error`) reads the program's own `execve` error against the image. `ENOENT` for a file still at its real path is `missing-interpreter`, naming the `#!` interpreter read when the launch was built; for a bundled tool or a vanished file it is `not-found`. `EACCES` is `permission-denied`; anything else is `io`.
 - **A confined script whose interpreter the launch's own projection hides is `permission-denied` with a hint**, whatever `errno` the kernel chose (Seatbelt refuses with `EACCES`, bwrap hides the file as `ENOENT`). The hint comes from this launch's projection, asked only after the start has failed: an exclusion first, then a missing exec allowance, then a missing read. A projected guest command uses the same interpreter hint. Without a projection there is no interpreter hint and a hidden interpreter reads as missing.
 - **ral's own refusals are never any of these.** A host without `bwrap`, a Job Object that will not take the child, a `.bat` or `.cmd` image, a NUL in an argument or a refused handoff is a typed `launch` failure.
-- **The path-as-text hint** is offered at dispatch, only to a path head given no arguments that was refused or named a directory or plain file.
+- **The path-as-text hint** is offered at dispatch, only to a path typed without `^` and given no arguments, that was refused or named a directory or plain file.
 
 ## Hints on a confined failure
 

@@ -46,12 +46,13 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 | Head | Example | Consults | Reaches |
 |---|---|---|---|
 | bare name | `git status` | bindings, then the handler stack | the bundled tool of that name, else a `PATH` search |
-| caret | `^git status` | nothing | the bundled tool of that name, else a `PATH` search |
-| path | `./build`, `/usr/bin/env` | nothing | that file, anchored at the logical cwd |
-| abbreviated path | `~/bin/tool` | nothing | that file under `HOME`; with no `HOME`, not found |
+| caret | `^git status`, `^"$dir/x" a` | nothing | the bundled tool of that name, else a `PATH` search |
+| path | `./build`, `/usr/bin/env`, `~/bin/tool` | nothing | that file, anchored at the logical cwd: short for `^` before it |
 
-- **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^name` and path heads skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
-- **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path head reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
+- **`^` takes one text, the program's name, then the arguments** ([[decisions/261227_caret-runs-a-text|caret-runs-a-text]]). A text with a path separator is a path; any other is a bare name. It is never split or globbed. With no `HOME`, `~/bin/tool` is `~`'s own error.
+
+- **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^` heads, path heads among them, skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
+- **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
 - **Dispatch to an arm does not itself launch a process.** If the arm forwards, its command resolves under the visible handler prefix ([[design/effects-handlers|effects-handlers]]) and uses the caller's ambient execution context ([[design/scoping|scoping]]). Audit records what the arm does, not a process launch for the intercepted call. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6.3).
 
 ## Inputs
@@ -84,7 +85,7 @@ The handoff and its refusal are [[internals/an-external-end-to-end|an-external-e
 - **A redirected command.** The child writes or reads the file itself; no bytes pass through ral.
 - **Under `audit`.** Both streams are teed, so every pipeline stage becomes a thread ([[design/audit|audit]]).
 - **Inside a worker.** `spawn { … }` runs in a child shell with empty stdin, buffered output, no terminal lease and headless groups ([[internals/workers|workers]]).
-- **Detached.** `detach description program args` is a Unix builtin that launches the program as `^program` would, with null streams, and surrenders ownership so the process outlives the session. A grant in force when it is born confines it for life ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
+- **Detached.** `detach description program args` is a Unix builtin that launches the program as `^$program` would, with null streams, and surrenders ownership so the process outlives the session. A grant in force when it is born confines it for life ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
 - **In a guest command domain.** Under synod a kept command lives in a cgroup only it may kill; what outlives the command passes to the session ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 - **A host hook.** The REPL's external editor runs as `^program args…`, for a host holding no syntax. Every other hook reaches exec only by evaluating ral code.
 

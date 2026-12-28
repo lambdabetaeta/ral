@@ -7,6 +7,7 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 ## The rule
 
 - Passing a value and constructing text are different operations, and the source shows which one happens: `$x` passes a value of any type, `"$x"` renders it as text, and only text, numbers and booleans may be rendered (SPEC §4.4).
+- A program's name built from parts is constructed text like any other, and `^` runs it: `^"$dir/bin/x" a`.
 - Interpolation is ral's one conversion, with one syntax. Contact between fragments would be a second, implicit one, with its own typing: a lone splice is its value, anything compound is text.
 - ral never splits a word after substitution, so gluing would be harmless to evaluate, but it would make a missing space between two arguments valid concatenation that no command's typing can tell from the intended one: `printf '%s\n'"$x"` would be one format argument and no data.
 - Where gluing is legal, quoting the part that needs it becomes idiomatic, and there is no principled line between `--prefix='/opt/my dir'` and `'a'"b"'c'`. Keeping a quoted string a whole word keeps the discipline: separate arguments; constructed text inside an interpolation.

@@ -18,7 +18,7 @@ By the standard lemma ⟦M⟧ρ = ⟦M⟧(ρ|occ(M)), narrowing ρ changes nothi
 
 ## Decision
 
-- **occ, not FV.** `occ(M)` is every name `M` mentions, bound or free: every variable, bare command head and `Rec` group member. The surplus over free variables (a session `x` that `M` rebinds before reading, a binding named like a `^name` head) is kept and never read. It costs bytes, never meaning. Only the session tier is narrowed; natives and prelude stay shared whole.
+- **occ, not FV.** `occ(M)` is every name `M` mentions, bound or free: every variable, bare command head and `Rec` group member. The surplus over free variables (a session `x` that `M` rebinds before reading) is kept and never read. It costs bytes, never meaning. Only the session tier is narrowed; natives and prelude stay shared whole.
 - **Restriction happens at thunk formation, with no derived-value exception.** Only thunks carry an environment: forming a thunk restricts ρ to the body's occ, while denoting a list, record, map or variant literal evaluates each component directly into an evaluated value carrying no environment. Projecting a field or taking a list suffix therefore drops unreferenced siblings immediately. Names beneath a thunk resolve ρ then Σ when it runs.
 - **occ is cached on the node.** A node's occurrence set is computed on first use and shared, so a nested node contributes its stored set rather than being walked again; a node built at run time pays only if something restricts to it.
 - **Restriction that drops nothing is the identity.** The allocation is shared, and every empty capture is `Env::EMPTY`, refcount-free. Marshalling identifies environments by allocation, so shared captures stay shared in the marshalled image.

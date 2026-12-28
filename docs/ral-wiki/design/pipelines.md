@@ -38,6 +38,7 @@ Each rule constrains one stage, never a pair of neighbours.
 ## Stages and their environment
 
 - A stage is a subshell for mutation: its `cd`, environment, handler and module changes do not flow back. Only the bytes on the pipe, the last stage's value and the recorded audit cross out.
+- What a `^` head makes is bound before the pipeline if it forces nothing, so its program is looked up before any stage starts. One with a `!{…}` in it is computed in its stage, and looked up there. Were every head left in its stage, `a | ~/nope` would run `a`; were every head bound first, `a | ^!{ cd sub; return 'cat' }` would move the shell. An argument never leaves its stage.
 - Stage 0 reads the shell's stdin. Where the terminal is lent to the pipeline (at a prompt or in a script, captured or not), an external stage 0 inherits it and a reading builtin in a ral stage refuses it ("standard input is a terminal"). Where it is withheld (exarch, a worker), stdin is empty: a ral reader gets EOF at once, an external reads `/dev/null`.
 
 ## Failure and the cut

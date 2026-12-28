@@ -13,10 +13,10 @@ anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit,
 ## The rungs
 
 - **Text → tokens.** One lexer, whose mode is set by the innermost open delimiter ([[map/core/syntax|syntax]]).
-- **Tokens → flat AST.** The parser builds one flat `Ast` over syntax's own shared forms (`Name`, operators, `Pattern`, `Redirects`). It classifies heads (`^name`, `./x`, `~/x`, bare) and does no desugaring.
+- **Tokens → flat AST.** The parser builds one flat `Ast` over syntax's own shared forms (`Name`, operators, `Pattern`, `Redirects`). It classifies heads (`^…`, a path word, which is short for `^` before it, a value, bare) and does no desugaring.
 - **AST → CBPV IR.** The elaborator (`elaborate<E>`) is the one phase that knows surface sugar, parametric in its module-loading refusal `Refusal<E>` so it depends on neither the checker nor `compile` ([[map/core/elaboration|elaboration]]).
   - It enforces the [[design/cbpv|value/command split]]: an effectful sub-expression is bound to a fresh temporary, and the binds fold into `Bind` chains.
-  - It resolves command heads against lexical scope.
+  - It resolves bare command heads against lexical scope.
   - It splits each stretch of block definitions (`elaborator/group.rs`) into strongly connected groups along the references resolution finds; each group lowers to an n-ary `Rec` with a projection per member.
   - `a; b` is `Seq`; a written `let`, including `let _`, is `Bind`; destructuring becomes binds after the lambda chain, located at the parameters.
   - One rule orders evaluation: a form's operands hoist in written order, all before the form itself. So a redirect's operand takes its place among a call's arguments, all splices of a string run before any is rendered, and all keys of `$x[…][…]` before any read. The machine sees only the nesting of the `Bind`s.

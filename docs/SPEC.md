@@ -197,7 +197,7 @@ Inside `$[…]`, and only there, `<`, `>`, `<=`, `>=`, `!=`, `&&` and `||` are o
 
 `~` and `xdg:` abbreviate only in a written word, where it stands. A string that a program reads or computes, such as a file name, a line of JSON or a quoted `"~/x"`, is a path taken as it is: it names a file under a folder called `~`.
 
-**Whitespace separates words, and nothing joins them.** Two words written with nothing between them, such as `--prefix=$d` or `'a'"b"`, are an error (P0002), not two arguments and not one: write `--prefix= $d` for two or `"--prefix=$d"` for one. Only the grammar's own attachments touch: an index after a `$name` or a forced block (`$h[k]`, `!{f}[k]`), a spread before its list (`...$xs`), a `^` before its name, a `!` before its operand, and a redirect before its target (`>file`). A space after `^`, `...` or `!` is an error. The rule holds in every position, not only in arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `[a'b']` and `[a,b]` are errors like `--prefix=$d`.
+**Whitespace separates words, and nothing joins them.** Two words written with nothing between them, such as `--prefix=$d` or `'a'"b"`, are an error (P0002), not two arguments and not one: write `--prefix= $d` for two or `"--prefix=$d"` for one. Only the grammar's own attachments touch: an index after a `$name` or a forced block (`$h[k]`, `!{f}[k]`), a spread before its list (`...$xs`), a `^` or a `!` before its operand, and a redirect before its target (`>file`). A space after `^`, `...` or `!` is an error. The rule holds in every position, not only in arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `[a'b']` and `[a,b]` are errors like `--prefix=$d`.
 
 A backslash escapes nothing in a bare word: `C:\Users\name` is one word. A dot is ordinary, so `.env` and `archive.tar` are words.
 
@@ -661,7 +661,7 @@ Every name is known before the program runs. Reading a `$name` with no binding o
 
 A `-` inside a name continues it, so `"$os-gnu"` reads the name `os-gnu`, and `"$(os)-gnu"` ends it at `os`. Since no name ends with `-`, `"$os-$arch"` is `$os`, a `-` and `$arch`.
 
-A binding hides a command of the same name, at every scope, whatever is on `PATH`, so a program means the same on every host. `^name` reaches the program:
+A binding hides a command of the same name, at every scope, whatever is on `PATH`, so a program means the same on every host. `^name` reaches the program, and `^$name` runs the one whose name the binding holds:
 
 ```ral
 let dd = { echo mine }
@@ -747,16 +747,17 @@ Here `hostname` and `uname` are strings. A call written as a collection entry, `
 
 ### 6.2 Head forms
 
-The spelling of the head selects one of four paths.
+The spelling of the head selects one of three forms.
 
 | Form | Examples | What happens |
 | --- | --- | --- |
 | Bare name | `git status`, `map $f $xs` | the lookup order of §6.3 |
-| Path | `./build`, `/usr/bin/env`, `~/bin/tool`, `.\build` on Windows | that path runs |
 | Value | `$f 3`, `!$make 3` | the value is applied; no program is sought |
-| Caret | `^git status` | value bindings and every handler are skipped; a program is sought |
+| Caret | `^git status`, `^'./my tools/x' a`, `^"$dir/x" a`, `^$tool` | the text names a program; value bindings and every handler are skipped |
 
-A path head consults no binding, handler, bundled command or `PATH`. ral expands a written `~` or `xdg:` when it resolves it, and a relative path is read against the working directory.
+`^` is valid only at the head of a call. It takes one atom, which it touches, and that atom's `String` names the program; a plain word is its text there, `^true` and `^7` included. The text is neither split nor globbed, and must not be empty. With a path separator it is a path: it consults no binding, handler, bundled command or `PATH`, and a relative one is read against the working directory. Otherwise it is sought as a bundled command, then on `PATH`, under the capabilities in force. `^echo` thus skips both user handlers for `echo` and ral's own `echo`.
+
+A head that is a path word is short for `^` before it: `./build`, `/usr/bin/env`, `~/bin/tool` and, on Windows, `.\build` are `^./build` and so on.
 
 A head of the form `name=value` is refused (P0001), with a `/` in the value or without: it is the shell's assignment and would run a program of that name. Bind with `let name = value`, or set an environment variable for one command with `within [env: [:, name: value]] { … }`. `^name=value` still runs such a program.
 
@@ -770,15 +771,13 @@ let result = f 3    # apply f
 let same = $f 3     # apply f explicitly
 ```
 
-`^name` is valid only at the head of a call. Its operand is a plain name, not a path, and `^` passes it to bundled or `PATH` lookup under the capabilities in force. `^echo` thus skips both user handlers for `echo` and ral's own `echo`.
-
 The reserved forms (§3.7) are not names to look up.
 
 ### 6.3 Lookup of a bare head
 
 The first match wins:
 
-1. **A value binding**: a binding in scope, a session binding, or a name of the prelude. Builtins are values and live here. The value must be one that ral can apply. Otherwise lookup fails without going on: `let date = 5; date +%s` is refused (T0072) with advice to write `^date`.
+1. **A value binding**: a binding in scope, a session binding, or a name of the prelude. Builtins are values and live here. The value must be one that ral can apply. Otherwise lookup fails without going on: `let date = 5; date +%s` is refused (T0072) with advice to write `^date`, and, where the value is text, `^$date` to run the program it names.
 2. **A handler** installed by `within`, the rc or a plugin (§10.4).
 3. **A base command**, such as `echo`; a host may add more. It has type `[String] → Command`, takes the whole argument list and has no arity.
 4. **A program**: the bundled command of that name if the build supplies one, or else the file found on `PATH`.
@@ -825,11 +824,11 @@ So a function's parameter that stays general is not judged where the function is
 
 ### 6.5 Running a program
 
-A bare external name is searched on the `PATH` in force, so `within [env: [:, PATH: …]]` changes the search for its body. An entry is taken as it is spelled: `..` cancels the name before it even where that is a link, although a path written as the head is walked. ral resolves the name once, then starts the program with the current directory, environment, redirects and capability restrictions.
+A program's name with no path separator is searched on the `PATH` in force, so `within [env: [:, PATH: …]]` changes the search for its body. An entry is taken as it is spelled: `..` cancels the name before it even where that is a link, although a path that names the program is walked. ral resolves the name once, then starts the program with the current directory, environment, redirects and capability restrictions.
 
-Where the build supplies a **bundled command** of the requested name, it wins over a file of that name on `PATH`. It runs as a child, with the same pipes, failure, audit and sandbox behaviour as an external program. Use a path head to choose a particular system binary.
+Where the build supplies a **bundled command** of the requested name, it wins over a file of that name on `PATH`. It runs as a child, with the same pipes, failure, audit and sandbox behaviour as an external program. Name it by a path to choose a particular system binary.
 
-A program that cannot be found or started fails with status 127 or 126 (§7.4), and the message says why. A path given without arguments that names no program is offered as text, `#'…'#`, in the error's hints. Under a grant this is said only of a command that the grant admits running (§12.3). A program that does not exit with status 0 is a failure (§7.4), except for a pipeline stage that ral cuts off because its reader has gone (§9.2).
+A program that cannot be found or started fails with status 127 or 126 (§7.4), and the message says why. A path typed without `^` and without arguments that names no program is offered as text, `#'…'#`, in the error's hints. Under a grant this is said only of a command that the grant admits running (§12.3). A program that does not exit with status 0 is a failure (§7.4), except for a pipeline stage that ral cuts off because its reader has gone (§9.2).
 
 Rules: §19.9, §20.4.
 
@@ -1222,7 +1221,7 @@ ral starts all stages and waits for all of them. A failure in any stage fails th
 
 An `exit` in a stage, or a stop reaching a stage from outside the pipeline, ends the pipeline at once: the other stages are torn down, and the pipeline forgives what that teardown stops.
 
-Before any stage starts, the program of every stage that is a call to a program is looked up, as things then stand, and judged by the grant; if one is missing or refused, no stage runs and no argument is computed. A stage that fails to start for another reason ends the pipeline at once in the same way, and which other stages have run by then is not promised. Its failure ranks as if its stage came first, since a plain failure of another may only be that stage's answer to the teardown.
+Before any stage starts, the program of every stage that is a call to a program is looked up, as things then stand, and judged by the grant; if one is missing or refused, no stage runs and no argument is computed. The one exception is a `^` head with a `!{…}` in it: it is computed in its stage, and its program looked up there. A stage that fails to start for another reason ends the pipeline at once in the same way, and which other stages have run by then is not promised. Its failure ranks as if its stage came first, since a plain failure of another may only be that stage's answer to the teardown.
 
 **The departed reader.** A reader often stops before its producer has finished:
 
@@ -1751,7 +1750,7 @@ let receipt = detach 'local docs server' python3 ['-m', 'http.server', '8000']
 echo $receipt[pid]
 ```
 
-`program` is resolved as `^program` resolves one, past every binding and handler, `echo` included, and `^detach` names an external program, not this builtin. `detach` itself cannot be handled; to stub it, bind its name: `let detach = { |desc program args| return [pid: $[0], desc: $desc] }`. It takes one list of arguments, all `String` (`detach 'nap' sleep [...$xs]`, not `...$xs`), and supports `$detach` and partial application. The description must be a non-empty single line and the program name non-empty. The record is a receipt, not a handle: no handle operation applies, and a pid may be recycled. The survivor's standard streams are the null device, it has no result and its status is unrecoverable; a successful return says it was launched, not that it lives. It must write its own logs, and the caller must probe what it was to provide. It keeps the working directory, environment and sandbox in force at birth; later grants cannot widen it. A grant may refuse the birth by leaving `` `detach `` out of `shell` (§12.6). It leads a session of its own, so the terminal's signals miss it. `detach` is Unix-only, with no budget (§27.1, §29.4, §30.2).
+`program` is resolved as `^$program` resolves one, past every binding and handler, `echo` included, and `^detach` names an external program, not this builtin. `detach` itself cannot be handled; to stub it, bind its name: `let detach = { |desc program args| return [pid: $[0], desc: $desc] }`. It takes one list of arguments, all `String` (`detach 'nap' sleep [...$xs]`, not `...$xs`), and supports `$detach` and partial application. The description must be a non-empty single line and the program name non-empty. The record is a receipt, not a handle: no handle operation applies, and a pid may be recycled. The survivor's standard streams are the null device, it has no result and its status is unrecoverable; a successful return says it was launched, not that it lives. It must write its own logs, and the caller must probe what it was to provide. It keeps the working directory, environment and sandbox in force at birth; later grants cannot widen it. A grant may refuse the birth by leaving `` `detach `` out of `shell` (§12.6). It leads a session of its own, so the terminal's signals miss it. `detach` is Unix-only, with no budget (§27.1, §29.4, §30.2).
 
 ## 12. Grants
 
@@ -2509,7 +2508,7 @@ options     ::= "[" "]" | "[" option ("," option)* ","? "]"
 option      ::= static-key ":" atom
 
 call        ::= head (argument | redirect)*
-head        ::= "^" word | atom
+head        ::= "^" atom | atom
 argument    ::= atom | "..." atom
 
 redirect    ::= "2"? ">" atom
@@ -2542,7 +2541,7 @@ static-key  ::= identifier | quoted-string | constant-string
 - An `index` touches its target: no space stands before its `[`. No index follows `$(name)` or `!$(name)`.
 - A `word` as an `index-key` is a *position* if it is a non-negative integer and a label otherwise. A quoted or constant string is a label. A negative or fractional numeral, one too large for a position, a path, a `~` or `xdg:` word and a tag are no key.
 - A tag takes the atom after it as its payload, unless a separator or a `...` comes first; the atom doesn't touch the tag.
-- As a `head`, a numeral is a value, never a name; after `^` it is a name.
+- As a `head`, a numeral is a value, never a name. After `^` every plain word is text, `true`, `false` and a numeral included.
 - A `!` touches what it forces, and takes every index that follows its variable (the first form of `force`).
 - The `{` of a block with parameters and the first `|` are on one line. A block with parameters has at least one; they are separated by blanks.
 
@@ -2609,7 +2608,7 @@ The parser refuses:
 - a `case` with no tagged arm, two arms of one tag, a spread among its arms, or `_:` anywhere but last;
 - `let`, `else` or `elsif` where a stage is expected, and `else if` for `elsif`;
 - `return` followed by a word that begins a statement;
-- `^` before anything but a plain word, and a head `name=…` without `^` (§6.2);
+- a head `name=…` without `^` (§6.2);
 - a `case` arm written as a block without exactly one parameter;
 - an empty `$[…]`;
 - a reserved word as a binding name (§3.7);
@@ -2631,7 +2630,7 @@ M, N ::= return V | force V | lambda x. M | M V1 ... Vn
        | within O V | grant O V | spawn V0? V | gather V | audit V
        | abbrev root s | use P
 
-h ::= c | ^c | path            a head that is a word; a path as in §16.1
+h ::= c | ^V                   a bare head, or the text that names a program
 a ::= V | ...V | V : W         a value, the elements of a list or entries of a map, or one entry
 R ::= (< V | << V)? (out V)? (err V | 2>&1)?      out ::= > | >> | >~     err ::= 2>> | 2>
 O ::= [l1: V1, ..., ln: Vn]    written options, no label twice
@@ -2644,7 +2643,7 @@ P ::= · | let q = M ; P | M ; P
 
 ### 17.2 Elaboration
 
-Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bound by `to` to a fresh name before its parent, and the parent takes the name. A form's operands are hoisted in written order, all of them before anything of the form itself: a call's are its head, if a value, its arguments, spreads and redirect operands; those of `$x[…][…]` are `$x` and the computed keys; those of a string its splices. Core terms thus have values for operands, and the order is that of the `to`s. Hoisted binds stay within their statement, stage or alternative of `?`; those of the right operand of `&&` or `||` stay in that operand, and those of an `elsif` condition inside the `else` that reaches it.
+Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bound by `to` to a fresh name before its parent, and the parent takes the name. A form's operands are hoisted in written order, all of them before anything of the form itself: a call's are its head, if a value or after `^`, its arguments, spreads and redirect operands; those of `$x[…][…]` are `$x` and the computed keys; those of a string its splices. Core terms thus have values for operands, and the order is that of the `to`s. Hoisted binds stay within their statement, stage or alternative of `?`; those of the right operand of `&&` or `||` stay in that operand, and those of an `elsif` condition inside the `else` that reaches it. One bind leaves its stage: what a `^` head hoists, if it forces nothing, goes before the whole pipeline (§9.2).
 
 | Written | Core |
 | --- | --- |
@@ -2654,6 +2653,7 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | `()`, `return` with no operand | `return ()` |
 | `return V` | `return V` |
 | `$x` | `return x`; `$SCRIPT` is the script's path, a string literal |
+| a head `^a`; a path word as head, as if after `^` | `exec ^V`, `V` what `a` stands for |
 | `~…`, `xdg:NAME…` in value position | `abbrev`, hoisted |
 | `"a$x b"` | a `prim render` for each splice, hoisted, then `prim concat` of the parts |
 | `!V` | `force V` |
@@ -3110,15 +3110,19 @@ A call whose head is a bound name or a value (§17.2) is the application of `for
 ```text
 class(c) = row(σ)        c is a builtin value of Σ, of scheme σ
          | base(g)       Σ declares c as a base command whose arguments pass the gate g
-         | external      otherwise, and always for ^c and a path
+         | external      otherwise
 ```
 
 The calls that `exec` carries are:
 
 ```text
-class(c) = base(g)    Γ ⊢a a⃗ : g                   class(h) = external    Γ ⊢a a⃗ : word
+class(c) = base(g)    Γ ⊢a a⃗ : g                   class(c) = external    Γ ⊢a a⃗ : word
 ------------------------------------ Base          -------------------------------------- Program
-Γ ⊢c exec c a⃗ : F_w Unit                          Γ ⊢c exec h a⃗ : F_w Unit
+Γ ⊢c exec c a⃗ : F_w Unit                          Γ ⊢c exec c a⃗ : F_w Unit
+
+Γ ⊢v V : String    Γ ⊢a a⃗ : word
+------------------------------------ Caret
+Γ ⊢c exec ^V a⃗ : F_w Unit
 
 class(c) = row(σ)    σ ⊑ U (A1 -> ... -> An -> C)    Γ ⊢v Vi : Ai   (i ≤ m)
 --------------------------------------------------------------------------- Row      m ≤ n
@@ -3308,7 +3312,7 @@ match([l1: q1, ..., ln: qn], Map({..., li ↦ vi, ...})) = match(q1, v1), ..., m
 3. `base c`: `c` is a base command of `Σ`.
 4. `program c`.
 
-A `^c` or a path resolves to `program`, and a path headed by `~` or `xdg:NAME` is expanded as by (Abbrev). In the rules `v⃗ = ⟦a⃗⟧γ`, with the elements of a spread list in its place, and `text(v⃗)` is their texts. A *word* is a value that the gate `word` admits (§19.9), whose text has no NUL. A base command *admits* `v⃗` if every `vi` is a word, where its gate is `word`, and if no `vi` is `()`, where it is `word?`. The redirect operands are evaluated to text before the head is resolved.
+`resolve(^V, S)` is `program s`, where `s` is the string `⟦V⟧γ`, and an error if `s` is empty; a `~` or `xdg:NAME` path is an `abbrev` already hoisted (§17.2). In the rules `v⃗ = ⟦a⃗⟧γ`, with the elements of a spread list in its place, and `text(v⃗)` is their texts. A *word* is a value that the gate `word` admits (§19.9), whose text has no NUL. A base command *admits* `v⃗` if every `vi` is a word, where its gate is `word`, and if no `vi` is `()`, where it is `word?`. The redirect operands are evaluated to text before the head is resolved.
 
 ```text
 ⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨Builtin(c) | (□ · v1) :: ... :: (□ · vn) :: κ' ; S'⟩                     (Call-row)
@@ -3332,12 +3336,12 @@ A `^c` or a path resolves to `program`, and a path headed by `~` or `xdg:NAME` i
 A program call is one step: no frame of it lies on the stack.
 
 ```text
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                    if resolve = program h                    (Program)
+⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                    if resolve = program s                    (Program)
 ```
 
 where `o` is the first of these that applies, and `S'` is what the world and the trail have become:
 
-1. an error if the grant refuses `h`; the refusal is noted;
+1. an error if the grant refuses `s`; the refusal is noted;
 2. an error with status 127 or 126 if there is no such program or it is no executable file;
 3. an error if some `vi` is no word;
 4. an error from a target of `R` that can't be opened;
@@ -3448,7 +3452,8 @@ A worker stopped by a cancel or a deadline from inside the session ends in an *e
      Si is S with in the pipe from i-1 and out the pipe to i+1, a new scope below S.scope, and trail ↦ [] unless off;
      S1 has S's in, Sn has S's out;  S' is S with their trails added, in the order of the stages
 ⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
-     if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes;
+     if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes
+        (a ^ head that those binds make is none);
      no stage starts, and none of its arguments is computed
 ⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(X, o1, ..., oi)
      if stage i+1 can't be started, for X: those that were started are torn down, to their ends o1 … oi,
@@ -3705,7 +3710,7 @@ The session also binds `TERMINAL`, a record of `Bool`s that say what the termina
 
 ### 23.4 Completion
 
-The full editor completes variables, names in command position, and paths. It reaches inside an open `$[…]` and inside the splice that an open `"…"` ends with. A quoted word completes as a path; a `"…"` that holds a splice is offered nothing. Variables come from live non-private bindings. Command candidates also include installed builtins, handlers, executables on `PATH`, and the working directory's subdirectories, offered with a trailing `/`. Relative paths are read against ral's working directory. A candidate matches by prefix, ignoring case unless the typed text has a capital; candidates that extend the typed text are listed alphabetically, and only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
+The full editor completes variables, names in command position, and paths. It reaches inside an open `$[…]` and inside the splice that an open `"…"` ends with. A quoted word completes as a path; a `"…"` that holds a splice is offered nothing. Variables come from live non-private bindings. Command candidates also include installed builtins, handlers, executables on `PATH`, and the working directory's subdirectories, offered with a trailing `/`. At the head, a path that needs quoting is written after `^`, as `^'./my tools/'`. After `^`, only programs are offered: those on `PATH` and the bundled commands. Relative paths are read against ral's working directory. A candidate matches by prefix, ignoring case unless the typed text has a capital; candidates that extend the typed text are listed alphabetically, and only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
 
 Tab inserts the only candidate, or the longest common start of all when that is longer than what was typed. Otherwise it lists the candidates above the prompt, in columns, one screenful at most, and says how many it left out. It asks no question and does not page, so signals and workers' output are not held up while a line is edited.
 

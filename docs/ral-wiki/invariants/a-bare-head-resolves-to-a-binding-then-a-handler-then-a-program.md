@@ -2,7 +2,7 @@
 
 **A bare command head resolves to its lexical binding, else its handler, else a PATH program; the choice of a binding is lexical and reads no host state.**
 
-`^name` and a path head (`./tool`, `/usr/bin/tool`, `~/tool`) skip the first two tiers and always reach the external.
+A `^` head, which a path head (`./tool`, `/usr/bin/tool`, `~/tool`) is short for, skips the first two tiers and always reaches the program its text names.
 
 ## Why
 
@@ -10,9 +10,9 @@ A script's meaning must not depend on its host. A binding that is legal on one m
 
 ## Where
 
-- `Resolution::of` (`core/src/shell/exec/resolve.rs`) looks the name up in the lexical environment, then the handler stack, and only then builds an external; any other head is an external outright.
+- `Resolution::of` (`core/src/shell/exec/resolve.rs`) looks the name up in the lexical environment, then the handler stack, and only then answers `Resolution::Program`; a `CommandWord::Program` is one outright.
 - The elaborator's `is_bound` lowers a bound head to application of the forced binding, not to a command, so the decision is made before any host state exists (`core/src/elaborator.rs`).
-- Running a binding that holds a value as a program is the type error T0072 `HeadBoundToValue`, whose hint offers `^name`; it never consults `PATH`.
+- Running a binding that holds a value as a program is the type error T0072 `HeadBoundToValue`, whose hint offers `^name`, and `^$name` where the value is text; it never consults `PATH`.
 - Pinned by `session_scope_let_shadows_a_path_command` (`core/tests/integration/api/session.rs`): a plain, a recursive and a destructuring `let` each shadow `cat`.
 
 ## See also

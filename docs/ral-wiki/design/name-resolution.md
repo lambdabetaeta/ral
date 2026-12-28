@@ -1,6 +1,6 @@
 # Name resolution
 
-**A bare head tries bindings, handlers and programs in order; caret and path heads go straight to program lookup.** The rule and where it is enforced are [[invariants/a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program|a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program]].
+**A bare head tries bindings, handlers and programs in order; a `^` head, which a path head is short for, goes straight to program lookup.** The rule and where it is enforced are [[invariants/a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program|a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program]].
 
 ## The three tiers
 
@@ -8,7 +8,7 @@
 - **A handler** comes from the nearest visible frame with a named arm or an eligible catch-all. Within a frame the named arm wins; catch-alls skip names declared as argv builtins. If no frame matches, use the argv builtin if there is one. See [[design/effects-handlers|effects-handlers]] for which frames an arm can see.
 - **A program** is a bundled tool, re-exec'd as a child of ral's own image, or an executable found on `PATH` ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]). Its output becomes a value only at a binding ([[design/capture|capture]]).
 
-`^name` and a path head skip the first two tiers and land on the third, whatever else installs under that spelling ([[design/exec|exec]]).
+A `^` head skips the first two tiers and lands on the third with the text it names, whatever else installs under that spelling ([[design/exec|exec]]).
 
 Control operators and `use` are not a layer of head names: they are grammar, recognised before resolution ([[design/control-operators|control-operators]]).
 

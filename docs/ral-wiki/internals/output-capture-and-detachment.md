@@ -58,7 +58,7 @@ A server holds stdout open for its whole life, so its drain never sees EOF and t
 
 Every mechanism above presupposes a thread the session can still reach. `detach desc program [args]` gives that up and returns a receipt `[pid: Int, desc: String]`; the session never waits for, signals or reaps the survivor, and no registry entry exists ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
 
-- The call is judged like any exec: the program is resolved as `^program` would be, bypassing bindings and handlers, and admitted by the grant stack. Only the last act differs (`Prepared::detach`).
+- The call is judged like any exec: the program is resolved as `^$program` would be, bypassing bindings and handlers, and admitted by the grant stack. Only the last act differs (`Prepared::detach`).
 - `Launch::spawn_detached` double-forks. The intermediate returns the grandchild's pid down a pipe and exits, so no collector ever holds a group id that names the survivor. The grandchild calls `setsid` itself, because a bare double fork leaves its group named by the intermediate's recyclable pid, and its three standard streams are `/dev/null`. No drain exists, so no buffer cap applies.
 - A successful spawn means the grandchild exec'd. A later failure to recover the pid is `Survivor::Unnamed`, which tells the user that a program runs that nothing can stop by pid.
 - A detached process keeps its projection for life. With `Ownership::Surrendered` the wrapper keeps its namespaces, but the parent can neither address the detached process through the warrant nor end it by exiting ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]). In a guest, all survivors join one shared detached cgroup under the same limits as a command.

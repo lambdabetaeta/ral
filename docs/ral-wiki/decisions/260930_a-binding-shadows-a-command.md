@@ -19,7 +19,7 @@ anchors: [is_bound, HeadBoundToValue]
 
 - **No refusal.** Every binder behaves as nested `let`s and lambda parameters always did; the checker, the runtime's resolution and the elaborator's `is_bound` all take a binding before a command.
 - **`^name` is the escape**, bypassing bindings and the handler stack ([[design/exec|exec]]).
-- **Running a binding of data as a program is T0072** (`HeadBoundToValue`), for a bare head, `$name args` and `!$name` alike, so the user is told of the binding rather than of an operator they never wrote. Its hint names `$name` as the value and offers `^name`; it never consults `PATH` to say whether a command exists.
+- **Running a binding of data as a program is T0072** (`HeadBoundToValue`), for a bare head, `$name args` and `!$name` alike, so the user is told of the binding rather than of an operator they never wrote. Its hint names `$name` as the value and offers `^name`, and `^$name` where the value is text; it never consults `PATH` to say whether a command exists.
 
 ## Rejected
 
