@@ -33,7 +33,7 @@ fn capture(
     })
 }
 
-fn run(projection: &SandboxProjection, cwd: &Path, line: &str) -> Output {
+pub(super) fn run(projection: &SandboxProjection, cwd: &Path, line: &str) -> Output {
     capture(
         confined(projection, cwd, line)
             .expect("confine the matrix probe")
