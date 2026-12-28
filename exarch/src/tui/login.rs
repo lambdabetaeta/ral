@@ -620,8 +620,8 @@ mod tests {
 
         let admitted = identity::Account::login(Login::Codex, "tui-login", "person@example.test");
         let label = identity::label(&admitted, &[]);
-        let mut host = testkit::host(testkit::trunk(false));
-        let (mut app, _served) = app_for_host(&mut host);
+        let host = testkit::host(testkit::trunk(false));
+        let (mut app, _served) = app_for_host(&host);
         let run = host.run_dir();
         let before = run.read(RECORD).unwrap();
         app.prompt_state.set_prompt("/login");

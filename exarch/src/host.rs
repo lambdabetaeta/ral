@@ -1,4 +1,4 @@
-//! The fleet's owner: launch the human's children, carry their signals, and join them.
+//! The fleet's owner: launch the human's children, carry the process's signals, and join them.
 
 use crate::agent::fleet::Fleet;
 use crate::agent::recover::{self as owners, Assembled, PreparedRun};
@@ -10,7 +10,7 @@ pub use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::agent_directory::AgentDirectory;
 #[cfg(any(test, feature = "test-util"))]
 use crate::bus::AgentAddress;
-use crate::bus::{BusReceiver, FleetBus, Run};
+use crate::bus::Run;
 use crate::provider::Provider;
 #[cfg(any(test, feature = "test-util"))]
 use crate::provider::ProviderSource;
@@ -28,7 +28,6 @@ use std::{collections::BTreeMap, io, sync::Arc};
 
 /// Owns a fleet and joins the human's children.
 pub struct Host {
-    bus: FleetBus,
     signals: Option<AmbientForward>,
     fleet: Arc<Fleet>,
     resumed: BTreeMap<AgentId, Resumed>,
@@ -69,10 +68,8 @@ impl Host {
 
     #[cfg(test)]
     pub(crate) fn claim(fleet: Arc<Fleet>) -> Self {
-        let bus = fleet.take_feed().expect("an unclaimed feed");
         let signals = crate::signals::face(&fleet.log);
         Self {
-            bus,
             signals: Some(signals),
             fleet,
             resumed: BTreeMap::new(),
@@ -98,10 +95,6 @@ impl Host {
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn provider_source(&self) -> &Arc<ProviderSource> {
         &self.fleet.launch.policy.provider_source
-    }
-
-    pub(crate) fn feed(&self) -> &BusReceiver {
-        self.bus.rx()
     }
 
     pub(crate) fn directory(&self) -> AgentDirectory {
@@ -141,12 +134,6 @@ impl Host {
         move || run.before_sync(|| Err(io::Error::other("the disk is full")))
     }
 
-    /// The feed itself, for a test whose hub follows it on a thread of its own.
-    #[cfg(test)]
-    pub(crate) fn take_feed(&mut self) -> FleetBus {
-        std::mem::replace(&mut self.bus, FleetBus::session().1)
-    }
-
     fn finish(&mut self) -> Vec<String> {
         self.fleet.log.exit_run(RootCause::Cancelled);
         drop(self.signals.take());
@@ -164,7 +151,6 @@ impl Drop for Host {
 struct Launch {
     assembled: Assembled,
     signals: AmbientForward,
-    bus: FleetBus,
     resumed: BTreeMap<AgentId, Resumed>,
     /// The submissions the run records.
     staged: Vec<(AgentId, PostId)>,
@@ -242,10 +228,10 @@ impl Launch {
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
         let (stop, sandbox, brief) = (cfg.stop.clone(), cfg.sandbox.clone(), brief(&cfg));
+        let usage = tree.usage;
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
-            prepared.publisher().add_usage(tree.usage);
             let (sandbox, brief) = (sandbox.as_ref(), brief.as_ref());
             let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox, brief)?;
             check_stop(stop.as_ref())?;
@@ -258,7 +244,9 @@ impl Launch {
             .commit()
             .map_err(|error| unwritten(error, before))?;
         crate::crash::hit(crate::crash::Point::ResumeSynced);
-        Ok(Self::assemble(prepared, recovered, seeds))
+        let launch = Self::assemble(prepared, recovered, seeds);
+        launch.assembled.fleet().log.live().add_usage(usage);
+        Ok(launch)
     }
 
     /// Start a run over the written log, and assemble its owners.
@@ -267,15 +255,14 @@ impl Launch {
         Recovered { log, contexts }: Recovered,
         staged: Vec<(AgentId, PostId)>,
     ) -> Self {
-        let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
+        let run = Run::new(log, prepared.root_scope());
         // Faced before any owner exists. A shutdown already raised is replayed.
         let signals = crate::signals::face(&run);
         let resumed = prepared.resumed();
-        let (assembled, bus) = prepared.assemble(run, contexts);
+        let assembled = prepared.assemble(run, contexts);
         Self {
             assembled,
             signals,
-            bus,
             resumed,
             staged,
         }
@@ -286,7 +273,6 @@ impl Launch {
         let Self {
             mut assembled,
             signals,
-            bus,
             resumed,
             mut staged,
         } = self;
@@ -298,15 +284,12 @@ impl Launch {
             .restore_timers()
             .map_err(|error| failed(&mut assembled, error))?;
         check_stop(Some(fleet.log.scope())).map_err(|error| failed(&mut assembled, error))?;
-        // A frontend reads the log from its file, so nothing before the births need stay queued.
-        drop(bus.rx().drain_pending());
         assembled
             .activate()
             .map_err(|error| failed(&mut assembled, error.into()))?;
         staged.sort_unstable();
         Ok((
             Host {
-                bus,
                 signals: Some(signals),
                 fleet,
                 resumed,

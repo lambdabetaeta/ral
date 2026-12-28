@@ -1,11 +1,9 @@
 //! A frontend's whole reach into a host's agents.
 
 pub(crate) use crate::bus::{ActionId, Declined, UserAction, WORKER_PANIC_PREFIX};
-pub use crate::bus::{
-    BusReceiver, Command, ContextRead, ContextRewrite, LogCursors, Signal, Sink, Vitals,
-};
+pub use crate::bus::{Command, ContextRead, ContextRewrite, LogCursors, Vitals};
 #[cfg(test)]
-pub(crate) use crate::bus::{Emitter, LiveStates, channel, commits};
+pub(crate) use crate::bus::{Emitter, LiveStates, commits};
 pub(crate) use crate::bus::{LiveUpdate, SentStates, TextUpdate};
 
 use crate::bus::{Live, Run, Visit};

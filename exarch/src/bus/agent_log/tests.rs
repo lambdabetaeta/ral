@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::emitter::rows_of;
-use crate::bus::{FleetBus, Run, commits};
+use crate::bus::{Run, commits};
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, Tuning};
@@ -55,7 +55,6 @@ fn starting(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
     let (run, birth) = Run::start(
         dir,
         &scope,
-        FleetBus::session().0,
         Decision::Start {
             started: started.clone(),
             tools: true,
@@ -127,11 +126,7 @@ fn recover_with(
     let recovery = plan(tree, admitted, options, &outcomes, None, None).unwrap();
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
-    let run = Run::new(
-        recovered.log,
-        &SessionScope::default(),
-        FleetBus::session().0,
-    );
+    let run = Run::new(recovered.log, &SessionScope::default());
     (run, recovered.contexts, seeds)
 }
 

@@ -360,7 +360,7 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
         let run = &parent.fleet.log;
         run.exit_root(parent.id(), Cause::Cancelled);
         let owner = attend_test(child).unwrap();
-        let (reason, failures) = until_died(&run, id);
+        let (reason, failures) = until_died(run, id);
         assert_eq!((reason, failures), (Cause::Cancelled, vec![]));
         release.send(()).unwrap();
         assert_eq!(owner.join(), [] as [String; 0]);

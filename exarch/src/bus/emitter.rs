@@ -14,7 +14,6 @@ use ral_core::process::{ScopeNode, SessionScope};
 use std::{io, sync::Arc};
 #[cfg(test)]
 use {
-    super::publisher::FleetBus,
     crate::record::{Decision, ModelSelection, Started},
     ral_core::own::{OwnDir, TestDir},
 };
@@ -199,13 +198,7 @@ impl Emitter {
             machine: false,
             system: String::new(),
         };
-        let (run, _) = Run::start(
-            &dir,
-            &SessionScope::default(),
-            FleetBus::session().0,
-            starting,
-        )
-        .expect("a start line");
+        let (run, _) = Run::start(&dir, &SessionScope::default(), starting).expect("a start line");
         (dir, run.emitter(AgentId::new(0)))
     }
 

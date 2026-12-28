@@ -382,13 +382,13 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 - [[map/exarch|exarch]] — `Product` holds the app settings, and `folders` manages shared folders. The entry point selects the frontend and model, composes policy and opens a run through `Host`.
 - [[map/exarch/agent|exarch/agent]] — Every exarch agent attends on its own joined thread; these files hold the owner, address, mailbox, children, engine, fleet and host.
-- [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through the agent directory and observes the host's feed; these files are the bus, the record and the headless frontend.
+- [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through the agent directory and reads the log and `Live`; these files are the bus, the record and the headless frontend.
 - [[map/exarch/tools|exarch/tools]] — `agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.
 - [[map/exarch/shell-eval|exarch/shell-eval]] — `run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.
 - [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.
 - [[map/exarch/policy|exarch/policy]] — exarch's sandbox is ral's grant: `policy.rs` composes ceiling, restricts, deny and self layers into a `GrantStack`, and `policy/profile.rs` declares the built-in profiles.
 - [[map/exarch/provider|exarch/provider]] — `provider.rs` is the LLM facade over genai; this page maps identity, credentials, provider sources, catalogs, streaming, retry and usage modules.
-- [[map/exarch/tui|exarch/tui]] — The TUI draws the run feed on one UI thread using one `Scrollback` per agent.
+- [[map/exarch/tui|exarch/tui]] — The TUI draws what its window hears on one UI thread using one `Scrollback` per agent.
 - [[map/exarch/cards|exarch/cards]] — A card is a closed set of marks decoded once and drawn by one interpreter; the page names the decoder, encoder, renderer and block files.
 
 ### Desktop, synod and the VM stack

@@ -88,12 +88,8 @@ fn recover(
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes, None, None).unwrap();
     let recovered = recovery.commit().unwrap();
-    let run = crate::bus::Run::new(
-        recovered.log,
-        prepared.root_scope(),
-        prepared.publisher().clone(),
-    );
-    (outcomes, prepared.assemble(run, recovered.contexts).0)
+    let run = crate::bus::Run::new(recovered.log, prepared.root_scope());
+    (outcomes, prepared.assemble(run, recovered.contexts))
 }
 
 fn openrouter(model: &str) -> ModelSelection {

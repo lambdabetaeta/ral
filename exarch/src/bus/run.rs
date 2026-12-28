@@ -2,14 +2,12 @@
 
 #[cfg(test)]
 use super::emitter::Emitter;
-use super::live::Live;
 #[cfg(test)]
 use super::live::Vitals;
+use super::live::{Live, LogCursors};
 use super::live_agent::{LiveAgent, View};
 use super::mailbox::{AgentAddress, AgentIdentity, PostDetail};
 use super::name::NameEntry;
-use super::publisher::Publisher;
-use super::signal::LogCursors;
 use crate::app::now_unix_ms;
 use crate::failure::{RecordingFailure, RecordingStage};
 #[cfg(test)]
@@ -39,7 +37,7 @@ pub(crate) struct Run {
     changed: Condvar,
     /// First cause wins; latching cancels the root scope. A leaf lock.
     failure: FirstFailure<Arc<Failure>>,
-    publisher: Arc<Publisher>,
+    live: Live,
     /// Cancelled, the run has ended; every home is below it.
     root: SessionScope,
     /// The log's directory, readable without the lock.
@@ -121,22 +119,6 @@ impl State {
             written: self.log.written(),
             certified: self.certified,
         }
-    }
-
-    fn publish(&self, publisher: &Publisher, commits: &[Commit]) {
-        for slice in commits {
-            publisher.add_usage(slice.usage());
-        }
-        let attached = commits.iter().filter(|slice| {
-            self.live_agents
-                .get(&slice.agent())
-                .is_some_and(|live| live.attached)
-        });
-        if let Some(published) = NonEmpty::collect(attached.cloned()) {
-            publisher.commit(published);
-        }
-        publisher.live().advance(commits, self.reach());
-        publisher.log(self.reach());
     }
 }
 
@@ -289,7 +271,7 @@ impl Guard<'_> {
     }
 
     /// Append, forget the posts that left the mail, keep `arrival` under the
-    /// post it became, and publish the slices.
+    /// post it became, and give `Live` the slices.
     pub(super) fn append(
         &mut self,
         line: Line,
@@ -347,7 +329,7 @@ impl Guard<'_> {
                 {
                     let _ = live.extras.insert(PostId::of(commit), extra);
                 }
-                state.publish(&run.publisher, &appended.commits);
+                run.live.advance(&appended.commits, state.reach());
                 #[cfg(test)]
                 self.note(appended.number);
                 Ok(appended)
@@ -382,7 +364,7 @@ impl Guard<'_> {
         });
         let said = RunUpdate {
             line,
-            usage: self.run.publisher.usage(),
+            usage: self.run.live.look(|state| state.usage),
             agents: agents.collect(),
         };
         self.said.get_or_insert_default().push(said);
@@ -502,10 +484,11 @@ impl Run {
 
 impl Run {
     /// A run over `log`, whose lines so far are durable.
-    pub(crate) fn new(log: Log, scope: &SessionScope, publisher: Arc<Publisher>) -> Arc<Self> {
+    pub(crate) fn new(log: Log, scope: &SessionScope) -> Arc<Self> {
         let certified = log.written();
         let dir = log.dir().clone();
-        publisher.live().begin(certified);
+        let live = Live::default();
+        live.begin(certified);
         let run = Self {
             state: Mutex::new(State {
                 log,
@@ -523,7 +506,7 @@ impl Run {
             }),
             changed: Condvar::new(),
             failure: FirstFailure::default(),
-            publisher,
+            live,
             root: scope.clone(),
             dir,
             #[cfg(test)]
@@ -542,7 +525,6 @@ impl Run {
     pub(crate) fn start(
         dir: &OwnDir,
         scope: &SessionScope,
-        publisher: Arc<Publisher>,
         starting: Decision,
     ) -> Result<(Arc<Self>, Commit), Unavailable> {
         let mut draft = Draft::starting(dir, now_unix_ms());
@@ -557,7 +539,7 @@ impl Run {
                 &error,
             )))
         })?;
-        let run = Self::new(recovered.log, scope, publisher);
+        let run = Self::new(recovered.log, scope);
         let commit = commits.pop().expect("a start line has one slice");
         run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
@@ -673,8 +655,7 @@ impl Run {
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
-        self.publisher.live().advance(&[], guard.reach());
-        self.publisher.log(guard.reach());
+        self.live.advance(&[], guard.reach());
         drop(guard);
         Ok(())
     }
@@ -797,11 +778,7 @@ impl Run {
     }
 
     pub(crate) fn live(&self) -> &Live {
-        self.publisher.live()
-    }
-
-    pub(crate) fn publisher(&self) -> &Arc<Publisher> {
-        &self.publisher
+        &self.live
     }
 
     /// The address of the live agent `id`.
@@ -871,7 +848,7 @@ impl Run {
         if live.attached || birth > guard.certified.commit {
             return Err(Unavailable::Ended);
         }
-        self.publisher.born(agent, live.who.parent_id());
+        self.live.born(agent, live.who.parent_id().is_none());
         guard.live_agent_mut(agent)?.attached = true;
         drop(guard);
         Ok(())
@@ -881,7 +858,7 @@ impl Run {
         if let Ok(guard) = self.lock()
             && guard.live_agent(agent).is_ok_and(|live| live.attached)
         {
-            self.publisher.transient(agent, event);
+            self.live.hear(agent, event);
         }
     }
 

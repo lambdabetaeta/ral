@@ -123,7 +123,7 @@ pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
     (open(&served), served)
 }
 
-pub(in crate::tui) fn app_for_host(host: &mut Host) -> (App, Served) {
+pub(in crate::tui) fn app_for_host(host: &Host) -> (App, Served) {
     let resumed = host.resumed().clone();
     let served = serve(host.directory(), resumed);
     (open(&served), served)
@@ -229,8 +229,8 @@ fn recording_failure_with_independent_root(poison: bool) {
     let root = trunk(false);
     let id = root.id();
     let recorder = root.emitter().clone();
-    let mut host = host(root);
-    let (mut app, _served) = app_for_host(&mut host);
+    let host = host(root);
+    let (mut app, _served) = app_for_host(&host);
     host.fleet()
         .log
         .address(id)
@@ -308,8 +308,8 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     let reply = Script::new().then(Reply::tool_calls(vec![reply]));
     set_provider(&mut child, scripted("test-model", reply));
     testkit::launch_child(&mut parent, child, None);
-    let mut host = testkit::host(parent);
-    let (mut app, _served) = app_for_host(&mut host);
+    let host = testkit::host(parent);
+    let (mut app, _served) = app_for_host(&host);
     let rested = || {
         let inspected = handle.inspect(|view| {
             let (line, status) = view.status_at()?;

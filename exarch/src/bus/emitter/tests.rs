@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::testkit;
-use crate::bus::{FleetBus, Run, run_commits};
+use crate::bus::{Run, run_commits};
 use crate::failure::RecordingFailure;
 use crate::provider::ModelSelection;
 use crate::record::context::Context;
@@ -22,20 +22,18 @@ fn head(name: &str) -> Started {
     }
 }
 
-/// A started run, its session scope and its feed.
-pub(in crate::bus) fn started(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>) {
-    let (dir, scope, feed, run, _) = start(name);
-    (dir, scope, feed, run)
+/// A started run and its session scope.
+pub(in crate::bus) fn started(name: &str) -> (TestDir, SessionScope, Arc<Run>) {
+    let (dir, scope, run, _) = start(name);
+    (dir, scope, run)
 }
 
-fn start(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>, Commit) {
+fn start(name: &str) -> (TestDir, SessionScope, Arc<Run>, Commit) {
     let dir = OwnDir::for_test(name).unwrap();
     let scope = SessionScope::default();
-    let (publisher, feed) = FleetBus::session();
     let (run, commit) = Run::start(
         &dir,
         &scope,
-        publisher,
         Decision::Start {
             started: head("root"),
             tools: true,
@@ -46,7 +44,7 @@ fn start(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>, Commit) {
         },
     )
     .unwrap();
-    (dir, scope, feed, run, commit)
+    (dir, scope, run, commit)
 }
 
 /// How often `agent` was written beside the log, if at all.
@@ -78,7 +76,7 @@ pub(in crate::bus) fn helper(run: &Run) -> (AgentId, Commit) {
 
 #[test]
 fn attachment_is_ordered_with_its_cursor_and_certificate() {
-    let (_dir, scope, _feed, run, first) = start("attachment");
+    let (_dir, scope, run, first) = start("attachment");
     let root = run.emitter(ROOT);
     let home = scope.child();
     let (child, born) = helper(&run);
@@ -106,7 +104,7 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
 
 #[test]
 fn a_line_is_written_once_with_ordered_participants() {
-    let (_dir, scope, _feed, run, _) = start("publication");
+    let (_dir, scope, run, _) = start("publication");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -144,7 +142,7 @@ fn a_line_is_written_once_with_ordered_participants() {
 
 #[test]
 fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree() {
-    let (dir, scope, _feed, run, head) = start("refusal");
+    let (dir, scope, run, head) = start("refusal");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -176,7 +174,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
 
 #[test]
 fn a_transcript_needs_its_owners_context_before_writing() {
-    let (dir, _scope, _feed, run, _) = start("context-witness");
+    let (dir, _scope, run, _) = start("context-witness");
     let root = run.emitter(ROOT);
     let mut context =
         Context::born(ROOT, (*dir).clone(), [], None, None).expect("no row to refuse");
@@ -203,16 +201,15 @@ fn a_transcript_needs_its_owners_context_before_writing() {
 
 #[test]
 fn reopening_uses_the_scanned_handles_and_cursor() {
-    let (dir, scope, _feed, run, _) = start("reopen");
+    let (dir, scope, run, _) = start("reopen");
     let (child, _) = helper(&run);
     let later = run.emitter(child).emit(Forensic::Cancelled).unwrap();
-    let publisher = Arc::clone(run.publisher());
     drop(run);
     let tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let cursor = tree.replay.written();
     let draft = Draft::new(tree.replay, 0);
     let log = draft.install(tree.file).log;
-    let run = Run::new(log, &scope, publisher);
+    let run = Run::new(log, &scope);
     run.certify(cursor.commit).unwrap();
     let next = run
         .emitter(ROOT)
@@ -225,7 +222,7 @@ fn reopening_uses_the_scanned_handles_and_cursor() {
 
 #[test]
 fn a_close_detaches_but_its_line_still_certifies() {
-    let (_dir, scope, _feed, run, _) = start("detach-at-close");
+    let (_dir, scope, run, _) = start("detach-at-close");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -250,7 +247,7 @@ fn a_close_detaches_but_its_line_still_certifies() {
 
 #[test]
 fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary() {
-    let (_dir, _scope, _feed, run, _) = start("flush-append");
+    let (_dir, _scope, run, _) = start("flush-append");
     let root = run.emitter(ROOT);
     let first = root
         .emit(Forensic::Cancelled)
@@ -291,7 +288,7 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
 
 #[test]
 fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
-    let (_dir, scope, _feed, run, head) = start("failed-flush");
+    let (_dir, scope, run, head) = start("failed-flush");
     let root = run.emitter(ROOT);
     root.before_sync(|| Err(io::Error::other("injected sync failure")));
     let dirty = root.emit(Forensic::Cancelled).unwrap();
@@ -311,7 +308,7 @@ fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
 
 #[test]
 fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
-    let (dir, scope, _feed, run, head) = start("partial-append");
+    let (dir, scope, run, head) = start("partial-append");
     let root = run.emitter(ROOT);
     let notified = run.notifications();
     root.fail_after(3);
@@ -335,7 +332,7 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
 
 #[test]
 fn an_unattached_line_is_announced_and_its_certification_after_it() {
-    let (_dir, _scope, _feed, run) = started("bus-reach");
+    let (_dir, _scope, run) = started("bus-reach");
     let starting = run.written().unwrap();
     let note = Forensic::SystemNote { text: "n".into() };
     let line = run.emitter(ROOT).emit(note).unwrap().locus().seq().commit();

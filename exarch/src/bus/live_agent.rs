@@ -27,7 +27,7 @@ pub(super) struct LiveAgent {
     /// Helpers whose threads have ended.
     pub(super) joins: VecDeque<AgentId>,
     pub(super) who: Arc<AgentIdentity>,
-    /// The feed has its birth, and takes its lines.
+    /// Its birth is told.
     pub(super) attached: bool,
     /// The exchange of an input in hand.
     pub(super) exchange: Option<ScopeNode>,

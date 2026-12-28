@@ -678,7 +678,7 @@ mod tests {
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
         AgentId, AgentState, Cause, Commit, Control, Cursor, Forensic, JobId, Post, Record,
-        SeedKind, Sender, Status, Transcript, Transient, Voice,
+        SeedKind, Sender, Status, Transcript, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;

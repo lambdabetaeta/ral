@@ -1,5 +1,4 @@
 use super::*;
-use crate::bus::Publisher;
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
@@ -475,7 +474,6 @@ struct Live {
     dir: TestDir,
     run: Arc<Run>,
     logs: BTreeMap<AgentId, AgentLog>,
-    publisher: Arc<Publisher>,
     lines: u64,
     /// Published rows after the start line.
     rows: Vec<(AgentId, Locus)>,
@@ -515,12 +513,10 @@ fn posted(sender: LocalSender) -> LocalControl {
 impl Live {
     fn start() -> Self {
         let dir = fixture_dir("scan-parity-every-variant");
-        let publisher = FleetBus::session().0;
         let started = started_as("main");
         let (run, birth) = Run::start(
             &dir,
             &SessionScope::default(),
-            Arc::clone(&publisher),
             Decision::Start {
                 started: started.clone(),
                 tools: true,
@@ -536,7 +532,6 @@ impl Live {
             logs: BTreeMap::from([(root.id(), root)]),
             dir,
             run,
-            publisher,
             lines: 0,
             rows: Vec::new(),
         };
@@ -586,7 +581,7 @@ impl Live {
         }
         assert_eq!(
             format!("{:?}", tree.usage),
-            format!("{:?}", self.publisher.usage()),
+            format!("{:?}", self.run.live().look(|state| state.usage)),
             "usage after line {}",
             self.lines
         );

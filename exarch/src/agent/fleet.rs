@@ -5,7 +5,7 @@ use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::nursery::{ChildThread, Nursery};
-use crate::bus::{AgentAddress, AgentIdentity, FleetBus, Publisher, ReportsTo, Run};
+use crate::bus::{AgentAddress, AgentIdentity, ReportsTo, Run};
 use crate::record::AgentId;
 use ral_core::carrier::WaitError;
 use ral_core::own::OwnDir;
@@ -112,34 +112,26 @@ impl Launch {
 pub(crate) struct PreparedFleet {
     pub(crate) launch: Launch,
     pub(super) scope: SessionScope,
-    pub(super) publisher: Arc<Publisher>,
-    feed: FleetBus,
 }
 
 impl PreparedFleet {
     pub(super) fn new(launch: Launch) -> Self {
-        let (publisher, feed) = FleetBus::session();
         Self {
             launch,
             scope: SessionScope::default(),
-            publisher,
-            feed,
         }
     }
 
-    pub(super) fn install(self, log: Arc<Run>) -> (Arc<Fleet>, FleetBus) {
-        let fleet = Arc::new(Fleet {
+    pub(super) fn install(self, log: Arc<Run>) -> Arc<Fleet> {
+        Arc::new(Fleet {
             launch: self.launch,
             log,
             human: Mutex::default(),
             #[cfg(test)]
-            feed: Mutex::default(),
-            #[cfg(test)]
             panic_on_run: Mutex::default(),
             #[cfg(test)]
             fixture: OnceLock::new(),
-        });
-        (fleet, self.feed)
+        })
     }
 }
 
@@ -147,9 +139,6 @@ pub(crate) struct Fleet {
     pub(crate) launch: Launch,
     pub(crate) log: Arc<Run>,
     pub(crate) human: Mutex<Nursery>,
-    /// The feed of a fleet no host assembled.
-    #[cfg(test)]
-    pub(super) feed: Mutex<Option<FleetBus>>,
     #[cfg(test)]
     pub(super) panic_on_run: Mutex<Vec<AgentId>>,
     #[cfg(test)]
@@ -183,7 +172,6 @@ impl Fleet {
         let (log, _) = Run::start(
             prepared.launch.run_dir(),
             &prepared.scope,
-            prepared.publisher.clone(),
             Decision::Start {
                 started: Started {
                     name: name.clone(),
@@ -199,8 +187,7 @@ impl Fleet {
             },
         )
         .expect("fixture start line");
-        let (fleet, feed) = prepared.install(log);
-        *fleet.feed.lock_ignore_poison() = Some(feed);
+        let fleet = prepared.install(log);
         let who = fleet
             .launch
             .root(root_id, name.as_str().into(), fleet.log.scope());
@@ -208,11 +195,6 @@ impl Fleet {
         mailbox.emitter().attach().expect("fixture root attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());
         fleet
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_feed(&self) -> Option<FleetBus> {
-        self.feed.lock_ignore_poison().take()
     }
 
     pub(crate) fn adopt(&self, address: AgentAddress, thread: ChildThread) {

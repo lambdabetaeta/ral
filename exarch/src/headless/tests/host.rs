@@ -183,10 +183,7 @@ fn verdict_after_fault(
     let seed = stage(&root, "please work");
     let address = root.address().clone();
     let text = "earlier channel fault".into();
-    root.fleet
-        .log
-        .publisher()
-        .transient(id, Transient::Fault { text });
+    root.fleet.log.live().hear(id, Transient::Fault { text });
     let host = testkit::host(root);
     let watchdog = watch(address.clone());
     let outside = std::thread::spawn(move || interfere(address));

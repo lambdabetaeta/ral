@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 115e5ed78
-generated_at_date: 2026-12-27
+generated_at_commit: 8b079fdef
+generated_at_date: 2026-12-28
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/main_loop.rs, exarch/src/agent/main_loop/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/exchange.rs, exarch/src/agent/exchange/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/folder_host.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/live_agent.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
 
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 
 The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
-- `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether the feed has it, its `offered_posts` and `PostDetail`s, and `View`, a borrow of one agent's node, folds and live state.
+- `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether its birth is told, its `offered_posts` and `PostDetail`s, and `View`, a borrow of one agent's node, folds and live state.
 - `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail`, `Command` and `Refused`; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
@@ -50,7 +50,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/engine.rs`: `Engine` (`Identity`, `Socket { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address. `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
 - `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says for which `ShellLocation` a resume needs it; `LocalFactory`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a socket factory. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
 - `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch, the `Run` and the root nursery), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`; `AGENT_IDLE` (five hours).
-- `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists and take the feed by value; `Host::end` ends the fleet ([[map/exarch|exarch]]).
+- `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists; `Host::end` ends the fleet ([[map/exarch|exarch]]).
 - `agent/testkit.rs` and `agent/address_tests.rs`: shared agent fixtures and address tests.
 
 ## Schedules

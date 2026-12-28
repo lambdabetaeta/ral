@@ -74,7 +74,7 @@ impl PendingAgent {
         self.agent.body.schedules.restore(&address)
     }
 
-    /// Show the agent to the feed, and name its engine in the log, before any owner starts.
+    /// Tell of the agent's birth, and name its engine in the log, before any owner starts.
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
         self.agent.emitter().attach()?;
         self.agent.note_engine(&self.engine)
@@ -148,20 +148,21 @@ fn live(mut agent: Agent) -> Vec<String> {
 fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let address = agent.address().clone();
     let writer = agent.emitter().clone();
-    let publisher = Arc::clone(address.run().publisher());
+    let run = Arc::clone(address.run());
     let mut failures = agent.end(reason.clone());
     if let Some(fault) = writer.fault() {
         reason = fault.cause().clone();
         if !matches!(reason, Cause::Ended | Cause::Cancelled) {
             let text = fault.to_string();
-            publisher.transient(address.id(), Transient::Fault { text: text.clone() });
+            run.live()
+                .hear(address.id(), Transient::Fault { text: text.clone() });
             if !failures.contains(&text) {
                 failures.push(text);
             }
         }
     }
     drop(agent);
-    publisher.transient(
+    run.live().hear(
         address.id(),
         Transient::Died {
             reason,

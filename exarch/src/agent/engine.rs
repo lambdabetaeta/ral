@@ -64,9 +64,9 @@ impl Engine {
         self.transport()
             .set_deferred_sink(deferred_sink(address, generation));
         if let Self::Socket { transport, .. } = self {
-            let (id, publisher) = (address.id(), Arc::clone(address.run().publisher()));
+            let (id, run) = (address.id(), Arc::clone(address.run()));
             transport.watch_silence(move |silent| {
-                publisher.transient(id, Transient::ShellSilent(silent));
+                run.live().hear(id, Transient::ShellSilent(silent));
             });
         }
     }

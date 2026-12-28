@@ -1,7 +1,6 @@
 //! How far the run is, and what its agents do that no line says. It is a state and not a
 //! history: a reader that falls behind sees only the latest.
 
-use super::signal::LogCursors;
 use crate::app::now_unix_ms;
 use crate::provider::Usage;
 use crate::record::{AgentId, AgentState, Cause, Commit, Cursor, Transient};
@@ -11,7 +10,15 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
-/// Written where the run publishes, not always under its lock. A leaf: no writer locks under it.
+/// How far the run log is written, and how far certified. Of one run's, the later
+/// is the greater.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LogCursors {
+    pub written: Cursor,
+    pub certified: Cursor,
+}
+
+/// Written by the run, not always under its lock. A leaf: no writer locks under it.
 #[derive(Default)]
 pub(crate) struct Live {
     state: Mutex<State>,
@@ -46,7 +53,7 @@ impl Live {
         self.change(|state| state.agents.born(agent, root, now_unix_ms()));
     }
 
-    pub(super) fn hear(&self, agent: AgentId, transient: Transient) {
+    pub(crate) fn hear(&self, agent: AgentId, transient: Transient) {
         self.change(|state| state.agents.hear(agent, transient, now_unix_ms()));
     }
 
@@ -55,13 +62,14 @@ impl Live {
     pub(super) fn advance(&self, commits: &[Commit], reach: LogCursors) {
         self.change(|state| {
             for commit in commits {
+                state.usage += commit.usage();
                 state.agents.record(commit);
             }
             state.reach = reach;
         });
     }
 
-    pub(super) fn add_usage(&self, usage: Usage) {
+    pub(crate) fn add_usage(&self, usage: Usage) {
         self.change(|state| state.usage += usage);
     }
 
@@ -215,7 +223,6 @@ impl LiveStates {
                 live.death = Some((reason, failures));
             }
             Transient::Fault { text } => self.touch(agent, now).vitals.fault = Some(text),
-            Transient::Elided { .. } => {}
         }
     }
 

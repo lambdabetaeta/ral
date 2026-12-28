@@ -37,8 +37,8 @@ fn died(event: &WindowEvent, agent: AgentId) -> bool {
 
 #[test]
 fn quit_asks_the_run_to_end_for_its_host_to_join() {
-    let mut host = testkit::host(testkit::trunk(false));
-    let (mut app, _served) = app_for_host(&mut host);
+    let host = testkit::host(testkit::trunk(false));
+    let (mut app, _served) = app_for_host(&host);
 
     assert_eq!(submit(&mut app, "/quit"), Some(Handoff::Quit));
     hear_until(&mut app, |_, event| matches!(event, WindowEvent::Ended));
@@ -47,8 +47,8 @@ fn quit_asks_the_run_to_end_for_its_host_to_join() {
 
 #[test]
 fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_dies() {
-    let mut host = testkit::host(testkit::trunk(false));
-    let (mut app, _served) = app_for_host(&mut host);
+    let host = testkit::host(testkit::trunk(false));
+    let (mut app, _served) = app_for_host(&host);
     let first = app.tabs.focused();
     submit(&mut app, "/new second");
     let named = |app: &App, name: &str| app.tabs.by_name(name, |id| app.window.lives(id));
@@ -101,7 +101,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     let provider = scripted("test-model", Script::new());
     let lock = crate::app::RunLock::try_acquire(&run).unwrap();
     let scratch = Arc::new(crate::app::Scratch::start(crate::app::EXARCH, &run, lock).unwrap());
-    let (mut host, _) = Host::start(
+    let (host, _) = Host::start(
         config(),
         "system".into(),
         LaunchEngine::for_test(scratch.clone()),
@@ -121,7 +121,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
             },
         )))
         .unwrap();
-    let (mut app, served) = app_for_host(&mut host);
+    let (mut app, served) = app_for_host(&host);
     until(&mut app, |app| {
         app.tabs
             .by_name("second", |id| app.window.lives(id))
@@ -141,7 +141,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
-    let (mut host, staged) = Host::resume(
+    let (host, staged) = Host::resume(
         config(),
         "system".into(),
         LaunchEngine::for_test(scratch),
@@ -158,7 +158,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     let [first, second] = *host.children().as_slice() else {
         panic!("both recorded roots resume")
     };
-    let (mut app, _served) = app_for_host(&mut host);
+    let (mut app, _served) = app_for_host(&host);
     for root in [first, second] {
         let shown = text(&mut app, root);
         assert!(shown.contains("resumed: 0 turns"), "{shown}");
@@ -187,8 +187,8 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
 
     let trunk = testkit::trunk(false);
     let recorder = trunk.emitter().clone();
-    let mut host = testkit::host(trunk);
-    let (mut app, _served) = app_for_host(&mut host);
+    let host = testkit::host(trunk);
+    let (mut app, _served) = app_for_host(&host);
     let root = app.tabs.focused();
     assert!(app.copy_line().is_ok(), "an idle root is copyable at once");
     submit(&mut app, "/context");
@@ -298,11 +298,11 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     );
     let helper = prepared.address().clone();
     testkit::launch_child(&mut parent, prepared, None);
-    let mut host = testkit::host(parent);
+    let host = testkit::host(parent);
     ready
         .recv_timeout(WAIT)
         .expect("helper entered its real dispatch");
-    let (mut app, _served) = app_for_host(&mut host);
+    let (mut app, _served) = app_for_host(&host);
     let root = app.tabs.focused();
     submit(&mut app, "please help");
     // The answer is recorded and its unfinished text retired.

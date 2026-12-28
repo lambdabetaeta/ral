@@ -156,7 +156,6 @@ fn an_unnamed_human_child_skips_a_live_helpers_name() {
 #[test]
 fn end_preserves_join_failures() {
     let fleet = Fleet::for_test();
-    let bus = fleet.take_feed().expect("the unclaimed feed");
     let (release, gate) = mpsc::channel();
     let owner = testkit::test_agent(&fleet, "retained", None).unwrap();
     fleet.adopt(
@@ -170,7 +169,6 @@ fn end_preserves_join_failures() {
     );
     let host = Host {
         resumed: std::collections::BTreeMap::new(),
-        bus,
         signals: None,
         fleet: fleet.clone(),
     };

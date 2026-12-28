@@ -247,9 +247,10 @@ pub(crate) fn records_after(run: &Run, since: Cursor) -> Vec<Record> {
 /// The one commit of `run` past `since`: one line, of one agent.
 pub(crate) fn only_commit(run: &Run, since: Cursor) -> Commit {
     let commits = run_commits(run, Some(since));
-    <[Commit; 1]>::try_from(commits)
-        .map(|[commit]| commit)
-        .unwrap_or_else(|commits| panic!("one commit, not {commits:?}"))
+    <[Commit; 1]>::try_from(commits).map_or_else(
+        |commits| panic!("one commit, not {commits:?}"),
+        |[commit]| commit,
+    )
 }
 
 /// The commits of `run` past `since`, once `done` holds of them.

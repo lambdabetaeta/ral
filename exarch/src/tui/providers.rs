@@ -694,8 +694,8 @@ mod tests {
                 // SAFETY: the isolated test has one thread.
                 unsafe { std::env::set_var(base, dir.path()) };
             }
-            let mut host = crate::agent::testkit::host(crate::agent::testkit::trunk(false));
-            let (mut app, _served) = app_for_host(&mut host);
+            let host = crate::agent::testkit::host(crate::agent::testkit::trunk(false));
+            let (mut app, _served) = app_for_host(&host);
             let provider_source =
                 ProviderSource::Live(ProviderStores::offline_for_test(CredentialStore::default()));
             let ctx = CommandCtx {

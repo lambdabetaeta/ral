@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::testkit::{input, owes};
 use crate::bus::IdleLimit;
 use crate::bus::post::Source;
-use crate::bus::{Emitter as Recorder, FleetBus, Lease, Run, ScheduleId, commits};
+use crate::bus::{Emitter as Recorder, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::ModelSelection;
 use crate::record::{
@@ -44,13 +44,11 @@ fn mailbox() -> (TestDir, AgentMailbox) {
 }
 
 fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
-    let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test(label).unwrap();
     let scope = SessionScope::default();
     let (run, _) = Run::start(
         &dir,
         &scope,
-        publisher,
         Decision::Start {
             started: started("root"),
             tools: false,

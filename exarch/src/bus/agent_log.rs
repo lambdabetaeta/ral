@@ -87,7 +87,7 @@ impl AgentLog {
 
     #[cfg(test)]
     pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<Self> {
-        use super::{FleetBus, Run};
+        use super::Run;
         use crate::record::{
             Birth, BirthKind, Decision, LocalControl, LocalPost, LocalRow, LocalSender,
             ModelSelection, PostId, Verb,
@@ -104,7 +104,6 @@ impl AgentLog {
         let (run, mut commit) = Run::start(
             &dir,
             &root,
-            FleetBus::session().0,
             Decision::Start {
                 started: started.clone(),
                 tools: true,

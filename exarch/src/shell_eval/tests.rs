@@ -3,7 +3,7 @@
 use super::surface::SurfaceApplier;
 use super::*;
 use crate::agent::testkit::{here, records_after};
-use crate::bus::{Emitter, FleetBus, Run};
+use crate::bus::{Emitter, Run};
 use crate::card::{Change, Row, Tag};
 use crate::record::{AgentId, Decision, Record, Started, ViewEvent};
 use ral_core::authority::grant::value::{Grant, Side, listed};
@@ -613,9 +613,8 @@ fn shared_project_skills_are_listed_and_loaded_from_a_subdirectory() {
 }
 
 fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
-    let dir = ral_core::own::OwnDir::for_test("surface-feed").unwrap();
+    let dir = ral_core::own::OwnDir::for_test("surface").unwrap();
     let root = SessionScope::default();
-    let (publisher, _feed) = FleetBus::session();
     let started = Started {
         name: "surface".into(),
         selected: crate::record::ModelSelection::for_test("surface"),
@@ -630,7 +629,7 @@ fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
         machine: false,
         system: String::new(),
     };
-    let (run, _) = Run::start(&dir, &root, publisher, starting).unwrap();
+    let (run, _) = Run::start(&dir, &root, starting).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
         .attach_for_test("surface", None, &root.child())

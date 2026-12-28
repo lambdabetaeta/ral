@@ -82,13 +82,11 @@ fn a_join_does_not_split_a_human_run() {
 
 #[test]
 fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
-    let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test("run-lock-poison").unwrap();
     let scope = SessionScope::default();
     let (run, _) = Run::start(
         &dir,
         &scope,
-        publisher,
         Decision::Start {
             started: started("root"),
             tools: false,

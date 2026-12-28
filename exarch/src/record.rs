@@ -88,8 +88,8 @@ pub(crate) const INVALID_INPUT: &str = "<invalid input>";
 
 /// The identity of an agent node — the trunk and every forked child alike.
 ///
-/// Opaque, and what the protocol carries: every `exarch-agents` tag and every `Signal`
-/// names a node by this.  It is a routing key, not an authority — an `exarch-agents` tag
+/// Opaque, and what the protocol carries: every `exarch-agents` tag and every line
+/// of the log names a node by this.  It is a routing key, not an authority — an `exarch-agents` tag
 /// resolves by name through the fleet, and the frontend matches an arriving
 /// id against the tab it was handed at that agent's birth.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
@@ -1033,12 +1033,12 @@ pub struct Resumed {
     pub bytes: u64,
 }
 
-/// The channel's other passenger: content that dies with the channel and
+/// What an agent does that no line says: it goes into [`crate::bus::Live`] and
 /// never reaches the log.
 ///
-/// Disjoint from [`Recorded`] by construction, so journaling a delta or
-/// publishing an unrecorded fact are both type errors.
-#[derive(Debug, Clone)]
+/// Disjoint from [`Recorded`] by construction, so journaling a delta is a type
+/// error.
+#[derive(Debug)]
 pub enum Transient {
     Token(String),
     /// A live reasoning token.
@@ -1055,10 +1055,6 @@ pub enum Transient {
     ShellSilent(bool),
     /// A session's terminal recording failure, announced by its owner.
     Fault {
-        text: String,
-    },
-    /// The bus elided side rows.
-    Elided {
         text: String,
     },
 }

@@ -6,7 +6,7 @@ use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::ChildThread;
 use super::spawn::PendingAgent;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentAddress, AgentLog, AgentMailbox, FleetBus, Publisher, Run};
+use crate::bus::{AgentAddress, AgentLog, AgentMailbox, Run};
 use crate::failure::{check_name, describe_invalid_agent_name};
 use crate::provider::{Provider, Toolset};
 use crate::record::context::Context;
@@ -16,8 +16,6 @@ use crate::record::{
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
-#[cfg(test)]
-use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -251,10 +249,6 @@ impl PreparedRun {
         }
     }
 
-    pub(crate) fn publisher(&self) -> &Arc<Publisher> {
-        &self.fleet.publisher
-    }
-
     pub(crate) fn root_scope(&self) -> &SessionScope {
         &self.fleet.scope
     }
@@ -293,9 +287,8 @@ impl PreparedRun {
             .remove(&FIRST_ID)
             .expect("a start line has its root");
         let dir = self.fleet.launch.run_dir();
-        let (run, commit) = Run::start(dir, self.root_scope(), self.publisher().clone(), starting)?;
-        let (fleet, feed) = self.fleet.install(run);
-        *fleet.feed.lock_ignore_poison() = Some(feed);
+        let (run, commit) = Run::start(dir, self.root_scope(), starting)?;
+        let fleet = self.fleet.install(run);
         let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));
         let dir = fleet.launch.run_dir();
         let log = AgentLog::born(mailbox.emitter(), dir, &owner.started, &commit, None);
@@ -313,13 +306,13 @@ impl PreparedRun {
         self,
         run: Arc<Run>,
         mut contexts: BTreeMap<AgentId, Context>,
-    ) -> (Assembled, FleetBus) {
+    ) -> Assembled {
         let Self {
             fleet,
             owners,
             names,
         } = self;
-        let (fleet, feed) = fleet.install(run);
+        let fleet = fleet.install(run);
         // Declared first, so that unwinding drops every owner before joining a thread.
         let mut threads = BTreeMap::<AgentId, (AgentAddress, ChildThread)>::new();
         let mut assembled = Assembled {
@@ -369,7 +362,7 @@ impl PreparedRun {
         for (address, thread) in threads.into_values() {
             fleet.adopt(address, thread);
         }
-        (assembled, feed)
+        assembled
     }
 }
 
