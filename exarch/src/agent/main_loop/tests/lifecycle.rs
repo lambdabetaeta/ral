@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::agent::arrival::join;
-use crate::agent::nursery::Joined;
-use crate::bus::Extra;
+use crate::agent::nursery::ChildThread;
+use crate::bus::PostDetail;
 use crate::record::Post;
 use crate::record::{PostId, RECORD, Sender};
 use ral_core::process::CancelCause;
@@ -38,7 +38,7 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
             sender: Sender::Report { child: id },
             ..
         },
-        Some(Extra::Ended {
+        Some(PostDetail::Ended {
             outcome: status, ..
         }),
     ) = single_input(unit)
@@ -81,7 +81,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
 #[test]
 fn idle_expiry_follows_a_report_without_repeating_it() {
     let mut launch = TestLaunch::new("system");
-    launch.policy.agent_idle = crate::bus::Idle::After(Duration::from_millis(20));
+    launch.policy.agent_idle = crate::bus::IdleLimit::After(Duration::from_millis(20));
     let mut parent = Agent::for_test_with(launch).unwrap();
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[42]"]));
@@ -108,7 +108,7 @@ fn a_root_cuts_and_joins_helper_engines_before_ending_its_own() {
     let engine = parent_engine.clone();
     parent.body.nursery.adopt(
         helper.clone(),
-        Joined::new(std::thread::spawn(move || {
+        ChildThread::new(std::thread::spawn(move || {
             poll_until(|| child.address().home().is_cancelled());
             let failures = child.end(Cause::Ended);
             assert!(engine.session_ended().unwrap().is_none());
@@ -172,7 +172,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     let line = parent.fleet.log.closed_at(handle.id()).unwrap();
     parent.body.nursery.adopt(
         handle.clone(),
-        Joined::new(std::thread::spawn(move || {
+        ChildThread::new(std::thread::spawn(move || {
             drop(helper);
             Vec::new()
         })),
@@ -198,7 +198,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     );
     assert!(records_for(feed.rx(), parent.id()).iter().any(|r| matches!(
         r,
-        Record::Display(Display::SubagentDone {
+        Record::Display(ViewEvent::SubagentDone {
             outcome: Status::Failed(Cause::Ended),
             ..
         })

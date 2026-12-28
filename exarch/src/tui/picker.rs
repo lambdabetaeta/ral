@@ -16,7 +16,7 @@ use super::text;
 use crate::provider::identity::{self, Account, AccountId};
 use crate::provider::models::{ProviderEndpoint, names};
 use crate::provider::pricing::{ModelCaps, Param};
-use crate::provider::{Choice, EFFORT_LADDER, Pick, Tuning, Via, effort_label};
+use crate::provider::{Choice, EFFORT_LADDER, Pick, Tuning, UpstreamList, effort_label};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -56,7 +56,7 @@ impl Focus {
     }
 }
 
-/// [`Picker::cycle`] drops `Via` for a model that does not route.
+/// [`Picker::cycle`] drops `UpstreamList` for a model that does not route.
 const FOCUS_ORDER: &[Focus] = &[
     Focus::Search,
     Focus::Via,
@@ -332,7 +332,7 @@ impl Picker {
                 // A listed endpoint has a tag, so this refuses nothing.
                 via: self
                     .active_via()
-                    .and_then(|tag| Via::try_from(vec![tag.to_owned()]).ok()),
+                    .and_then(|tag| UpstreamList::try_from(vec![tag.to_owned()]).ok()),
             },
             tuning: Tuning {
                 effort: EFFORT_LADDER[self.effort_idx].1.clone(),

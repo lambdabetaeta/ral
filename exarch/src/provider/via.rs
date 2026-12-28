@@ -1,7 +1,7 @@
 //! The upstreams a model is served via.
 //!
 //! A routing service fronts many upstreams of one model and, left alone,
-//! chooses among them per request by its own lights. A [`Via`] is the human's
+//! chooses among them per request by its own lights. A [`UpstreamList`] is the human's
 //! choice instead: endpoint tags in order of preference, sent with fallbacks
 //! off.
 
@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 /// Endpoint tags, most preferred first: never empty, none empty, none twice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
-pub struct Via(Vec<String>);
+pub struct UpstreamList(Vec<String>);
 
-impl Via {
+impl UpstreamList {
     /// Comma-separated tags, as `--via` takes them.
     ///
     /// # Errors
@@ -71,7 +71,7 @@ fn unlisted(tag: &str, endpoints: &[ProviderEndpoint]) -> String {
 }
 
 /// The one constructor, so every via is checked.
-impl TryFrom<Vec<String>> for Via {
+impl TryFrom<Vec<String>> for UpstreamList {
     type Error = String;
 
     /// Tags are taken as given: one with spaces is simply not listed.
@@ -90,14 +90,14 @@ impl TryFrom<Vec<String>> for Via {
     }
 }
 
-impl From<Via> for Vec<String> {
-    fn from(via: Via) -> Self {
+impl From<UpstreamList> for Vec<String> {
+    fn from(via: UpstreamList) -> Self {
         via.0
     }
 }
 
 /// The tags joined with `,`, as `--via` takes them.
-impl std::fmt::Display for Via {
+impl std::fmt::Display for UpstreamList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0.join(","))
     }
@@ -109,21 +109,21 @@ mod tests {
 
     #[test]
     fn a_via_is_a_nonempty_list_of_distinct_tags() {
-        let via = Via::parse("a,b").unwrap();
+        let via = UpstreamList::parse("a,b").unwrap();
         let json = serde_json::to_value(&via).unwrap();
         assert_eq!(json, serde_json::json!(["a", "b"]));
-        assert_eq!(serde_json::from_value::<Via>(json).unwrap(), via);
+        assert_eq!(serde_json::from_value::<UpstreamList>(json).unwrap(), via);
         for (tags, refusal) in [
             ("", "an upstream tag is empty"),
             ("a,,b", "an upstream tag is empty"),
             ("a,b,a", "upstream \"a\" is given twice"),
         ] {
-            assert_eq!(Via::parse(tags), Err(refusal.into()));
+            assert_eq!(UpstreamList::parse(tags), Err(refusal.into()));
         }
         let none = Err("a via names at least one upstream".into());
-        assert_eq!(Via::try_from(Vec::new()), none);
+        assert_eq!(UpstreamList::try_from(Vec::new()), none);
         let hostile = "a\n\u{1b}[2J";
-        let refusal = Via::parse(&format!("{hostile},{hostile}")).unwrap_err();
+        let refusal = UpstreamList::parse(&format!("{hostile},{hostile}")).unwrap_err();
         assert!(!refusal.contains(['\n', '\u{1b}']), "{refusal:?}");
     }
 
@@ -146,7 +146,7 @@ mod tests {
                 Err(r#""c" is not a listed upstream; the listed ones are "a", "b", "bare""#),
             ),
         ] {
-            let held = Via::parse(tags).unwrap().window(&endpoints, model);
+            let held = UpstreamList::parse(tags).unwrap().window(&endpoints, model);
             assert_eq!(held, window.map_err(str::to_owned), "{tags}");
         }
     }

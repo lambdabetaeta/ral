@@ -10,13 +10,13 @@ use crate::agent::arrival::prepare;
 use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
-use crate::agent::gauge::judge::{Step, judge};
+use crate::agent::gauge::judge::{ContextAction, judge};
 use crate::agent::nudge::{IdleQuestion, ask_for_gists};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
-use crate::bus::Unit;
+use crate::bus::OfferedItem;
 use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::{
@@ -185,7 +185,9 @@ impl Agent {
             exchange,
         );
         if heard || taken.is_ok() {
-            self.body.gauges.heard(provider.selected(), sent_at);
+            self.body
+                .gauges
+                .request_answered(provider.selected(), sent_at);
         }
         let turn = self.conclude(exchange, taken, said, sent, retried);
         // After the line, so that no window misses the text between the two.
@@ -341,9 +343,9 @@ impl Agent {
     fn steer(&mut self, exchange: &Scope) -> Result<(), Fault> {
         let mut offered = self.mailbox.drain();
         while let Some(unit) = offered.front() {
-            if let Unit::Input { .. } = unit {
+            if let OfferedItem::Input { .. } = unit {
                 let taken = offered.take_steering(self.body.log.context_mut(), |unit| {
-                    let Unit::Input { posts, extra } = unit else {
+                    let OfferedItem::Input { posts, extra } = unit else {
                         unreachable!("only inputs prepare steering");
                     };
                     prepare(&self.state, posts, extra.as_ref(), |text, voice| {
@@ -384,7 +386,7 @@ impl Agent {
             return Ok(Vec::new());
         };
         match self.replace_engine(&cause, exchange) {
-            Successor::Here => Ok(EngineLost::told_at_rest(&cause).into()),
+            Successor::Here => Ok(EngineLost::rows_at_rest(&cause).into()),
             Successor::Due => Ok(Vec::new()),
             Successor::None => Err(cause.into()),
         }
@@ -424,22 +426,24 @@ impl Agent {
         loop {
             let reading = self.body.reading(self.window()?);
             let lost = self.body.cache_lost(self.lasting(), now_unix_ms());
-            let (step, told) = judge(reading, lost, self.body.nudges.told);
+            let (step, history) = judge(reading, lost, self.body.nudges.history);
             // An account on hold is sent nothing, so nothing is said or copied.
-            if matches!(step, Step::Nudge(_) | Step::Copy) && self.body.client.on_hold() {
+            if matches!(step, ContextAction::Nudge(_) | ContextAction::Copy)
+                && self.body.client.on_hold()
+            {
                 return Ok(());
             }
-            self.body.nudges.told = told;
+            self.body.nudges.history = history;
             match step {
-                Step::Rest => {}
-                Step::Fold => {
+                ContextAction::Rest => {}
+                ContextAction::Fold => {
                     self.body.fold(None)?;
                     continue;
                 }
-                Step::Copy => {
+                ContextAction::Copy => {
                     let _ = self.force_fold(false)?;
                 }
-                Step::Nudge(nudge) => {
+                ContextAction::Nudge(nudge) => {
                     let outline = nudge.first.then(|| {
                         let rate = self.body.gauges.rate();
                         let context = self.body.log.context();

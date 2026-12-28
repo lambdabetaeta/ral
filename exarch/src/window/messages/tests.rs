@@ -7,10 +7,10 @@ use super::{
 };
 use crate::agent_directory::{ContextRead, ContextRewrite};
 use crate::card::{Card, Mark};
-use crate::provider::{Named, Tuning, Via};
+use crate::provider::{PickByName, Tuning, UpstreamList};
 use crate::record::{
-    AgentId, AgentState, Authored, Cursor, Decision, Display, FolderChange, Forensic, JobId, Line,
-    LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token,
+    AgentId, AgentState, Authored, Cursor, Decision, FolderChange, Forensic, JobId, Line,
+    LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token, ViewEvent,
     commit_line, sample_lines,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +40,7 @@ kinds! {
         System, UserPrompt, Steering, Notice, Briefed, AssistantMessage, ToolDispatched, ToolResult,
         Looked, Gisted, Folded, Rewound,
     }
-    display: Display {
+    display: ViewEvent {
         Thinking, ToolCall, HarnessCall, Skill, Verdict, SubagentDone, Observation, Change,
         Card, Done, Context, Resources,
     }
@@ -98,10 +98,10 @@ fn token() -> Token {
 }
 
 fn to_run() -> Vec<ToRun> {
-    let named = Named {
+    let named = PickByName {
         account: "openrouter".into(),
         model: "m".into(),
-        via: Some(Via::parse("upstream").unwrap()),
+        via: Some(UpstreamList::parse("upstream").unwrap()),
         tuning: Tuning::initial(),
     };
     let actions = [
@@ -222,7 +222,7 @@ fn today() -> Vec<u8> {
 #[cfg_attr(windows, ignore = "the log keeps a path as its own system spells it")]
 #[test]
 fn a_shape_changes_only_with_its_number() {
-    let name = format!("src/window/words/shape-{SHAPE}.jsonl");
+    let name = format!("src/window/messages/shape-{SHAPE}.jsonl");
     let stored = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&name);
     let today = today();
     if std::fs::read(&stored).is_ok_and(|then| then == today) {
@@ -232,7 +232,7 @@ fn a_shape_changes_only_with_its_number() {
     std::fs::write(&fresh, &today).unwrap();
     panic!(
         "what exarch writes is not what {name} holds. If a line of the log or a word changed \
-         shape, raise SHAPE in window/words.rs and store {} under the new number; if only a \
+         shape, raise SHAPE in window/messages.rs and store {} under the new number; if only a \
          sample changed, store it over {name}",
         fresh.display()
     );

@@ -4,7 +4,7 @@ use crate::cli::Frontend;
 use crate::host::Stage;
 use crate::provider::{self, Choice, ProviderSource, ProviderStores, Tuning};
 use crate::record::recover;
-use crate::window::{Window, attach, start, words::RunInfo};
+use crate::window::{Window, attach, messages::RunInfo, start};
 use crate::{app, card, cli, runs};
 use clap::ArgMatches;
 use ral_core::own::OwnDir;
@@ -99,7 +99,7 @@ impl Launcher {
         };
         let mut less = vec!["resume", "file", "vi"];
         // Its agents work there.
-        if recover::head(&run).is_ok_and(|head| head.location == location) {
+        if recover::launch_header(&run).is_ok_and(|head| head.location == location) {
             less.extend(["at", "vm", "chat"]);
         }
         let flags = cli::again(&self.matches, &less);
@@ -122,7 +122,7 @@ impl Launcher {
     }
 
     /// Those of this folder that a terminal began, but for `but`.
-    pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::Entry>, String> {
+    pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::RunSummary>, String> {
         let project = app::EXARCH.existing_project(self.cwd.as_path())?;
         let location = self.launch.location();
         let mut others = runs::list(app::EXARCH, project.as_slice(), false, Some(&location))?;
@@ -167,6 +167,6 @@ pub(crate) fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::
             (kind, text.to_owned())
         }),
         resume_on_reset: !mode.is_headless(),
-        shells: recover::Shells::Here,
+        shells: recover::OldShellStatus::Here,
     }
 }

@@ -52,7 +52,7 @@ pub(super) use app::App;
 pub(crate) use app::CommandCtx;
 pub(crate) use export::export_run;
 pub(crate) use terminal::TerminalGuard;
-pub(crate) use tui_loop::{Left, run};
+pub(crate) use tui_loop::{WindowExit, run};
 
 /// Take the terminal for the TUI — raw mode, the alternate screen, and fd 2
 /// redirected to `stderr.log` in the cache — before the first thing it shows.

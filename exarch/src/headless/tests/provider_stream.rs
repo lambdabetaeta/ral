@@ -423,7 +423,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         headless: true,
         seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
         resume_on_reset: false,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
@@ -647,7 +647,7 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
                 if !message.content.tool_calls().is_empty())
         };
         assert_eq!(count(&ran.records, called), 1);
-        let leaked = |record: &Record| matches!(record, Record::Display(Display::ToolCall { cmd, .. }) if cmd.contains("leaked"));
+        let leaked = |record: &Record| matches!(record, Record::Display(ViewEvent::ToolCall { cmd, .. }) if cmd.contains("leaked"));
         assert_eq!(count(&ran.records, leaked), 0);
         assert_eq!(ran.requests.len(), failures.len() + 1);
         for request in &ran.requests {

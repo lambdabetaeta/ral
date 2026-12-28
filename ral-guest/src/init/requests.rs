@@ -10,7 +10,7 @@ use guest_abi::{packet, ports};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use rustix::process::{Signal, getpid, kill_process};
 
-use super::fleet::{Engines, accept_backoff, reap_serial, spawn_or_inline};
+use super::engine_table::{SharedEngineTable, accept_backoff, reap_serial, spawn_or_inline};
 use crate::{reap, vsock};
 
 /// Bound before the control dial, so the host can reap or halt as soon as the machine is up.
@@ -24,7 +24,7 @@ pub(super) fn listen() -> Result<OwnedFd, String> {
 }
 
 /// Returns once the guest must power off.
-pub(super) fn serve(listener: &OwnedFd, engines: &Engines) {
+pub(super) fn serve(listener: &OwnedFd, engines: &SharedEngineTable) {
     loop {
         match vsock::accept_from_host(listener) {
             Ok(None) => {
@@ -60,7 +60,7 @@ fn request_halt() {
     let _ = kill_process(getpid(), Signal::TERM);
 }
 
-fn converse(mut connection: File, engines: &Engines, halt: impl FnOnce()) {
+fn converse(mut connection: File, engines: &SharedEngineTable, halt: impl FnOnce()) {
     loop {
         let request = match packet::read_frame(&mut connection) {
             Ok(frame) => Request::decode(&frame),
@@ -95,7 +95,7 @@ mod tests {
     use guest_abi::init::{Answer, NotReaped, Serial, read_answer, write_request};
 
     use super::*;
-    use crate::init::fleet::new_engines;
+    use crate::init::engine_table::new_engines;
 
     #[test]
     fn converse_answers_reap_and_honours_one_way_halt() {

@@ -15,9 +15,9 @@ An exchange is one input taken through its nudge continuations.
 ## Where
 
 - `admits_new_turn` (`exarch/src/record/context/state.rs`) is true in every state but `AwaitingToolResults`. `transition`, which admits a record on replay, and `Context::is_ready`, which the live writer asks, both read it, so a live session and a replayed log cannot disagree.
-- `settle_turn` answers the calls of a broken answer (`exarch/src/agent/deliberate.rs`). The next accepted input's take-up already contains its `UserPrompt`; `deliberate` starts from that commit.
-- `Agent::deliberate` calls `abort_unready` on return and `Agent::attempt` after an unwind (`exarch/src/agent/deliberate.rs`, `exarch/src/agent/attend.rs`); `repair` quiesces an unready recovered context (`exarch/src/record/recover.rs`).
-- Tests: `abandoned_work_is_kept_whole_and_read_whole` (`exarch/src/bus/agent_log/tests.rs`); `a_broken_answer_runs_none_of_its_calls_and_answers_each` (`exarch/src/agent/deliberate/tests/scripted.rs`).
+- `settle_turn` answers the calls of a broken answer (`exarch/src/agent/exchange.rs`). The next accepted input's take-up already contains its `UserPrompt`; `deliberate` starts from that commit.
+- `Agent::deliberate` calls `abort_unready` on return and `Agent::attempt` after an unwind (`exarch/src/agent/exchange.rs`, `exarch/src/agent/main_loop.rs`); `repair` quiesces an unready recovered context (`exarch/src/record/recover.rs`).
+- Tests: `abandoned_work_is_kept_whole_and_read_whole` (`exarch/src/bus/agent_log/tests.rs`); `a_broken_answer_runs_none_of_its_calls_and_answers_each` (`exarch/src/agent/exchange/tests/scripted.rs`).
 
 ## See also
 

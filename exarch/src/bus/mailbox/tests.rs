@@ -1,10 +1,10 @@
 use super::*;
 use crate::agent::testkit::{input, owes};
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::bus::post::Source;
 use crate::bus::{Emitter as Recorder, FleetBus, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
-use crate::provider::Selected;
+use crate::provider::ModelSelection;
 use crate::record::{
     BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record, Started,
 };
@@ -32,7 +32,7 @@ const WAIT: Duration = Duration::from_secs(5);
 fn started(name: &str) -> Started {
     Started {
         name: name.into(),
-        selected: Selected::for_test("test-model"),
+        selected: ModelSelection::for_test("test-model"),
         grants: RecordedGrants::default(),
         began: None,
     }
@@ -99,7 +99,7 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     let id = run.allocate().unwrap();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
-        idle: Idle::After(idle),
+        idle: IdleLimit::After(idle),
     };
     let who = identity(id, "helper", parent.home().child(), reports_to);
     let kind = BirthKind::Helper {
@@ -151,7 +151,7 @@ fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {
         .unwrap()
 }
 
-fn take_input(mut offered: OfferedItems<'_>, follow_up: FollowUp) -> (Post, Option<Extra>) {
+fn take_input(mut offered: OfferedItems<'_>, follow_up: FollowUp) -> (Post, Option<PostDetail>) {
     input(
         offered
             .take(follow_up, Vec::new(), None)
@@ -161,14 +161,17 @@ fn take_input(mut offered: OfferedItems<'_>, follow_up: FollowUp) -> (Post, Opti
     )
 }
 
-fn take_with(mailbox: &mut AgentMailbox, follow_up: FollowUp) -> ((Post, Option<Extra>), Lease) {
+fn take_with(
+    mailbox: &mut AgentMailbox,
+    follow_up: FollowUp,
+) -> ((Post, Option<PostDetail>), Lease) {
     match mailbox.next() {
         Next::Take { offered, exchange } => (take_input(offered, follow_up), exchange),
         _ => panic!("expected input and its exchange"),
     }
 }
 
-fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<Extra>), Lease) {
+fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<PostDetail>), Lease) {
     take_with(mailbox, FollowUp::Nothing)
 }
 
@@ -176,7 +179,7 @@ fn next_command(mailbox: &mut AgentMailbox) -> Command {
     let Next::Command(mut offered) = mailbox.next() else {
         panic!("expected a command")
     };
-    let (_, Unit::Command(_, command)) = offered
+    let (_, OfferedItem::Command(_, command)) = offered
         .take(FollowUp::Nothing, Vec::new(), None)
         .unwrap()
         .unwrap()
@@ -202,11 +205,11 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
     let mut offered = mailbox.drain();
     let mut taken = Vec::new();
     while let Some(unit) = offered.front() {
-        if matches!(unit, Unit::Join(_)) {
+        if matches!(unit, OfferedItem::Join(_)) {
             let _ = offered.join().unwrap().expect("a queued join");
         } else if let Some((_, unit)) = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap() {
             taken.push(match unit {
-                Unit::Command(_, command) => Taken::Command(command),
+                OfferedItem::Command(_, command) => Taken::Command(command),
                 unit => Taken::Input(input(unit).0),
             });
         }

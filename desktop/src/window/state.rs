@@ -1,4 +1,4 @@
-use crate::assistant::attend::{Incoming, Request};
+use crate::assistant::attend::{InboxMessage, Request};
 use exarch::provider::ProviderStores;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
@@ -18,17 +18,17 @@ impl Accounts {
 
 /// The conversation of the window.
 #[derive(Default)]
-pub(crate) struct Running(pub(crate) Arc<Mutex<Option<Handle>>>);
+pub(crate) struct CurrentConversation(pub(crate) Arc<Mutex<Option<Handle>>>);
 
 /// The page's number for it, new for each, says what it may publish and what is asked of it.
 pub(crate) struct Handle {
     pub(crate) attempt: String,
-    pub(crate) page: mpsc::Sender<Incoming>,
+    pub(crate) page: mpsc::Sender<InboxMessage>,
 }
 
 impl Handle {
     pub(crate) fn ask(&self, ask: Request) -> Result<(), String> {
-        (self.page.send(Incoming::Request(ask))).map_err(|_| {
+        (self.page.send(InboxMessage::Request(ask))).map_err(|_| {
             "This conversation has ended; nothing was sent or changed. \
              Start a new conversation to continue."
                 .into()

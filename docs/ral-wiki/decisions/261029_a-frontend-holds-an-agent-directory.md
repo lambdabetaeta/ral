@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261221_one-log-per-run]
 verified_at_commit: 044fc1dd4
 verified_at_date: 2026-12-26
-anchors: [AgentDirectory, AgentDirectory::act, AgentDirectory::certify, Run, Host::end, Selected, take_front, Window, Hub, tui_loop::run]
+anchors: [AgentDirectory, AgentDirectory::act, AgentDirectory::certify, Run, Host::end, ModelSelection, take_front, Window, Hub, tui_loop::run]
 ---
 
 # A frontend holds an agent directory

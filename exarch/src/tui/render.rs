@@ -26,7 +26,7 @@ use super::line;
 use super::matrix::strip;
 use super::palette::{LIME_HOT, PROMPT_FRAME, READ_W, SLATE};
 use super::row::Row;
-use super::scrollback::{Place, Scrollback};
+use super::scrollback::{RowPos, Scrollback};
 use super::select::highlight_range;
 use super::status::{StateSpan, rule_line};
 use super::terminal::Term;
@@ -402,7 +402,7 @@ pub(super) fn emit_tab_title(app: &mut App) {
 }
 
 /// Reverse-video the part of the active selection inside the visible window.
-fn paint_selection(app: &App, rows: &mut [Row], places: &[Place]) {
+fn paint_selection(app: &App, rows: &mut [Row], places: &[RowPos]) {
     let Some((lo, hi)) = app.gesture.selection() else {
         return;
     };
@@ -421,7 +421,7 @@ fn paint_selection(app: &App, rows: &mut [Row], places: &[Place]) {
 
 /// Light the rail glyph of the hovered dialable part.  Only its first row
 /// carries a glyph, so a part scrolled past its header shows no mark.
-fn paint_hover(app: &App, rows: &mut [Row], places: &[Place]) {
+fn paint_hover(app: &App, rows: &mut [Row], places: &[RowPos]) {
     let Some(target) = app.gesture.hover() else {
         return;
     };

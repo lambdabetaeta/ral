@@ -4,7 +4,7 @@ use crate::agent::testkit::{
     take_task, torn_down, waits, workers,
 };
 use crate::agent::{Agent, Prompt};
-use crate::bus::{Extra, FleetBus};
+use crate::bus::{FleetBus, PostDetail};
 use crate::card::testkit::card_value;
 use crate::record::{Cause, Commit, Control, Record, Sender, Status, Transcript};
 use ral_core::fact::WorkerState;
@@ -33,7 +33,7 @@ fn surface(id: u64, title: &str) -> DoneEvent {
 }
 
 fn vetted(session: &Agent, done: DoneEvent) -> Option<Prompt> {
-    session.prompt_for_input(&Sender::Surface, "", Some(&Extra::Done(done)))
+    session.prompt_for_input(&Sender::Surface, "", Some(&PostDetail::Done(done)))
 }
 
 fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) -> Commit {
@@ -77,7 +77,7 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
         matches!(records.as_slice(), [
         Record::Control(Control::JobOpened),
         Record::Control(Control::Taken { posts }),
-        Record::Display(Display::SubagentDone { name, outcome, .. }),
+        Record::Display(ViewEvent::SubagentDone { name, outcome, .. }),
         Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Relay, .. }),
     ] if posts.iter().copied().eq(accepted) && name == "helper"
         && *outcome == Status::Failed(Cause::NoReply) && text.contains("helper")),
@@ -106,7 +106,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
         delivery.values().as_slice(),
         [
             Record::Control(Control::Posted(_)),
-            Record::Display(Display::Card { .. }),
+            Record::Display(ViewEvent::Card { .. }),
         ]
     ));
     assert_eq!(recorder.sync_count(), before, "delivery does not sync");
@@ -150,7 +150,7 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
         let [
             Record::Control(Control::JobOpened),
             Record::Control(Control::Taken { posts }),
-            Record::Display(Display::Done { title, outcome, .. }),
+            Record::Display(ViewEvent::Done { title, outcome, .. }),
             Record::Transcript(Transcript::UserPrompt {
                 text,
                 voice: Voice::Relay,

@@ -1,12 +1,12 @@
 //! Windows on a live run, over the pipes.
 
 use super::live::LiveStates;
+use super::messages::{
+    Greeting, LiveUpdate, RunInfo, SHAPE, TextUpdate, ToWindow, Vitals, send, shape_of,
+};
 use super::serve::Hub;
 use super::socket::Socket;
 use super::window_log::tests::{WAIT, config, folded, held};
-use super::words::{
-    Greeting, LiveUpdate, RunInfo, SHAPE, TextUpdate, ToWindow, Vitals, send, shape_of,
-};
 use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
@@ -15,12 +15,13 @@ use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{
-    Account, Choice, Named, Pick, ProviderSource, Tuning, Via, scripted_service, state,
+    Account, Choice, Pick, PickByName, ProviderSource, Tuning, UpstreamList, scripted_service,
+    state,
 };
-use crate::record::recover::{self, Shells};
+use crate::record::recover::{self, OldShellStatus};
 use crate::record::{
-    AgentId, AgentState, Cause, Commit, Control, Cursor, Display, FolderChange, Forensic, Memory,
-    RECORD, Record, SeedKind, Survivors, Transcript, Transient, Voice,
+    AgentId, AgentState, Cause, Commit, Control, Cursor, FolderChange, Forensic, Memory, RECORD,
+    Record, SeedKind, Survivors, Transcript, Transient, ViewEvent, Voice,
 };
 use crate::window::{ContextRead, ContextRewrite};
 use genai::chat::{ChatMessage, ContentPart};
@@ -107,7 +108,7 @@ fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
         provider_source,
         RunInfo::for_test(resumed),
         project,
-        Arc::new(|_| crate::account_store::Unread::new()),
+        Arc::new(|_| crate::account_store::StoreErrors::new()),
     )
 }
 
@@ -144,7 +145,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
             for (agent, emit) in agents.iter().zip(&emitters) {
                 emit.transient(Transient::Token(line.clone()));
                 let text = line.clone();
-                let row = emit.emit(Display::Thinking { text }).unwrap();
+                let row = emit.emit(ViewEvent::Thinking { text }).unwrap();
                 emit.transient(Transient::Boundary);
                 written.push((*agent, row.locus().seq().commit()));
             }
@@ -166,8 +167,9 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
             });
             let mut seen: Vec<_> = slices(&events)
                 .filter(|slice| {
-                    (slice.records().iter())
-                        .any(|row| matches!(row.value(), Record::Display(Display::Thinking { .. })))
+                    (slice.records().iter()).any(|row| {
+                        matches!(row.value(), Record::Display(ViewEvent::Thinking { .. }))
+                    })
                 })
                 .map(|slice| (slice.agent(), slice.number()))
                 .collect();
@@ -365,7 +367,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
         headless: false,
         resume_on_reset: false,
         seed: None::<(SeedKind, String)>,
-        shells: Shells::Here,
+        shells: OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     // The first life's scratch is still in the run's folder.
@@ -425,7 +427,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         provider_source,
         run_info,
         project,
-        Arc::new(|_| crate::account_store::Unread::new()),
+        Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
@@ -482,7 +484,7 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
         hub(&host, saved).host(host.feed(), |dial| {
             let mut window = Window::open(dial).unwrap();
             let main = born(&mut window);
-            window.model(main, Named::of(&pick));
+            window.model(main, PickByName::of(&pick));
             let events = until(&mut window, |_, event| {
                 matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
                     matches!(row.value(), Record::Control(Control::ModelChanged { .. }))
@@ -510,7 +512,7 @@ fn the_run_saves_nothing_of_a_failed_switch() {
     let choice = Choice {
         account,
         model: "unbuildable".into(),
-        via: Some(Via::parse("novita").unwrap()),
+        via: Some(UpstreamList::parse("novita").unwrap()),
     };
     let tuning = Tuning::default();
     let pick = Pick { choice, tuning };
@@ -520,7 +522,7 @@ fn the_run_saves_nothing_of_a_failed_switch() {
     hub(&host, Ok(project.clone())).host(host.feed(), |dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        window.model(main, Named::of(&pick));
+        window.model(main, PickByName::of(&pick));
         let _ = until(&mut window, |_, event| {
             matches!(event, WindowEvent::Declined { why, .. } if why.contains("unbuildable"))
                 || matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
@@ -671,7 +673,7 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
         provider_source,
         run_info,
         save,
-        Arc::new(|_| crate::account_store::Unread::new()),
+        Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
@@ -871,7 +873,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
         provider_source,
         run_info,
         save,
-        Arc::new(|_| crate::account_store::Unread::new()),
+        Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();

@@ -7,7 +7,7 @@ use guest_abi::layout::EXEC_CGROUP;
 use rustix::process::{Pid, Signal};
 use rustix::system::{RebootCommand, reboot};
 
-use super::fleet::{Engine, Engines, bury, close, live, spawn_or_inline};
+use super::engine_table::{Engine, SharedEngineTable, bury, close, live, spawn_or_inline};
 use crate::cgroup::Cgroup;
 use crate::engine::ENGINE_CGROUP;
 use crate::maintenance::{self, PULSE};
@@ -16,7 +16,7 @@ use crate::reap::{self, Waking};
 const GRACE: Duration = Duration::from_secs(5);
 
 /// Reap engines and orphans until a stop signal arrives; [`reap::failure`] names fatal stops.
-pub(super) fn attend(engines: &Engines) -> Result<String, String> {
+pub(super) fn attend(engines: &SharedEngineTable) -> Result<String, String> {
     loop {
         let signal = reap::next_signal()
             .map_err(|err| format!("waiting for the guest's signals failed: {err}"))?;
@@ -26,7 +26,7 @@ pub(super) fn attend(engines: &Engines) -> Result<String, String> {
         }
         // Drain under the spawn lock; bury sessions concurrently only after releasing it.
         let mut dead = Vec::new();
-        let mut fleet = live(engines);
+        let mut table = live(engines);
         loop {
             let waking = reap::poll_any()
                 .map_err(|err| format!("reaping the guest's processes failed: {err}"))?;
@@ -34,7 +34,7 @@ pub(super) fn attend(engines: &Engines) -> Result<String, String> {
                 Waking::Reaped { pid, death } => (pid, death),
                 Waking::Idle | Waking::Childless => break,
             };
-            if let Some((serial, session)) = fleet.reaped(pid) {
+            if let Some((serial, session)) = table.reaped(pid) {
                 eprintln!(
                     "ral-guest: engine {serial} (pid {}) {death}",
                     pid.as_raw_nonzero()
@@ -47,7 +47,7 @@ pub(super) fn attend(engines: &Engines) -> Result<String, String> {
                 );
             }
         }
-        drop(fleet);
+        drop(table);
         for (serial, pid, session) in dead {
             let engines = engines.clone();
             spawn_or_inline(&format!("ral-bury-{serial}"), move || {
@@ -64,7 +64,7 @@ fn kill(cgroup: &str) {
     }
 }
 
-pub(super) fn halt(engines: &Engines, why: &str) -> Result<Infallible, String> {
+pub(super) fn halt(engines: &SharedEngineTable, why: &str) -> Result<Infallible, String> {
     eprintln!("ral-guest: {why}");
     let all = close(engines);
     // After the close, no freeze can follow this thaw.

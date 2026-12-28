@@ -8,9 +8,9 @@
 
 use crate::provider::identity::Account;
 use crate::provider::models::{
-    Listed, ListingNeed, resolve_account, resolve_model_provider, resolve_pinned_provider,
+    ListedModel, ListingNeed, resolve_account, resolve_model_provider, resolve_pinned_provider,
 };
-use crate::provider::{Choice, Selected, Via};
+use crate::provider::{Choice, ModelSelection, UpstreamList};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use serde::{Deserialize, Serialize};
@@ -33,12 +33,12 @@ pub struct State {
     /// The upstreams the model was served via, rechecked against its
     /// endpoints when restored.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub via: Option<Via>,
+    pub via: Option<UpstreamList>,
 }
 
 impl State {
     /// Capture the selected model information for the next launch.
-    pub fn of(selected: &Selected) -> Self {
+    pub fn of(selected: &ModelSelection) -> Self {
         Self {
             provider: selected.account.clone(),
             provider_name: selected.label.clone(),
@@ -49,7 +49,7 @@ impl State {
 }
 
 /// Initial model choice before the provider source checks it.
-pub(crate) enum Opening {
+pub(crate) enum InitialChoice {
     /// The choice the flags named; its refusal ends the launch.
     Named(Choice),
     /// The choice remembered for this project; its refusal leaves one to be made.
@@ -68,15 +68,15 @@ pub(crate) enum Opening {
 pub(crate) fn opening(
     provider_flag: Option<&str>,
     model_flag: Option<&str>,
-    via_flag: Option<&Via>,
+    via_flag: Option<&UpstreamList>,
     saved: Option<&State>,
     available: &[Account],
-    listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
-) -> Result<Opening, String> {
+    listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<ListedModel>, String>,
+) -> Result<InitialChoice, String> {
     if let Some(model) = model_flag {
         let remedy = "pass --provider to say which";
         return named(provider_flag, model, via_flag, available, listing, remedy)
-            .map(Opening::Named);
+            .map(InitialChoice::Named);
     }
     let restore = |account: Account, s: &State| Choice {
         account,
@@ -88,14 +88,14 @@ pub(crate) fn opening(
         .transpose()?;
     Ok(match pinned {
         Some(account) => match saved.filter(|s| s.provider == account.id.as_str()) {
-            Some(s) => Opening::Restored(restore(account, s)),
-            None => Opening::Choose(None),
+            Some(s) => InitialChoice::Restored(restore(account, s)),
+            None => InitialChoice::Choose(None),
         },
         None => match saved {
-            None => Opening::Choose(None),
+            None => InitialChoice::Choose(None),
             Some(s) => match resolve_account(&s.provider, available) {
-                Some(account) => Opening::Restored(restore(account, s)),
-                None => Opening::Choose(Some(format!(
+                Some(account) => InitialChoice::Restored(restore(account, s)),
+                None => InitialChoice::Choose(Some(format!(
                     "could not restore the saved model: '{}' is no longer available",
                     s.provider_name
                 ))),
@@ -110,9 +110,9 @@ pub(crate) fn opening(
 pub(crate) fn named(
     provider: Option<&str>,
     model: &str,
-    via: Option<&Via>,
+    via: Option<&UpstreamList>,
     available: &[Account],
-    listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
+    listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<ListedModel>, String>,
     remedy: &str,
 ) -> Result<Choice, String> {
     let account = match provider {
@@ -160,10 +160,10 @@ mod tests {
     }
 
     fn saved(account: &Account, model: &str) -> State {
-        State::of(&Selected {
+        State::of(&ModelSelection {
             account: account.id.as_str().into(),
             label: identity::label(account, std::slice::from_ref(account)),
-            ..Selected::for_test(model)
+            ..ModelSelection::for_test(model)
         })
     }
 
@@ -173,7 +173,7 @@ mod tests {
         let openrouter = Account::built_in("openrouter");
         let bare = saved(&openrouter, "model-a");
         let routed = State {
-            via: Some(Via::parse("deepinfra/fp8,novita").unwrap()),
+            via: Some(UpstreamList::parse("deepinfra/fp8,novita").unwrap()),
             ..bare.clone()
         };
         for (state, mentions) in [(bare, false), (routed, true)] {
@@ -193,7 +193,7 @@ mod tests {
         };
         assert_eq!(read("{ not json"), None);
         // A via the flag would refuse is refused in the file too.
-        assert!(Via::parse("a,a").is_err());
+        assert!(UpstreamList::parse("a,a").is_err());
         assert_eq!(
             read(r#"{"provider":"p","model":"m","via":["a","a"]}"#),
             None
@@ -205,14 +205,14 @@ mod tests {
         let [anthropic, deepseek] = ["anthropic", "deepseek"].map(Account::built_in);
         let login = Account::login(Login::Chatgpt, "subject", "same@work");
         let available = [anthropic.clone(), deepseek.clone(), login];
-        let via = Via::parse("deepinfra/fp8").unwrap();
+        let via = UpstreamList::parse("deepinfra/fp8").unwrap();
         let state = State {
             via: Some(via.clone()),
             ..saved(&anthropic, "model-a")
         };
-        let open = |provider, model, via: Option<&Via>, state: &State| {
+        let open = |provider, model, via: Option<&UpstreamList>, state: &State| {
             let lists = |account: &Account, _: ListingNeed<'_>| {
-                let listed = Listed::bare(if *account == deepseek { "d" } else { "a" });
+                let listed = ListedModel::bare(if *account == deepseek { "d" } else { "a" });
                 Ok(vec![listed])
             };
             opening(provider, model, via, Some(state), &available, lists).ok()
@@ -223,13 +223,13 @@ mod tests {
             ..choice(&anthropic, "model-a")
         };
         for provider in [None, Some("anthropic")] {
-            let Some(Opening::Restored(choice)) = open(provider, None, None, &state) else {
+            let Some(InitialChoice::Restored(choice)) = open(provider, None, None, &state) else {
                 panic!("the saved choice is restored")
             };
             assert_eq!(choice, restored);
         }
 
-        let Some(Opening::Named(named)) = open(None, Some("d"), Some(&via), &state) else {
+        let Some(InitialChoice::Named(named)) = open(None, Some("d"), Some(&via), &state) else {
             panic!("a model names the choice")
         };
         let expected = Choice {
@@ -238,7 +238,7 @@ mod tests {
         };
         assert_eq!(named, expected);
 
-        let Some(Opening::Choose(None)) = open(Some("deepseek"), None, None, &state) else {
+        let Some(InitialChoice::Choose(None)) = open(Some("deepseek"), None, None, &state) else {
             panic!("nothing is saved for this account")
         };
 
@@ -249,7 +249,7 @@ mod tests {
                 provider_name: gone.into(),
                 ..state.clone()
             };
-            let Some(Opening::Choose(Some(why))) = open(None, None, None, &state) else {
+            let Some(InitialChoice::Choose(Some(why))) = open(None, None, None, &state) else {
                 panic!("the saved account is no more")
             };
             assert!(why.contains(gone), "{why}");

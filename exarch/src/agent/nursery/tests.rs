@@ -11,7 +11,7 @@ fn joined_waits_on_drop_even_during_unwind() {
     let completed = Arc::new(AtomicBool::new(false));
     let done = completed.clone();
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let _owned = Joined::new(std::thread::spawn(move || {
+        let _owned = ChildThread::new(std::thread::spawn(move || {
             // Long enough for an owner that does not wait to be seen.
             std::thread::sleep(Duration::from_millis(10));
             done.store(true, Ordering::Release);
@@ -33,7 +33,7 @@ fn the_root_cut_cancels_both_helpers_before_the_first_join() {
     let sibling = second_address.clone();
     let mut nursery = Nursery::default();
     let run = |owner: crate::agent::Agent, other: crate::bus::AgentAddress| {
-        Joined::new(std::thread::spawn(move || {
+        ChildThread::new(std::thread::spawn(move || {
             assert!(owner.address().home().is_cancelled());
             assert!(other.home().is_cancelled());
             vec![owner.address().name().into()]

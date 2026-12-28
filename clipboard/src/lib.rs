@@ -29,7 +29,7 @@ enum Sink {
 
 /// How much of a copy landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Copied {
+pub enum CopyExtent {
     Whole,
     /// Only the last bytes, as many as OSC 52 carries.
     Tail(usize),
@@ -48,7 +48,7 @@ impl Clipboard {
     /// # Errors
     /// The native write or the write to stdout failed, or the terminal was
     /// needed but not allowed.
-    pub fn copy(&mut self, text: &str, terminal: bool) -> io::Result<Copied> {
+    pub fn copy(&mut self, text: &str, terminal: bool) -> io::Result<CopyExtent> {
         let remote = self.remote;
         let sink = self.sink.get_or_insert_with(|| {
             if remote {
@@ -59,7 +59,7 @@ impl Clipboard {
         match sink {
             Sink::Native(c) => c
                 .set_text(text)
-                .map(|()| Copied::Whole)
+                .map(|()| CopyExtent::Whole)
                 .map_err(io::Error::other),
             Sink::Osc52 if !terminal => Err(io::Error::other(
                 "no native clipboard, and the terminal is not known to accept OSC 52",
@@ -70,9 +70,9 @@ impl Clipboard {
                 out.write_all(osc52(tail).as_bytes())?;
                 out.flush()?;
                 Ok(if tail.len() < text.len() {
-                    Copied::Tail(tail.len())
+                    CopyExtent::Tail(tail.len())
                 } else {
-                    Copied::Whole
+                    CopyExtent::Whole
                 })
             }
         }

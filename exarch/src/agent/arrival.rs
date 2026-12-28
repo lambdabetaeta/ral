@@ -1,9 +1,9 @@
 //! Admitting an offered input before committing what it becomes.
 
 use crate::agent::{Body, EngineState};
-use crate::bus::Extra;
+use crate::bus::PostDetail;
 use crate::record::{
-    AgentId, Authored, Display, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, Voice,
+    AgentId, Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, ViewEvent, Voice,
     joined,
 };
 use crate::shell_eval::surface::completion_display;
@@ -28,8 +28,8 @@ pub(super) fn join(body: &mut Body, id: AgentId) {
     body.failures.extend(body.nursery.join(id));
 }
 
-fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
-    let Some(Extra::Done(done)) = extra else {
+fn vet(state: &EngineState, extra: Option<&PostDetail>) -> bool {
+    let Some(PostDetail::Done(done)) = extra else {
         return true;
     };
     let EngineState::Live { engine } = state else {
@@ -47,7 +47,7 @@ fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
 pub(super) fn prepare(
     state: &EngineState,
     posts: &NonEmpty<(PostId, Post)>,
-    extra: Option<&Extra>,
+    extra: Option<&PostDetail>,
     into: impl FnOnce(String, Voice) -> LocalTranscript,
 ) -> Vec<Authored> {
     if !vet(state, extra) {
@@ -68,8 +68,8 @@ pub(super) fn prepare(
 fn admit(
     sender: &Sender,
     text: String,
-    extra: Option<&Extra>,
-) -> Option<(Option<Display>, Prompt)> {
+    extra: Option<&PostDetail>,
+) -> Option<(Option<ViewEvent>, Prompt)> {
     let voice = match sender {
         Sender::Human | Sender::Seed(SeedKind::Prompt) => Voice::Human,
         Sender::Seed(SeedKind::Continue) | Sender::Report { .. } | Sender::Surface => Voice::Relay,
@@ -78,17 +78,17 @@ fn admit(
         Sender::Command(_) => return None,
     };
     let display = match extra {
-        Some(Extra::Ended {
+        Some(PostDetail::Ended {
             name,
             outcome,
             elapsed,
-        }) => Some(Display::SubagentDone {
+        }) => Some(ViewEvent::SubagentDone {
             name: name.to_string(),
             outcome: outcome.as_ref().map(|_| ()),
             elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         }),
-        Some(Extra::Done(done)) => Some(completion_display(done.clone())),
-        Some(Extra::Command(_)) | None => None,
+        Some(PostDetail::Done(done)) => Some(completion_display(done.clone())),
+        Some(PostDetail::Command(_)) | None => None,
     };
     Some((display, Prompt { text, voice }))
 }
@@ -99,7 +99,7 @@ impl crate::agent::Agent {
         &self,
         sender: &Sender,
         text: &str,
-        extra: Option<&Extra>,
+        extra: Option<&PostDetail>,
     ) -> Option<Prompt> {
         if !vet(&self.state, extra) {
             return None;

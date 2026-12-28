@@ -2,7 +2,7 @@
 
 use super::{
     AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
-    PostId, RecordedFolder, ScheduleOrigin, Schedules, Selected, Verb,
+    ModelSelection, PostId, RecordedFolder, ScheduleOrigin, Schedules, Verb,
 };
 use crate::card::Card;
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub(crate) struct ControlState {
 }
 
 impl ControlState {
-    pub(super) fn open(selected: Selected) -> Self {
+    pub(super) fn open(selected: ModelSelection) -> Self {
         Self {
             mail: Mail::new(),
             schedules: Schedules::new(),

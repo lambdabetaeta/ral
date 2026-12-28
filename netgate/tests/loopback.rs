@@ -153,33 +153,33 @@ fn connect_request(host: &str) -> Vec<u8> {
 type Guest = (Inbound, Outbound);
 
 /// A gate, stopped and joined when dropped.
-struct Machine {
+struct TestGate {
     gate: Gate,
     state: TestDir,
     dialer: Arc<TestDialer>,
 }
 
-fn machine(dialer: TestDialer) -> Machine {
+fn test_gate(dialer: TestDialer) -> TestGate {
     let state = OwnDir::for_test("netgate").unwrap();
     let audit = AuditLog::for_test(&state);
-    machine_with(dialer, state, audit)
+    test_gate_with(dialer, state, audit)
 }
 
-fn machine_with(dialer: TestDialer, state: TestDir, audit: AuditLog) -> Machine {
+fn test_gate_with(dialer: TestDialer, state: TestDir, audit: AuditLog) -> TestGate {
     let dialer = Arc::new(dialer);
     let gate = Gate::new(Config {
         policy: Arc::new(NetPolicy::for_test(&["a.example"])),
         audit,
         dialer: dialer.clone(),
     });
-    Machine {
+    TestGate {
         gate,
         state,
         dialer,
     }
 }
 
-impl Machine {
+impl TestGate {
     /// Both directions of a fresh stream to the gate.
     fn connect(&self) -> Guest {
         let (guest, host) = UnixStream::pair().unwrap();
@@ -235,7 +235,7 @@ impl Machine {
     }
 }
 
-impl Drop for Machine {
+impl Drop for TestGate {
     fn drop(&mut self) {
         let ended = self.stop();
         assert!(thread::panicking() || ended.is_ok() || self.dialer.panic_on_resolve);
@@ -274,7 +274,7 @@ fn origin_fin_preserves_the_guest_upload_until_its_own_fin() {
         stream.read_to_end(&mut prefix)?;
         Ok(prefix)
     });
-    let host = machine(TestDialer::to(fixture));
+    let host = test_gate(TestDialer::to(fixture));
     let (mut from, mut to) = host.tunnel();
     to.send(PREFIX).unwrap();
     let mut output = Vec::new();
@@ -306,7 +306,7 @@ fn origin_fin_preserves_the_guest_upload_until_its_own_fin() {
 #[test]
 #[serial_test::serial]
 fn as_many_tunnels_as_the_guest_carries_run_at_once_each_ended_from_its_side() {
-    let host = machine(TestDialer::to(spawn_echo_fixture()));
+    let host = test_gate(TestDialer::to(spawn_echo_fixture()));
     let tunnels: Vec<_> = (0..TUNNELS).map(|_| host.tunnel()).collect();
     thread::scope(|scope| {
         for (n, (mut from, mut to)) in tunnels.into_iter().enumerate() {
@@ -331,7 +331,7 @@ fn as_many_tunnels_as_the_guest_carries_run_at_once_each_ended_from_its_side() {
 #[test]
 #[serial_test::serial]
 fn a_carrier_that_tells_of_no_end_holds_no_place() {
-    let host = machine(TestDialer::to(spawn_echo_fixture()));
+    let host = test_gate(TestDialer::to(spawn_echo_fixture()));
     for size in [16, 1 << 20] {
         thread::scope(|scope| {
             for _ in 0..16 {
@@ -366,7 +366,7 @@ fn a_carrier_that_tells_of_no_end_holds_no_place() {
 #[test]
 #[serial_test::serial]
 fn every_way_out_of_the_gate_is_told() {
-    let host = machine(TestDialer::default());
+    let host = test_gate(TestDialer::default());
     let mut refused = host.program();
     refused
         .write_all(&connect_request("off-list.example"))
@@ -380,7 +380,7 @@ fn every_way_out_of_the_gate_is_told() {
     let _held: Vec<_> = (0..CAP).map(|_| host.connect()).collect();
     assert_lost(&mut host.program());
 
-    let host = machine(TestDialer {
+    let host = test_gate(TestDialer {
         panic_on_resolve: true,
         ..TestDialer::default()
     });
@@ -397,7 +397,7 @@ fn assert_lost(program: &mut TcpStream) {
 #[test]
 #[serial_test::serial]
 fn a_full_gate_closes_the_next_stream_until_a_tunnel_leaves() {
-    let host = machine(TestDialer::default());
+    let host = test_gate(TestDialer::default());
     // Incomplete requests hold every place without a dial.
     let mut held: Vec<_> = (0..CAP).map(|_| host.connect()).collect();
     assert!(gone(&mut host.connect().0));
@@ -477,7 +477,7 @@ fn a_refusal_reaches_the_guest_and_the_ledger() {
         ),
     ];
     for (status, reason, name, request, dialer, calls) in cases {
-        let host = machine(dialer);
+        let host = test_gate(dialer);
         let (mut from, mut to) = host.connect();
         to.send(&request).unwrap();
         if status == 400 {
@@ -507,7 +507,7 @@ fn a_refusal_reaches_the_guest_and_the_ledger() {
 fn an_unauditable_proxy_does_not_proxy() {
     let state = OwnDir::for_test("netgate-poisoned").unwrap();
     let dialer = TestDialer::to(spawn_echo_fixture());
-    let host = machine_with(dialer, state, AuditLog::poisoned());
+    let host = test_gate_with(dialer, state, AuditLog::poisoned());
     let (mut from, mut to) = host.connect();
     to.send(&connect_request("a.example")).unwrap();
     assert!(gone(&mut from), "no 200 without an audit record");
@@ -518,7 +518,7 @@ fn an_unauditable_proxy_does_not_proxy() {
 #[serial_test::serial]
 fn a_stop_ends_every_tunnel_promptly_whatever_it_waits_for() {
     // An incomplete request, an idle tunnel, and a refusal the guest has not left.
-    let host = machine(TestDialer::to(spawn_echo_fixture()));
+    let host = test_gate(TestDialer::to(spawn_echo_fixture()));
     let mut waiting = host.connect();
     waiting.1.send(b"CONNECT a.example:443").unwrap();
     let idle = host.tunnel();
@@ -538,7 +538,7 @@ fn a_stop_ends_every_tunnel_promptly_whatever_it_waits_for() {
 
     // Room in a full socket.
     let (fixture, ready, finished) = spawn_flood_fixture();
-    let host = machine(TestDialer::to(fixture));
+    let host = test_gate(TestDialer::to(fixture));
     let _full = host.tunnel();
     ready.recv_timeout(WAIT).unwrap();
     drop(host);
@@ -554,7 +554,7 @@ fn a_stop_tells_the_origin_no_end_of_a_cut_upload() {
         ready.send(()).unwrap();
         stream.read_to_end(&mut Vec::new())
     });
-    let host = machine(TestDialer::to(fixture));
+    let host = test_gate(TestDialer::to(fixture));
     let (_from, mut to) = host.tunnel();
     to.send(b"half of a").unwrap();
     reached.recv_timeout(WAIT).unwrap();
@@ -569,7 +569,7 @@ fn a_stop_tells_the_origin_no_end_of_a_cut_upload() {
 fn a_stop_waits_for_no_origin_that_takes_nothing() {
     let (release, held) = channel::<()>();
     let (fixture, _served) = spawn_bounded_fixture(move |_stream| Ok(held.recv()));
-    let host = machine(TestDialer::to(fixture));
+    let host = test_gate(TestDialer::to(fixture));
     let (_from, mut to) = host.tunnel();
     let upload = thread::spawn(move || while to.send(&[7; 8192]).is_ok() {});
     // The upload is blocked at last, at the origin and before the gate.
@@ -591,7 +591,7 @@ fn an_answer_that_comes_after_the_stop_opens_nothing() {
     for (at, dials) in [(Step::Resolve, 0), (Step::Dial, 1)] {
         let (reached, held) = channel();
         let (resume, resumed) = channel();
-        let host = machine(TestDialer {
+        let host = test_gate(TestDialer {
             hold: Some(Hold {
                 at,
                 reached,
@@ -615,7 +615,7 @@ fn an_answer_that_comes_after_the_stop_opens_nothing() {
 #[test]
 #[serial_test::serial]
 fn a_panic_closes_its_tunnel_and_is_reported() {
-    let host = machine(TestDialer {
+    let host = test_gate(TestDialer {
         panic_on_resolve: true,
         ..TestDialer::default()
     });
@@ -637,7 +637,7 @@ fn a_stopped_gate_leaves_no_thread() {
             .filter(|name| name.starts_with("netgate-"))
             .count()
     };
-    let host = machine(TestDialer::to(spawn_echo_fixture()));
+    let host = test_gate(TestDialer::to(spawn_echo_fixture()));
     let _tunnels = [host.tunnel(), host.connect()];
     assert!(threads() > 0);
     drop(host);

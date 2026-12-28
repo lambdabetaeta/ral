@@ -3,18 +3,19 @@
 #[cfg(test)]
 use super::emitter::Emitter;
 use super::live_agent::{LiveAgent, View};
-use super::mailbox::{AgentAddress, AgentIdentity, Extra};
-use super::name::Holder;
+use super::mailbox::{AgentAddress, AgentIdentity, PostDetail};
+use super::name::NameEntry;
 use super::publisher::Publisher;
-use super::signal::Reach;
+use super::signal::LogCursors;
 use crate::app::now_unix_ms;
 use crate::failure::{RecordingFailure, RecordingStage};
 #[cfg(test)]
-use crate::provider::{Selected, Usage};
+use crate::provider::{ModelSelection, Usage};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, AppendError, Appended, BeforeLine, Cause, Commit, ControlState, Cursor, Decision, End,
-    Failure, JobId, Line, LocalRow, Log, NonEmpty, PostId, RECORD, Refusal, Transient, Unavailable,
+    AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
+    JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Refusal, Transient,
+    Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -52,7 +53,7 @@ pub(crate) struct Run {
 pub(super) struct State {
     pub(super) log: Log,
     pub(super) live_agents: BTreeMap<AgentId, LiveAgent>,
-    pub(super) names: BTreeMap<Arc<str>, Holder>,
+    pub(super) names: BTreeMap<Arc<str>, NameEntry>,
     /// How many windows there are.
     windows: usize,
     /// When any of this last changed.
@@ -82,7 +83,7 @@ pub(crate) struct AgentUpdate {
     pub(crate) live: bool,
     pub(crate) recallable: Vec<String>,
     pub(crate) pins: Pins,
-    pub(crate) selected: Selected,
+    pub(crate) selected: ModelSelection,
 }
 
 impl State {
@@ -110,8 +111,8 @@ impl State {
         }
     }
 
-    fn reach(&self) -> Reach {
-        Reach {
+    fn reach(&self) -> LogCursors {
+        LogCursors {
             written: self.log.written(),
             certified: self.certified,
         }
@@ -190,7 +191,7 @@ impl Guard<'_> {
     }
 
     /// Health first: a failed run is told as failed, not as ended.
-    pub(super) fn going(&self) -> Result<(), Unavailable> {
+    pub(super) fn check_running(&self) -> Result<(), Unavailable> {
         self.health()?;
         if self.run.root.is_cancelled() {
             Err(Unavailable::Ended)
@@ -206,7 +207,7 @@ impl Guard<'_> {
     }
 
     pub(super) fn allocate(&mut self) -> Result<AgentId, Unavailable> {
-        self.going()?;
+        self.check_running()?;
         match self.log.allocate() {
             Ok(id) => Ok(id),
             Err(refusal) => Err(self.latch(
@@ -287,7 +288,7 @@ impl Guard<'_> {
         &mut self,
         line: Line,
         context: Option<&mut Context>,
-        arrival: Option<(AgentId, Extra)>,
+        arrival: Option<(AgentId, PostDetail)>,
     ) -> Result<Appended, Unavailable> {
         self.append_at(line, context, arrival, now_unix_ms())
     }
@@ -298,7 +299,7 @@ impl Guard<'_> {
         agent: AgentId,
         rows: NonEmpty<LocalRow>,
         context: Option<&mut Context>,
-        arrival: Option<Extra>,
+        arrival: Option<PostDetail>,
     ) -> Result<Commit, Unavailable> {
         let mut appended = self.append(
             Line::Local { agent, rows },
@@ -315,7 +316,7 @@ impl Guard<'_> {
         &mut self,
         line: Line,
         context: Option<&mut Context>,
-        arrival: Option<(AgentId, Extra)>,
+        arrival: Option<(AgentId, PostDetail)>,
         at: u64,
     ) -> Result<Appended, Unavailable> {
         self.run.health()?;
@@ -381,15 +382,15 @@ impl Guard<'_> {
     }
 
     /// As [`Self::append`], for a decision whose fields come from the state
-    /// before it, read through the builders of [`BeforeLine`]. `agent` is the one
+    /// before it, read through the builders of [`PreState`]. `agent` is the one
     /// deciding, `at` the line's time.
     pub(super) fn decide(
         &mut self,
         agent: AgentId,
         context: Option<&mut Context>,
-        arrival: Option<(AgentId, Extra)>,
+        arrival: Option<(AgentId, PostDetail)>,
         at: u64,
-        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&PreState<'_>) -> Result<Decision, Refusal>,
     ) -> Result<Appended, Unavailable> {
         self.run.health()?;
         self.admit(&[agent])?;
@@ -669,7 +670,7 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn reach(&self) -> Reach {
+    pub(crate) fn reach(&self) -> LogCursors {
         self.state.lock_ignore_poison().reach()
     }
 
@@ -729,7 +730,7 @@ impl Run {
     pub(crate) fn visit(self: &Arc<Self>, starter: bool) -> Result<Visit, Unavailable> {
         let mut guard = self.lock()?;
         if !starter {
-            guard.going()?;
+            guard.check_running()?;
         }
         guard.windows += 1;
         drop(guard);
@@ -751,7 +752,7 @@ impl Run {
     /// and the cut are made under one lock.
     pub(super) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
-        guard.going().ok()?;
+        guard.check_running().ok()?;
         if guard.windows > 0 || guard.live_agents.values().any(|live| guard.is_busy(live)) {
             return Some(idle);
         }
@@ -961,7 +962,7 @@ impl Run {
         agent: AgentId,
         context: Option<&mut Context>,
         at: u64,
-        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&PreState<'_>) -> Result<Decision, Refusal>,
     ) -> Result<Appended, Unavailable> {
         self.lock()?.decide(agent, context, None, at, build)
     }

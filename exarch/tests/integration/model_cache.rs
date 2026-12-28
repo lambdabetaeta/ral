@@ -7,7 +7,9 @@
 use exarch::app::App;
 use exarch::provider::credential::Credential;
 use exarch::provider::identity::{Service, ServiceName};
-use exarch::provider::models::{Listed, ListingNeed, ModelCatalog, ModelSource, ProviderEndpoint};
+use exarch::provider::models::{
+    ListedModel, ListingNeed, ModelCatalog, ModelSource, ProviderEndpoint,
+};
 use exarch::provider::{Account, Admission, unrecorded};
 use std::slice;
 use std::sync::Arc;
@@ -28,7 +30,7 @@ fn account(name: &str) -> Account {
 struct FakeSource(Arc<AtomicUsize>, bool);
 
 impl ModelSource for FakeSource {
-    fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
+    fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<ListedModel>, String> {
         self.0.fetch_add(1, Ordering::Relaxed);
         (!self.1).then(listed).ok_or_else(|| "offline".into())
     }
@@ -43,13 +45,13 @@ impl ModelSource for FakeSource {
     }
 }
 
-fn listed() -> Vec<Listed> {
+fn listed() -> Vec<ListedModel> {
     vec![
-        Listed {
+        ListedModel {
             id: "model-a".into(),
             context_window: Some(200_000),
         },
-        Listed::bare("model-b"),
+        ListedModel::bare("model-b"),
     ]
 }
 

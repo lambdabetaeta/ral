@@ -1,6 +1,6 @@
 //! Lines `exarch` copies over old turns when no gist of the agent's waits.
 
-use super::tree::{Author, Node, Stretch, Tree, WIDEST};
+use super::tree::{Author, Node, RecordedGist, Tree, WIDEST};
 use super::{Context, Kind, Span, message_bytes, opening_line};
 use crate::provider::Provider;
 use crate::record::NonEmpty;
@@ -17,7 +17,11 @@ impl Context {
     /// until one stands over all, and never over the newest turn. `None` when
     /// that would take nothing, or a lone gist, or not make the request to
     /// `provider` smaller than it is, and than the fold alone would.
-    pub(crate) fn copied(&self, keep: usize, provider: &Provider) -> Option<NonEmpty<Stretch>> {
+    pub(crate) fn copied(
+        &self,
+        keep: usize,
+        provider: &Provider,
+    ) -> Option<NonEmpty<RecordedGist>> {
         let shown: Vec<_> = self.tree.shown_at(self.last).collect();
         let weights = shown.iter().map(|&node| self.folded_bytes(node, provider));
         let weights: Vec<usize> = weights.collect();
@@ -33,7 +37,7 @@ impl Context {
             return None;
         }
         let list = self.tree.grouped(taken, 1);
-        let Stretch { span, text, by } = list.last()?;
+        let RecordedGist { span, text, by } = list.last()?;
         // It opens into no more than `WIDEST`, so it weighs no more than this.
         let copy = message_bytes(&[self.framed(*span, *by, WIDEST, text)]);
         let folded = self.bytes_folded(provider);
@@ -46,7 +50,7 @@ impl Context {
 impl Tree {
     /// Copied gists over `nodes`, by twenties and level by level, until at
     /// most `most` things stand.
-    pub(super) fn grouped(&self, nodes: &[Node<'_>], most: usize) -> Vec<Stretch> {
+    pub(super) fn grouped(&self, nodes: &[Node<'_>], most: usize) -> Vec<RecordedGist> {
         let mut nodes: Vec<_> = nodes.iter().map(|&node| line(node)).collect();
         let mut list = Vec::new();
         loop {
@@ -78,7 +82,7 @@ impl Tree {
 
     /// One gist over `chunk`: its newest prompt by a person, else by another,
     /// then the opening lines of the other nodes, oldest first.
-    fn copy(&self, chunk: &[Line]) -> Stretch {
+    fn copy(&self, chunk: &[Line]) -> RecordedGist {
         let span = chunk[0].span.hull(chunk[chunk.len() - 1].span);
         let newest = |kind| {
             self.within(span)
@@ -98,7 +102,7 @@ impl Tree {
             .collect();
         let text = text.join("\n");
         let by = Author::Copied;
-        Stretch { span, text, by }
+        RecordedGist { span, text, by }
     }
 }
 

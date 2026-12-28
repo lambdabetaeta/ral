@@ -1,9 +1,11 @@
 use super::{WORKER_PANIC_PREFIX, attend_test};
 use crate::agent::Agent;
-use crate::agent::attend::hooks::panic_on_run;
+use crate::agent::main_loop::hooks::panic_on_run;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{Command, ContextRewrite, Extra, FollowUp, Next, Signal, Unit, commits_after};
+use crate::bus::{
+    Command, ContextRewrite, FollowUp, Next, OfferedItem, PostDetail, Signal, commits_after,
+};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
@@ -43,7 +45,7 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
     else {
         panic!("a helper posts a report, taken once no join is queued");
     };
-    let Some(Unit::Input { posts, .. }) = offered.front() else {
+    let Some(OfferedItem::Input { posts, .. }) = offered.front() else {
         panic!("expected a queued report");
     };
     let id = posts.first.0;
@@ -56,7 +58,7 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
             sender: Sender::Report { child },
             ..
         },
-        Some(Extra::Ended { outcome, .. }),
+        Some(PostDetail::Ended { outcome, .. }),
     ) = single_input(unit)
     else {
         panic!("expected a report");

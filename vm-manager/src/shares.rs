@@ -13,7 +13,7 @@ use guest_abi::packet;
 
 use crate::error::Error;
 use crate::lifecycle::aside_spelling;
-use crate::machine::{MAX_FOLDERS, MountError, StopEvidence, UnmountError, Withdrawn};
+use crate::machine::{MAX_FOLDERS, MountError, StopEvidence, UnmountError, WithdrawalProof};
 use crate::spec::Share;
 
 /// Covers the guest's bulk flush, its frozen budget and a device's arrival.
@@ -60,7 +60,7 @@ impl Timed for std::net::TcpStream {
 }
 
 /// A host change that did not succeed.
-pub(crate) enum Outcome {
+pub(crate) enum ChangeFailure {
     /// Nothing changed.
     Refused(Error),
     /// A clause saying why the change may or may not have happened; terminal.
@@ -72,10 +72,10 @@ pub(crate) trait ShareBackend {
     /// The backend's own name for an exposed folder's device.
     type Device: Copy;
     fn tag(device: &Self::Device) -> Tag;
-    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<Self::Device, Outcome>;
-    fn withdraw(&mut self, device: &Self::Device) -> Result<(), Outcome>;
+    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<Self::Device, ChangeFailure>;
+    fn withdraw(&mut self, device: &Self::Device) -> Result<(), ChangeFailure>;
     /// `Some` on VZ: every exposure and withdrawal is then confirmed by the guest against the mark,
-    /// and a withdrawal is `Withdrawn::Vacated`; `None` (`OpenVMM`) gives `Withdrawn::Removed`.
+    /// and a withdrawal is `WithdrawalProof::Vacated`; `None` (`OpenVMM`) gives `WithdrawalProof::Removed`.
     fn idle(&self) -> Option<&IdleMark>;
     /// Stops the machine at once.
     fn end(&mut self) -> StopEvidence;
@@ -83,19 +83,19 @@ pub(crate) trait ShareBackend {
 
 /// Why the machine was ended, and how surely it stopped.
 #[derive(Clone)]
-struct Ended {
+struct MachineEnd {
     why: String,
     stop: StopEvidence,
 }
 
-impl From<Ended> for MountError {
-    fn from(Ended { why, stop }: Ended) -> Self {
+impl From<MachineEnd> for MountError {
+    fn from(MachineEnd { why, stop }: MachineEnd) -> Self {
         Self::Ended { why, stop }
     }
 }
 
-impl From<Ended> for UnmountError {
-    fn from(Ended { why, stop }: Ended) -> Self {
+impl From<MachineEnd> for UnmountError {
+    fn from(MachineEnd { why, stop }: MachineEnd) -> Self {
         Self::Ended { why, stop }
     }
 }
@@ -105,7 +105,7 @@ pub(crate) struct Shares<S, E: ShareBackend> {
     exposure: E,
     live: BTreeMap<FolderName, E::Device>,
     /// Set once; every later call refuses with it.
-    ended: Option<Ended>,
+    ended: Option<MachineEnd>,
 }
 
 impl<S: Timed, E: ShareBackend> Shares<S, E> {
@@ -141,8 +141,8 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
         }
         let device = match self.exposure.expose(&root, share.read_only) {
             Ok(device) => device,
-            Err(Outcome::Refused(error)) => return Err(MountError::Refused(error)),
-            Err(Outcome::Unknown(why)) => {
+            Err(ChangeFailure::Refused(error)) => return Err(MountError::Refused(error)),
+            Err(ChangeFailure::Unknown(why)) => {
                 return Err(self
                     .end(format!(
                         "while exposing {} to the machine as \u{201c}{}\u{201d}, {why}",
@@ -181,7 +181,7 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
         &mut self,
         name: &FolderName,
         survivors: Survivors,
-    ) -> Result<Withdrawn, UnmountError> {
+    ) -> Result<WithdrawalProof, UnmountError> {
         self.alive()?;
         let Some(&device) = self.live.get(name) else {
             return Err(UnmountError::Refused(Error::UnmountRefused {
@@ -200,7 +200,7 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
                 Ok(self
                     .exposure
                     .idle()
-                    .map_or(Withdrawn::Removed, |_| Withdrawn::Vacated))
+                    .map_or(WithdrawalProof::Removed, |_| WithdrawalProof::Vacated))
             }
             (Reply::Busy(holders), Survivors::Spare) => Err(UnmountError::Busy(holders)),
             (Reply::Failed(why), _) => Err(UnmountError::Refused(Error::UnmountRefused {
@@ -214,12 +214,12 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
     }
 
     /// Withdraws `device` on the host; on VZ the guest must then see its slot idle.
-    fn retract(&mut self, device: &E::Device) -> Result<(), Ended> {
+    fn retract(&mut self, device: &E::Device) -> Result<(), MachineEnd> {
         let tag = E::tag(device);
         self.exposure.withdraw(device).map_err(|outcome| {
             let why = match outcome {
-                Outcome::Refused(error) => error.worded(aside_spelling).to_string(),
-                Outcome::Unknown(why) => why,
+                ChangeFailure::Refused(error) => error.worded(aside_spelling).to_string(),
+                ChangeFailure::Unknown(why) => why,
             };
             self.end(format!(
                 "while withdrawing tag `{}` on the host, {why}",
@@ -238,12 +238,12 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
         }
     }
 
-    fn ask(&mut self, request: &Request) -> Result<Reply, Ended> {
+    fn ask(&mut self, request: &Request) -> Result<Reply, MachineEnd> {
         exchange(&mut self.connection, request)
             .map_err(|why| self.end(format!("while {}, {why}", doing(request))))
     }
 
-    fn unexpected(&mut self, request: &Request, reply: Reply) -> Ended {
+    fn unexpected(&mut self, request: &Request, reply: Reply) -> MachineEnd {
         let why = match reply {
             Reply::InDoubt(why) => {
                 format!("the guest could not tell what had happened, and powers off: {why}")
@@ -259,8 +259,8 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
         self.end(format!("while {}, {why}", doing(request)))
     }
 
-    fn end(&mut self, why: String) -> Ended {
-        let ended = Ended {
+    fn end(&mut self, why: String) -> MachineEnd {
+        let ended = MachineEnd {
             why,
             stop: self.exposure.end(),
         };
@@ -268,7 +268,7 @@ impl<S: Timed, E: ShareBackend> Shares<S, E> {
         ended
     }
 
-    fn alive(&self) -> Result<(), Ended> {
+    fn alive(&self) -> Result<(), MachineEnd> {
         self.ended.clone().map_or(Ok(()), Err)
     }
 }
@@ -293,7 +293,7 @@ fn doing(request: &Request) -> String {
 
 /// One request and its reply, both within `REQUEST_PATIENCE`.
 fn exchange<S: Timed>(connection: &mut S, request: &Request) -> Result<Reply, String> {
-    let mut connection = Bounded {
+    let mut connection = DeadlineStream {
         stream: connection,
         deadline: Instant::now() + REQUEST_PATIENCE,
     };
@@ -320,12 +320,12 @@ fn lost(error: packet::Error) -> String {
 }
 
 /// Every read and write gives up at `deadline`, however the guest paces its bytes.
-struct Bounded<'a, S> {
+struct DeadlineStream<'a, S> {
     stream: &'a mut S,
     deadline: Instant,
 }
 
-impl<S: Timed> Bounded<'_, S> {
+impl<S: Timed> DeadlineStream<'_, S> {
     fn arm(&self) -> io::Result<()> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -335,14 +335,14 @@ impl<S: Timed> Bounded<'_, S> {
     }
 }
 
-impl<S: Timed> Read for Bounded<'_, S> {
+impl<S: Timed> Read for DeadlineStream<'_, S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.arm()?;
         self.stream.read(buffer)
     }
 }
 
-impl<S: Timed> Write for Bounded<'_, S> {
+impl<S: Timed> Write for DeadlineStream<'_, S> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.arm()?;
         self.stream.write(buffer)
@@ -368,8 +368,8 @@ mod tests {
         idle: Option<IdleMark>,
         next: u32,
         log: Vec<String>,
-        expose: Option<fn() -> Outcome>,
-        withdraw: Option<fn() -> Outcome>,
+        expose: Option<fn() -> ChangeFailure>,
+        withdraw: Option<fn() -> ChangeFailure>,
     }
 
     impl ShareBackend for Fake {
@@ -379,7 +379,7 @@ mod tests {
             numbered(device)
         }
 
-        fn expose(&mut self, _folder: &Path, _read_only: bool) -> Result<u32, Outcome> {
+        fn expose(&mut self, _folder: &Path, _read_only: bool) -> Result<u32, ChangeFailure> {
             if let Some(outcome) = self.expose {
                 return Err(outcome());
             }
@@ -390,7 +390,7 @@ mod tests {
             Ok(device)
         }
 
-        fn withdraw(&mut self, device: &u32) -> Result<(), Outcome> {
+        fn withdraw(&mut self, device: &u32) -> Result<(), ChangeFailure> {
             if let Some(outcome) = self.withdraw {
                 return Err(outcome());
             }
@@ -493,7 +493,7 @@ mod tests {
             self.shares.mount(&self.a, &self.share)
         }
 
-        fn unmount(&mut self, survivors: Survivors) -> Result<Withdrawn, UnmountError> {
+        fn unmount(&mut self, survivors: Survivors) -> Result<WithdrawalProof, UnmountError> {
             self.shares.unmount(&self.a, survivors)
         }
 
@@ -518,7 +518,7 @@ mod tests {
         }
     }
 
-    fn unmount_ended(result: Result<Withdrawn, UnmountError>) -> String {
+    fn unmount_ended(result: Result<WithdrawalProof, UnmountError>) -> String {
         match result {
             Err(UnmountError::Ended {
                 why,
@@ -535,7 +535,7 @@ mod tests {
         assert_eq!(session.log(), ["expose s0"]);
         assert_eq!(
             session.unmount(Survivors::Spare).unwrap(),
-            Withdrawn::Removed
+            WithdrawalProof::Removed
         );
         assert_eq!(session.log(), ["expose s0", "withdraw s0"]);
         let unmount = Request::Unmount {
@@ -552,7 +552,7 @@ mod tests {
         session.mount().unwrap();
         assert_eq!(
             session.unmount(Survivors::Stop).unwrap(),
-            Withdrawn::Vacated
+            WithdrawalProof::Vacated
         );
         let unmount = Request::Unmount {
             name: name("A"),
@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn a_refused_exposure_changes_nothing_and_an_unknown_one_ends_the_machine() {
         let fake = Fake {
-            expose: Some(|| Outcome::Refused(Error::NotAFileUrl(PathBuf::new()))),
+            expose: Some(|| ChangeFailure::Refused(Error::NotAFileUrl(PathBuf::new()))),
             ..Fake::default()
         };
         let mut session = Session::new(fake, &[]);
@@ -699,7 +699,7 @@ mod tests {
             session.mount(),
             Err(MountError::Refused(Error::NotAFileUrl(_)))
         ));
-        let vanished = || Outcome::Unknown("the worker vanished".to_owned());
+        let vanished = || ChangeFailure::Unknown("the worker vanished".to_owned());
         session.shares.exposure.expose = Some(vanished);
         let why = mount_ended(session.mount());
         assert!(why.contains("the worker vanished"), "{why}");
@@ -709,7 +709,7 @@ mod tests {
     fn a_withdrawal_the_host_refuses_ends_the_machine() {
         let mut session = Session::new(Fake::default(), &[Reply::Done, Reply::Done]);
         session.mount().unwrap();
-        session.shares.exposure.withdraw = Some(|| Outcome::Refused(Error::NoBackend));
+        session.shares.exposure.withdraw = Some(|| ChangeFailure::Refused(Error::NoBackend));
         let why = unmount_ended(session.unmount(Survivors::Spare));
         assert!(why.contains("withdrawing tag `s0`"), "{why}");
     }

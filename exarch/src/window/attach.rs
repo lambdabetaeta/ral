@@ -1,9 +1,9 @@
 //! Windows on runs that live in processes of their own: on this machine over their sockets, at a
 //! place over a link that ends in `exarch window` there.
 
-use super::socket::Half;
+use super::messages::Greeting;
+use super::socket::SocketStream;
 use super::start::named;
-use super::words::Greeting;
 use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
 use crate::app::{App, EXARCH, ManagedRun, RunLock, parse_run_name};
 use crate::failure::one_line;
@@ -56,9 +56,9 @@ struct LiveRun {
 }
 
 /// `words` for the exarch at `place`, over a link of their own.
-fn linked(place: &Place, words: &[&str]) -> io::Result<Half> {
+fn linked(place: &Place, words: &[&str]) -> io::Result<SocketStream> {
     let (near, link) = Link::open(&place.run, words)?;
-    Ok(Half::new(near, Some((link, DEADLINE))))
+    Ok(SocketStream::new(near, Some((link, DEADLINE))))
 }
 
 impl Machine {
@@ -74,7 +74,7 @@ impl Machine {
 
     pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
         let half = match self {
-            Self::Here(app) => Half::new(socket::reach(*app, run)?, None),
+            Self::Here(app) => SocketStream::new(socket::reach(*app, run)?, None),
             Self::At { place, .. } => linked(place, &["window", run])?,
         };
         Ok((Box::new(half.clone()), Box::new(half)))

@@ -1,15 +1,15 @@
 //! `/resume` and `--resume`: another exarchate of the folder, one Enter away.
 
-use crate::before::{FAKE, Here, quit};
 use crate::model::{declare, keep_catalog, soon};
 use crate::place::{EXARCH, log_in};
+use crate::scripted_home::{FAKE, ScriptedHome, quit};
 use crate::window::{Pane, said};
 use rustix::process::{Pid, Signal, kill_process};
 use std::path::{Path, PathBuf};
 
 const DOWN: &str = "\x1b[B";
 
-impl Here {
+impl ScriptedHome {
     /// A window in which `words` were said and answered.
     fn talk(&self, words: &str) -> Pane {
         let pane = self.open(&FAKE);
@@ -63,7 +63,7 @@ impl Here {
 
 #[test]
 fn a_resumed_one_has_the_sandbox_that_it_last_had_unless_a_base_is_typed() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let window = here.base(&["--base", "read-only"]);
     window.shows("agents");
     assert!(!here.plants(&window, "marmalade"));
@@ -96,7 +96,7 @@ fn a_resumed_one_has_the_sandbox_that_it_last_had_unless_a_base_is_typed() {
 
 #[test]
 fn an_extension_is_resumed_as_it_was_read() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let file = here.home.path().join("extension.ral");
     let extend = |folder: &str| {
         std::fs::write(&file, format!("return [allow: [write: [`cwd {folder}]]]\n")).unwrap();
@@ -121,7 +121,7 @@ fn an_extension_is_resumed_as_it_was_read() {
 /// A link that came after the launch is judged as one that was there before it.
 #[test]
 fn a_resumed_one_follows_no_link_that_its_agent_could_have_made() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let home = here.home.path().canonicalize().unwrap();
     let (data, file) = (home.join("work/data"), home.join("extension.ral"));
     let extend = |folder: &str| {
@@ -161,7 +161,7 @@ fn a_resumed_one_follows_no_link_that_its_agent_could_have_made() {
 /// It could lead the next one to a log of its own.
 #[test]
 fn an_agent_that_could_move_a_link_to_the_logs_does_not_start() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let home = here.home.path().canonicalize().unwrap();
     std::fs::create_dir_all(home.join("disk")).unwrap();
     std::fs::create_dir_all(home.join(".local")).unwrap();
@@ -186,7 +186,7 @@ fn an_agent_that_could_move_a_link_to_the_logs_does_not_start() {
 /// follows a link.
 #[test]
 fn the_folder_that_the_logs_are_in_is_the_one_denied() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let home = here.home.path().canonicalize().unwrap();
     std::fs::create_dir_all(home.join("disk/sub")).unwrap();
     std::os::unix::fs::symlink(home.join("disk/sub"), home.join("link")).unwrap();
@@ -226,7 +226,7 @@ rm -rf "$state/exarch"; echo tried all
 /// Whether it begins in the home, has the state folder opened by a file, or begins inside it.
 #[test]
 fn no_confined_agent_changes_a_log() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
     let log = here.saying("marmalade").join("record.jsonl");
     let (home, before) = (here.home.path(), std::fs::read(&log).unwrap());
@@ -262,7 +262,7 @@ fn no_confined_agent_changes_a_log() {
 
 #[test]
 fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_gone_or_a_link() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
     let run = here.saying("marmalade");
     let resume = ["--resume", run.to_str().unwrap()];
@@ -300,7 +300,7 @@ fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_g
 
 #[test]
 fn an_ended_one_is_resumed_and_a_living_one_attached_to_by_enter_alone() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
     let living = here.talk("parsley");
 
@@ -336,7 +336,7 @@ fn an_ended_one_is_resumed_and_a_living_one_attached_to_by_enter_alone() {
 
 #[test]
 fn a_window_goes_from_one_to_another_and_the_one_left_goes_on() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let mut first = here.talk("marmalade");
     first.enter("/detach");
     let (well, screen) = first.ended();
@@ -390,7 +390,7 @@ fn a_window_goes_from_one_to_another_and_the_one_left_goes_on() {
 /// Its exarchate may be ending still, or live where no window can come to it.
 #[test]
 fn one_that_is_held_is_waited_for_or_named_and_no_older_one_is_taken() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
     quit(here.talk("parsley"));
     let lock = std::fs::File::options()
@@ -415,7 +415,7 @@ fn one_that_is_held_is_waited_for_or_named_and_no_older_one_is_taken() {
 
 #[test]
 fn without_a_window_too_the_last_used_is_resumed_and_no_older_one_while_that_lives() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
     let living = here.talk("parsley");
     let refused = here.done(&["--detach", "--resume", "--prompt", "thyme"]);
@@ -438,7 +438,7 @@ fn without_a_window_too_the_last_used_is_resumed_and_no_older_one_while_that_liv
 
 #[test]
 fn one_that_lives_at_a_place_is_resumed_by_the_flags_that_a_dead_one_needs() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     declare(here.home.path(), &[EXARCH.to_owned()], "/", &here.model);
     let at = ["--at", "there"];
     said(here.done(&[&at[..], &FAKE, &["--detach", "--prompt", "marmalade"]].concat()));
@@ -451,7 +451,7 @@ fn one_that_lives_at_a_place_is_resumed_by_the_flags_that_a_dead_one_needs() {
 
 #[test]
 fn a_window_whose_exarchate_is_killed_says_how_it_is_restored() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let mut window = here.talk("marmalade");
     let run = here.saying("marmalade");
     let pid = run.to_str().unwrap().rsplit('-').next().unwrap();
@@ -466,7 +466,7 @@ fn a_window_whose_exarchate_is_killed_says_how_it_is_restored() {
 
 #[test]
 fn a_refusal_leaves_the_menu_up_for_another_choice() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
     let mut closed = here.talk("parsley");
     closed.enter("/close");
@@ -485,7 +485,7 @@ fn a_refusal_leaves_the_menu_up_for_another_choice() {
 
 #[test]
 fn a_headless_one_is_not_listed() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     here.ran();
     let mut window = here.open(&[]);
     window.shows("agents");
@@ -500,7 +500,7 @@ fn a_headless_one_is_not_listed() {
 
 #[test]
 fn a_chat_is_resumed_as_a_chat_by_its_flag_and_from_the_menu_of_another() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let chat = |words: &[&str]| Pane::open(&mut here.exarch(words));
     let begin = [&["--chat"][..], &FAKE].concat();
     let window = chat(&begin);

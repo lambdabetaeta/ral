@@ -27,7 +27,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let mut prepared = Vec::new();
     let steering = offered
         .take_steering(log.context_mut(), |unit| {
-            let Unit::Input { posts, .. } = unit else {
+            let OfferedItem::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
             };
             let (id, post) = &posts.first;
@@ -90,7 +90,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let mut offered = mailbox.drain();
     let steering = offered
         .take_steering(log.context_mut(), |unit| {
-            let Unit::Input { posts, .. } = unit else {
+            let OfferedItem::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
             };
             let Sender::Agent { .. } = posts.first.1.sender else {
@@ -156,7 +156,7 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();
         let syncs = journal.sync_count();
-        assert!(matches!(mailbox.drain().front(), Some(Unit::Join(id)) if *id == join));
+        assert!(matches!(mailbox.drain().front(), Some(OfferedItem::Join(id)) if *id == join));
 
         let walked = catch_unwind(AssertUnwindSafe(|| {
             let mut offered = mailbox.drain();

@@ -24,7 +24,7 @@ pub(super) type Engine = (Pid, OwnedFd, Cgroup);
 
 /// Admission closes atomically with the shutdown snapshot and pauses while `ENGINE_CGROUP` is frozen.
 /// Any `serial.0 < next` absent from `live`, `dying`, and `failed` retired cleanly in `O(1)` memory.
-pub(super) struct Fleet {
+pub(super) struct EngineTable {
     next: u64,
     open: bool,
     frozen: bool,
@@ -36,11 +36,11 @@ pub(super) struct Fleet {
     failed: HashMap<Serial, String>,
 }
 
-/// The fleet, and the condition admissions and reaps wait on.
-pub(super) type Engines = Arc<(Mutex<Fleet>, Condvar)>;
+/// The table, and the condition admissions and reaps wait on.
+pub(super) type SharedEngineTable = Arc<(Mutex<EngineTable>, Condvar)>;
 
-pub(super) fn new_engines() -> Engines {
-    let fleet = Fleet {
+pub(super) fn new_engines() -> SharedEngineTable {
+    let table = EngineTable {
         next: 0,
         open: true,
         frozen: false,
@@ -50,11 +50,11 @@ pub(super) fn new_engines() -> Engines {
         unwitnessed: HashMap::new(),
         failed: HashMap::new(),
     };
-    Arc::new((Mutex::new(fleet), Condvar::new()))
+    Arc::new((Mutex::new(table), Condvar::new()))
 }
 
-impl Fleet {
-    /// Runs `freeze` under the lock only while open, marking the fleet frozen on `Ok(())`.
+impl EngineTable {
+    /// Runs `freeze` under the lock only while open, marking the table frozen on `Ok(())`.
     pub(super) fn freeze_while_open(
         &mut self,
         freeze: impl FnOnce() -> io::Result<()>,
@@ -111,7 +111,7 @@ impl Fleet {
 /// Mints a serial, sends it down `connection`, and spawns its engine in a fresh session; `None`
 /// once the machine is stopping.
 pub(super) fn admit(
-    engines: &Engines,
+    engines: &SharedEngineTable,
     connection: &OwnedFd,
     spawn: impl FnOnce(&str) -> Result<Pid, String>,
 ) -> Option<Result<(Serial, Pid), String>> {
@@ -127,22 +127,22 @@ pub(super) fn admit(
 
 /// [`admit`], with its sessions and pidfds made and ended by the functions given.
 fn admit_with(
-    engines: &Engines,
+    engines: &SharedEngineTable,
     connection: &OwnedFd,
     make_session: impl FnOnce(u64) -> Result<Cgroup, String>,
     finish_session: impl FnOnce(Cgroup) -> Result<(), String>,
     spawn: impl FnOnce(&str) -> Result<Pid, String>,
     witness: impl FnOnce(Pid) -> Result<OwnedFd, String>,
 ) -> Option<Result<(Serial, Pid), String>> {
-    let mut fleet = engines
+    let mut table = engines
         .1
-        .wait_while(live(engines), |fleet| fleet.open && fleet.frozen)
+        .wait_while(live(engines), |table| table.open && table.frozen)
         .unwrap_or_else(PoisonError::into_inner);
-    if !fleet.open {
+    if !table.open {
         return None;
     }
-    let serial = Serial(fleet.next);
-    fleet.next += 1;
+    let serial = Serial(table.next);
+    table.next += 1;
     let session = match make_session(serial.0) {
         Ok(session) => session,
         Err(why) => return Some(Err(why)),
@@ -151,63 +151,63 @@ fn admit_with(
         Ok(pid) => pid,
         Err(why) => {
             // The host may hold the serial already: its reap waits out the session's end.
-            fleet.dying.insert(serial);
-            drop(fleet);
+            table.dying.insert(serial);
+            drop(table);
             let finished = finish_session(session);
-            let mut fleet = live(engines);
-            fleet.dying.remove(&serial);
+            let mut table = live(engines);
+            table.dying.remove(&serial);
             let why = match finished {
                 Ok(()) => why,
                 Err(left) => {
-                    fleet.record_failure(serial, &left);
+                    table.record_failure(serial, &left);
                     format!("{why}; then {left}, so it stays until the machine halts")
                 }
             };
-            drop(fleet);
+            drop(table);
             engines.1.notify_all();
             return Some(Err(why));
         }
     };
-    fleet.by_pid.insert(pid, serial);
+    table.by_pid.insert(pid, serial);
     let admitted = match witness(pid) {
         Ok(pidfd) => {
-            fleet.live.insert(serial, (pid, pidfd, session));
+            table.live.insert(serial, (pid, pidfd, session));
             Ok((serial, pid))
         }
         Err(why) => {
             let _ = session.kill();
-            fleet.record_failure(serial, &why);
-            fleet.dying.insert(serial);
-            fleet.unwitnessed.insert(serial, session);
+            table.record_failure(serial, &why);
+            table.dying.insert(serial);
+            table.unwitnessed.insert(serial, session);
             Err(why)
         }
     };
-    drop(fleet);
+    drop(table);
     Some(admitted)
 }
 
 /// Hands every live engine to shutdown, wakes waiters, and refuses all further admissions.
-pub(super) fn close(engines: &Engines) -> Vec<Engine> {
+pub(super) fn close(engines: &SharedEngineTable) -> Vec<Engine> {
     let all = live(engines).close();
     engines.1.notify_all();
     all
 }
 
 /// Resumes admission once the engines have thawed.
-pub(super) fn thawed(engines: &Engines) {
+pub(super) fn thawed(engines: &SharedEngineTable) {
     live(engines).frozen = false;
     engines.1.notify_all();
 }
 
 /// After its engine's reap, a session admits no one; init kills what it holds, remnants included.
-pub(super) fn bury(engines: &Engines, serial: Serial, engine: Pid, session: Cgroup) {
+pub(super) fn bury(engines: &SharedEngineTable, serial: Serial, engine: Pid, session: Cgroup) {
     bury_with(engines, serial, engine, session, |session| {
         session.finish(SESSION_GRACE)
     });
 }
 
 fn bury_with(
-    engines: &Engines,
+    engines: &SharedEngineTable,
     serial: Serial,
     engine: Pid,
     session: Cgroup,
@@ -226,12 +226,12 @@ fn bury_with(
              stays until the machine halts"
         ),
     }
-    let mut fleet = live(engines);
-    fleet.dying.remove(&serial);
+    let mut table = live(engines);
+    table.dying.remove(&serial);
     if let Err(why) = outcome {
-        fleet.record_failure(serial, &why);
+        table.record_failure(serial, &why);
     }
-    drop(fleet);
+    drop(table);
     engines.1.notify_all();
 }
 
@@ -240,36 +240,40 @@ fn bury_with(
     clippy::significant_drop_tightening,
     reason = "the guard moves into the wait that retakes it"
 )]
-pub(super) fn reap_serial(engines: &Engines, serial: Serial, patience: Duration) -> Answer {
-    let mut fleet = live(engines);
-    if serial.0 >= fleet.next {
+pub(super) fn reap_serial(
+    engines: &SharedEngineTable,
+    serial: Serial,
+    patience: Duration,
+) -> Answer {
+    let mut table = live(engines);
+    if serial.0 >= table.next {
         return Answer::NotReaped(NotReaped::Unknown(serial));
     }
-    if let Some((pid, pidfd, session)) = fleet.live.get(&serial) {
+    if let Some((pid, pidfd, session)) = table.live.get(&serial) {
         let swept = signal_engine_group(*pid, pidfd.as_fd(), Signal::KILL);
         let _ = session.kill();
         if let Err(why) = swept {
-            fleet.record_failure(serial, &why);
+            table.record_failure(serial, &why);
         }
-    } else if let Some(session) = fleet.unwitnessed.get(&serial) {
+    } else if let Some(session) = table.unwitnessed.get(&serial) {
         let _ = session.kill();
     }
-    let (fleet, _) = engines
+    let (table, _) = engines
         .1
-        .wait_timeout_while(fleet, patience, |fleet| {
-            fleet.open && fleet.is_active(serial)
+        .wait_timeout_while(table, patience, |table| {
+            table.open && table.is_active(serial)
         })
         .unwrap_or_else(PoisonError::into_inner);
-    if !fleet.open || fleet.is_active(serial) {
+    if !table.open || table.is_active(serial) {
         Answer::NotReaped(NotReaped::TimedOut)
     } else {
-        fleet.failed.get(&serial).map_or(Answer::Reaped, |why| {
+        table.failed.get(&serial).map_or(Answer::Reaped, |why| {
             Answer::NotReaped(NotReaped::Remnants(why.clone()))
         })
     }
 }
 
-/// Bounded, since admission holds the fleet's lock; the engine inherits the socket without a timeout.
+/// Bounded, since admission holds the table's lock; the engine inherits the socket without a timeout.
 fn send_prologue(connection: BorrowedFd<'_>, serial: Serial) -> Result<(), String> {
     let send = || -> io::Result<()> {
         let mut socket = File::from(connection.try_clone_to_owned()?);
@@ -310,7 +314,7 @@ pub(super) fn accept_backoff(err: &io::Error) -> Option<Duration> {
 }
 
 /// Non-host peers are dropped; fatal accept errors end the session.
-pub(super) fn make_engines(listener: &OwnedFd, boot: &Boot, engines: &Engines) {
+pub(super) fn make_engines(listener: &OwnedFd, boot: &Boot, engines: &SharedEngineTable) {
     loop {
         match vsock::accept_from_host(listener) {
             Ok(None) => eprintln!("ral-guest: refused a dial that was not the host's"),
@@ -363,8 +367,8 @@ pub(super) fn spawn_or_inline(name: &str, work: impl FnOnce() + Send + 'static) 
     }
 }
 
-/// A panicked worker leaves the fleet consistent; poison recovery is safe.
-pub(super) fn live(engines: &Engines) -> MutexGuard<'_, Fleet> {
+/// A panicked worker leaves the table consistent; poison recovery is safe.
+pub(super) fn live(engines: &SharedEngineTable) -> MutexGuard<'_, EngineTable> {
     engines.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -389,7 +393,7 @@ mod tests {
 
     /// Admits `pid` in `session`.
     fn admit_one(
-        engines: &Engines,
+        engines: &SharedEngineTable,
         session: Cgroup,
         pid: Pid,
         witness: impl FnOnce(Pid) -> Result<OwnedFd, String>,
@@ -410,7 +414,7 @@ mod tests {
         Command::new("sleep").arg("60").spawn().unwrap()
     }
 
-    fn admit_sleeper(engines: &Engines) -> (Serial, Pid, Child) {
+    fn admit_sleeper(engines: &SharedEngineTable) -> (Serial, Pid, Child) {
         let child = sleeper();
         let admitted = admit_one(engines, stand_in(), Pid::from_child(&child), witness);
         let (serial, pid) = admitted.expect("a witnessed spawn");

@@ -3,14 +3,14 @@
 mod watch;
 
 use crate::SessionInfo;
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::cli::{self, Frontend};
 use crate::host::{Host, Stage};
 use crate::launcher::resume_options;
 use crate::product::{self, Product};
 use crate::provider::credential::CredentialStore;
 use crate::provider::models::ListingNeed;
-use crate::provider::state::{Opening, State, opening};
+use crate::provider::state::{InitialChoice, State, opening};
 use crate::provider::{self, Choice, Provider, ProviderSource, ProviderStores, Tuning};
 use crate::record::{AgentId, PostId, Resumed, ShellLocation, recover};
 use crate::runs::Resume;
@@ -161,7 +161,7 @@ fn launch(
         .map(|target| {
             let mut options = resume_options(mode, stage.as_ref());
             if location == ShellLocation::Chat {
-                options.shells = recover::Shells::None;
+                options.shells = recover::OldShellStatus::None;
             }
             runs::select(cwd.as_path(), target.as_deref(), options, &location)
         })
@@ -237,7 +237,9 @@ fn sandbox(
     let base = c.base.clone().unwrap_or_else(|| "reasonable".into());
     // Before any file is run.
     policy::parse_profile(&base).map_err(|why| why.plain())?;
-    let read = |files: &[_], flag| policy::Read::all(files, flag, &here).map_err(|why| why.plain());
+    let read = |files: &[_], flag| {
+        policy::CapabilityFile::all(files, flag, &here).map_err(|why| why.plain())
+    };
     Ok(policy::Sandbox {
         base,
         extend: read(c.extend.as_slice(), "--extend")?.pop().map(Box::new),
@@ -383,7 +385,7 @@ fn run_given(
     let uncleared = scratch.uncleared.clone();
     let floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("this computer cannot run a shell").plain())?;
-    let here = folders::Here {
+    let here = folders::HostShells {
         workspace,
         scratch: Arc::clone(&scratch),
         baseline: floor.baseline().clone(),
@@ -391,7 +393,7 @@ fn run_given(
     let (stack, cwd, system) = here.grants_for(product, profile, &vm::shared_of(&folders))?;
     let search = !stack.offline() && net_policy::load()?.search;
     let engine = agent::LaunchEngine::home(scratch, cwd, stack, terminal).map_err(|e| e.plain())?;
-    let shares = folders::Shares::new(product, profile, folders::Place::Here(here), folders);
+    let shares = folders::Shares::new(product, profile, folders::ShellBackend::Here(here), folders);
     let launching = PendingLaunch {
         info: session_info(c, sandbox, &project, &system),
         c,
@@ -433,12 +435,12 @@ type StartedHost = (Host, Vec<(AgentId, PostId)>);
 /// The validated record, admitted state and options for a claimed run.
 type ResumeInput = (
     recover::ValidatedTree,
-    recover::Admitted,
+    recover::ResumeEvidence,
     recover::ResumeOptions,
 );
 
 type RunParts = (
-    Option<runs::Unbegun>,
+    Option<runs::NewRunDir>,
     OwnDir,
     app::RunLock,
     Option<ResumeInput>,
@@ -459,7 +461,7 @@ fn run_of(
     } else {
         runs::sweep_unbegun(app, cwd);
         let (run, lock) = app.new_run(cwd)?;
-        (runs::Unbegun::of(app, cwd, &run), run, lock, None)
+        (runs::NewRunDir::of(app, cwd, &run), run, lock, None)
     };
     if matches!(mode, Frontend::Served { detached: true, .. }) {
         window::socket::Socket::bind(app, &run_name(&run))
@@ -648,8 +650,8 @@ impl PendingLaunch<'_> {
                 if let Some(why) = &self.uncleared {
                     hub.trouble(why.clone());
                 }
-                let idle = Idle::After(product.exarchate_idle);
-                if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
+                let idle = IdleLimit::After(product.exarchate_idle);
+                if let IdleLimit::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).directory().dissolve_when_idle(idle);
                 }
                 hub.open_to(socket.as_ref().ok(), |handle| {
@@ -699,7 +701,7 @@ impl PendingLaunch<'_> {
             sandbox: (self.process.product.workspace.is_none()).then(|| self.info.sandbox.clone()),
             agent_idle: c
                 .agent_idle
-                .unwrap_or(Idle::After(agent::fleet::AGENT_IDLE)),
+                .unwrap_or(IdleLimit::After(agent::fleet::AGENT_IDLE)),
             max_tokens: c.on.max_tokens,
             tools: if c.chat {
                 provider::Toolset::default()
@@ -743,7 +745,7 @@ fn prepare_provider(
         stores.catalog.listing(account, need, &admit)
     };
     let opening = if own {
-        Opening::Choose(None)
+        InitialChoice::Choose(None)
     } else {
         opening(
             on.provider.as_deref(),
@@ -764,13 +766,13 @@ fn prepare_provider(
     let provider_source = Arc::new(ProviderSource::Live(stores.clone()));
     let roles = provider::roles::Roles::mint(roles, &provider_source, &tuning, on.max_tokens)?;
     let choice = match opening {
-        Opening::Named(choice) => {
+        InitialChoice::Named(choice) => {
             // A wrong name ends the launch before anything is made.
             let _ = provider_source.build(&choice, &tuning, on.max_tokens, &admit)?;
             Ok(choice)
         }
-        Opening::Restored(choice) => Ok(choice),
-        Opening::Choose(why) => Err(why),
+        InitialChoice::Restored(choice) => Ok(choice),
+        InitialChoice::Choose(why) => Err(why),
     };
     Ok(LaunchAccounts {
         provider_source,
@@ -814,8 +816,8 @@ fn run_info(
     run: &OwnDir,
     resumed: BTreeMap<AgentId, Resumed>,
     alone: Option<String>,
-) -> window::words::RunInfo {
-    window::words::RunInfo {
+) -> window::messages::RunInfo {
+    window::messages::RunInfo {
         folder: ral_core::path::shown(info.folder),
         run: ral_core::path::shown(run.path()),
         card: card::session::session_card(info),
@@ -858,7 +860,7 @@ fn run_at(
     let place = config::place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some())?;
-    let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
+    let system = prompt::assemble_remote(&c.system_files, !mode.is_headless(), c.edit)?;
     let app = process.product.app;
     let (_unbegun, run, _lock, mut resumed) = run_of(app, resume, cwd.as_path(), mode)?;
     let stop = &process.stop.0;
@@ -868,8 +870,8 @@ fn run_at(
             .map_err(|e| format!("cannot resume {run}, whose shells were at '{name}': {e}"))?;
         let place = name.to_owned();
         options.shells = match unsaid {
-            None => recover::Shells::Ended { place },
-            Some(why) => recover::Shells::Unsaid {
+            None => recover::OldShellStatus::Ended { place },
+            Some(why) => recover::OldShellStatus::Unsaid {
                 place,
                 why: why.to_string(),
             },
@@ -917,7 +919,7 @@ fn run_vm(
         true,
     )?;
     if let Some(resume) = &mut resume {
-        resume.options.shells = recover::Shells::NewMachine { left };
+        resume.options.shells = recover::OldShellStatus::NewMachine { left };
     }
     let first = folders.first().map(|first| &first.folder);
     let folder = if product.workspace.is_some() {
@@ -960,7 +962,7 @@ fn run_vm(
             ceiling,
             &shared,
             |mounts, engine| {
-                let place = folders::Place::Machine(mounts);
+                let place = folders::ShellBackend::Machine(mounts);
                 let shares = folders::Shares::new(product, profile, place, folders);
                 config.folder_host = Some(Mutex::new(Box::new(shares)));
                 begin(config, system, engine)
@@ -1036,7 +1038,7 @@ mod tests {
     use super::{LaunchAccounts, PendingLaunch, Process, session_info};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
-    use crate::bus::Idle;
+    use crate::bus::IdleLimit;
     use crate::cli::Frontend;
     use crate::host::Host;
     use crate::provider::ProviderStores;
@@ -1094,12 +1096,12 @@ mod tests {
             .0
         };
         for (args, idle) in [
-            (&[][..], Idle::After(crate::agent::fleet::AGENT_IDLE)),
+            (&[][..], IdleLimit::After(crate::agent::fleet::AGENT_IDLE)),
             (
                 &["--agent-idle", "90m"][..],
-                Idle::After(Duration::from_mins(90)),
+                IdleLimit::After(Duration::from_mins(90)),
             ),
-            (&["--agent-idle", "never"][..], Idle::Never),
+            (&["--agent-idle", "never"][..], IdleLimit::Never),
         ] {
             let host = start(args);
             assert_eq!(host.fleet().launch.policy.agent_idle, idle);

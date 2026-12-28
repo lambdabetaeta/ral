@@ -426,7 +426,7 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
             (kind, text.into())
         }),
         resume_on_reset: false,
-        shells: recover::Shells::Here,
+        shells: recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Scratch::resumed(EXARCH, run, lock).unwrap();

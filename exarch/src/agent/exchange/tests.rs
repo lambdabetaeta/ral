@@ -11,8 +11,8 @@ use crate::bus::{AgentLog, Command, ContextRead, Lease, Signal, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
 use crate::record::{
-    Cause, Commit, Control, Decision, Display, EnquiryAction, Line, Memory, PostId, Record, Sender,
-    Status, Transcript,
+    Cause, Commit, Control, Decision, EnquiryAction, Line, Memory, PostId, Record, Sender, Status,
+    Transcript, ViewEvent,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::Transport as _;
@@ -194,7 +194,7 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
     assert_eq!(dispatched(&saved), ["first"]);
     assert!(!saved.iter().any(|record| matches!(
         record,
-        Record::Transcript(Transcript::ToolResult(_)) | Record::Display(Display::Verdict { .. })
+        Record::Transcript(Transcript::ToolResult(_)) | Record::Display(ViewEvent::Verdict { .. })
     )));
 }
 
@@ -331,7 +331,7 @@ fn steering_context_and_open_take_in_order_between_requests() {
     let survey_line = survey.values();
     let [
         Record::Control(Control::Taken { posts }),
-        Record::Display(Display::Context { rows }),
+        Record::Display(ViewEvent::Context { rows }),
     ] = survey_line.as_slice()
     else {
         panic!("the survey belongs to the read's take: {survey_line:?}");
@@ -347,7 +347,7 @@ fn steering_context_and_open_take_in_order_between_requests() {
         matches!(line.first(), Some(Record::Control(Control::Taken { posts })) if posts.iter().eq([open_post]))
     );
     assert!(line.iter().any(|record| matches!(record,
-        Record::Display(Display::HarnessCall { verb, .. }) if *verb == EnquiryAction::New)));
+        Record::Display(ViewEvent::HarnessCall { verb, .. }) if *verb == EnquiryAction::New)));
     let signals = feed.rx().drain_pending();
     let at = |line: &Commit| {
         let number = line.number();
@@ -506,7 +506,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     let outcome = session.deliberate(&exchange);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     assert_eq!(dispatched(&records(&session)), ["r1", "c2"]);
-    let staged = |r: &Record| matches!(r, Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Reply);
+    let staged = |r: &Record| matches!(r, Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Reply);
     assert!(records(&session).iter().any(staged));
     let reported = session.address().inspect(|view| view.report().is_some());
     assert!(!reported.unwrap());
@@ -617,7 +617,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
             assert!(display.is_empty() && notice == "errand finished.");
         } else {
             assert!(
-                matches!(display, [Record::Display(Display::SubagentDone { name, .. })] if name == "worker")
+                matches!(display, [Record::Display(ViewEvent::SubagentDone { name, .. })] if name == "worker")
             );
             assert!(notice.contains("ended without calling `reply`"), "{notice}");
         }
@@ -807,7 +807,7 @@ fn a_model_posted_during_a_tool_serves_the_next_request() {
 #[test]
 fn an_old_models_late_overflow_after_switch_records_nothing() {
     let mut session = trunk(false);
-    let selected = crate::provider::Selected::for_test("new-model");
+    let selected = crate::provider::ModelSelection::for_test("new-model");
     session.address().set_model_for_test(selected).unwrap();
     let before = session.run_dir().read(crate::record::RECORD).unwrap();
     let relieved = session.relieve(&SessionScope::default().child(), overflow(100), false);
@@ -931,7 +931,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
         assert!(
             matches!(killed.as_slice(), [
                 Record::Transcript(Transcript::ToolResult(killed)),
-                Record::Display(Display::Verdict { verdict, .. }),
+                Record::Display(ViewEvent::Verdict { verdict, .. }),
             ] if killed.id == "killed" && verdict.failed && killed.content.contains("TURN:")
                 && killed.content.contains("Partial effects")),
             "{killed:?}"

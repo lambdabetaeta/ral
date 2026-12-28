@@ -40,8 +40,8 @@ use ral_core::protocol::{FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
     BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Hypervisor, MAX_FOLDERS,
-    Machine, MountError, RootfsFlavor, Share, StopEvidence, Survivors, UnmountError, Withdrawn,
-    media,
+    Machine, MountError, RootfsFlavor, Share, StopEvidence, Survivors, UnmountError,
+    WithdrawalProof, media,
 };
 
 /// The media `app` boots a `flavor` guest from, found beside this executable and unpacked into
@@ -375,7 +375,7 @@ impl Mounts {
         &self,
         name: &FolderName,
         survivors: Survivors,
-    ) -> Result<Withdrawn, UnmountError> {
+    ) -> Result<WithdrawalProof, UnmountError> {
         self.0.lock_ignore_poison().unmount(name, survivors)
     }
 }
@@ -385,14 +385,16 @@ impl Mounts {
     /// Of a machine that runs nothing, for which the two answer.
     pub fn for_test(
         mount: impl FnMut(&FolderName) -> Result<(), MountError> + Send + 'static,
-        unmount: impl FnMut(&FolderName, Survivors) -> Result<Withdrawn, UnmountError> + Send + 'static,
+        unmount: impl FnMut(&FolderName, Survivors) -> Result<WithdrawalProof, UnmountError>
+        + Send
+        + 'static,
     ) -> Self {
         struct Answers<M, U>(M, U);
 
         impl<M, U> Machine for Answers<M, U>
         where
             M: FnMut(&FolderName) -> Result<(), MountError> + Send,
-            U: FnMut(&FolderName, Survivors) -> Result<Withdrawn, UnmountError> + Send,
+            U: FnMut(&FolderName, Survivors) -> Result<WithdrawalProof, UnmountError> + Send,
         {
             fn dial_engine(&self) -> Result<vm_manager::Socket, DialError> {
                 Err(DialError::MachineThreadStopped)
@@ -410,7 +412,7 @@ impl Mounts {
                 &mut self,
                 name: &FolderName,
                 survivors: Survivors,
-            ) -> Result<Withdrawn, UnmountError> {
+            ) -> Result<WithdrawalProof, UnmountError> {
                 (self.1)(name, survivors)
             }
             fn shutdown(self: Box<Self>) -> Result<(), vm_manager::Error> {
@@ -570,7 +572,7 @@ pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
 }
 
 fn root_session(ceiling: Grant) -> FreshSession {
-    LaunchEngine::far_session(
+    LaunchEngine::remote_session(
         RemotePath::from_static(guest_abi::layout::WORK),
         root_env(),
         ceiling,
@@ -878,8 +880,12 @@ mod tests {
             self.mounted.store(true, Ordering::SeqCst);
             Ok(())
         }
-        fn unmount(&mut self, _: &FolderName, _: Survivors) -> Result<Withdrawn, UnmountError> {
-            Ok(Withdrawn::Removed)
+        fn unmount(
+            &mut self,
+            _: &FolderName,
+            _: Survivors,
+        ) -> Result<WithdrawalProof, UnmountError> {
+            Ok(WithdrawalProof::Removed)
         }
         fn shutdown(self: Box<Self>) -> Result<(), vm_manager::Error> {
             assert!(!self.shutdown.swap(true, Ordering::SeqCst));
@@ -970,12 +976,12 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// A backend whose machine holds its `Tunnels` for as long as the test does.
+    /// A backend whose machine holds its `TunnelHandler` for as long as the test does.
     #[derive(Default)]
-    struct FakeHypervisor(Mutex<Option<vm_manager::Tunnels>>);
+    struct FakeHypervisor(Mutex<Option<vm_manager::TunnelHandler>>);
 
     impl Hypervisor for FakeHypervisor {
-        fn boot(&self, tunnels: vm_manager::Tunnels) -> Result<Booted, vm_manager::Error> {
+        fn boot(&self, tunnels: vm_manager::TunnelHandler) -> Result<Booted, vm_manager::Error> {
             *self.0.lock_ignore_poison() = Some(tunnels);
             Ok(Booted {
                 machine: Box::new(FakeMachine::default()),

@@ -29,7 +29,7 @@ pub fn snapshot(cwd: &Path, exarch_state: Option<&Path>) -> String {
     out
 }
 
-/// `Ubuntu 24.04 [64-bit] (jammy, x86_64)` — `os_info`'s `Display`, which
+/// `Ubuntu 24.04 [64-bit] (jammy, x86_64)` — `os_info`'s `ViewEvent`, which
 /// knows a version std's target constants cannot, plus the fields it omits.
 fn os_line() -> String {
     let info = os_info::get();

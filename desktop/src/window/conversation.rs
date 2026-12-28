@@ -3,8 +3,8 @@
 use ral_core::path::{shown, spelled, walk_dir};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::state::{Accounts, Handle, Running};
-use crate::assistant::attend::{self, End, Incoming, Request};
+use super::state::{Accounts, CurrentConversation, Handle};
+use crate::assistant::attend::{self, End, InboxMessage, Request};
 use crate::assistant::starting;
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
@@ -14,7 +14,7 @@ use crate::page::messages::{
 };
 use exarch::provider::{ProviderStores, Tuning, oauth};
 use exarch::runs;
-use exarch::window::{self, Named, Opening};
+use exarch::window::{self, Opening, PickByName};
 use ral_core::sync::LockExt;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter as _, Manager, State};
@@ -45,7 +45,7 @@ impl Emitter {
         clippy::significant_drop_tightening,
         reason = "the slot must stay held across the emit, not just the take, so a successor can never claim it between clearing and announcing"
     )]
-    fn ended(&self, end: End, incoming: &mpsc::Receiver<Incoming>) {
+    fn ended(&self, end: End, incoming: &mpsc::Receiver<InboxMessage>) {
         let mut held = self.slot.lock_ignore_poison();
         let texts = attend::words_in(incoming);
         if !texts.is_empty() {
@@ -213,7 +213,7 @@ fn converse(
 ) -> Result<(), String> {
     let stores = app.state::<Accounts>().resolved()?.clone();
     let desktop = *app.state::<&'static DesktopApp>();
-    let slot = Arc::clone(&app.state::<Running>().0);
+    let slot = Arc::clone(&app.state::<CurrentConversation>().0);
 
     let emitter = Emitter {
         app,
@@ -231,7 +231,7 @@ fn converse(
         let _ = old.ask(Request::Leave);
     }
     std::thread::spawn(move || {
-        let notify = move || drop(page.send(Incoming::WindowEvent));
+        let notify = move || drop(page.send(InboxMessage::WindowEvent));
         let publish = |update| emitter.emit(update);
         let begin = || begin(&stores, Box::new(notify));
         let end = attend::converse(begin, desktop, runtime, &incoming, publish);
@@ -279,7 +279,7 @@ pub(crate) fn keep_open(
 
 #[tauri::command]
 pub(crate) fn switch_model(
-    state: State<'_, Running>,
+    state: State<'_, CurrentConversation>,
     desktop: State<'_, &'static DesktopApp>,
     attempt: String,
     choice: Choice,
@@ -290,7 +290,7 @@ pub(crate) fn switch_model(
             desktop.product.name
         ));
     }
-    let named = Named {
+    let named = PickByName {
         account: choice.account,
         model: choice.model,
         via: choice.via,
@@ -303,7 +303,11 @@ pub(crate) fn switch_model(
 /// meanwhile supersedes it. One already replaced or gone has nothing to end. If it `goes_on`, only
 /// this window leaves it.
 #[tauri::command]
-pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String, goes_on: bool) {
+pub(crate) fn end_conversation(
+    state: State<'_, CurrentConversation>,
+    attempt: String,
+    goes_on: bool,
+) {
     let held = state.0.lock_ignore_poison();
     let ask = if goes_on {
         Request::Leave
@@ -316,7 +320,7 @@ pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String, goes_
 /// Queued behind everything sent before it; its outcome carries `request`.
 #[tauri::command]
 pub(crate) fn change_folder(
-    state: State<'_, Running>,
+    state: State<'_, CurrentConversation>,
     attempt: String,
     request: FolderRequestId,
     change: FolderChange,
@@ -326,7 +330,7 @@ pub(crate) fn change_folder(
 
 #[tauri::command]
 pub(crate) fn send_message(
-    state: State<'_, Running>,
+    state: State<'_, CurrentConversation>,
     attempt: String,
     message: String,
 ) -> Result<(), String> {
@@ -335,7 +339,7 @@ pub(crate) fn send_message(
 
 #[tauri::command]
 pub(crate) fn stop_job(
-    state: State<'_, Running>,
+    state: State<'_, CurrentConversation>,
     attempt: String,
     job: JobId,
 ) -> Result<(), String> {
@@ -343,14 +347,21 @@ pub(crate) fn stop_job(
 }
 
 #[tauri::command]
-pub(crate) fn recall_queued(state: State<'_, Running>, attempt: String) -> Result<(), String> {
+pub(crate) fn recall_queued(
+    state: State<'_, CurrentConversation>,
+    attempt: String,
+) -> Result<(), String> {
     registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Recall)
 }
 
 /// A `rewound` event says when it is made, an error in the transcript when the assistant
 /// refuses it.
 #[tauri::command]
-pub(crate) fn rewind(state: State<'_, Running>, attempt: String, turn: u64) -> Result<(), String> {
+pub(crate) fn rewind(
+    state: State<'_, CurrentConversation>,
+    attempt: String,
+    turn: u64,
+) -> Result<(), String> {
     registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Rewind(turn))
 }
 

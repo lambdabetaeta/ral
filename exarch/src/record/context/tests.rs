@@ -2,7 +2,7 @@ use super::*;
 use crate::failure::ContextFailure;
 use crate::picture::{Picture, tests::SEEN};
 use crate::provider::Provider;
-use crate::record::{AgentId, NonEmpty, Refusal, Seq, Stretch, ToolResult, fixture_dir};
+use crate::record::{AgentId, NonEmpty, RecordedGist, Refusal, Seq, ToolResult, fixture_dir};
 use genai::chat::ChatRole;
 
 /// One record through the live fold. Nothing is read back from the file, so
@@ -106,8 +106,8 @@ fn span(from: u64, to: u64) -> Span {
     Span::new(from, to).expect("a test names a run first turn first")
 }
 
-fn stretch(from: u64, to: u64, text: &str) -> Stretch {
-    Stretch {
+fn stretch(from: u64, to: u64, text: &str) -> RecordedGist {
+    RecordedGist {
         span: span(from, to),
         text: text.into(),
         by: Author::Agent,
@@ -115,7 +115,7 @@ fn stretch(from: u64, to: u64, text: &str) -> Stretch {
 }
 
 /// Gist through the fold, as a recorded list does.
-fn gist(context: &mut Context, list: Vec<Stretch>) -> Result<(), Refusal> {
+fn gist(context: &mut Context, list: Vec<RecordedGist>) -> Result<(), Refusal> {
     let gists = NonEmpty::collect(list).expect("a list of gists");
     step(context, Transcript::Gisted { gists })
 }

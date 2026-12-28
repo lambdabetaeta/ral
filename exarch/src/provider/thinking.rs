@@ -174,27 +174,27 @@ pub(super) struct Order {
 /// Block boundaries in Anthropic frames or gateway `reasoning_details` chunks.
 #[derive(Deserialize)]
 struct Frame {
-    content_block: Option<Kind>,
+    content_block: Option<ContentBlock>,
     #[serde(default)]
-    choices: Vec<Choice>,
+    choices: Vec<ChunkChoice>,
 }
 
 #[derive(Deserialize)]
-struct Kind {
+struct ContentBlock {
     r#type: String,
     signature: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct Choice {
-    delta: Option<Piece>,
+struct ChunkChoice {
+    delta: Option<ChunkDelta>,
 }
 
 #[derive(Deserialize)]
-struct Piece {
+struct ChunkDelta {
     content: Option<String>,
     tool_calls: Option<Vec<IgnoredAny>>,
-    reasoning_details: Option<Vec<Kind>>,
+    reasoning_details: Option<Vec<ContentBlock>>,
 }
 
 impl Order {

@@ -33,9 +33,9 @@ use crate::lifecycle::{
 };
 use crate::machine::{
     Booted, HALT_DIAL_PATIENCE, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence,
-    Tunnels, UnmountError, Withdrawn, send_halt,
+    TunnelHandler, UnmountError, WithdrawalProof, send_halt,
 };
-use crate::shares::{Outcome, PLUG_PATIENCE, ShareBackend, Shares, numbered};
+use crate::shares::{ChangeFailure, PLUG_PATIENCE, ShareBackend, Shares, numbered};
 use crate::site::{Silent, site};
 use crate::spec::{BootArtifact, SIZE, Share};
 
@@ -44,7 +44,7 @@ mod queue;
 
 use config::{Plan, build_configuration, directory_share, ns_error, validate};
 use queue::{
-    Ready, SocketReadiness, dial, dial_within, force_stop, new_listener, on_queue, read_state,
+    ListenerDelegate, Ready, dial, dial_within, force_stop, new_listener, on_queue, read_state,
     request_stop, set_share,
 };
 
@@ -120,7 +120,7 @@ fn fresh_mark() -> Result<IdleMark, Error> {
 impl Hypervisor for Vz {
     /// # Errors
     /// Returns the session-disk, configuration, guest-boot or mounts-dial refusal.
-    fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error> {
+    fn boot(&self, tunnels: TunnelHandler) -> Result<Booted, Error> {
         let session = SessionDisk::create(&self.session_dir, |disk| disk.set_len(SESSION_BYTES))?;
         let mark = fresh_mark()?;
         let idle = session.idle(&mark)?;
@@ -211,12 +211,12 @@ enum Command {
         slot: usize,
         folder: PathBuf,
         read_only: bool,
-        reply: SyncSender<Result<(), Outcome>>,
+        reply: SyncSender<Result<(), ChangeFailure>>,
     },
     /// Points `slot` back at the idle share.
     Unshare {
         slot: usize,
-        reply: SyncSender<Result<(), Outcome>>,
+        reply: SyncSender<Result<(), ChangeFailure>>,
     },
     /// Stops the machine at once and ends the worker, so a later stop finds nothing to stop.
     Force(SyncSender<StopEvidence>),
@@ -230,7 +230,7 @@ struct Sockets {
 
 fn run(
     plan: &Plan,
-    tunnels: Tunnels,
+    tunnels: TunnelHandler,
     ready: &SyncSender<Result<Sockets, Error>>,
     commands: &Receiver<Command>,
 ) {
@@ -255,7 +255,7 @@ fn run(
     // Both listeners and their weakly held delegates outlive the running machine.
     let (events_tx, events_rx) = mpsc::channel::<Ready>();
     let announce = Mutex::new(Some(events_tx.clone()));
-    let control_delegate = SocketReadiness::new(Box::new(move |socket| {
+    let control_delegate = ListenerDelegate::new(Box::new(move |socket| {
         // One dial is admitted.
         let announce = site!(Silent::AnnounceLock, &announce => lock())
             .ok()
@@ -263,7 +263,7 @@ fn run(
         announce.is_some_and(|announce| announce.send(Ready::Connected(socket)).is_ok())
     }));
     let control_listener = new_listener(&control_delegate);
-    let net_delegate = SocketReadiness::new(Box::new(move |socket| {
+    let net_delegate = ListenerDelegate::new(Box::new(move |socket| {
         tunnels(socket);
         true
     }));
@@ -440,10 +440,10 @@ fn reshare(
     slot: usize,
     folder: &Path,
     read_only: bool,
-) -> Result<(), Outcome> {
-    let share = directory_share(folder, read_only).map_err(Outcome::Refused)?;
+) -> Result<(), ChangeFailure> {
+    let share = directory_share(folder, read_only).map_err(ChangeFailure::Refused)?;
     set_share(queue, machine, slot, Slots::tag(&slot).as_str(), &share)
-        .map_err(|why| Outcome::Refused(Error::backend(HYPERVISOR, why)))
+        .map_err(|why| ChangeFailure::Refused(Error::backend(HYPERVISOR, why)))
 }
 
 /// VZ's half of sharing: fixed slots, each on the idle share until it serves a folder.
@@ -492,12 +492,14 @@ impl ShareBackend for Slots {
         numbered(slot)
     }
 
-    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<usize, Outcome> {
+    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<usize, ChangeFailure> {
         let slot = self
             .taken
             .iter()
             .position(|taken| !taken)
-            .ok_or(Outcome::Refused(Error::TooManyFolders { max: MAX_FOLDERS }))?;
+            .ok_or(ChangeFailure::Refused(Error::TooManyFolders {
+                max: MAX_FOLDERS,
+            }))?;
         self.ask(&format!("point slot {slot} at the folder"), |reply| {
             Command::Share {
                 slot,
@@ -506,17 +508,17 @@ impl ShareBackend for Slots {
                 reply,
             }
         })
-        .unwrap_or_else(|why| Err(Outcome::Unknown(why)))?;
+        .unwrap_or_else(|why| Err(ChangeFailure::Unknown(why)))?;
         self.taken[slot] = true;
         Ok(slot)
     }
 
-    fn withdraw(&mut self, &slot: &usize) -> Result<(), Outcome> {
+    fn withdraw(&mut self, &slot: &usize) -> Result<(), ChangeFailure> {
         self.ask(
             &format!("point slot {slot} back at the idle share"),
             |reply| Command::Unshare { slot, reply },
         )
-        .unwrap_or_else(|why| Err(Outcome::Unknown(why)))?;
+        .unwrap_or_else(|why| Err(ChangeFailure::Unknown(why)))?;
         self.taken[slot] = false;
         Ok(())
     }
@@ -619,7 +621,7 @@ impl Machine for Guest {
         &mut self,
         name: &FolderName,
         survivors: Survivors,
-    ) -> Result<Withdrawn, UnmountError> {
+    ) -> Result<WithdrawalProof, UnmountError> {
         self.shares.unmount(name, survivors)
     }
 

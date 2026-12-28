@@ -4,7 +4,7 @@
 
 use super::fault::{self, Remedy};
 use super::mail::{read_message, read_wakeup};
-use super::{Display, EnquiryAction, Forensic, Record, Status, Transcript, Voice};
+use super::{EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
 use crate::card::{self, DrawnObservation, Mark, Role, Span, elapsed_phrase};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
 use ral_core::fact::Done;
@@ -185,18 +185,18 @@ impl Event {
         }
     }
 
-    fn display(display: &Display) -> Option<Self> {
+    fn display(display: &ViewEvent) -> Option<Self> {
         Some(match display {
-            Display::HarnessCall {
+            ViewEvent::HarnessCall {
                 verb,
                 subject,
                 outcome,
             } => Self::act(*verb, subject.as_deref(), outcome),
-            Display::Skill { name } => Self::new(Sign::Out, "skill", Some(name), "loaded"),
-            Display::Observation { value, .. } => {
+            ViewEvent::Skill { name } => Self::new(Sign::Out, "skill", Some(name), "loaded"),
+            ViewEvent::Observation { value, .. } => {
                 return DrawnObservation::decode(value).and_then(Self::observed);
             }
-            Display::SubagentDone {
+            ViewEvent::SubagentDone {
                 name,
                 outcome,
                 elapsed_ms,
@@ -209,7 +209,7 @@ impl Event {
                 };
                 Self::new(sign, "agent", Some(name), &words)
             }
-            Display::Done {
+            ViewEvent::Done {
                 id,
                 title,
                 elapsed_ms,
@@ -226,13 +226,13 @@ impl Event {
                 let words = format!("{how} after {took}{detail}");
                 Self::new(sign, "errand", Some(&format!("#{id} {title}")), &words)
             }
-            Display::Thinking { .. }
-            | Display::ToolCall { .. }
-            | Display::Verdict { .. }
-            | Display::Change { .. }
-            | Display::Card { .. }
-            | Display::Context { .. }
-            | Display::Resources { .. } => return None,
+            ViewEvent::Thinking { .. }
+            | ViewEvent::ToolCall { .. }
+            | ViewEvent::Verdict { .. }
+            | ViewEvent::Change { .. }
+            | ViewEvent::Card { .. }
+            | ViewEvent::Context { .. }
+            | ViewEvent::Resources { .. } => return None,
         })
     }
 

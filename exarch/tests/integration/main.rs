@@ -4,8 +4,6 @@
 
 #[cfg(target_os = "linux")]
 mod accounts;
-#[cfg(target_os = "linux")]
-mod before;
 mod credentials;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod model;
@@ -15,6 +13,8 @@ mod place;
 mod policy;
 #[cfg(target_os = "linux")]
 mod resume;
+#[cfg(target_os = "linux")]
+mod scripted_home;
 mod socket;
 mod starting;
 #[cfg(target_os = "linux")]

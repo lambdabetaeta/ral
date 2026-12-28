@@ -19,14 +19,14 @@ use crate::maintenance::{self, FROZEN_BUDGET, PULSE};
 use crate::mount::{ALIAS, STAGE};
 
 /// The folders PID 1 has mounted under `/work`.
-pub(crate) type Shared = BTreeSet<FolderName>;
+pub(crate) type MountedFolders = BTreeSet<FolderName>;
 
 /// A hot-added device appears some time after the host's call returns.
 const ARRIVAL: Duration = Duration::from_secs(10);
 const VIRTIOFS: &str = "/sys/fs/virtiofs";
 
 /// A reply other than `Done`.
-pub(crate) enum Refusal {
+pub(crate) enum FolderError {
     /// Survivors may hold the folder; nothing changed.
     Busy(String),
     /// Nothing changed.
@@ -35,12 +35,12 @@ pub(crate) enum Refusal {
     InDoubt(String),
 }
 
-impl From<Refusal> for Reply {
-    fn from(refusal: Refusal) -> Self {
+impl From<FolderError> for Reply {
+    fn from(refusal: FolderError) -> Self {
         match refusal {
-            Refusal::Busy(text) => Self::Busy(text),
-            Refusal::Failed(text) => Self::Failed(text),
-            Refusal::InDoubt(text) => Self::InDoubt(text),
+            FolderError::Busy(text) => Self::Busy(text),
+            FolderError::Failed(text) => Self::Failed(text),
+            FolderError::InDoubt(text) => Self::InDoubt(text),
         }
     }
 }
@@ -48,32 +48,32 @@ impl From<Refusal> for Reply {
 /// With `idle` (VZ), a staged share that shows the mark is the idle share: the host's change did
 /// not take.
 pub(crate) fn mount(
-    shared: &mut Shared,
+    shared: &mut MountedFolders,
     tag: &Tag,
     name: &FolderName,
     read_only: bool,
     idle: Option<&IdleMark>,
-) -> Result<(), Refusal> {
+) -> Result<(), FolderError> {
     let taken = exists(&alias(name)).map_err(|err| {
-        Refusal::Failed(format!(
+        FolderError::Failed(format!(
             "could not inspect `{}`: {err}",
             view(name).display()
         ))
     })?;
     if shared.contains(name) || taken {
-        return Err(Refusal::Failed(format!(
+        return Err(FolderError::Failed(format!(
             "a folder named \u{201c}{}\u{201d} is already shared at `{}`",
             name.as_str(),
             view(name).display()
         )));
     }
-    arrive(tag).map_err(Refusal::Failed)?;
-    stage(tag, read_only).map_err(Refusal::Failed)?;
+    arrive(tag).map_err(FolderError::Failed)?;
+    stage(tag, read_only).map_err(FolderError::Failed)?;
     if let Some(mark) = idle
         && let Err(why) = applied(tag, name, mark)
     {
         unstage()?;
-        return Err(Refusal::Failed(why));
+        return Err(FolderError::Failed(why));
     }
     place(name)?;
     shared.insert(name.clone());
@@ -99,9 +99,13 @@ fn applied(tag: &Tag, name: &FolderName, mark: &IdleMark) -> Result<(), String> 
 }
 
 /// After a withdrawal (VZ): a fresh mount of `tag` must show the mark.
-pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &IdleMark) -> Result<(), Refusal> {
+pub(crate) fn vacated(
+    shared: &MountedFolders,
+    tag: &Tag,
+    idle: &IdleMark,
+) -> Result<(), FolderError> {
     stage(tag, true).map_err(|why| {
-        Refusal::InDoubt(format!(
+        FolderError::InDoubt(format!(
             "{why}, so the guest cannot confirm that the host withdrew it"
         ))
     })?;
@@ -109,12 +113,12 @@ pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &IdleMark) -> Result<(),
     unstage()?;
     match shown {
         Ok(true) => siblings(shared, None),
-        Ok(false) => Err(Refusal::InDoubt(format!(
+        Ok(false) => Err(FolderError::InDoubt(format!(
             "the host withdrew the share `{}`, yet a fresh mount of it still serves a folder \
              rather than the idle share",
             tag.as_str()
         ))),
-        Err(err) => Err(Refusal::InDoubt(format!(
+        Err(err) => Err(FolderError::InDoubt(format!(
             "could not tell whether the share `{}` serves the idle share after its withdrawal: \
              {err}",
             tag.as_str()
@@ -122,37 +126,38 @@ pub(crate) fn vacated(shared: &Shared, tag: &Tag, idle: &IdleMark) -> Result<(),
     }
 }
 
-/// `freeze` runs under the fleet lock and is `None` once the machine is stopping; `thaw` resumes
+/// `freeze` runs under the table lock and is `None` once the machine is stopping; `thaw` resumes
 /// admission only once the engines have thawed.
 pub(crate) fn unmount(
-    shared: &mut Shared,
+    shared: &mut MountedFolders,
     name: &FolderName,
     survivors: Survivors,
     freeze: impl FnOnce() -> Option<io::Result<()>>,
     thaw: impl FnOnce() -> Result<(), String>,
-) -> Result<(), Refusal> {
+) -> Result<(), FolderError> {
     if !shared.contains(name) {
-        return Err(Refusal::Failed(format!(
+        return Err(FolderError::Failed(format!(
             "no folder named \u{201c}{}\u{201d} is shared, so there is nothing to withdraw",
             name.as_str()
         )));
     }
     let view = view(name);
-    flush(&view)
-        .map_err(|err| Refusal::Failed(format!("could not flush the folder to the host: {err}")))?;
+    flush(&view).map_err(|err| {
+        FolderError::Failed(format!("could not flush the folder to the host: {err}"))
+    })?;
     frozen(freeze, thaw, |since| {
         match survivors {
             Survivors::Spare => {}
-            Survivors::Stop => maintenance::stop_survivors().map_err(Refusal::Failed)?,
+            Survivors::Stop => maintenance::stop_survivors().map_err(FolderError::Failed)?,
         }
         flush(&view).map_err(|err| {
-            Refusal::Failed(format!(
+            FolderError::Failed(format!(
                 "could not flush the folder to the host with the engines frozen: {err}"
             ))
         })?;
         let frozen_for = since.elapsed();
         if frozen_for > FROZEN_BUDGET {
-            return Err(Refusal::Failed(format!(
+            return Err(FolderError::Failed(format!(
                 "the engines had been frozen for {:.1} s, past the {} s budget, before the \
                  folder could be released, so they were thawed first",
                 frozen_for.as_secs_f64(),
@@ -163,14 +168,14 @@ pub(crate) fn unmount(
             Ok(()) => {
                 shared.remove(name);
                 rmdir(alias(name)).map_err(|err| {
-                    Refusal::InDoubt(format!(
+                    FolderError::InDoubt(format!(
                         "unmounted the folder \u{201c}{}\u{201d}, then could not remove its mountpoint: {err}",
                         name.as_str()
                     ))
                 })
             }
             Err(Errno::BUSY) => Err(in_use(&view)),
-            Err(err) => Err(Refusal::InDoubt(format!(
+            Err(err) => Err(FolderError::InDoubt(format!(
                 "could not unmount the folder \u{201c}{}\u{201d} from `{}`: {err}",
                 name.as_str(),
                 view.display()
@@ -183,35 +188,35 @@ pub(crate) fn unmount(
 fn frozen(
     freeze: impl FnOnce() -> Option<io::Result<()>>,
     thaw: impl FnOnce() -> Result<(), String>,
-    work: impl FnOnce(Instant) -> Result<(), Refusal>,
-) -> Result<(), Refusal> {
+    work: impl FnOnce(Instant) -> Result<(), FolderError>,
+) -> Result<(), FolderError> {
     let outcome = match freeze() {
         None => {
-            return Err(Refusal::Failed(
+            return Err(FolderError::Failed(
                 "the machine is stopping, and folders are not withdrawn while it does".to_owned(),
             ));
         }
-        Some(Err(err)) => Err(Refusal::Failed(format!(
+        Some(Err(err)) => Err(FolderError::Failed(format!(
             "could not freeze the engines through `{ENGINE_CGROUP}/cgroup.freeze`: {err}"
         ))),
         Some(Ok(())) => {
             let since = Instant::now();
             maintenance::await_frozen()
-                .map_err(Refusal::Failed)
+                .map_err(FolderError::Failed)
                 .and_then(|()| work(since))
         }
     };
-    thaw().map_err(Refusal::InDoubt)?;
+    thaw().map_err(FolderError::InDoubt)?;
     outcome
 }
 
 /// `EBUSY` is `Busy` only when every holder found is a survivor, so stopping them may free it.
 /// `Busy` lists the survivors alone, each with what it holds; the host words the rest.
-fn in_use(view: &Path) -> Refusal {
+fn in_use(view: &Path) -> FolderError {
     let holders = holders(view);
     let survivors = match maintenance::survivors() {
         Ok(survivors) => survivors,
-        Err(why) => return Refusal::Failed(format!("the folder is in use, and {why}")),
+        Err(why) => return FolderError::Failed(format!("the folder is in use, and {why}")),
     };
     let strangers = holders
         .iter()
@@ -227,7 +232,7 @@ fn in_use(view: &Path) -> Refusal {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        return Refusal::Failed(format!(
+        return FolderError::Failed(format!(
             "the folder is in use by {listed}, {}, so stopping the commands under `ral-exec` cannot free \
              it; engines are never stopped to free a folder, so let {} finish with it and \
              withdraw it again",
@@ -240,13 +245,13 @@ fn in_use(view: &Path) -> Refusal {
         ));
     }
     if survivors.is_empty() {
-        return Refusal::Failed(
+        return FolderError::Failed(
             "the folder is in use, yet nothing under `ral-exec` runs and no process's working \
              directory, root or open file lies inside it; a memory mapping may hold it"
                 .to_owned(),
         );
     }
-    Refusal::Busy(
+    FolderError::Busy(
         survivors
             .iter()
             .map(|&pid| match holders.get(&pid) {
@@ -317,13 +322,13 @@ fn process(pid: u32) -> String {
 }
 
 /// `statfs` sees a broken session, not handles a hypervisor revoked behind a live one.
-fn siblings(shared: &Shared, changed: Option<&FolderName>) -> Result<(), Refusal> {
+fn siblings(shared: &MountedFolders, changed: Option<&FolderName>) -> Result<(), FolderError> {
     shared
         .iter()
         .filter(|other| Some(*other) != changed)
         .try_for_each(|other| {
             statfs(view(other)).map(drop).map_err(|err| {
-                Refusal::InDoubt(format!(
+                FolderError::InDoubt(format!(
                     "changing one folder broke another: the folder \u{201c}{}\u{201d} at `{}` no longer \
                      answers ({err})",
                     other.as_str(),
@@ -393,9 +398,9 @@ fn stage(tag: &Tag, read_only: bool) -> Result<(), String> {
     })
 }
 
-fn unstage() -> Result<(), Refusal> {
+fn unstage() -> Result<(), FolderError> {
     rustix::mount::unmount(STAGE, UnmountFlags::empty()).map_err(|err| {
-        Refusal::InDoubt(format!(
+        FolderError::InDoubt(format!(
             "could not unmount the private stage `{STAGE}`: {err}; the guest cannot tell what it \
              still serves"
         ))
@@ -408,11 +413,11 @@ fn shows(mark: &IdleMark) -> io::Result<bool> {
 }
 
 /// Moves the stage onto `/work/<name>`; its mount flags travel with it.
-fn place(name: &FolderName) -> Result<(), Refusal> {
+fn place(name: &FolderName) -> Result<(), FolderError> {
     let (alias, view) = (alias(name), view(name));
     if let Err(err) = mkdir(&alias, Mode::from_raw_mode(0o755)) {
         unstage()?;
-        return Err(Refusal::Failed(format!(
+        return Err(FolderError::Failed(format!(
             "could not create the mountpoint `{}`: {err}",
             view.display()
         )));
@@ -420,12 +425,12 @@ fn place(name: &FolderName) -> Result<(), Refusal> {
     if let Err(err) = mount_move(STAGE, &view) {
         unstage()?;
         rmdir(&alias).map_err(|cleanup| {
-            Refusal::InDoubt(format!(
+            FolderError::InDoubt(format!(
                 "could not remove the unused mountpoint `{}`: {cleanup}",
                 view.display()
             ))
         })?;
-        return Err(Refusal::Failed(format!(
+        return Err(FolderError::Failed(format!(
             "could not move the folder \u{201c}{}\u{201d} into `{}`: {err}",
             name.as_str(),
             view.display()

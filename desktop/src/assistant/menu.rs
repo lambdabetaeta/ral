@@ -88,7 +88,7 @@ mod tests {
     use super::*;
     use exarch::provider::Admission;
     use exarch::provider::credential::Credential;
-    use exarch::provider::models::{Listed, ProviderEndpoint};
+    use exarch::provider::models::{ListedModel, ProviderEndpoint};
 
     /// Lists a model for `anthropic` alone.
     struct Anthropic;
@@ -99,9 +99,9 @@ mod tests {
             account: &Account,
             _: &Credential,
             _: &Admission,
-        ) -> Result<Vec<Listed>, String> {
+        ) -> Result<Vec<ListedModel>, String> {
             if account.id.as_str() == "anthropic" {
-                Ok(vec![Listed::bare("model-a")])
+                Ok(vec![ListedModel::bare("model-a")])
             } else {
                 Err("network down".into())
             }
@@ -131,9 +131,14 @@ mod tests {
     struct Removing(Arc<Mutex<CredentialStore>>);
 
     impl ModelSource for Removing {
-        fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
+        fn list(
+            &self,
+            _: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<ListedModel>, String> {
             *self.0.lock_ignore_poison() = CredentialStore::of(&[]);
-            Ok(vec![Listed::bare("model-a")])
+            Ok(vec![ListedModel::bare("model-a")])
         }
 
         fn endpoints(
@@ -192,6 +197,6 @@ mod tests {
             Models::Failed { reason } if reason == "network down"
         ));
         let cached: Vec<_> = accounts.iter().map(Account::listing).collect();
-        assert_eq!(cached, [Some(vec![Listed::bare("model-a")]), None]);
+        assert_eq!(cached, [Some(vec![ListedModel::bare("model-a")]), None]);
     }
 }

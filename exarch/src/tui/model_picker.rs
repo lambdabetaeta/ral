@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use crate::provider::identity::AccountId;
 use crate::provider::listing::{Fetches, fetch_lists};
-use crate::provider::models::{Listed, ProviderEndpoint, names};
-use crate::provider::{Named, ProviderSource, pricing, unrecorded};
+use crate::provider::models::{ListedModel, ProviderEndpoint, names};
+use crate::provider::{PickByName, ProviderSource, pricing, unrecorded};
 use crate::record::AgentId;
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
@@ -20,7 +20,7 @@ use super::picker::{self, Picker};
 /// An open picker with the fetches that fill it.
 pub(super) struct PickerSession {
     pub(super) picker: Picker,
-    lists: Fetches<AccountId, Vec<Listed>>,
+    lists: Fetches<AccountId, Vec<ListedModel>>,
     endpoints: Fetches<String, Vec<ProviderEndpoint>>,
 }
 
@@ -95,7 +95,7 @@ pub(super) fn input(
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
                 if app.window.started() {
-                    app.window.model(tab, Named::of(&pick));
+                    app.window.model(tab, PickByName::of(&pick));
                 } else {
                     *handoff = Some(Handoff::Start(Box::new(pick)));
                 }

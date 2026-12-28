@@ -9,11 +9,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// The live state marks exactly the pending posts in `units`, and every pending
 /// command has its extra.
-fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<Unit>) {
+fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<OfferedItem>) {
     address
         .inspect(|view| {
             let live = view.live_agent.expect("a live owner has live state");
-            let offered_posts: Vec<_> = units.iter().flat_map(Unit::posts).collect();
+            let offered_posts: Vec<_> = units.iter().flat_map(OfferedItem::posts).collect();
             let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
             assert!(
                 live.offered_posts
@@ -205,7 +205,7 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     let id = run.allocate().unwrap();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
-        idle: Idle::After(WAIT),
+        idle: IdleLimit::After(WAIT),
     };
     let home = SessionScope::default().child();
     let who = identity(id, "newborn", home, reports_to);

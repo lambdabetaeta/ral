@@ -16,7 +16,7 @@
 //! write, and it evaluates under the default [`Layer`] — with `exec` denied
 //! there is no route to the network, so the in-process guard suffices.
 
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::place::Place;
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Service, ServiceName, built_in};
@@ -58,8 +58,8 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
 pub(crate) struct Declared {
     pub(crate) services: Vec<Service>,
     pub(crate) places: Vec<(String, Place)>,
-    pub(crate) agent_idle: Option<Idle>,
-    pub(crate) exarchate_idle: Option<Idle>,
+    pub(crate) agent_idle: Option<IdleLimit>,
+    pub(crate) exarchate_idle: Option<IdleLimit>,
 }
 
 /// The entry that holds the places, so no service can have its name.
@@ -681,14 +681,14 @@ mod tests {
     #[test]
     fn the_idle_settings_are_read_outlive_a_rewrite_and_are_no_services() {
         let declared = read("return [agent-idle: 'never', exarchate-idle: '48h']").unwrap();
-        let two_days = Idle::After(std::time::Duration::from_hours(48));
-        assert_eq!(declared.agent_idle, Some(Idle::Never));
+        let two_days = IdleLimit::After(std::time::Duration::from_hours(48));
+        assert_eq!(declared.agent_idle, Some(IdleLimit::Never));
         assert_eq!(declared.exarchate_idle, Some(two_days));
         assert_eq!(declared.services, []);
         let again = read(&declarations_source(declared, LABEL).unwrap()).unwrap();
         assert_eq!(
             (again.agent_idle, again.exarchate_idle),
-            (Some(Idle::Never), Some(two_days))
+            (Some(IdleLimit::Never), Some(two_days))
         );
         for wrong in ["'2 weeks'", "5"] {
             let error = read(&format!("return [exarchate-idle: {wrong}]")).unwrap_err();

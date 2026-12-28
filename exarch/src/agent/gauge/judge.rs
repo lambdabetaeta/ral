@@ -1,6 +1,6 @@
 //! Context decisions before a request, based on token counts.
 
-use crate::provider::Selected;
+use crate::provider::ModelSelection;
 use genai::chat::ReasoningEffort;
 use std::time::Duration;
 
@@ -82,14 +82,14 @@ impl Reading {
 
 /// Nudges issued since crossing the mark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Told {
+pub(crate) struct NudgeHistory {
     /// The turn of the last nudge.
     last: Option<u64>,
     forced_nudges: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub(crate) enum ContextAction {
     Rest,
     /// Show the waiting gists.
     Fold,
@@ -106,7 +106,11 @@ pub(crate) struct Nudge {
 }
 
 /// Choose a step and update nudge history. If `lost`, the cache must be rebuilt.
-pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
+pub(crate) fn judge(
+    reading: Reading,
+    lost: bool,
+    history: NudgeHistory,
+) -> (ContextAction, NudgeHistory) {
     let Reading {
         window,
         used,
@@ -115,40 +119,47 @@ pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
         tools,
     } = reading;
     if lost && folded.is_some() {
-        return (Step::Fold, told);
+        return (ContextAction::Fold, history);
     }
     if used <= reading.mark() {
-        return (Step::Rest, Told::default());
+        return (ContextAction::Rest, NudgeHistory::default());
     }
     let forced = reading.past_forced_threshold();
     let enough = if forced { window / 2 } else { reading.enough() };
     if folded.is_some_and(|left| left < enough) {
-        return (Step::Fold, told);
+        return (ContextAction::Fold, history);
     }
     let due = tools
         && if forced {
-            told.forced_nudges < MAX_FORCED_NUDGES
+            history.forced_nudges < MAX_FORCED_NUDGES
         } else {
-            told.last.is_none_or(|last| turn >= last + REMIND_EVERY)
+            history.last.is_none_or(|last| turn >= last + REMIND_EVERY)
         };
     if due {
         let nudge = Nudge {
             forced,
-            first: told.last.is_none(),
+            first: history.last.is_none(),
         };
-        let told = Told {
+        let history = NudgeHistory {
             last: Some(turn),
-            forced_nudges: told.forced_nudges + u8::from(forced),
+            forced_nudges: history.forced_nudges + u8::from(forced),
         };
-        (Step::Nudge(nudge), told)
+        (ContextAction::Nudge(nudge), history)
     } else {
-        (if forced { Step::Copy } else { Step::Rest }, told)
+        (
+            if forced {
+                ContextAction::Copy
+            } else {
+                ContextAction::Rest
+            },
+            history,
+        )
     }
 }
 
 /// Whether a provider keeps one cache for requests under either selection.
-pub(crate) fn same_cache(one: &Selected, other: &Selected) -> bool {
-    fn key(of: &Selected) -> impl PartialEq + '_ {
+pub(crate) fn same_cache(one: &ModelSelection, other: &ModelSelection) -> bool {
+    fn key(of: &ModelSelection) -> impl PartialEq + '_ {
         let effort = of.tuning.effort.as_ref();
         let effort = effort.map(ReasoningEffort::variant_name);
         (&of.service, &of.account, &of.model, &of.via, effort)

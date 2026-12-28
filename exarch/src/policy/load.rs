@@ -20,8 +20,8 @@ pub struct Sandbox {
     pub cwd: CwdPath,
     /// The name of a built-in profile.
     pub base: String,
-    pub extend: Option<Box<Read>>,
-    pub restrict: Vec<Read>,
+    pub extend: Option<Box<CapabilityFile>>,
+    pub restrict: Vec<CapabilityFile>,
 }
 
 #[cfg(test)]
@@ -39,14 +39,14 @@ impl Sandbox {
 
 /// A capability file, as it was read.
 #[derive(Clone, Debug, PartialEq, Eq, Datum)]
-pub struct Read {
+pub struct CapabilityFile {
     pub path: PathBuf,
     /// The files that it `use`s.
     pub uses: Vec<PathBuf>,
     pub grant: Grant,
 }
 
-impl Read {
+impl CapabilityFile {
     /// Each of `files`, which `flag` names from the folder `here`.
     ///
     /// # Errors

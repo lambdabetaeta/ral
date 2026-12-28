@@ -229,7 +229,7 @@ impl Accounts {
         std::thread::spawn(move || {
             let unread = EXARCH_PRODUCT.reread(&stores.store);
             let _ = jobs.send(Box::new(move |app, ctx| {
-                app.tell_unread(unread);
+                app.report_store_errors(unread);
                 if let Ok(provider_source) = ctx.provider_source
                     && (self == Self::Limits || app.overlay_gen == opened)
                 {

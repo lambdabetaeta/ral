@@ -211,7 +211,7 @@ impl Scratch {
 
     /// The environment of an engine whose scratch is `dir` at a place, spelt as Posix.
     #[cfg(any(unix, test))]
-    pub(crate) fn far_env(dir: &ral_core::path::RemotePath) -> EnvVars {
+    pub(crate) fn remote_env(dir: &ral_core::path::RemotePath) -> EnvVars {
         let Ok(env) = env_under(dir.as_str().to_owned(), |sub| {
             Ok::<_, std::convert::Infallible>(dir.join(sub).as_str().to_owned())
         });
@@ -586,8 +586,8 @@ mod tests {
     use ral_core::path::RemotePath;
 
     #[test]
-    fn far_env_joins_with_slash_on_every_host() {
-        let env = Scratch::far_env(&RemotePath::from_static("/tmp"));
+    fn remote_env_joins_with_slash_on_every_host() {
+        let env = Scratch::remote_env(&RemotePath::from_static("/tmp"));
         assert_eq!(
             env.iter().count(),
             1 + TOOL_HOMES.len() + CONFINED_TOOL_SETTINGS.len()

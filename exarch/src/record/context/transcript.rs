@@ -73,7 +73,7 @@ pub struct Hit {
 /// `hits` is capped; `total` is the true count, so a model reading a large
 /// one knows to narrow rather than to page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
-pub struct Found {
+pub struct GrepHits {
     pub hits: Vec<Hit>,
     pub total: UnsignedInt<usize>,
 }
@@ -309,7 +309,7 @@ impl Context {
         &self,
         pattern: &Regex,
         over: Option<Span>,
-    ) -> Result<Found, ContextFailure> {
+    ) -> Result<GrepHits, ContextFailure> {
         if let Some(of) = over {
             self.closed(of)?;
         }
@@ -327,7 +327,7 @@ impl Context {
             .collect();
         nodes.sort_by_key(|node| (Reverse(node.span().to()), node.span().from()));
         let mut log = self.log();
-        let mut found = Found::default();
+        let mut found = GrepHits::default();
         for node in nodes {
             let (kind, under, texts) = match node {
                 Node::Turn(turn) => {

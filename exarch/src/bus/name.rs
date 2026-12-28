@@ -5,20 +5,20 @@ use crate::failure::{AgentFailure, check_name};
 use crate::record::{AgentId, End, Unavailable};
 use std::sync::Arc;
 
-pub(super) struct Holder {
+pub(super) struct NameEntry {
     id: AgentId,
     gone: bool,
 }
 
 /// An agent's hold on its name. Dropping it takes the run lock.
 #[must_use = "a name is held only until it is dropped"]
-pub(crate) struct Name {
+pub(crate) struct NameReservation {
     run: Arc<Run>,
     held: Arc<str>,
     id: AgentId,
 }
 
-impl Name {
+impl NameReservation {
     pub(crate) fn id(&self) -> AgentId {
         self.id
     }
@@ -33,7 +33,7 @@ impl Name {
     }
 }
 
-impl Drop for Name {
+impl Drop for NameReservation {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.run.lock() {
             guard.names.get_mut(&self.held).expect("a held name").gone = true;
@@ -68,9 +68,9 @@ impl Run {
     pub(crate) fn reserve(
         self: &Arc<Self>,
         wanted: Option<&str>,
-    ) -> Result<Result<Name, AgentFailure>, Unavailable> {
+    ) -> Result<Result<NameReservation, AgentFailure>, Unavailable> {
         let mut guard = self.lock()?;
-        guard.going()?;
+        guard.check_running()?;
         let name: Arc<str> = match wanted {
             Some(wanted) => {
                 if let Err(malformed) = check_name(wanted) {
@@ -88,10 +88,10 @@ impl Run {
                 .into(),
         };
         let id = guard.allocate()?;
-        let holder = Holder { id, gone: false };
+        let holder = NameEntry { id, gone: false };
         let _ = guard.names.insert(Arc::clone(&name), holder);
         drop(guard);
-        Ok(Ok(Name {
+        Ok(Ok(NameReservation {
             run: Arc::clone(self),
             held: name,
             id,
@@ -100,12 +100,12 @@ impl Run {
 
     /// The hold of a started or resumed agent on its recorded name, which no
     /// other open agent bears.
-    pub(super) fn hold_name(self: &Arc<Self>, id: AgentId, name: &Arc<str>) -> Name {
+    pub(super) fn hold_name(self: &Arc<Self>, id: AgentId, name: &Arc<str>) -> NameReservation {
         if let Ok(mut guard) = self.lock() {
-            let holder = Holder { id, gone: false };
+            let holder = NameEntry { id, gone: false };
             let _ = guard.names.insert(Arc::clone(name), holder);
         }
-        Name {
+        NameReservation {
             run: Arc::clone(self),
             held: Arc::clone(name),
             id,
@@ -114,7 +114,7 @@ impl Run {
 }
 
 #[cfg(test)]
-impl Name {
+impl NameReservation {
     /// Registered nowhere, for an owner's end that is never dropped.
     pub(super) fn unregistered(run: Arc<Run>, id: AgentId, held: Arc<str>) -> Self {
         Self { run, held, id }
@@ -123,11 +123,11 @@ impl Name {
 
 #[cfg(test)]
 impl Run {
-    pub(crate) fn name(self: &Arc<Self>, wanted: &str) -> Result<Name, AgentFailure> {
+    pub(crate) fn name(self: &Arc<Self>, wanted: &str) -> Result<NameReservation, AgentFailure> {
         self.reserve(Some(wanted)).expect("the run goes on")
     }
 
-    pub(crate) fn unnamed(self: &Arc<Self>) -> Name {
+    pub(crate) fn unnamed(self: &Arc<Self>) -> NameReservation {
         let reserved = self.reserve(None).expect("the run goes on");
         reserved.expect("a free name is never refused")
     }

@@ -2,7 +2,7 @@
 //! clipboard enquiries, renders what the engine surfaces, and is the one place
 //! every plugin hook's dispatch goes through.
 
-use clipboard::{Clipboard, Copied};
+use clipboard::{Clipboard, CopyExtent};
 use ral_core::TerminalAccess;
 use ral_core::carrier::{Disconnect, DispatchLoss, Host, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
@@ -241,7 +241,7 @@ impl Host for ReplCall<'_> {
             Enquiry::Clipboard(ClipboardReq { text, osc52 }) => {
                 let whole = matches!(
                     self.host.clipboard.lock_ignore_poison().copy(&text, osc52),
-                    Ok(Copied::Whole)
+                    Ok(CopyExtent::Whole)
                 );
                 Ok(whole.encode())
             }

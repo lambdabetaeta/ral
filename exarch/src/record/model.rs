@@ -1,21 +1,21 @@
 //! The model in force and its own learned context limit.
 
-use super::{LocalControl, Selected};
+use super::{LocalControl, ModelSelection};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
-    selected: Selected,
+    selected: ModelSelection,
     narrowed: Option<u64>,
 }
 
 impl Model {
-    pub(super) fn new(selected: Selected) -> Self {
+    pub(super) fn new(selected: ModelSelection) -> Self {
         Self {
             selected,
             narrowed: None,
         }
     }
-    pub fn selected(&self) -> &Selected {
+    pub fn selected(&self) -> &ModelSelection {
         &self.selected
     }
     pub fn name(&self) -> &str {
@@ -33,7 +33,7 @@ impl Model {
         model == self.name() && self.window().is_none_or(|window| limit < window)
     }
 
-    fn change(&mut self, selected: &Selected) {
+    fn change(&mut self, selected: &ModelSelection) {
         *self = Self::new(selected.clone());
     }
 

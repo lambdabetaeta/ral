@@ -6,13 +6,13 @@ use super::messages::{DesktopEvent, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
 use exarch::provider::Usage;
 use exarch::record::{
-    AgentId, AgentState, Commit, Display, Event, Forensic, Record, Sign, Transcript, Voice,
+    AgentId, AgentState, Commit, Event, Forensic, Record, Sign, Transcript, ViewEvent, Voice,
     context_rows_card, prose,
 };
 use exarch::window::Window;
 use std::collections::BTreeSet;
 
-pub(crate) struct Picture {
+pub(crate) struct PageView {
     root: AgentId,
     helpers: BTreeSet<AgentId>,
     busy: u32,
@@ -23,7 +23,7 @@ pub(crate) struct Picture {
     hidden: bool,
 }
 
-impl Picture {
+impl PageView {
     pub(crate) fn new(root: AgentId) -> Self {
         Self {
             root,
@@ -142,10 +142,10 @@ fn project(of_root: bool, asked: bool, record: &Record) -> [Option<DesktopEvent>
 /// else, and what it cost. (That it works is of the present.)
 fn of_helper(record: &Record) -> Option<DesktopEvent> {
     match record {
-        Record::Display(Display::Change { change, deferred }) => {
+        Record::Display(ViewEvent::Change { change, deferred }) => {
             Some(in_step(*deferred, change_card(change)))
         }
-        Record::Display(Display::Card { card }) => Some(process_card(card.clone())),
+        Record::Display(ViewEvent::Card { card }) => Some(process_card(card.clone())),
         Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
         Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
             None
@@ -186,27 +186,27 @@ fn fact(record: &Record) -> Option<DesktopEvent> {
     }
 }
 
-fn drawn_display(display: &Display) -> Option<DesktopEvent> {
+fn drawn_display(display: &ViewEvent) -> Option<DesktopEvent> {
     Some(match display {
-        Display::ToolCall { tool, cmd, summary } => DesktopEvent::ToolCall {
+        ViewEvent::ToolCall { tool, cmd, summary } => DesktopEvent::ToolCall {
             tool: tool.clone(),
             cmd: cmd.clone(),
             summary: summary.clone(),
         },
-        Display::Observation { value, deferred } => {
+        ViewEvent::Observation { value, deferred } => {
             in_step(*deferred, observation_display_card(value)?)
         }
-        Display::Change { change, .. } => standalone_card(change_card(change)),
-        Display::Card { card } => standalone_card(card.clone()),
-        Display::Context { rows } => process_card(context_rows_card(rows)),
-        Display::Resources { card } => process_card(card.clone()),
+        ViewEvent::Change { change, .. } => standalone_card(change_card(change)),
+        ViewEvent::Card { card } => standalone_card(card.clone()),
+        ViewEvent::Context { rows } => process_card(context_rows_card(rows)),
+        ViewEvent::Resources { card } => process_card(card.clone()),
         // Events, or nothing to draw.
-        Display::HarnessCall { .. }
-        | Display::Skill { .. }
-        | Display::SubagentDone { .. }
-        | Display::Done { .. }
-        | Display::Thinking { .. }
-        | Display::Verdict { .. } => return None,
+        ViewEvent::HarnessCall { .. }
+        | ViewEvent::Skill { .. }
+        | ViewEvent::SubagentDone { .. }
+        | ViewEvent::Done { .. }
+        | ViewEvent::Thinking { .. }
+        | ViewEvent::Verdict { .. } => return None,
     })
 }
 
@@ -298,8 +298,8 @@ mod tests {
         })
     }
 
-    fn change(deferred: bool) -> Display {
-        Display::Change {
+    fn change(deferred: bool) -> ViewEvent {
+        ViewEvent::Change {
             deferred,
             change: Change {
                 path: "result.txt".into(),
@@ -309,12 +309,12 @@ mod tests {
         }
     }
 
-    fn observation(deferred: bool) -> Display {
+    fn observation(deferred: bool) -> ViewEvent {
         let read = Observed::Read(Read {
             path: "source.txt".into(),
         });
         let site = ral_core::test_helper::site();
-        Display::Observation {
+        ViewEvent::Observation {
             deferred,
             value: Observation::instant(site, "/work".into(), None, read).encode(),
         }
@@ -353,22 +353,22 @@ mod tests {
             |dollars: Value| json!({"type": "usage", "input": 7, "output": 0, "dollars": dollars});
         let text = || "hello".to_owned();
         let closed = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
-        let call = Display::ToolCall {
+        let call = ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: "ls".into(),
             summary: None,
         };
-        let card = Display::Card {
+        let card = ViewEvent::Card {
             card: Card(vec![Mark::Raw {
                 bytes: vec![0xff, 0xfe],
             }]),
         };
-        let refused = Display::HarnessCall {
+        let refused = ViewEvent::HarnessCall {
             verb: EnquiryAction::Message,
             subject: Some("bob".into()),
             outcome: Err("no live agent by that name".into()),
         };
-        let done = |outcome| Display::SubagentDone {
+        let done = |outcome| ViewEvent::SubagentDone {
             name: "hunter".into(),
             outcome,
             elapsed_ms: 72_000,
@@ -547,14 +547,14 @@ mod tests {
 
     const ROOT: AgentId = AgentId::new(7);
 
-    fn slice(picture: &mut Picture, records: NonEmpty<Record>) -> Value {
+    fn slice(picture: &mut PageView, records: NonEmpty<Record>) -> Value {
         json!(picture.slice(&Commit::placeholder(ROOT, 1, records), false))
     }
 
     #[test]
     fn a_line_is_one_ordered_batch() {
         let error = |text: &str| Record::Forensic(Forensic::Error { text: text.into() });
-        let mut picture = Picture::new(ROOT);
+        let mut picture = PageView::new(ROOT);
         let records = NonEmpty {
             first: error("first"),
             rest: vec![error("second"), Record::Forensic(Forensic::Cancelled)],
@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn open_sends_growth_and_is_said_again_after_what_may_hide_it() {
-        let mut picture = Picture::new(ROOT);
+        let mut picture = PageView::new(ROOT);
         let open = |keep: u32, text: &str| json!({"type": "open", "keep": keep, "text": text});
         assert_eq!(as_json(picture.grown("a\u{1f600}")), open(0, "a\u{1f600}"));
         assert_eq!(as_json(picture.grown("a\u{1f600}")), Value::Null);
@@ -590,7 +590,7 @@ mod tests {
 
     #[test]
     fn a_pending_state_is_told_again_after_a_slice_that_drew() {
-        let mut picture = Picture::new(ROOT);
+        let mut picture = PageView::new(ROOT);
         let drawn = || NonEmpty::one(Record::Forensic(Forensic::Error { text: "e".into() }));
         let unshown = NonEmpty::one(Record::Control(Control::Cleared));
         for (state, again) in [

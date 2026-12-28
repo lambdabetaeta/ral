@@ -39,7 +39,7 @@ fn unnamed_reserves_the_least_free_name_and_reuses_released_reservations() {
     drop((first, reserved));
     let again = [fleet.log.unnamed(), fleet.log.unnamed()];
     assert_eq!(
-        again.each_ref().map(crate::bus::Name::name),
+        again.each_ref().map(crate::bus::NameReservation::name),
         ["agent-1", "agent-2"]
     );
 }

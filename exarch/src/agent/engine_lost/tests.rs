@@ -62,7 +62,7 @@ fn the_engines_own_words_are_never_in_the_system_voice() {
         },
     )))
     .with_hint("words a guest chose");
-    let [notice, relayed] = EngineLost::told_at_rest(&Disconnect::Refused(refused.into()));
+    let [notice, relayed] = EngineLost::rows_at_rest(&Disconnect::Refused(refused.into()));
     let LocalTranscript::Notice { text: notice } = notice else {
         panic!("{notice:?}");
     };

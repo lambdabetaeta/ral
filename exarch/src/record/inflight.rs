@@ -1,5 +1,5 @@
 use super::log::read_lines;
-use super::{AgentId, Cursor, Decision, Display, EnquiryAction, Line, Locus, Record, Transcript};
+use super::{AgentId, Cursor, Decision, EnquiryAction, Line, Locus, Record, Transcript, ViewEvent};
 use crate::card::{self, Change, DrawnObservation};
 use ral_core::fact::WriteOutcome;
 use std::collections::BTreeMap;
@@ -53,7 +53,7 @@ pub(crate) fn evidence(
                 continue;
             };
             match display {
-                Display::Observation {
+                ViewEvent::Observation {
                     value,
                     deferred: false,
                 } => {
@@ -61,11 +61,11 @@ pub(crate) fn evidence(
                         answer.effect(|| landed_line(&landed));
                     }
                 }
-                Display::Change {
+                ViewEvent::Change {
                     change,
                     deferred: false,
                 } => answer.effect(|| change_line(change)),
-                Display::HarnessCall {
+                ViewEvent::HarnessCall {
                     verb,
                     subject,
                     outcome,
@@ -80,17 +80,17 @@ pub(crate) fn evidence(
                     };
                     answer.line(&text);
                 }
-                Display::Thinking { .. }
-                | Display::ToolCall { .. }
-                | Display::Verdict { .. }
-                | Display::SubagentDone { .. }
-                | Display::Observation { deferred: true, .. }
-                | Display::Change { deferred: true, .. }
-                | Display::Card { .. }
-                | Display::Done { .. }
-                | Display::Skill { .. }
-                | Display::Context { .. }
-                | Display::Resources { .. } => {}
+                ViewEvent::Thinking { .. }
+                | ViewEvent::ToolCall { .. }
+                | ViewEvent::Verdict { .. }
+                | ViewEvent::SubagentDone { .. }
+                | ViewEvent::Observation { deferred: true, .. }
+                | ViewEvent::Change { deferred: true, .. }
+                | ViewEvent::Card { .. }
+                | ViewEvent::Done { .. }
+                | ViewEvent::Skill { .. }
+                | ViewEvent::Context { .. }
+                | ViewEvent::Resources { .. } => {}
             }
         }
     }

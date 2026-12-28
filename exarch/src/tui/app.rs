@@ -17,7 +17,7 @@ use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
-use crate::account_store::Unread;
+use crate::account_store::StoreErrors;
 use crate::app::EXARCH;
 use crate::launcher::Launcher;
 use crate::provider::{Pick, ProviderSource};
@@ -51,7 +51,7 @@ pub(crate) struct CommandCtx<'a> {
 }
 
 /// A copy of the transcript that waits for its line to be certified.
-struct HeldCopy {
+struct PendingCopy {
     agent: AgentId,
     line: u64,
     text: String,
@@ -131,7 +131,7 @@ fn save_long_copy(text: &str) -> Result<String, OwnError> {
 }
 
 #[cfg(test)]
-type CopySink = Box<dyn FnMut(&str) -> std::io::Result<clipboard::Copied>>;
+type CopySink = Box<dyn FnMut(&str) -> std::io::Result<clipboard::CopyExtent>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyAction {
@@ -172,7 +172,7 @@ pub(super) enum Overlay {
 
 /// Who a left press hands the gesture to, until release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MouseOwner {
+enum PressTarget {
     Prompt(PromptDrag),
     Transcript,
     Terminal,
@@ -193,9 +193,9 @@ pub(crate) struct App {
     /// These prompts arrived before a model and agent were ready.
     pub(super) waiting: Vec<String>,
     /// Told already, and still so at the last reading of the accounts.
-    unread: Unread,
+    unread: StoreErrors,
     /// At most one, a later one taking its place.
-    held_copy: Option<HeldCopy>,
+    pending_copy: Option<PendingCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
     /// rendering: drawn last, over the dimmed session.
     pub(super) overlay: Option<Overlay>,
@@ -204,7 +204,7 @@ pub(crate) struct App {
     /// Background work sends a [`Job`] here to apply its result.
     pub(super) jobs: mpsc::Sender<Job>,
     pub(super) gesture: GestureState,
-    mouse_owner: Option<MouseOwner>,
+    mouse_owner: Option<PressTarget>,
     /// Disarmed by any other input, so it never outlives the next key.
     prefix: Option<Prefix>,
     input_focus: AgentId,
@@ -238,8 +238,8 @@ impl App {
             window,
             prompt_state: prompt,
             waiting: Vec::new(),
-            unread: Unread::new(),
-            held_copy: None,
+            unread: StoreErrors::new(),
+            pending_copy: None,
             overlay: None,
             overlay_gen: 0,
             jobs,
@@ -427,7 +427,7 @@ impl App {
                 if !self.tabs.lingering(id) {
                     self.push_error(id, &why);
                 }
-                if self.held_copy.take_if(|held| held.agent == id).is_some() {
+                if self.pending_copy.take_if(|held| held.agent == id).is_some() {
                     self.push_error(
                         id,
                         "nothing was copied: the run could not record the transcript",
@@ -459,7 +459,7 @@ impl App {
             WindowEvent::Certified => self.release_copy(),
             WindowEvent::Trouble(why) => self.trouble(&why),
             WindowEvent::Ended => {
-                if let Some(held) = self.held_copy.take() {
+                if let Some(held) = self.pending_copy.take() {
                     self.push_error(
                         held.agent,
                         "nothing was copied: the exarchate ended before the transcript was certified",
@@ -519,7 +519,7 @@ impl App {
     /// Put `text` on the clipboard once `line` is certified, so that a copy
     /// releases nothing provisional.
     pub(super) fn copy_certified(&mut self, line: u64, text: String, toast: Toast) {
-        self.held_copy = Some(HeldCopy {
+        self.pending_copy = Some(PendingCopy {
             agent: self.tabs.focused(),
             line,
             text,
@@ -531,7 +531,10 @@ impl App {
 
     fn release_copy(&mut self) {
         let window = &self.window;
-        let Some(held) = self.held_copy.take_if(|held| window.certified(held.line)) else {
+        let Some(held) = self
+            .pending_copy
+            .take_if(|held| window.certified(held.line))
+        else {
             return;
         };
         let toast = match self.copy_text(held.agent, &held.text, held.toast) {
@@ -608,7 +611,7 @@ impl App {
     }
 
     /// Report new account errors and forget those no longer present.
-    pub(super) fn tell_unread(&mut self, unread: Unread) {
+    pub(super) fn report_store_errors(&mut self, unread: StoreErrors) {
         for why in &unread {
             self.trouble(why);
         }
@@ -762,7 +765,7 @@ impl App {
 
     /// Typing or pasting may rewrite the draft a prompt drag's anchor indexes.
     fn release_prompt_drag(&mut self) {
-        if matches!(self.mouse_owner, Some(MouseOwner::Prompt(_))) {
+        if matches!(self.mouse_owner, Some(PressTarget::Prompt(_))) {
             self.mouse_owner = None;
         }
     }
@@ -779,7 +782,7 @@ impl App {
             self.suspend_input();
         }
         if self.overlay.is_some()
-            || (matches!(self.mouse_owner, Some(MouseOwner::Prompt(_)))
+            || (matches!(self.mouse_owner, Some(PressTarget::Prompt(_)))
                 && (!self.is_steerable() || self.matrix_navigating()))
         {
             self.cancel_mouse();
@@ -801,7 +804,7 @@ impl App {
         if me.modifiers.contains(KeyModifiers::SHIFT) {
             self.cancel_mouse();
             if me.kind == MouseEventKind::Down(MouseButton::Left) {
-                self.mouse_owner = Some(MouseOwner::Terminal);
+                self.mouse_owner = Some(PressTarget::Terminal);
             }
             return;
         }
@@ -814,27 +817,27 @@ impl App {
                     None
                 };
                 let owner = if let Some(drag) = drag {
-                    MouseOwner::Prompt(drag)
+                    PressTarget::Prompt(drag)
                 } else {
                     self.gesture
                         .update_hover(me, self.tabs.focused_scrollback());
                     self.gesture.press(me);
-                    MouseOwner::Transcript
+                    PressTarget::Transcript
                 };
                 self.mouse_owner = Some(owner);
             }
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {
                 let release = me.kind == MouseEventKind::Up(MouseButton::Left);
                 let effect = match self.mouse_owner {
-                    Some(MouseOwner::Prompt(drag)) => {
+                    Some(PressTarget::Prompt(drag)) => {
                         self.prompt_state.drag(drag, me);
                         None
                     }
-                    Some(MouseOwner::Transcript) if release => {
+                    Some(PressTarget::Transcript) if release => {
                         self.gesture.release(self.tabs.focused_scrollback())
                     }
-                    Some(MouseOwner::Transcript) => self.gesture.drag(me, SCROLL_STEP),
-                    Some(MouseOwner::Terminal) | None => None,
+                    Some(PressTarget::Transcript) => self.gesture.drag(me, SCROLL_STEP),
+                    Some(PressTarget::Terminal) | None => None,
                 };
                 if release {
                     self.mouse_owner = None;
@@ -851,8 +854,8 @@ impl App {
                 {
                     return;
                 }
-                if self.mouse_owner == Some(MouseOwner::Terminal)
-                    || (self.mouse_owner != Some(MouseOwner::Transcript)
+                if self.mouse_owner == Some(PressTarget::Terminal)
+                    || (self.mouse_owner != Some(PressTarget::Transcript)
                         && prompt_live
                         && self.prompt_state.wheel(me))
                 {
@@ -876,8 +879,8 @@ impl App {
     /// with the whole of it saved.  A failure to save is told in `from`'s tab.
     fn copy_text(&mut self, from: AgentId, text: &str, whole: Toast) -> std::io::Result<Toast> {
         Ok(match self.send_copy(text)? {
-            clipboard::Copied::Whole => whole,
-            clipboard::Copied::Tail(bytes) => {
+            clipboard::CopyExtent::Whole => whole,
+            clipboard::CopyExtent::Tail(bytes) => {
                 let file = save_long_copy(text)
                     .map_err(|why| {
                         self.push_error(from, &format!("could not save the whole copy: {why}"));
@@ -888,7 +891,7 @@ impl App {
         })
     }
 
-    fn send_copy(&mut self, text: &str) -> std::io::Result<clipboard::Copied> {
+    fn send_copy(&mut self, text: &str) -> std::io::Result<clipboard::CopyExtent> {
         #[cfg(test)]
         if let Some(sink) = &mut self.copy_sink {
             return sink(text);
@@ -905,7 +908,7 @@ impl App {
         let Some(text) = self.prompt_state.selection_text() else {
             return false;
         };
-        self.held_copy = None;
+        self.pending_copy = None;
         let id = self.tabs.focused();
         let toast = match self.copy_text(id, &text, Toast::Copied(text.chars().count())) {
             Ok(toast) => {

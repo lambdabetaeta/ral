@@ -3,8 +3,8 @@ use crate::bus::surface_notice;
 use crate::card::Diff;
 use crate::failure::{AgentFailure, ExarchFailure, RecordingFailure};
 use crate::record::{
-    Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, NonEmpty, RECORD,
-    Selected, Seq, SideRow, Started, Status, commit_line, notice, parse_line,
+    Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, ModelSelection,
+    NonEmpty, RECORD, Seq, SideRow, Started, Status, commit_line, notice, parse_line,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
@@ -23,7 +23,7 @@ use std::time::Duration;
 use strum::VariantArray as _;
 
 fn seen(what: Observed) -> SideRow {
-    Display::Observation {
+    ViewEvent::Observation {
         value: Observation {
             site: ral_core::test_helper::site(),
             start: 0,
@@ -43,7 +43,7 @@ fn read(path: &str) -> SideRow {
 }
 
 fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> SideRow {
-    Display::Change {
+    ViewEvent::Change {
         change: Change {
             path: path.into(),
             outcome,
@@ -61,7 +61,7 @@ fn enquiry(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> SideRow 
     } else {
         Ok(String::new())
     };
-    Display::HarnessCall {
+    ViewEvent::HarnessCall {
         verb,
         subject: subject.map(Into::into),
         outcome,
@@ -194,7 +194,7 @@ fn witnessed(restarted: bool) -> String {
     ];
     // Neither of these is a witness.
     let none = [
-        Display::Observation {
+        ViewEvent::Observation {
             value: FOValue::Unit,
             deferred: false,
         }
@@ -211,7 +211,7 @@ fn born(restarted: bool) -> String {
         actor: ACTOR,
         started: Started {
             name: "newborn".into(),
-            selected: Selected::for_test("test"),
+            selected: ModelSelection::for_test("test"),
             grants: RecordedGrants::default(),
             began: None,
         },

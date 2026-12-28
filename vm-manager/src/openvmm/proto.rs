@@ -39,7 +39,7 @@ pub(crate) struct Disk<'a> {
     pub(crate) read_only: bool,
 }
 
-pub(crate) struct Machine<'a> {
+pub(crate) struct MachineConfig<'a> {
     pub(crate) memory_mb: u64,
     pub(crate) processors: u32,
     pub(crate) disks: &'a [Disk<'a>],
@@ -52,7 +52,7 @@ pub(crate) struct Machine<'a> {
 }
 
 /// `CreateVMRequest` bytes, power actions and exit codes included.
-pub(crate) fn create_vm(machine: &Machine<'_>) -> Vec<u8> {
+pub(crate) fn create_vm(machine: &MachineConfig<'_>) -> Vec<u8> {
     let disk = |disk: &Disk<'_>| {
         message(
             1,
@@ -287,7 +287,7 @@ fn varint(rest: &mut &[u8]) -> Result<u64, &'static str> {
 mod tests {
     use super::*;
 
-    fn machine(console_pipe: Option<&str>) -> Machine<'_> {
+    fn machine(console_pipe: Option<&str>) -> MachineConfig<'_> {
         const DISKS: &[Disk<'_>] = &[
             Disk {
                 lun: 0,
@@ -300,7 +300,7 @@ mod tests {
                 read_only: false,
             },
         ];
-        Machine {
+        MachineConfig {
             memory_mb: 6144,
             processors: 4,
             disks: DISKS,

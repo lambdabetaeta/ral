@@ -10,10 +10,10 @@ use super::inflight::evidence;
 use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
-    QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox, ScheduleOrigin,
-    SeedKind, Selected, Sender, ShellLocation, SideRow, Status, Unavailable, notice, quiesce_rows,
-    wakeup_text,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
+    Post, PostId, QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox,
+    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, notice,
+    quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -69,7 +69,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
 }
 
 /// Launch details read from the beginning of the log.
-pub(crate) struct Head {
+pub(crate) struct LaunchHeader {
     pub(crate) location: ShellLocation,
     pub(crate) returns: bool,
     /// Folders from the last brief before the first message; `None` for runs not started by an app.
@@ -82,21 +82,21 @@ pub(crate) struct Head {
     pub(crate) cut: bool,
 }
 
-impl Head {
+impl LaunchHeader {
     /// Whether the log was read far enough to show that nothing was said to any agent.
     pub(crate) fn unsaid(&self) -> bool {
         self.words.is_none() && !self.cut
     }
 }
 
-/// [`Head::unsaid`] of the log in `run_dir`.
+/// [`LaunchHeader::unsaid`] of the log in `run_dir`.
 pub(crate) fn unsaid(run_dir: &OwnDir) -> bool {
-    head(run_dir).is_ok_and(|head| head.unsaid())
+    launch_header(run_dir).is_ok_and(|head| head.unsaid())
 }
 
 /// Read the log in `run_dir` from its first line to the first words, writing nothing. A fault
 /// after the first line only ends the reading.
-pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
+pub(crate) fn launch_header(run_dir: &OwnDir) -> io::Result<LaunchHeader> {
     let path = run_dir.path().join(RECORD);
     let mut file = run_dir.open(RECORD)?;
     let len = file.metadata()?.len();
@@ -115,7 +115,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
             ral_core::path::shown(&path)
         )));
     };
-    let mut head = Head {
+    let mut head = LaunchHeader {
         location: ShellLocation::of(place.as_ref(), *machine, *tools),
         returns: *returns,
         folders: None,
@@ -206,7 +206,7 @@ impl ValidatedTree {
         reason = "Windows reaches no place, and a build may have no machine"
     )
 )]
-pub(crate) enum Shells {
+pub(crate) enum OldShellStatus {
     /// They were this machine's, which has not looked.
     Here,
     /// They have ended with all that they started.
@@ -222,9 +222,9 @@ pub(crate) enum Shells {
 const NEW_MACHINE: &str = "The machine is a new one: what was installed or saved in the old one \
                            outside the shared folders is gone.";
 
-impl Shells {
+impl OldShellStatus {
     /// The shell recovery notice for a resumed agent.
-    fn told(&self) -> String {
+    fn notice(&self) -> String {
         let fresh = "Shell bindings, cwd and background workers were not restored.";
         let scratch = "$EXARCH_SCRATCH is a fresh directory";
         match self {
@@ -266,18 +266,18 @@ pub(crate) struct ResumeOptions {
     pub(crate) headless: bool,
     pub(crate) seed: Option<(SeedKind, String)>,
     pub(crate) resume_on_reset: bool,
-    pub(crate) shells: Shells,
+    pub(crate) shells: OldShellStatus,
 }
 
 /// Log data validated for the recovery planner.
-pub(crate) struct Admitted {
+pub(crate) struct ResumeEvidence {
     /// Recovery evidence for dispatched calls that have no answer.
     evidence: BTreeMap<AgentId, String>,
     /// The pending copy of the submitted seed at each root it addresses.
     reserved: BTreeMap<AgentId, PostId>,
 }
 
-impl Admitted {
+impl ResumeEvidence {
     /// Whether the submitted seed already sits pending in the file.
     pub(crate) fn reserved(&self) -> bool {
         !self.reserved.is_empty()
@@ -290,7 +290,7 @@ pub(crate) fn admit(
     tree: &mut ValidatedTree,
     options: &ResumeOptions,
     root: impl Fn(AgentId, &Replay) -> io::Result<()>,
-) -> io::Result<Admitted> {
+) -> io::Result<ResumeEvidence> {
     let replay = &tree.replay;
     let roots: Vec<_> = replay
         .open()
@@ -358,7 +358,7 @@ pub(crate) fn admit(
     let path = tree.path();
     let written = tree.replay.written();
     let evidence = evidence(&mut tree.file, &path, written, &dispatches, true)?;
-    Ok(Admitted { evidence, reserved })
+    Ok(ResumeEvidence { evidence, reserved })
 }
 
 /// Each booking due at the resume time, with its successor if it recurs.
@@ -367,7 +367,7 @@ pub(crate) type Due = Vec<(String, Option<u64>)>;
 /// The preflight result for one open agent.
 pub(crate) enum Outcome {
     Ready {
-        selected: Box<Selected>,
+        selected: Box<ModelSelection>,
         system: String,
         due: Due,
     },
@@ -392,7 +392,7 @@ pub(crate) struct Recovery {
 /// stage the submission. No I/O.
 pub(crate) fn plan(
     tree: ValidatedTree,
-    admitted: Admitted,
+    admitted: ResumeEvidence,
     options: &ResumeOptions,
     outcomes: &BTreeMap<AgentId, Outcome>,
     sandbox: Option<&Sandbox>,
@@ -404,7 +404,7 @@ pub(crate) fn plan(
         replay,
         ..
     } = tree;
-    let Admitted {
+    let ResumeEvidence {
         mut evidence,
         reserved: pending,
     } = admitted;
@@ -606,7 +606,7 @@ fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> 
         .map_err(invalid)
 }
 
-fn restarted_notice(head: &super::Head, now: u64) -> String {
+fn restarted_notice(head: &super::AgentActivity, now: u64) -> String {
     notice(
         &head.started.name,
         &Status::<()>::Failed(Cause::Restarted),
@@ -685,7 +685,7 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
 fn configure(
     draft: &mut Draft,
     id: AgentId,
-    selected: &Selected,
+    selected: &ModelSelection,
     system: &str,
     sandbox: Option<&Sandbox>,
     brief: Option<&Brief>,
@@ -766,7 +766,7 @@ fn opening(
         "Resumed at {}; last active at {}.\n{}",
         timestamp(now),
         timestamp(replay.head(id).last_activity),
-        options.shells.told(),
+        options.shells.notice(),
     );
     // Names, labels and keys are a model's words, so they are passed on too.
     let pins = shown(state.pins().keys().cloned().collect());

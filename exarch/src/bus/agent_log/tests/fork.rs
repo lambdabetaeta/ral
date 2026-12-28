@@ -50,7 +50,7 @@ fn a_mnemon_child_reads_an_ancestors_gisted_turns_and_mints_ids_above_it() {
     }
     parent.gist(&[(1, 6, "the first three")]).unwrap();
 
-    let selected = Selected::for_test("child-model");
+    let selected = ModelSelection::for_test("child-model");
     let mut child = fork_selected(&parent, AgentId::new(1), selected.clone());
     let lines = commits(child.emitter());
     let [head] = lines.as_slice() else {

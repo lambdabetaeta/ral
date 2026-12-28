@@ -61,7 +61,7 @@ impl Host {
         engine: LaunchEngine,
         provider: Option<&Arc<Provider>>,
         tree: recover::ValidatedTree,
-        admitted: recover::Admitted,
+        admitted: recover::ResumeEvidence,
         options: &recover::ResumeOptions,
     ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
         Launch::resumption(cfg, system, engine, provider, tree, admitted, options)?.activate()
@@ -226,7 +226,7 @@ impl Launch {
         engine: LaunchEngine,
         provider: Option<&Arc<Provider>>,
         tree: recover::ValidatedTree,
-        admitted: recover::Admitted,
+        admitted: recover::ResumeEvidence,
         options: &recover::ResumeOptions,
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
@@ -280,7 +280,7 @@ impl Launch {
             mut staged,
         } = self;
         let fleet = Arc::clone(assembled.fleet());
-        let fate = (!staged.is_empty()).then_some(Fate::NotActivated);
+        let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
         let failed =
             |assembled: &mut Assembled, error| launch_error(error, fate, assembled.abort());
         assembled
@@ -324,7 +324,7 @@ fn check_stop(stop: Option<&Scope>) -> io::Result<()> {
 
 /// The state of the submission after a failed launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fate {
+enum SubmissionState {
     NotStaged,
     Uncertain,
     NotActivated,
@@ -332,19 +332,19 @@ enum Fate {
 
 /// The fate of a launch that fails before writing: a submission an earlier launch
 /// `reserved` in the file is never safe to send again.
-fn before_commit(submitted: bool, reserved: bool) -> Option<Fate> {
+fn before_commit(submitted: bool, reserved: bool) -> Option<SubmissionState> {
     submitted.then_some(if reserved {
-        Fate::Uncertain
+        SubmissionState::Uncertain
     } else {
-        Fate::NotStaged
+        SubmissionState::NotStaged
     })
 }
 
 /// The launch's failure to write, given the fate it would have had before trying.
-fn unwritten(error: Unwritten, before: Option<Fate>) -> io::Error {
+fn unwritten(error: Unwritten, before: Option<SubmissionState>) -> io::Error {
     let (error, fate) = match error {
         Unwritten::Untouched(error) => (error, before),
-        Unwritten::Uncertain(error) => (error, before.map(|_| Fate::Uncertain)),
+        Unwritten::Uncertain(error) => (error, before.map(|_| SubmissionState::Uncertain)),
     };
     launch_error(error, fate, Vec::new())
 }
@@ -352,7 +352,7 @@ fn unwritten(error: Unwritten, before: Option<Fate>) -> io::Error {
 #[derive(Debug)]
 struct LaunchFailure {
     error: io::Error,
-    fate: Option<Fate>,
+    fate: Option<SubmissionState>,
     teardown: Vec<String>,
 }
 
@@ -361,12 +361,14 @@ impl std::fmt::Display for LaunchFailure {
         self.error.fmt(f)?;
         if let Some(fate) = self.fate {
             let message = match fate {
-                Fate::NotStaged => "submission not staged: send it again once the failure is fixed",
-                Fate::Uncertain => {
+                SubmissionState::NotStaged => {
+                    "submission not staged: send it again once the failure is fixed"
+                }
+                SubmissionState::Uncertain => {
                     "submission may already be in the run's record: check there before \
                      sending it again (a resume with the same text reuses a recorded one)"
                 }
-                Fate::NotActivated => {
+                SubmissionState::NotActivated => {
                     "submission recorded but not run: do not send it as new (a resume with \
                      the same text runs it)"
                 }
@@ -386,7 +388,11 @@ impl std::error::Error for LaunchFailure {
     }
 }
 
-fn launch_error(error: io::Error, fate: Option<Fate>, teardown: Vec<String>) -> io::Error {
+fn launch_error(
+    error: io::Error,
+    fate: Option<SubmissionState>,
+    teardown: Vec<String>,
+) -> io::Error {
     if fate.is_none() && teardown.is_empty() {
         return error;
     }

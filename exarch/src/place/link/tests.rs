@@ -2,8 +2,8 @@ use super::*;
 use ral_core::protocol::PROTOCOL_VERSION;
 use rustix::process::{Pid, test_kill_process};
 
-fn here(machine: &str, boot: &str, init: Option<&str>) -> Here {
-    Here {
+fn here(machine: &str, boot: &str, init: Option<&str>) -> MachineBoot {
+    MachineBoot {
         machine: machine.into(),
         boot: boot.into(),
         init: init.map(Into::into),
@@ -13,14 +13,14 @@ fn here(machine: &str, boot: &str, init: Option<&str>) -> Here {
 #[test]
 fn only_the_secret_or_another_life_of_the_same_machine_proves_an_end() {
     let secret = Token::mint().unwrap();
-    let then = FarEngine {
+    let then = RemoteEngine {
         run: Token::mint().unwrap(),
         id: Token::mint().unwrap(),
         proof: proof(secret.as_str()),
         here: here("box", "a", Some("1")),
     };
-    let swept = || Mark::Free(secret.as_str().into());
-    let forged = || Mark::Free("swept".into());
+    let swept = || LockState::Free(secret.as_str().into());
+    let forged = || LockState::Free("swept".into());
     let same = || here("box", "a", Some("1"));
     let hidden = || here("box", "a", None);
     let restarted = || here("box", "a", Some("2"));
@@ -33,13 +33,13 @@ fn only_the_secret_or_another_life_of_the_same_machine_proves_an_end() {
         (rebooted(), forged(), Ok(())),
         (hidden(), forged(), Err(PlaceFailure::Unsaid)),
         (same(), forged(), Err(PlaceFailure::Unsaid)),
-        (same(), Mark::Nothing, Err(PlaceFailure::Unsaid)),
-        (same(), Mark::Kept, Err(PlaceFailure::Alive)),
+        (same(), LockState::Nothing, Err(PlaceFailure::Unsaid)),
+        (same(), LockState::Kept, Err(PlaceFailure::Alive)),
         // Two containers without an id of their own may look like one machine.
-        (restarted(), Mark::Kept, Err(PlaceFailure::Alive)),
-        (restarted(), Mark::Nothing, Err(PlaceFailure::Unsaid)),
+        (restarted(), LockState::Kept, Err(PlaceFailure::Alive)),
+        (restarted(), LockState::Nothing, Err(PlaceFailure::Unsaid)),
         (other(), forged(), Err(PlaceFailure::OtherMachine)),
-        (other(), Mark::Kept, Err(PlaceFailure::Alive)),
+        (other(), LockState::Kept, Err(PlaceFailure::Alive)),
     ] {
         assert_eq!(judge(&then, &now, &mark), verdict, "{mark:?}, {now:?}");
     }
@@ -51,7 +51,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
     let run_dir = OwnDir::for_test("place-retire").unwrap();
     let run = Token::mint().unwrap();
     let secrets: Vec<_> = (0..300).map(|_| Token::mint().unwrap()).collect();
-    let engine = |secret: &Token| FarEngine {
+    let engine = |secret: &Token| RemoteEngine {
         run: run.clone(),
         id: Token::mint().unwrap(),
         proof: proof(secret.as_str()),
@@ -59,7 +59,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
     };
     let engines: Vec<_> = secrets.iter().map(engine).collect();
     // The verdict of a dial that asks for so many.
-    let verdict = |marks: Vec<Mark>| {
+    let verdict = |marks: Vec<LockState>| {
         let asked = marks.len();
         let verdict = ral_core::data::json::to_datum_vec(Verdict {
             here: here("box", "a", None),
@@ -70,7 +70,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
         line.push(b'\n');
         std::fs::write(run_dir.path().join(asked.to_string()), line).unwrap();
     };
-    let answer = |first: Vec<Mark>| {
+    let answer = |first: Vec<LockState>| {
         verdict(first);
         let script = format!(
             "[ $2 = end ] && cat {}/$(($# - 3))",
@@ -88,7 +88,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
             &ral_core::process::SessionScope::default(),
         )
     };
-    let swept = |secret: &Token| Mark::Free(secret.as_str().into());
+    let swept = |secret: &Token| LockState::Free(secret.as_str().into());
     let (first, second) = secrets.split_at(AT_ONCE);
     verdict(second.iter().map(swept).collect());
     let mut marks: Vec<_> = first.iter().map(swept).collect();
@@ -98,10 +98,10 @@ fn the_engines_of_a_long_life_are_judged_together() {
         cause,
     };
     marks = first.iter().map(swept).collect();
-    marks[0] = Mark::Nothing;
+    marks[0] = LockState::Nothing;
     assert_eq!(answer(marks), Ok(Some(failed(PlaceFailure::Unsaid))));
     marks = first.iter().map(swept).collect();
-    marks[1] = Mark::Kept;
+    marks[1] = LockState::Kept;
     assert_eq!(answer(marks), Err(failed(PlaceFailure::Alive)));
 }
 

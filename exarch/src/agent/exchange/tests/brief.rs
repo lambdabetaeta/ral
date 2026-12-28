@@ -176,8 +176,11 @@ fn a_fold_between_the_prompt_and_the_request_has_it_said_again() {
     session.body.log.gist(&[(1, 2, "answered")]).unwrap();
     run_script(&mut session, Script::new().then(Reply::text("ok")));
     let exchange = exchange(&mut session, "two");
-    let elsewhere = crate::provider::Selected::for_test("another-model");
-    session.body.gauges.heard(&elsewhere, now_unix_ms());
+    let elsewhere = crate::provider::ModelSelection::for_test("another-model");
+    session
+        .body
+        .gauges
+        .request_answered(&elsewhere, now_unix_ms());
     assert!(session.body.log.context().any_waiting());
     session.deliberate(&exchange).unwrap();
     assert!(!session.body.log.context().any_waiting(), "folded");

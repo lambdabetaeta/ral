@@ -15,7 +15,7 @@ use std::{io, sync::Arc};
 #[cfg(test)]
 use {
     super::publisher::FleetBus,
-    crate::record::{Decision, Selected, Started},
+    crate::record::{Decision, ModelSelection, Started},
     ral_core::own::{OwnDir, TestDir},
 };
 
@@ -182,7 +182,7 @@ impl Emitter {
         let starting = Decision::Start {
             started: Started {
                 name: "test".into(),
-                selected: Selected::for_test("test"),
+                selected: ModelSelection::for_test("test"),
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },

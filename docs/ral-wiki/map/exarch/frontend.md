@@ -17,7 +17,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`.
 - `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
-- `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.
+- `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `LogCursors`.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
 - `bus/publisher.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which sums the run's usage.
@@ -26,10 +26,10 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 ## Record
 
 - `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `SideRow`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`; of the folders, `Brief`, `RecordedFolder`, `Proof`, `FolderChange`, `Survivors` and `FolderOutcome`. `record/control.rs`: `ControlState`, whose `shared` is what a restoring may share again.
-- `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `BeforeLine` and `Refusal`.
-- `record/decision/build.rs`: the builders on `BeforeLine` and the opening policy, `opening_mail` and `opens`.
+- `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `PreState` and `Refusal`.
+- `record/decision/build.rs`: the builders on `PreState` and the opening policy, `opening_mail` and `opens`.
 - `record/log.rs`: `Log`, `Ledger` (the folds, from stored lines alone), `Replay`, `Draft`, the physical lines, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
-- `record/far.rs`: `FarEngine`, `Here` and `Token`: an engine at a [[design/places|place]] as the log names it, folded by `Replay::engines`.
+- `record/remote.rs`: `RemoteEngine`, `MachineBoot` and `Token`: an engine at a [[design/places|place]] as the log names it, folded by `Replay::engines`.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model` (`mail.rs` also groups pending posts into items, a run of human posts being one), and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).

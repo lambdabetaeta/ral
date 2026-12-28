@@ -1,7 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use exarch::card::{Card, Diff, Field, Hunk, Mark, Measure, Span};
-use exarch::provider::accounts::{self, Entry};
+use exarch::provider::accounts::{self, AccountRow};
 use exarch::record::fault::Remedy;
 use exarch::record::{AgentState, Brief, Event, FolderOutcome as Outcome, Proof};
 use serde::Serialize;
@@ -10,13 +10,13 @@ use ts_rs::TS;
 
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use exarch::policy::Profile as PolicyProfile;
-use exarch::provider::{self, Selected, Via};
+use exarch::provider::{self, ModelSelection, UpstreamList};
 use exarch::runs;
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Source {
+pub(crate) enum CredentialSource {
     None,
     SignedIn,
     Keyless,
@@ -25,14 +25,14 @@ pub(crate) enum Source {
     Environment,
 }
 
-impl From<accounts::Source> for Source {
-    fn from(source: accounts::Source) -> Self {
+impl From<accounts::CredentialSource> for CredentialSource {
+    fn from(source: accounts::CredentialSource) -> Self {
         match source {
-            accounts::Source::None => Self::None,
-            accounts::Source::SignedIn => Self::SignedIn,
-            accounts::Source::Keyless => Self::Keyless,
-            accounts::Source::Vault => Self::Vault,
-            accounts::Source::Environment => Self::Environment,
+            accounts::CredentialSource::None => Self::None,
+            accounts::CredentialSource::SignedIn => Self::SignedIn,
+            accounts::CredentialSource::Keyless => Self::Keyless,
+            accounts::CredentialSource::Vault => Self::Vault,
+            accounts::CredentialSource::Environment => Self::Environment,
         }
     }
 }
@@ -43,7 +43,7 @@ pub(crate) struct Account {
     /// Commands use this id; labels are display-only and need not be unique.
     pub(crate) id: String,
     pub(crate) label: String,
-    pub(crate) source: Source,
+    pub(crate) source: CredentialSource,
     /// At most the last four key characters.
     pub(crate) hint: Option<String>,
     pub(crate) shadowed: Option<String>,
@@ -56,8 +56,8 @@ pub(crate) struct Account {
     pub(crate) withdrawable: bool,
 }
 
-impl From<Entry> for Account {
-    fn from(entry: Entry) -> Self {
+impl From<AccountRow> for Account {
+    fn from(entry: AccountRow) -> Self {
         let environment_note = entry.environment_note();
         Self {
             id: entry.id,
@@ -127,11 +127,11 @@ pub(crate) struct Opening {
     /// The effort actually in force after capability masking.
     pub(crate) effort: String,
     #[ts(as = "Option<Vec<String>>")]
-    pub(crate) via: Option<Via>,
+    pub(crate) via: Option<UpstreamList>,
 }
 
-impl From<&Selected> for Opening {
-    fn from(selected: &Selected) -> Self {
+impl From<&ModelSelection> for Opening {
+    fn from(selected: &ModelSelection) -> Self {
         // Every pick a window makes is `Tuning::at`'s, masked: a ladder rung.
         let effort = provider::effort_label(&selected.tuning.effort)
             .expect("Tuning::at yields only efforts the ladder names");
@@ -154,7 +154,7 @@ pub(crate) struct Choice {
     pub(crate) effort: Option<String>,
     /// The upstreams a saved choice names; no window offers to pick them.
     #[ts(as = "Option<Vec<String>>", optional = nullable)]
-    pub(crate) via: Option<Via>,
+    pub(crate) via: Option<UpstreamList>,
 }
 
 /// `exarch::provider::oauth::LoginPhase`; the window words it.
@@ -613,8 +613,8 @@ pub(crate) struct ConversationRow {
     pub(crate) options: StartOptions,
 }
 
-impl From<runs::Entry> for ConversationRow {
-    fn from(entry: runs::Entry) -> Self {
+impl From<runs::RunSummary> for ConversationRow {
+    fn from(entry: runs::RunSummary) -> Self {
         let folders = entry.folders.into_iter().flatten();
         let runtime = if entry.machine {
             RuntimeMode::Vm
@@ -946,7 +946,7 @@ mod tests {
             read_only: true,
             withdrawn: None,
         };
-        let entry = runs::Entry {
+        let entry = runs::RunSummary {
             name: "a-run".into(),
             run: "/state/a-run".into(),
             machine: true,

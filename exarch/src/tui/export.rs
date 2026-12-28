@@ -1,6 +1,6 @@
 //! Render one agent's transcript from a bounded run prefix.
 
-use super::block::{Above, BlockState, Drawn};
+use super::block::{BlockState, Drawn, RowAbove};
 use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
@@ -14,7 +14,7 @@ use std::path::Path;
 
 struct Plain {
     text: String,
-    above: Above,
+    above: RowAbove,
 }
 
 impl Plain {
@@ -26,7 +26,7 @@ impl Plain {
             }
             self.text.push('\n');
         }
-        self.above = Above::foot(spacing, &rows).unwrap_or(self.above);
+        self.above = RowAbove::foot(spacing, &rows).unwrap_or(self.above);
     }
 }
 
@@ -42,7 +42,7 @@ impl Rendering {
             mirror: Mirror::new(AgentSlot::default(), Detail::Summary),
             plain: Plain {
                 text: String::new(),
-                above: Above::Blank,
+                above: RowAbove::Blank,
             },
         }
     }

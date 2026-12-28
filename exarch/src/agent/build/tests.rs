@@ -447,7 +447,7 @@ fn narrowed_socket_helper_replacement_syncs_forensic_before_reap_and_preserves_g
 /// The run's log names an engine that could outlive this process before it is sent a command.
 #[cfg(unix)]
 #[test]
-fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
+fn a_remote_engine_is_certified_in_the_log_before_the_agent_has_it() {
     let factory = FakeFactory::new([Guest::Freezes(Arc::default())]);
     let (mut root, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory);
     let emitter = root.emitter().clone();

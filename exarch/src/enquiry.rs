@@ -2,8 +2,8 @@
 
 use crate::card::{Card, encode_card, text_for_number, value_to_card};
 use crate::failure::{CardFailure, DecodeRefusal, check_name};
-use crate::record::{Entry, Found as Hits, Hit, Memory, NonEmpty, Span, Stretch, TranscriptTurn};
-use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
+use crate::record::{Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn};
+use crate::schedule::{CronSchedule, RequestedTrigger, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
 use ral_core::data::datum::{
     self, Datum, UnsignedInt, bare, exact_keys, field, record_map, tag, tagged, unknown_tag, untag,
@@ -19,10 +19,10 @@ use regex::Regex;
 
 #[derive(Datum)]
 pub(crate) enum Request {
-    Agents(Agents),
-    Schedules(Schedules),
-    Pins(Pins),
-    Context(Context),
+    Agents(AgentsRequest),
+    Schedules(SchedulesRequest),
+    Pins(PinsRequest),
+    Context(ContextRequest),
     Look(Look),
 }
 
@@ -36,16 +36,16 @@ impl Request {
     /// Answer validator for this request.
     pub(crate) fn owed(&self) -> fn(&FOValue) -> Result<(), DecodeFailure> {
         match self {
-            Self::Agents(Agents::List) => is::<Vec<AgentInfo>>,
-            Self::Agents(Agents::Read(_)) => is::<Deposit>,
+            Self::Agents(AgentsRequest::List) => is::<Vec<AgentInfo>>,
+            Self::Agents(AgentsRequest::Read(_)) => is::<Deposit>,
             Self::Agents(_) => is::<Summary>,
             Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
-            Self::Pins(Pins::Read(_)) => is::<Option<Card>>,
+            Self::Pins(PinsRequest::Read(_)) => is::<Option<Card>>,
             Self::Pins(_) => is::<Vec<String>>,
-            Self::Context(Context::List | Context::Open(_)) => is::<Vec<Entry>>,
-            Self::Context(Context::Read(_)) => is::<Vec<TranscriptTurn>>,
-            Self::Context(Context::Grep(_)) => is::<Hits>,
-            Self::Context(Context::Gist(_)) => is::<String>,
+            Self::Context(ContextRequest::List | ContextRequest::Open(_)) => is::<Vec<Entry>>,
+            Self::Context(ContextRequest::Read(_)) => is::<Vec<TranscriptTurn>>,
+            Self::Context(ContextRequest::Grep(_)) => is::<GrepHits>,
+            Self::Context(ContextRequest::Gist(_)) => is::<String>,
             Self::Look(_) => is::<()>,
         }
     }
@@ -58,7 +58,7 @@ fn is<T: Datum>(v: &FOValue) -> Result<(), DecodeFailure> {
 // ── `exarch-agents` ──────────────────────────────────────────────────────
 
 #[derive(Datum)]
-pub(crate) enum Agents {
+pub(crate) enum AgentsRequest {
     List,
     Start(Start),
     Message(Message),
@@ -70,7 +70,7 @@ pub(crate) enum Agents {
 
 const START: &str = "start";
 
-impl Family for Agents {
+impl Family for AgentsRequest {
     const CLASS: &'static str = "agents";
 
     fn request(self) -> Request {
@@ -80,7 +80,7 @@ impl Family for Agents {
 
 /// A model's `exarch-agents` argument. The builtin marshals the parent for `start`.
 pub(crate) enum Word {
-    Ask(Agents),
+    Ask(AgentsRequest),
     Spawn(Launch),
 }
 
@@ -90,7 +90,7 @@ impl Word {
     pub(crate) fn decode(word: &FOValue) -> Result<Self, DecodeFailure> {
         match untag(word) {
             Some((START, payload)) => datum::payload(START, payload).map(Self::Spawn),
-            _ => Agents::decode(word).map(Self::Ask),
+            _ => AgentsRequest::decode(word).map(Self::Ask),
         }
     }
 }
@@ -282,13 +282,13 @@ pub enum RosterState {
 // ── `exarch-schedules` ───────────────────────────────────────────────────
 
 #[derive(Datum)]
-pub(crate) enum Schedules {
+pub(crate) enum SchedulesRequest {
     List,
     Add(Add),
     Remove(String),
 }
 
-impl Family for Schedules {
+impl Family for SchedulesRequest {
     const CLASS: &'static str = "schedules";
 
     fn request(self) -> Request {
@@ -298,12 +298,12 @@ impl Family for Schedules {
 
 #[derive(Datum)]
 pub(crate) struct Add {
-    pub(crate) trigger: Asked,
+    pub(crate) trigger: RequestedTrigger,
     pub(crate) label: String,
     pub(crate) prompt: String,
 }
 
-impl Datum for Asked {
+impl Datum for RequestedTrigger {
     fn encode(self) -> FOValue {
         match self {
             Self::Cron { expr, .. } => tag("cron", Some(expr.encode())),
@@ -338,14 +338,14 @@ impl Datum for Asked {
 // ── `exarch-pins` ────────────────────────────────────────────────────────
 
 #[derive(Datum)]
-pub(crate) enum Pins {
+pub(crate) enum PinsRequest {
     Set(Pin),
     Clear(String),
     Read(String),
     List,
 }
 
-impl Family for Pins {
+impl Family for PinsRequest {
     const CLASS: &'static str = "pins";
 
     fn request(self) -> Request {
@@ -381,7 +381,7 @@ impl Datum for Card {
 // ── `exarch-context` ─────────────────────────────────────────────────────
 
 #[derive(Datum)]
-pub(crate) enum Context {
+pub(crate) enum ContextRequest {
     List,
     Open(Span),
     Read(Span),
@@ -389,7 +389,7 @@ pub(crate) enum Context {
     Gist(Gists),
 }
 
-impl Family for Context {
+impl Family for ContextRequest {
     const CLASS: &'static str = "context";
 
     fn request(self) -> Request {
@@ -434,7 +434,7 @@ impl Datum for Span {
 /// The most bytes a gist's text has.
 const GIST_BYTES: usize = 2000;
 
-impl Typed for Stretch {
+impl Typed for RecordedGist {
     fn ty() -> Ty {
         memoized_ty!(closed_record(&[
             ("from", Ty::int()),
@@ -444,7 +444,7 @@ impl Typed for Stretch {
     }
 }
 
-impl Datum for Stretch {
+impl Datum for RecordedGist {
     fn encode(self) -> FOValue {
         spanned(self.span, [("text", self.text.encode())])
     }
@@ -466,7 +466,7 @@ impl Datum for Stretch {
 }
 
 /// One list of gists.
-pub(crate) struct Gists(pub(crate) NonEmpty<Stretch>);
+pub(crate) struct Gists(pub(crate) NonEmpty<RecordedGist>);
 
 impl Datum for Gists {
     fn encode(self) -> FOValue {
@@ -474,7 +474,7 @@ impl Datum for Gists {
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let list = Vec::<Stretch>::decode(v)?;
+        let list = Vec::<RecordedGist>::decode(v)?;
         NonEmpty::collect(list)
             .map(Self)
             .ok_or_else(|| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::NoGists)))
@@ -623,17 +623,17 @@ mod tests {
             .marshal(&SpawnGrant::Inherit);
         let start = |memory, model| {
             let (spec, parent) = (launch(memory, model).spec, parent.clone());
-            Request::Agents(Agents::Start(Start { spec, parent }))
+            Request::Agents(AgentsRequest::Start(Start { spec, parent }))
         };
         let add = |trigger| {
-            Request::Schedules(Schedules::Add(Add {
+            Request::Schedules(SchedulesRequest::Add(Add {
                 trigger,
                 label: "nightly".into(),
                 prompt: "wake".into(),
             }))
         };
         let expr = "0 9 * * 1-5";
-        let cron = Asked::Cron {
+        let cron = RequestedTrigger::Cron {
             schedule: CronSchedule::parse(expr).unwrap(),
             expr: expr.into(),
         };
@@ -644,40 +644,40 @@ mod tests {
         let span = Span::new(1, 3).unwrap();
         let grep = |scope| {
             let pattern = Regex::new("first (prompt|answer)").unwrap();
-            Request::Context(Context::Grep(Grep { pattern, scope }))
+            Request::Context(ContextRequest::Grep(Grep { pattern, scope }))
         };
-        let gist = Gists(NonEmpty::one(Stretch {
+        let gist = Gists(NonEmpty::one(RecordedGist {
             span,
             text: "done".into(),
             by: crate::record::Author::Agent,
         }));
         for request in [
-            Request::Context(Context::List),
-            Request::Context(Context::Open(span)),
-            Request::Context(Context::Read(span)),
+            Request::Context(ContextRequest::List),
+            Request::Context(ContextRequest::Open(span)),
+            Request::Context(ContextRequest::Read(span)),
             grep(GrepScope::All),
             grep(GrepScope::Only(span)),
-            Request::Context(Context::Gist(gist)),
-            Request::Agents(Agents::List),
+            Request::Context(ContextRequest::Gist(gist)),
+            Request::Agents(AgentsRequest::List),
             start(Memory::Amnemon, Selection::Inherit),
             start(Memory::Mnemon, Selection::Role("other-model".into())),
-            Request::Agents(Agents::Message(Message {
+            Request::Agents(AgentsRequest::Message(Message {
                 to: "parent".into(),
                 text: "hi".into(),
             })),
-            Request::Agents(Agents::Stop("scout".into())),
-            Request::Agents(Agents::Dismiss("scout".into())),
-            Request::Agents(Agents::Reply(FOValue::Unit)),
-            Request::Agents(Agents::Reply(restriction())),
-            Request::Agents(Agents::Read("scout".into())),
-            Request::Schedules(Schedules::List),
-            add(Asked::After(parse_duration("2h").unwrap())),
+            Request::Agents(AgentsRequest::Stop("scout".into())),
+            Request::Agents(AgentsRequest::Dismiss("scout".into())),
+            Request::Agents(AgentsRequest::Reply(FOValue::Unit)),
+            Request::Agents(AgentsRequest::Reply(restriction())),
+            Request::Agents(AgentsRequest::Read("scout".into())),
+            Request::Schedules(SchedulesRequest::List),
+            add(RequestedTrigger::After(parse_duration("2h").unwrap())),
             add(cron),
-            Request::Schedules(Schedules::Remove("nightly".into())),
-            Request::Pins(Pins::Set(Pin { key: key(), body })),
-            Request::Pins(Pins::Clear(key())),
-            Request::Pins(Pins::Read(key())),
-            Request::Pins(Pins::List),
+            Request::Schedules(SchedulesRequest::Remove("nightly".into())),
+            Request::Pins(PinsRequest::Set(Pin { key: key(), body })),
+            Request::Pins(PinsRequest::Clear(key())),
+            Request::Pins(PinsRequest::Read(key())),
+            Request::Pins(PinsRequest::List),
         ] {
             let encoded = request.encode();
             let back = Request::decode(&encoded).unwrap_or_else(|why| panic!("{why}: {encoded:?}"));
@@ -685,7 +685,7 @@ mod tests {
         }
         // Only the harness arms toward an instant.
         let at = tag("at", Some(text(&jiff::Timestamp::now().to_string())));
-        assert!(Asked::decode(&at).is_err());
+        assert!(RequestedTrigger::decode(&at).is_err());
     }
 
     /// A reply may be the unit value, so its payload alone may be left out; a
@@ -695,11 +695,11 @@ mod tests {
         for payload in [None, Some(FOValue::Unit)] {
             assert!(matches!(
                 Word::decode(&tag("reply", payload.clone())),
-                Ok(Word::Ask(Agents::Reply(FOValue::Unit)))
+                Ok(Word::Ask(AgentsRequest::Reply(FOValue::Unit)))
             ));
             for label in ["start", "message", "stop", "dismiss", "read"] {
                 assert_eq!(
-                    cause(Agents::decode(&tag(label, payload.clone()))),
+                    cause(AgentsRequest::decode(&tag(label, payload.clone()))),
                     DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
                 );
             }
@@ -709,7 +709,7 @@ mod tests {
             found: ActualValue::Int(1),
         };
         assert_eq!(
-            cause(Pins::decode(&tag("list", Some(1_i64.encode())))),
+            cause(PinsRequest::decode(&tag("list", Some(1_i64.encode())))),
             DecodeFailure::new(unexpected)
         );
     }
@@ -738,9 +738,9 @@ mod tests {
             spans: vec![crate::card::Span::plain("hi")],
         }]);
         let table = [
-            (Request::Agents(Agents::List), vec![agent].encode()),
+            (Request::Agents(AgentsRequest::List), vec![agent].encode()),
             (
-                Request::Agents(Agents::Read(text("scout"))),
+                Request::Agents(AgentsRequest::Read(text("scout"))),
                 Deposit {
                     name: text("scout"),
                     reply: FOValue::Unit,
@@ -748,20 +748,26 @@ mod tests {
                 .encode(),
             ),
             (
-                Request::Agents(Agents::Stop(text("scout"))),
+                Request::Agents(AgentsRequest::Stop(text("scout"))),
                 summary.encode(),
             ),
-            (Request::Schedules(Schedules::List), vec![schedule].encode()),
             (
-                Request::Pins(Pins::Clear(text("k"))),
+                Request::Schedules(SchedulesRequest::List),
+                vec![schedule].encode(),
+            ),
+            (
+                Request::Pins(PinsRequest::Clear(text("k"))),
                 vec![text("k")].encode(),
             ),
-            (Request::Pins(Pins::Read(text("k"))), tag("none", None)),
             (
-                Request::Pins(Pins::Read(text("k"))),
+                Request::Pins(PinsRequest::Read(text("k"))),
+                tag("none", None),
+            ),
+            (
+                Request::Pins(PinsRequest::Read(text("k"))),
                 tag("some", Some(card.encode())),
             ),
-            (Request::Pins(Pins::List), vec![text("k")].encode()),
+            (Request::Pins(PinsRequest::List), vec![text("k")].encode()),
         ];
         for (request, answer) in table {
             let owed = request.owed();
@@ -870,7 +876,7 @@ mod tests {
                 ("label".into(), text("nightly")),
                 ("prompt".into(), text("wake")),
             ]);
-            cause(Schedules::decode(&tag("add", Some(add))))
+            cause(SchedulesRequest::decode(&tag("add", Some(add))))
         };
         let cron = CronSchedule::parse("* * * *").unwrap_err();
         let duration = parse_duration("0m").unwrap_err();

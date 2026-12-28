@@ -11,18 +11,18 @@ fn pin_card(text: &str) -> Card {
 }
 
 fn pin_set_req(key: &str, text: &str) -> Request {
-    Request::Pins(Pins::Set(Pin {
+    Request::Pins(PinsRequest::Set(Pin {
         key: key.to_string(),
         body: pin_card(text),
     }))
 }
 
 fn pin_clear_req(key: &str) -> Request {
-    Request::Pins(Pins::Clear(key.to_string()))
+    Request::Pins(PinsRequest::Clear(key.to_string()))
 }
 
 fn pin_read_req(key: &str) -> Request {
-    Request::Pins(Pins::Read(key.to_string()))
+    Request::Pins(PinsRequest::Read(key.to_string()))
 }
 
 /// `` `set ``/`` `clear `` write and empty the register
@@ -42,7 +42,7 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
             d.ask(pin_read_req("tasks")).unwrap(),
             tag("some", Some(card))
         );
-        assert_eq!(d.ask(Request::Pins(Pins::List)).unwrap(), tasks);
+        assert_eq!(d.ask(Request::Pins(PinsRequest::List)).unwrap(), tasks);
         let empty = Vec::<String>::new().encode();
         assert_eq!(d.ask(pin_clear_req("tasks")).unwrap(), empty);
         assert_eq!(d.ask(pin_read_req("tasks")).unwrap(), none);
@@ -53,11 +53,11 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
         };
         assert!(matches!(set.values().as_slice(), [
             Record::Control(Control::Pinned { key, card: Some(_) }),
-            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
+            Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if key == "tasks" && *verb == EnquiryAction::Pin));
         assert!(matches!(clear.values().as_slice(), [
             Record::Control(Control::Pinned { key, card: None }),
-            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
+            Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if key == "tasks" && *verb == EnquiryAction::Unpin));
         assert_eq!(recorder.sync_count(), syncs);
     });
@@ -150,16 +150,16 @@ fn live_surfaces_record_their_log_twins() {
         }
         assert!(
             matches!(facts.as_slice(), [
-                Record::Display(Display::Observation { deferred: false, .. }),
-                Record::Display(Display::Card { .. }),
-                Record::Display(Display::Done { id: 7, outcome: Done::Ok(()), .. }),
+                Record::Display(ViewEvent::Observation { deferred: false, .. }),
+                Record::Display(ViewEvent::Card { .. }),
+                Record::Display(ViewEvent::Done { id: 7, outcome: Done::Ok(()), .. }),
                 Record::Forensic(crate::record::Forensic::Reap { cause, .. }),
                 Record::Forensic(crate::record::Forensic::Prune { names, idle_calls }),
-                Record::Display(Display::Card { card: printed }),
+                Record::Display(ViewEvent::Card { card: printed }),
                 Record::Control(Control::Pinned { key: pinned, card: Some(_) }),
-                Record::Display(Display::HarnessCall { .. }),
+                Record::Display(ViewEvent::HarnessCall { .. }),
                 Record::Control(Control::Pinned { key: unpinned, card: None }),
-                Record::Display(Display::HarnessCall { .. }),
+                Record::Display(ViewEvent::HarnessCall { .. }),
             ] if cause == "retention" && names == &["x"] && idle_calls == &[256]
                 && crate::card::summary_line(printed) == "nope"
                 && pinned == "tasks" && unpinned == "tasks"),

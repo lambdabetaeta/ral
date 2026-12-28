@@ -1,8 +1,8 @@
 //! The models the human bound to names at launch for spawned agents.
 
-use crate::provider::models::{Listed, ListingNeed};
+use crate::provider::models::{ListedModel, ListingNeed};
 use crate::provider::state::named;
-use crate::provider::{Account, Choice, Provider, ProviderSource, Tuning, Via};
+use crate::provider::{Account, Choice, Provider, ProviderSource, Tuning, UpstreamList};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -21,14 +21,14 @@ pub fn binding(s: &str) -> Result<(String, String), String> {
         .ok_or_else(|| format!("expected NAME=VALUE, got '{s}'"))
 }
 
-/// Split `NAME=TAGS` as [`binding`] does, the tags as [`Via::parse`] takes
+/// Split `NAME=TAGS` as [`binding`] does, the tags as [`UpstreamList::parse`] takes
 /// them; a clap value parser.
 ///
 /// # Errors
-/// As [`binding`], or as [`Via::parse`] naming the role.
-pub fn via_binding(s: &str) -> Result<(String, Via), String> {
+/// As [`binding`], or as [`UpstreamList::parse`] naming the role.
+pub fn via_binding(s: &str) -> Result<(String, UpstreamList), String> {
     let (name, tags) = binding(s)?;
-    let via = Via::parse(&tags).map_err(|why| format!("role '{name}': {why}"))?;
+    let via = UpstreamList::parse(&tags).map_err(|why| format!("role '{name}': {why}"))?;
     Ok((name, via))
 }
 
@@ -66,9 +66,9 @@ fn bound<T>(flag: &str, rows: &[(String, T)], roles: &[(String, String)]) -> Res
 pub(crate) fn bindings(
     roles: &[(String, String)],
     providers: &[(String, String)],
-    vias: &[(String, Via)],
+    vias: &[(String, UpstreamList)],
     available: &[Account],
-    mut listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
+    mut listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<ListedModel>, String>,
 ) -> Result<Vec<(String, Choice)>, String> {
     once_each("--role", roles)?;
     once_each("--role-provider", providers)?;
@@ -157,8 +157,8 @@ mod tests {
 
     fn lists(
         models: &[&str],
-    ) -> impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String> {
-        let listed: Vec<Listed> = models.iter().map(|m| Listed::bare(*m)).collect();
+    ) -> impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<ListedModel>, String> {
+        let listed: Vec<ListedModel> = models.iter().map(|m| ListedModel::bare(*m)).collect();
         move |_, _| Ok(listed.clone())
     }
 
@@ -166,8 +166,8 @@ mod tests {
         (a.into(), b.into())
     }
 
-    fn via(name: &str, tags: &str) -> (String, Via) {
-        (name.into(), Via::parse(tags).unwrap())
+    fn via(name: &str, tags: &str) -> (String, UpstreamList) {
+        (name.into(), UpstreamList::parse(tags).unwrap())
     }
 
     #[test]

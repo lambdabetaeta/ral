@@ -13,7 +13,7 @@ use crate::agent::gauge::judge::Reading;
 use crate::agent::gauge::scratch_bytes;
 use crate::agent::{Body, EngineState};
 use crate::bus::AgentAddress;
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
@@ -195,7 +195,7 @@ fn resource_rows(
         ));
     }
 
-    if let Idle::After(idle) = fleet.launch.policy.agent_idle {
+    if let IdleLimit::After(idle) = fleet.launch.policy.agent_idle {
         let nearest = fleet
             .log
             .survey(|view| {

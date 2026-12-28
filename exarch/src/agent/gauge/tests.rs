@@ -1,5 +1,7 @@
-use super::judge::{Nudge, Reading, Step, Told, asks_in, judge, outlived, same_cache};
-use crate::provider::Selected;
+use super::judge::{
+    ContextAction, Nudge, NudgeHistory, Reading, asks_in, judge, outlived, same_cache,
+};
+use crate::provider::ModelSelection;
 use std::time::Duration;
 
 mod disk;
@@ -14,12 +16,12 @@ fn reading(window: Option<u64>, used: u64) -> Reading {
     }
 }
 
-fn step(reading: Reading) -> Step {
-    judge(reading, false, Told::default()).0
+fn step(reading: Reading) -> ContextAction {
+    judge(reading, false, NudgeHistory::default()).0
 }
 
-fn first(forced: bool) -> Step {
-    Step::Nudge(Nudge {
+fn first(forced: bool) -> ContextAction {
+    ContextAction::Nudge(Nudge {
         forced,
         first: true,
     })
@@ -42,7 +44,7 @@ fn the_judgment_at_and_around_each_line() {
             (mark, forced_at),
             "{window:?}"
         );
-        assert_eq!(step(at(mark)), Step::Rest, "{window:?}");
+        assert_eq!(step(at(mark)), ContextAction::Rest, "{window:?}");
         assert_eq!(step(at(mark + 1)), first(forced_at == mark), "{window:?}");
         assert_eq!(step(at(forced_at + 1)), first(true), "{window:?}");
 
@@ -55,8 +57,15 @@ fn the_judgment_at_and_around_each_line() {
                 folded: Some(folded),
                 ..at(used)
             };
-            assert_eq!(step(left(enough - 1)), Step::Fold, "{window:?} {used}");
-            assert!(matches!(step(left(enough)), Step::Nudge(_)), "{window:?}");
+            assert_eq!(
+                step(left(enough - 1)),
+                ContextAction::Fold,
+                "{window:?} {used}"
+            );
+            assert!(
+                matches!(step(left(enough)), ContextAction::Nudge(_)),
+                "{window:?}"
+            );
         }
     }
 }
@@ -69,28 +78,28 @@ fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
         turn,
         ..reading(Some(200_000), used)
     };
-    let mut told = Told::default();
+    let mut history = NudgeHistory::default();
     let line = |forced| {
-        Step::Nudge(Nudge {
+        ContextAction::Nudge(Nudge {
             forced,
             first: false,
         })
     };
     for (used, turn, expected) in [
         (170_000, 10, first(false)),
-        (170_000, 14, Step::Rest),
+        (170_000, 14, ContextAction::Rest),
         (170_000, 15, line(false)),
         (190_000, 16, line(true)),
         (190_000, 17, line(true)),
-        (190_000, 18, Step::Copy),
+        (190_000, 18, ContextAction::Copy),
         (170_000, 30, line(false)),
-        (190_000, 31, Step::Copy),
-        (100_000, 32, Step::Rest),
+        (190_000, 31, ContextAction::Copy),
+        (100_000, 32, ContextAction::Rest),
         (190_000, 33, first(true)),
     ] {
-        let (step, next) = judge(at(used, turn), false, told);
+        let (step, next) = judge(at(used, turn), false, history);
         assert_eq!(step, expected, "turn {turn}");
-        told = next;
+        history = next;
     }
 }
 
@@ -100,34 +109,34 @@ fn without_tools_nothing_is_said_and_a_lost_cache_folds_what_waits() {
         tools: false,
         ..reading(Some(200_000), used)
     };
-    assert_eq!(step(chat(170_000)), Step::Rest);
-    assert_eq!(step(chat(190_000)), Step::Copy);
+    assert_eq!(step(chat(170_000)), ContextAction::Rest);
+    assert_eq!(step(chat(190_000)), ContextAction::Copy);
     let small = Reading {
         tools: false,
         ..reading(Some(16_384), 9_000)
     };
-    assert_eq!(step(small), Step::Rest);
+    assert_eq!(step(small), ContextAction::Rest);
     for (lost, folded, expected) in [
-        (true, Some(50), Step::Fold),
-        (true, None, Step::Rest),
-        (false, Some(50), Step::Rest),
+        (true, Some(50), ContextAction::Fold),
+        (true, None, ContextAction::Rest),
+        (false, Some(50), ContextAction::Rest),
     ] {
         let reading = Reading {
             folded,
             ..reading(Some(200_000), 100)
         };
-        assert_eq!(judge(reading, lost, Told::default()).0, expected);
+        assert_eq!(judge(reading, lost, NudgeHistory::default()).0, expected);
     }
 }
 
 #[test]
 fn a_cache_is_lost_with_the_selection_or_by_its_age() {
-    let last = Selected::for_test("a");
+    let last = ModelSelection::for_test("a");
     assert!(same_cache(&last, &last));
     let mut other = last.clone();
     other.account.push('x');
     assert!(!same_cache(&last, &other));
-    assert!(!same_cache(&last, &Selected::for_test("b")));
+    assert!(!same_cache(&last, &ModelSelection::for_test("b")));
 
     let life = Duration::from_mins(5);
     for (now, gone) in [

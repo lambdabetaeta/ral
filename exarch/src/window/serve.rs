@@ -3,17 +3,17 @@
 //! window that does not read delays only itself.
 
 use super::live::{self, LiveStates};
-use super::socket::{Half, Socket, UnixListener};
-use super::words::{
+use super::messages::{
     Greeting, LiveUpdate, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
     send, shape_of,
 };
+use super::socket::{Socket, SocketStream, UnixListener};
 #[cfg(test)]
 use super::{Dial, Ends};
 use super::{broken, next_line};
-use crate::account_store::Unread;
+use crate::account_store::StoreErrors;
 use crate::agent_directory::{
-    ActionId, AgentDirectory, BusReceiver, Command, Reach, Signal, UserAction,
+    ActionId, AgentDirectory, BusReceiver, Command, LogCursors, Signal, UserAction,
 };
 use crate::app::now_unix_ms;
 use crate::provider::credential::CredentialStore;
@@ -36,7 +36,7 @@ const PARTING: Duration = Duration::from_secs(5);
 const BEAT: Duration = Duration::from_secs(5);
 
 /// Reads the accounts anew, and says what could not be read.
-pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + Sync>;
+pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> StoreErrors + Send + Sync>;
 
 pub(crate) struct Hub {
     directory: AgentDirectory,
@@ -50,7 +50,7 @@ pub(crate) struct Hub {
 }
 
 struct State {
-    reach: Reach,
+    reach: LogCursors,
     live_states: LiveStates,
     troubles: Vec<String>,
     /// For each window, refusals that have not yet been sent.
@@ -62,8 +62,8 @@ struct State {
 }
 
 /// How far one window has been told.
-struct Told {
-    reach: Reach,
+struct WindowProgress {
+    reach: LogCursors,
     sent_states: live::SentStates,
     troubles: usize,
 }
@@ -83,7 +83,7 @@ fn listen(handle: &Weak<HubHandle>, listener: &UnixListener) {
             return;
         };
         let served = accepted.and_then(|(stream, _)| {
-            let half = Half::new(stream, None);
+            let half = SocketStream::new(stream, None);
             thread::Builder::new().spawn(move || drop(handle.hub.serve(half.clone(), half, false)))
         });
         if served.is_err() {
@@ -354,8 +354,8 @@ impl Hub {
         state.served += 1;
         let number = state.served;
         let _ = state.declined.insert(number, Vec::new());
-        let told = Told {
-            reach: Reach {
+        let told = WindowProgress {
+            reach: LogCursors {
                 written: Cursor::start(),
                 certified: Cursor::start(),
             },
@@ -506,7 +506,7 @@ impl Hub {
         &self,
         number: u64,
         gone: Vec<LiveUpdate>,
-        mut told: Told,
+        mut told: WindowProgress,
         mut out: impl Write,
     ) -> io::Result<()> {
         let mut log = match self.directory.record() {
@@ -540,7 +540,12 @@ impl Hub {
 
     /// Wait until there is something to tell, and take it: how many more bytes of
     /// the log, and the words after them, or a beat after `quiet`. `None` once the window has gone.
-    fn round(&self, number: u64, told: &mut Told, quiet: Duration) -> Option<(u64, Vec<ToWindow>)> {
+    fn round(
+        &self,
+        number: u64,
+        told: &mut WindowProgress,
+        quiet: Duration,
+    ) -> Option<(u64, Vec<ToWindow>)> {
         let mut state = self.state();
         let beat = Instant::now() + quiet;
         loop {
@@ -594,13 +599,13 @@ mod tests {
     use crate::window::window_log::tests::WAIT;
 
     fn unread() -> Reread {
-        Arc::new(|_| Unread::new())
+        Arc::new(|_| StoreErrors::new())
     }
 
     /// How far a window that has read nothing is told.
-    fn untold() -> Told {
-        Told {
-            reach: Reach {
+    fn untold() -> WindowProgress {
+        WindowProgress {
+            reach: LogCursors {
                 written: Cursor::start(),
                 certified: Cursor::start(),
             },
@@ -678,7 +683,7 @@ mod tests {
         let hung = Mutex::new(hung);
         let reread: Reread = Arc::new(move |_| {
             let _ = hung.lock_ignore_poison().recv_timeout(WAIT);
-            Unread::new()
+            StoreErrors::new()
         });
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::Live(stores));

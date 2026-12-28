@@ -88,7 +88,7 @@ fn reconfigured(
     else {
         panic!("an open root")
     };
-    **selected = Selected::for_test("another model");
+    **selected = ModelSelection::for_test("another model");
     *system = "configured system".into();
     outcomes
 }
@@ -161,7 +161,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     child
         .append_assistant(assistant_with_tool("in-flight"), None, None)
         .unwrap();
-    let call = Display::ToolCall {
+    let call = ViewEvent::ToolCall {
         tool: RAL_TOOL.into(),
         cmd: "pwd".into(),
         summary: Some("where".into()),
@@ -222,7 +222,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         headless: false,
         seed: Some((SeedKind::Continue, CONTINUE.into())),
         resume_on_reset: false,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let mut outcomes = reconfigured(&dir, &options, root_id);
     lose(&mut outcomes, lost_id, &[below_id], "its account is gone");
@@ -230,7 +230,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     let Some(Outcome::Ready { selected, .. }) = outcomes.get_mut(&child_id) else {
         panic!("an open helper")
     };
-    **selected = Selected::for_test("another model");
+    **selected = ModelSelection::for_test("another model");
     dir.append(RECORD).unwrap().write_all(TAIL).unwrap();
     let torn = dir.read(RECORD).unwrap();
     drop((tree, child, lost, below, root));
@@ -273,7 +273,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     assert_eq!(root.mail().life(), Life::Interrupted);
     assert_eq!(
         root.model().selected(),
-        &Selected::for_test("another model")
+        &ModelSelection::for_test("another model")
     );
     assert_eq!(
         &**tree.replay.context(root_id).unwrap().system(),

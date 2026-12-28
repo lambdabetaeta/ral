@@ -36,7 +36,7 @@ pub(crate) enum Effect {
 }
 
 impl DrawnObservation {
-    /// [`Self::of`] an observation as `record::Display` keeps it.
+    /// [`Self::of`] an observation as `record::ViewEvent` keeps it.
     pub(crate) fn decode(value: &FOValue) -> Option<Self> {
         Self::of(&Observation::decode(value).ok()?.what)
     }

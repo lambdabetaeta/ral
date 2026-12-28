@@ -1,6 +1,6 @@
 //! The settings in which exarch and Synod differ, apart from their interfaces.
 
-use crate::account_store::{AccountStore, Unread};
+use crate::account_store::{AccountStore, StoreErrors};
 use crate::app::{App, EXARCH, Scratch};
 use crate::policy::{Profile, profile_grant};
 use crate::provider::credential::CredentialStore;
@@ -64,7 +64,7 @@ impl Product {
     }
 
     /// [`AccountStore::refresh`] of `store`.
-    pub(crate) fn reread(&self, store: &Mutex<CredentialStore>) -> Unread {
+    pub(crate) fn reread(&self, store: &Mutex<CredentialStore>) -> StoreErrors {
         (self.account_store()).map_or_else(
             |why| [why].into(),
             |account_store| account_store.refresh(store),

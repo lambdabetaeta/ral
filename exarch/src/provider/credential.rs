@@ -13,15 +13,15 @@
 //! a login and an `OPENAI_API_KEY` are separately selectable accounts.
 //!
 //! Each [`Account`] holds its own credential, shared by every clone of it.
-//! Lock order: the store, then an account's [`Access`], then the sign-in's own
+//! Lock order: the store, then an account's [`AccountCredentials`], then the sign-in's own
 //! state. A credential's account reading is a leaf.
 
 use crate::provider::ProviderError;
+use crate::provider::account_reading::AccountReading;
 use crate::provider::identity::{self, Account, AccountId, Auth, Service};
 #[cfg(test)]
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
-use crate::provider::rations::AccountReading;
 use genai::resolver::AuthData;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
@@ -197,10 +197,10 @@ impl Credential {
 
 /// An account's credentials: the launch environment's outranks the saved one.
 #[derive(Default)]
-pub(super) struct Access(Mutex<Layers>);
+pub(super) struct AccountCredentials(Mutex<CredentialSlots>);
 
 #[derive(Default)]
-struct Layers {
+struct CredentialSlots {
     environment: Option<Arc<Credential>>,
     saved: Option<Arc<Credential>>,
     /// Keyless credentials for services that allow them.
@@ -209,23 +209,23 @@ struct Layers {
     since: u64,
 }
 
-impl std::fmt::Debug for Access {
+impl std::fmt::Debug for AccountCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Access").finish_non_exhaustive()
     }
 }
 
-impl Access {
+impl AccountCredentials {
     /// Create an account with no key.
     pub(super) fn of(service: &Service) -> Arc<Self> {
         let unkeyed = service.key_optional.then(|| Credential::of(Kind::Keyless));
-        Arc::new(Self(Mutex::new(Layers {
+        Arc::new(Self(Mutex::new(CredentialSlots {
             unkeyed,
-            ..Layers::default()
+            ..CredentialSlots::default()
         })))
     }
 
-    fn layers(&self) -> MutexGuard<'_, Layers> {
+    fn layers(&self) -> MutexGuard<'_, CredentialSlots> {
         self.0.lock_ignore_poison()
     }
 }
@@ -260,7 +260,7 @@ impl Account {
 
     /// Drop every credential, the environment's too.
     fn withdraw(&self) {
-        *self.access.layers() = Layers::default();
+        *self.access.layers() = CredentialSlots::default();
     }
 
     /// The tails of the environment's key and of the saved one.
@@ -382,13 +382,13 @@ impl CredentialStore {
         if identity::built_in(&account.service.name).is_some() {
             layers.saved = None;
         } else {
-            *layers = Layers::default();
+            *layers = CredentialSlots::default();
         }
         layers.since = self.readings + 1;
     }
 
     /// Take on the `declared` services and the sign-ins; of `None`, not read, the accounts stay.
-    /// An account that stays, on the same service, keeps its [`Access`], so that a running
+    /// An account that stays, on the same service, keeps its [`AccountCredentials`], so that a running
     /// provider sees the change; one that left holds nothing.
     pub(crate) fn renew(
         &mut self,
@@ -448,7 +448,7 @@ impl CredentialStore {
     }
 }
 
-/// `fresh`, each with the [`Access`] that it had among those `held`, where the rest lose theirs.
+/// `fresh`, each with the [`AccountCredentials`] that it had among those `held`, where the rest lose theirs.
 fn succeed(mut held: Vec<Account>, fresh: impl Iterator<Item = Account>) -> Vec<Account> {
     let seated = fresh
         .map(|mut account| {

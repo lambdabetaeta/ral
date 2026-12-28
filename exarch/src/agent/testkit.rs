@@ -4,15 +4,15 @@
 use crate::agent::build::PreparedAgent;
 use crate::agent::engine::failure;
 use crate::agent::fleet::Fleet;
-use crate::agent::nursery::Joined;
+use crate::agent::nursery::ChildThread;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
     Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
 };
 use crate::bus::UserAction;
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Command, Declined, Extra, FleetBus, FollowUp, Lease,
-    Name, Next, Signal, Unit,
+    AgentAddress, AgentLog, AgentMailbox, Command, Declined, FleetBus, FollowUp, Lease,
+    NameReservation, Next, OfferedItem, PostDetail, Signal,
 };
 use crate::card::{Card, Mark};
 use crate::failure::{AgentFailure, EngineStep};
@@ -167,7 +167,7 @@ pub(crate) fn test_agent(
     };
     let started = Started {
         name: name.into(),
-        selected: crate::provider::Selected::for_test("test-model"),
+        selected: crate::provider::ModelSelection::for_test("test-model"),
         grants: RecordedGrants::default(),
         began: None,
     };
@@ -202,7 +202,7 @@ pub(crate) fn test_agent(
             )))
             .expect("fixture hatch posts");
         let mut offered = fixture.drain();
-        assert!(matches!(offered.front(), Some(Unit::Command(id, _)) if *id == command));
+        assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == command));
         let born = offered.take_by(|actor, command| birth(actor, BirthKind::New { command }));
         drop(offered);
         drop(fixture);
@@ -279,9 +279,9 @@ pub(crate) fn has_input(agent: &AgentAddress) -> bool {
 }
 
 /// A joined thread that has nothing left to do but tell `failures`.
-pub(crate) fn torn_down(failures: &[&str]) -> Joined {
+pub(crate) fn torn_down(failures: &[&str]) -> ChildThread {
     let failures = failures.iter().map(ToString::to_string).collect();
-    Joined::new(std::thread::spawn(|| failures))
+    ChildThread::new(std::thread::spawn(|| failures))
 }
 
 /// How an engine whose transport was dropped is lost.
@@ -587,7 +587,7 @@ pub(crate) fn chat_trunk() -> Agent {
 /// An unlaunched child built from its parent's marshalled shell and narrowed grant.
 pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent {
     use crate::agent::engine::Engine;
-    use crate::enquiry::{Agents, Request, Start};
+    use crate::enquiry::{AgentsRequest, Request, Start};
     use crate::record::Memory;
     use ral_core::data::FOValue;
     use ral_core::data::datum::Datum as _;
@@ -604,7 +604,8 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
         fn surface(&mut self, _val: &FOValue) {}
 
         fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
-            let Ok(Request::Agents(Agents::Start(Start { spec, parent }))) = Request::decode(&req)
+            let Ok(Request::Agents(AgentsRequest::Start(Start { spec, parent }))) =
+                Request::decode(&req)
             else {
                 panic!("a start request carries its marshalled parent")
             };
@@ -668,7 +669,7 @@ pub(crate) fn human_child(
         )))
         .map_err(|why| why.to_string())?;
     let mut offered = session.mailbox.drain();
-    assert!(matches!(offered.front(), Some(Unit::Command(id, _)) if *id == post));
+    assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == post));
     let owner = prepare_fixture(&fleet, name, engine, None, session.body.client.clone())?;
     offered
         .take_by(|actor, _| {
@@ -684,11 +685,11 @@ pub(crate) fn human_child(
 
 fn prepare_fixture(
     fleet: &Arc<Fleet>,
-    name: Name,
+    name: NameReservation,
     engine: super::engine::Engine,
     parent: Option<&AgentAddress>,
     provider: Arc<Provider>,
-) -> Result<(Name, PreparedAgent), String> {
+) -> Result<(NameReservation, PreparedAgent), String> {
     let grants = engine
         .read(None, |transport| transport.recorded_grants())
         .map_err(|why| why.to_string())?;
@@ -704,7 +705,7 @@ fn prepare_fixture(
 
 fn drive_birth(
     parent: &Agent,
-    name: Name,
+    name: NameReservation,
     engine: super::engine::Engine,
     memory: Memory,
 ) -> Result<Agent, String> {
@@ -727,7 +728,7 @@ fn drive_birth(
 fn bind_fixture(
     fleet: &Arc<Fleet>,
     (actor, context): (&AgentMailbox, &crate::record::context::Context),
-    (name, prepared): (Name, PreparedAgent),
+    (name, prepared): (NameReservation, PreparedAgent),
     kind: BirthKind,
 ) -> Result<Agent, crate::record::Unavailable> {
     let rows = vec![
@@ -793,7 +794,7 @@ impl Agent {
         cfg: TestLaunch,
         factory: Option<Arc<dyn super::Factory>>,
     ) -> io::Result<(Self, Arc<crate::app::Scratch>)> {
-        use crate::agent::factory::Home;
+        use crate::agent::factory::LocalFactory;
         use ral_core::io::terminal::TerminalState;
         use ral_core::path::EnginePath;
         use ral_core::protocol::FreshSession;
@@ -813,7 +814,7 @@ impl Agent {
         let factory = match factory {
             Some(factory) => factory,
             None => Arc::new(
-                Home::new(definition, TerminalState::default(), scratch.clone())
+                LocalFactory::new(definition, TerminalState::default(), scratch.clone())
                     .map_err(io::Error::other)?,
             ),
         };
@@ -845,7 +846,7 @@ impl Agent {
         self.fresh_named(name)
     }
 
-    fn fresh_named(&self, name: Name) -> Result<Self, String> {
+    fn fresh_named(&self, name: NameReservation) -> Result<Self, String> {
         let recipe = self.fleet.launch.recipe();
         let engine = self
             .fleet
@@ -900,14 +901,14 @@ impl Agent {
         else {
             return None;
         };
-        super::attend::take_input(&mut offered, &mut self.body, &self.state)
+        super::main_loop::take_input(&mut offered, &mut self.body, &self.state)
             .expect("fixture take-up records")
             .then_some(exchange)
     }
 }
 
 /// Open a job for a single queued input without preparing transcript records.
-pub(crate) fn take_job(mailbox: &mut AgentMailbox) -> Option<((Post, Option<Extra>), Lease)> {
+pub(crate) fn take_job(mailbox: &mut AgentMailbox) -> Option<((Post, Option<PostDetail>), Lease)> {
     let Next::Take {
         mut offered,
         exchange,
@@ -923,8 +924,8 @@ pub(crate) fn take_job(mailbox: &mut AgentMailbox) -> Option<((Post, Option<Extr
 
 /// An offered input as its prompt reads it: the head's sender, the run's text, and
 /// the extra.
-pub(crate) fn input(unit: Unit) -> (Post, Option<Extra>) {
-    let Unit::Input { posts, extra } = unit else {
+pub(crate) fn input(unit: OfferedItem) -> (Post, Option<PostDetail>) {
+    let OfferedItem::Input { posts, extra } = unit else {
         panic!("expected an input");
     };
     let text = crate::record::joined(posts.iter().map(|(_, post)| post));
@@ -933,9 +934,9 @@ pub(crate) fn input(unit: Unit) -> (Post, Option<Extra>) {
 }
 
 /// [`input`], of a unit that is no human run.
-pub(crate) fn single_input(unit: Unit) -> (Post, Option<Extra>) {
+pub(crate) fn single_input(unit: OfferedItem) -> (Post, Option<PostDetail>) {
     assert!(
-        !matches!(&unit, Unit::Input { posts, .. } if !posts.rest.is_empty()),
+        !matches!(&unit, OfferedItem::Input { posts, .. } if !posts.rest.is_empty()),
         "expected a single input, not a human run"
     );
     input(unit)
@@ -943,7 +944,7 @@ pub(crate) fn single_input(unit: Unit) -> (Post, Option<Extra>) {
 
 /// Take the one queued input of `mailbox` without opening a job, and assert
 /// nothing else is queued.
-pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<Extra>) {
+pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<PostDetail>) {
     let mut offered = mailbox.drain();
     let (_, unit) = offered
         .take(FollowUp::Nothing, vec![], None)

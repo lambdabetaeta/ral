@@ -35,12 +35,12 @@ const CACHE_FILE: &str = "models.json";
 
 /// A model a listing names, with the context window its provider reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Listed {
+pub struct ListedModel {
     pub id: String,
     pub context_window: Option<u64>,
 }
 
-impl Listed {
+impl ListedModel {
     /// A model whose provider reports no window.
     pub fn bare(id: impl Into<String>) -> Self {
         Self {
@@ -73,7 +73,7 @@ pub enum ListingNeed<'a> {
 }
 
 impl ListingNeed<'_> {
-    fn accepts(self, listed: &[Listed]) -> bool {
+    fn accepts(self, listed: &[ListedModel]) -> bool {
         match self {
             Self::AnyFresh => true,
             Self::Containing(model) => names_model(listed, model),
@@ -81,7 +81,7 @@ impl ListingNeed<'_> {
     }
 }
 
-fn names_model(listed: &[Listed], model: &str) -> bool {
+fn names_model(listed: &[ListedModel], model: &str) -> bool {
     listed.iter().any(|m| m.id == model)
 }
 
@@ -97,7 +97,7 @@ pub trait ModelSource {
         account: &Account,
         credential: &Credential,
         admit: &Admission,
-    ) -> Result<Vec<Listed>, String>;
+    ) -> Result<Vec<ListedModel>, String>;
 
     /// The upstream serving providers `account`'s service lists for `model`.
     /// Only a routing service reaches this, so the picker calls it for nothing
@@ -123,7 +123,7 @@ impl ModelSource for LiveSource {
         account: &Account,
         credential: &Credential,
         admit: &Admission,
-    ) -> Result<Vec<Listed>, String> {
+    ) -> Result<Vec<ListedModel>, String> {
         let http = self.0.http();
         self.0.block_on(async {
             match &credential.kind {
@@ -165,7 +165,7 @@ async fn list_keyed(
     account: &Account,
     key: &Secret,
     admit: &Admission,
-) -> Result<Vec<Listed>, String> {
+) -> Result<Vec<ListedModel>, String> {
     Native::of(account.service.model_protocol.default_adapter())
         .list(http, account, key, admit)
         .await
@@ -177,7 +177,7 @@ async fn list_login(
     account: &Account,
     cell: &oauth::CredentialHandle,
     admit: &Admission,
-) -> Result<Vec<Listed>, String> {
+) -> Result<Vec<ListedModel>, String> {
     cell.prepare(admit)
         .await
         .map_err(|why| format!("could not refresh the login: {}", why.describe()))?;
@@ -200,7 +200,7 @@ async fn plan_models(
     request: reqwest::RequestBuilder,
     secret: &Secret,
     admit: &Admission,
-) -> Result<Vec<Listed>, String> {
+) -> Result<Vec<ListedModel>, String> {
     let body: PlanModels = fetch_json(request, &[secret], admit).await?;
     Ok(body.listed())
 }
@@ -226,11 +226,11 @@ fn listed() -> String {
 
 impl PlanModels {
     /// The pickable models, in server order.
-    fn listed(self) -> Vec<Listed> {
+    fn listed(self) -> Vec<ListedModel> {
         self.models
             .into_iter()
             .filter(|model| model.visibility == "list")
-            .map(|model| Listed {
+            .map(|model| ListedModel {
                 id: model.slug,
                 context_window: model.context_window.filter(|&n| n > 0),
             })
@@ -277,7 +277,7 @@ impl ProviderEndpoint {
 
 /// Models as fetched, a listing or the catalog: from where, and when.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct CacheEntry<T = Listed> {
+pub(super) struct CacheEntry<T = ListedModel> {
     pub(super) endpoint: String,
     /// Unix seconds at fetch time.
     pub(super) fetched_at: u64,
@@ -307,7 +307,7 @@ struct CacheFile {
 
 impl Account {
     /// Return the cached model list at any age without fetching.
-    pub fn listing(&self) -> Option<Vec<Listed>> {
+    pub fn listing(&self) -> Option<Vec<ListedModel>> {
         self.kept().map(|entry| entry.models)
     }
 
@@ -371,7 +371,7 @@ impl<S: ModelSource> ModelCatalog<S> {
         account: &Account,
         need: ListingNeed<'_>,
         admit: &Admission,
-    ) -> Result<Vec<Listed>, String> {
+    ) -> Result<Vec<ListedModel>, String> {
         let kept = account.kept().filter(|kept| need.accepts(&kept.models));
         match kept {
             Some(kept) if kept.is_fresh(TTL) => Ok(kept.models),
@@ -386,7 +386,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     ///
     /// # Errors
     /// As [`Self::listing`].
-    pub fn fetch(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
+    pub fn fetch(&self, account: &Account, admit: &Admission) -> Result<Vec<ListedModel>, String> {
         // Taken before the fetch: an answer is never kept on a later credential.
         let credential = account.credential().ok_or("no resolved credential")?;
         let models = self.source.list(account, &credential, admit)?;
@@ -434,7 +434,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 }
 
-pub fn names(listed: &[Listed]) -> Vec<String> {
+pub fn names(listed: &[ListedModel]) -> Vec<String> {
     listed.iter().map(|m| m.id.clone()).collect()
 }
 
@@ -473,7 +473,7 @@ pub fn resolve_account(id: &str, available: &[Account]) -> Option<Account> {
 pub fn resolve_model_provider(
     name: &str,
     available: &[Account],
-    mut listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<Listed>, String>,
+    mut listing: impl FnMut(&Account, ListingNeed<'_>) -> Result<Vec<ListedModel>, String>,
     remedy: &str,
 ) -> Result<Account, String> {
     if available.is_empty() {
@@ -484,8 +484,9 @@ pub fn resolve_model_provider(
         .iter()
         .map(|account| (account, listing(account, ListingNeed::AnyFresh)))
         .collect();
-    let names_it =
-        |listed: &Result<Vec<Listed>, String>| listed.as_ref().is_ok_and(|l| names_model(l, name));
+    let names_it = |listed: &Result<Vec<ListedModel>, String>| {
+        listed.as_ref().is_ok_and(|l| names_model(l, name))
+    };
     if !listings.iter().any(|(_, listed)| names_it(listed)) {
         for (account, listed) in listings.iter_mut().filter(|(_, listed)| listed.is_ok()) {
             *listed = listing(account, ListingNeed::Containing(name));
@@ -583,7 +584,7 @@ pub fn resolve_pinned_provider(name: &str, available: &[Account]) -> Result<Acco
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::credential::Access;
+    use crate::provider::credential::AccountCredentials;
     use crate::provider::fixture::{Peer, client, token};
     use crate::provider::identity::AccountId;
     use crate::provider::unrecorded;
@@ -599,12 +600,12 @@ mod tests {
             account: &Account,
             _: &Credential,
             _: &Admission,
-        ) -> Result<Vec<Listed>, String> {
+        ) -> Result<Vec<ListedModel>, String> {
             self.0.borrow_mut().push(account.id.clone());
             if account == &Account::built_in("deepseek") {
                 return Err("no resolved credential".into());
             }
-            Ok(vec![Listed::bare(account.id.as_str())])
+            Ok(vec![ListedModel::bare(account.id.as_str())])
         }
 
         fn endpoints(
@@ -627,14 +628,14 @@ mod tests {
             Account::login(Login::Codex, "a", "same@work"),
         ]
         .map(|mut account| {
-            account.access = Access::of(&Account::declared("local").service);
+            account.access = AccountCredentials::of(&Account::declared("local").service);
             account
         });
         for _ in 0..2 {
             for account in &accounts {
                 assert_eq!(
                     catalog.listing(account, ListingNeed::AnyFresh, &unrecorded()),
-                    Ok(vec![Listed::bare(account.id.as_str())])
+                    Ok(vec![ListedModel::bare(account.id.as_str())])
                 );
             }
         }
@@ -661,12 +662,12 @@ mod tests {
             account: &Account,
             _: &Credential,
             _: &Admission,
-        ) -> Result<Vec<Listed>, String> {
+        ) -> Result<Vec<ListedModel>, String> {
             if let Some(key) = self.key.take() {
                 account.save(key.into());
             }
             self.asked.set(self.asked.get() + 1);
-            Ok(vec![Listed::bare(self.asked.get().to_string())])
+            Ok(vec![ListedModel::bare(self.asked.get().to_string())])
         }
 
         fn endpoints(
@@ -694,17 +695,17 @@ mod tests {
 
         // The key changes while the old one's answer is on its way.
         source.key.set(Some("sk-new"));
-        assert_eq!(list(), [Listed::bare("1")]);
+        assert_eq!(list(), [ListedModel::bare("1")]);
         assert_eq!(account.listing(), None);
         assert!(read_cache(&dir).is_none());
 
-        assert_eq!(list(), [Listed::bare("2")]);
-        assert_eq!(account.listing(), Some(vec![Listed::bare("2")]));
+        assert_eq!(list(), [ListedModel::bare("2")]);
+        assert_eq!(account.listing(), Some(vec![ListedModel::bare("2")]));
         assert!(read_cache(&dir).is_some());
 
         account.save("sk-third".into());
         assert_eq!(account.listing(), None);
-        assert_eq!(list(), [Listed::bare("3")]);
+        assert_eq!(list(), [ListedModel::bare("3")]);
     }
 
     /// The source names each listing for its turn, so `2` is a model added
@@ -719,7 +720,7 @@ mod tests {
         need(ListingNeed::AnyFresh).unwrap();
         assert_eq!(
             need(ListingNeed::Containing("1")),
-            Ok(vec![Listed::bare("1")])
+            Ok(vec![ListedModel::bare("1")])
         );
         let resolve = |model| {
             let lists = |account: &Account, need: ListingNeed<'_>| {
@@ -757,9 +758,9 @@ mod tests {
         ];
         let resolve = |model: &str, available: &[Account]| {
             let lists = |account: &Account, _: ListingNeed<'_>| match &*account.handle {
-                "anthropic" => Ok(vec![Listed::bare("model-a")]),
+                "anthropic" => Ok(vec![ListedModel::bare("model-a")]),
                 "deepseek" => Err("network down".into()),
-                _ => Ok(vec![Listed::bare("model-b")]),
+                _ => Ok(vec![ListedModel::bare("model-b")]),
             };
             resolve_model_provider(model, available, lists, "say which")
         };
@@ -807,7 +808,7 @@ mod tests {
         ]});
         let peer = Peer::replying([(200, catalogue)]).await;
         let listed = plan_models(client().get(&peer.url), &"at".into(), &unrecorded()).await;
-        let mut expected = ["shown", "default", "zero"].map(Listed::bare);
+        let mut expected = ["shown", "default", "zero"].map(ListedModel::bare);
         expected[0].context_window = Some(128_000);
         assert_eq!(listed.unwrap(), expected);
     }
@@ -849,7 +850,7 @@ mod tests {
         let http = client();
         let admit = unrecorded();
         let list = || list_login(&http, &account, &cell, &admit);
-        assert_eq!(list().await.unwrap(), [Listed::bare("grok-model")]);
+        assert_eq!(list().await.unwrap(), [ListedModel::bare("grok-model")]);
         assert!(list().await.is_err());
         let head = peer.request().await.head;
         assert!(head.starts_with("get /v1/models http/1.1\r\n"));

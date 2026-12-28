@@ -13,8 +13,8 @@
 
 ## Where
 
-- `settle_turn` answers the calls, `answer` spends a repair on a round in which none ran (`exarch/src/agent/deliberate.rs`); `tools::dispatch` says whether a call ran. `Nudges::spend` is the one bound, `BUDGET`, and `Nudges::reset` clears it (`exarch/src/agent/nudge.rs`).
-- Tests: `a_broken_answer_runs_none_of_its_calls_and_answers_each` (`exarch/src/agent/deliberate/tests/scripted.rs`); `an_agent_that_runs_nothing_comes_to_rest_and_says_so` (`exarch/src/agent/attend/tests.rs`).
+- `settle_turn` answers the calls, `answer` spends a repair on a round in which none ran (`exarch/src/agent/exchange.rs`); `tools::dispatch` says whether a call ran. `Nudges::spend` is the one bound, `BUDGET`, and `Nudges::reset` clears it (`exarch/src/agent/nudge.rs`).
+- Tests: `a_broken_answer_runs_none_of_its_calls_and_answers_each` (`exarch/src/agent/exchange/tests/scripted.rs`); `an_agent_that_runs_nothing_comes_to_rest_and_says_so` (`exarch/src/agent/main_loop/tests.rs`).
 
 ## See also
 

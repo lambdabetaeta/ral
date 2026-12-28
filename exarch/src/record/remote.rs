@@ -50,7 +50,7 @@ impl TryFrom<String> for Token {
 /// start of process 1, where that can be seen. No process outlives a life.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Here {
+pub(crate) struct MachineBoot {
     pub(crate) machine: String,
     pub(crate) boot: String,
     #[datum(optional)]
@@ -58,7 +58,7 @@ pub(crate) struct Here {
 }
 
 #[cfg(unix)]
-impl Here {
+impl MachineBoot {
     /// Whether this is the machine of `then` in another life, for certain.
     pub(crate) fn is_reborn(&self, then: &Self) -> bool {
         let init = |here: &Self| here.init.clone();
@@ -74,22 +74,22 @@ impl Here {
 /// has it ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FarEngine {
+pub struct RemoteEngine {
     pub(crate) run: Token,
     pub(crate) id: Token,
     /// The digest of the secret that its keeper writes as its last act.
     pub(crate) proof: String,
-    pub(crate) here: Here,
+    pub(crate) here: MachineBoot,
 }
 
-impl FarEngine {
+impl RemoteEngine {
     #[cfg(any(test, all(unix, feature = "test-util")))]
     pub(crate) fn for_test() -> Self {
         Self {
             run: Token("a".repeat(Token::LEN)),
             id: Token("b".repeat(Token::LEN)),
             proof: "proof".into(),
-            here: Here {
+            here: MachineBoot {
                 machine: "box".into(),
                 boot: "boot".into(),
                 init: None,

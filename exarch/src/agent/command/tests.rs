@@ -5,9 +5,12 @@ use crate::agent_directory::Signal;
 use crate::bus::UserAction;
 use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after};
 use crate::provider::scripted::Script;
-use crate::provider::{Account, Choice, Login, Pick, ProviderSource, Tuning, Via, unrecorded};
+use crate::provider::{
+    Account, Choice, Login, Pick, ProviderSource, Tuning, UpstreamList, unrecorded,
+};
 use crate::record::{
-    Commit, Control, Display, FolderChange, Forensic, PostId, RECORD, Record, Survivors, Transcript,
+    Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors, Transcript,
+    ViewEvent,
 };
 use ral_core::process::RootCause;
 use std::sync::Arc;
@@ -23,7 +26,7 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let recorder = session.emitter();
     recorder.fail_after(0);
     recorder
-        .emit(crate::record::Display::Thinking {
+        .emit(crate::record::ViewEvent::Thinking {
             text: "failed display".into(),
         })
         .unwrap_err();
@@ -174,7 +177,7 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
     };
     let [
         Record::Control(Control::Taken { posts }),
-        Record::Display(Display::Resources { card }),
+        Record::Display(ViewEvent::Resources { card }),
     ] = take.first.values()[..]
     else {
         panic!("the card on the take line: {take:?}");
@@ -261,7 +264,7 @@ fn routed_pick() -> Pick {
         choice: Choice {
             account: Account::built_in("openrouter"),
             model: "switched-model".into(),
-            via: Some(Via::parse("deepinfra/fp8").unwrap()),
+            via: Some(UpstreamList::parse("deepinfra/fp8").unwrap()),
         },
         tuning: Tuning {
             temperature: Some(0.7),
@@ -271,7 +274,7 @@ fn routed_pick() -> Pick {
     }
 }
 
-fn is_pick(selected: &crate::provider::Selected, pick: &Pick) -> bool {
+fn is_pick(selected: &crate::provider::ModelSelection, pick: &Pick) -> bool {
     selected.model == pick.choice.model
         && selected.account == pick.choice.account.id.as_str()
         && selected.via == pick.choice.via

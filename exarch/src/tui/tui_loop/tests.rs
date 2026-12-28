@@ -137,7 +137,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         headless: false,
         seed: None,
         resume_on_reset: false,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
@@ -206,7 +206,7 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
                     );
                     if matches!(
                         record.value(),
-                        Record::Display(crate::record::Display::Context { .. })
+                        Record::Display(crate::record::ViewEvent::Context { .. })
                     ) {
                         context = Some(commit.number());
                     }

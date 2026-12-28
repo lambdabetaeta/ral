@@ -3,7 +3,7 @@
 use crate::agent::Reaper;
 use crate::bus::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::record::{FarEngine, Transient};
+use crate::record::{RemoteEngine, Transient};
 use crate::shell_eval::surface;
 use ral_core::carrier::{
     Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
@@ -71,10 +71,10 @@ impl Engine {
         }
     }
 
-    pub(crate) fn far(&self) -> Option<FarEngine> {
+    pub(crate) fn remote(&self) -> Option<RemoteEngine> {
         match self {
             Self::Identity(_) => None,
-            Self::Socket { reaper, .. } => reaper.far(),
+            Self::Socket { reaper, .. } => reaper.remote(),
         }
     }
 

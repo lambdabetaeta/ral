@@ -9,7 +9,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::record::AgentId;
 
-use super::scrollback::{Hit, Place, Scrollback};
+use super::scrollback::{Hit, RowPos, Scrollback};
 use super::select::Cell;
 
 pub(super) const COPY_TOAST_TTL: Duration = Duration::from_secs(2);
@@ -19,7 +19,7 @@ pub(super) const COPY_TOAST_TTL: Duration = Duration::from_secs(2);
 pub(super) struct FrameGeom {
     pub(super) text: Rect,
     /// Where each row drawn stands.
-    pub(super) places: Vec<Place>,
+    pub(super) places: Vec<RowPos>,
     /// The tab this frame drew.
     pub(super) tab: AgentId,
 }
@@ -65,7 +65,7 @@ pub(super) enum Effect {
     Copy { text: String, finished: bool },
 }
 
-/// The left-button gesture.  `Selected` outlives the release so the
+/// The left-button gesture.  `ModelSelection` outlives the release so the
 /// selection stays painted until the next press or a clear.
 #[derive(Clone, Copy)]
 enum Phase {

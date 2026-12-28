@@ -4,7 +4,7 @@ mod factories;
 mod resume;
 
 use super::*;
-use crate::agent::nursery::Joined;
+use crate::agent::nursery::ChildThread;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::{Command, ContextRead, ContextRewrite, Signal};
@@ -159,7 +159,7 @@ fn end_preserves_join_failures() {
     let owner = testkit::test_agent(&fleet, "retained", None).unwrap();
     fleet.adopt(
         (*owner).clone(),
-        Joined::new(std::thread::spawn(move || {
+        ChildThread::new(std::thread::spawn(move || {
             drop(owner);
             gate.recv_timeout(WAIT)
                 .expect("release the retained root thread");
@@ -739,12 +739,12 @@ fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown(
 
 #[test]
 fn a_launch_failure_reports_what_is_left_of_its_submission() {
-    use super::{Fate, before_commit, unwritten};
+    use super::{SubmissionState, before_commit, unwritten};
     use crate::record::recover::Unwritten;
 
     assert_eq!(before_commit(false, false), None);
-    assert_eq!(before_commit(true, false), Some(Fate::NotStaged));
-    assert_eq!(before_commit(true, true), Some(Fate::Uncertain));
+    assert_eq!(before_commit(true, false), Some(SubmissionState::NotStaged));
+    assert_eq!(before_commit(true, true), Some(SubmissionState::Uncertain));
     let cause = || std::io::Error::other("disk full");
     for (submitted, reserved, untouched, uncertain) in [
         (false, false, None, None),

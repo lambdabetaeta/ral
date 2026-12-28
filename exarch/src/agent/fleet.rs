@@ -4,7 +4,7 @@ use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
 use crate::agent::index::{BuiltinIndex, Grants};
-use crate::agent::nursery::{Joined, Nursery};
+use crate::agent::nursery::{ChildThread, Nursery};
 use crate::bus::{AgentAddress, AgentIdentity, FleetBus, Publisher, ReportsTo, Run};
 use crate::record::AgentId;
 use ral_core::carrier::WaitError;
@@ -161,7 +161,7 @@ impl Fleet {
     pub(crate) fn for_test() -> Arc<Self> {
         use super::LaunchEngine;
         use crate::bus::AgentMailbox;
-        use crate::record::{Decision, Selected, Started};
+        use crate::record::{Decision, ModelSelection, Started};
         let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
         let cwd = ral_core::host::cwd().expect("fixture cwd");
         let prepared = PreparedFleet::new(Launch {
@@ -187,7 +187,7 @@ impl Fleet {
             Decision::Start {
                 started: Started {
                     name: name.clone(),
-                    selected: Selected::for_test("test-model"),
+                    selected: ModelSelection::for_test("test-model"),
                     grants: RecordedGrants::default(),
                     began: None,
                 },
@@ -215,7 +215,7 @@ impl Fleet {
         self.feed.lock_ignore_poison().take()
     }
 
-    pub(crate) fn adopt(&self, address: AgentAddress, thread: Joined) {
+    pub(crate) fn adopt(&self, address: AgentAddress, thread: ChildThread) {
         self.human.lock_ignore_poison().adopt(address, thread);
     }
 

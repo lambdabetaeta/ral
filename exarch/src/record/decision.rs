@@ -292,7 +292,7 @@ impl Line {
     ///
     /// # Errors
     /// Names the line and what about it the pre-state does not allow.
-    pub(crate) fn apply(&self, pre: &BeforeLine<'_>) -> Result<LineEffect, Refusal> {
+    pub(crate) fn apply(&self, pre: &PreState<'_>) -> Result<LineEffect, Refusal> {
         if matches!(self, Self::Decision(Decision::Start { .. })) != (pre.number == 1) {
             return Err(pre.refuse("line 1, and only line 1, founds the run"));
         }
@@ -551,7 +551,7 @@ fn report_row(child: AgentId, (parent, text): &(AgentId, String)) -> (AgentId, R
 }
 
 /// The state a line is applied to.
-pub(crate) struct BeforeLine<'a> {
+pub(crate) struct PreState<'a> {
     pub(crate) number: u64,
     pub(crate) stamp: u64,
     pub(crate) forest: &'a Forest,
@@ -560,7 +560,7 @@ pub(crate) struct BeforeLine<'a> {
     pub(crate) asked: &'a BTreeMap<Token, u64>,
 }
 
-impl BeforeLine<'_> {
+impl PreState<'_> {
     fn refuse(&self, why: impl Into<String>) -> Refusal {
         Refusal::at(Seq::new(self.number, 0), why)
     }
@@ -643,7 +643,7 @@ impl BeforeLine<'_> {
 
 fn stepped_node<'a>(
     delta: &'a mut ForestDelta,
-    pre: &BeforeLine<'_>,
+    pre: &PreState<'_>,
     agent: AgentId,
 ) -> Result<&'a mut Node, Refusal> {
     Ok(match delta.entry(agent) {
@@ -657,7 +657,7 @@ fn stepped_node<'a>(
 
 fn stepped_state<'a>(
     touched: &'a mut BTreeMap<AgentId, ControlState>,
-    pre: &BeforeLine<'_>,
+    pre: &PreState<'_>,
     agent: AgentId,
 ) -> Result<&'a mut ControlState, Refusal> {
     Ok(match touched.entry(agent) {
@@ -678,7 +678,7 @@ impl LineEffect {
     /// `agent`'s node and state, copied from `pre` when first touched.
     fn touch(
         &mut self,
-        pre: &BeforeLine<'_>,
+        pre: &PreState<'_>,
         agent: AgentId,
     ) -> Result<(&mut Node, &mut ControlState), Refusal> {
         Ok((
@@ -689,7 +689,7 @@ impl LineEffect {
 
     fn post(
         &mut self,
-        pre: &BeforeLine<'_>,
+        pre: &PreState<'_>,
         agent: AgentId,
         sender: Sender,
         text: String,
@@ -704,7 +704,7 @@ impl LineEffect {
     /// Post `child`'s report: its parent is told exactly when it is owed a reply.
     fn report(
         &mut self,
-        pre: &BeforeLine<'_>,
+        pre: &PreState<'_>,
         act: &str,
         child: AgentId,
         report: Option<&(AgentId, String)>,
@@ -725,7 +725,7 @@ impl LineEffect {
     /// Close `agent`, which fails with `why` when it owed a reply.
     fn seal(
         &mut self,
-        pre: &BeforeLine<'_>,
+        pre: &PreState<'_>,
         agent: AgentId,
         why: Option<Cause>,
     ) -> Result<(), Refusal> {
@@ -739,7 +739,7 @@ impl LineEffect {
     }
 
     /// Close `agents` as ended.
-    fn seal_ended(&mut self, pre: &BeforeLine<'_>, agents: &[AgentId]) -> Result<(), Refusal> {
+    fn seal_ended(&mut self, pre: &PreState<'_>, agents: &[AgentId]) -> Result<(), Refusal> {
         agents.iter().try_for_each(|&agent| {
             let parent = pre.node(agent)?.lineage.parent();
             let owes = pre.state(agent)?.mail().owes(parent);
@@ -750,7 +750,7 @@ impl LineEffect {
     /// Add `child` to the forest, under `root`.
     fn newborn(
         &mut self,
-        pre: &BeforeLine<'_>,
+        pre: &PreState<'_>,
         child: AgentId,
         lineage: Lineage,
         started: &Started,
@@ -779,7 +779,7 @@ impl LineEffect {
     }
 
     /// A birth: a fresh child of an older, open actor.
-    fn birth(&mut self, pre: &BeforeLine<'_>, birth: &Birth) -> Result<(), Refusal> {
+    fn birth(&mut self, pre: &PreState<'_>, birth: &Birth) -> Result<(), Refusal> {
         let Birth {
             child,
             actor,
@@ -834,7 +834,7 @@ impl LineEffect {
     /// they need none.
     fn local(
         &mut self,
-        pre: &BeforeLine<'_>,
+        pre: &PreState<'_>,
         agent: AgentId,
         rows: &NonEmpty<LocalRow>,
     ) -> Result<(), Refusal> {
@@ -871,7 +871,7 @@ impl LineEffect {
         })
     }
 
-    fn decide(&mut self, pre: &BeforeLine<'_>, decision: &Decision) -> Result<(), Refusal> {
+    fn decide(&mut self, pre: &PreState<'_>, decision: &Decision) -> Result<(), Refusal> {
         match decision {
             Decision::Start { started, .. } => {
                 let root = AgentId::new(0);

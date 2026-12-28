@@ -1,6 +1,6 @@
 //! A run listens on a socket named for the run, in a private folder outside file grants.
 
-use super::words::{ToRun, send};
+use super::messages::{ToRun, send};
 use crate::app::{App, WINDOWS, parse_run_name};
 use crate::child_stderr::ended;
 use crate::failure::one_line;
@@ -159,13 +159,13 @@ pub(super) fn survey(app: App) -> io::Result<Vec<(String, Option<String>)>> {
 /// One direction of a stream between a window and its run, and its clone the other; whichever goes
 /// first ends both, so that neither waits for the other, nor for the far end.
 #[derive(Clone)]
-pub(super) struct Half {
+pub(super) struct SocketStream {
     stream: Arc<UnixStream>,
     /// Link to a remote run, and how long it may be silent.
     link: Option<Arc<(Link, Duration)>>,
 }
 
-impl Half {
+impl SocketStream {
     pub(super) fn new(stream: UnixStream, link: Option<(Link, Duration)>) -> Self {
         Self {
             stream: Arc::new(stream),
@@ -174,7 +174,7 @@ impl Half {
     }
 }
 
-impl Drop for Half {
+impl Drop for SocketStream {
     fn drop(&mut self) {
         if let Some((link, _)) = self.link.as_deref() {
             link.kill();
@@ -183,7 +183,7 @@ impl Drop for Half {
     }
 }
 
-impl Read for Half {
+impl Read for SocketStream {
     /// The end of a link that had something to say is an error, in its words.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let link = self.link.as_deref();
@@ -211,7 +211,7 @@ impl Read for Half {
     }
 }
 
-impl Write for Half {
+impl Write for SocketStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         (&*self.stream).write(bytes)
     }
@@ -329,7 +329,7 @@ mod tests {
             "ssh",
         ];
         let (near, link) = Link::open(&ssh.map(str::to_owned), &["window"]).unwrap();
-        let mut half = Half::new(near, Some((link, Duration::MAX)));
+        let mut half = SocketStream::new(near, Some((link, Duration::MAX)));
         half.write_all(b"hello\n").unwrap();
         let why = half.read_to_end(&mut Vec::new()).unwrap_err().to_string();
         assert_eq!(why, "no route to box");
@@ -341,7 +341,7 @@ mod tests {
         let beats = "sleep 1.1; for i in 1 2 3 4; do echo; sleep 0.3; done; sleep 60";
         let ssh = ["sh", "-c", beats, "ssh"].map(str::to_owned);
         let (near, link) = Link::open(&ssh, &["window"]).unwrap();
-        let mut half = Half::new(near, Some((link, Duration::from_secs(1))));
+        let mut half = SocketStream::new(near, Some((link, Duration::from_secs(1))));
         let mut heard = Vec::new();
         let why = half.read_to_end(&mut heard).unwrap_err().to_string();
         assert_eq!(heard, b"\n\n\n\n");

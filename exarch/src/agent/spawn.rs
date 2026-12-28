@@ -3,17 +3,17 @@
 use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent, unstarted};
 use super::engine::{Engine, failure};
 use super::fleet::{Fleet, PreparedFleet};
-use super::nursery::Joined;
+use super::nursery::ChildThread;
 use super::{Agent, Body, EngineState};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, FollowUp, Name, OfferedItems, WORKER_PANIC_PREFIX,
-    panic_msg,
+    AgentAddress, AgentLog, AgentMailbox, FollowUp, NameReservation, OfferedItems,
+    WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, BirthKind, Cause, Display, Forensic, Memory, SideRow, Transient, Unavailable,
+    AgentId, BirthKind, Cause, Forensic, Memory, SideRow, Transient, Unavailable, ViewEvent,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -27,13 +27,13 @@ use std::sync::{
 use std::thread;
 
 /// A thread awaiting the agent it will attend; dropping the sender ends it.
-pub(super) fn park(id: AgentId) -> io::Result<(SyncSender<Agent>, Joined)> {
+pub(super) fn park(id: AgentId) -> io::Result<(SyncSender<Agent>, ChildThread)> {
     let (sender, receipt) = sync_channel(1);
     let thread = thread::Builder::new()
         .name(format!("exarch-agent-{id}"))
         .stack_size(8 * 1024 * 1024)
         .spawn(move || receipt.recv().map_or_else(|_| Vec::new(), live))?;
-    Ok((sender, Joined::new(thread)))
+    Ok((sender, ChildThread::new(thread)))
 }
 
 fn hand_off(sender: &SyncSender<Agent>, agent: Agent) {
@@ -46,13 +46,13 @@ fn hand_off(sender: &SyncSender<Agent>, agent: Agent) {
 /// Assembled but not started. Dropped without [`Self::abort`], as by an unwind,
 /// its agent cuts the root, unless its close is already written, and is torn
 /// down; then its sender ends the thread.
-pub(crate) struct PendingOwner {
+pub(crate) struct PendingAgent {
     agent: Agent,
     engine: Engine,
     sender: SyncSender<Agent>,
 }
 
-impl PendingOwner {
+impl PendingAgent {
     pub(super) fn new(agent: Agent, engine: Engine, sender: SyncSender<Agent>) -> Self {
         Self {
             agent,
@@ -192,7 +192,7 @@ fn unavailable(why: &Unavailable) -> Error {
 fn prepare(
     fleet: &Fleet,
     parent: Option<&AgentAddress>,
-    name: &Name,
+    name: &NameReservation,
     provider: Arc<Provider>,
     origin: Origin,
     within: Option<&Scope>,
@@ -277,7 +277,7 @@ pub(super) fn human_child(
                 };
                 let (verb, called) = (kind.act(), &child.started.name);
                 let rows = vec![
-                    Display::HarnessCall {
+                    ViewEvent::HarnessCall {
                         verb,
                         subject: Some(called.clone()),
                         outcome: Ok(String::new()),
@@ -305,7 +305,7 @@ fn birth(
     fleet: &Arc<Fleet>,
     actor: &AgentMailbox,
     body: &mut Body,
-    (name, child): (Name, PreparedAgent),
+    (name, child): (NameReservation, PreparedAgent),
     kind: BirthKind,
     rows: Vec<SideRow>,
 ) -> Result<AgentAddress, BirthError<Unavailable>> {
@@ -350,7 +350,7 @@ fn birth(
 }
 
 #[cfg(test)]
-pub(super) fn attend_test(agent: Agent) -> io::Result<Joined> {
+pub(super) fn attend_test(agent: Agent) -> io::Result<ChildThread> {
     let (sender, thread) = park(agent.id())?;
     hand_off(&sender, agent);
     Ok(thread)

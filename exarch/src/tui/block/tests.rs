@@ -1,9 +1,9 @@
-use super::super::scrollback::{Place, Scrollback};
+use super::super::scrollback::{RowPos, Scrollback};
 use super::*;
 use crate::card::Mark;
 use crate::record::{
-    AgentId, Blocks, Commit, Display, EnquiryAction, Locus, NonEmpty, Record, Recorded, Seq,
-    Transcript, Voice,
+    AgentId, Blocks, Commit, EnquiryAction, Locus, NonEmpty, Record, Recorded, Seq, Transcript,
+    ViewEvent, Voice,
 };
 
 /// The first block a fold makes of `record`, with `note` beside it.
@@ -38,7 +38,7 @@ fn screen(sb: &mut Scrollback) -> String {
 }
 
 fn act(verb: EnquiryAction, subject: &str, outcome: Result<&str, &str>) -> Record {
-    Display::HarnessCall {
+    ViewEvent::HarnessCall {
         verb,
         subject: Some(subject.into()),
         outcome: outcome.map(Into::into).map_err(Into::into),
@@ -52,7 +52,7 @@ fn answer(text: &str) -> Record {
 
 fn card(text: &str) -> Record {
     let spans = vec![crate::card::Span::plain(text)];
-    Display::Card {
+    ViewEvent::Card {
         card: Card(vec![Mark::Text { spans }]),
     }
     .into()
@@ -61,7 +61,7 @@ fn card(text: &str) -> Record {
 /// Each record of the shared table by itself, then a run that shows how blocks join.
 #[test]
 fn what_the_terminal_prints() {
-    let call: Record = Display::ToolCall {
+    let call: Record = ViewEvent::ToolCall {
         tool: "ral".into(),
         cmd: "exarch-look 'seen.png'".into(),
         summary: Some("Look".into()),
@@ -102,7 +102,7 @@ fn an_acts_text_opens_on_its_dial() {
     let dial = |outcome| {
         let mut sb = session(vec![act(EnquiryAction::Spawn, "hunter", outcome)]);
         let shut = screen(&mut sb);
-        let hit = sb.block_at(Place { block: 0, row: 1 }).expect("the head");
+        let hit = sb.block_at(RowPos { block: 0, row: 1 }).expect("the head");
         let dialled = sb.block_dialable(hit) && sb.cycle_block(hit);
         (dialled, shut, screen(&mut sb))
     };
@@ -145,7 +145,7 @@ fn what_an_event_leaves_standing() {
 /// touches the memo.
 #[test]
 fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
-    let thinking = Display::Thinking {
+    let thinking = ViewEvent::Thinking {
         text: "first thought\n".into(),
     };
     let note = BlockNote::Burst {

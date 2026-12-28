@@ -169,7 +169,7 @@ pub fn assemble_guest(
 /// # Errors
 /// The working directory is unavailable, or a `--system` file cannot be read.
 #[cfg(unix)]
-pub(crate) fn assemble_far(
+pub(crate) fn assemble_remote(
     files: &[PathBuf],
     interactive: bool,
     edit: EditScheme,

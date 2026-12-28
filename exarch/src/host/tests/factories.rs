@@ -8,7 +8,7 @@ use crate::host::Host;
 use crate::policy::{Profile, for_workspace};
 use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::recover::{self, ResumeOptions, Shells};
+use crate::record::recover::{self, OldShellStatus, ResumeOptions};
 use crate::record::{Cause, RECORD, Record, Survivors, Transcript};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::authority::grant::value::Grant;
@@ -105,7 +105,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         headless: false,
         resume_on_reset: false,
         seed: None,
-        shells: Shells::Here,
+        shells: OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let asks = Script::new()
@@ -145,10 +145,10 @@ fn a_root_on_another_machine_is_not_rebound() {
     let run = OwnDir::for_test("rebind-far").unwrap();
     let factory = FakeFactory::new([Guest::Spawns]);
     let at = RemotePath::from_static("/tmp");
-    let engine = LaunchEngine::far(
+    let engine = LaunchEngine::remote(
         factory.clone(),
         at.clone(),
-        Scratch::far_env(&at),
+        Scratch::remote_env(&at),
         Grant::default(),
     );
     let quiet = scripted("test-model", Script::new());
@@ -173,7 +173,7 @@ fn a_root_on_another_machine_is_not_rebound() {
 #[test]
 fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
     use crate::bus::{Command, ContextRead, UserAction};
-    use crate::folders::{Place, Shares, share_again};
+    use crate::folders::{Shares, ShellBackend, share_again};
     use crate::host::FolderHost;
     use crate::product::EXARCH_PRODUCT;
     use crate::record::{Memory, RecordedFolder, ShellLocation};
@@ -186,8 +186,8 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         std::fs::create_dir_all(path).unwrap();
     }
     let folder_host = |folders: Vec<SharedFolder>| {
-        let mounts = Mounts::for_test(|_| Ok(()), |_, _| Ok(vm_manager::Withdrawn::Removed));
-        let place = Place::Machine(mounts);
+        let mounts = Mounts::for_test(|_| Ok(()), |_, _| Ok(vm_manager::WithdrawalProof::Removed));
+        let place = ShellBackend::Machine(mounts);
         let shares = Shares::new(&EXARCH_PRODUCT, Profile::Reasonable, place, folders);
         Some(Mutex::new(Box::new(shares) as Box<dyn FolderHost>))
     };
@@ -198,8 +198,8 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     };
     let engine = || {
         let at = RemotePath::from_static("/tmp");
-        let env = Scratch::far_env(&at);
-        LaunchEngine::far(FakeFactory::new([Guest::Spawns]), at, env, Grant::default())
+        let env = Scratch::remote_env(&at);
+        LaunchEngine::remote(FakeFactory::new([Guest::Spawns]), at, env, Grant::default())
     };
     let system = || "system".to_owned();
     let done = || Reply::text("done");
@@ -278,7 +278,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
             headless: false,
             resume_on_reset: false,
             seed: None,
-            shells: Shells::NewMachine { left },
+            shells: OldShellStatus::NewMachine { left },
         };
         let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
         let (host, _) = Host::resume(

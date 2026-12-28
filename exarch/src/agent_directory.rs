@@ -1,12 +1,12 @@
 //! A frontend's whole reach into a host's agents.
 
 pub(crate) use crate::bus::{ActionId, Declined, UserAction, WORKER_PANIC_PREFIX};
-pub use crate::bus::{BusReceiver, Command, ContextRead, ContextRewrite, Reach, Signal, Sink};
+pub use crate::bus::{BusReceiver, Command, ContextRead, ContextRewrite, LogCursors, Signal, Sink};
 #[cfg(test)]
 pub(crate) use crate::bus::{Emitter, channel, commits};
 
 use crate::bus::{Run, Visit};
-use crate::provider::{Selected, Usage};
+use crate::provider::{ModelSelection, Usage};
 use crate::record::{AgentId, Unavailable};
 use ral_core::process::RootCause;
 use std::fs::File;
@@ -43,7 +43,7 @@ impl AgentDirectory {
     }
 
     /// How far the run log is written and certified.
-    pub(crate) fn reach(&self) -> Reach {
+    pub(crate) fn reach(&self) -> LogCursors {
         self.run.reach()
     }
 
@@ -76,7 +76,7 @@ impl AgentDirectory {
     }
 
     /// Return the agent's model, or `None` after it ends.
-    pub(crate) fn selected(&self, agent: AgentId) -> Option<Selected> {
+    pub(crate) fn selected(&self, agent: AgentId) -> Option<ModelSelection> {
         let address = self.run.address(agent).ok()?;
         address.inspect(|view| view.selected().clone()).ok()
     }

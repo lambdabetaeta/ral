@@ -138,10 +138,10 @@ fn a_denied_file_is_refused_as_view_text_refuses_it() {
     );
     assert_eq!(refusal(&answers[1]), refusal(&answers[0]));
     let row = |record| match record {
-        Record::Display(Display::HarnessCall {
+        Record::Display(ViewEvent::HarnessCall {
             subject, outcome, ..
         }) => Some((subject, outcome)),
-        Record::Display(Display::Card { card }) => panic!("the act is the row: {card:?}"),
+        Record::Display(ViewEvent::Card { card }) => panic!("the act is the row: {card:?}"),
         _ => None,
     };
     let rows: Vec<_> = records(&session).into_iter().filter_map(row).collect();

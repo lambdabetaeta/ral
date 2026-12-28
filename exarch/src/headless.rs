@@ -6,7 +6,7 @@
 use crate::SessionInfo;
 use crate::agent_directory::{AgentDirectory, BusReceiver, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::card::{self, Mark, Tag, observation_card};
-use crate::provider::{Selected, StopReason, Usage, notable_stop};
+use crate::provider::{ModelSelection, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
     self, AgentId, Blocks, Cause, Control, Delta, Event, Forensic, Member, PostId, Record,
@@ -103,7 +103,7 @@ impl<'a> Headless<'a> {
         directory: &AgentDirectory,
         feed: &BusReceiver,
         info: &SessionInfo<'_>,
-        selected: Option<&Selected>,
+        selected: Option<&ModelSelection>,
         run_dir: &OwnDir,
         seed: PostId,
         format: OutputFormat,

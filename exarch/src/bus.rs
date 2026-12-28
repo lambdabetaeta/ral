@@ -26,10 +26,10 @@ pub use channel::BusReceiver;
 #[cfg(test)]
 pub use channel::channel;
 pub use emitter::Emitter;
-pub use mailbox::{AgentAddress, Command, Idle, Refused};
+pub use mailbox::{AgentAddress, Command, IdleLimit, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{ContextRead, ContextRewrite};
-pub use signal::{Reach, Signal};
+pub use signal::{LogCursors, Signal};
 pub use sink::Sink;
 
 pub(crate) use action::{ActionId, Declined, UserAction};
@@ -38,10 +38,10 @@ pub(crate) use emitter::{commits, commits_after};
 pub(crate) use lease::Lease;
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, DismissError, Extra, FollowUp, Next, OfferedItems, ReportsTo,
-    ScheduleBookError, StopAttempt, Unit,
+    AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,
+    PostDetail, ReportsTo, ScheduleBookError, StopAttempt,
 };
-pub(crate) use name::Name;
+pub(crate) use name::NameReservation;
 pub(crate) use post::surface_notice;
 pub(crate) use publisher::{FleetBus, Publisher};
 #[cfg(test)]

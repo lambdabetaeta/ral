@@ -4,8 +4,8 @@ use crate::host::Stage;
 use crate::provider::credential::CredentialStore;
 use crate::provider::{ProviderSource, ProviderStores};
 use crate::record::{
-    AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, RecordedFolder,
-    SeedKind, Selected, ShellLocation, Started, commit_line, recover,
+    AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, ModelSelection, NonEmpty,
+    RecordedFolder, SeedKind, ShellLocation, Started, commit_line, recover,
 };
 use crate::tests::with_xdg_home;
 use clap::Parser;
@@ -41,7 +41,7 @@ fn start_with(run: &OwnDir, location: &ShellLocation, returns: bool, model: &str
         &Line::Decision(Decision::Start {
             started: Started {
                 name: "main".into(),
-                selected: Selected::for_test(model),
+                selected: ModelSelection::for_test(model),
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },
@@ -292,7 +292,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
             let typed = format!("exarch --resume '{run}' --base reasonable");
             assert!(refused.contains(&typed), "{refused}");
             let ready = recover::Outcome::Ready {
-                selected: Box::new(Selected::for_test("test-model")),
+                selected: Box::new(ModelSelection::for_test("test-model")),
                 system: "system".into(),
                 due: Vec::new(),
             };

@@ -2,7 +2,7 @@
 
 use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
-use crate::record::FarEngine;
+use crate::record::RemoteEngine;
 use crate::record::ShellLocation;
 use ral_core::carrier::{Disconnect, SocketTransport};
 use ral_core::process::Scope;
@@ -109,7 +109,7 @@ impl FakeFactory {
             liveness,
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
-                far: matches!(answers, Guest::Freezes(_)),
+                remote: matches!(answers, Guest::Freezes(_)),
                 certifies: !matches!(answers, Guest::Lingers),
                 reaps: Arc::clone(&self.reaps),
                 before_reap: Arc::clone(&self.before_reap),
@@ -157,7 +157,7 @@ fn freezing(far: &UnixStream, frozen: &Arc<AtomicBool>) -> UnixStream {
 struct FakeReaper {
     /// Until its wait has succeeded.
     child: Mutex<Option<Child>>,
-    far: bool,
+    remote: bool,
     certifies: bool,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -178,8 +178,8 @@ impl FakeReaper {
 }
 
 impl Reaper for FakeReaper {
-    fn far(&self) -> Option<FarEngine> {
-        self.far.then(FarEngine::for_test)
+    fn remote(&self) -> Option<RemoteEngine> {
+        self.remote.then(RemoteEngine::for_test)
     }
 
     fn reap(&self, _within: Option<&Scope>) -> Result<(), LocationError> {

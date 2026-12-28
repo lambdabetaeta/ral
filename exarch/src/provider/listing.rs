@@ -6,7 +6,7 @@
 //! names the outcomes and [`Fetches`] pumps the threads.
 
 use super::identity::{Account, AccountId};
-use super::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint};
+use super::models::{ListedModel, ModelCatalog, ModelSource, ProviderEndpoint};
 use super::unrecorded;
 use std::sync::Arc;
 
@@ -86,7 +86,7 @@ impl<K, T> Fetches<K, T> {
 pub fn fetch_lists<S>(
     accounts: &[Account],
     catalog: &Arc<ModelCatalog<S>>,
-) -> Fetches<AccountId, Vec<Listed>>
+) -> Fetches<AccountId, Vec<ListedModel>>
 where
     S: ModelSource + Send + Sync + 'static,
 {

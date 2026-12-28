@@ -4,7 +4,7 @@ use crate::bus::Emitter;
 use crate::card::{
     Change, DrawnObservation, printed_card, value_to_card, value_to_edit, value_to_skill,
 };
-use crate::record::{Display, Forensic, SideRow};
+use crate::record::{Forensic, SideRow, ViewEvent};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
@@ -75,14 +75,14 @@ impl Decoded {
     fn into_row(self, deferred: bool) -> Option<SideRow> {
         Some(match self {
             Self::Undrawn => return None,
-            Self::Surface(Surface::Observation(event)) => Display::Observation {
+            Self::Surface(Surface::Observation(event)) => ViewEvent::Observation {
                 value: event.encode(),
                 deferred,
             }
             .into(),
-            Self::Surface(Surface::Change(change)) => Display::Change { change, deferred }.into(),
-            Self::Surface(Surface::Card(card)) => Display::Card { card }.into(),
-            Self::Surface(Surface::Skill(name)) => Display::Skill { name }.into(),
+            Self::Surface(Surface::Change(change)) => ViewEvent::Change { change, deferred }.into(),
+            Self::Surface(Surface::Card(card)) => ViewEvent::Card { card }.into(),
+            Self::Surface(Surface::Skill(name)) => ViewEvent::Skill { name }.into(),
             Self::Surface(Surface::Done(done)) => completion_display(done).into(),
             Self::Surface(Surface::Notice(Notice::Reap(reap))) => Forensic::Reap {
                 title: reap.title,
@@ -98,8 +98,8 @@ impl Decoded {
     }
 }
 
-pub(crate) fn completion_display(done: DoneEvent) -> Display {
-    Display::Done {
+pub(crate) fn completion_display(done: DoneEvent) -> ViewEvent {
+    ViewEvent::Done {
         id: done.id.0,
         title: done.title,
         elapsed_ms: done.elapsed_ms,

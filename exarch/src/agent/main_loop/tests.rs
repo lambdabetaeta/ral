@@ -5,7 +5,7 @@ use crate::bus::UserAction;
 use crate::bus::{AgentAddress, Command, ContextRead, Signal};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Display, Record, Transcript, Voice};
+use crate::record::{Control, Record, Transcript, ViewEvent, Voice};
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -436,7 +436,7 @@ fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
     let text = "lost".into();
     let fault = agent
         .emitter()
-        .emit(Display::Thinking { text })
+        .emit(ViewEvent::Thinking { text })
         .unwrap_err();
     let poison = || handle.inspect(|_| panic!("poison after recording failed"));
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
@@ -737,7 +737,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
 fn heard(agent: &mut Agent, minutes: u64) {
     let selected = agent.body.client.selected().clone();
     let at = now_unix_ms() - minutes * 60_000;
-    agent.body.gauges.heard(&selected, at);
+    agent.body.gauges.request_answered(&selected, at);
 }
 
 /// The person stops the agent once `text` has come.
@@ -782,8 +782,11 @@ fn a_stop_is_followed_by_the_question_before_the_cache_expires() {
 fn a_prompt_that_folded_and_was_stopped_unheard_is_followed_by_no_question() {
     let mut agent = full(|address| stopped(address, ""));
     agent.body.log.gist(&[(2, 2, "read it")]).unwrap();
-    let elsewhere = crate::provider::Selected::for_test("another-model");
-    agent.body.gauges.heard(&elsewhere, now_unix_ms());
+    let elsewhere = crate::provider::ModelSelection::for_test("another-model");
+    agent
+        .body
+        .gauges
+        .request_answered(&elsewhere, now_unix_ms());
     let _ = human_exchange(&mut agent, "go");
     assert!(
         !agent.body.log.context().any_waiting(),

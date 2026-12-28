@@ -1,14 +1,14 @@
 //! Owns the window on the exarchate, the picture and what waits. Hears the user's asks and the
 //! window's news; says `ConversationUpdate`s to the page.
 
-use super::{End, FINISHED, Incoming, Request};
+use super::{End, FINISHED, InboxMessage, Request};
 use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{
     ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, FolderRequestId, JobId,
     SharedFolderDto, shared_folders,
 };
-use crate::page::narration::Picture;
-use exarch::provider::Named;
+use crate::page::page_view::PageView;
+use exarch::provider::PickByName;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
 use exarch::window::{ContextRewrite, Opening, Window, WindowEvent};
 use std::collections::VecDeque;
@@ -40,7 +40,7 @@ const KILLED: &str = "The assistant was just ending, or was stopped while it sta
                       this one anew. Then send your message again.";
 
 /// Of an exarchate that is gone, or whose shells are.
-fn stopped(live: &Live) -> String {
+fn stopped(live: &OpenWindow) -> String {
     format!(
         "The assistant stopped, so this conversation cannot go on here. Open it again from the \
          list. (details in {})",
@@ -52,21 +52,21 @@ fn uncertified(what: &str) -> String {
     format!("{what} could not be saved safely to disk, so the conversation has ended.")
 }
 
-enum Run {
+enum DriverPhase {
     Starting(Box<Opening>),
     /// The window is replaying earlier events and retaining the latest folder list.
-    Drawing(Box<Live>, Vec<SharedFolderDto>),
-    Live(Box<Live>),
+    Drawing(Box<OpenWindow>, Vec<SharedFolderDto>),
+    Live(Box<OpenWindow>),
     Ended,
 }
 
-struct Live {
+struct OpenWindow {
     window: Window,
-    picture: Picture,
+    picture: PageView,
 }
 
-impl Run {
-    fn window(&mut self) -> Option<&mut Live> {
+impl DriverPhase {
+    fn window(&mut self) -> Option<&mut OpenWindow> {
         match self {
             Self::Drawing(live, _) | Self::Live(live) => Some(live),
             Self::Starting(_) | Self::Ended => None,
@@ -74,11 +74,11 @@ impl Run {
     }
 }
 
-pub(super) struct Page<P> {
+pub(super) struct ConversationDriver<P> {
     publish: P,
     desktop: &'static DesktopApp,
     mode: RuntimeMode,
-    run: Run,
+    run: DriverPhase,
     ending: Option<End>,
     held: Vec<Request>,
     /// The changes this window asked, which are answered in that order.
@@ -96,13 +96,13 @@ pub(super) struct Page<P> {
     more: bool,
 }
 
-impl<P: FnMut(ConversationUpdate)> Page<P> {
+impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     pub(super) fn new(publish: P, desktop: &'static DesktopApp, mode: RuntimeMode) -> Self {
         Self {
             publish,
             desktop,
             mode,
-            run: Run::Ended,
+            run: DriverPhase::Ended,
             ending: None,
             held: Vec::new(),
             requests: VecDeque::new(),
@@ -117,15 +117,15 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     pub(super) fn begin(&mut self, begun: Result<Opening, String>) {
         match begun {
-            Ok(opening) => self.run = Run::Starting(Box::new(opening)),
-            Err(why) => self.unbegun(why),
+            Ok(opening) => self.run = DriverPhase::Starting(Box::new(opening)),
+            Err(why) => self.fail_to_start(why),
         }
     }
 
     /// Until the exarchate's last word.
-    pub(super) fn run(&mut self, incoming: &Receiver<Incoming>) -> End {
+    pub(super) fn run(&mut self, incoming: &Receiver<InboxMessage>) -> End {
         loop {
-            if let (Run::Ended, Some(end)) = (&self.run, self.ending) {
+            if let (DriverPhase::Ended, Some(end)) = (&self.run, self.ending) {
                 return end;
             }
             self.take_in(incoming);
@@ -137,7 +137,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     /// Drain pending input, blocking only when no window events remain.
-    fn take_in(&mut self, incoming: &Receiver<Incoming>) {
+    fn take_in(&mut self, incoming: &Receiver<InboxMessage>) {
         let patience = if self.more {
             Duration::ZERO
         } else {
@@ -146,8 +146,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let first = incoming.recv_timeout(patience).ok();
         for incoming in first.into_iter().chain(incoming.try_iter()) {
             match incoming {
-                Incoming::Request(ask) => self.ask(ask),
-                Incoming::WindowEvent => {}
+                InboxMessage::Request(ask) => self.ask(ask),
+                InboxMessage::WindowEvent => {}
             }
         }
     }
@@ -165,7 +165,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     /// `texts` are the composer's again; `why`, if that was not asked for.
-    fn back(&mut self, texts: Vec<String>, why: Option<&str>) {
+    fn return_unsent(&mut self, texts: Vec<String>, why: Option<&str>) {
         if !texts.is_empty() || why.is_some() {
             let why = why.map(str::to_owned);
             self.say(ConversationUpdate::Back { texts, why });
@@ -175,13 +175,13 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     fn ask(&mut self, ask: Request) {
         if let Some(end) = self.ending {
             if let Request::Send(text) = ask {
-                self.back(vec![text], end.why_unsent());
+                self.return_unsent(vec![text], end.why_unsent());
             }
             return;
         }
         match ask {
             Request::Send(_) | Request::Change(..) | Request::Accounts(_)
-                if !matches!(self.run, Run::Live(_)) =>
+                if !matches!(self.run, DriverPhase::Live(_)) =>
             {
                 self.held.push(ask);
             }
@@ -192,7 +192,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             Request::Rewind(turn) => self.rewind(turn),
             Request::Model(named) => self.model(named),
             Request::Accounts(gone) => {
-                if let Run::Live(live) = &mut self.run {
+                if let DriverPhase::Live(live) = &mut self.run {
                     live.window.accounts(gone);
                 }
             }
@@ -202,25 +202,25 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     fn message(&mut self, text: String) {
-        let Run::Live(live) = &mut self.run else {
+        let DriverPhase::Live(live) = &mut self.run else {
             return;
         };
         if live.window.rewinding(ROOT) {
-            self.back(vec![text], Some(REWINDING));
+            self.return_unsent(vec![text], Some(REWINDING));
         } else {
             live.window.post(ROOT, text);
         }
     }
 
     fn change(&mut self, request: FolderRequestId, change: FolderChange) {
-        if let Run::Live(live) = &mut self.run {
+        if let DriverPhase::Live(live) = &mut self.run {
             self.requests.push_back((request, change.clone()));
             live.window.folder(ROOT, change.into());
         }
     }
 
     fn recall(&mut self) {
-        if let Run::Live(live) = &mut self.run {
+        if let DriverPhase::Live(live) = &mut self.run {
             live.window.recall(ROOT);
         }
         self.take_back();
@@ -228,7 +228,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     /// A Stop for a job that is over does nothing.
     fn stop(&mut self, job: JobId) {
-        let Run::Live(live) = &mut self.run else {
+        let DriverPhase::Live(live) = &mut self.run else {
             return;
         };
         if live.window.log().job(ROOT) == Some(job.into()) {
@@ -238,20 +238,20 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     fn rewind(&mut self, turn: u64) {
         let refused = match &mut self.run {
-            Run::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
-            Run::Live(live) if !live.window.log().at_rest(ROOT) => WORKING,
-            Run::Live(live) => {
+            DriverPhase::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
+            DriverPhase::Live(live) if !live.window.log().at_rest(ROOT) => WORKING,
+            DriverPhase::Live(live) => {
                 return live.window.rewrite(ROOT, ContextRewrite::Rewind(turn));
             }
             _ => STARTING,
         };
-        self.back(Vec::new(), Some(refused));
+        self.return_unsent(Vec::new(), Some(refused));
     }
 
-    fn model(&mut self, named: Named) {
+    fn model(&mut self, named: PickByName) {
         match &mut self.run {
-            Run::Live(live) => live.window.model(ROOT, named),
-            _ => self.back(Vec::new(), Some(UNREADY)),
+            DriverPhase::Live(live) => live.window.model(ROOT, named),
+            _ => self.return_unsent(Vec::new(), Some(UNREADY)),
         }
     }
 
@@ -261,38 +261,41 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let texts = (self.held.extract_if(.., said))
             .filter_map(Request::into_words)
             .collect();
-        self.back(texts, None);
+        self.return_unsent(texts, None);
     }
 
     /// Open the window, once there is one.
     fn greeted(&mut self) {
-        let opening = match mem::replace(&mut self.run, Run::Ended) {
-            Run::Starting(opening) => opening,
+        let opening = match mem::replace(&mut self.run, DriverPhase::Ended) {
+            DriverPhase::Starting(opening) => opening,
             other => return self.run = other,
         };
         match opening.poll() {
-            Err(opening) => self.run = Run::Starting(opening),
+            Err(opening) => self.run = DriverPhase::Starting(opening),
             Ok(Ok(window)) => {
-                let picture = Picture::new(ROOT);
-                self.run = Run::Drawing(Box::new(Live { window, picture }), Vec::new());
+                let picture = PageView::new(ROOT);
+                self.run =
+                    DriverPhase::Drawing(Box::new(OpenWindow { window, picture }), Vec::new());
             }
             // Its program went without a word.
             Ok(Err(why)) if why.kind() == io::ErrorKind::UnexpectedEof => {
-                self.unbegun(KILLED.into());
+                self.fail_to_start(KILLED.into());
             }
-            Ok(Err(why)) => self.unbegun(why.to_string()),
+            Ok(Err(why)) => self.fail_to_start(why.to_string()),
         }
     }
 
-    fn unbegun(&mut self, why: String) {
+    fn fail_to_start(&mut self, why: String) {
         self.fail(why);
         self.leave(true);
     }
 
     /// Say what there is now, and then what was asked meanwhile.
     fn caught_up(&mut self) {
-        let (mut live, folders) = match mem::replace(&mut self.run, Run::Ended) {
-            Run::Drawing(live, folders) if self.ending.is_none() && live.window.caught_up() => {
+        let (mut live, folders) = match mem::replace(&mut self.run, DriverPhase::Ended) {
+            DriverPhase::Drawing(live, folders)
+                if self.ending.is_none() && live.window.caught_up() =>
+            {
                 (live, folders)
             }
             other => return self.run = other,
@@ -313,7 +316,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             said.into_iter().chain(job).collect(),
             uncertified("The conversation's record"),
         ));
-        self.run = Run::Live(live);
+        self.run = DriverPhase::Live(live);
         // An account that is gone is not to have the first words.
         self.held
             .sort_by_key(|ask| !matches!(ask, Request::Accounts(_)));
@@ -400,7 +403,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         if (incoming > 0 || cut)
             && !self.more
             && self.behind.is_empty()
-            && let Run::Live(live) = &mut self.run
+            && let DriverPhase::Live(live) = &mut self.run
         {
             let updates = live.picture.live_updates(&live.window);
             self.events.extend(updates);
@@ -412,17 +415,19 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let Some(live) = self.run.window() else {
             return;
         };
-        let gone = |live: &Live| {
+        let gone = |live: &OpenWindow| {
             (live.window.live_state(ROOT)).is_some_and(|state| state.vitals.gone.is_some())
         };
         match event {
             WindowEvent::Born(agent) => live.picture.born(agent),
             WindowEvent::Slice(commit) => self.slice(&commit),
-            WindowEvent::Back { texts, lost, .. } => self.back(texts, lost.then_some(UNREAD)),
+            WindowEvent::Back { texts, lost, .. } => {
+                self.return_unsent(texts, lost.then_some(UNREAD));
+            }
             WindowEvent::Declined { why, back, .. } => {
                 let finished = back.is_some() && !live.window.lives(ROOT);
                 let why = if finished { FINISHED } else { &why };
-                self.back(back.into_iter().collect(), Some(why));
+                self.return_unsent(back.into_iter().collect(), Some(why));
             }
             // Of the end, with which it is not over yet.
             WindowEvent::Trouble(message) if gone(live) => {
@@ -457,8 +462,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     fn slice(&mut self, commit: &Commit) {
         let live = match &mut self.run {
-            Run::Live(live) => live,
-            Run::Drawing(live, folders) => {
+            DriverPhase::Live(live) => live,
+            DriverPhase::Drawing(live, folders) => {
                 self.events.extend(live.picture.slice(commit, false));
                 for row in commit.records() {
                     if let Record::Control(Control::Briefed(brief)) = row.value() {
@@ -467,7 +472,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 }
                 return;
             }
-            Run::Starting(_) | Run::Ended => return,
+            DriverPhase::Starting(_) | DriverPhase::Ended => return,
         };
         let asked = live.window.asked(commit);
         let changing = (live.window.log()).waits(ROOT, |verb| matches!(verb, Verb::Folder(_)));
@@ -551,16 +556,16 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         match self.run.window() {
             Some(_) if how == End::Left => {}
             Some(live) => live.window.quit(),
-            None => self.run = Run::Ended,
+            None => self.run = DriverPhase::Ended,
         }
     }
 
     /// Drop a window that is left, once whatever it sent is taken or has come back.
     fn drop_left(&mut self) {
-        let settled = |live: &mut Live| live.window.unsettled().is_empty();
+        let settled = |live: &mut OpenWindow| live.window.unsettled().is_empty();
         let incoming = !self.more && self.behind.is_empty();
         if self.ending == Some(End::Left) && incoming && self.run.window().is_some_and(settled) {
-            self.run = Run::Ended;
+            self.run = DriverPhase::Ended;
         }
     }
 
@@ -568,9 +573,11 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     /// conversation is opened again. If it was not `heard_out`, the agent may have read any of it.
     /// What was taken back and never certified goes last, so that it stands first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {
-        let (mut unread, mut unsure) = match mem::replace(&mut self.run, Run::Ended) {
-            Run::Drawing(live, _) | Run::Live(live) => live.window.into_unlogged(ROOT),
-            Run::Starting(_) | Run::Ended => Default::default(),
+        let (mut unread, mut unsure) = match mem::replace(&mut self.run, DriverPhase::Ended) {
+            DriverPhase::Drawing(live, _) | DriverPhase::Live(live) => {
+                live.window.into_unlogged(ROOT)
+            }
+            DriverPhase::Starting(_) | DriverPhase::Ended => Default::default(),
         };
         unread.extend(
             mem::take(&mut self.held)
@@ -580,9 +587,9 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         if !heard_out {
             unsure.append(&mut unread);
         }
-        self.back(unread, None);
+        self.return_unsent(unread, None);
         let why = (!unsure.is_empty()).then_some(UNSURE);
-        self.back(unsure, why);
+        self.return_unsent(unsure, why);
         self.show_queue();
         self.flush();
     }

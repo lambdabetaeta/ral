@@ -2,7 +2,7 @@
 
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{Account, AccountList};
-use exarch::account_store::Unread;
+use exarch::account_store::StoreErrors;
 use exarch::provider::accounts;
 use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity;
@@ -13,7 +13,7 @@ use std::sync::Mutex;
 pub(crate) fn list(
     store: &Mutex<CredentialStore>,
     desktop: &'static DesktopApp,
-    unread: Unread,
+    unread: StoreErrors,
 ) -> AccountList {
     let mut entries = accounts::entries(&store.lock_ignore_poison());
     // The signed-in accounts first; the sort is stable.

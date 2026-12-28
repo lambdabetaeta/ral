@@ -115,7 +115,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
         panic!("expected clear")
     };
     assert!(
-        matches!(offered.front(), Some(Unit::Command(id, Command::ContextRewrite(ContextRewrite::Clear))) if *id == clear)
+        matches!(offered.front(), Some(OfferedItem::Command(id, Command::ContextRewrite(ContextRewrite::Clear))) if *id == clear)
     );
     let generation = offered
         .take_by(|owner, post| owner.clear(post, &mut log))
@@ -178,7 +178,13 @@ fn unread_surfaces_are_bounded_but_never_an_ending() {
     let posts: Vec<_> = (0..depth(&root, Source::Surface))
         .map(|_| take(&mut root).0)
         .collect();
-    let [_, (notice, None), (_, Some(Extra::Done(ended))), (long, _)] = &posts[..] else {
+    let [
+        _,
+        (notice, None),
+        (_, Some(PostDetail::Done(ended))),
+        (long, _),
+    ] = &posts[..]
+    else {
         panic!(
             "the delivery, the notice and two endings, not {}",
             posts.len()

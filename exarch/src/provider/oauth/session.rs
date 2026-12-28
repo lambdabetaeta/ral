@@ -37,7 +37,7 @@ static EXECUTOR: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("build OAuth runtime")
 });
 static GATE: AsyncMutex<()> = AsyncMutex::const_new(());
-type Registry = BTreeMap<(PathBuf, AccountId), Arc<Owned>>;
+type Registry = BTreeMap<(PathBuf, AccountId), Arc<SharedSession>>;
 // Ambiguous and unsaved outcomes outlive their last consumer.
 static HANDLES: Mutex<Registry> = Mutex::new(BTreeMap::new());
 type Completion = watch::Receiver<Option<Result<(), PrepareError>>>;
@@ -63,7 +63,7 @@ impl PrepareError {
     }
 }
 
-struct Owned {
+struct SharedSession {
     store: OwnDir,
     id: AccountId,
     state: Mutex<State>,
@@ -77,7 +77,7 @@ struct State {
 /// A credential in service; its token is the one to present.
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-enum Live {
+enum TokenState {
     Ready(OAuthToken),
     Uncertain(OAuthToken),
     Unsaved {
@@ -86,7 +86,7 @@ enum Live {
     },
 }
 
-impl Live {
+impl TokenState {
     fn token(&self) -> &OAuthToken {
         match self {
             Self::Ready(token) | Self::Uncertain(token) => token,
@@ -98,12 +98,12 @@ impl Live {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum CredentialState {
-    Live(Live),
+    Live(TokenState),
     Retired(OAuthToken),
 }
 
-impl From<Live> for CredentialState {
-    fn from(live: Live) -> Self {
+impl From<TokenState> for CredentialState {
+    fn from(live: TokenState) -> Self {
         Self::Live(live)
     }
 }
@@ -117,22 +117,24 @@ impl CredentialState {
     }
 
     /// Never `Retired`: a stored account is live again.
-    fn reconcile(&self, disk: &OAuthToken) -> Live {
+    fn reconcile(&self, disk: &OAuthToken) -> TokenState {
         match self {
-            Self::Live(live @ Live::Unsaved { predecessor, .. }) if predecessor == disk => {
+            Self::Live(live @ TokenState::Unsaved { predecessor, .. }) if predecessor == disk => {
                 live.clone()
             }
-            Self::Live(live @ (Live::Ready(token) | Live::Uncertain(token))) if token == disk => {
+            Self::Live(live @ (TokenState::Ready(token) | TokenState::Uncertain(token)))
+                if token == disk =>
+            {
                 live.clone()
             }
-            Self::Live(_) | Self::Retired(_) => Live::Ready(disk.clone()),
+            Self::Live(_) | Self::Retired(_) => TokenState::Ready(disk.clone()),
         }
     }
 }
 
 /// One service-qualified account; snapshots never wait for network or disk.
 #[derive(Clone)]
-pub struct CredentialHandle(Arc<Owned>);
+pub struct CredentialHandle(Arc<SharedSession>);
 
 impl std::fmt::Debug for CredentialHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -253,12 +255,12 @@ impl CredentialHandle {
         self.failure(store_cause(operation, error.into()))
     }
 
-    fn set(&self, live: Live) {
+    fn set(&self, live: TokenState) {
         self.0.state.lock_ignore_poison().credential = live.into();
     }
 
     /// Adopt the stored token unless this owner already tracks it.
-    fn reconcile(&self, disk: &OAuthToken) -> Live {
+    fn reconcile(&self, disk: &OAuthToken) -> TokenState {
         let mut state = self.0.state.lock_ignore_poison();
         let live = state.credential.reconcile(disk);
         state.credential = live.clone().into();
@@ -270,7 +272,7 @@ impl CredentialHandle {
     /// undo a commit made since.
     fn is_settled(&self) -> bool {
         let token = match &self.0.state.lock_ignore_poison().credential {
-            CredentialState::Live(Live::Ready(token)) if !token.is_stale() => token.clone(),
+            CredentialState::Live(TokenState::Ready(token)) if !token.is_stale() => token.clone(),
             _ => return false,
         };
         read_at(&self.0.store).is_ok_and(|(_, tokens)| tokens.contains(&token))
@@ -302,10 +304,10 @@ impl CredentialHandle {
             return Err(self.failure(CredentialCause::Removed).into());
         };
         let current = match self.reconcile(&tokens[index]) {
-            Live::Uncertain(_) => {
+            TokenState::Uncertain(_) => {
                 return Err(self.failure(CredentialCause::UnresolvedRotation).into());
             }
-            Live::Unsaved { successor, .. } => {
+            TokenState::Unsaved { successor, .. } => {
                 tokens[index] = successor.clone();
                 write_all_at(&lease.store, host.as_deref(), &tokens).map_err(|error| {
                     self.store_failure(CredentialStoreOperation::PersistSuccessor, &error)
@@ -313,7 +315,7 @@ impl CredentialHandle {
                 lease.publish(&successor);
                 successor
             }
-            Live::Ready(token) => token,
+            TokenState::Ready(token) => token,
         };
         if !current.is_stale() {
             return Ok(());
@@ -323,7 +325,7 @@ impl CredentialHandle {
         }
         admit(Submission::Errand).map_err(PrepareError::Unavailable)?;
         let fresh = self.submit(current.clone(), exchange).await?;
-        self.set(Live::Unsaved {
+        self.set(TokenState::Unsaved {
             predecessor: current,
             successor: fresh.clone(),
         });
@@ -347,7 +349,7 @@ impl CredentialHandle {
         Fut: Future<Output = Result<OAuthToken, RefreshError>>,
     {
         // `Uncertain` while in flight, so a panic cannot leave a replayable token.
-        self.set(Live::Uncertain(current.clone()));
+        self.set(TokenState::Uncertain(current.clone()));
         let failure = match timeout(EXCHANGE_BUDGET, exchange(current.clone())).await {
             Ok(Ok(fresh)) => return Ok(fresh),
             Ok(Err(error)) => error,
@@ -356,11 +358,11 @@ impl CredentialHandle {
         let (outcome, cause) = match failure {
             RefreshError::Ambiguous(cause) => (RefreshOutcome::Ambiguous, cause),
             RefreshError::NotSubmitted(cause) => {
-                self.set(Live::Ready(current));
+                self.set(TokenState::Ready(current));
                 (RefreshOutcome::NotSubmitted, cause)
             }
             RefreshError::Rejected(cause) => {
-                self.set(Live::Ready(current));
+                self.set(TokenState::Ready(current));
                 (RefreshOutcome::Rejected, cause)
             }
         };
@@ -382,11 +384,11 @@ impl StoreLease {
             .lock_ignore_poison()
             .entry(key.clone())
             .or_insert_with(|| {
-                Arc::new(Owned {
+                Arc::new(SharedSession {
                     store: self.store.clone(),
                     id: key.1,
                     state: Mutex::new(State {
-                        credential: Live::Ready(token.clone()).into(),
+                        credential: TokenState::Ready(token.clone()).into(),
                         pending: None,
                     }),
                 })
@@ -409,7 +411,7 @@ impl StoreLease {
 
     fn publish(&self, token: &OAuthToken) -> CredentialHandle {
         let handle = self.attach(token);
-        handle.set(Live::Ready(token.clone()));
+        handle.set(TokenState::Ready(token.clone()));
         handle
     }
 

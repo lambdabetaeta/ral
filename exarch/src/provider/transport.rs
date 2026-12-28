@@ -70,7 +70,7 @@ impl Pool {
 mod loopback {
     use super::*;
     use crate::provider::identity::Meter;
-    use crate::provider::{Account, Backend, Billing, Provider, Selected};
+    use crate::provider::{Account, Backend, Billing, ModelSelection, Provider};
     use std::time::Duration;
 
     impl Pool {
@@ -81,11 +81,11 @@ mod loopback {
             key: &str,
             model: &str,
         ) -> Provider {
-            let selected = Selected {
+            let selected = ModelSelection {
                 label: account.service.name.as_str().into(),
                 service: account.service.name.as_str().into(),
                 account: account.id.as_str().into(),
-                ..Selected::for_test(model)
+                ..ModelSelection::for_test(model)
             };
             account.save(key.into());
             let mut account = account.clone();

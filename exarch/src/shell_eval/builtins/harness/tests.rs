@@ -2,7 +2,7 @@ use crate::agent::testkit::{
     close_exchange, observe, ral_call, schedules, scripted, set_provider, single_input,
 };
 use crate::agent::{Agent, roster};
-use crate::bus::{Extra, FleetBus, FollowUp};
+use crate::bus::{FleetBus, FollowUp, PostDetail};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Post, Sender, Status};
 use ral_core::data::FOValue;
@@ -36,7 +36,7 @@ fn assert_shows(text: &str, parts: &[&str]) {
     }
 }
 
-fn take_input(session: &mut Agent) -> Option<(Post, Option<Extra>)> {
+fn take_input(session: &mut Agent) -> Option<(Post, Option<PostDetail>)> {
     let mut offered = session.mailbox.drain();
     offered.front()?;
     let (_, unit) = offered.take(FollowUp::Nothing, vec![], None).unwrap()?;
@@ -60,7 +60,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
             sender: Sender::Report { .. },
             ..
         },
-        Some(Extra::Ended {
+        Some(PostDetail::Ended {
             outcome,
             name: from,
             ..
@@ -402,7 +402,7 @@ mod typed_boundaries {
             found: ActualValue::Int(7),
         })
         .payload("remove");
-        let error = error(builtin_family::<Schedules>(
+        let error = error(builtin_family::<SchedulesRequest>(
             &[word],
             &Mooring::adrift(),
             &mut shell,

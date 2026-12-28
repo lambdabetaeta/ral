@@ -2,7 +2,7 @@
 //! out of `--prompt`/`--file`.  The system prompt is built by
 //! `prompt::assemble`.
 
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::headless::OutputFormat;
 use crate::place;
 use crate::prompt::EditScheme;
@@ -133,11 +133,11 @@ pub struct ModelFlags {
     #[arg(
         long,
         value_name = "TAGS",
-        value_parser = crate::provider::Via::parse,
+        value_parser = crate::provider::UpstreamList::parse,
         requires = "model",
         help_heading = MODEL
     )]
-    pub via: Option<crate::provider::Via>,
+    pub via: Option<crate::provider::UpstreamList>,
     /// A model that agents may start others on: NAME=MODEL.
     ///
     /// Repeat it for more roles. An agent started on `role 'NAME'` runs on MODEL, with this
@@ -168,7 +168,7 @@ pub struct ModelFlags {
         conflicts_with = "chat",
         help_heading = MODEL
     )]
-    pub role_via: Vec<(String, crate::provider::Via)>,
+    pub role_via: Vec<(String, crate::provider::UpstreamList)>,
 }
 
 /// The flags of every run, whether a window or none begins it.
@@ -266,7 +266,7 @@ pub struct Launch {
     /// `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in `config.ral`, or else 7 days.
     /// Work, a waiting message, a booked wakeup or a background command is something to do.
     #[arg(long, value_name = "DURATION", help_heading = BACK)]
-    pub exarchate_idle: Option<Idle>,
+    pub exarchate_idle: Option<IdleLimit>,
 
     /// Read the opening prompt from a file, with a window or without.
     #[arg(long, help_heading = ALONE)]
@@ -300,7 +300,7 @@ pub struct Launch {
     ///
     /// `5m`, `48h`, `7d` or `never`; by default `agent-idle` in `config.ral`, or else 5 hours.
     #[arg(long, value_name = "DURATION", help_heading = OTHER)]
-    pub agent_idle: Option<Idle>,
+    pub agent_idle: Option<IdleLimit>,
 
     /// Also offer the `thinking` relay — an experiment, so kept off `--help`.
     #[arg(long = "thinking-tool", hide = true, conflicts_with = "chat")]
@@ -535,7 +535,7 @@ mod tests {
     }
 
     use super::{Cli, Command};
-    use crate::bus::Idle;
+    use crate::bus::IdleLimit;
     use crate::provider::identity::Login;
     use clap::{CommandFactory, Parser};
     use std::ffi::OsString;
@@ -548,12 +548,12 @@ mod tests {
 
     #[test]
     fn an_idle_is_a_positive_duration_with_a_unit_or_never() {
-        let secs = |text| Idle::After(Duration::from_secs(text));
+        let secs = |text| IdleLimit::After(Duration::from_secs(text));
         let given = [
             ("45s", secs(45)),
             ("48h", secs(172_800)),
             ("7d", secs(604_800)),
-            ("never", Idle::Never),
+            ("never", IdleLimit::Never),
         ];
         for (text, idle) in given {
             let cli = parse(&["--agent-idle", text, "--exarchate-idle", text]).unwrap();

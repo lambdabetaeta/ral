@@ -29,8 +29,8 @@ fn span((from, to): (u64, u64)) -> Span {
     Span::new(from, to).expect("first turn first")
 }
 
-fn stretches(list: &[((u64, u64), &str)]) -> Vec<Stretch> {
-    let stretch = |&(ends, text): &((u64, u64), &str)| Stretch {
+fn stretches(list: &[((u64, u64), &str)]) -> Vec<RecordedGist> {
+    let stretch = |&(ends, text): &((u64, u64), &str)| RecordedGist {
         span: span(ends),
         text: text.to_string(),
         by: Author::Agent,
@@ -274,7 +274,7 @@ fn run(seed: u64) {
                 let given = tree.newest().expect("opened above").id;
                 let writing = rng.bool().then_some(given);
                 let count = if rng.bool() { 1 } else { rng.usize(2..=6) };
-                let mut list: Vec<Stretch> = (0..count)
+                let mut list: Vec<RecordedGist> = (0..count)
                     .filter_map(|i| {
                         let wrong = (rng.u64(..last + 3), rng.u64(..last + 3));
                         let ends = if rng.u8(..12) == 0 {
@@ -282,7 +282,7 @@ fn run(seed: u64) {
                         } else {
                             aligned(&tree, &mut rng)
                         };
-                        ends.map(|ends| Stretch {
+                        ends.map(|ends| RecordedGist {
                             span: span(ends),
                             text: format!("{step}.{i}"),
                             by: Author::Copied,
@@ -290,7 +290,7 @@ fn run(seed: u64) {
                     })
                     .collect();
                 let ends: Vec<_> = list.iter().map(|s| (s.span.from(), s.span.to())).collect();
-                let outcome = |list: &[Stretch]| tree.gisted(list, given, writing, None);
+                let outcome = |list: &[RecordedGist]| tree.gisted(list, given, writing, None);
                 let taken = outcome(&list);
                 rng.shuffle(&mut list);
                 match (&taken, &outcome(&list)) {
@@ -446,7 +446,7 @@ fn a_wide_stretch_is_told_how_to_divide() {
 fn a_hundred_thousand_gists_lie_one_in_another() {
     const DEEP: u64 = 100_000;
     let list: Vec<_> = (1..=DEEP)
-        .map(|to| Stretch {
+        .map(|to| RecordedGist {
             span: span((1, to)),
             text: "nest".into(),
             by: Author::Agent,

@@ -2,8 +2,10 @@ use super::*;
 use crate::agent::recover::{Assembled, preflight, reopenable};
 use crate::provider::credential::CredentialStore;
 use crate::provider::{ProviderSource, ProviderStores};
-use crate::record::recover::{Admitted, Outcome, ResumeOptions, ValidatedTree, admit, plan, scan};
-use crate::record::{Schedule, ScheduleOrigin, Selected, Status, Transcript};
+use crate::record::recover::{
+    Outcome, ResumeEvidence, ResumeOptions, ValidatedTree, admit, plan, scan,
+};
+use crate::record::{ModelSelection, Schedule, ScheduleOrigin, Status, Transcript};
 use genai::chat::ChatRole;
 use std::collections::BTreeMap;
 
@@ -17,11 +19,11 @@ pub(super) fn options() -> ResumeOptions {
         headless: false,
         seed: None,
         resume_on_reset: false,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     }
 }
 
-pub(super) fn planned(dir: &OwnDir) -> (ValidatedTree, Admitted, ResumeOptions) {
+pub(super) fn planned(dir: &OwnDir) -> (ValidatedTree, ResumeEvidence, ResumeOptions) {
     let mut tree = scan_run(dir);
     let options = options();
     let admitted = admit(&mut tree, &options, |id, agent| {
@@ -72,7 +74,7 @@ fn recover(
     tag: &str,
     cfg: LaunchConfig,
     tree: ValidatedTree,
-    admitted: Admitted,
+    admitted: ResumeEvidence,
 ) -> (BTreeMap<AgentId, Outcome>, Assembled) {
     let options = options();
     let (prepared, outcomes) = preflight(
@@ -94,11 +96,11 @@ fn recover(
     (outcomes, prepared.assemble(run, recovered.contexts).0)
 }
 
-fn openrouter(model: &str) -> Selected {
-    Selected {
+fn openrouter(model: &str) -> ModelSelection {
+    ModelSelection {
         service: "openrouter".into(),
         account: "openrouter".into(),
-        ..Selected::for_test(model)
+        ..ModelSelection::for_test(model)
     }
 }
 
@@ -111,7 +113,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let helpers = ["grants", "account", "cron"].map(|name| parent.fresh_child_named(name).unwrap());
     let grandchild = helpers[0].fresh_child_named("grandchild").unwrap();
     let kept = parent.fresh_child_named("kept").unwrap();
-    let launched = Selected::for_test("new-model");
+    let launched = ModelSelection::for_test("new-model");
     kept.address().set_model_for_test(launched).unwrap();
     let selected = openrouter("some-model");
     helpers[1].address().set_model_for_test(selected).unwrap();

@@ -28,7 +28,7 @@ fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
 /// The survey stands on its command's take, so a resumed view shows it again.
 #[test]
 fn context_card_records_a_display_commit() {
-    use crate::record::{Control, Display, Record, Span};
+    use crate::record::{Control, Record, Span, ViewEvent};
 
     let mut session = Agent::for_test("system").unwrap();
     close_exchange(&mut session, "one", "answer");
@@ -49,7 +49,7 @@ fn context_card_records_a_display_commit() {
     let survey = commits.iter().find_map(|commit| match commit.values()[..] {
         [
             Record::Control(Control::Taken { posts }),
-            Record::Display(Display::Context { rows }),
+            Record::Display(ViewEvent::Context { rows }),
         ] if posts.iter().eq([&post]) => Some(rows),
         _ => None,
     });

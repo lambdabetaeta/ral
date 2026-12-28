@@ -54,7 +54,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     host.directory().certify(line).unwrap();
     recorder.fail_after(0);
     let text = "late display".into();
-    let failure = recorder.emit(Display::Thinking { text }).unwrap_err();
+    let failure = recorder.emit(ViewEvent::Thinking { text }).unwrap_err();
     for signal in receive_until(
         &host,
         |signal| matches!(signal, Signal::Transient(of, Transient::Died { .. }) if *of == id),

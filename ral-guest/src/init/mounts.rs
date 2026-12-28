@@ -7,8 +7,8 @@ use std::os::fd::OwnedFd;
 use guest_abi::mounts::{Reply, Request};
 use guest_abi::{packet, ports};
 
-use super::fleet::{Engines, accept_backoff, live, thawed};
-use crate::folders::{self, Shared};
+use super::engine_table::{SharedEngineTable, accept_backoff, live, thawed};
+use crate::folders::{self, MountedFolders};
 use crate::{maintenance, reap, vsock};
 
 /// Bound before the control dial, so the host can dial it as soon as the machine is up.
@@ -22,8 +22,8 @@ pub(super) fn listen() -> Result<OwnedFd, String> {
 }
 
 /// Returns once the guest must power off.
-pub(super) fn serve(listener: &OwnedFd, engines: &Engines) {
-    let mut shared = Shared::new();
+pub(super) fn serve(listener: &OwnedFd, engines: &SharedEngineTable) {
+    let mut shared = MountedFolders::new();
     loop {
         match vsock::accept_from_host(listener) {
             Ok(None) => {
@@ -52,7 +52,11 @@ pub(super) fn serve(listener: &OwnedFd, engines: &Engines) {
 }
 
 /// Serves one connection until the host hangs up; `Err` once a reply was `InDoubt`.
-fn converse(mut connection: File, shared: &mut Shared, engines: &Engines) -> Result<(), String> {
+fn converse(
+    mut connection: File,
+    shared: &mut MountedFolders,
+    engines: &SharedEngineTable,
+) -> Result<(), String> {
     loop {
         let frame = match packet::read_frame(&mut connection) {
             Ok(frame) => frame,
@@ -82,7 +86,7 @@ fn converse(mut connection: File, shared: &mut Shared, engines: &Engines) -> Res
     }
 }
 
-fn answer(request: &Request, shared: &mut Shared, engines: &Engines) -> Reply {
+fn answer(request: &Request, shared: &mut MountedFolders, engines: &SharedEngineTable) -> Reply {
     let (outcome, done) = match request {
         Request::Mount {
             tag,

@@ -4,7 +4,7 @@
 
 use crate::agent_directory::{ContextRead, ContextRewrite};
 use crate::card::Card;
-use crate::provider::Named;
+use crate::provider::PickByName;
 use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -49,7 +49,7 @@ pub(crate) enum SentAction {
     Post(String),
     ContextRead(ContextRead),
     ContextRewrite(ContextRewrite),
-    Model(Named),
+    Model(PickByName),
     Folder(FolderChange),
     Recall,
     Stop(JobId),

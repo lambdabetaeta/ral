@@ -3,14 +3,14 @@
 
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::{AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
+use super::{AgentAddress, AgentIdentity, AgentMailbox, PostDetail, Refused};
 use crate::app::now_unix_ms;
-use crate::bus::{AgentLog, Name};
+use crate::bus::{AgentLog, NameReservation};
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, BeforeLine, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl,
-    LocalRow, NonEmpty, PostId, Refusal, SideRow, Started, Status, Unavailable, message_text,
+    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
+    NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status, Unavailable, message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -57,10 +57,10 @@ impl Guard<'_> {
         &self,
         who: &Arc<AgentIdentity>,
         status: Status<FOValue>,
-    ) -> Result<(String, Extra), Unavailable> {
+    ) -> Result<(String, PostDetail), Unavailable> {
         let elapsed = self.view(who)?.elapsed();
         let text = notice(&who.name, &status, elapsed);
-        let extra = Extra::Ended {
+        let extra = PostDetail::Ended {
             name: Arc::clone(&who.name),
             outcome: status,
             elapsed,
@@ -121,7 +121,7 @@ impl Guard<'_> {
     fn write_epoch(
         &mut self,
         owner: &AgentAddress,
-        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&PreState<'_>) -> Result<Decision, Refusal>,
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
@@ -185,7 +185,7 @@ impl AgentMailbox {
     /// Return the child's mailbox and its slice of the line.
     pub(crate) fn birth(
         &self,
-        (name, child): (Name, Arc<AgentIdentity>),
+        (name, child): (NameReservation, Arc<AgentIdentity>),
         started: Started,
         kind: BirthKind,
         system: String,

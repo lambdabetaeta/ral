@@ -3,8 +3,8 @@
 use super::*;
 use crate::agent::testkit::{close_exchange, human_child, scripted, set_provider};
 use crate::agent::{Agent, Prompt};
-use crate::enquiry::{Context, Gists, Grep, GrepScope};
-use crate::record::{Entry, Found, Hit, NodeKind, Span, Stretch, TranscriptTurn};
+use crate::enquiry::{ContextRequest, Gists, Grep, GrepScope};
+use crate::record::{Entry, GrepHits, Hit, NodeKind, RecordedGist, Span, TranscriptTurn};
 use genai::chat::{ChatMessage, ContentPart};
 use regex::Regex;
 
@@ -13,13 +13,13 @@ fn span(from: u64, to: u64) -> Span {
 }
 
 fn gist(list: &[(u64, u64, &str)]) -> Request {
-    let list = list.iter().map(|&(from, to, text)| Stretch {
+    let list = list.iter().map(|&(from, to, text)| RecordedGist {
         span: span(from, to),
         text: text.into(),
         by: crate::record::Author::Agent,
     });
     let list = NonEmpty::collect(list).expect("a list of gists");
-    Request::Context(Context::Gist(Gists(list)))
+    Request::Context(ContextRequest::Gist(Gists(list)))
 }
 
 fn entries(answer: Result<FOValue, Error>) -> Vec<Entry> {
@@ -51,7 +51,7 @@ fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
             .log
             .append_user("work".into(), Voice::Human)
             .expect("the turn being written");
-        let list = Request::Context(Context::List);
+        let list = Request::Context(ContextRequest::List);
         let before = entries(enquiries.ask(list));
         let dir = enquiries.fleet.launch.run_dir().clone();
         let log = dir.read(crate::record::RECORD).unwrap();
@@ -80,12 +80,12 @@ fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
         let line = one_appended_line(&dir, &log);
         assert!(matches!(
             line.as_slice(),
-            [Record::Display(Display::HarnessCall {
+            [Record::Display(ViewEvent::HarnessCall {
                 outcome: Err(_),
                 ..
             })]
         ));
-        let list = Request::Context(Context::List);
+        let list = Request::Context(ContextRequest::List);
         assert_eq!(entries(enquiries.ask(list)), before);
         let audit = enquiries.audit().expect("the list was given");
         assert!(
@@ -103,12 +103,14 @@ fn open_goes_one_level_at_a_time_and_read_gives_the_turns_as_they_were() {
         let list = [(1, 24, "all"), (1, 12, "first"), (13, 24, "second")];
         enquiries.ask(gist(&list)).expect("a gist");
         let open = |enquiries: &mut Dispatch<'_>, from, to| {
-            let of = Request::Context(Context::Open(span(from, to)));
+            let of = Request::Context(ContextRequest::Open(span(from, to)));
             drawn(&entries(enquiries.ask(of)))
         };
         let waits = NodeKind::Waits;
         assert_eq!(
-            drawn(&entries(enquiries.ask(Request::Context(Context::List)))),
+            drawn(&entries(
+                enquiries.ask(Request::Context(ContextRequest::List))
+            )),
             [(1, 24, waits)]
         );
         assert_eq!(open(enquiries, 1, 24), [(1, 12, waits), (13, 24, waits)]);
@@ -118,14 +120,15 @@ fn open_goes_one_level_at_a_time_and_read_gives_the_turns_as_they_were() {
             turns[..2],
             [(1, 1, NodeKind::Person), (2, 2, NodeKind::Own)]
         );
-        let none = Request::Context(Context::Open(span(3, 4)));
+        let none = Request::Context(ContextRequest::Open(span(3, 4)));
         assert_eq!(
             enquiries.ask(none).unwrap_err().describe(),
             "exarch: context: there is no gist over turns 3–4"
         );
 
-        let read =
-            |enquiries: &mut Dispatch<'_>, of| enquiries.ask(Request::Context(Context::Read(of)));
+        let read = |enquiries: &mut Dispatch<'_>, of| {
+            enquiries.ask(Request::Context(ContextRequest::Read(of)))
+        };
         let before = read(enquiries, span(1, 2)).expect("a read");
         let turns: Vec<TranscriptTurn> = Vec::decode(&before).expect("turns");
         assert_eq!(turns.len(), 2);
@@ -150,11 +153,11 @@ fn grep_finds_a_word_in_text_program_result_and_gist_newest_first() {
     enquiries
         .ask(gist(&[(1, 3, "zyzzy all"), (1, 2, "zyzzy first")]))
         .expect("a gist");
-    let grep = Request::Context(Context::Grep(Grep {
+    let grep = Request::Context(ContextRequest::Grep(Grep {
         pattern: Regex::new("zyz+y").unwrap(),
         scope: GrepScope::All,
     }));
-    let found = Found::decode(&enquiries.ask(grep).expect("a search")).expect("hits");
+    let found = GrepHits::decode(&enquiries.ask(grep).expect("a search")).expect("hits");
     let at = |hit: &Hit| (hit.span, hit.kind, hit.under);
     let mut hits: Vec<_> = found.hits.iter().map(at).collect();
     // The program and its result are two lines of one turn.

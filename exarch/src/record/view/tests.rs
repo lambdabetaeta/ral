@@ -20,17 +20,17 @@ fn delta(memo: &mut Blocks, seq: u64, record: impl Into<Record>) -> Delta {
     step(memo, seq, record).0
 }
 
-fn call(intent: &str) -> Display {
-    Display::ToolCall {
+fn call(intent: &str) -> ViewEvent {
+    ViewEvent::ToolCall {
         tool: "ral".into(),
         cmd: "read 'x'".into(),
         summary: Some(intent.into()),
     }
 }
 
-fn observation(what: Observed) -> Display {
+fn observation(what: Observed) -> ViewEvent {
     use ral_core::data::datum::Datum as _;
-    Display::Observation {
+    ViewEvent::Observation {
         value: ral_core::shell::runtime::Observation::instant(
             ral_core::test_helper::site(),
             "/work".into(),
@@ -42,12 +42,12 @@ fn observation(what: Observed) -> Display {
     }
 }
 
-fn read(path: &str) -> Display {
+fn read(path: &str) -> ViewEvent {
     observation(Observed::Read(Read { path: path.into() }))
 }
 
-fn verdict(call: BlockId) -> Display {
-    Display::Verdict {
+fn verdict(call: BlockId) -> ViewEvent {
+    ViewEvent::Verdict {
         call,
         verdict: Verdict::of("a\nb\n", false),
     }
@@ -153,7 +153,7 @@ fn a_rewind_cuts_inside_a_burst() {
     let _ = step(
         &mut memo,
         1,
-        Display::Thinking {
+        ViewEvent::Thinking {
             text: "plan\n".into(),
         },
     );
@@ -253,7 +253,7 @@ fn only_a_clear_drops_blocks() {
 /// changes.
 #[test]
 fn an_effect_joins_its_call_across_a_run_of_changes() {
-    let change = |path: &str| Display::Change {
+    let change = |path: &str| ViewEvent::Change {
         change: crate::card::Change {
             path: path.into(),
             outcome: ral_core::shell::runtime::WriteOutcome::Committed,
@@ -339,7 +339,7 @@ fn an_effect_after_a_bare_call_stands_alone() {
     let _ = step(
         &mut memo,
         2,
-        Display::ToolCall {
+        ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: crate::record::INVALID_INPUT.into(),
             summary: None,
@@ -359,7 +359,7 @@ fn a_failure_stands_until_a_record_grows_the_view_again() {
     let _ = step(&mut memo, 2, Forensic::Error { text: "e".into() });
     let _ = step(&mut memo, 3, verdict(BlockId::new(Seq::new(1, 0))));
     assert!(memo.failing(), "a verdict does not change it");
-    let refused = Display::HarnessCall {
+    let refused = ViewEvent::HarnessCall {
         verb: crate::record::EnquiryAction::Stop,
         subject: Some("bob".into()),
         outcome: Err("it is at rest".into()),

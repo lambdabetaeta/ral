@@ -5,7 +5,9 @@ use super::super::emitter::rows_of;
 use super::super::live_agent::LiveAgent;
 use super::super::run::{Guard, State};
 use super::queue::waiting;
-use super::{AgentIdentity, AgentMailbox, Command, Idle, OfferedItems, ReportsTo, Unit};
+use super::{
+    AgentIdentity, AgentMailbox, Command, IdleLimit, OfferedItem, OfferedItems, ReportsTo,
+};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
@@ -37,7 +39,7 @@ pub(crate) enum Next<'a> {
 
 enum Step {
     Ended,
-    Offer(Box<Unit>),
+    Offer(Box<OfferedItem>),
     Fired,
     Settle {
         job: JobId,
@@ -90,7 +92,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         .joins
         .front()
         .copied()
-        .map(Unit::Join)
+        .map(OfferedItem::Join)
         .or_else(|| run.map(|run| live.unit(run)));
     let queued = front.is_some();
     let fired = !live.fired.is_empty();
@@ -132,7 +134,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         (
             None,
             &ReportsTo::Parent {
-                idle: Idle::After(limit),
+                idle: IdleLimit::After(limit),
                 ..
             },
         ) if idle && control.schedules().is_empty() => {
@@ -182,15 +184,15 @@ impl Guard<'_> {
     }
 
     /// Mark `unit` in hand; an input opens an exchange.
-    fn offer(&mut self, me: &AgentIdentity, unit: &Unit) -> Option<Lease> {
+    fn offer(&mut self, me: &AgentIdentity, unit: &OfferedItem) -> Option<Lease> {
         let live = self
             .live_agents
             .get_mut(&me.id)
             .expect("a live owner has live state");
         live.offered_posts.extend(unit.posts());
-        let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
+        let exchange = matches!(unit, OfferedItem::Input { .. }).then(|| Lease::under(&me.home));
         live.begin(exchange.as_ref());
-        live.bars = matches!(unit, Unit::Command(_, Command::Folder(_)));
+        live.bars = matches!(unit, OfferedItem::Command(_, Command::Folder(_)));
         exchange
     }
 }

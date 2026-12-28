@@ -1,5 +1,5 @@
 //! How one deliberation ends: the vocabulary [`Agent::deliberate`] answers
-//! in, and [`attend`](super::attend) and [`nudge`](super::nudge) read.
+//! in, and [`main_loop`](super::main_loop) and [`nudge`](super::nudge) read.
 //!
 //! [`Agent::deliberate`]: super::Agent::deliberate
 

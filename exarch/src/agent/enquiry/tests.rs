@@ -13,9 +13,9 @@ use crate::provider::{
 };
 use crate::record::Status;
 use crate::record::{Cause, Memory, SeedKind, Voice};
-use crate::record::{Display, Line, Record, Transient};
+use crate::record::{Line, Record, Transient, ViewEvent};
 use crate::record::{Post, Sender};
-use crate::schedule::{Asked, parse_duration};
+use crate::schedule::{RequestedTrigger, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
@@ -116,7 +116,7 @@ pub(super) fn spec(prompt: &str, name: &str) -> Spec {
 }
 
 pub(super) fn start(parent: Marshalled, spec: Spec) -> Request {
-    Request::Agents(Agents::Start(Start { spec, parent }))
+    Request::Agents(AgentsRequest::Start(Start { spec, parent }))
 }
 
 pub(super) fn start_req(parent: Marshalled, prompt: &str, name: &str) -> Request {
@@ -124,7 +124,7 @@ pub(super) fn start_req(parent: Marshalled, prompt: &str, name: &str) -> Request
 }
 
 pub(super) fn message_req(to: &str, text: &str) -> Request {
-    Request::Agents(Agents::Message(Message {
+    Request::Agents(AgentsRequest::Message(Message {
         to: to.to_string(),
         text: text.to_string(),
     }))
@@ -138,7 +138,7 @@ pub(super) fn summary_counts(answer: &FOValue) -> (usize, usize) {
 
 pub(super) fn listed(enquiries: &mut Dispatch<'_>) -> Vec<AgentInfo> {
     let rows = enquiries
-        .ask(Request::Agents(Agents::List))
+        .ask(Request::Agents(AgentsRequest::List))
         .expect("`list answers the rows");
     Vec::decode(&rows).expect("`list answers roster rows")
 }
@@ -150,7 +150,7 @@ fn with_spawnable_enquiries<R>(
     with_fleet_enquiries(fuel, |_| {}, f)
 }
 
-fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate::bus::Extra>) {
+fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate::bus::PostDetail>) {
     let root = mailbox.address().who().root().id;
     let run = fleet.log.clone();
     let (done, wait) = std::sync::mpsc::channel();
@@ -185,7 +185,7 @@ fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
                 sender: Sender::Report { .. },
                 ..
             },
-            Some(crate::bus::Extra::Ended { outcome, .. }),
+            Some(crate::bus::PostDetail::Ended { outcome, .. }),
         ) => outcome,
         _ => panic!("expected a helper's report"),
     }
@@ -215,7 +215,8 @@ impl<F: FnOnce(Marshalled) -> R, R> Host for Capture<F, R> {
     fn surface(&mut self, _val: &FOValue) {}
 
     fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
-        let Ok(Request::Agents(Agents::Start(Start { parent, .. }))) = Request::decode(&req) else {
+        let Ok(Request::Agents(AgentsRequest::Start(Start { parent, .. }))) = Request::decode(&req)
+        else {
             panic!("a start request carries its marshalled parent")
         };
         let f = self.f.take().expect("one enquiry per run");
@@ -300,7 +301,9 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
             .unwrap();
         let start = commits(recorder).len();
         let syncs = recorder.sync_count();
-        enquiries.ask(Request::Schedules(Schedules::List)).unwrap();
+        enquiries
+            .ask(Request::Schedules(SchedulesRequest::List))
+            .unwrap();
         let recorder = enquiries.body.log.emitter();
         assert_eq!(commits(recorder).len(), start);
         assert_eq!(recorder.sync_count(), syncs);
@@ -322,15 +325,15 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
             panic!("expected one line for each attempted act");
         };
         assert!(matches!(refusal.values().as_slice(), [
-            Record::Display(Display::HarnessCall { verb, outcome: Err(_), .. }),
+            Record::Display(ViewEvent::HarnessCall { verb, outcome: Err(_), .. }),
         ] if *verb == EnquiryAction::Message));
         assert!(matches!(booking.values().as_slice(), [
             Record::Control(Control::Scheduled { label, .. }),
-            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
+            Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if label == "nightly" && *verb == EnquiryAction::Schedule));
         assert!(matches!(removal.values().as_slice(), [
             Record::Control(Control::Unscheduled { label }),
-            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
+            Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if label == "nightly" && *verb == EnquiryAction::Unschedule));
         recorder.assert_synced_through(removal.number());
 
@@ -345,19 +348,19 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
 }
 
 fn add_req(after: &str, label: &str, prompt: &str) -> Request {
-    Request::Schedules(Schedules::Add(Add {
-        trigger: Asked::After(parse_duration(after).expect("a test duration parses")),
+    Request::Schedules(SchedulesRequest::Add(Add {
+        trigger: RequestedTrigger::After(parse_duration(after).expect("a test duration parses")),
         label: label.to_string(),
         prompt: prompt.to_string(),
     }))
 }
 
 fn remove_req(label: &str) -> Request {
-    Request::Schedules(Schedules::Remove(label.to_string()))
+    Request::Schedules(SchedulesRequest::Remove(label.to_string()))
 }
 
 fn reply_req(value: FOValue) -> Request {
-    Request::Agents(Agents::Reply(value))
+    Request::Agents(AgentsRequest::Reply(value))
 }
 
 mod agents;
@@ -390,7 +393,7 @@ fn schedules_are_listed_oldest_first() {
         enquiries.ask(add_req("2h", "z", "wake")).unwrap();
         enquiries.ask(add_req("2h", "a", "wake")).unwrap();
         let rows = enquiries
-            .ask(Request::Schedules(Schedules::List))
+            .ask(Request::Schedules(SchedulesRequest::List))
             .expect("`list answers the rows");
         let rows: Vec<crate::schedule::ScheduleInfo> = Vec::decode(&rows).expect("schedule rows");
         let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();

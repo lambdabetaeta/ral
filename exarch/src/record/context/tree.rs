@@ -35,21 +35,21 @@ pub(super) struct Tree {
 #[derive(Clone)]
 pub(super) struct Gist {
     /// In the order they were given, at least one. A fold keeps the last.
-    said: Vec<Words>,
+    said: Vec<GistText>,
     bytes: usize,
 }
 
 /// One gist of a list, as recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Stretch {
+pub struct RecordedGist {
     pub span: Span,
     pub text: String,
     pub by: Author,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Words {
+pub(super) struct GistText {
     pub(super) text: String,
     pub(super) by: Author,
     /// The turn they were given in.
@@ -90,12 +90,12 @@ impl Node<'_> {
 
 impl Gist {
     /// The newest words; they wait for a fold if they came after the last.
-    pub(super) fn words(&self) -> &Words {
+    pub(super) fn words(&self) -> &GistText {
         self.said.last().expect("a gist has words")
     }
 
     /// The words that the context shows, if it shows any yet.
-    pub(super) fn showing(&self, folded: u64) -> Option<&Words> {
+    pub(super) fn showing(&self, folded: u64) -> Option<&GistText> {
         self.said.iter().rfind(|words| words.given <= folded)
     }
 }
@@ -256,10 +256,10 @@ impl Tree {
     /// Every fault of the list, each once.
     pub(super) fn gisted<'a>(
         &self,
-        list: impl IntoIterator<Item = &'a Stretch>,
+        list: impl IntoIterator<Item = &'a RecordedGist>,
         given: u64,
         writing: Option<u64>,
-        mut fill: Option<&mut Vec<Stretch>>,
+        mut fill: Option<&mut Vec<RecordedGist>>,
     ) -> Result<Self, Vec<GistFault>> {
         let mut list: Vec<_> = list.into_iter().collect();
         // Narrowest first: one order for a set, and each count is final.
@@ -267,7 +267,7 @@ impl Tree {
         let mut tree = self.clone();
         let mut faults = Vec::new();
         for same in list.chunk_by(|a, b| a.span == b.span) {
-            let Stretch { span: of, text, by } = same[0];
+            let RecordedGist { span: of, text, by } = same[0];
             if same.len() > 1 {
                 faults.push(GistFault::Twice((*of).into()));
             }
@@ -281,7 +281,7 @@ impl Tree {
             }
             if fit {
                 let (text, by) = (text.clone(), *by);
-                let words = Words { text, by, given };
+                let words = GistText { text, by, given };
                 tree.put(*of, words, fill.as_deref_mut(), &mut faults);
             }
         }
@@ -297,8 +297,8 @@ impl Tree {
     fn put(
         &mut self,
         of: Span,
-        words: Words,
-        fill: Option<&mut Vec<Stretch>>,
+        words: GistText,
+        fill: Option<&mut Vec<RecordedGist>>,
         faults: &mut Vec<GistFault>,
     ) {
         if let Some(gist) = self.gists.get_mut(&key(of)) {
@@ -344,7 +344,7 @@ impl Tree {
             let copies = self.grouped(&self.under(of).collect::<Vec<_>>(), WIDEST);
             for copy in copies {
                 let (text, by, given) = (copy.text.clone(), copy.by, words.given);
-                self.put(copy.span, Words { text, by, given }, None, faults);
+                self.put(copy.span, GistText { text, by, given }, None, faults);
                 fill.push(copy);
             }
         }

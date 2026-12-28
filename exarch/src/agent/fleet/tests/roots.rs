@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::nursery::Joined;
+use crate::agent::nursery::ChildThread;
 use crate::agent::testkit::{torn_down, until_died};
 use crate::bus::UserAction;
 use crate::bus::{Command, ContextRewrite, Signal, WORKER_PANIC_PREFIX};
@@ -38,7 +38,7 @@ fn a_run_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
 fn adopt(fleet: &Arc<Fleet>, name: &str, body: impl FnOnce() -> &'static str + Send + 'static) {
     let owner = agent(fleet, name, None);
     let handle = (*owner).clone();
-    let joined = Joined::new(std::thread::spawn(move || {
+    let joined = ChildThread::new(std::thread::spawn(move || {
         drop(owner);
         vec![body().into()]
     }));

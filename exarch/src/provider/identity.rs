@@ -5,7 +5,7 @@
 //! service may own many accounts, each keyed by the identity its sign-in
 //! returns rather than by its human-readable handle.
 
-use super::credential::Access;
+use super::credential::AccountCredentials;
 use genai::adapter::AdapterKind;
 use std::sync::Arc;
 
@@ -115,7 +115,7 @@ pub struct Service {
     /// The sole authority on whether this service's turns cost money.
     pub billing: Billing,
     /// Whether this service takes `vendor/model` slugs and admits a
-    /// [`Via`](super::Via) and the other fields of `OpenRouter`'s own — true for
+    /// [`UpstreamList`](super::UpstreamList) and the other fields of `OpenRouter`'s own — true for
     /// it alone, and the reason no code below compares a service name against
     /// the string "openrouter".
     pub routes: bool,
@@ -388,7 +388,7 @@ pub struct Account {
     /// string on its own, and therefore never needing reconciliation when a
     /// sibling account arrives or leaves.
     pub handle: String,
-    pub(super) access: Arc<Access>,
+    pub(super) access: Arc<AccountCredentials>,
 }
 
 /// Identity alone: what an account holds changes under it.
@@ -407,7 +407,7 @@ impl Account {
         Self {
             id: AccountId::of_service(&service.name),
             handle: service.name.as_str().to_string(),
-            access: Access::of(&service),
+            access: AccountCredentials::of(&service),
             service,
         }
     }

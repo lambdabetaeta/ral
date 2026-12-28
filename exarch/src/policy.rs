@@ -13,7 +13,7 @@ mod profile;
 
 use crate::failure::{ExarchFailure, PolicyFailure};
 use crate::provider::credentials_dir;
-pub use load::{Read, Sandbox};
+pub use load::{CapabilityFile, Sandbox};
 use profile::resolve;
 pub(crate) use profile::spawn_profiles;
 pub use profile::{Profile, parse_profile, profile_grant};
@@ -100,7 +100,7 @@ fn with_the_file(error: Error) -> Error {
 }
 
 /// The paths of `files`, and of what they `use`.
-fn hidden<'a>(files: impl IntoIterator<Item = &'a Read>) -> Vec<PathBuf> {
+fn hidden<'a>(files: impl IntoIterator<Item = &'a CapabilityFile>) -> Vec<PathBuf> {
     (files.into_iter())
         .flat_map(|read| std::iter::once(&read.path).chain(&read.uses))
         .cloned()
@@ -110,7 +110,7 @@ fn hidden<'a>(files: impl IntoIterator<Item = &'a Read>) -> Vec<PathBuf> {
 /// Push what each of `files` says, as peers.
 fn push_restricts(
     stack: &mut GrantStack,
-    files: &[Read],
+    files: &[CapabilityFile],
     resolver: &GrantResolver,
 ) -> Result<(), Error> {
     let peers = (files.iter())
@@ -137,7 +137,7 @@ pub(crate) fn house(
         return Ok(stack);
     }
     let resolver = resolver(cwd, Some(scratch))?;
-    let files = Read::all(restrict_files, "--restrict", cwd)?;
+    let files = CapabilityFile::all(restrict_files, "--restrict", cwd)?;
     push_restricts(&mut stack, &files, &resolver)?;
     Ok(secure_host_stack(stack, &hidden(&files), &resolver)?)
 }
@@ -439,7 +439,7 @@ mod tests {
     ) -> Sandbox {
         let cwd = CwdPath::new(dir.to_path_buf()).unwrap();
         let read = |files: &[_], flag| {
-            Read::all(files, flag, &cwd).unwrap_or_else(|why| panic!("{}", why.plain()))
+            CapabilityFile::all(files, flag, &cwd).unwrap_or_else(|why| panic!("{}", why.plain()))
         };
         Sandbox {
             extend: read(extension.map_or(&[], std::slice::from_ref), "--extend")

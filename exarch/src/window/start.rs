@@ -238,7 +238,7 @@ fn logout_ends_processes() -> bool {
 mod tests {
     use super::*;
     use crate::record::Cursor;
-    use crate::window::words::{Greeting, RunInfo, SHAPE, ToWindow, send};
+    use crate::window::messages::{Greeting, RunInfo, SHAPE, ToWindow, send};
     use ral_core::path::XdgKind;
     use ral_core::test_helper::eventually;
     use ral_core::test_helper::subprocess::exact_name;

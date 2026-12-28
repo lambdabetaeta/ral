@@ -12,7 +12,7 @@ use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
 use crate::account_store::{AccountStore, Writing};
 use crate::provider::ProviderSource;
-use crate::provider::accounts::{Entry, Source, entries};
+use crate::provider::accounts::{AccountRow, CredentialSource, entries};
 use crate::provider::identity;
 use crate::provider::oauth;
 use ral_core::sync::LockExt;
@@ -124,7 +124,7 @@ impl Form {
 
 enum Mode {
     List,
-    Key { entry: Entry, field: Field },
+    Key { entry: AccountRow, field: Field },
     Form(Form),
     Confirm { ask: String, then: Action },
 }
@@ -132,7 +132,7 @@ enum Mode {
 /// A change to stored accounts.
 pub(super) enum Change {
     SetKey {
-        entry: Entry,
+        entry: AccountRow,
         key: String,
     },
     ForgetKey(String),
@@ -161,7 +161,7 @@ impl Change {
                 ("saved the key for", &entry.id)
             }
             Self::SetKey {
-                entry: Entry { id, .. },
+                entry: AccountRow { id, .. },
                 ..
             }
             | Self::ForgetKey(id) => ("cleared the saved key for", id),
@@ -221,7 +221,7 @@ impl Change {
 }
 
 pub(super) struct ProvidersOverlay {
-    entries: Vec<Entry>,
+    entries: Vec<AccountRow>,
     vault: String,
     /// Over the entries, then the two rows that add something.
     cursor: usize,
@@ -233,7 +233,7 @@ pub(super) struct ProvidersOverlay {
 }
 
 impl ProvidersOverlay {
-    fn new(entries: Vec<Entry>, account_store: AccountStore) -> Self {
+    fn new(entries: Vec<AccountRow>, account_store: AccountStore) -> Self {
         Self {
             entries,
             vault: account_store.keychain.vault(),
@@ -282,7 +282,7 @@ impl ProvidersOverlay {
     }
 
     /// Show `result` over the `fresh` table; a form that was refused stays.
-    fn settled(&mut self, result: Result<String, String>, fresh: Vec<Entry>) {
+    fn settled(&mut self, result: Result<String, String>, fresh: Vec<AccountRow>) {
         self.changing = false;
         self.entries = fresh;
         self.cursor = self.cursor.min(self.entries.len() + 1);
@@ -329,7 +329,7 @@ impl ProvidersOverlay {
     fn list_key(&mut self, code: KeyCode) -> Action {
         let rows = self.entries.len() + 2;
         let here = self.entries.get(self.cursor).cloned();
-        let plan = |e: &Entry| e.source == Source::SignedIn;
+        let plan = |e: &AccountRow| e.source == CredentialSource::SignedIn;
         match (code, here) {
             (KeyCode::Down | KeyCode::Tab, _) => self.cursor = (self.cursor + 1) % rows,
             (KeyCode::Up | KeyCode::BackTab, _) => self.cursor = (self.cursor + rows - 1) % rows,
@@ -350,13 +350,14 @@ impl ProvidersOverlay {
             }
             // A saved key that is not used shows as none.
             (KeyCode::Char('x'), Some(e))
-                if !plan(&e) && (e.source != Source::Environment || e.shadowed.is_some()) =>
+                if !plan(&e)
+                    && (e.source != CredentialSource::Environment || e.shadowed.is_some()) =>
             {
                 return Action::Change(Change::ForgetKey(e.id));
             }
             (KeyCode::Char('x'), Some(e)) => {
                 self.status = Some(Err(match (e.source, e.env_var) {
-                    (Source::Environment, Some(var)) => format!(
+                    (CredentialSource::Environment, Some(var)) => format!(
                         "{}'s key comes from {var} in your environment: unset it there.",
                         e.label
                     ),
@@ -473,30 +474,30 @@ impl ProvidersOverlay {
             .iter()
             .map(|e| {
                 let (glyph, ink) = match e.source {
-                    Source::SignedIn => ("◆", CYAN),
-                    Source::Environment => ("●", PURPLE),
-                    Source::Vault | Source::Keyless => ("●", LIME),
-                    Source::None => ("○", SLATE),
+                    CredentialSource::SignedIn => ("◆", CYAN),
+                    CredentialSource::Environment => ("●", PURPLE),
+                    CredentialSource::Vault | CredentialSource::Keyless => ("●", LIME),
+                    CredentialSource::None => ("○", SLATE),
                 };
                 let kind = match &e.protocol {
-                    _ if e.source == Source::SignedIn => "plan login".to_string(),
+                    _ if e.source == CredentialSource::SignedIn => "plan login".to_string(),
                     _ if !e.withdrawable => "built-in".to_string(),
                     Some(protocol) => format!("{} [{protocol}]", e.endpoint),
                     None => e.endpoint.clone(),
                 };
                 let key = match (&e.hint, e.source) {
                     (Some(hint), _) => format!("••••{hint}"),
-                    (None, Source::None) => "— none —".to_string(),
+                    (None, CredentialSource::None) => "— none —".to_string(),
                     (None, _) => "—".to_string(),
                 };
                 let state = match (e.source, &e.env_var) {
-                    (Source::Environment, Some(var)) => match &e.shadowed {
+                    (CredentialSource::Environment, Some(var)) => match &e.shadowed {
                         Some(saved) => format!("from {var} (saved ••••{saved} beneath)"),
                         None => format!("from {var}"),
                     },
-                    (Source::Vault, _) => "saved".to_string(),
-                    (Source::SignedIn, _) => "signed in".to_string(),
-                    (Source::Keyless, _) => "no key".to_string(),
+                    (CredentialSource::Vault, _) => "saved".to_string(),
+                    (CredentialSource::SignedIn, _) => "signed in".to_string(),
+                    (CredentialSource::Keyless, _) => "no key".to_string(),
                     (_, Some(var)) => format!("set {var} or press k"),
                     (_, None) => "press k to set a key".to_string(),
                 };
@@ -616,7 +617,7 @@ pub(super) fn input(
         let (result, unread) = account_store.change(&store, |stores| change.apply(stores, tell));
         let fresh = entries(&store.lock_ignore_poison());
         drop(jobs.send(Box::new(move |app, _| {
-            app.tell_unread(unread);
+            app.report_store_errors(unread);
             settle(app, opened, (done, &label, &id), result, fresh);
         })));
     });
@@ -629,12 +630,12 @@ fn settle(
     opened: u64,
     (done, label, id): (&str, &str, &str),
     result: Result<&str, String>,
-    fresh: Vec<Entry>,
+    fresh: Vec<AccountRow>,
 ) {
     let now = fresh.iter().find(|e| e.id == id);
     let remedy = match now {
         None => Some("choose another model with /model"),
-        Some(e) if result.is_ok() && e.source == Source::None => {
+        Some(e) if result.is_ok() && e.source == CredentialSource::None => {
             Some("set a key, or choose another model with /model")
         }
         Some(_) => None,
@@ -646,7 +647,7 @@ fn settle(
         note_if_running(app, id, &text);
     }
     let outranked = now
-        .filter(|e| e.source == Source::Environment)
+        .filter(|e| e.source == CredentialSource::Environment)
         .and_then(|e| e.env_var.as_ref());
     let outcome = result.map(|more| match outranked {
         Some(var) => format!("{done} {label}; {var} from your environment stays in force"),

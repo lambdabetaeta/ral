@@ -8,8 +8,8 @@ A live page runs on the host, past the guest's gate. Two of the seal's settings 
 
 ## Where
 
-- `Sealed(())` is constructed only in `compile_rules`, after the rule list is installed and `confirm` reads both private settings back (`desktop/src/window/seal.rs`).
-- `may_serve_shell` is `try_state::<Sealed>().is_some()` on macOS and `true` elsewhere; without the token `serve` answers 503 for the shell (`desktop/src/window/live.rs`).
+- `NetworkSeal(())` is constructed only in `compile_rules`, after the rule list is installed and `confirm` reads both private settings back (`desktop/src/window/seal.rs`).
+- `may_serve_shell` is `try_state::<NetworkSeal>().is_some()` on macOS and `true` elsewhere; without the token `serve` answers 503 for the shell (`desktop/src/window/live.rs`).
 - Not mechanically pinned: no test exercises the read-back, and the seal's sufficiency was measured on WebKit only.
 
 ## See also

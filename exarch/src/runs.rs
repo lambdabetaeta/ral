@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 /// One of them, as the beginning of its log tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
+pub struct RunSummary {
     /// The name of its folder.
     pub name: String,
     /// Its folder, spelled as `Window::run` spells it.
@@ -44,7 +44,7 @@ pub(crate) struct Resume {
     /// `None` of one at a place or in a machine, whose scratch is there.
     pub(crate) scratch: Option<app::CheckedScratch>,
     pub(crate) tree: recover::ValidatedTree,
-    pub(crate) admitted: recover::Admitted,
+    pub(crate) admitted: recover::ResumeEvidence,
     pub(crate) options: recover::ResumeOptions,
 }
 
@@ -61,17 +61,17 @@ pub(crate) fn list(
     projects: &[OwnDir],
     headless: bool,
     launched: Option<&ShellLocation>,
-) -> Result<Vec<Entry>, String> {
+) -> Result<Vec<RunSummary>, String> {
     let entry = |project: &OwnDir, name: String| {
         let log = (project.dir(&name)).and_then(|run| Ok((run.try_stat(record::RECORD)?, run)));
         let (used, head) = match log {
-            Ok((Some(stat), run)) => (stat.mtime, recover::head(&run)),
+            Ok((Some(stat), run)) => (stat.mtime, recover::launch_header(&run)),
             Ok((None, _)) => return None,
             Err(why) if why.kind() == io::ErrorKind::NotFound => return None,
             Err(why) => (None, Err(why.into())),
         };
         let made = || Duration::from_secs(app::parse_run_name(&name).map_or(0, |(made, ..)| made));
-        let mut entry = Entry {
+        let mut entry = RunSummary {
             run: shown(project.path().join(&name)),
             lives: socket::reach(app, &name).is_ok(),
             machine: false,
@@ -112,7 +112,7 @@ pub(crate) fn list(
 ///
 /// # Errors
 /// A project cannot be listed.
-pub fn of_app(app: app::App) -> Result<Vec<Entry>, String> {
+pub fn of_app(app: app::App) -> Result<Vec<RunSummary>, String> {
     let Some(state) = OwnDir::xdg_existing(app.name(), XdgKind::State)? else {
         return Ok(Vec::new());
     };
@@ -179,7 +179,7 @@ impl Resume {
         let (why, flags) = match replay.sandbox() {
             Some(had) if !gone(had.cwd.as_path()) => return Ok(had.clone()),
             Some(had) => {
-                let flag = |name, read: &policy::Read| {
+                let flag = |name, read: &policy::CapabilityFile| {
                     format!(" --{name} {}", quoted_any(&shown(&read.path)))
                 };
                 let extend = had.extend.iter().map(|read| flag("extend", read));
@@ -246,7 +246,7 @@ pub(crate) fn chosen(
             run => run?,
         };
         let unfit = if entry.lives {
-            recover::head(&run).is_ok_and(|head| {
+            recover::launch_header(&run).is_ok_and(|head| {
                 head.words.is_none() || declined(&head.location, launched).is_some()
             })
         } else {
@@ -280,7 +280,7 @@ pub(crate) fn select(
 pub(crate) fn admit_resume(
     tree: &mut recover::ValidatedTree,
     options: &recover::ResumeOptions,
-) -> io::Result<recover::Admitted> {
+) -> io::Result<recover::ResumeEvidence> {
     recover::admit(tree, options, |id, replay| {
         agent::recover::reopenable(id, replay, options).map(drop)
     })
@@ -341,7 +341,7 @@ pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), R
 
 fn resumable(run: &OwnDir, launched: &ShellLocation) -> Result<ScanSelection, String> {
     // Before the lock, which one that is not wanted may hold for long.
-    if let Ok(head) = recover::head(run)
+    if let Ok(head) = recover::launch_header(run)
         && let Some(why) = declined(&head.location, launched)
     {
         return Ok(Err(why));
@@ -448,13 +448,13 @@ pub fn sweep_unbegun(app: app::App, cwd: &Path) {
 }
 
 /// The folder of a new run, which goes again if nothing is said in it.
-pub(crate) struct Unbegun {
+pub(crate) struct NewRunDir {
     app: app::App,
     cwd: PathBuf,
     run: String,
 }
 
-impl Unbegun {
+impl NewRunDir {
     /// The folder `run` of `app`'s project at `cwd`.
     pub(crate) fn of(app: app::App, cwd: &Path, run: &OwnDir) -> Option<Self> {
         let run = file_name(run.path()).map(shown)?;
@@ -463,7 +463,7 @@ impl Unbegun {
     }
 }
 
-impl Drop for Unbegun {
+impl Drop for NewRunDir {
     fn drop(&mut self) {
         let Ok(Some(project)) = self.app.existing_project(&self.cwd) else {
             return;

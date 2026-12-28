@@ -109,7 +109,7 @@ impl EngineLost {
 
     /// The rows telling of an engine replaced at rest. The cause's words may be
     /// a guest's, so they are relayed apart from the notice.
-    pub(crate) fn told_at_rest(cause: &Disconnect) -> [LocalTranscript; 2] {
+    pub(crate) fn rows_at_rest(cause: &Disconnect) -> [LocalTranscript; 2] {
         [
             LocalTranscript::Notice {
                 text: format!(

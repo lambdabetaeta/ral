@@ -1,8 +1,8 @@
 use super::*;
 use crate::app::RunLock;
 use crate::record::{
-    Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
-    LocalTranscript, NonEmpty, PostId, Selected, Started, Verb, Voice, commit_line,
+    Authored, Decision, Line, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript,
+    ModelSelection, NonEmpty, PostId, Started, Verb, ViewEvent, Voice, commit_line,
 };
 use crate::tui::app::tests::app_of;
 use ral_core::own::{OwnDir, TestDir};
@@ -25,7 +25,7 @@ fn managed(tag: &str) -> (ManagedRun, TestDir) {
 fn started(name: &str) -> Started {
     Started {
         name: name.into(),
-        selected: Selected::for_test("test"),
+        selected: ModelSelection::for_test("test"),
         grants: ral_core::protocol::RecordedGrants::default(),
         began: None,
     }
@@ -195,7 +195,7 @@ fn a_live_export_certifies_what_it_reads_and_excludes_later_rows() {
     let line = crate::bus::commits(recorder).last().unwrap().number();
     assert!(!recorder.is_synced());
     let _later = recorder
-        .emit(Display::Thinking {
+        .emit(ViewEvent::Thinking {
             text: "not in the export\n".into(),
         })
         .unwrap();

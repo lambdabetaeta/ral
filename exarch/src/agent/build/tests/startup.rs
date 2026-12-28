@@ -89,7 +89,7 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
         },
         ..Grant::default()
     };
-    let engine = LaunchEngine::far(
+    let engine = LaunchEngine::remote(
         factory,
         RemotePath::from_static("/work"),
         ral_core::environ::EnvVars::new(),

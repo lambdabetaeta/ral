@@ -14,11 +14,11 @@ use ral_core::sync::LockExt;
 use super::allowance::{self, AllowanceFetches};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, built_in_services, scripted_service};
-use super::models::{Listed, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
+use super::models::{ListedModel, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
-    Account, Admission, Backend, Pool, Provider, ReasoningEffort, Selected, Tuning, Via, accounts,
-    pricing, unrecorded,
+    Account, Admission, Backend, ModelSelection, Pool, Provider, ReasoningEffort, Tuning,
+    UpstreamList, accounts, pricing, unrecorded,
 };
 use crate::app::App;
 
@@ -75,7 +75,7 @@ impl ProviderStores {
 pub struct Choice {
     pub account: Account,
     pub model: String,
-    pub via: Option<Via>,
+    pub via: Option<UpstreamList>,
 }
 
 /// A model and its tuning: what a human picks and an agent runs on.
@@ -88,15 +88,15 @@ pub struct Pick {
 /// The part of a [`Pick`] sent to the run, which finds the account.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Named {
+pub struct PickByName {
     /// Its id.
     pub account: String,
     pub model: String,
-    pub via: Option<Via>,
+    pub via: Option<UpstreamList>,
     pub tuning: Tuning,
 }
 
-impl Named {
+impl PickByName {
     pub fn of(pick: &Pick) -> Self {
         let Choice {
             account,
@@ -124,7 +124,7 @@ pub enum ProviderSource {
 /// `model`'s context window, refusing it unless `listed`, the serving
 /// account's listing, names it: the listing's own figure, else the `catalog`'s.
 fn window_of(
-    listed: &[Listed],
+    listed: &[ListedModel],
     model: &str,
     label: &str,
     catalog: Option<u64>,
@@ -146,8 +146,8 @@ fn next_script(scripts: &Mutex<VecDeque<Script>>, model: &str) -> Result<Script,
 
 /// The account `saved` was recorded on: refused unless the store still knows
 /// it, on the same service, with a credential.
-fn recorded_account(store: &CredentialStore, saved: &Selected) -> Result<Account, String> {
-    let Selected {
+fn recorded_account(store: &CredentialStore, saved: &ModelSelection) -> Result<Account, String> {
+    let ModelSelection {
         model,
         service,
         account: id,
@@ -186,7 +186,7 @@ fn window_via(
     account: &Account,
     label: &str,
     model: &str,
-    via: &Via,
+    via: &UpstreamList,
     listed: Option<u64>,
     endpoints: impl FnOnce() -> Result<Vec<ProviderEndpoint>, String>,
 ) -> Result<Option<u64>, String> {
@@ -213,7 +213,7 @@ fn selection(
     caps: &ModelCaps,
     tuning: &Tuning,
     max_tokens: Option<u32>,
-) -> Selected {
+) -> ModelSelection {
     let Choice {
         account,
         model,
@@ -234,7 +234,7 @@ fn selection(
     } else {
         (tuning, max_tokens)
     };
-    Selected {
+    ModelSelection {
         model: model.clone(),
         context_window,
         sees: caps.sees(),
@@ -266,8 +266,8 @@ impl ProviderSource {
     ///
     /// # Errors
     /// No such account is known.
-    pub(crate) fn pick(&self, named: Named) -> Result<Pick, String> {
-        let Named {
+    pub(crate) fn pick(&self, named: PickByName) -> Result<Pick, String> {
+        let PickByName {
             account: id,
             model,
             via,
@@ -358,7 +358,7 @@ impl ProviderSource {
     /// # Errors
     /// If a scripted source has no script left, or if the recorded account is
     /// unknown, is on another service, or has no resolved credential.
-    pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
+    pub(crate) fn reopen(&self, saved: &ModelSelection) -> Result<Arc<Provider>, String> {
         let account = self.account_for(saved)?;
         let backend = match self {
             Self::Live(stores) => Backend::Live(Arc::clone(&stores.engine)),
@@ -375,7 +375,7 @@ impl ProviderSource {
     ///
     /// # Errors
     /// If the recorded account is unknown, is on another service, or has no resolved credential.
-    pub(crate) fn account_for(&self, saved: &Selected) -> Result<Account, String> {
+    pub(crate) fn account_for(&self, saved: &ModelSelection) -> Result<Account, String> {
         match self {
             Self::Live(stores) => recorded_account(&stores.store.lock_ignore_poison(), saved),
             Self::Scripted(_) => Ok(Account::of_service(scripted_service())),
@@ -412,15 +412,15 @@ mod tests {
     use crate::provider::{Login, effort_label};
 
     /// A selection no listing or current default would produce.
-    fn recorded(account: &Account) -> Selected {
-        Selected {
+    fn recorded(account: &Account) -> ModelSelection {
+        ModelSelection {
             model: "withdrawn-model".into(),
             context_window: Some(12_345),
             sees: true,
             label: "the label at the choice".into(),
             service: account.service.name.as_str().into(),
             account: account.id.as_str().into(),
-            via: Some(Via::parse("deepinfra/fp8").unwrap()),
+            via: Some(UpstreamList::parse("deepinfra/fp8").unwrap()),
             tuning: Tuning {
                 effort: Some(ReasoningEffort::Low),
                 temperature: Some(0.25),
@@ -464,7 +464,7 @@ mod tests {
         let configured = Account::built_in("openrouter");
         keyed.declare(configured.clone());
         configured.save("sk-test".into());
-        let elsewhere = Selected {
+        let elsewhere = ModelSelection {
             service: "anthropic".into(),
             ..recorded(&account)
         };
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn a_via_on_a_service_that_does_not_route_is_refused() {
-        let via = Via::parse("deepinfra").unwrap();
+        let via = UpstreamList::parse("deepinfra").unwrap();
         let anthropic = Account::built_in("anthropic");
         let refused = window_via(&anthropic, "anthropic", "m", &via, None, || {
             panic!("a service that does not route lists no upstreams")

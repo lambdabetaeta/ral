@@ -1,11 +1,11 @@
 //! Physical lines, and the run log as a value.
 
 use super::context::Context;
-use super::decision::{BeforeLine, Decision, LineEffect};
+use super::decision::{Decision, LineEffect, PreState};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, FarEngine, Forest,
-    Line, Locus, Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal,
+    AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, Forest, Line, Locus,
+    Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal, RemoteEngine,
     Sandbox, Seq, ShellLocation, Started, Token, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
@@ -422,8 +422,8 @@ impl Ledger {
     }
 
     /// The state the next line is applied to.
-    fn pre(&self, at: u64) -> BeforeLine<'_> {
-        BeforeLine {
+    fn pre(&self, at: u64) -> PreState<'_> {
+        PreState {
             number: self.written.commit.saturating_add(1),
             stamp: at,
             forest: &self.forest,
@@ -495,7 +495,7 @@ impl Ledger {
 }
 
 /// Replay state kept separately from the folds for each agent.
-pub(crate) struct Head {
+pub(crate) struct AgentActivity {
     pub(crate) started: Started,
     /// The stamp of its birth, then of its latest job, input, reply or dispatch.
     pub(crate) last_activity: u64,
@@ -506,10 +506,10 @@ pub(crate) struct Replay {
     ledger: Ledger,
     /// The transcripts of the open agents.
     contexts: BTreeMap<AgentId, Context>,
-    heads: BTreeMap<AgentId, Head>,
+    heads: BTreeMap<AgentId, AgentActivity>,
     location: ShellLocation,
     sandbox: Option<Sandbox>,
-    engines: Vec<FarEngine>,
+    engines: Vec<RemoteEngine>,
     run_dir: OwnDir,
 }
 
@@ -542,7 +542,7 @@ impl Replay {
             let began = started.began.as_deref();
             let context = Context::born(id, self.run_dir.clone(), rows, actor, began)?;
             let _ = self.contexts.insert(id, context);
-            let head = Head {
+            let head = AgentActivity {
                 started: started.clone(),
                 last_activity: at,
             };
@@ -626,7 +626,7 @@ impl Replay {
 
     /// Every engine there since the run was last started or resumed.
     #[cfg(unix)]
-    pub(crate) fn engines(&self) -> &[FarEngine] {
+    pub(crate) fn engines(&self) -> &[RemoteEngine] {
         &self.engines
     }
 
@@ -648,12 +648,12 @@ impl Replay {
     }
 
     /// The head of the born agent `id`.
-    pub(crate) fn head(&self, id: AgentId) -> &Head {
+    pub(crate) fn head(&self, id: AgentId) -> &AgentActivity {
         &self.heads[&id]
     }
 
     #[cfg(test)]
-    pub(crate) fn head_mut(&mut self, id: AgentId) -> &mut Head {
+    pub(crate) fn head_mut(&mut self, id: AgentId) -> &mut AgentActivity {
         self.heads.get_mut(&id).expect("a born agent")
     }
 
@@ -700,7 +700,7 @@ impl Draft {
     }
 
     /// The state the next line is applied to.
-    pub(super) fn pre(&self) -> BeforeLine<'_> {
+    pub(super) fn pre(&self) -> PreState<'_> {
         self.replay.ledger.pre(self.at)
     }
 
@@ -794,7 +794,7 @@ impl Log {
     }
 
     /// The state the next line is applied to.
-    pub(crate) fn pre(&self, at: u64) -> BeforeLine<'_> {
+    pub(crate) fn pre(&self, at: u64) -> PreState<'_> {
         self.ledger.pre(at)
     }
 

@@ -3,11 +3,11 @@
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
 use super::super::{ScheduleId, surface_notice};
-use super::{AgentAddress, AgentMailbox, Command, Extra};
+use super::{AgentAddress, AgentMailbox, Command, PostDetail};
 use crate::card::Card;
 use crate::record::{
-    AgentId, Authored, Brief, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow,
-    LocalSender, NonEmpty, PostId, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
+    AgentId, Authored, Brief, Forensic, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
+    NonEmpty, PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
 };
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
@@ -86,7 +86,7 @@ impl Guard<'_> {
         };
         let rows = line(LocalControl::Posted(post), tail);
         // A refused write has already told the run why.
-        if let Ok(commit) = self.local(owner, rows, None, done.map(Extra::Done))
+        if let Ok(commit) = self.local(owner, rows, None, done.map(PostDetail::Done))
             && let Ok(live) = self.live_agent_mut(owner)
         {
             let _ = live.surfaced.insert(PostId::of(&commit), size);
@@ -120,12 +120,12 @@ impl Guard<'_> {
 
 impl Command {
     /// The post that queues this command, and what the post cannot say.
-    pub(in crate::bus) fn post(self) -> (LocalPost, Extra) {
+    pub(in crate::bus) fn post(self) -> (LocalPost, PostDetail) {
         let post = LocalPost {
             sender: LocalSender::Command(self.verb()),
             text: self.to_string(),
         };
-        (post, Extra::Command(self))
+        (post, PostDetail::Command(self))
     }
 }
 
@@ -263,7 +263,7 @@ impl AgentMailbox {
     }
 
     /// Certify that the agent's shell is now `engine`.
-    pub(crate) fn engine_made(&self, engine: FarEngine) -> Result<(), Unavailable> {
+    pub(crate) fn engine_made(&self, engine: RemoteEngine) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
         let _ = guard.live_agent(self.id())?;
         let made = line(LocalControl::EngineMade(engine), Vec::new());
@@ -384,7 +384,7 @@ impl AgentMailbox {
 impl AgentAddress {
     pub(crate) fn set_model_for_test(
         &self,
-        selected: crate::provider::Selected,
+        selected: crate::provider::ModelSelection,
     ) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
         let changed = LocalControl::ModelChanged { selected };

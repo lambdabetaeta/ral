@@ -89,7 +89,7 @@ pub fn humanize_tokens(n: u64) -> String {
     }
 }
 
-/// The humanised pieces of a usage line: `Display` below joins them for the
+/// The humanised pieces of a usage line: `ViewEvent` below joins them for the
 /// log, `tui::line::usage_text` styles the same pieces for the status bar.
 pub struct UsageParts {
     pub input: String,

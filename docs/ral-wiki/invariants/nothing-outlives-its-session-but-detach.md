@@ -18,8 +18,8 @@ In a shell a background process either escapes for good or holds a captured pipe
 
 ## Where
 
-- Adoption and kill at settlement in `core/src/process/domain.rs` and `core/src/shell/exec/pipeline/collect.rs`; the refusal in `core/src/shell/exec/command/detach.rs`; the session's end in `ral-guest/src/init/fleet.rs` (`end`).
-- Pinned by `with_no_cause_a_populated_domain_is_adopted_not_killed` (`core/src/shell/exec/pipeline/collect/teardown_tests.rs`), `a_detach_refusal_names_its_domain_and_the_way_out` (`core/src/process/domain/tests.rs`) and `an_engines_end_kills_its_session_and_spares_its_siblings` (`ral-guest/src/init/fleet.rs`).
+- Adoption and kill at settlement in `core/src/process/domain.rs` and `core/src/shell/exec/pipeline/collect.rs`; the refusal in `core/src/shell/exec/command/detach.rs`; the session's end in `ral-guest/src/init/engine_table.rs` (`end`).
+- Pinned by `with_no_cause_a_populated_domain_is_adopted_not_killed` (`core/src/shell/exec/pipeline/collect/teardown_tests.rs`), `a_detach_refusal_names_its_domain_and_the_way_out` (`core/src/process/domain/tests.rs`) and `an_engines_end_kills_its_session_and_spares_its_siblings` (`ral-guest/src/init/engine_table.rs`).
 
 ## See also
 

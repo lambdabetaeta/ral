@@ -3,7 +3,7 @@ use crate::failure::ServiceFailure;
 use crate::provider::ProviderError;
 use crate::record::AgentId;
 use crate::record::{
-    BlockId, Cause, EnquiryAction as A, NonEmpty, Seq, Span as Turns, Stretch, message_text,
+    BlockId, Cause, EnquiryAction as A, NonEmpty, RecordedGist, Seq, Span as Turns, message_text,
     wakeup_text,
 };
 use genai::chat::ChatMessage;
@@ -15,7 +15,7 @@ use ral_core::fact::{
 use ral_core::shell::runtime::Observation;
 
 fn act(verb: A, subject: Option<&str>, outcome: Result<&str, &str>) -> Record {
-    Display::HarnessCall {
+    ViewEvent::HarnessCall {
         verb,
         subject: subject.map(Into::into),
         outcome: outcome.map(Into::into).map_err(Into::into),
@@ -25,7 +25,7 @@ fn act(verb: A, subject: Option<&str>, outcome: Result<&str, &str>) -> Record {
 
 fn observed(what: Observed) -> Record {
     let site = ral_core::test_helper::site();
-    Display::Observation {
+    ViewEvent::Observation {
         value: Observation::instant(site, "/work".into(), None, what).encode(),
         deferred: false,
     }
@@ -42,7 +42,7 @@ fn prompt(voice: Voice, text: String) -> Record {
 }
 
 fn helper(outcome: Status<()>) -> Record {
-    Display::SubagentDone {
+    ViewEvent::SubagentDone {
         name: "hunter".into(),
         outcome,
         elapsed_ms: 72_000,
@@ -51,7 +51,7 @@ fn helper(outcome: Status<()>) -> Record {
 }
 
 fn errand(outcome: Done) -> Record {
-    Display::Done {
+    ViewEvent::Done {
         id: 4,
         title: "tests".into(),
         elapsed_ms: 47_000,
@@ -71,7 +71,7 @@ fn stopped(reason: &str) -> Record {
 }
 
 fn gist() -> Record {
-    let stretch = |from, to| Stretch {
+    let stretch = |from, to| RecordedGist {
         span: Turns::new(from, to).expect("an ordered span"),
         text: "opening".into(),
         by: crate::record::Author::Copied,
@@ -135,7 +135,7 @@ pub(crate) fn table() -> Vec<Record> {
             Some("/tmp/seen.png"),
             Err("grant does not allow read access"),
         ),
-        Display::Skill {
+        ViewEvent::Skill {
             name: "exarch-sandbox".into(),
         }
         .into(),
@@ -181,7 +181,7 @@ pub(crate) fn table() -> Vec<Record> {
         stopped("end_turn"),
         prompt(Voice::Human, "hello".into()),
         observed(Observed::Read(Read { path: "a".into() })),
-        Display::Verdict {
+        ViewEvent::Verdict {
             call: BlockId::new(Seq::new(1, 0)),
             verdict: crate::record::Verdict::of("", false),
         }

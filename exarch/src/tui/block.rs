@@ -328,14 +328,14 @@ pub(super) enum BlockSpacing {
 
 /// The boundary after the preceding rows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Above {
+pub(super) enum RowAbove {
     Blank,
     /// A script or an event, which events and one-line cards join.
     Work,
     Other,
 }
 
-impl Above {
+impl RowAbove {
     /// The transcript's collapse rule, read by the screen, the live tail and
     /// the export alike: a block's opening blanks collapse against a blank row,
     /// and an event's or a one-line card's against work too.
@@ -546,7 +546,7 @@ impl BlockState {
                 // The two parts meet under the collapse rule, so the run's
                 // leading blank never doubles the deliberation's.
                 let run = Row::rail(body, Some(glyph));
-                let above = Above::foot(BlockSpacing::Apart, &rows).unwrap_or(Above::Other);
+                let above = RowAbove::foot(BlockSpacing::Apart, &rows).unwrap_or(RowAbove::Other);
                 rows.extend_from_slice(above.collapse(BlockSpacing::Apart, &run));
             }
             return (rows, split);

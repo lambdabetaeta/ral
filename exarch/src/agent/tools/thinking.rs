@@ -5,7 +5,7 @@
 use super::{input_error, reject, required_str};
 use crate::agent::Agent;
 use crate::bus::Uncommitted;
-use crate::record::{Display, ToolResult};
+use crate::record::{ToolResult, ViewEvent};
 use serde_json::Value;
 
 const ACK: &str = "relayed";
@@ -27,7 +27,7 @@ pub(super) fn dispatch(
     match thought(input) {
         Ok(text) => (session.body.log)
             .answer_call(
-                Display::Thinking {
+                ViewEvent::Thinking {
                     text: text.trim_end().into(),
                 }
                 .into(),

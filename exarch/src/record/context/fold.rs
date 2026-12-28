@@ -2,12 +2,14 @@
 
 use super::state::{State, resting, transition};
 use super::tree::Tree;
-use super::{Body, Context, Joins, Stretch, Turn, checked_call_ids, joins, weight};
+use super::{
+    Body, Context, RecordedGist, Turn, TurnPlacement, checked_call_ids, placement, weight,
+};
 use crate::failure::{ContextFailure, ContextOperation, GistFault};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
-    Authored, BlockId, Display, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record,
-    Recorded, Refusal, Seq, ToolResult, Transcript, Verdict,
+    Authored, BlockId, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record, Recorded,
+    Refusal, Seq, ToolResult, Transcript, Verdict, ViewEvent,
 };
 use genai::chat::{ChatMessage, MessageContent};
 
@@ -69,9 +71,9 @@ impl Context {
     /// Every fault of the list.
     pub(crate) fn gistable(
         &self,
-        gists: &NonEmpty<Stretch>,
+        gists: &NonEmpty<RecordedGist>,
         fill: bool,
-    ) -> Result<Vec<Stretch>, ContextFailure> {
+    ) -> Result<Vec<RecordedGist>, ContextFailure> {
         let mut filled = Vec::new();
         let _ = self
             .gisted(gists, fill.then_some(&mut filled))
@@ -81,8 +83,8 @@ impl Context {
 
     fn gisted(
         &self,
-        gists: &NonEmpty<Stretch>,
-        fill: Option<&mut Vec<Stretch>>,
+        gists: &NonEmpty<RecordedGist>,
+        fill: Option<&mut Vec<RecordedGist>>,
     ) -> Result<Tree, Vec<GistFault>> {
         let given = self.current_turn().unwrap_or_default();
         self.tree.gisted(gists, given, self.unclosed_turn(), fill)
@@ -131,10 +133,10 @@ impl Context {
         }
         self.len = index + 1;
         self.state = state;
-        let Some(joined) = joins(protocol) else {
+        let Some(joined) = placement(protocol) else {
             return Ok(());
         };
-        if let Joins::Opened { id, kind, opening } = joined {
+        if let TurnPlacement::Opened { id, kind, opening } = joined {
             self.last = id;
             self.tree.open(Turn {
                 id,
@@ -177,13 +179,13 @@ impl Context {
                 "record {n} is foreign protocol data, not a gap that quiesce can repair; was record.jsonl hand-edited or written by an incompatible exarch?"
             )
         })?;
-        match joins(protocol) {
-            Some(Joins::Opened { id, .. }) if id <= self.last => {
+        match placement(protocol) {
+            Some(TurnPlacement::Opened { id, .. }) if id <= self.last => {
                 return Err(format!(
                     "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
                 ));
             }
-            Some(Joins::Newest) if !self.extensible() => {
+            Some(TurnPlacement::Newest) if !self.extensible() => {
                 return Err(match self.current_turn() {
                     Some(id) => format!(
                         "record {n} extends turn {id}, which is not an own turn outside every gist"
@@ -193,7 +195,7 @@ impl Context {
                     ),
                 });
             }
-            Some(Joins::Opened { .. } | Joins::Newest) | None => {}
+            Some(TurnPlacement::Opened { .. } | TurnPlacement::Newest) | None => {}
         }
         if let Transcript::Resumed { turn, .. } = protocol
             && *turn != self.next_id()
@@ -250,7 +252,7 @@ pub(crate) fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> 
     let verdict = Verdict::of(&result.content, failed);
     NonEmpty {
         first: LocalTranscript::ToolResult(result).into(),
-        rest: vec![Authored::Side(Display::Verdict { call, verdict }.into())],
+        rest: vec![Authored::Side(ViewEvent::Verdict { call, verdict }.into())],
     }
 }
 

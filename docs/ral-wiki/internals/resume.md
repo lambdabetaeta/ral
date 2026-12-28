@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 6d83f59bc
 verified_at_date: 2026-12-27
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::head, ProviderSource::account_for]
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::head, ProviderSource::account_for]
 ---
 
 # Resume
@@ -37,7 +37,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - They come from the last `Briefed` line (`Replay::shared`), each under the name and with the access that it had, read-only where the sandbox now confines writes. So `/work/<name>` still means what the transcript says. A `--folder` that is typed gives others instead of them all; an access is loosened in no other way.
 - Each is admitted anew under the product's sharing policy (`folders::share_again`). **One that is gone, that a link has replaced or that is no longer admitted is left out, and the person is told which and why;** the agent reads the list.
 - The line that begins the new life says the folders again, since a place in the list before may be another's now.
-- Agent and person are told that what was installed or saved outside the shared folders is gone (`Shells::NewMachine`).
+- Agent and person are told that what was installed or saved outside the shared folders is gone (`OldShellStatus::NewMachine`).
 - **The run's lock is held until its machine has stopped** (`Guest::end`). Where that is not certain, the lock is held for as long as the process lives, so that no second machine has the folders meanwhile.
 - A log may have no such line. Then no folder is shared but those of `--folder`.
 

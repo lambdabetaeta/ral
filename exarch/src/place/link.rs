@@ -1,12 +1,12 @@
 //! The agent's end of a place: a link for each engine, and the judgement of its end.
 
-use super::words::{Greeting, Mark, Verdict, heard};
+use super::messages::{Greeting, LockState, Verdict, decode_line};
 use super::{LIVENESS, Place};
 use crate::agent::{Dialled, Engine, Factory, LaunchEngine, Reaper, undialled};
 use crate::app::Scratch;
 use crate::child_stderr::StderrCapture;
 use crate::failure::{LocationError, PlaceFailure, one_line};
-use crate::record::{FarEngine, Here, ShellLocation, Token};
+use crate::record::{MachineBoot, RemoteEngine, ShellLocation, Token};
 use crate::site::{Silent, site};
 use ral_core::authority::grant::value::Grant;
 use ral_core::carrier::Disconnect;
@@ -68,8 +68,8 @@ pub(crate) fn launch(
 ) -> Result<LaunchEngine, LocationError> {
     let cwd = RemotePath::new(place.cwd.clone());
     let factory = dialler(name, place, run_dir, stop)?;
-    let env = Scratch::far_env(&RemotePath::new(factory.scratch.clone()));
-    Ok(LaunchEngine::far(Arc::new(factory), cwd, env, ceiling))
+    let env = Scratch::remote_env(&RemotePath::new(factory.scratch.clone()));
+    Ok(LaunchEngine::remote(Arc::new(factory), cwd, env, ceiling))
 }
 
 /// Reach `place`, and learn what every engine there must share.
@@ -104,10 +104,10 @@ pub(crate) fn retire(
     name: &str,
     place: Place,
     run_dir: OwnDir,
-    engines: &[FarEngine],
+    engines: &[RemoteEngine],
     stop: &Scope,
 ) -> Result<Option<LocationError>, LocationError> {
-    let Some(FarEngine { run, .. }) = engines.first() else {
+    let Some(RemoteEngine { run, .. }) = engines.first() else {
         return Ok(None);
     };
     let route = Route {
@@ -180,10 +180,10 @@ impl Route {
         let (link, stream, Greeting { here, scratch }) =
             self.ask("run", &[&id], Some(&secret), PATIENCE, within)?;
         let machine = here.machine.clone();
-        let reaper = Box::new(FarReaper {
+        let reaper = Box::new(RemoteReaper {
             route: self.clone(),
             link: Mutex::new(Some(link)),
-            engine: FarEngine {
+            engine: RemoteEngine {
                 run: self.run.clone(),
                 id,
                 proof: proof(secret.as_str()),
@@ -201,7 +201,7 @@ impl Route {
     /// Have `engines` ended, and judge of each whether it is gone.
     fn end(
         &self,
-        engines: &[FarEngine],
+        engines: &[RemoteEngine],
         within: Option<Stop<'_>>,
     ) -> Result<Vec<Result<(), PlaceFailure>>, LocationError> {
         let mut judged = Vec::new();
@@ -250,7 +250,7 @@ impl Route {
             None => Err(PlaceFailure::Ended {
                 said: one_line(&format!("{line}\n{}", link.last_words())),
             }),
-            Some(line) => heard(line),
+            Some(line) => decode_line(line),
         };
         said.map(|said| (link, stream, said))
             .map_err(|cause| self.failed(cause))
@@ -356,14 +356,14 @@ impl Drop for Link {
 }
 
 /// Ends one engine at a place, and judges what the place then says of it.
-struct FarReaper {
+struct RemoteReaper {
     route: Route,
     link: Mutex<Option<Link>>,
-    engine: FarEngine,
+    engine: RemoteEngine,
 }
 
-impl Reaper for FarReaper {
-    fn far(&self) -> Option<FarEngine> {
+impl Reaper for RemoteReaper {
+    fn remote(&self) -> Option<RemoteEngine> {
         Some(self.engine.clone())
     }
 
@@ -388,15 +388,15 @@ fn proof(secret: &str) -> String {
 /// An engine is gone if its keeper wrote the secret, which is its last act; or if its mark is
 /// there, unheld, and the same machine has begun another life. Nothing else shows it, and silence
 /// least.
-fn judge(engine: &FarEngine, now: &Here, mark: &Mark) -> Result<(), PlaceFailure> {
+fn judge(engine: &RemoteEngine, now: &MachineBoot, mark: &LockState) -> Result<(), PlaceFailure> {
     let then = &engine.here;
     match mark {
-        Mark::Free(written) if proof(written) == engine.proof => Ok(()),
+        LockState::Free(written) if proof(written) == engine.proof => Ok(()),
         // Whatever the machine is called now.
-        Mark::Kept => Err(PlaceFailure::Alive),
+        LockState::Kept => Err(PlaceFailure::Alive),
         _ if now.machine != then.machine => Err(PlaceFailure::OtherMachine),
-        Mark::Free(_) if now.is_reborn(then) => Ok(()),
-        Mark::Free(_) | Mark::Nothing => Err(PlaceFailure::Unsaid),
+        LockState::Free(_) if now.is_reborn(then) => Ok(()),
+        LockState::Free(_) | LockState::Nothing => Err(PlaceFailure::Unsaid),
     }
 }
 

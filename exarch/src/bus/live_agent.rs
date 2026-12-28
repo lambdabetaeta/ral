@@ -1,9 +1,9 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
 use super::Lease;
-use super::mailbox::{AgentIdentity, Extra, waiting};
+use super::mailbox::{AgentIdentity, PostDetail, waiting};
 use super::post::{ScheduleId, Source};
-use crate::provider::Selected;
+use crate::provider::ModelSelection;
 use crate::record::{
     AgentId, Brief, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Sender, Status,
 };
@@ -21,7 +21,7 @@ pub(super) struct LiveAgent {
     /// The pending posts a `OfferedItems` holds.
     pub(super) offered_posts: BTreeSet<PostId>,
     /// Of pending posts, what each cannot say.
-    pub(super) extras: BTreeMap<PostId, Extra>,
+    pub(super) extras: BTreeMap<PostId, PostDetail>,
     /// Of pending surface posts, what each weighs; `None` for the one that says some were dropped.
     pub(super) surfaced: BTreeMap<PostId, Option<usize>>,
     /// Helpers whose threads have ended.
@@ -180,7 +180,7 @@ impl<'a> View<'a> {
             .filter(|_| self.mail().job().is_none())
             .map(|live| live.since)
     }
-    pub(crate) fn selected(&self) -> &Selected {
+    pub(crate) fn selected(&self) -> &ModelSelection {
         self.model().selected()
     }
     pub(crate) fn report(&self) -> Option<&Status<FOValue>> {

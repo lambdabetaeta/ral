@@ -1,11 +1,11 @@
 //! One conversation, on a thread that waits on its inbox alone, and never on work.
 
-mod page;
+mod driver;
 
 use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{ConversationUpdate, FolderChange, FolderRequestId, JobId};
-use exarch::window::{Named, Opening};
-use page::Page;
+use driver::ConversationDriver;
+use exarch::window::{Opening, PickByName};
 use std::panic;
 use std::sync::mpsc::Receiver;
 
@@ -19,7 +19,7 @@ pub(crate) enum Request {
     Recall,
     Stop(JobId),
     Rewind(u64),
-    Model(Named),
+    Model(PickByName),
     /// The accounts have changed, and this one is used no more.
     Accounts(Option<String>),
     End,
@@ -36,19 +36,19 @@ impl Request {
     }
 }
 
-pub(crate) enum Incoming {
+pub(crate) enum InboxMessage {
     Request(Request),
     /// The exarchate has said more.
     WindowEvent,
 }
 
 /// Collect the prompts still in `incoming`.
-pub(crate) fn words_in(incoming: &Receiver<Incoming>) -> Vec<String> {
+pub(crate) fn words_in(incoming: &Receiver<InboxMessage>) -> Vec<String> {
     incoming
         .try_iter()
         .filter_map(|incoming| match incoming {
-            Incoming::Request(ask) => ask.into_words(),
-            Incoming::WindowEvent => None,
+            InboxMessage::Request(ask) => ask.into_words(),
+            InboxMessage::WindowEvent => None,
         })
         .collect()
 }
@@ -78,10 +78,10 @@ pub(crate) fn converse(
     begin: impl FnOnce() -> Result<Opening, String>,
     desktop: &'static DesktopApp,
     mode: RuntimeMode,
-    incoming: &Receiver<Incoming>,
+    incoming: &Receiver<InboxMessage>,
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
-    let mut page = Page::new(publish, desktop, mode);
+    let mut page = ConversationDriver::new(publish, desktop, mode);
     // Asserted: after a panic the page only says so, quits the exarchate and gives words back.
     let run = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         page.begin(begin());

@@ -4,7 +4,7 @@ use super::surface::SurfaceApplier;
 use super::*;
 use crate::bus::{Emitter, FleetBus, Run};
 use crate::card::{Change, Row, Tag};
-use crate::record::{AgentId, Decision, Display, Record, Started};
+use crate::record::{AgentId, Decision, Record, Started, ViewEvent};
 use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::data::datum::Datum as _;
@@ -617,7 +617,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
     let (publisher, feed) = FleetBus::session();
     let started = Started {
         name: "surface".into(),
-        selected: crate::record::Selected::for_test("surface"),
+        selected: crate::record::ModelSelection::for_test("surface"),
         grants: ral_core::protocol::RecordedGrants::default(),
         began: None,
     };
@@ -652,7 +652,7 @@ fn card_lines(records: &[Record]) -> Vec<String> {
     records
         .iter()
         .map(|record| match record {
-            Record::Display(Display::Card { card }) => crate::card::summary_line(card),
+            Record::Display(ViewEvent::Card { card }) => crate::card::summary_line(card),
             other => panic!("a card: {other:?}"),
         })
         .collect()
@@ -663,7 +663,7 @@ fn a_loaded_skill_is_recorded_by_name_and_a_listing_not_at_all() {
     let engine = fresh();
     let loaded = surfaced(&engine, "skill exarch-sandbox");
     assert!(
-        matches!(&loaded[..], [Record::Display(Display::Skill { name })] if name == "exarch-sandbox"),
+        matches!(&loaded[..], [Record::Display(ViewEvent::Skill { name })] if name == "exarch-sandbox"),
         "{loaded:?}"
     );
     assert_eq!(card_lines(&surfaced(&engine, "skill-list")), [""; 0]);
@@ -679,7 +679,7 @@ fn observations(records: &[Record]) -> Vec<Observed> {
     records
         .iter()
         .filter_map(|r| match r {
-            Record::Display(Display::Observation { value, deferred }) => {
+            Record::Display(ViewEvent::Observation { value, deferred }) => {
                 assert!(!deferred, "a foreground observation");
                 Observation::decode(value).ok().map(|o| o.what)
             }
@@ -692,7 +692,7 @@ fn changes(records: &[Record]) -> Vec<Change> {
     records
         .iter()
         .filter_map(|r| match r {
-            Record::Display(Display::Change { change, deferred }) => {
+            Record::Display(ViewEvent::Change { change, deferred }) => {
                 assert!(!deferred, "a foreground change");
                 Some(change.clone())
             }
@@ -969,10 +969,14 @@ mod self_layer {
         let cwd = ral_core::path::CwdPath::new(f.cwd.clone()).expect("fixture cwd");
         let sandbox = crate::policy::Sandbox {
             base: "reasonable".into(),
-            extend: (crate::policy::Read::all(std::slice::from_ref(&f.extend), "--extend", &cwd))
-                .expect("the extension loads")
-                .pop()
-                .map(Box::new),
+            extend: (crate::policy::CapabilityFile::all(
+                std::slice::from_ref(&f.extend),
+                "--extend",
+                &cwd,
+            ))
+            .expect("the extension loads")
+            .pop()
+            .map(Box::new),
             restrict: vec![],
             cwd,
         };

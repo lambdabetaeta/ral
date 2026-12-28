@@ -3,9 +3,9 @@ use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
 use crate::agent_directory::AgentDirectory;
-use crate::bus::Extra;
+use crate::bus::PostDetail;
 use crate::bus::UserAction;
-use crate::bus::{FleetBus, FollowUp, Next, Unit};
+use crate::bus::{FleetBus, FollowUp, Next, OfferedItem};
 use crate::host::Host;
 use crate::provider::Usage;
 use crate::record::{AgentState, Transient};
@@ -14,8 +14,8 @@ use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::rule_line;
 use crate::window::Ends;
+use crate::window::messages::RunInfo;
 use crate::window::serve::Hub;
-use crate::window::words::RunInfo;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -45,7 +45,7 @@ pub(in crate::tui) fn serve(
             provider_source,
             run_info,
             save,
-            Arc::new(|_| crate::account_store::Unread::new()),
+            Arc::new(|_| crate::account_store::StoreErrors::new()),
         );
         hub.host(feed.rx(), |dial| {
             for answer in asked {
@@ -76,7 +76,7 @@ fn open(served: &Served) -> App {
         let event = app.window.within(WAIT).expect("the log is told");
         let _ = app.hear(event).expect("the run is not lost");
     }
-    app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
+    app.copy_sink = Some(Box::new(|_| Ok(clipboard::CopyExtent::Whole)));
     app
 }
 
@@ -235,7 +235,7 @@ fn faults_until(
 
 fn recording_failure_with_independent_root(poison: bool) {
     use crate::agent::testkit::{host, trunk};
-    use crate::record::{Display, Memory};
+    use crate::record::{Memory, ViewEvent};
 
     let root = trunk(false);
     let id = root.id();
@@ -269,7 +269,7 @@ fn recording_failure_with_independent_root(poison: bool) {
         recorder.fail_after(7);
         assert!(
             recorder
-                .emit(Display::Thinking {
+                .emit(ViewEvent::Thinking {
                     text: "failed".into()
                 })
                 .is_err()
@@ -308,7 +308,7 @@ fn a_resting_helper_delivers_a_late_write_failure_before_its_death() {
 fn resting_helper_outlives_its_writer(poison: bool) {
     use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
     use crate::provider::scripted::{Reply, Script};
-    use crate::record::{Display, Status as ReplyStatus};
+    use crate::record::{Status as ReplyStatus, ViewEvent};
 
     let mut parent = trunk(false);
     let noted = Script::new().then(Reply::text("the report is noted"));
@@ -339,7 +339,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
         recorder.poison_append();
     } else {
         recorder.fail_after(11);
-        let late = Display::Thinking {
+        let late = ViewEvent::Thinking {
             text: "late".into(),
         };
         recorder.emit(late).unwrap_err();
@@ -422,7 +422,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 offered.take(FollowUp::Nothing, vec![], None).unwrap(),
                 Some((
                     _,
-                    Unit::Command(
+                    OfferedItem::Command(
                         _,
                         crate::agent_directory::Command::ContextRead(ContextRead::Resources)
                     )
@@ -489,7 +489,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
                 sender: Sender::Report { child: id },
                 ..
             },
-            Some(Extra::Ended { .. }),
+            Some(PostDetail::Ended { .. }),
         ),
         exchange,
     )) = take_job(&mut root.mailbox)
@@ -670,7 +670,7 @@ fn answered(app: &mut App, root: &mut Agent) -> (u64, Arc<std::sync::Mutex<Vec<S
     let output = copied.clone();
     app.copy_sink = Some(Box::new(move |text| {
         output.lock().unwrap().push(text.to_string());
-        Ok(clipboard::Copied::Whole)
+        Ok(clipboard::CopyExtent::Whole)
     }));
     (line, copied)
 }
@@ -688,14 +688,14 @@ fn copied_to_a_small_terminal(texts: &[&str]) -> App {
     answered(&mut app, &mut root);
     app.copy_sink = Some(Box::new(|text| {
         Ok(if text.len() > CARRIES {
-            clipboard::Copied::Tail(CARRIES)
+            clipboard::CopyExtent::Tail(CARRIES)
         } else {
-            clipboard::Copied::Whole
+            clipboard::CopyExtent::Whole
         })
     }));
     for text in texts {
         app.apply(copy(text, true));
-        until(&mut app, |app| app.held_copy.is_none());
+        until(&mut app, |app| app.pending_copy.is_none());
     }
     app
 }
@@ -759,7 +759,7 @@ fn a_failure_to_save_a_copy_is_told_in_the_tab_it_came_from() {
         let mut root = Agent::for_test("system").unwrap();
         let (mut app, _served) = app_of(&root);
         answered(&mut app, &mut root);
-        app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Tail(4))));
+        app.copy_sink = Some(Box::new(|_| Ok(clipboard::CopyExtent::Tail(4))));
         let (release, held) = mpsc::channel::<()>();
         root.emitter().before_sync(move || {
             held.recv_timeout(WAIT).map_err(io::Error::other)?;
@@ -770,7 +770,7 @@ fn a_failure_to_save_a_copy_is_told_in_the_tab_it_came_from() {
         app.tabs.born(child, "watch".into(), Some(root.id()), None);
         app.tabs.set_focus(child);
         release.send(()).unwrap();
-        until(&mut app, |app| app.held_copy.is_none());
+        until(&mut app, |app| app.pending_copy.is_none());
         let told = "could not save the whole copy";
         assert!(text(&mut app, root.id()).contains(told));
         assert!(!text(&mut app, child).contains(told));
@@ -967,9 +967,9 @@ const UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
 const RIGHT: MouseEventKind = MouseEventKind::Down(MouseButton::Right);
 
 /// The places of a frame showing the first `n` rows of one block.
-fn rows(n: usize) -> Vec<crate::tui::scrollback::Place> {
+fn rows(n: usize) -> Vec<crate::tui::scrollback::RowPos> {
     (0..n)
-        .map(|row| crate::tui::scrollback::Place { block: 0, row })
+        .map(|row| crate::tui::scrollback::RowPos { block: 0, row })
         .collect()
 }
 
@@ -1001,7 +1001,7 @@ fn failing_once(app: &mut App, expected: String) {
     app.copy_sink = Some(Box::new(move |text| {
         assert_eq!(text, expected);
         if std::mem::replace(&mut failed, true) {
-            Ok(clipboard::Copied::Whole)
+            Ok(clipboard::CopyExtent::Whole)
         } else {
             Err(std::io::Error::other("scripted clipboard failure"))
         }
@@ -1072,7 +1072,7 @@ fn right_click_does_not_steal_an_owned_drag() {
     assert!(selected.is_some());
     app.copy_sink = Some(Box::new(|_| panic!("a left drag owns the gesture")));
     mouse(&mut app, [(RIGHT, 4, 10)]);
-    assert!(matches!(app.mouse_owner, Some(MouseOwner::Prompt(_))));
+    assert!(matches!(app.mouse_owner, Some(PressTarget::Prompt(_))));
     assert_eq!(app.prompt_state.selection_text(), selected);
     mouse(&mut app, [(UP, 8, 10)]);
     assert!(app.mouse_owner.is_none());
@@ -1217,7 +1217,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
         offered.take(FollowUp::Nothing, vec![], None).unwrap(),
         Some((
             _,
-            Unit::Command(
+            OfferedItem::Command(
                 _,
                 crate::agent_directory::Command::ContextRewrite(ContextRewrite::Rewind(1))
             )
@@ -1301,7 +1301,7 @@ fn a_drag_belongs_to_the_pane_it_began_in() {
     app.prompt_state.set_prompt("untouched draft");
     mouse_frame(&mut app);
     mouse(&mut app, [(DOWN, 2, 1), (DRAG, 8, 10)]);
-    assert_eq!(app.mouse_owner, Some(MouseOwner::Transcript));
+    assert_eq!(app.mouse_owner, Some(PressTarget::Transcript));
     mouse(&mut app, [(UP, 8, 10)]);
     assert_eq!(app.mouse_owner, None);
     assert!(app.gesture.selection().is_some());
@@ -1312,7 +1312,7 @@ fn a_drag_belongs_to_the_pane_it_began_in() {
     app.prompt_state.set_prompt("select this draft");
     mouse_frame(&mut app);
     mouse(&mut app, [(DOWN, 2, 10), (DRAG, 8, 1)]);
-    assert!(matches!(app.mouse_owner, Some(MouseOwner::Prompt(_))));
+    assert!(matches!(app.mouse_owner, Some(PressTarget::Prompt(_))));
     mouse(&mut app, [(UP, 8, 1), (DRAG, 9, 10)]);
     assert_eq!(app.mouse_owner, None);
     assert!(app.gesture.selection().is_none());
@@ -1337,9 +1337,9 @@ fn only_a_shifted_left_press_latches_terminal_ownership() {
     for kind in [MouseEventKind::ScrollUp, MouseEventKind::Moved, RIGHT] {
         assert_eq!(shifted(kind), None, "{kind:?}");
     }
-    assert_eq!(shifted(DOWN), Some(MouseOwner::Terminal));
+    assert_eq!(shifted(DOWN), Some(PressTarget::Terminal));
     mouse(&mut app, [(DRAG, 8, 1)]);
-    assert_eq!(app.mouse_owner, Some(MouseOwner::Terminal));
+    assert_eq!(app.mouse_owner, Some(PressTarget::Terminal));
     mouse(&mut app, [(UP, 8, 1)]);
     assert_eq!(app.mouse_owner, None);
     assert!(app.gesture.selection().is_none());
@@ -1367,7 +1367,7 @@ fn a_change_of_focus_or_draft_ends_a_prompt_drag() {
         app.prompt_state.set_prompt("select this draft");
         mouse_frame(&mut app);
         mouse(&mut app, [(DOWN, 20, 10)]);
-        assert!(matches!(app.mouse_owner, Some(MouseOwner::Prompt(_))));
+        assert!(matches!(app.mouse_owner, Some(PressTarget::Prompt(_))));
         app.prefix = Some(Prefix::CtrlX);
         change(&mut app, child);
         assert_eq!((&app.mouse_owner, &app.prefix), (&None, &None));

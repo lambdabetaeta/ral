@@ -5,19 +5,19 @@ use super::super::live_agent::LiveAgent;
 use super::super::post::Source;
 use super::super::run::Guard;
 use super::queue::waiting;
-use super::{AgentAddress, AgentMailbox, Command, Extra};
-use crate::provider::Selected;
+use super::{AgentAddress, AgentMailbox, Command, PostDetail};
+use crate::provider::ModelSelection;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, Post, PostId, Unavailable, grouped,
 };
 use std::collections::VecDeque;
 
-pub(crate) enum Unit {
+pub(crate) enum OfferedItem {
     /// A run of human posts, or one other post.
     Input {
         posts: NonEmpty<(PostId, Post)>,
-        extra: Option<Extra>,
+        extra: Option<PostDetail>,
     },
     Command(PostId, Command),
     /// A helper's thread has ended: join it.
@@ -27,23 +27,23 @@ pub(crate) enum Unit {
 /// Items offered to the owner, borrowed exclusively from the mailbox.
 pub(crate) struct OfferedItems<'a> {
     pub(super) mailbox: &'a mut AgentMailbox,
-    pub(super) units: VecDeque<Unit>,
+    pub(super) units: VecDeque<OfferedItem>,
 }
 
 pub(crate) enum FollowUp {
     Nothing,
     /// `JobOpened` iff no job is open.
     Job,
-    Model(Selected),
+    Model(ModelSelection),
 }
 
 impl LiveAgent {
     /// Group waiting posts into one item to offer.
-    pub(super) fn unit(&self, run: NonEmpty<(PostId, &Post)>) -> Unit {
+    pub(super) fn unit(&self, run: NonEmpty<(PostId, &Post)>) -> OfferedItem {
         let head = run.first.0;
         match self.extras.get(&head) {
-            Some(Extra::Command(command)) => Unit::Command(head, command.clone()),
-            extra => Unit::Input {
+            Some(PostDetail::Command(command)) => OfferedItem::Command(head, command.clone()),
+            extra => OfferedItem::Input {
                 posts: run.map(|(id, post)| (id, post.clone())),
                 extra: extra.cloned(),
             },
@@ -53,7 +53,7 @@ impl LiveAgent {
 
 impl Guard<'_> {
     /// Every waiting item up to the first rewrite, which only `next` offers.
-    pub(super) fn offer_prefix(&mut self, owner: AgentId) -> VecDeque<Unit> {
+    pub(super) fn offer_prefix(&mut self, owner: AgentId) -> VecDeque<OfferedItem> {
         let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
         else {
             return VecDeque::new();
@@ -64,19 +64,19 @@ impl Guard<'_> {
         let posts = waiting(control.mail(), live)
             .take_while(|(_, post)| Source::of(&post.sender) != Source::ContextRewrite);
         let offered: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
-        let mut units: VecDeque<_> = live.joins.iter().copied().map(Unit::Join).collect();
+        let mut units: VecDeque<_> = live.joins.iter().copied().map(OfferedItem::Join).collect();
         if !offered.is_empty()
             && let Some(live) = self.live_agents.get_mut(&owner)
         {
             live.offered_posts
-                .extend(offered.iter().flat_map(Unit::posts));
+                .extend(offered.iter().flat_map(OfferedItem::posts));
         }
         units.extend(offered);
         units
     }
 
     /// Return the items and clear `offered_posts`.
-    fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
+    fn restore(&mut self, owner: AgentId, units: &mut VecDeque<OfferedItem>) {
         units.clear();
         let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
         else {
@@ -95,7 +95,7 @@ impl Guard<'_> {
     }
 }
 
-impl Unit {
+impl OfferedItem {
     /// The posts a unit holds.
     pub(super) fn posts(&self) -> impl Iterator<Item = PostId> {
         let (inputs, command) = match self {
@@ -120,7 +120,7 @@ impl OfferedItems<'_> {
         self.mailbox.address()
     }
 
-    pub(crate) fn front(&self) -> Option<&Unit> {
+    pub(crate) fn front(&self) -> Option<&OfferedItem> {
         self.units.front()
     }
 
@@ -131,7 +131,7 @@ impl OfferedItems<'_> {
         follow_up: FollowUp,
         tail: Vec<Authored>,
         context: Option<&mut Context>,
-    ) -> Result<Option<(Commit, Unit)>, Unavailable> {
+    ) -> Result<Option<(Commit, OfferedItem)>, Unavailable> {
         self.decide(|units, guard, owner| {
             let Some(unit) = units.front() else {
                 return Ok(None);
@@ -168,7 +168,7 @@ impl OfferedItems<'_> {
         &mut self,
         act: impl FnOnce(&AgentMailbox, PostId) -> Result<T, E>,
     ) -> Result<T, E> {
-        let Some(&Unit::Command(post, _)) = self.units.front() else {
+        let Some(&OfferedItem::Command(post, _)) = self.units.front() else {
             unreachable!("only a command is taken by a decision of its own");
         };
         let taken = act(self.mailbox, post)?;
@@ -180,12 +180,12 @@ impl OfferedItems<'_> {
     pub(crate) fn take_steering(
         &mut self,
         context: &mut Context,
-        prepare: impl FnMut(&Unit) -> Vec<Authored>,
+        prepare: impl FnMut(&OfferedItem) -> Vec<Authored>,
     ) -> Result<Option<Commit>, Unavailable> {
         let prepared: Vec<_> = self
             .units
             .iter()
-            .take_while(|unit| matches!(unit, Unit::Input { .. }))
+            .take_while(|unit| matches!(unit, OfferedItem::Input { .. }))
             .map(prepare)
             .collect();
         self.decide(|units, guard, owner| {
@@ -213,7 +213,7 @@ impl OfferedItems<'_> {
     /// Pop the front `Join` and remove it from the agent's live state.
     pub(crate) fn join(&mut self) -> Result<Option<AgentId>, Unavailable> {
         self.decide(|units, guard, owner| {
-            let Some(&Unit::Join(id)) = units.front() else {
+            let Some(&OfferedItem::Join(id)) = units.front() else {
                 return Ok(None);
             };
             let live = guard
@@ -234,7 +234,7 @@ impl OfferedItems<'_> {
     fn decide<T>(
         &mut self,
         decide: impl FnOnce(
-            &mut VecDeque<Unit>,
+            &mut VecDeque<OfferedItem>,
             &mut Guard<'_>,
             AgentId,
         ) -> Result<Option<T>, Unavailable>,

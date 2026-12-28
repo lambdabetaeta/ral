@@ -155,12 +155,12 @@ pub(crate) const BUILTIN: [(&str, &str); 1] = [(
 )];
 
 /// A skill found: its name, and where its `SKILL.md` comes from.
-pub(crate) struct Found {
+pub(crate) struct SkillLocation {
     pub name: String,
-    pub source: Source,
+    pub source: SkillSource,
 }
 
-pub(crate) enum Source {
+pub(crate) enum SkillSource {
     /// A directory under a root, with its `SKILL.md` held for reading.
     Disk {
         dir: PathBuf,
@@ -170,40 +170,40 @@ pub(crate) enum Source {
     Builtin(&'static str),
 }
 
-impl Found {
+impl SkillLocation {
     pub(crate) fn failure_place(&self) -> SkillPlace {
         match &self.source {
-            Source::Disk { dir, .. } => {
+            SkillSource::Disk { dir, .. } => {
                 SkillPlace::Disk(ral_core::text::quote_native(dir.as_os_str()))
             }
-            Source::Builtin(_) => SkillPlace::Builtin,
+            SkillSource::Builtin(_) => SkillPlace::Builtin,
         }
     }
 
     /// Where the skill lives, as a reader is shown it.
     pub(crate) fn place(&self) -> String {
         match &self.source {
-            Source::Disk { dir, .. } => ral_core::path::shown(dir),
-            Source::Builtin(_) => "built into exarch".into(),
+            SkillSource::Disk { dir, .. } => ral_core::path::shown(dir),
+            SkillSource::Builtin(_) => "built into exarch".into(),
         }
     }
 }
 
-fn builtins() -> impl Iterator<Item = Found> {
-    BUILTIN.iter().map(|&(name, text)| Found {
+fn builtins() -> impl Iterator<Item = SkillLocation> {
+    BUILTIN.iter().map(|&(name, text)| SkillLocation {
         name: name.to_owned(),
-        source: Source::Builtin(text),
+        source: SkillSource::Builtin(text),
     })
 }
 
 /// The built-in skill named `name`, if exarch ships one.
-pub(crate) fn builtin(name: &str) -> Option<Found> {
+pub(crate) fn builtin(name: &str) -> Option<SkillLocation> {
     builtins().find(|found| found.name == name)
 }
 
 /// Every readable skill directory under `roots`, then the built-ins; the
 /// first wins a name collision. Reads no file contents.
-pub(crate) fn discover_all(roots: &[PathBuf], judge: &mut impl Judge) -> Vec<Found> {
+pub(crate) fn discover_all(roots: &[PathBuf], judge: &mut impl Judge) -> Vec<SkillLocation> {
     let mut seen = HashSet::new();
     roots
         .iter()
@@ -306,10 +306,10 @@ fn parse_frontmatter(
 }
 
 /// The whole of a skill's `SKILL.md`, read through the handle that was judged.
-fn read_skill_file(found: &Found) -> Result<String, Error> {
+fn read_skill_file(found: &SkillLocation) -> Result<String, Error> {
     let (dir, held) = match &found.source {
-        Source::Disk { dir, file } => (dir, file),
-        Source::Builtin(text) => return Ok((*text).to_owned()),
+        SkillSource::Disk { dir, file } => (dir, file),
+        SkillSource::Builtin(text) => return Ok((*text).to_owned()),
     };
     let failure = |error: std::io::Error| {
         refusal(SkillFailure::Read {
@@ -338,7 +338,7 @@ pub(crate) fn refusal(cause: SkillFailure) -> Error {
 }
 
 /// A skill's frontmatter, for the `skill-list` builtin and the boot.
-pub(crate) fn parse_skill(found: &Found) -> Result<Skill, Error> {
+pub(crate) fn parse_skill(found: &SkillLocation) -> Result<Skill, Error> {
     skill_from_frontmatter(
         &read_skill_file(found)?,
         &found.name,
@@ -348,7 +348,7 @@ pub(crate) fn parse_skill(found: &Found) -> Result<Skill, Error> {
 }
 
 /// The Markdown after the frontmatter, for the `skill` builtin.
-pub(crate) fn read_skill_body(found: &Found) -> Result<String, Error> {
+pub(crate) fn read_skill_body(found: &SkillLocation) -> Result<String, Error> {
     let raw = read_skill_file(found)?;
     Ok(parse_frontmatter(&raw, &found.name, &found.failure_place())
         .map_err(refusal)?
@@ -358,7 +358,7 @@ pub(crate) fn read_skill_body(found: &Found) -> Result<String, Error> {
 /// The skills of `root`: each entry that is a directory holding a `SKILL.md`,
 /// found by walking it as the entry's name says, so a link to one is one.
 /// In name order, whatever order the directory keeps.
-fn scan_dir(root: &Path, judge: &mut impl Judge) -> Vec<Found> {
+fn scan_dir(root: &Path, judge: &mut impl Judge) -> Vec<SkillLocation> {
     let Some(dir) = judge.dir(&judge.anchor(root)) else {
         return Vec::new();
     };
@@ -375,9 +375,9 @@ fn scan_dir(root: &Path, judge: &mut impl Judge) -> Vec<Found> {
         .filter_map(|name| {
             let dir = root.join(&name);
             let file = judge.file(&judge.anchor(&dir.join("SKILL.md")))?;
-            Some(Found {
+            Some(SkillLocation {
                 name,
-                source: Source::Disk {
+                source: SkillSource::Disk {
                     dir,
                     file: Box::new(file),
                 },

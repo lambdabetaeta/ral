@@ -2,7 +2,7 @@
 
 use super::pricing::{ModelCaps, Param};
 use super::tls::{STREAM_HEADER_TIMEOUT, STREAM_READ_TIMEOUT};
-use super::{Selected, Toolset};
+use super::{ModelSelection, Toolset};
 use genai::adapter::AdapterKind;
 use genai::chat::{CacheControl, ChatMessage, ChatOptions, ReasoningEffort};
 use serde::{Deserialize, Serialize};
@@ -142,7 +142,7 @@ impl PartialEq for Tuning {
 
 /// `OpenRouter`'s own fields: `via`'s upstreams in order and no others, and for
 /// a Claude the cache mark, which genai can't put on a message there.
-fn router_body(selected: &Selected, mark: Option<&CacheControl>) -> serde_json::Value {
+fn router_body(selected: &ModelSelection, mark: Option<&CacheControl>) -> serde_json::Value {
     let mut body = serde_json::json!({});
     if let Some(via) = &selected.via {
         body["provider"] = serde_json::json!({ "order": via.tags(), "allow_fallbacks": false });
@@ -164,7 +164,7 @@ pub(super) fn complete_options(
     cache_key: &str,
     adapter: AdapterKind,
     routes: bool,
-    selected: &Selected,
+    selected: &ModelSelection,
     mark: Option<&CacheControl>,
 ) -> ChatOptions {
     let mut options = ChatOptions::default()
@@ -202,7 +202,7 @@ pub(super) fn complete_options(
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, greet};
-    use crate::provider::{Account, Pool, Via};
+    use crate::provider::{Account, Pool, UpstreamList};
     use serde_json::json;
 
     #[test]
@@ -248,10 +248,10 @@ mod tests {
 
     #[test]
     fn a_request_carries_its_cap_and_orders_its_upstreams_without_fallback() {
-        let selected = Selected {
-            via: Some(Via::parse("deepinfra/fp8,novita").unwrap()),
+        let selected = ModelSelection {
+            via: Some(UpstreamList::parse("deepinfra/fp8,novita").unwrap()),
             max_tokens: Some(731),
-            ..Selected::for_test("m")
+            ..ModelSelection::for_test("m")
         };
         let options = complete_options("cache", AdapterKind::OpenAI, true, &selected, None);
         assert_eq!(options.max_tokens, Some(731));

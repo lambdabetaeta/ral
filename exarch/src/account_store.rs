@@ -7,7 +7,7 @@
 //! [`CredentialStore`] unlocked: a keychain may stop to ask the user.
 
 use crate::app::App;
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::config::Declared;
 use crate::provider::accounts::{checked_key, declare_endpoint, find};
 use crate::provider::credential::CredentialStore;
@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 /// Why any of the stores did not say what it holds.
-pub type Unread = BTreeSet<String>;
+pub type StoreErrors = BTreeSet<String>;
 
 /// A product's account storage: keys in the vault and endpoints in the declarations file.
 #[derive(Clone)]
@@ -89,7 +89,7 @@ impl AccountStore {
     }
 
     /// The settings `agent-idle` and `exarchate-idle`, where the declarations file has them.
-    pub(crate) fn idles(&self) -> Result<(Option<Idle>, Option<Idle>), String> {
+    pub(crate) fn idles(&self) -> Result<(Option<IdleLimit>, Option<IdleLimit>), String> {
         let declared = config::load_declared(&self.declarations, self.label)?;
         Ok((declared.agent_idle, declared.exarchate_idle))
     }
@@ -108,7 +108,7 @@ impl AccountStore {
             })?;
         }
         let (_, set) = self.idles()?;
-        Ok(set.unwrap_or(Idle::After(unset)).to_string())
+        Ok(set.unwrap_or(IdleLimit::After(unset)).to_string())
     }
 
     /// Change the declarations as the file has them now: another process may have written it since
@@ -129,9 +129,9 @@ impl AccountStore {
 
     /// Have `store` hold what the stores say from now on, unless this is called again meanwhile; it
     /// blocks on them. A store that does not say leaves its accounts as they were, and why is told.
-    pub fn refresh(&self, store: &Mutex<CredentialStore>) -> Unread {
+    pub fn refresh(&self, store: &Mutex<CredentialStore>) -> StoreErrors {
         let store = || store.lock_ignore_poison();
-        let mut unread = Unread::new();
+        let mut unread = StoreErrors::new();
         let reading = store().begin();
         // Each at once, since the next may hang.
         let declared = match self.declared() {
@@ -164,7 +164,7 @@ impl AccountStore {
             };
             if !store().keep(reading, &service, key) {
                 // The later reading says what there is to say.
-                return Unread::new();
+                return StoreErrors::new();
             }
         }
         unread
@@ -175,7 +175,7 @@ impl AccountStore {
         &self,
         store: &Mutex<CredentialStore>,
         change: impl FnOnce(&Writing<'_>) -> T,
-    ) -> (T, Unread) {
+    ) -> (T, StoreErrors) {
         let account_store = self;
         let made = change(&Writing {
             account_store,

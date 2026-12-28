@@ -6,10 +6,11 @@ use crate::provider::scripted::Script;
 use crate::provider::{Provider, Tuning};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
-    Birth, BirthKind, BlockId, Cause, Control, Decision, Display, Forensic, Hit, Life, Lineage,
-    LocalControl, LocalPost, LocalSender, Memory, NodeKind, Post, PostId, QuiesceReason, Record,
-    Recorded, RepairBudget, ScheduleOrigin, SeedKind, Selected, Sender, Span, Speaker, Status,
-    ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, Voice, commit_line,
+    Birth, BirthKind, BlockId, Cause, Control, Decision, Forensic, Hit, Life, Lineage,
+    LocalControl, LocalPost, LocalSender, Memory, ModelSelection, NodeKind, Post, PostId,
+    QuiesceReason, Record, Recorded, RepairBudget, ScheduleOrigin, SeedKind, Sender, Span, Speaker,
+    Status, ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, ViewEvent,
+    Voice, commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -47,7 +48,7 @@ fn starting(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
     let scope = SessionScope::default();
     let started = Started {
         name: "main".into(),
-        selected: Selected::for_test("model"),
+        selected: ModelSelection::for_test("model"),
         grants,
         began: None,
     };
@@ -74,7 +75,7 @@ fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
         headless: false,
         seed,
         resume_on_reset: true,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     }
 }
 
@@ -244,10 +245,10 @@ fn records(log: &AgentLog) -> Vec<Record> {
 
 /// A `mnemon` helper in the parent's run.
 fn mnemon(parent: &AgentLog, child_id: AgentId) -> AgentLog {
-    fork_selected(parent, child_id, Selected::for_test("model"))
+    fork_selected(parent, child_id, ModelSelection::for_test("model"))
 }
 
-fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> AgentLog {
+fn fork_selected(parent: &AgentLog, child: AgentId, selected: ModelSelection) -> AgentLog {
     let started = Started {
         name: format!("child-{child}"),
         selected,

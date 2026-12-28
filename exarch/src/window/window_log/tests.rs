@@ -12,7 +12,7 @@ use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Account, Choice, Pick, ProviderSource, Toolset, Tuning};
 use crate::record::{
     AgentId, Birth, BirthKind, Commit, Control, Decision, Line, LocalControl, LocalRow, Memory,
-    NonEmpty, PostId, RECORD, Record, Recorded, Schedule, ScheduleOrigin, Selected, Started,
+    ModelSelection, NonEmpty, PostId, RECORD, Record, Recorded, Schedule, ScheduleOrigin, Started,
     Transcript, commit_line, recover,
 };
 use ral_core::own::OwnDir;
@@ -313,7 +313,7 @@ fn the_fold_says_what_the_live_run_says() {
         headless: false,
         seed: None,
         resume_on_reset: false,
-        shells: recover::Shells::Here,
+        shells: recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run, lock).unwrap());
@@ -352,7 +352,7 @@ fn a_booked_helper_is_not_at_rest() {
     let (main, child) = (AgentId::new(0), AgentId::new(1));
     let started = |name: &str| Started {
         name: name.into(),
-        selected: Selected::for_test("test-model"),
+        selected: ModelSelection::for_test("test-model"),
         grants: RecordedGrants::default(),
         began: None,
     };

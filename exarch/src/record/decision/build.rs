@@ -4,14 +4,14 @@
 //!
 //! [`Line::apply`]: super::Line::apply
 
-use super::{BeforeLine, Decision, Refusal};
+use super::{Decision, PreState, Refusal};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Cause, ControlState, Life, Mail, PostId, SeedKind, Sender, SideRow, Status,
 };
 use ral_core::data::FOValue;
 
-impl BeforeLine<'_> {
+impl PreState<'_> {
     /// A payment by `agent`; `report` is what a parent owed a reply is told.
     ///
     /// # Errors

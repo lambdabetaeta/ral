@@ -77,7 +77,7 @@ fn machine_policy() -> Result<Option<(String, SourceOrigin)>, String> {
 
 /// The policy's terminal map as written.
 #[derive(Datum)]
-struct Written {
+struct RawNetPolicy {
     hosts: Vec<String>,
     search: bool,
 }
@@ -87,7 +87,7 @@ struct Written {
 /// binds nobody.
 fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
     let where_ = format!("{LABEL} {display}");
-    let Written { hosts, search } = crate::config::decode_data(value, &where_)?;
+    let RawNetPolicy { hosts, search } = crate::config::decode_data(value, &where_)?;
     let mut admitted = std::collections::HashSet::with_capacity(hosts.len());
     for raw in &hosts {
         let host = Host::parse(raw).map_err(|e| format!("{where_}: {e}"))?;

@@ -1,9 +1,9 @@
 //! Starts an exarchate on a test thread instead of in a child process.
 
+use super::messages::RunInfo;
 use super::serve::Hub;
-use super::words::RunInfo;
 use super::{Ends, Opening};
-use crate::account_store::Unread;
+use crate::account_store::StoreErrors;
 use crate::card::Card;
 use crate::child_stderr::ended;
 use crate::host::Host;
@@ -56,7 +56,7 @@ pub fn scripted(
             alone: None,
         };
         let provider_source = Arc::clone(host.provider_source());
-        let reread = Arc::new(|_: &_| Unread::new());
+        let reread = Arc::new(|_: &_| StoreErrors::new());
         let hub = Hub::new(
             host.directory(),
             provider_source,

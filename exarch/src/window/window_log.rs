@@ -2,14 +2,14 @@
 
 use crate::provider::Usage;
 use crate::record::{
-    AgentId, Commit, Control, Cursor, JobId, Ledger, Pins, PostId, Record, Selected, Sender,
+    AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId, Record, Sender,
     Transcript, Verb, listed,
 };
 use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
-struct Head {
+struct WindowAgent {
     name: String,
     /// The stamp of its birth, then of its latest exchange.
     worked: u64,
@@ -17,7 +17,7 @@ struct Head {
 
 pub struct WindowLog {
     ledger: Ledger,
-    heads: BTreeMap<AgentId, Head>,
+    heads: BTreeMap<AgentId, WindowAgent>,
     usage: Usage,
 }
 
@@ -60,7 +60,7 @@ impl WindowLog {
                 _ => None,
             })
         {
-            let head = Head {
+            let head = WindowAgent {
                 name: name.clone(),
                 worked: at,
             };
@@ -114,7 +114,7 @@ impl WindowLog {
         Some(self.ledger.control(agent)?.pins())
     }
 
-    pub fn selected(&self, agent: AgentId) -> Option<&Selected> {
+    pub fn selected(&self, agent: AgentId) -> Option<&ModelSelection> {
         Some(self.ledger.control(agent)?.model().selected())
     }
 

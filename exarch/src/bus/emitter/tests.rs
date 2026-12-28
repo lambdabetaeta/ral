@@ -1,7 +1,7 @@
 use super::*;
 use crate::bus::{Publisher, Run, Signal};
 use crate::failure::RecordingFailure;
-use crate::provider::Selected;
+use crate::provider::ModelSelection;
 use crate::record::context::Context;
 use crate::record::{
     Birth, BirthKind, Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript, RECORD,
@@ -46,7 +46,7 @@ impl Capture {
 fn head(name: &str) -> Started {
     Started {
         name: name.into(),
-        selected: Selected::for_test("model"),
+        selected: ModelSelection::for_test("model"),
         grants: RecordedGrants::default(),
         began: None,
     }

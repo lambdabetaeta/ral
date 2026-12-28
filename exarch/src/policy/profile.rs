@@ -399,7 +399,7 @@ mod tests {
                 ral_core::path::RemotePath::from_static("/far/.cache/exarch/places/run");
             for (home, sent) in [
                 (guest_abi::layout::HOME, crate::vm::root_env()),
-                ("/far", crate::app::Scratch::far_env(&shared_scratch)),
+                ("/far", crate::app::Scratch::remote_env(&shared_scratch)),
             ] {
                 let unset = XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""));
                 let sent = sent.iter().map(|(name, value)| (&**name, &**value));

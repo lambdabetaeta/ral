@@ -10,7 +10,7 @@
 //! "to end of row".
 use super::palette::RAIL_W;
 use super::row::Row;
-use super::scrollback::Place;
+use super::scrollback::RowPos;
 use ratatui::{style::Modifier, text::Span};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -20,7 +20,7 @@ use unicode_width::UnicodeWidthStr;
 /// The derived order is row-major, so `min`/`max` sort a selection.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Cell {
-    pub(super) at: Place,
+    pub(super) at: RowPos,
     pub(super) col: u16,
 }
 

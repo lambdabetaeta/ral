@@ -9,7 +9,7 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
 use crate::bus::{
-    AgentOutcome, FollowUp, Lease, Next, OfferedItems, Unit, WORKER_PANIC_PREFIX, panic_msg,
+    AgentOutcome, FollowUp, Lease, Next, OfferedItem, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
 use crate::failure::ScheduleFailure;
@@ -41,7 +41,7 @@ pub(super) fn take_input(
     body: &mut Body,
     state: &EngineState,
 ) -> Result<bool, Unavailable> {
-    let Some(Unit::Input { posts, extra }) = offered.front() else {
+    let Some(OfferedItem::Input { posts, extra }) = offered.front() else {
         unreachable!("Next::Take offers an input");
     };
     let context = body.log.context();

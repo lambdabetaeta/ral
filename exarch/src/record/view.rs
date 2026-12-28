@@ -1,5 +1,5 @@
 //! The view fold: folds the [`Transcript`] facts a scrollback draws, the
-//! [`Display`] records and every record that reads as an [`Event`] into [`Blocks`] — the memo
+//! [`ViewEvent`] records and every record that reads as an [`Event`] into [`Blocks`] — the memo
 //! `tui` and `headless` each keep their own of, stepped by the record and read
 //! through [`BlockKind`].
 //!
@@ -15,7 +15,7 @@
 //! the outer `Record` and what it reads as.
 
 use super::{
-    BlockId, Control, Display, Event, Forensic, NodeKind, Record, Recorded, Row, Seq, Transcript,
+    BlockId, Control, Event, Forensic, NodeKind, Record, Recorded, Row, Seq, Transcript, ViewEvent,
     Voice,
     message::{prose, thoughts},
 };
@@ -28,7 +28,7 @@ use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-/// A group of [`Display`] records or an [`Event`] in the view.
+/// A group of [`ViewEvent`] records or an [`Event`] in the view.
 #[derive(Debug)]
 pub enum BlockKind {
     Burst(Burst),
@@ -550,10 +550,10 @@ impl<S: Default> Blocks<S> {
         }
     }
 
-    fn step_display(&mut self, seq: Seq, d: Display) -> Delta {
+    fn step_display(&mut self, seq: Seq, d: ViewEvent) -> Delta {
         match d {
-            Display::Thinking { text } => self.join(Member::Thinking(text)),
-            Display::ToolCall { tool, cmd, summary } => match summary {
+            ViewEvent::Thinking { text } => self.join(Member::Thinking(text)),
+            ViewEvent::ToolCall { tool, cmd, summary } => match summary {
                 Some(intent) => self.join(Member::Call(Call {
                     seq,
                     tool,
@@ -565,18 +565,18 @@ impl<S: Default> Blocks<S> {
                 })),
                 None => self.open(BlockKind::Tool { cmd }),
             },
-            Display::Verdict { call, verdict } => self.settle(call, verdict),
-            Display::Observation { value, deferred } => self.observe(&value, deferred),
-            Display::Change { change, deferred } => self.change(change, deferred),
-            Display::Card { card } | Display::Resources { card } => {
+            ViewEvent::Verdict { call, verdict } => self.settle(call, verdict),
+            ViewEvent::Observation { value, deferred } => self.observe(&value, deferred),
+            ViewEvent::Change { change, deferred } => self.change(change, deferred),
+            ViewEvent::Card { card } | ViewEvent::Resources { card } => {
                 self.open(BlockKind::Card { card })
             }
-            Display::Context { rows } => self.open(BlockKind::Context { rows }),
+            ViewEvent::Context { rows } => self.open(BlockKind::Context { rows }),
             // Each is an event, so opened before this is reached.
-            Display::HarnessCall { .. }
-            | Display::Skill { .. }
-            | Display::SubagentDone { .. }
-            | Display::Done { .. } => Delta::Quiet,
+            ViewEvent::HarnessCall { .. }
+            | ViewEvent::Skill { .. }
+            | ViewEvent::SubagentDone { .. }
+            | ViewEvent::Done { .. } => Delta::Quiet,
         }
     }
 

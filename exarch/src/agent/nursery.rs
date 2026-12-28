@@ -5,13 +5,13 @@ use crate::record::AgentId;
 use std::thread::JoinHandle;
 
 #[derive(Default)]
-pub(crate) struct Nursery(Vec<(AgentAddress, Option<Joined>)>);
+pub(crate) struct Nursery(Vec<(AgentAddress, Option<ChildThread>)>);
 impl Nursery {
     pub(crate) fn children(&self) -> impl Iterator<Item = &AgentAddress> {
         self.0.iter().map(|(address, _)| address)
     }
 
-    pub(crate) fn adopt(&mut self, address: AgentAddress, thread: Joined) {
+    pub(crate) fn adopt(&mut self, address: AgentAddress, thread: ChildThread) {
         self.0.push((address, Some(thread)));
     }
 
@@ -50,15 +50,15 @@ impl Nursery {
         self.0
             .iter_mut()
             .filter_map(|(_, thread)| thread.take())
-            .flat_map(Joined::join)
+            .flat_map(ChildThread::join)
             .collect()
     }
 }
 
 /// A thread yielding its teardown failures.
 #[must_use]
-pub(crate) struct Joined(Option<JoinHandle<Vec<String>>>);
-impl Joined {
+pub(crate) struct ChildThread(Option<JoinHandle<Vec<String>>>);
+impl ChildThread {
     pub(crate) fn new(thread: JoinHandle<Vec<String>>) -> Self {
         Self(Some(thread))
     }
@@ -70,7 +70,7 @@ impl Joined {
             .unwrap_or_else(|payload| vec![format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload))])
     }
 }
-impl Drop for Joined {
+impl Drop for ChildThread {
     fn drop(&mut self) {
         if let Some(thread) = self.0.take() {
             let _ = thread.join();

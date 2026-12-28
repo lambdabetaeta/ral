@@ -90,24 +90,24 @@ fn reconciliation_preserves_unresolved_outcomes_until_disk_changes() {
         access_token: "a1".into(),
         ..old.clone()
     };
-    let unsaved = Live::Unsaved {
+    let unsaved = TokenState::Unsaved {
         predecessor: old.clone(),
         successor: successor.clone(),
     };
     for live in [
-        Live::Ready(old.clone()),
-        Live::Uncertain(old.clone()),
+        TokenState::Ready(old.clone()),
+        TokenState::Uncertain(old.clone()),
         unsaved.clone(),
     ] {
         let state = CredentialState::Live(live.clone());
         assert_eq!(state.reconcile(&old), live);
-        assert_eq!(state.reconcile(&new), Live::Ready(new.clone()));
+        assert_eq!(state.reconcile(&new), TokenState::Ready(new.clone()));
     }
     assert_eq!(unsaved.token(), &successor);
     let unsaved = CredentialState::Live(unsaved);
-    assert_eq!(unsaved.reconcile(&successor), Live::Ready(successor));
+    assert_eq!(unsaved.reconcile(&successor), TokenState::Ready(successor));
     let retired = CredentialState::Retired(old.clone());
-    assert_eq!(retired.reconcile(&old), Live::Ready(old));
+    assert_eq!(retired.reconcile(&old), TokenState::Ready(old));
 }
 
 #[tokio::test]
@@ -237,7 +237,7 @@ async fn a_refresh_that_did_not_rotate_leaves_the_account_usable() {
             failed.unwrap_err().cause,
             CredentialCause::Refresh { outcome, .. } if outcome == expected
         ));
-        assert_eq!(credential(&handle), Live::Ready(token()).into());
+        assert_eq!(credential(&handle), TokenState::Ready(token()).into());
         let issuer = Peer::start().await;
         issuer.reply(200, FRESH);
         refresh_from(&handle, issuer.url.clone()).await.unwrap();
@@ -259,7 +259,7 @@ async fn an_ambiguous_exchange_is_not_replayed() {
             ..
         }
     ));
-    assert_eq!(credential(&handle), Live::Uncertain(token()).into());
+    assert_eq!(credential(&handle), TokenState::Uncertain(token()).into());
     assert_eq!(
         withheld(&handle, SOON).await,
         CredentialCause::UnresolvedRotation
@@ -275,7 +275,7 @@ async fn a_panicked_exchange_is_ambiguous_and_keeps_its_text_to_itself() {
     assert_eq!(error.account, account_id(&token()).as_str());
     assert_eq!(error.service, CredentialService::Grok);
     assert!(!error.describe().contains("secret payload"));
-    assert_eq!(credential(&handle), Live::Uncertain(token()).into());
+    assert_eq!(credential(&handle), TokenState::Uncertain(token()).into());
 }
 
 #[tokio::test]

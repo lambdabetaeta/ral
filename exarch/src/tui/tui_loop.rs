@@ -37,7 +37,7 @@ struct Tui {
 }
 
 /// How a window was left that did not lose its run.
-pub(crate) enum Left {
+pub(crate) enum WindowExit {
     /// The run is over.
     Ended,
     /// The run was told to end, and has not said that it has.
@@ -61,7 +61,7 @@ pub(crate) fn run(
     ctx: &CommandCtx<'_>,
     vi: bool,
     begin: impl FnOnce(&mut Window, AgentId) -> Vec<String>,
-) -> Result<(Left, WindowLog), String> {
+) -> Result<(WindowExit, WindowLog), String> {
     let mut first = AgentId::new(0);
     while window.started() {
         match window.wait() {
@@ -69,7 +69,7 @@ pub(crate) fn run(
                 first = id;
                 break;
             }
-            WindowEvent::Ended => return Ok((Left::Ended, window.into_log())),
+            WindowEvent::Ended => return Ok((WindowExit::Ended, window.into_log())),
             WindowEvent::Lost(why) | WindowEvent::Trouble(why) => return Err(why),
             _ => {}
         }
@@ -82,7 +82,7 @@ pub(crate) fn run(
     while !app.window.caught_up() {
         let event = app.window.wait();
         if app.hear(event).map_err(|e| e.to_string())?.is_break() {
-            return Ok((Left::Ended, app.window.into_log()));
+            return Ok((WindowExit::Ended, app.window.into_log()));
         }
     }
     let guard = screen()?;
@@ -116,23 +116,23 @@ fn open(window: Window, first: AgentId, vi: bool) -> (App, Receiver<Job>) {
 const PARTING: Duration = Duration::from_secs(5);
 
 /// Hear what becomes of what was asked, keep the draft, and say what is not known to be done.
-fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(Left, WindowLog), String> {
+fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog), String> {
     let deadline = Instant::now() + PARTING;
     let waited = std::mem::take(&mut app.waiting);
     app.prompt_state.restore_stopped_prompts(waited);
     let mut left = match ended {
-        Ok(()) => Ok(Left::Ended),
-        Err(Exit::Quit) => Ok(Left::Quit),
-        Err(Exit::Detach) => Ok(Left::Detached),
+        Ok(()) => Ok(WindowExit::Ended),
+        Err(Exit::Quit) => Ok(WindowExit::Quit),
+        Err(Exit::Detach) => Ok(WindowExit::Detached),
         Err(Exit::Io(e)) => Err(e.to_string()),
-        Err(Exit::For(next)) => Ok(Left::For(next)),
-        Err(Exit::Start(pick)) => Ok(Left::Picked(pick, app.prompt_state.prompt_text())),
+        Err(Exit::For(next)) => Ok(WindowExit::For(next)),
+        Err(Exit::Start(pick)) => Ok(WindowExit::Picked(pick, app.prompt_state.prompt_text())),
     };
-    while !matches!(left, Ok(Left::Ended))
+    while !matches!(left, Ok(WindowExit::Ended))
         && let Some(patience) = deadline.checked_duration_since(Instant::now())
     {
         // Settled actions can still return text.
-        let settled = !matches!(left, Ok(Left::Quit)) && app.window.unsettled().is_empty();
+        let settled = !matches!(left, Ok(WindowExit::Quit)) && app.window.unsettled().is_empty();
         let limit = if settled { Duration::ZERO } else { patience };
         let Some(event) = app.window.within(limit) else {
             break;
@@ -147,8 +147,8 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(Left, WindowLog), Str
         match app.hear(event) {
             Ok(ControlFlow::Continue(())) => {}
             // The next is shown whatever becomes of this one.
-            Ok(ControlFlow::Break(())) | Err(_) if matches!(left, Ok(Left::For(_))) => break,
-            Ok(ControlFlow::Break(())) => left = Ok(Left::Ended),
+            Ok(ControlFlow::Break(())) | Err(_) if matches!(left, Ok(WindowExit::For(_))) => break,
+            Ok(ControlFlow::Break(())) => left = Ok(WindowExit::Ended),
             Err(e) => {
                 left = left.and_then(|_| Err(e.to_string()));
                 break;
@@ -187,7 +187,7 @@ fn take_window_events(
     max: usize,
 ) -> Result<(usize, ControlFlow<()>), Exit> {
     for taken in 0..max {
-        let flow = guard_owner(tui, paste, ctx, |tui, paste| {
+        let flow = guard_target(tui, paste, ctx, |tui, paste| {
             let Some(event) = tui.app.window.within(Duration::ZERO) else {
                 return Ok(None);
             };
@@ -248,7 +248,7 @@ fn ui_loop(
         }
         let more = taken == BATCH;
         for job in inbox.try_iter() {
-            guard_owner(tui, paste, ctx, |tui, paste| {
+            guard_target(tui, paste, ctx, |tui, paste| {
                 deliver(tui, paste.flush_pending(), ctx)?;
                 job(&mut tui.app, ctx);
                 Ok(())
@@ -267,7 +267,7 @@ fn ui_loop(
         // `tick` runs on every due frame, painted or not: it ages dying tabs
         // out on its own clock, independent of what gates the redraw.
         if last_draw.elapsed() >= frame {
-            let ticked = guard_owner(tui, paste, ctx, |tui, paste| {
+            let ticked = guard_target(tui, paste, ctx, |tui, paste| {
                 // Only a lingering (non-editable) focused tab can expire in tick.
                 if !tui.app.is_steerable() {
                     dirty |= deliver(tui, paste.flush_pending(), ctx)?;
@@ -304,7 +304,7 @@ fn ui_loop(
                     // Deliver expired keys before retaining anything for the next owner.
                     flush_due_input(tui, paste, now, ctx)?;
                     // A delivered key or paste may itself dismiss an overlay.
-                    guard_owner(tui, paste, ctx, |tui, paste| {
+                    guard_target(tui, paste, ctx, |tui, paste| {
                         let inputs = if tui.app.takes_text() {
                             paste.key(k, now)
                         } else {
@@ -347,7 +347,7 @@ fn ui_loop(
 
 /// Where input goes. A burst held for one owner never reaches another.
 #[derive(PartialEq, Eq)]
-struct InputOwner {
+struct InputTarget {
     focus: AgentId,
     overlay_gen: u64,
     overlay: bool,
@@ -355,7 +355,7 @@ struct InputOwner {
     steerable: bool,
 }
 
-impl InputOwner {
+impl InputTarget {
     fn of(app: &App) -> Self {
         Self {
             focus: app.tabs.focused(),
@@ -369,15 +369,15 @@ impl InputOwner {
 
 /// Run `act`, then deliver whatever the burst holds if `act` moved input to
 /// another owner, ending its classification there.
-fn guard_owner<R>(
+fn guard_target<R>(
     tui: &mut Tui,
     paste: &mut PasteBurst,
     ctx: &CommandCtx<'_>,
     act: impl FnOnce(&mut Tui, &mut PasteBurst) -> Result<R, Exit>,
 ) -> Result<R, Exit> {
-    let owner = InputOwner::of(&tui.app);
+    let owner = InputTarget::of(&tui.app);
     let r = act(tui, paste)?;
-    if InputOwner::of(&tui.app) != owner {
+    if InputTarget::of(&tui.app) != owner {
         deliver(tui, paste.finish(), ctx)?;
     }
     Ok(r)
@@ -389,7 +389,7 @@ fn flush_due_input(
     now: Instant,
     ctx: &CommandCtx<'_>,
 ) -> Result<bool, Exit> {
-    guard_owner(tui, paste, ctx, |tui, paste| {
+    guard_target(tui, paste, ctx, |tui, paste| {
         deliver(tui, paste.flush_due(now), ctx)
     })
 }

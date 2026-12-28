@@ -669,9 +669,9 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
     let on_disk = skill::roots(shell.cwd()).into_iter().find_map(|root| {
         let dir = root.join(name);
         let file = shell.file(&shell.anchor(&dir.join("SKILL.md")))?;
-        Some(skill::Found {
+        Some(skill::SkillLocation {
             name: name.to_owned(),
-            source: skill::Source::Disk {
+            source: skill::SkillSource::Disk {
                 dir,
                 file: Box::new(file),
             },

@@ -12,7 +12,7 @@ use objc2_web_kit::{
 };
 
 /// Proof that the webview refuses all network egress; no live page is served without it.
-pub(crate) struct Sealed(());
+pub(crate) struct NetworkSeal(());
 
 const HOSTS: &str = "allowedNetworkHosts";
 const PEER_CONNECTION: &str = "peerConnectionEnabled";
@@ -22,7 +22,7 @@ const RULES: &str = r#"[{"trigger":{"url-filter":"^https?:"},"action":{"type":"b
 /// A configuration to create the webview from. Fail closed: the keys are private
 /// `WebKit` API that an OS update may drop, so the seal is proved by read-back, not assumed.
 pub(crate) fn configuration(
-    on_sealed: impl FnOnce(Result<Sealed, String>) + 'static,
+    on_sealed: impl FnOnce(Result<NetworkSeal, String>) + 'static,
 ) -> Retained<WKWebViewConfiguration> {
     let mtm = MainThreadMarker::new().expect("a webview configuration is made on the main thread");
     // SAFETY: called with the main-thread marker.
@@ -72,7 +72,7 @@ fn confirm(config: &WKWebViewConfiguration) -> Result<(), String> {
 fn compile_rules(
     mtm: MainThreadMarker,
     config: &Retained<WKWebViewConfiguration>,
-    on_sealed: impl FnOnce(Result<Sealed, String>) + 'static,
+    on_sealed: impl FnOnce(Result<NetworkSeal, String>) + 'static,
 ) {
     // SAFETY: called with the main-thread marker.
     let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
@@ -86,7 +86,7 @@ fn compile_rules(
         move |list: *mut WKContentRuleList, error: *mut NSError| {
             let sealed = install(&config, list, error)
                 .and_then(|()| confirm(&config))
-                .map(|()| Sealed(()));
+                .map(|()| NetworkSeal(()));
             if let Some(on_sealed) = on_sealed.take() {
                 on_sealed(sealed);
             }

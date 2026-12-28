@@ -23,7 +23,7 @@ const _: () = assert!(
     "the frozen window's own waits must leave room for the flush and the unmount"
 );
 
-/// Only while the fleet is open, under its lock: halt's thaw then cannot be overtaken.
+/// Only while the table is open, under its lock: halt's thaw then cannot be overtaken.
 pub(crate) fn freeze() -> io::Result<()> {
     fs::write(format!("{ENGINE_CGROUP}/cgroup.freeze"), "1")
 }

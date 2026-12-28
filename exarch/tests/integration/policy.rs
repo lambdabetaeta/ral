@@ -2,7 +2,7 @@
 //! guards a session meets.
 
 use exarch::app::{EXARCH, SYNOD, Scratch};
-use exarch::policy::{Profile, Read, Sandbox, for_invocation};
+use exarch::policy::{CapabilityFile, Profile, Sandbox, for_invocation};
 use ral_core::authority::grant::freeze::WrittenPath;
 use ral_core::authority::grant::value::Item;
 use ral_core::authority::policy::GrantStack;
@@ -49,10 +49,10 @@ fn compose(
     let own = Some(Path::new(&own));
     let sandbox = Sandbox {
         base: profile.into(),
-        extend: Read::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?
+        extend: CapabilityFile::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?
             .pop()
             .map(Box::new),
-        restrict: Read::all(restricts, "--restrict", &cwd)?,
+        restrict: CapabilityFile::all(restricts, "--restrict", &cwd)?,
         cwd,
     };
     let stack = for_invocation(dir.spelling(), &sandbox, own)?;

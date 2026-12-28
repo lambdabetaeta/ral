@@ -7,7 +7,7 @@ use super::list::List;
 use super::overlay::Anchor;
 use super::palette::{CYAN, SLATE};
 use super::text::{span_run_width, truncate_spans};
-use crate::runs::Entry;
+use crate::runs::RunSummary;
 use crate::window::{self, start::named};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -23,14 +23,14 @@ const WHEN_W: usize = 11;
 const GAP: usize = 2;
 
 pub(super) struct RunsOverlay {
-    list: List<Entry>,
+    list: List<RunSummary>,
     /// Result of the last action.
     note: String,
 }
 
 impl RunsOverlay {
     /// Over `entries`, the one named `at` highlighted, or else the first; `None` of none.
-    fn new(entries: Vec<Entry>, at: &str) -> Option<Self> {
+    fn new(entries: Vec<RunSummary>, at: &str) -> Option<Self> {
         let at = entries.iter().position(|entry| entry.name == at);
         Some(Self {
             list: List::new(entries, at.unwrap_or(0), VISIBLE_ROWS)?,
@@ -40,7 +40,7 @@ impl RunsOverlay {
 
     /// Move the highlight, or ask something of the highlighted one.
     fn key(&mut self, code: KeyCode) -> Option<Handoff> {
-        let Entry { name, lives, .. } = self.list.selected();
+        let RunSummary { name, lives, .. } = self.list.selected();
         match code {
             KeyCode::Enter => return Some(Handoff::Take(name.clone())),
             KeyCode::Char('d') if *lives => return Some(Handoff::Dissolve(name.clone())),
@@ -69,7 +69,7 @@ impl RunsOverlay {
 }
 
 /// Age and first words, then at the right why it cannot be resumed.
-fn row(entry: &Entry, width: usize) -> Line<'static> {
+fn row(entry: &RunSummary, width: usize) -> Line<'static> {
     let (cyan, slate) = (Style::default().fg(CYAN), Style::default().fg(SLATE));
     let when = if entry.lives {
         "open".to_owned()

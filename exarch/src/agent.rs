@@ -3,19 +3,19 @@
 #[cfg(test)]
 mod address_tests;
 mod arrival;
-mod attend;
 mod build;
 mod command;
-mod deliberate;
 pub mod digest;
 pub(crate) mod engine;
 mod engine_lost;
 pub(crate) mod enquiry;
+mod exchange;
 mod factory;
 pub mod fleet;
 mod folder_host;
 pub(crate) mod gauge;
 pub(crate) mod index;
+mod main_loop;
 pub mod nudge;
 pub(crate) mod nursery;
 pub mod outcome;
@@ -138,7 +138,7 @@ impl Agent {
     /// Name `engine` in the log, if it is one that could outlive this process: certified before
     /// the agent has it.
     fn note_engine(&self, engine: &Engine) -> Result<(), crate::record::Unavailable> {
-        (engine.far()).map_or(Ok(()), |far| self.mailbox.engine_made(far))
+        (engine.remote()).map_or(Ok(()), |engine| self.mailbox.engine_made(engine))
     }
     pub(crate) fn emitter(&self) -> &crate::bus::Emitter {
         self.body.log.emitter()

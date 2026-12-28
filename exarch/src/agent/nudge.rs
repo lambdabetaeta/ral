@@ -27,7 +27,7 @@
 //! ([`Nudges::reborn`]), since a decided edge cannot be un-consumed piecemeal.
 
 use crate::agent::gauge::Reminder;
-use crate::agent::gauge::judge::{Nudge, Reading, Told, thousands};
+use crate::agent::gauge::judge::{Nudge, NudgeHistory, Reading, thousands};
 use crate::agent::outcome::Outcome;
 use crate::bus::AgentLog;
 use crate::provider::ProviderError;
@@ -73,7 +73,7 @@ impl Reminder {
 }
 
 /// The agent-side facts one nudge decision reads, assembled by `exchange` in
-/// `agent/attend.rs`.
+/// `agent/main_loop.rs`.
 pub(crate) struct Facts {
     /// The agent owes a reply.
     pub must_reply: bool,
@@ -105,7 +105,7 @@ pub(crate) struct Nudges {
     /// does not have, so nothing is ever said.
     pub(crate) steers: bool,
     /// Previous context nudges.
-    pub(crate) told: Told,
+    pub(crate) history: NudgeHistory,
     pub(crate) rest: IdleQuestion,
     /// Consecutive repairs spent.
     used: u32,
@@ -117,7 +117,7 @@ impl Nudges {
     pub fn new(steers: bool) -> Self {
         Self {
             steers,
-            told: Told::default(),
+            history: NudgeHistory::default(),
             rest: IdleQuestion::Quiet,
             used: 0,
             pinned_told: None,

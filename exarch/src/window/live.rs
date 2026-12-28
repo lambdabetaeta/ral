@@ -1,7 +1,7 @@
 //! Each agent's live state, which the log does not record. It is a state and not a
 //! history: a window that falls behind is sent only the latest.
 
-use super::words::{LiveUpdate, TextUpdate, Vitals};
+use super::messages::{LiveUpdate, TextUpdate, Vitals};
 use crate::record::{AgentId, AgentState, Cause, Commit, Transient};
 use std::collections::BTreeMap;
 

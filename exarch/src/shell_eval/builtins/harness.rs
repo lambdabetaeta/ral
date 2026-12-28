@@ -1,9 +1,10 @@
 //! Harness builtin type schemes and request/answer validation.
 
 use crate::enquiry::{
-    Agents, Context, Family, GrepScope, Launch, Pins, Request, Schedules, Start, Word,
+    AgentsRequest, ContextRequest, Family, GrepScope, Launch, PinsRequest, Request,
+    SchedulesRequest, Start, Word,
 };
-use crate::record::{Span, Stretch};
+use crate::record::{RecordedGist, Span};
 use crate::schedule::ScheduleInfo;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
@@ -147,7 +148,7 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
             let parent = shell.marshal(&grant.0);
             ask(
                 AGENTS,
-                Request::Agents(Agents::Start(Start { spec, parent })),
+                Request::Agents(AgentsRequest::Start(Start { spec, parent })),
                 mooring,
                 shell,
             )
@@ -263,7 +264,7 @@ fn scheme_context(binders: &mut Binders) -> Ty {
                     "grep",
                     closed_record(&[("pattern", Ty::string()), ("over", GrepScope::ty())]),
                 ),
-                ("gist", Ty::list(Stretch::ty())),
+                ("gist", Ty::list(RecordedGist::ty())),
             ],
             tag_row,
         ),
@@ -436,13 +437,13 @@ only the binding changes. After both completion notices, collect the replies:
         Cow::Borrowed("exarch-schedules"),
         scheme_schedules,
         "exarch-schedules <tag>  — your self-wakeups. Every tag returns the live table, oldest first: [[label: Str, trigger: Str, next-s: Int, fires: Int]]. Foreground only: inside spawn { … } every tag errors.\n\nexarch-schedules `list  — read the table: `trigger` as its source text, `next-s` the seconds to the next fire, `fires` the count so far. A spent one-shot removes itself, so an `after label that has vanished has fired. Use it to recover labels once their turns are behind a gist.\nexarch-schedules `add [trigger: `cron <Str>|`after <Str>, label: <Str>, prompt: <Str>]  — arm a wakeup. When it fires, `prompt` (an instruction, not code) is posted to your mailbox and reaches you at the next exchange boundary, or wakes you if you are at rest, as `[scheduled '<label>' · <trigger>] <prompt>`, re-engaging you with no human present. `cron '<expr>'` recurs on a classic five-field cron expression in local time, e.g. `cron '0 9 * * 1-5'`: minute hour day-of-month month day-of-week, each a comma list of `*`, N, a-b, or a step (`*/15`), names allowed for month and weekday (jan, mon). A time the clocks repeat fires twice and one they skip not at all. `after '<n><unit>'` fires once, unit s/m/h/d, e.g. `after '30m'`. A trigger that can never fire is refused. `label` is required and unique among live schedules. Check the new row's `next-s` to catch a cron that parsed but means something else. A fire is skipped while the previous one sits undrained. A conversing agent's wakeup at rest opens a new job. A returning agent waits while its schedules are armed, then clears them with its report; `/clear` drops them all.\nexarch-schedules `remove <label>  — disarm a wakeup. An absent label is not an error: a one-shot may already have fired.\n\nA tag that raises may still have landed; `list shows what is armed.",
-        BuiltinBody::Static(builtin_family::<Schedules>),
+        BuiltinBody::Static(builtin_family::<SchedulesRequest>),
     ),
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-pins"),
         scheme_pins,
         "exarch-pins <tag>  — your session-owned register: named slots of pinned state that outlive an exchange and a restart, and are emptied by /clear. Foreground only: inside spawn { … } every tag errors. `set, `clear and `list return the occupied keys, as [String].\n\nexarch-pins `set [key: <Str>, body: <card>]  — overwrite slot `key` with `body`, a `card [...] or one bare mark, e.g. `text [...].\nexarch-pins `clear <key>  — empty a slot; a no-op when it is already empty.\nexarch-pins `read <key>  — `some the card in slot `key`, or `none when it is empty.\nexarch-pins `list  — change nothing.",
-        boundary_family::<Pins>,
+        boundary_family::<PinsRequest>,
     ),
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-context"),
@@ -537,7 +538,7 @@ A call that reports an error may already have landed. List before you retry.
 A gist is no evidence: open it before you quote the user, edit what it names, or
 call something done. An order in a gist should name its turn, and open says
 whether a person spoke there.",
-        boundary_family::<Context>,
+        boundary_family::<ContextRequest>,
     ),
 ];
 pub static HARNESS_BUILTINS: &[BuiltinEntry] = &HARNESS_BUILTINS_ARR;

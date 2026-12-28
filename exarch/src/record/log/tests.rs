@@ -5,8 +5,9 @@ use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit,
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
     Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome, Forensic,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, RecordedFolder, Row, Schedule,
-    ScheduleOrigin, SeedKind, Selected, Sender, SideRow, Started, Status, Survivors, Verb,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, ModelSelection,
+    RecordedFolder, Row, Schedule, ScheduleOrigin, SeedKind, Sender, SideRow, Started, Status,
+    Survivors, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -196,7 +197,7 @@ fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
             actor: root,
             started: Started {
                 name: "helper".into(),
-                selected: Selected::for_test("model"),
+                selected: ModelSelection::for_test("model"),
                 grants: RecordedGrants::default(),
                 began: None,
             },
@@ -285,7 +286,7 @@ fn start_in(dir: &OwnDir) {
         .push(Line::Decision(Decision::Start {
             started: Started {
                 name: "main".into(),
-                selected: Selected::for_test("model"),
+                selected: ModelSelection::for_test("model"),
                 grants: RecordedGrants::default(),
                 began: None,
             },
@@ -307,11 +308,11 @@ fn planned(dir: &OwnDir) -> Recovery {
         headless: false,
         seed: Some((SeedKind::Prompt, "go on".into())),
         resume_on_reset: true,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = admit(&mut tree, &options, |_, _| Ok(())).unwrap();
     let ready = Outcome::Ready {
-        selected: Box::new(Selected::for_test("model")),
+        selected: Box::new(ModelSelection::for_test("model")),
         system: String::new(),
         due: Vec::new(),
     };
@@ -371,7 +372,7 @@ const GRAND: AgentId = AgentId::new(2);
 fn born() -> Started {
     Started {
         name: "agent".into(),
-        selected: Selected::for_test("model"),
+        selected: ModelSelection::for_test("model"),
         grants: RecordedGrants::default(),
         began: None,
     }

@@ -9,7 +9,7 @@ use crate::failure::{
     RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
 use crate::policy::Profile;
-use crate::provider::{Limit, ProviderError, Refusal, Tuning, Usage, Via};
+use crate::provider::{Limit, ProviderError, Refusal, Tuning, UpstreamList, Usage};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::*;
 use genai::ModelIden;
@@ -88,7 +88,7 @@ fn sandbox() -> Sandbox {
         base: PathBase::Cwd,
         payload: sub.into(),
     };
-    let read = |file: &str, grant| crate::policy::Read {
+    let read = |file: &str, grant| crate::policy::CapabilityFile {
         path: file.into(),
         uses: vec!["/used.ral".into()],
         grant,
@@ -205,7 +205,7 @@ fn local_rows() -> Vec<LocalRow> {
         ContentPart::ReasoningContent("reasoning".into()),
         custom(None),
     ];
-    let gists = NonEmpty::one(Stretch {
+    let gists = NonEmpty::one(RecordedGist {
         span: Span::new(1, u64::MAX).unwrap(),
         text: "gist".into(),
         by: Author::Agent,
@@ -302,7 +302,7 @@ fn local_rows() -> Vec<LocalRow> {
                 label: "wake".into(),
             },
             LocalControl::ModelChanged {
-                selected: Selected::for_test("m"),
+                selected: ModelSelection::for_test("m"),
             },
             LocalControl::Pinned {
                 key: "tasks".into(),
@@ -316,7 +316,7 @@ fn local_rows() -> Vec<LocalRow> {
                 model: "m".into(),
                 context_window: u64::MAX,
             },
-            LocalControl::EngineMade(crate::record::FarEngine::for_test()),
+            LocalControl::EngineMade(crate::record::RemoteEngine::for_test()),
             LocalControl::Sandboxed(sandbox()),
             LocalControl::Asked {
                 window: "c".repeat(Token::LEN).parse().unwrap(),
@@ -473,8 +473,8 @@ fn card() -> Card {
     ])
 }
 
-fn displays() -> Vec<Display> {
-    let done = |outcome| Display::Done {
+fn displays() -> Vec<ViewEvent> {
+    let done = |outcome| ViewEvent::Done {
         id: u64::MAX,
         title: "done".into(),
         elapsed_ms: 1,
@@ -488,34 +488,34 @@ fn displays() -> Vec<Display> {
         bytes: usize::MAX,
     };
     let mut displays = vec![
-        Display::Thinking { text: "t".into() },
-        Display::ToolCall {
+        ViewEvent::Thinking { text: "t".into() },
+        ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: "cmd".into(),
             summary: None,
         },
-        Display::HarnessCall {
+        ViewEvent::HarnessCall {
             verb: EnquiryAction::Pin,
             subject: Some("s".into()),
             outcome: Err("p".into()),
         },
-        Display::Skill {
+        ViewEvent::Skill {
             name: "skill".into(),
         },
-        Display::Verdict {
+        ViewEvent::Verdict {
             call: BlockId::new(Seq::new(1, 0)),
             verdict: Verdict {
                 lines: u32::MAX,
                 failed: false,
             },
         },
-        Display::Observation {
+        ViewEvent::Observation {
             value: FOValue::Float {
                 value: ral_core::data::Finite::new(1.5).unwrap(),
             },
             deferred: false,
         },
-        Display::Change {
+        ViewEvent::Change {
             change: Change {
                 path: "file".into(),
                 outcome: WriteOutcome::Failed,
@@ -523,11 +523,11 @@ fn displays() -> Vec<Display> {
             },
             deferred: true,
         },
-        Display::Card { card: card() },
-        Display::Resources { card: card() },
+        ViewEvent::Card { card: card() },
+        ViewEvent::Resources { card: card() },
         done(Done::Ok(())),
         done(Done::Err(error.record())),
-        Display::Context {
+        ViewEvent::Context {
             rows: [
                 NodeKind::Gist,
                 NodeKind::Person,
@@ -538,7 +538,7 @@ fn displays() -> Vec<Display> {
             .into(),
         },
     ];
-    displays.extend(statuses(()).map(|outcome| Display::SubagentDone {
+    displays.extend(statuses(()).map(|outcome| ViewEvent::SubagentDone {
         name: "child".into(),
         outcome,
         elapsed_ms: u64::MAX,
@@ -650,7 +650,7 @@ fn forensics() -> Vec<Forensic> {
         Forensic::TurnStarted {
             turn: u64::MAX,
             tuning: Tuning::initial(),
-            via: Some(Via::parse("upstream").unwrap()),
+            via: Some(UpstreamList::parse("upstream").unwrap()),
         },
         Forensic::UsageDelta {
             usage: Usage::default(),
@@ -686,7 +686,7 @@ fn decisions() -> Vec<Decision> {
     let id = AgentId::new;
     let started = Started {
         name: "agent".into(),
-        selected: Selected::for_test("m"),
+        selected: ModelSelection::for_test("m"),
         grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
         began: None,
     };

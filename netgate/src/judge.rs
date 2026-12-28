@@ -151,9 +151,9 @@ mod tests {
     const LIMIT: Duration = Duration::from_millis(200);
 
     /// Answers later than a request may take.
-    struct Slow(TcpListener);
+    struct SlowDialer(TcpListener);
 
-    impl vet::Dialer for Slow {
+    impl vet::Dialer for SlowDialer {
         fn resolve(&self, _: &Host) -> io::Result<Vec<SocketAddr>> {
             Ok(vec!["93.184.216.34:443".parse().unwrap()])
         }
@@ -169,7 +169,7 @@ mod tests {
         let config = Config {
             policy: Arc::new(NetPolicy::for_test(&["a.example"])),
             audit: AuditLog::in_scratch(),
-            dialer: Arc::new(Slow(TcpListener::bind("127.0.0.1:0").unwrap())),
+            dialer: Arc::new(SlowDialer(TcpListener::bind("127.0.0.1:0").unwrap())),
         };
         let (guest, host) = UnixStream::pair().unwrap();
         let (mut said_by_gate, mut said) = split(guest, Arc::default()).unwrap();

@@ -227,7 +227,7 @@ impl Card {
 
 /// The card of an observed effect; any other observation that lands reads as
 /// an [`Event`](crate::record::Event). `pub` for synod's fold, as
-/// `record::Display` keeps only the encoded value.
+/// `record::ViewEvent` keeps only the encoded value.
 pub fn observation_display_card(value: &FOValue) -> Option<Card> {
     let DrawnObservation::Effect(effect) = DrawnObservation::decode(value)? else {
         return None;

@@ -1,9 +1,9 @@
 use super::*;
 use crate::agent::nudge::Facts;
 use crate::bus::UserAction;
-use crate::bus::{AgentAddress, Command, ContextRewrite, FollowUp, Next, Signal, Unit};
+use crate::bus::{AgentAddress, Command, ContextRewrite, FollowUp, Next, OfferedItem, Signal};
 use crate::card::testkit::card_value;
-use crate::record::{Commit, Control, Display, PostId, Sender, Status, Transcript, Voice};
+use crate::record::{Commit, Control, PostId, Sender, Status, Transcript, ViewEvent, Voice};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::test_helper::eventually;
@@ -94,7 +94,7 @@ fn drive_clear(
         };
         assert!(matches!(
             offered.front(),
-            Some(Unit::Command(
+            Some(OfferedItem::Command(
                 _,
                 Command::ContextRewrite(ContextRewrite::Clear)
             ))
@@ -193,7 +193,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
 /// is told when the post is taken up.
 #[test]
 fn worker_delivery_groups_visible_records_without_syncing() {
-    use crate::bus::Extra;
+    use crate::bus::PostDetail;
     use crate::card::{Card, Mark};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
@@ -233,15 +233,15 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     let line = single_commit(feed.rx().try_recv_past_log().unwrap(), agent.id());
     assert!(matches!(line.values().as_slice(), [
         Record::Control(Control::Posted(post)),
-        Record::Display(Display::Card { card: first }),
-        Record::Display(Display::Observation { value, deferred: true }),
-        Record::Display(Display::Card { card: last }),
+        Record::Display(ViewEvent::Card { card: first }),
+        Record::Display(ViewEvent::Observation { value, deferred: true }),
+        Record::Display(ViewEvent::Card { card: last }),
     ] if post.sender == Sender::Surface && bytes(first) == b"before" && bytes(last) == b"after"
         && Observation::decode(value).is_ok_and(|recorded| recorded == read)));
     assert!(feed.rx().try_recv_past_log().is_err(), "one line");
     assert_eq!(agent.emitter().sync_count(), before);
     assert!(
-        matches!(agent.mailbox.drain().front(), Some(Unit::Input { extra: Some(Extra::Done(event)), .. })
+        matches!(agent.mailbox.drain().front(), Some(OfferedItem::Input { extra: Some(PostDetail::Done(event)), .. })
         if *event == done(2))
     );
 }
@@ -285,7 +285,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             line.as_slice(),
             [
                 Record::Control(Control::Posted(_)),
-                Record::Display(Display::Card { .. }),
+                Record::Display(ViewEvent::Card { .. }),
             ]
         ));
         assert_eq!(recorder.sync_count(), before);
@@ -360,7 +360,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             line.as_slice(),
             [
                 Record::Control(Control::Posted(_)),
-                Record::Display(Display::Card { .. }),
+                Record::Display(ViewEvent::Card { .. }),
             ]
         ));
         assert_eq!(fresh.number(), cut.number() + 1);

@@ -56,13 +56,13 @@ struct UsageResponse {
 #[derive(Deserialize, Default)]
 struct RateLimit {
     #[serde(default)]
-    primary_window: Option<Window>,
+    primary_window: Option<UsageWindow>,
     #[serde(default)]
-    secondary_window: Option<Window>,
+    secondary_window: Option<UsageWindow>,
 }
 
 #[derive(Deserialize)]
-struct Window {
+struct UsageWindow {
     used_percent: f64,
     limit_window_seconds: Option<u64>,
     /// Absolute unix seconds. `reset_after_seconds` is discarded, as upstream
@@ -84,7 +84,7 @@ fn usage_to_allowances(body: &UsageResponse) -> Option<Vec<Allowance>> {
     (!allowances.is_empty()).then_some(allowances)
 }
 
-fn window_to_allowance(window: &Window) -> Allowance {
+fn window_to_allowance(window: &UsageWindow) -> Allowance {
     Allowance {
         scope: Scope::Window(window.limit_window_seconds.map(Duration::from_secs)),
         used: Consumption::Fraction(window.used_percent / 100.0),

@@ -15,7 +15,7 @@ use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, RemotePath, shown, whereabouts};
 use std::path::Path;
 use std::sync::Arc;
-use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, Withdrawn};
+use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, WithdrawalProof};
 
 impl Product {
     /// Whether this computer can run its machine, which takes no time to tell.
@@ -98,19 +98,19 @@ pub(crate) fn share_again(
     (folders, left)
 }
 
-pub enum Place {
+pub enum ShellBackend {
     Machine(Mounts),
-    Here(Here),
+    Here(HostShells),
 }
 
-pub struct Here {
+pub struct HostShells {
     pub workspace: Workspace,
     pub scratch: Arc<Scratch>,
     /// The host's system reads, beside the stack in judging what the shells can read.
     pub baseline: Baseline,
 }
 
-impl Here {
+impl HostShells {
     /// The sandbox of the shells over `shared`, where they start, and the system prompt.
     pub(crate) fn grants_for(
         &self,
@@ -134,7 +134,7 @@ impl Here {
 pub struct Shares {
     product: &'static Product,
     profile: Profile,
-    place: Place,
+    place: ShellBackend,
     /// Append-only: places here are the log's.
     folders: Vec<SharedFolder>,
     changes: u32,
@@ -177,7 +177,7 @@ impl ShareFailure {
 impl FolderHost for Shares {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
         let sharings = (self.folders.iter()).map(|t| (self.path_of(t), t.share(), t.withdrawn));
-        let restarts = matches!(self.place, Place::Here(_));
+        let restarts = matches!(self.place, ShellBackend::Here(_));
         let product = self.product;
         Brief {
             brief: brief::brief(sharings, self.changes, restarts),
@@ -207,7 +207,7 @@ impl Shares {
     pub fn new(
         product: &'static Product,
         profile: Profile,
-        place: Place,
+        place: ShellBackend,
         folders: Vec<SharedFolder>,
     ) -> Self {
         Self {
@@ -221,17 +221,17 @@ impl Shares {
 
     fn path_of(&self, shared_folder: &SharedFolder) -> String {
         match self.place {
-            Place::Machine(_) => RemotePath::from_static(guest_abi::layout::WORK)
+            ShellBackend::Machine(_) => RemotePath::from_static(guest_abi::layout::WORK)
                 .join(shared_folder.name.as_str())
                 .to_string(),
-            Place::Here(_) => shared_folder.folder.root().to_string(),
+            ShellBackend::Here(_) => shared_folder.folder.root().to_string(),
         }
     }
 
     fn judge(&self, path: &Path, read_only: bool) -> Result<SharedFolder, String> {
         let live = || (self.folders.iter()).filter(|t| t.shared());
         crate::vm::room_for(live().count() + 1)?;
-        let machine = matches!(self.place, Place::Machine(_));
+        let machine = matches!(self.place, ShellBackend::Machine(_));
         let folder = self.product.admit_chosen(path, machine)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped.
@@ -255,13 +255,13 @@ impl Shares {
         let label = shared_folder.folder.root().to_string();
         let share = shared_folder.share();
         let made = match &self.place {
-            Place::Machine(mounts) => {
+            ShellBackend::Machine(mounts) => {
                 (mounts.mount(&shared_folder.name, &share)).map_err(|error| match error {
                     MountError::Refused(error) => ShareFailure::refused(&error),
                     MountError::Ended { why, stop } => ShareFailure::Ended { why, stop },
                 })
             }
-            Place::Here(here) => {
+            ShellBackend::Here(here) => {
                 let mut next = shared_of(&self.folders);
                 next.insert(shared_folder.name.clone(), share);
                 (self.rebind(here, &next, Survivors::Spare, rebind)).map(drop)
@@ -305,15 +305,15 @@ impl Shares {
             ));
         }
         let made = match &self.place {
-            Place::Machine(mounts) => {
+            ShellBackend::Machine(mounts) => {
                 let survivors = match survivors {
                     Survivors::Spare => vm_manager::Survivors::Spare,
                     Survivors::Stop => vm_manager::Survivors::Stop,
                 };
                 (mounts.unmount(&current.name, survivors))
                     .map(|proof| match proof {
-                        Withdrawn::Removed => Proof::Gone,
-                        Withdrawn::Vacated => Proof::Vacated,
+                        WithdrawalProof::Removed => Proof::Gone,
+                        WithdrawalProof::Vacated => Proof::Vacated,
                     })
                     .map_err(|error| match error {
                         UnmountError::Busy(by) => ShareFailure::Busy(by),
@@ -321,7 +321,7 @@ impl Shares {
                         UnmountError::Ended { why, stop } => ShareFailure::Ended { why, stop },
                     })
             }
-            Place::Here(here) => {
+            ShellBackend::Here(here) => {
                 let mut rest = shared_of(&self.folders);
                 rest.remove(&current.name);
                 (self.rebind(here, &rest, survivors, rebind)).map(|stack| {
@@ -346,7 +346,7 @@ impl Shares {
     /// Reboot the root's shell over `shared`, returning the stack it now runs under.
     fn rebind(
         &self,
-        here: &Here,
+        here: &HostShells,
         shared: &Shared,
         survivors: Survivors,
         rebind: &mut Rebind<'_>,
@@ -444,7 +444,7 @@ mod tests {
         let dir = workshop("dangerous-read-only");
         let folder = real(dir.path());
         let scratch = Scratch::for_test(EXARCH, "dangerous-read-only").expect("scratch");
-        let place = Place::Here(Here {
+        let place = ShellBackend::Here(HostShells {
             workspace: |profile, folders, scratch| {
                 for_workspace(profile, folders, scratch).map_err(|e| e.plain())
             },
@@ -475,7 +475,7 @@ mod tests {
     fn in_a_machine(
         tag: &str,
         mount: impl FnMut(&FolderName) -> Result<(), MountError> + Send + 'static,
-        unmount: impl FnMut(&FolderName, vm_manager::Survivors) -> Result<Withdrawn, UnmountError>
+        unmount: impl FnMut(&FolderName, vm_manager::Survivors) -> Result<WithdrawalProof, UnmountError>
         + Send
         + 'static,
     ) -> (ral_core::own::TestDir, [std::path::PathBuf; 2], Shares) {
@@ -485,7 +485,7 @@ mod tests {
             std::fs::create_dir(&folder).expect("fixture folder");
             real(&folder)
         });
-        let place = Place::Machine(Mounts::for_test(mount, unmount));
+        let place = ShellBackend::Machine(Mounts::for_test(mount, unmount));
         let shares = Shares::new(
             &EXARCH_PRODUCT,
             Profile::Reasonable,
@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn a_folder_is_taken_back_only_on_the_machines_word() {
         let mut answers = vec![
-            Ok(Withdrawn::Removed),
+            Ok(WithdrawalProof::Removed),
             Err(UnmountError::Busy("sleep (pid 7)".into())),
         ];
         let unmount = move |_: &FolderName, _| answers.pop().expect("asked twice");
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_vacated_folder_is_not_shared_again_with_that_machine() {
-        let vacate = |_: &FolderName, _| Ok(Withdrawn::Vacated);
+        let vacate = |_: &FolderName, _| Ok(WithdrawalProof::Vacated);
         let (dir, [one, two], mut shares) = in_a_machine("folders-vacated", |_| Ok(()), vacate);
         assert_eq!(
             made(&mut shares, &withdraw(0, Survivors::Spare)),
@@ -606,7 +606,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_put_where_the_chosen_folder_was_is_not_shared() {
-        let remove = |_: &FolderName, _| Ok(Withdrawn::Removed);
+        let remove = |_: &FolderName, _| Ok(WithdrawalProof::Removed);
         let (_dir, [one, private], mut shares) = in_a_machine("folders-link", |_| Ok(()), remove);
         let sub = one.join("sub");
         std::fs::create_dir(&sub).expect("fixture folder");

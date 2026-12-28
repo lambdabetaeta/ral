@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-struct Dice(u64);
+struct SeededRng(u64);
 
-impl Dice {
+impl SeededRng {
     fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -23,7 +23,7 @@ impl Dice {
 }
 
 /// More than a conversation asks for, some of which take a while.
-fn replies(dice: &mut Dice) -> Script {
+fn replies(dice: &mut SeededRng) -> Script {
     (0..200).fold(Script::new(), |script, _| {
         let nap = dice.nap(3000);
         let text = ["a line\n", "done", "done"][usize::try_from(dice.below(3)).unwrap()];
@@ -46,7 +46,7 @@ struct Shown {
 /// Asks at random, and `last` at once if `hasty`, else when nothing is left to do. How many words
 /// were said, or `Err` if the conversation stalled.
 fn user(
-    mut dice: Dice,
+    mut dice: SeededRng,
     page: &Asker,
     shown: &Mutex<Shown>,
     extras: &[TempDir],
@@ -133,9 +133,9 @@ fn numbers(text: &str) -> Vec<u32> {
 fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
     let runs = std::env::var("RANDOM_RUNS").map_or(20, |runs| runs.parse().unwrap());
     for seed in 1..=runs {
-        let mut dice = Dice(seed * 0x9E37_79B9 + 1);
-        let mut play = play(replies(&mut dice));
-        play.spare = (0..3).map(|_| replies(&mut dice)).collect();
+        let mut dice = SeededRng(seed * 0x9E37_79B9 + 1);
+        let mut scenario = scenario(replies(&mut dice));
+        scenario.spare = (0..3).map(|_| replies(&mut dice)).collect();
         let extras: Vec<_> = (0..4).map(|_| workshop("attend-random-extra")).collect();
         let shown = Arc::new(Mutex::new(Shown::default()));
         let (seen, hasty) = (Arc::clone(&shown), seed % 3 == 0);
@@ -146,7 +146,7 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
             user(dice, &from.recv().unwrap(), &seen, &extras, hasty, last)
         });
         let mut to = Some(to);
-        let out = play.run("attend-random", |update, page| {
+        let out = scenario.run("attend-random", |update, page| {
             if let Some(to) = to.take() {
                 to.send(page.clone()).unwrap();
             }

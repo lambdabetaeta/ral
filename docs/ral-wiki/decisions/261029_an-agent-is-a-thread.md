@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261029_a-frontend-holds-an-agent-directory, decisions/261218_a-location-makes-and-reaps, decisions/261221_one-log-per-run]
 verified_at_commit: cafaf360e
 verified_at_date: 2026-12-23
-anchors: [Agent, AgentMailbox, AgentAddress, OfferedItems, Nursery, Joined, Dispatch, Run, AgentMailbox::deliver_report, Agent::end, signals::face]
+anchors: [Agent, AgentMailbox, AgentAddress, OfferedItems, Nursery, ChildThread, Dispatch, Run, AgentMailbox::deliver_report, Agent::end, signals::face]
 ---
 
 # An agent is a thread
@@ -39,6 +39,6 @@ An attending thread, a registry entry and an enquiry snapshot must not each own 
 
 ## Where
 
-- `exarch/src/agent.rs`, `exarch/src/agent/{attend,spawn,nursery,enquiry}.rs`, `exarch/src/agent/build/lifecycle.rs`: `Agent`, `Agent::end`, `Nursery`, `Joined`, `Dispatch`, `finish`.
+- `exarch/src/agent.rs`, `exarch/src/agent/{attend,spawn,nursery,enquiry}.rs`, `exarch/src/agent/build/lifecycle.rs`: `Agent`, `Agent::end`, `Nursery`, `ChildThread`, `Dispatch`, `finish`.
 - `exarch/src/bus/mailbox.rs`, `exarch/src/bus/mailbox/{decision,offered,next}.rs`: `AgentMailbox`, `AgentAddress`, `OfferedItems`, `AgentMailbox::deliver_report`; `exarch/src/bus/run.rs`: `Run`; `exarch/src/record/mail.rs`: `Mail::owes`.
 - `exarch/src/agent/fleet.rs`: `Fleet::join_children`; `exarch/src/signals.rs`: `signals::face`.

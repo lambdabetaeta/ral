@@ -11,7 +11,7 @@
 //! every wake re-reads the wall clock: after a suspend a fire is at most that
 //! late, and a clock step moves it with the clock.
 
-use crate::bus::{AgentAddress, AgentMailbox, Idle, ScheduleBookError, ScheduleId};
+use crate::bus::{AgentAddress, AgentMailbox, IdleLimit, ScheduleBookError, ScheduleId};
 use crate::clock;
 use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
@@ -268,7 +268,7 @@ pub enum Trigger {
 /// A trigger the model may ask for over `exarch-schedules`: [`Trigger`]
 /// without the harness's `At`, which therefore has no protocol spelling.
 #[derive(Debug, Clone)]
-pub enum Asked {
+pub enum RequestedTrigger {
     Cron {
         schedule: CronSchedule,
         expr: String,
@@ -276,11 +276,11 @@ pub enum Asked {
     After(Duration),
 }
 
-impl From<Asked> for Trigger {
-    fn from(asked: Asked) -> Self {
+impl From<RequestedTrigger> for Trigger {
+    fn from(asked: RequestedTrigger) -> Self {
         match asked {
-            Asked::Cron { schedule, expr } => Self::Cron { schedule, expr },
-            Asked::After(delay) => Self::After(delay),
+            RequestedTrigger::Cron { schedule, expr } => Self::Cron { schedule, expr },
+            RequestedTrigger::After(delay) => Self::After(delay),
         }
     }
 }
@@ -365,7 +365,7 @@ fn number_fault(error: &std::num::ParseIntError) -> NumberFault {
     }
 }
 
-impl std::str::FromStr for Idle {
+impl std::str::FromStr for IdleLimit {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
@@ -377,7 +377,7 @@ impl std::str::FromStr for Idle {
     }
 }
 
-impl std::fmt::Display for Idle {
+impl std::fmt::Display for IdleLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::After(limit) => f.write_str(&fmt_duration(*limit)),
@@ -672,8 +672,8 @@ mod tests {
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
     use crate::bus::{
-        AgentIdentity, AgentLog, AgentMailbox, Command, ContextRewrite, Extra, Next, ReportsTo,
-        Signal,
+        AgentIdentity, AgentLog, AgentMailbox, Command, ContextRewrite, Next, PostDetail,
+        ReportsTo, Signal,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
@@ -1320,7 +1320,7 @@ mod tests {
             mailbox.deliver_report(reply.clone()).unwrap();
             assert_eq!(commit_count(&helper.body.log), before + 1);
             assert!(
-                matches!(drain_one(&mut parent.mailbox), (_, Some(Extra::Ended { outcome, .. })) if outcome == reply)
+                matches!(drain_one(&mut parent.mailbox), (_, Some(PostDetail::Ended { outcome, .. })) if outcome == reply)
             );
             assert_eq!(mailbox.address().queued_posts(), []);
             assert!(listed(mailbox).is_empty());

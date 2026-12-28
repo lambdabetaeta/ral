@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::gauge::Gauges;
-use crate::agent::nursery::{Joined, Nursery};
+use crate::agent::nursery::{ChildThread, Nursery};
 use crate::agent::testkit::{helper_of, replying, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
@@ -44,15 +44,15 @@ fn start_named(enquiries: &mut Dispatch<'_>, name: &str) -> Result<FOValue, Erro
 }
 
 fn read(name: &str) -> Request {
-    Request::Agents(Agents::Read(name.into()))
+    Request::Agents(AgentsRequest::Read(name.into()))
 }
 
 fn dismiss(name: &str) -> Request {
-    Request::Agents(Agents::Dismiss(name.into()))
+    Request::Agents(AgentsRequest::Dismiss(name.into()))
 }
 
 fn stop(name: &str) -> Request {
-    Request::Agents(Agents::Stop(name.into()))
+    Request::Agents(AgentsRequest::Stop(name.into()))
 }
 
 fn refusal(cause: AgentFailure) -> Reason {
@@ -121,7 +121,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
 
 #[test]
 fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
-    use crate::bus::Unit;
+    use crate::bus::OfferedItem;
     use crate::record::Unavailable;
     use std::sync::mpsc;
 
@@ -185,7 +185,9 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
             );
             let mut offered = mailbox.drain();
             if !cut {
-                assert!(matches!(offered.front(), Some(Unit::Join(joined)) if *joined == id));
+                assert!(
+                    matches!(offered.front(), Some(OfferedItem::Join(joined)) if *joined == id)
+                );
                 assert_eq!(offered.join().unwrap(), Some(id));
             }
             assert!(offered.front().is_none(), "no duplicate Join or report");
@@ -404,7 +406,7 @@ fn outcomes(enquiries: &Dispatch<'_>) -> Vec<Result<String, String>> {
     agent_records(enquiries.body.log.emitter())
         .into_iter()
         .filter_map(|record| match record {
-            Record::Display(Display::HarnessCall { outcome, .. }) => Some(outcome),
+            Record::Display(ViewEvent::HarnessCall { outcome, .. }) => Some(outcome),
             _ => None,
         })
         .collect()
@@ -433,7 +435,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             assert_eq!(cursor(enquiries), (lines + 1, syncs));
             let commits = commits(enquiries.body.log.emitter());
             assert!(matches!(commits[lines].values().as_slice(), [
-                Record::Display(Display::HarnessCall { verb, outcome, .. }),
+                Record::Display(ViewEvent::HarnessCall { verb, outcome, .. }),
             ] if *verb == EnquiryAction::Stop
                 && outcome.as_ref().map(String::as_str).map_err(String::as_str) == says));
         };
@@ -495,7 +497,7 @@ fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
         let helper = helper_of(&fleet, enquiries.owner, "helper");
         let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
         let handle = (*helper).clone();
-        let joined = Joined::new(std::thread::spawn(move || {
+        let joined = ChildThread::new(std::thread::spawn(move || {
             let ended = || (!helper.is_live()).then_some(());
             ral_core::test_helper::eventually(Duration::from_secs(10), ended)
                 .expect("the helper is ended");
@@ -604,7 +606,7 @@ fn reply_stages_the_payload_last_write_wins() {
         let lines = commits(enquiries.body.log.emitter());
         for (line, expected) in lines[start..].iter().zip(["first", "second"]) {
             assert!(matches!(line.values().as_slice(), [
-                Record::Display(Display::HarnessCall { verb, subject: None, outcome: Ok(said) }),
+                Record::Display(ViewEvent::HarnessCall { verb, subject: None, outcome: Ok(said) }),
             ] if *verb == EnquiryAction::Reply && said == expected));
         }
     });
@@ -650,6 +652,6 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         let dir = enquiries.fleet.launch.run_dir();
         let records = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
         assert!(records.iter().any(|record| matches!(record,
-            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Message)));
+            Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Message)));
     });
 }

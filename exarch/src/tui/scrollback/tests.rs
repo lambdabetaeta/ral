@@ -1,8 +1,8 @@
 use super::*;
 use crate::card::{Card, Mark};
 use crate::record::{
-    AgentId, BlockId, Display, Forensic, Locus, NonEmpty, Record, Recorded, Seq, Transcript,
-    Verdict, Voice,
+    AgentId, BlockId, Forensic, Locus, NonEmpty, Record, Recorded, Seq, Transcript, Verdict,
+    ViewEvent, Voice,
 };
 
 fn scrollback() -> Scrollback {
@@ -37,7 +37,7 @@ impl Stream {
     fn call(&mut self, sb: &mut Scrollback, intent: &str, cmd: &str) -> Seq {
         self.land(
             sb,
-            Record::Display(Display::ToolCall {
+            Record::Display(ViewEvent::ToolCall {
                 tool: "ral".into(),
                 cmd: cmd.into(),
                 summary: Some(intent.into()),
@@ -111,7 +111,7 @@ fn a_hit_on_the_unfinished_thought_names_the_part_drawn_there() {
     let mut log = Stream::new();
     let _ = log.land(
         &mut sb,
-        Record::Display(Display::Thinking {
+        Record::Display(ViewEvent::Thinking {
             text: "first thought\n".into(),
         }),
     );
@@ -134,7 +134,7 @@ fn the_reply_reads_across_an_unparsed_call() {
     log.say(&mut sb, "first\n");
     let _ = log.land(
         &mut sb,
-        Record::Display(Display::ToolCall {
+        Record::Display(ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: crate::record::INVALID_INPUT.into(),
             summary: None,
@@ -157,7 +157,7 @@ fn committed_thinking_stays_visible_in_sticky_scrollback() {
     }
     let _ = log.land(
         &mut sb,
-        Record::Display(Display::Thinking {
+        Record::Display(ViewEvent::Thinking {
             text: "considering the shape\n".into(),
         }),
     );
@@ -172,7 +172,7 @@ fn committed_thinking_stays_visible_in_sticky_scrollback() {
 fn session() -> Vec<Record> {
     use ral_core::data::datum::Datum as _;
     let read = |path: &str| {
-        Record::Display(Display::Observation {
+        Record::Display(ViewEvent::Observation {
             value: ral_core::shell::runtime::Observation::instant(
                 ral_core::test_helper::site(),
                 "/work".into(),
@@ -186,7 +186,7 @@ fn session() -> Vec<Record> {
         })
     };
     let call = |intent: &str| {
-        Record::Display(Display::ToolCall {
+        Record::Display(ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: format!("read '{intent}'"),
             summary: Some(intent.into()),
@@ -194,12 +194,12 @@ fn session() -> Vec<Record> {
     };
     vec![
         Record::Transcript(prompt("go")),
-        Record::Display(Display::Thinking {
+        Record::Display(ViewEvent::Thinking {
             text: "weighing it\n".into(),
         }),
         call("first"),
         read("a.rs"),
-        Record::Display(Display::Change {
+        Record::Display(ViewEvent::Change {
             change: crate::card::Change {
                 path: "b.rs".into(),
                 outcome: ral_core::shell::runtime::WriteOutcome::Committed,
@@ -208,7 +208,7 @@ fn session() -> Vec<Record> {
             deferred: false,
         }),
         read("c.rs"),
-        Record::Display(Display::Verdict {
+        Record::Display(ViewEvent::Verdict {
             call: BlockId::new(Seq::new(3, 0)),
             verdict: Verdict::of(&"a line\n".repeat(9), false),
         }),
@@ -268,7 +268,7 @@ fn a_record_unlays_only_what_it_changed() {
     let _ = sb.render_window(READ_W, 1000, ("", ""));
     let _ = log.land(
         &mut sb,
-        Record::Display(Display::Verdict {
+        Record::Display(ViewEvent::Verdict {
             call: BlockId::new(call),
             verdict: Verdict::of("a line\n", false),
         }),
@@ -320,4 +320,4 @@ fn a_cleared_record_starts_the_mirror_over() {
     assert_eq!(sb.last_line(), 3);
 }
 
-mod kept;
+mod cache;

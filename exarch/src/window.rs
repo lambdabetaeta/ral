@@ -8,17 +8,21 @@ mod live;
 mod scripted;
 pub(crate) mod start;
 pub use start::begin;
+pub(crate) mod messages;
 mod send;
 pub(crate) mod serve;
 pub(crate) mod socket;
 mod window_log;
-pub(crate) mod words;
 
 pub use crate::agent_directory::{ContextRead, ContextRewrite};
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
-pub use crate::provider::Named;
+pub use crate::provider::PickByName;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
+pub use messages::Vitals;
+use messages::{
+    Greeting, LOG_LINE, LiveUpdate, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
 use send::ActionSender;
@@ -28,10 +32,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError
 use std::thread;
 use std::time::{Duration, Instant};
 pub use window_log::WindowLog;
-pub use words::Vitals;
-use words::{
-    Greeting, LOG_LINE, LiveUpdate, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
-};
 
 /// One stream to a run: what it says, and where to speak.
 pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
@@ -392,7 +392,7 @@ impl Window {
         self.send(agent, SentAction::ContextRewrite(rewrite));
     }
 
-    pub fn model(&mut self, agent: AgentId, named: Named) {
+    pub fn model(&mut self, agent: AgentId, named: PickByName) {
         self.send(agent, SentAction::Model(named));
     }
 
@@ -668,7 +668,7 @@ pub(crate) fn transcript(
     Ok(())
 }
 
-impl words::TextUpdate {
+impl messages::TextUpdate {
     /// Make `text` what the run has.
     fn apply(self, text: &mut String) -> io::Result<()> {
         if !text.is_char_boundary(self.keep) {

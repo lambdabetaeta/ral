@@ -8,12 +8,12 @@ use crate::spec::Share;
 pub const MAX_FOLDERS: usize = 8;
 
 /// Takes each stream that a guest opens to `ports::NET`, from its boot to its end. It must not block.
-pub type Tunnels = Box<dyn Fn(Socket) + Send + Sync>;
+pub type TunnelHandler = Box<dyn Fn(Socket) + Send + Sync>;
 
 pub trait Hypervisor: Sync {
     /// # Errors
     /// Returns the backend's boot refusal.
-    fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error>;
+    fn boot(&self, tunnels: TunnelHandler) -> Result<Booted, Error>;
 }
 
 #[cfg(unix)]
@@ -37,7 +37,7 @@ pub enum StopEvidence {
 
 /// What a successful withdrawal proves; Synod words it, never more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Withdrawn {
+pub enum WithdrawalProof {
     /// The hypervisor removed the device: nothing in the machine, its kernel included, reaches the folder.
     Removed,
     /// No guest process holds the folder and a fresh mount reaches nothing; the hypervisor gives no
@@ -89,7 +89,7 @@ pub trait Machine: Send {
         &mut self,
         name: &FolderName,
         survivors: Survivors,
-    ) -> Result<Withdrawn, UnmountError>;
+    ) -> Result<WithdrawalProof, UnmountError>;
 
     /// # Errors
     /// Returns [`Error`] if the machine did not stop cleanly.

@@ -6,8 +6,9 @@ use crate::provider::tools::RAL_TOOL;
 use crate::provider::{Provider, ReplyAuthor};
 use crate::record::context::{Context, checked_call_ids};
 use crate::record::{
-    AgentId, Authored, Commit, Display, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason,
-    RECORD, SideRow, Started, Stretch, ToolResult, Unavailable, completion, evidence, quiesce_rows,
+    AgentId, Authored, Commit, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, RECORD,
+    RecordedGist, SideRow, Started, ToolResult, Unavailable, ViewEvent, completion, evidence,
+    quiesce_rows,
 };
 #[cfg(test)]
 use crate::record::{Voice, fold_transcripts};
@@ -88,15 +89,15 @@ impl AgentLog {
     pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<Self> {
         use super::{FleetBus, Run};
         use crate::record::{
-            Birth, BirthKind, Decision, LocalControl, LocalPost, LocalRow, LocalSender, PostId,
-            Selected, Verb,
+            Birth, BirthKind, Decision, LocalControl, LocalPost, LocalRow, LocalSender,
+            ModelSelection, PostId, Verb,
         };
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
         let home = root.child();
         let mut started = Started {
             name: "test".into(),
-            selected: Selected::for_test(model),
+            selected: ModelSelection::for_test(model),
             grants: RecordedGrants::default(),
             began: None,
         };
@@ -296,7 +297,7 @@ impl AgentLog {
         let line = self.record_line(NonEmpty {
             first: LocalTranscript::ToolDispatched { id }.into(),
             rest: vec![Authored::Side(
-                Display::ToolCall {
+                ViewEvent::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd,
                     summary: Some(intent),
@@ -366,7 +367,10 @@ impl AgentLog {
     ///
     /// # Errors
     /// The writer failed.
-    pub(crate) fn fold(&mut self, copied: Option<NonEmpty<Stretch>>) -> Result<(), Unavailable> {
+    pub(crate) fn fold(
+        &mut self,
+        copied: Option<NonEmpty<RecordedGist>>,
+    ) -> Result<(), Unavailable> {
         let folded = Authored::from(LocalTranscript::Folded);
         let rows = match copied {
             Some(gists) => {
@@ -390,7 +394,7 @@ impl AgentLog {
     /// The writer failed, or refused a list no tree takes.
     #[cfg(test)]
     pub(crate) fn gist(&mut self, list: &[(u64, u64, &str)]) -> Result<(), Unavailable> {
-        let stretch = |&(from, to, text): &(u64, u64, &str)| Stretch {
+        let stretch = |&(from, to, text): &(u64, u64, &str)| RecordedGist {
             span: crate::record::Span::new(from, to).expect("first turn first"),
             text: text.into(),
             by: crate::record::Author::Agent,

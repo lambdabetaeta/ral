@@ -3,8 +3,8 @@
 use super::build::{FIRST_ID, PreparedAgent, unstarted};
 use super::factory::Factory;
 use super::fleet::{Fleet, PreparedFleet};
-use super::nursery::Joined;
-use super::spawn::PendingOwner;
+use super::nursery::ChildThread;
+use super::spawn::PendingAgent;
 use super::{LaunchConfig, LaunchEngine};
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox, FleetBus, Publisher, Run};
 use crate::failure::{check_name, describe_invalid_agent_name};
@@ -321,7 +321,7 @@ impl PreparedRun {
         } = self;
         let (fleet, feed) = fleet.install(run);
         // Declared first, so that unwinding drops every owner before joining a thread.
-        let mut threads = BTreeMap::<AgentId, (AgentAddress, Joined)>::new();
+        let mut threads = BTreeMap::<AgentId, (AgentAddress, ChildThread)>::new();
         let mut assembled = Assembled {
             fleet: fleet.clone(),
             owners: BTreeMap::new(),
@@ -377,7 +377,7 @@ impl PreparedRun {
 /// come first. Dropping it with an owner still pending aborts the launch.
 pub(crate) struct Assembled {
     fleet: Arc<Fleet>,
-    owners: BTreeMap<AgentId, PendingOwner>,
+    owners: BTreeMap<AgentId, PendingAgent>,
 }
 
 impl Assembled {
@@ -393,13 +393,13 @@ impl Assembled {
     pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
         self.owners
             .values_mut()
-            .try_for_each(PendingOwner::restore_timers)
+            .try_for_each(PendingAgent::restore_timers)
     }
 
     /// Attach parents first, then start children first.
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
         self.fleet.log.health()?;
-        self.owners.values().try_for_each(PendingOwner::attach)?;
+        self.owners.values().try_for_each(PendingAgent::attach)?;
         while let Some(owner) = self.owners.last_entry() {
             owner.get().admit()?;
             owner.remove().activate();

@@ -10,7 +10,7 @@ use super::identity::{self, Account, Auth, Login, Service, ServiceName};
 
 /// Where a row's credential in force comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Source {
+pub enum CredentialSource {
     /// No key yet, and the service is not asked without one.
     None,
     /// A plan sign-in: the credential is never a key typed by the user.
@@ -25,12 +25,12 @@ pub enum Source {
 
 /// One account as a screen draws it.
 #[derive(Clone, Debug)]
-pub struct Entry {
+pub struct AccountRow {
     /// The [`identity::AccountId`] rendering commands name this row by.
     pub id: String,
     /// This account's name among every account currently known.
     pub label: String,
-    pub source: Source,
+    pub source: CredentialSource,
     /// The last four characters of the key in force, never more.
     pub hint: Option<String>,
     /// The last four of a saved key the environment's outranks.
@@ -48,11 +48,12 @@ pub struct Entry {
     pub withdrawable: bool,
 }
 
-impl Entry {
+impl AccountRow {
     /// What a screen says of a key that comes from the environment.
     #[must_use]
     pub fn environment_note(&self) -> Option<String> {
-        let var = (self.env_var.as_ref()).filter(|_| self.source == Source::Environment)?;
+        let var =
+            (self.env_var.as_ref()).filter(|_| self.source == CredentialSource::Environment)?;
         Some(format!(
             "Using {var} from the environment (it overrides a saved key)."
         ))
@@ -61,7 +62,7 @@ impl Entry {
 
 /// Every account, in the store's own order: built-in services first, then
 /// signed-in accounts, then declared endpoints.
-pub fn entries(store: &CredentialStore) -> Vec<Entry> {
+pub fn entries(store: &CredentialStore) -> Vec<AccountRow> {
     let available = store.available();
     store
         .known()
@@ -69,20 +70,20 @@ pub fn entries(store: &CredentialStore) -> Vec<Entry> {
         .collect()
 }
 
-fn entry(account: &Account, available: &[Account]) -> Entry {
+fn entry(account: &Account, available: &[Account]) -> AccountRow {
     let (env, saved) = account.tails();
     let login = match &account.service.auth {
         Auth::OAuth(login) => Some(*login),
         Auth::Key(_) => None,
     };
     let (source, env_var) = match &account.service.auth {
-        Auth::OAuth(_) => (Source::SignedIn, None),
+        Auth::OAuth(_) => (CredentialSource::SignedIn, None),
         Auth::Key(var) => (
             match (&env, &saved) {
-                (Some(_), _) => Source::Environment,
-                (None, Some(_)) => Source::Vault,
-                (None, None) if account.service.key_optional => Source::Keyless,
-                (None, None) => Source::None,
+                (Some(_), _) => CredentialSource::Environment,
+                (None, Some(_)) => CredentialSource::Vault,
+                (None, None) if account.service.key_optional => CredentialSource::Keyless,
+                (None, None) => CredentialSource::None,
             },
             Some(var.clone()),
         ),
@@ -92,7 +93,7 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
         .then(|| account.service.model_protocol.declaration_protocol())
         .flatten()
         .map(str::to_string);
-    Entry {
+    AccountRow {
         id: account.id.as_str().to_string(),
         label: identity::label(account, available),
         source,

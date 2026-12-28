@@ -1,11 +1,11 @@
 //! Account commands use ids, return no keys, and refresh the menu after writes.
 
-use super::state::{Accounts, Running, SignIn};
+use super::state::{Accounts, CurrentConversation, SignIn};
 use crate::assistant::accounts;
 use crate::assistant::attend::Request;
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{AccountList, SignInStep};
-use exarch::account_store::{Unread, Writing};
+use exarch::account_store::{StoreErrors, Writing};
 use exarch::provider::identity::Login;
 use exarch::provider::{self, ProviderStores, oauth};
 use ral_core::sync::LockExt;
@@ -19,7 +19,7 @@ pub(crate) fn list_accounts(
     desktop: State<'_, &'static DesktopApp>,
 ) -> Result<AccountList, String> {
     let stores = accounts_state.resolved()?;
-    Ok(accounts::list(&stores.store, *desktop, Unread::new()))
+    Ok(accounts::list(&stores.store, *desktop, StoreErrors::new()))
 }
 
 #[tauri::command]
@@ -89,7 +89,12 @@ pub(crate) async fn forget_endpoint(
 
 /// Has the conversation's own program read the accounts anew, and use `gone` no more.
 fn tell(app: &AppHandle, gone: Option<String>) {
-    if let Some(running) = app.state::<Running>().0.lock_ignore_poison().as_ref() {
+    if let Some(running) = app
+        .state::<CurrentConversation>()
+        .0
+        .lock_ignore_poison()
+        .as_ref()
+    {
         let _ = running.ask(Request::Accounts(gone));
     }
 }

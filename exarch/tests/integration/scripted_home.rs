@@ -12,12 +12,12 @@ use std::process::{Command, Output, Stdio};
 /// The flags that name the scripted model.
 pub(crate) const FAKE: [&str; 4] = ["--provider", "fake", "--model", "scripted"];
 
-pub(crate) struct Here {
+pub(crate) struct ScriptedHome {
     pub(crate) home: Home,
     pub(crate) model: Model,
 }
 
-impl Here {
+impl ScriptedHome {
     pub(crate) fn new() -> Self {
         // A headless run ends at its `reply` alone.
         let model = Model::new(|last, before| {
@@ -122,7 +122,7 @@ pub(crate) fn quit(mut pane: Pane) {
 
 #[test]
 fn a_message_waits_for_a_model_and_is_back_in_the_box_once_there_is_one() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let window = here.open(&[]);
     window.shows("agents");
     window.enter("marmalade");
@@ -186,7 +186,7 @@ fn a_window_left_without_a_word_leaves_nothing() {
     ];
     for (nth, leave) in ways.into_iter().enumerate() {
         for flags in [&[][..], &FAKE] {
-            let here = Here::new();
+            let here = ScriptedHome::new();
             let mut window = here.open(flags);
             window.shows("agents");
             leave(&mut window);
@@ -200,7 +200,7 @@ fn a_window_left_without_a_word_leaves_nothing() {
 /// A fetch would replace the harness's empty catalog.
 #[test]
 fn a_run_with_a_fresh_catalog_kept_fetches_none() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let kept = here.home.path().join(".local/state/exarch/catalog.json");
     let before = std::fs::read(&kept).unwrap();
     here.ran();
@@ -210,7 +210,7 @@ fn a_run_with_a_fresh_catalog_kept_fetches_none() {
 /// Its state folder is so long that no socket's path fits in it.
 #[test]
 fn without_a_socket_the_window_says_so_and_is_not_left() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let state = here.home.path().join("s".repeat(100));
     keep_catalog(&state);
     let words = [&["--base", "dangerous"][..], &FAKE].concat();
@@ -229,7 +229,7 @@ fn without_a_socket_the_window_says_so_and_is_not_left() {
 
 #[test]
 fn what_a_file_says_is_no_command_though_it_waited_for_a_model() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let words = here.home.path().join("words");
     std::fs::write(&words, "/quit").unwrap();
     let window = here.open(&["--file", words.to_str().unwrap()]);
@@ -249,7 +249,7 @@ fn what_a_file_says_is_no_command_though_it_waited_for_a_model() {
 
 #[test]
 fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_run() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     for words in [&["--headless", "--prompt", "hi"][..], &["--detach"]] {
         let done = here.done(words);
         let told = String::from_utf8_lossy(&done.stderr);
@@ -271,7 +271,7 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
         (&[EXARCH], "/no/such/folder", "no directory"),
         (&mute, "/", "stopped"),
     ] {
-        let here = Here::new();
+        let here = ScriptedHome::new();
         let run: Vec<String> = run.iter().copied().map(str::to_owned).collect();
         declare(here.home.path(), &run, cwd, &here.model);
         let mut window = here.open(&[&FAKE[..], &["--at", "there"]].concat());
@@ -292,7 +292,7 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
 
 #[test]
 fn a_failed_start_leaves_the_saved_model() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let run = here.ran();
     let saved = run.with_file_name("state.json");
     std::fs::remove_dir_all(run).unwrap();
@@ -311,7 +311,7 @@ fn a_failed_start_leaves_the_saved_model() {
 fn a_signal_ends_a_wait_for_a_place_and_leaves_nothing() {
     let at = ["--provider", "fake", "--model", "scripted", "--at", "there"];
     for signal in [Signal::TERM, Signal::HUP] {
-        let here = Here::new();
+        let here = ScriptedHome::new();
         let mute = ["/bin/sh", "-c", "exec sleep 6798"].map(str::to_owned);
         declare(here.home.path(), &mute, "/", &here.model);
         let words = here.home.path().join("words");
@@ -335,7 +335,7 @@ fn a_signal_ends_a_wait_for_a_place_and_leaves_nothing() {
 /// Its endpoint does not answer.
 #[test]
 fn a_saved_model_that_cannot_be_had_leaves_one_to_be_picked() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     here.ran();
     let config = here.home.path().join(".config/exarch/config.ral");
     let source = std::fs::read_to_string(&config).unwrap();
@@ -356,7 +356,7 @@ fn a_saved_model_that_cannot_be_had_leaves_one_to_be_picked() {
 
 #[test]
 fn a_resumed_run_keeps_its_model_whatever_the_project_has_saved() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let run = here.ran();
     let saved = run.parent().unwrap().join("state.json");
     let another = std::fs::read_to_string(&saved)

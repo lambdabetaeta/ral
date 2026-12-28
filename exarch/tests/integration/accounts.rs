@@ -1,12 +1,12 @@
 //! What a window does to the accounts reaches the agents, though they are in another process.
 
-use crate::before::{FAKE, Here, quit};
 use crate::model::soon;
+use crate::scripted_home::{FAKE, ScriptedHome, quit};
 use crate::window::Pane;
 
 /// Remove the endpoint `fake`, the last account, above the two rows that add one, when the
 /// sign-ins can be read no more.
-fn remove(here: &Here, window: &Pane) {
+fn remove(here: &ScriptedHome, window: &Pane) {
     window.enter("/providers");
     window.shows("PROVIDERS");
     let sign_ins = here
@@ -27,7 +27,7 @@ fn remove(here: &Here, window: &Pane) {
 #[test]
 fn an_endpoint_removed_in_any_window_is_used_no_more() {
     for attached in [false, true] {
-        let here = Here::new();
+        let here = ScriptedHome::new();
         let first = here.open(&FAKE);
         first.shows("agents");
         first.enter("marmalade");
@@ -47,7 +47,7 @@ fn an_endpoint_removed_in_any_window_is_used_no_more() {
 
 #[test]
 fn a_broken_configuration_stops_no_window_from_attaching() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let first = here.open(&FAKE);
     first.shows("agents");
     first.enter("marmalade");
@@ -67,7 +67,7 @@ fn a_broken_configuration_stops_no_window_from_attaching() {
 
 #[test]
 fn a_window_without_an_agent_says_what_it_could_not_read() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let window = here.open(&FAKE);
     window.shows("agents");
     let config = here.home.path().join(".config/exarch/config.ral");
@@ -81,7 +81,7 @@ fn a_window_without_an_agent_says_what_it_could_not_read() {
 /// Each is moved once: neither over one that is there, nor from under a version that is at it.
 #[test]
 fn the_credentials_of_an_earlier_version_are_moved_into_their_folder() {
-    let here = Here::new();
+    let here = ScriptedHome::new();
     let state = here.home.path().join(".local/state/exarch");
     std::fs::create_dir_all(&state).unwrap();
     let said = |name: &str| std::fs::read_to_string(state.join(name)).ok();
@@ -120,7 +120,7 @@ echo > up; until [ -e replaced ]; do sleep 0.1; done
 cat "$1"/credentials/* "$1"/credentials/.* 2>/dev/null; echo tried all
 "#;
     for (base, project) in [("minimal", "."), ("reasonable", "work")] {
-        let here = Here::new();
+        let here = ScriptedHome::new();
         let home = here.home.path().canonicalize().unwrap();
         let (cwd, state) = (home.join(project), home.join(".local/state/exarch"));
         std::fs::write(cwd.join("forger.sh"), READER).unwrap();

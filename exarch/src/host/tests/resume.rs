@@ -95,7 +95,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
         headless: false,
         resume_on_reset: false,
         seed: Some((kind, text.into())),
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let (host, staged) = Host::resume(
@@ -168,7 +168,7 @@ fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
         headless: false,
         resume_on_reset: false,
         seed: Some((SeedKind::Prompt, "never staged".into())),
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     run.append(RECORD).unwrap().write_all(b"{").unwrap();
@@ -222,7 +222,7 @@ fn stopped_resume_child() {
         headless: false,
         resume_on_reset: false,
         seed: Some((SeedKind::Prompt, "never staged".into())),
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
@@ -291,7 +291,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         headless: false,
         resume_on_reset: false,
         seed: None,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     // Another model than the helper's, and no script left to reopen it on.

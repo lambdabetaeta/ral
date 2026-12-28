@@ -1,20 +1,20 @@
 //! The rows kept against laying out the whole transcript.
 
 use super::*;
-use crate::tui::scrollback::{LaidBlock, Place};
+use crate::tui::scrollback::{BlockRows, RowPos};
 
 /// Every row of the transcript, laid from the first block on.
-fn whole(sb: &Scrollback) -> Vec<(Place, Row)> {
-    let mut above = Above::Other;
+fn whole(sb: &Scrollback) -> Vec<(RowPos, Row)> {
+    let mut above = RowAbove::Other;
     let mut out = Vec::new();
     for block in 0..sb.total() {
         let laid = block.checked_sub(sb.tail.from).map_or_else(
-            || LaidBlock::under(above, sb.draw(block)),
+            || BlockRows::under(above, sb.draw(block)),
             |i| sb.tail.blocks[i].clone(),
         );
         above = laid.foot.unwrap_or(above);
         let rows = laid.rows.into_iter().enumerate();
-        out.extend(rows.map(|(row, line)| (Place { block, row }, line)));
+        out.extend(rows.map(|(row, line)| (RowPos { block, row }, line)));
     }
     out
 }
@@ -32,7 +32,7 @@ fn frame(sb: &mut Scrollback, width: u16, height: usize, open: (&str, &str)) -> 
     let bottom = all.len().saturating_sub(height);
     // The reader keeps his block, and his row as far as the block still has it.
     let start = held.map_or(bottom, |top| {
-        let row = |(at, _): &(Place, Row)| {
+        let row = |(at, _): &(RowPos, Row)| {
             at.block > top.block || at.block == top.block && at.row >= top.row
         };
         let inside = all.iter().rposition(|(at, _)| at.block == top.block);
@@ -95,7 +95,7 @@ fn append(sb: &mut Scrollback, log: &mut Stream, seed: &mut u64, calls: &mut Vec
         3 => {
             let _ = log.land(
                 sb,
-                Record::Display(Display::Thinking {
+                Record::Display(ViewEvent::Thinking {
                     text: format!("thought {i}\n"),
                 }),
             );
@@ -109,7 +109,7 @@ fn append(sb: &mut Scrollback, log: &mut Stream, seed: &mut u64, calls: &mut Vec
             if let Some(&call) = calls.get(at) {
                 let _ = log.land(
                     sb,
-                    Record::Display(Display::Verdict {
+                    Record::Display(ViewEvent::Verdict {
                         call: BlockId::new(call),
                         verdict: Verdict::of("a\nb\n", false),
                     }),
@@ -252,7 +252,7 @@ fn the_first_block_is_reached_and_offered_however_many_follow() {
     assert_eq!(sb.prompts()[0].0, 1);
     sb.scroll_up(usize::MAX);
     let window = sb.render_window(READ_W, 10, ("", ""));
-    assert_eq!(window.places[0], Place::default());
+    assert_eq!(window.places[0], RowPos::default());
     assert!(window.lines.iter().any(|r| r.plain().contains("prompt 1")));
     assert_eq!(window.scroll_pct, Some(0));
 }
@@ -332,7 +332,7 @@ fn a_resize_and_thinking_keep_the_reader_at_his_block_and_row() {
     for i in 0..30 {
         let _ = log.land(
             &mut sb,
-            Record::Display(Display::Thinking {
+            Record::Display(ViewEvent::Thinking {
                 text: format!("thought {i}\n\nand more of it\n"),
             }),
         );

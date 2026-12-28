@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 6d83f59bc
 verified_at_date: 2026-12-27
-anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change_folders, FolderHost::change, Shares, SharedFolder, AgentMailbox::briefed, FolderOutcome, Proof]
+anchors: [converse, ConversationDriver, HostShells, Verb::Folder, poll, State::barred, Agent::change_folders, FolderHost::change, Shares, SharedFolder, AgentMailbox::briefed, FolderOutcome, Proof]
 ---
 
 # A folder change
@@ -24,7 +24,7 @@ anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change
 
 - `Agent::change_folders` certifies the asking first, so that a folder asked back is known to have been ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]), then calls `FolderHost::change`, which `Shares` implement.
 - A sharing is judged: the count, the product's admission, that the path still leads where it was chosen, disjointness from every currently shared folder ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), no meeting with a folder left `Vacated`, and a minted name.
-- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the new stack and prompt of its `Product` (`Here::grants_for`, by which the first shell was made too), by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder or anything in it. Only a machine's mount or a confining profile holds a folder read-only, so under `dangerous` on this computer none is (`Profile::holds_read_only`). A `gitdir` that leads into a read-only folder, as from a linked worktree, is not writable (`for_workspace`). A command still running makes the change `Busy`; the result of one that has finished goes with the shell, and the brief says so.
+- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the new stack and prompt of its `Product` (`HostShells::grants_for`, by which the first shell was made too), by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder or anything in it. Only a machine's mount or a confining profile holds a folder read-only, so under `dangerous` on this computer none is (`Profile::holds_read_only`). A `gitdir` that leads into a read-only folder, as from a linked worktree, is not writable (`for_workspace`). A command still running makes the change `Busy`; the result of one that has finished goes with the shell, and the brief says so.
 - The `FolderOutcome` is `Shared`, `Withdrawn`, `Refused`, `Busy` (commands left running may hold the folder) or `Ended` (the change could not be confirmed, so the root ends).
 - A withdrawal records its `Proof`; an ending records whether the shells were seen to stop ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
@@ -33,7 +33,7 @@ anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change
 `vm-manager`'s `Shares` orders every change in a machine ([[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]]).
 
 - **Mount.** Expose on the host, then ask the guest. The guest waits up to 10 s for the tag, mounts it at the root-only stage, on VZ refuses it if it shows the idle mark, moves it onto `/work/<name>`, and checks the other live folders. `Failed` retracts the exposure and refuses; `Done` makes the folder live.
-- **Unmount, in the guest.** Flush the folder; under the fleet lock, and only while the fleet is open, freeze `ral-engine` (2 s to settle), which pauses engine admission until a thaw succeeds ([[internals/the-guest|the-guest]]); under *stop*, `cgroup.kill` `ral-exec` (5 s to empty); flush again; refuse if the engines have been frozen past `FROZEN_BUDGET`; unmount with no flags. On `EBUSY` the guest scans `/proc` for holders: a holder outside `ral-exec`, such as an engine, is `Failed`, naming it; with no survivor running, `Failed` says a memory mapping may hold it; otherwise `Busy` lists the survivors. Any other error is `InDoubt`. The engines are thawed on every path, and a failed thaw is `InDoubt`.
+- **Unmount, in the guest.** Flush the folder; under the engine table lock, and only while the fleet is open, freeze `ral-engine` (2 s to settle), which pauses engine admission until a thaw succeeds ([[internals/the-guest|the-guest]]); under *stop*, `cgroup.kill` `ral-exec` (5 s to empty); flush again; refuse if the engines have been frozen past `FROZEN_BUDGET`; unmount with no flags. On `EBUSY` the guest scans `/proc` for holders: a holder outside `ral-exec`, such as an engine, is `Failed`, naming it; with no survivor running, `Failed` says a memory mapping may hold it; otherwise `Busy` lists the survivors. Any other error is `InDoubt`. The engines are thawed on every path, and a failed thaw is `InDoubt`.
 - **Unmount, on the host.** Only on `Done` does the host withdraw; on VZ it then asks the guest to confirm `Vacated`. `Busy` under *spare* changes nothing.
 - `InDoubt` is terminal: PID 1 replies and powers off. Anything not definitely refused or done ends the machine, and every later call returns the same refusal.
 

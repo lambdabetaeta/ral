@@ -69,12 +69,17 @@ fn accounts_with_like_handles_draw_distinguishable_rows() {
 /// that, and a failure does not.
 #[test]
 fn a_failed_fetch_leaves_the_list_that_was_kept() {
-    use crate::provider::models::{Listed, ListingNeed, ModelCatalog, ModelSource};
+    use crate::provider::models::{ListedModel, ListingNeed, ModelCatalog, ModelSource};
     use crate::provider::{Admission, credential::Credential, unrecorded};
     struct Kept;
     impl ModelSource for Kept {
-        fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
-            Ok(vec![Listed::bare("kept")])
+        fn list(
+            &self,
+            _: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<ListedModel>, String> {
+            Ok(vec![ListedModel::bare("kept")])
         }
         fn endpoints(
             &self,

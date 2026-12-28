@@ -9,8 +9,8 @@
 
 ## Where
 
-- `Agent::{swap_engine, retire, lose}` (`exarch/src/agent/build/lifecycle.rs`), `Agent::end_after_work` (`exarch/src/agent/attend.rs`), `Engine::end` (`exarch/src/agent/engine.rs`).
-- Tests: `uncertified_socket_reap_refuses_replacement_and_ends_cleanly` (`exarch/src/agent/build/tests.rs`), `clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertified` (`exarch/src/agent/build/tests/clear.rs`), `mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacement` (`exarch/src/agent/deliberate/tests.rs`).
+- `Agent::{swap_engine, retire, lose}` (`exarch/src/agent/build/lifecycle.rs`), `Agent::end_after_work` (`exarch/src/agent/main_loop.rs`), `Engine::end` (`exarch/src/agent/engine.rs`).
+- Tests: `uncertified_socket_reap_refuses_replacement_and_ends_cleanly` (`exarch/src/agent/build/tests.rs`), `clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertified` (`exarch/src/agent/build/tests/clear.rs`), `mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacement` (`exarch/src/agent/exchange/tests.rs`).
 
 ## See also
 

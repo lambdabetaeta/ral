@@ -1,7 +1,7 @@
 //! The fleet owns one publisher and hands its feed to the host.
 
 use super::channel::{BusReceiver, BusSender, WeakSender, channel};
-use super::signal::{Reach, Signal};
+use super::signal::{LogCursors, Signal};
 use crate::provider::Usage;
 use crate::record::{AgentId, Commit, NonEmpty, Transient};
 use ral_core::sync::LockExt;
@@ -26,7 +26,7 @@ impl Publisher {
         self.send(Signal::Commit(commits));
     }
 
-    pub(super) fn log(&self, reach: Reach) {
+    pub(super) fn log(&self, reach: LogCursors) {
         self.send(Signal::Log(reach));
     }
 

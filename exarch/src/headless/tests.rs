@@ -6,7 +6,7 @@ use crate::host::Host;
 use crate::policy::Sandbox;
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript, Unavailable};
+use crate::record::{Commit, Forensic, NonEmpty, Transcript, Unavailable, ViewEvent};
 use ral_core::data::FOValue;
 use std::sync::Arc;
 use std::time::Duration;
@@ -199,7 +199,7 @@ fn only_the_roots_turns_are_counted() {
 #[test]
 fn what_stderr_shows_of_each_record() {
     let call = |cmd: &str, intent: Option<&str>| {
-        Record::Display(Display::ToolCall {
+        Record::Display(ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: cmd.into(),
             summary: intent.map(Into::into),
@@ -264,7 +264,7 @@ fn cards_faults_and_elisions_reach_stderr_and_fail_nothing() {
     h.accept(fact_signal(
         ROOT,
         1,
-        Record::Display(Display::Card { card }),
+        Record::Display(ViewEvent::Card { card }),
     ));
     let fault = |text: &str| Transient::Fault { text: text.into() };
     h.accept(Signal::Transient(HELPER, fault("disk is full")));
@@ -420,7 +420,7 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
     let root_id = root.id();
     let recorder = root.emitter().clone();
     let text = "settled".into();
-    let settled = recorder.emit(Display::Thinking { text }).unwrap();
+    let settled = recorder.emit(ViewEvent::Thinking { text }).unwrap();
     let line = settled.locus().seq().commit();
     recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
     // The host may sync at once, so all is set before it starts.

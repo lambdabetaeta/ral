@@ -3,17 +3,17 @@
 mod lifecycle;
 
 use crate::agent::engine::Engine;
-use crate::agent::factory::{Factory, Home};
+use crate::agent::factory::{Factory, LocalFactory};
 use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
-use crate::agent::nursery::{Joined, Nursery};
-use crate::agent::spawn::{PendingOwner, park};
+use crate::agent::nursery::{ChildThread, Nursery};
+use crate::agent::spawn::{PendingAgent, park};
 use crate::agent::{Agent, Body, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
-use crate::bus::Idle;
+use crate::bus::IdleLimit;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
-use crate::provider::{Provider, Selected, Toolset};
+use crate::provider::{ModelSelection, Provider, Toolset};
 use crate::record::{AgentId, Resumed, Sandbox, Started};
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -49,7 +49,7 @@ pub struct LaunchConfig {
     pub folder_host: Option<Mutex<Box<dyn FolderHost>>>,
     /// The sandbox description to record, if any.
     pub sandbox: Option<Sandbox>,
-    pub agent_idle: Idle,
+    pub agent_idle: IdleLimit,
     pub tools: Toolset,
     pub max_tokens: Option<u32>,
     pub resume_on_reset: bool,
@@ -71,7 +71,7 @@ impl LaunchConfig {
             returns: false,
             folder_host: None,
             sandbox: None,
-            agent_idle: Idle::After(crate::agent::fleet::AGENT_IDLE),
+            agent_idle: IdleLimit::After(crate::agent::fleet::AGENT_IDLE),
             tools: Toolset::default(),
             max_tokens: None,
             resume_on_reset: false,
@@ -127,14 +127,18 @@ impl LaunchEngine {
                 ceiling: grants,
                 ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
             },
-            factory: Arc::new(Home::new(&crate::ENGINE_DEFINITIONS[0], terminal, scratch)?),
+            factory: Arc::new(LocalFactory::new(
+                &crate::ENGINE_DEFINITIONS[0],
+                terminal,
+                scratch,
+            )?),
         })
     }
 
     /// Engines on another machine, which resolves `ceiling` under `env`.
     #[cfg(unix)]
     #[must_use]
-    pub(crate) fn far(
+    pub(crate) fn remote(
         factory: Arc<dyn Factory>,
         cwd: RemotePath,
         env: EnvVars,
@@ -142,11 +146,11 @@ impl LaunchEngine {
     ) -> Self {
         Self {
             factory,
-            session: Self::far_session(cwd, env, ceiling),
+            session: Self::remote_session(cwd, env, ceiling),
         }
     }
 
-    pub(crate) fn far_session(cwd: RemotePath, env: EnvVars, ceiling: Grant) -> FreshSession {
+    pub(crate) fn remote_session(cwd: RemotePath, env: EnvVars, ceiling: Grant) -> FreshSession {
         FreshSession {
             env,
             host_config: ceiling.encode(),
@@ -207,12 +211,12 @@ pub(super) struct PreparedAgent {
     pub(super) system: String,
     pub(super) resumed: Option<Resumed>,
     /// The selection in force before a resume.
-    pub(super) before: Option<Selected>,
+    pub(super) before: Option<ModelSelection>,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
     // Declared before `thread`: dropping the sender is what lets the join return.
     sender: SyncSender<Agent>,
-    thread: Joined,
+    thread: ChildThread,
 }
 
 impl PreparedAgent {
@@ -260,7 +264,7 @@ impl PreparedAgent {
         fleet: Arc<Fleet>,
         mailbox: AgentMailbox,
         log: AgentLog,
-    ) -> (PendingOwner, Joined) {
+    ) -> (PendingAgent, ChildThread) {
         let agent = Agent {
             mailbox,
             body: Body {
@@ -278,7 +282,7 @@ impl PreparedAgent {
             fleet,
         };
         (
-            PendingOwner::new(agent, self.engine, self.sender),
+            PendingAgent::new(agent, self.engine, self.sender),
             self.thread,
         )
     }

@@ -26,8 +26,8 @@ pub use error::{
 };
 pub use guest_abi::mounts::{FolderName, Survivors};
 pub use machine::{
-    Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, Tunnels,
-    UnmountError, Withdrawn,
+    Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, TunnelHandler,
+    UnmountError, WithdrawalProof,
 };
 pub use media::RootfsFlavor;
 pub use spec::{BootArtifact, Resources, SIZE, Share};

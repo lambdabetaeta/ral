@@ -7,7 +7,7 @@ use super::palette::{self, CYAN, Col, PURPLE, SLATE};
 use super::rail;
 use crate::provider::Usage;
 use crate::record::AgentState;
-use crate::window::words::Vitals;
+use crate::window::messages::Vitals;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use std::time::Duration;

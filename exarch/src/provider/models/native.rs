@@ -2,7 +2,7 @@
 //! `OpenAI` one every other adapter's service answers. A context window is
 //! reported where the service states one.
 
-use super::Listed;
+use super::ListedModel;
 use crate::provider::credential::Secret;
 use crate::provider::identity::Account;
 use crate::provider::{Admission, fetch_json};
@@ -16,7 +16,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 const PAGE_SIZE: &str = "1000";
 
 /// One page of a listing, and the cursor of the next, if any.
-type Page = (Vec<Listed>, Option<String>);
+type Page = (Vec<ListedModel>, Option<String>);
 
 /// A listing's shape: how a key is presented, how it pages, and how a page
 /// reads.
@@ -65,7 +65,7 @@ impl Native {
         account: &Account,
         key: &Secret,
         admit: &Admission,
-    ) -> Result<Vec<Listed>, String> {
+    ) -> Result<Vec<ListedModel>, String> {
         // The cursor still to fetch (`None` before the first page); `None` once the last is in.
         stream::try_unfold(
             (Some(None), HashSet::new()),
@@ -156,7 +156,7 @@ fn anthropic_page(body: &Value) -> Result<Page, String> {
     let listed = catalog(body, "data")?
         .iter()
         .map(|m| {
-            Ok(Listed {
+            Ok(ListedModel {
                 id: id_of(m, "id")?,
                 context_window: window(&m["max_input_tokens"]),
             })
@@ -174,7 +174,7 @@ fn openai_page(body: &Value) -> Result<Page, String> {
     let listed = catalog(body, "data")?
         .iter()
         .map(|m| {
-            Ok(Listed {
+            Ok(ListedModel {
                 id: id_of(m, "id")?,
                 context_window: window(&m["context_window"]),
             })
@@ -202,7 +202,7 @@ fn gemini_page(body: &Value) -> Result<Page, String> {
             if id.trim().is_empty() {
                 return Err("invalid model listing: `name` must contain a model ID".into());
             }
-            Ok(Listed {
+            Ok(ListedModel {
                 id: id.to_owned(),
                 context_window: window(&m["inputTokenLimit"]),
             })
@@ -268,9 +268,9 @@ mod tests {
         ] {
             let page = (native.page)(&body).unwrap();
             let listed = (listed.into_iter())
-                .map(|(id, context_window)| Listed {
+                .map(|(id, context_window)| ListedModel {
                     context_window,
-                    ..Listed::bare(id)
+                    ..ListedModel::bare(id)
                 })
                 .collect();
             assert_eq!(page, (listed, next.map(str::to_owned)), "{body}");

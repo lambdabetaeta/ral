@@ -541,7 +541,7 @@ pub(super) fn input(
                                 Ok(((id, label), replaced, unread)) => {
                                     let back =
                                         matches!(app.overlay.take(), Some(Overlay::Login(l)) if l.back);
-                                    app.tell_unread(unread);
+                                    app.report_store_errors(unread);
                                     note_login(app, &id, &label, replaced);
                                     if back {
                                         providers::providers(app, provider_source);

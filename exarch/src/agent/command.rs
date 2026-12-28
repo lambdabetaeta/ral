@@ -5,11 +5,13 @@ use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
-use crate::bus::{AgentLog, Command, ContextRead, ContextRewrite, FollowUp, OfferedItems, Unit};
+use crate::bus::{
+    AgentLog, Command, ContextRead, ContextRewrite, FollowUp, OfferedItem, OfferedItems,
+};
 use crate::failure::{ContextFailure, EngineStep};
 use crate::provider::Pick;
 use crate::record::{
-    Authored, Cause, Display, FolderChange, Forensic, LocalTranscript, PostId, Unavailable,
+    Authored, Cause, FolderChange, Forensic, LocalTranscript, PostId, Unavailable, ViewEvent,
 };
 use ral_core::process::Scope;
 use std::sync::Arc;
@@ -31,14 +33,14 @@ pub(super) fn take_front(
     within: Option<&Scope>,
 ) -> Result<Option<Decision>, Unavailable> {
     let (post, command) = match offered.front() {
-        Some(Unit::Command(post, command)) => (*post, command),
-        Some(Unit::Join(_)) => {
+        Some(OfferedItem::Command(post, command)) => (*post, command),
+        Some(OfferedItem::Join(_)) => {
             if let Some(id) = offered.join()? {
                 join(body, id);
             }
             return Ok(None);
         }
-        Some(Unit::Input { .. }) => unreachable!("inputs are taken by the caller"),
+        Some(OfferedItem::Input { .. }) => unreachable!("inputs are taken by the caller"),
         None => return Ok(None),
     };
     match command {
@@ -73,7 +75,7 @@ pub(super) fn take_front(
                     let tail = vec![LocalTranscript::Rewound { anchor }.into()];
                     if take(offered, &mut body.log, FollowUp::Nothing, tail)? {
                         body.nudges = body.nudges.reborn();
-                        body.gauges.edited();
+                        body.gauges.context_edited();
                     }
                 }
                 Err(error) => {
@@ -96,12 +98,12 @@ pub(super) fn take_front(
         }
         Command::ContextRead(ContextRead::Context) => {
             let rows = body.log.context().rows();
-            let tail = vec![Authored::Side(Display::Context { rows }.into())];
+            let tail = vec![Authored::Side(ViewEvent::Context { rows }.into())];
             take(offered, &mut body.log, FollowUp::Nothing, tail)?;
         }
         Command::ContextRead(ContextRead::Resources) => {
             let told = match resources::probe(body, state, fleet, offered.address(), within) {
-                Ok(card) => Display::Resources { card }.into(),
+                Ok(card) => ViewEvent::Resources { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
             };
             let tail = vec![Authored::Side(told)];

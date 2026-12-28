@@ -42,7 +42,7 @@ A *live page* is a block the model fences as `live-html` in its prose. The machi
 - A configuration is accepted only when the webview is built, so the main window is created in code once the seal is ready.
 - The seal is per webview: the main page is sealed with its frame, and since it loads nothing from the network it loses nothing.
 
-**A shell is served only once a seal exists, and a seal exists only by read-back.** `Sealed` is a zero-sized token, constructed in one place after the rule list is installed and both private settings are read back and found equal to what was set. The scheme serves the shell only while that token is registered; otherwise it answers 503, the frame never asks for its page, and no source is sent ([[invariants/no-live-page-is-served-unsealed|no-live-page-is-served-unsealed]]).
+**A shell is served only once a seal exists, and a seal exists only by read-back.** `NetworkSeal` is a zero-sized token, constructed in one place after the rule list is installed and both private settings are read back and found equal to what was set. The scheme serves the shell only while that token is registered; otherwise it answers 503, the frame never asks for its page, and no source is sent ([[invariants/no-live-page-is-served-unsealed|no-live-page-is-served-unsealed]]).
 
 - Two settings are private API. A later macOS may rename or drop one, and the setter then fails or does nothing; the read-back makes that failure loud (a message on stderr) and total (live pages off).
 - The token proves the settings are in force, not that three settings suffice; sufficiency is the measurement above.

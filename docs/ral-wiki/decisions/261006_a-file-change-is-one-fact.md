@@ -46,7 +46,7 @@ one idea had three presentations and two merge rules:
   `atomic_rewrite` reports nothing, so an edit is never counted twice.
 - **Cut at the source, then at display.** A diff keeps 2000 rows; its search
   and its inline emphasis share one 250 ms deadline; `added`/`removed` count
-  every changed line. `Display::Change` records it.
+  every changed line. `ViewEvent::Change` records it.
 - **A run of changes is one block.** A change joins the `BlockKind::Changes`
   standing at the view fold's tail (`Blocks::change`) or opens one; effects
   pass over it back to their call, and the next call opens a new block, so a

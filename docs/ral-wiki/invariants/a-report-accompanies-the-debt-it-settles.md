@@ -11,8 +11,8 @@
 
 ## Where
 
-- `Mail::{owes, pay, close, reopen}` (`exarch/src/record/mail.rs`); `Decision::{Pay, Close, Open}`, the one check in `LineEffect::report` (`exarch/src/record/decision.rs`) and their builders on `BeforeLine` (`exarch/src/record/decision/build.rs`); `closing` (`exarch/src/record/recover.rs`); `AgentAddress::deliver_report` (`exarch/src/bus/mailbox/decision.rs`) and `arrival::admit` (`exarch/src/agent/arrival.rs`).
-- Tests: `a_helper_pays_its_parent_in_the_same_line_and_syncs_once` (`exarch/src/bus/mailbox/tests/reports.rs`), `a_queued_report_survives_its_join_and_shares_the_payment_line` (`exarch/src/agent/attend/tests/lifecycle.rs`), `one_report_answers_every_parent_post_taken_up` (same file), `every_prefix_of_the_recovery_batch_converges` (`exarch/src/bus/agent_log/tests/repeat.rs`), for a reopened and a lost helper, `a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable` (`exarch/src/host/tests/resume.rs`).
+- `Mail::{owes, pay, close, reopen}` (`exarch/src/record/mail.rs`); `Decision::{Pay, Close, Open}`, the one check in `LineEffect::report` (`exarch/src/record/decision.rs`) and their builders on `PreState` (`exarch/src/record/decision/build.rs`); `closing` (`exarch/src/record/recover.rs`); `AgentAddress::deliver_report` (`exarch/src/bus/mailbox/decision.rs`) and `arrival::admit` (`exarch/src/agent/arrival.rs`).
+- Tests: `a_helper_pays_its_parent_in_the_same_line_and_syncs_once` (`exarch/src/bus/mailbox/tests/reports.rs`), `a_queued_report_survives_its_join_and_shares_the_payment_line` (`exarch/src/agent/main_loop/tests/lifecycle.rs`), `one_report_answers_every_parent_post_taken_up` (same file), `every_prefix_of_the_recovery_batch_converges` (`exarch/src/bus/agent_log/tests/repeat.rs`), for a reopened and a lost helper, `a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable` (`exarch/src/host/tests/resume.rs`).
 
 ## See also
 

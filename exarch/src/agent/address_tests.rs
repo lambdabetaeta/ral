@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, drain_one, helper_of, test_agent};
-use crate::bus::Extra;
+use crate::bus::PostDetail;
 use crate::record::{Cause, Control, Forensic, Post, Record, Sender, Status};
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
@@ -88,6 +88,6 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
          Record::Control(Control::SessionClosed)]
         if posts.iter().copied().collect::<Vec<_>>() == pending));
     assert!(
-        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Failed(Cause::Ended), .. })) if child == helper.id())
+        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(PostDetail::Ended { outcome: Status::Failed(Cause::Ended), .. })) if child == helper.id())
     );
 }

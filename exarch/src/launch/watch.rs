@@ -2,7 +2,7 @@
 
 use super::prepare_provider;
 use crate::launcher::{Launcher, NextWindow};
-use crate::provider::{Named, Pick, ProviderSource, ProviderStores};
+use crate::provider::{Pick, PickByName, ProviderSource, ProviderStores};
 use crate::record::{self, AgentId};
 use crate::window::{
     self,
@@ -63,7 +63,7 @@ pub(super) fn windowed(
             if window.started() {
                 // No flag says all of it.
                 if let Some(pick) = picked.take() {
-                    window.model(root, Named::of(&pick));
+                    window.model(root, PickByName::of(&pick));
                 }
                 // Never by the box, where they could be a command.
                 if let Some(words) = words.take() {
@@ -82,17 +82,19 @@ pub(super) fn windowed(
             tui::enter,
             begin,
         )? {
-            tui::Left::For(next) => (next_window, picked) = (next, None),
-            tui::Left::Picked(pick, text) => {
+            tui::WindowExit::For(next) => (next_window, picked) = (next, None),
+            tui::WindowExit::Picked(pick, text) => {
                 next_window = launcher.start_new(Ok(pick.choice.clone()))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
-            tui::Left::Ended if words.is_some() => {
+            tui::WindowExit::Ended if words.is_some() => {
                 return Err(
                     "the exarchate ended before what --file says could be said to it".into(),
                 );
             }
-            tui::Left::Ended | tui::Left::Quit | tui::Left::Detached => return Ok(()),
+            tui::WindowExit::Ended | tui::WindowExit::Quit | tui::WindowExit::Detached => {
+                return Ok(());
+            }
         }
     }
 }
@@ -134,10 +136,10 @@ fn watch(
     vi: bool,
     screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
     begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
-) -> Result<tui::Left, String> {
-    use tui::Left;
+) -> Result<tui::WindowExit, String> {
+    use tui::WindowExit;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let window::words::RunInfo { run, alone, .. } = window.run_info().clone();
+    let window::messages::RunInfo { run, alone, .. } = window.run_info().clone();
     let name = window::start::named(&run);
     let started = window.started();
     let dial = || match &alone {
@@ -162,13 +164,13 @@ fn watch(
     })?;
     match left {
         _ if !started => {}
-        Left::Ended => {
+        WindowExit::Ended => {
             if launcher.is_some() && log.said() {
                 ral_core::outln!("Record: {run}/{}\n{}", record::RECORD, log.usage());
             }
             ral_core::outln!("{}", dissolved(&run, &log));
         }
-        Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
+        WindowExit::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
         _ if launcher.is_some() && !log.said() || alone.is_some() => {
             let restored = restored(&log);
             ral_core::outln!("The exarchate ends with this window{restored}.");

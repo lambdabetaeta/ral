@@ -2,7 +2,7 @@
 //! projection onto one agent.
 //!
 //! A `Record` is one of four classes: [`Transcript`] (verbatim payloads the
-//! context folds), [`Control`] (the mail, schedules and model), [`Display`]
+//! context folds), [`Control`] (the mail, schedules and model), [`ViewEvent`]
 //! (presentation), and [`Forensic`] (evidence and diagnostics; it folds nothing). Nothing
 //! outside this module tree reads physical lines.
 //!
@@ -16,7 +16,6 @@ pub(crate) mod context;
 mod control;
 mod decision;
 mod event;
-mod far;
 pub mod fault;
 mod forest;
 pub(crate) mod inflight;
@@ -26,6 +25,7 @@ mod message;
 mod model;
 mod non_empty;
 pub(crate) mod recover;
+mod remote;
 mod schedules;
 mod view;
 
@@ -37,26 +37,22 @@ pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::picture::Picture;
 pub use crate::policy::Sandbox;
-pub use crate::provider::Selected;
+pub use crate::provider::ModelSelection;
 pub use context::{
-    Author, Entry, Found, Hit, NodeKind, Row, Span, Speaker, Stretch, TranscriptMessage,
+    Author, Entry, GrepHits, Hit, NodeKind, RecordedGist, Row, Span, Speaker, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
 };
 pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
-pub(crate) use decision::{BeforeLine, Birth, BirthKind, Decision, Line, ShellLocation};
+pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation};
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
-pub use far::FarEngine;
-#[cfg(unix)]
-pub(crate) use far::Here;
-pub use far::Token;
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
-pub(crate) use log::{AppendError, Appended, Draft, Head, Ledger, Log, Replay};
+pub(crate) use log::{AgentActivity, AppendError, Appended, Draft, Ledger, Log, Replay};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line, sample_lines};
@@ -65,6 +61,10 @@ pub(crate) use mail::{grouped, joined, listed, message_text, wakeup_text};
 pub use message::prose;
 pub use model::Model;
 pub use non_empty::NonEmpty;
+#[cfg(unix)]
+pub(crate) use remote::MachineBoot;
+pub use remote::RemoteEngine;
+pub use remote::Token;
 pub use schedules::Schedules;
 pub(crate) use view::{Block, BlockKind, Blocks, Burst, Call, Delta, Member};
 pub use view::{Verdict, context_rows_card};
@@ -75,7 +75,7 @@ pub use crate::app::RECORD;
 
 use crate::card::{Card, Change};
 use crate::policy::Profile;
-use crate::provider::{ProviderError, ReplyAuthor, Tuning, Usage, Via};
+use crate::provider::{ProviderError, ReplyAuthor, Tuning, UpstreamList, Usage};
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -194,7 +194,7 @@ impl AgentState {
 pub enum Record {
     Transcript(Transcript),
     Control(Control),
-    Display(Display),
+    Display(ViewEvent),
     Forensic(Forensic),
 }
 
@@ -208,8 +208,8 @@ impl From<Control> for Record {
         Self::Control(c)
     }
 }
-impl From<Display> for Record {
-    fn from(d: Display) -> Self {
+impl From<ViewEvent> for Record {
+    fn from(d: ViewEvent) -> Self {
         Self::Display(d)
     }
 }
@@ -271,7 +271,7 @@ pub enum Control {
         label: String,
     },
     ModelChanged {
-        selected: Selected,
+        selected: ModelSelection,
     },
     /// The slot `key` now holds `card`, or nothing.
     Pinned {
@@ -287,7 +287,7 @@ pub enum Control {
     },
     /// The agent's shell is now this engine at a place. Nothing is sent to it before the line is
     /// certified.
-    EngineMade(FarEngine),
+    EngineMade(RemoteEngine),
     /// The new sandbox for the exarchate.
     Sandboxed(Sandbox),
     /// This line records a numbered action from `window`.
@@ -301,7 +301,7 @@ pub enum Control {
 #[serde(deny_unknown_fields)]
 pub struct Started {
     pub name: String,
-    pub selected: Selected,
+    pub selected: ModelSelection,
     #[serde(with = "ral_core::data::datum::as_datum")]
     pub grants: ral_core::protocol::RecordedGrants,
     /// The local time at birth; `None` for an agent without tools.
@@ -508,9 +508,9 @@ pub enum Transcript {
     /// A picture the active call viewed.
     Looked(Picture),
     /// Gists over stretches of turns, taken whole: see
-    /// [`context::Stretch`].
+    /// [`context::RecordedGist`].
     Gisted {
-        gists: NonEmpty<Stretch>,
+        gists: NonEmpty<RecordedGist>,
     },
     /// Every gist that waited is shown from now on.
     Folded,
@@ -584,7 +584,7 @@ impl EnquiryAction {
 /// the source, never the bytes it was taken from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Display {
+pub enum ViewEvent {
     /// The `thinking` tool's thought.
     Thinking {
         text: String,
@@ -680,7 +680,7 @@ pub enum Forensic {
         /// The upstreams the request asked for, as the selection holds them —
         /// not the one that answered, which is `UsageDelta::provider`.
         #[serde(skip_serializing_if = "Option::is_none")]
-        via: Option<Via>,
+        via: Option<UpstreamList>,
     },
     /// One call's usage, with who answered it where the backend says: the
     /// response's generation id and the upstream provider it was served by.
@@ -752,7 +752,7 @@ impl Stage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SideRow {
-    Display(Display),
+    Display(ViewEvent),
     Forensic(Forensic),
 }
 
@@ -843,11 +843,11 @@ pub enum LocalControl {
     Withdrawn { posts: NonEmpty<PostId> },
     Scheduled { label: String, schedule: Schedule },
     Unscheduled { label: String },
-    ModelChanged { selected: Selected },
+    ModelChanged { selected: ModelSelection },
     Pinned { key: String, card: Option<Card> },
     Briefed(Brief),
     WindowNarrowed { model: String, context_window: u64 },
-    EngineMade(FarEngine),
+    EngineMade(RemoteEngine),
     Sandboxed(#[serde(with = "ral_core::data::datum::as_datum")] Sandbox),
     Asked { window: Token, action: u64 },
 }
@@ -888,7 +888,7 @@ pub enum LocalTranscript {
     ToolResult(ToolResult),
     Looked(Picture),
     Gisted {
-        gists: NonEmpty<Stretch>,
+        gists: NonEmpty<RecordedGist>,
     },
     Folded,
     Rewound {
@@ -923,7 +923,7 @@ macro_rules! from {
 }
 
 from!(
-    Display => SideRow: SideRow::Display,
+    ViewEvent => SideRow: SideRow::Display,
     Forensic => SideRow: SideRow::Forensic,
     SideRow => Authored: Authored::Side,
     LocalTranscript => Authored: Authored::Transcript,

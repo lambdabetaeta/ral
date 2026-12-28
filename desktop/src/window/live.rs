@@ -118,7 +118,7 @@ pub(crate) fn serve<R: tauri::Runtime>(
 #[cfg(target_os = "macos")]
 fn may_serve_shell<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     use tauri::Manager as _;
-    app.try_state::<super::seal::Sealed>().is_some()
+    app.try_state::<super::seal::NetworkSeal>().is_some()
 }
 
 #[cfg(not(target_os = "macos"))]

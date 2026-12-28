@@ -237,7 +237,7 @@ pub(super) fn on_queue(queue: &DispatchQueue, body: impl Fn() + 'static) {
 }
 
 pub(super) fn new_listener(
-    readiness: &Retained<SocketReadiness>,
+    readiness: &Retained<ListenerDelegate>,
 ) -> Retained<VZVirtioSocketListener> {
     // SAFETY: constructs a listener and sets its (weak) delegate to the
     // readiness object, which the caller keeps alive.
@@ -251,7 +251,7 @@ pub(super) fn new_listener(
 /// Takes a guest's stream, or refuses it.
 type Accept = Box<dyn Fn(OwnedFd) -> bool + Send + Sync>;
 
-pub(super) struct SocketReadinessIvars {
+pub(super) struct ListenerDelegateIvars {
     accept: Accept,
 }
 
@@ -259,12 +259,12 @@ define_class!(
     // SAFETY: NSObject adds no subclassing requirements; this class has no Drop.
     #[unsafe(super(NSObject))]
     #[name = "RalVzSocketReadiness"]
-    #[ivars = SocketReadinessIvars]
-    pub(super) struct SocketReadiness;
+    #[ivars = ListenerDelegateIvars]
+    pub(super) struct ListenerDelegate;
 
-    unsafe impl NSObjectProtocol for SocketReadiness {}
+    unsafe impl NSObjectProtocol for ListenerDelegate {}
 
-    unsafe impl VZVirtioSocketListenerDelegate for SocketReadiness {
+    unsafe impl VZVirtioSocketListenerDelegate for ListenerDelegate {
         #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
         fn should_accept(
             &self,
@@ -285,9 +285,9 @@ define_class!(
     }
 );
 
-impl SocketReadiness {
+impl ListenerDelegate {
     pub(super) fn new(accept: Accept) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(SocketReadinessIvars { accept });
+        let this = Self::alloc().set_ivars(ListenerDelegateIvars { accept });
         // SAFETY: `super(this), init` is `NSObject`'s designated initializer
         // on a freshly allocated instance whose ivars are set.
         unsafe { msg_send![super(this), init] }

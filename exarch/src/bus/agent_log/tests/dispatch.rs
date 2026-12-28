@@ -39,7 +39,7 @@ fn begin(log: &mut AgentLog, id: &str) -> BlockId {
         line,
         &[
             Transcript::ToolDispatched { id: id.into() }.into(),
-            Display::ToolCall {
+            ViewEvent::ToolCall {
                 tool: RAL_TOOL.into(),
                 cmd: "pwd".into(),
                 summary: Some(format!("run {id}")),
@@ -54,8 +54,8 @@ fn begin(log: &mut AgentLog, id: &str) -> BlockId {
     BlockId::new(line.records().rest[0].locus().seq())
 }
 
-fn read(path: &str, deferred: bool) -> Display {
-    Display::Observation {
+fn read(path: &str, deferred: bool) -> ViewEvent {
+    ViewEvent::Observation {
         value: Observation {
             site: ral_core::test_helper::site(),
             start: 0,
@@ -69,8 +69,8 @@ fn read(path: &str, deferred: bool) -> Display {
     }
 }
 
-fn change(path: &str, deferred: bool) -> Display {
-    Display::Change {
+fn change(path: &str, deferred: bool) -> ViewEvent {
+    ViewEvent::Change {
         change: Change {
             path: path.into(),
             outcome: WriteOutcome::Committed,
@@ -103,7 +103,7 @@ fn assert_answers_line<'a>(
             && let Some((call, failed)) = verdict
         {
             expected.push(
-                Display::Verdict {
+                ViewEvent::Verdict {
                     call,
                     verdict: Verdict {
                         lines: u32::try_from(content.lines().count()).unwrap(),
@@ -268,7 +268,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         rest: vec![
             change("worker-b.txt", true).into(),
             read("later.txt", true).into(),
-            Display::Card {
+            ViewEvent::Card {
                 card: Card(vec![Mark::heading("worker status")]),
             }
             .into(),

@@ -28,7 +28,7 @@ Binary-only Linux PID 1 over `guest-abi`.
 - `main.rs` — refuses a non-init process, then `assemble::assemble`, then `init::serve`.
 - `assemble.rs`, `assemble/{plan,run}.rs` — modules, disk probing, session-disk format, overlay root, switch root.
 - `mount.rs` — mount primitives, `/run/ral` and the `/work` view, `cgroups`, `ensure_scratch`.
-- `init.rs`, `init/{serve,fleet,halt,mounts,requests}.rs` — start-up order; `Fleet`, `admit`, `bury`, `reap_serial`; `attend` and `halt`; the `ral-engine-factory`, `ral-mounts` and `ral-init` threads, the last serving `ports::INIT`.
+- `init.rs`, `init/{serve,engine_table,halt,mounts,requests}.rs` — start-up order; `EngineTable`, `admit`, `bury`, `reap_serial`; `attend` and `halt`; the `ral-engine-factory`, `ral-mounts` and `ral-init` threads, the last serving `ports::INIT`.
 - `engine.rs` — engine command, environment and spawn; `ENGINE_CGROUP`.
 - `cgroup.rs` — `Cgroup`: `make`, `delegate`, `kill`, `finish`.
 - `folders.rs` — staging, mount, certified unmount, holder scan, `Vacated`; `maintenance.rs` — freeze, thaw, survivors, `FROZEN_BUDGET`.
@@ -53,13 +53,13 @@ Machines and media; the crate root is the public facade.
 
 - `lib.rs` — `available`, `direct`, `detect`; `Backend::here` picks the backend.
 - `spec.rs` — `Share`, `Resources`, `SIZE`, `BootArtifact`, `boot_line`.
-- `machine.rs` — `Hypervisor`, `Machine`, `Booted`, `Tunnels` (takes each stream to `ports::NET` for the machine's life), `MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`, `HALT_DIAL_PATIENCE` (1 s), `send_halt` (best-effort one-way `Request::Halt` on `ports::INIT`).
-- `shares.rs` — `Shares`, `ShareBackend`, `Outcome`, `numbered`: the backend-independent order of every sharing change; `REQUEST_PATIENCE`, `PLUG_PATIENCE`.
+- `machine.rs` — `Hypervisor`, `Machine`, `Booted`, `TunnelHandler` (takes each stream to `ports::NET` for the machine's life), `MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `WithdrawalProof`, `HALT_DIAL_PATIENCE` (1 s), `send_halt` (best-effort one-way `Request::Halt` on `ports::INIT`).
+- `shares.rs` — `Shares`, `ShareBackend`, `ChangeFailure`, `numbered`: the backend-independent order of every sharing change; `REQUEST_PATIENCE`, `PLUG_PATIENCE`.
 - `media.rs` — `locate`, `Layout::ready`, `RootfsFlavor` ([[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]]).
 - `lifecycle.rs` — `await_control`, `stop_within`, `SessionDisk`, `sweep`.
 - `dial.rs` — `DialBackend`, `DialError`; `error.rs` — the data-only `Error`, worded at the boundary by `Error::worded`, and `GuestConsole`.
 - `vz/{mod,config,queue}.rs` — macOS arm64 over Virtualization.framework.
-- `openvmm/` — Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]): `hypervisor.rs` (`OpenVmm`, `AcceptThread`, `Live`, `Devices`), `proto.rs` and `ttrpc.rs` (hand-encoded RPC), `relay.rs` (`CONNECT`/`OK`), `process.rs` (job and spawn), `afunix.rs`, `console.rs`, `win.rs`.
+- `openvmm/` — Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]): `hypervisor.rs` (`OpenVmm`, `AcceptThread`, `RunningVmm`, `Devices`), `proto.rs` and `ttrpc.rs` (hand-encoded RPC), `relay.rs` (`CONNECT`/`OK`), `process.rs` (job and spawn), `afunix.rs`, `console.rs`, `win.rs`.
 - `examples/boot-smoke.rs` — boots an empty guest, reads the `Serial` prologue and starts an engine session with `Attach::fresh` and dispatches through a mute host; exercises sharing, `Reap` and `Halt`.
 
 ## vm-image/

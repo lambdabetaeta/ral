@@ -32,11 +32,11 @@ use crate::lifecycle::{
     VSOCK, WaitFailure, aside_spelling, await_control, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
-    Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence, Tunnels,
-    UnmountError, Withdrawn, send_halt,
+    Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence,
+    TunnelHandler, UnmountError, WithdrawalProof, send_halt,
 };
 use crate::media;
-use crate::shares::{Outcome, PLUG_PATIENCE, ShareBackend, Shares, numbered};
+use crate::shares::{ChangeFailure, PLUG_PATIENCE, ShareBackend, Shares, numbered};
 use crate::site::{Silent, site};
 use crate::spec::{BootArtifact, SIZE, Share, boot_line};
 
@@ -156,7 +156,7 @@ impl OpenVmm {
 impl Hypervisor for OpenVmm {
     /// # Errors
     /// Returns the media, path, session-disk, `OpenVMM`, guest-dial or mounts-dial refusal.
-    fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error> {
+    fn boot(&self, tunnels: TunnelHandler) -> Result<Booted, Error> {
         let artifact = self.artifact.resolve()?;
         // Every session path is a fresh plain name under this one, so only it can be misread.
         let sessions = win::plain(&self.sessions).map_err(|error| match error {
@@ -196,7 +196,7 @@ impl Hypervisor for OpenVmm {
             .ok();
         let pipe = console.as_ref().map(Console::pipe);
         let cmdline = boot_line("ttyS0", unix_seconds());
-        let create = proto::create_vm(&proto::Machine {
+        let create = proto::create_vm(&proto::MachineConfig {
             memory_mb: u64::from(SIZE.memory_mib),
             processors: clamp_cpus(SIZE.vcpus),
             disks: &disks,
@@ -255,7 +255,7 @@ impl Hypervisor for OpenVmm {
         })?;
         let devices = Devices {
             rpcs,
-            live: Some(Live {
+            live: Some(RunningVmm {
                 vmm,
                 accepting,
                 session,
@@ -319,7 +319,7 @@ fn kept(console: &Console) -> GuestConsole {
     }
 }
 
-/// The thread that hands each stream of the guest's to its `Tunnels`, until dropped.
+/// The thread that hands each stream of the guest's to its `TunnelHandler`, until dropped.
 struct AcceptThread {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -328,7 +328,7 @@ struct AcceptThread {
 impl AcceptThread {
     /// # Errors
     /// Returns the refusal of the thread.
-    fn start(listener: Listener, tunnels: Tunnels) -> Result<Self, Error> {
+    fn start(listener: Listener, tunnels: TunnelHandler) -> Result<Self, Error> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = thread::Builder::new()
@@ -367,7 +367,7 @@ impl Drop for AcceptThread {
 }
 
 /// Drop the running machine's process, listener, and disk in that order.
-struct Live {
+struct RunningVmm {
     vmm: Vmm,
     #[expect(dead_code, reason = "held for its drop")]
     accepting: AcceptThread,
@@ -379,7 +379,7 @@ struct Live {
 struct Devices {
     rpcs: ttrpc::Client<TcpStream>,
     /// Taken by the first stop: `Guest::stop` or `Devices::end`.
-    live: Option<Live>,
+    live: Option<RunningVmm>,
     /// The next device's index; never reused within a machine.
     next: u32,
 }
@@ -387,13 +387,18 @@ struct Devices {
 impl Devices {
     /// `OpenVMM` adds and removes atomically, so a `Status` changed nothing; any other failure
     /// leaves the device's state unknown.
-    fn plug(&mut self, method: ttrpc::Method, payload: &[u8], act: &str) -> Result<(), Outcome> {
+    fn plug(
+        &mut self,
+        method: ttrpc::Method,
+        payload: &[u8],
+        act: &str,
+    ) -> Result<(), ChangeFailure> {
         let deadline = Instant::now() + PLUG_PATIENCE;
         self.rpcs
             .call(method, payload, deadline)
             .map(drop)
             .map_err(|failure| match failure {
-                ttrpc::Failure::Status { code, message } => Outcome::Refused(Error::backend(
+                ttrpc::Failure::Status { code, message } => ChangeFailure::Refused(Error::backend(
                     HYPERVISOR,
                     format!(
                         "it refused to {act}, answering {} with {} (status {code}): {message}",
@@ -403,7 +408,7 @@ impl Devices {
                 )),
                 failure @ (ttrpc::Failure::Io(_)
                 | ttrpc::Failure::TimedOut
-                | ttrpc::Failure::Malformed(_)) => Outcome::Unknown(format!(
+                | ttrpc::Failure::Malformed(_)) => ChangeFailure::Unknown(format!(
                     "whether OpenVMM managed to {act} is unknown: its {} call, allowed {}s, \
                      failed because {failure}",
                     method.name(),
@@ -421,12 +426,12 @@ impl ShareBackend for Devices {
         numbered(n)
     }
 
-    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<u32, Outcome> {
-        let root = win::plain(folder).map_err(Outcome::Refused)?;
-        let root = win::document_text(&root).map_err(Outcome::Refused)?;
+    fn expose(&mut self, folder: &Path, read_only: bool) -> Result<u32, ChangeFailure> {
+        let root = win::plain(folder).map_err(ChangeFailure::Refused)?;
+        let root = win::document_text(&root).map_err(ChangeFailure::Refused)?;
         let n = self.next;
         let id = proto::instance_id(n).ok_or_else(|| {
-            Outcome::Refused(Error::backend(
+            ChangeFailure::Refused(Error::backend(
                 HYPERVISOR,
                 format!(
                     "this machine has added all the {} devices it can name; start again to share \
@@ -444,7 +449,7 @@ impl ShareBackend for Devices {
         Ok(n)
     }
 
-    fn withdraw(&mut self, &n: &u32) -> Result<(), Outcome> {
+    fn withdraw(&mut self, &n: &u32) -> Result<(), ChangeFailure> {
         let id = proto::instance_id(n).expect("an exposed device's index is below `DEVICES`");
         self.plug(
             ttrpc::Method::RemoveVpciDevice,
@@ -565,7 +570,7 @@ impl Machine for Guest {
         &mut self,
         name: &FolderName,
         survivors: Survivors,
-    ) -> Result<Withdrawn, UnmountError> {
+    ) -> Result<WithdrawalProof, UnmountError> {
         self.shares.unmount(name, survivors)
     }
 

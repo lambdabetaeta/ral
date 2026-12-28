@@ -3,8 +3,8 @@ use crate::bus::Publisher;
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
-    Authored, BeforeLine, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, Refusal, Schedule,
+    Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line, LocalControl,
+    LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PreState, Refusal, Schedule,
     ScheduleOrigin, SideRow,
 };
 use genai::chat::Binary;
@@ -301,7 +301,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
             }
             .into(),
             rest: vec![Authored::Side(
-                Display::ToolCall {
+                ViewEvent::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd: "pwd".into(),
                     summary: Some("where".into()),
@@ -499,7 +499,7 @@ fn usage_row() -> SideRow {
 fn started_as(name: &str) -> Started {
     Started {
         name: name.into(),
-        selected: Selected::for_test("model"),
+        selected: ModelSelection::for_test("model"),
         grants: RecordedGrants::default(),
         began: None,
     }
@@ -613,7 +613,7 @@ impl Live {
     fn decide_by(
         &mut self,
         agent: AgentId,
-        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&PreState<'_>) -> Result<Decision, Refusal>,
         context: Option<AgentId>,
     ) {
         let context = match context {
@@ -621,7 +621,7 @@ impl Live {
             None => None,
         };
         let mut inherits_from = None;
-        let build = |pre: &BeforeLine<'_>| {
+        let build = |pre: &PreState<'_>| {
             let decision = build(pre)?;
             if let Decision::Birth(birth) = &decision {
                 inherits_from = birth.inherits_from();

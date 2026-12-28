@@ -8,7 +8,7 @@
 //! them. The context sent to the provider, its weight and the copied lines are
 //! all pure functions of it.
 //!
-//! [`Control`](super::Control), [`Display`](super::Display) and [`Forensic`](super::Forensic) pass
+//! [`Control`](super::Control), [`ViewEvent`](super::ViewEvent) and [`Forensic`](super::Forensic) pass
 //! through untouched: this fold projects the protocol subsequence alone.
 //!
 //! A gist replaces covered turns in requests; the original turns can still be read.
@@ -28,9 +28,9 @@ pub(crate) use fold::{completion, fold_transcripts, quiesce_rows, transcript_wit
 pub(crate) use outline::{Outline, OutlineRow};
 pub use span::Span;
 pub use transcript::{
-    Entry, Found, Hit, NodeKind, Speaker, TranscriptMessage, TranscriptPart, TranscriptTurn,
+    Entry, GrepHits, Hit, NodeKind, Speaker, TranscriptMessage, TranscriptPart, TranscriptTurn,
 };
-pub use tree::{Author, Stretch};
+pub use tree::{Author, RecordedGist};
 
 use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice};
 use crate::failure::ContextFailure;
@@ -396,7 +396,7 @@ pub(crate) fn checked_call_ids(message: &ChatMessage) -> Result<VecDeque<String>
 }
 
 /// The turn a record's messages join.
-enum Joins {
+enum TurnPlacement {
     /// One it opens, under a fresh id.
     Opened {
         id: u64,
@@ -407,8 +407,8 @@ enum Joins {
 }
 
 /// Placement of any messages produced by `protocol`.
-fn joins(protocol: &Transcript) -> Option<Joins> {
-    let opened = |id, kind, opening| Some(Joins::Opened { id, kind, opening });
+fn placement(protocol: &Transcript) -> Option<TurnPlacement> {
+    let opened = |id, kind, opening| Some(TurnPlacement::Opened { id, kind, opening });
     match protocol {
         Transcript::UserPrompt {
             turn, text, voice, ..
@@ -427,7 +427,7 @@ fn joins(protocol: &Transcript) -> Option<Joins> {
         | Transcript::Notice { .. }
         | Transcript::Briefed { .. }
         | Transcript::ToolResult(_)
-        | Transcript::Looked(_) => Some(Joins::Newest),
+        | Transcript::Looked(_) => Some(TurnPlacement::Newest),
         Transcript::System { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::Gisted { .. }

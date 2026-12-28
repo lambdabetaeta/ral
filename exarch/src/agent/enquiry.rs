@@ -4,10 +4,10 @@ use crate::agent::Body;
 use crate::agent::fleet::Fleet;
 use crate::agent::roster::listing;
 use crate::bus::{AgentLog, AgentMailbox};
-use crate::enquiry::{Agents, Context, Pins, Request, Schedules};
+use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
-    AgentId, Authored, Display, EnquiryAction, NonEmpty, SideRow, Unavailable, act_line,
+    AgentId, Authored, EnquiryAction, NonEmpty, SideRow, Unavailable, ViewEvent, act_line,
 };
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;
@@ -67,7 +67,7 @@ impl<'a> Dispatch<'a> {
     }
 
     fn row(act: EnquiryAction, subject: Option<&str>, outcome: Result<String, String>) -> SideRow {
-        Display::HarnessCall {
+        ViewEvent::HarnessCall {
             verb: act,
             subject: subject.map(str::to_string),
             outcome,
@@ -136,25 +136,27 @@ impl Host for Dispatch<'_> {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
         }
         match request {
-            Request::Agents(Agents::List) => Ok(listing(self.owner.address(), self.fleet).encode()),
-            Request::Agents(Agents::Start(start)) => self.launch(start),
-            Request::Agents(Agents::Message(message)) => self.message(message),
-            Request::Agents(Agents::Stop(name)) => self.agent_stop(&name),
-            Request::Agents(Agents::Dismiss(name)) => self.agent_dismiss(&name),
-            Request::Agents(Agents::Reply(value)) => self.agent_reply(value),
-            Request::Agents(Agents::Read(name)) => self.agent_read(name),
-            Request::Schedules(Schedules::List) => self.schedule_table(),
-            Request::Schedules(Schedules::Add(add)) => self.schedule(add),
-            Request::Schedules(Schedules::Remove(label)) => self.unschedule(&label),
-            Request::Pins(Pins::Set(pin)) => self.apply_pin(&pin.key, Some(pin.body)),
-            Request::Pins(Pins::Clear(key)) => self.apply_pin(&key, None),
-            Request::Pins(Pins::Read(key)) => self.pin_read(&key),
-            Request::Pins(Pins::List) => self.pin_list(),
-            Request::Context(Context::List) => Ok(self.context_list()),
-            Request::Context(Context::Open(of)) => self.context_open(of),
-            Request::Context(Context::Read(of)) => self.context_read(of),
-            Request::Context(Context::Grep(grep)) => self.context_grep(&grep),
-            Request::Context(Context::Gist(gists)) => self.context_gist(gists.0),
+            Request::Agents(AgentsRequest::List) => {
+                Ok(listing(self.owner.address(), self.fleet).encode())
+            }
+            Request::Agents(AgentsRequest::Start(start)) => self.launch(start),
+            Request::Agents(AgentsRequest::Message(message)) => self.message(message),
+            Request::Agents(AgentsRequest::Stop(name)) => self.agent_stop(&name),
+            Request::Agents(AgentsRequest::Dismiss(name)) => self.agent_dismiss(&name),
+            Request::Agents(AgentsRequest::Reply(value)) => self.agent_reply(value),
+            Request::Agents(AgentsRequest::Read(name)) => self.agent_read(name),
+            Request::Schedules(SchedulesRequest::List) => self.schedule_table(),
+            Request::Schedules(SchedulesRequest::Add(add)) => self.schedule(add),
+            Request::Schedules(SchedulesRequest::Remove(label)) => self.unschedule(&label),
+            Request::Pins(PinsRequest::Set(pin)) => self.apply_pin(&pin.key, Some(pin.body)),
+            Request::Pins(PinsRequest::Clear(key)) => self.apply_pin(&key, None),
+            Request::Pins(PinsRequest::Read(key)) => self.pin_read(&key),
+            Request::Pins(PinsRequest::List) => self.pin_list(),
+            Request::Context(ContextRequest::List) => Ok(self.context_list()),
+            Request::Context(ContextRequest::Open(of)) => self.context_open(of),
+            Request::Context(ContextRequest::Read(of)) => self.context_read(of),
+            Request::Context(ContextRequest::Grep(grep)) => self.context_grep(&grep),
+            Request::Context(ContextRequest::Gist(gists)) => self.context_gist(gists.0),
             Request::Look(look) => self.look(look),
         }
     }

@@ -10,7 +10,7 @@ use guest_abi::ports::{PROXY, TUNNELS};
 use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, Timespec, clock_settime};
 
-use super::fleet::{admit, make_engines, new_engines};
+use super::engine_table::{admit, make_engines, new_engines};
 use super::halt::{attend, halt};
 use super::{mounts, requests};
 use crate::{engine, mount, reap, sysctl, tunnel, vsock};

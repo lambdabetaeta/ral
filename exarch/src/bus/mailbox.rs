@@ -2,7 +2,7 @@
 
 use super::emitter::{Emitter, rows_of};
 use super::live_agent::{LiveAgent, View};
-use super::name::Name;
+use super::name::NameReservation;
 use super::run::{Guard, Run};
 use super::{ContextRead, ContextRewrite};
 use crate::provider::Pick;
@@ -26,7 +26,7 @@ mod queue;
 
 pub(crate) use decision::DismissError;
 pub(crate) use next::Next;
-pub(crate) use offered::{FollowUp, OfferedItems, Unit};
+pub(crate) use offered::{FollowUp, OfferedItem, OfferedItems};
 pub(crate) use ops::{ScheduleBookError, StopAttempt};
 pub(super) use queue::waiting;
 
@@ -36,14 +36,14 @@ mod tests;
 
 /// How long something is kept with nothing to do: written `5m`, `48h`, `7d` or `never`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Idle {
+pub enum IdleLimit {
     After(Duration),
     Never,
 }
 
 /// This supplements the text of a pending post.
 #[derive(Clone)]
-pub(crate) enum Extra {
+pub(crate) enum PostDetail {
     /// A report's helper, as it ended.
     Ended {
         name: Arc<str>,
@@ -99,7 +99,7 @@ impl fmt::Display for Command {
 /// Dropping the mailbox removes the agent's live state, then releases its name.
 pub(crate) struct AgentMailbox {
     address: AgentAddress,
-    _name: Name,
+    _name: NameReservation,
 }
 
 /// The owner may do all that anyone may.
@@ -136,7 +136,7 @@ pub(crate) enum ReportsTo {
     /// A helper: it always returns.
     Parent {
         parent: Arc<AgentIdentity>,
-        idle: Idle,
+        idle: IdleLimit,
     },
 }
 
@@ -221,7 +221,8 @@ impl Guard<'_> {
 impl AgentAddress {
     /// A second owner's end, never dropped, for a test whose owner is busy.
     pub(crate) fn as_owner(&self) -> std::mem::ManuallyDrop<AgentMailbox> {
-        let name = Name::unregistered(self.run.clone(), self.id(), self.who.name.clone());
+        let name =
+            NameReservation::unregistered(self.run.clone(), self.id(), self.who.name.clone());
         std::mem::ManuallyDrop::new(AgentMailbox {
             address: self.clone(),
             _name: name,
@@ -259,7 +260,7 @@ impl Run {
                 name,
                 ReportsTo::Parent {
                     parent: root(parent, "parent"),
-                    idle: Idle::Never,
+                    idle: IdleLimit::Never,
                 },
             ),
         };

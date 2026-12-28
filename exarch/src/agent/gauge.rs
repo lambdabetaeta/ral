@@ -10,8 +10,8 @@ use crate::agent::engine::Engine;
 use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
 use crate::latch::Latch;
-use crate::provider::{Selected, Served, Usage};
-use crate::record::{Forensic, NonEmpty, Stretch, Unavailable};
+use crate::provider::{ModelSelection, Served, Usage};
+use crate::record::{Forensic, NonEmpty, RecordedGist, Unavailable};
 use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use std::time::{Duration, Instant};
@@ -41,13 +41,13 @@ pub(crate) enum Reminder {
 /// Tokens for a request's bytes, both above nought, and those counted beside
 /// them: for the tools, and for what the service adds of its own.
 #[derive(Clone, Copy)]
-pub(crate) struct Rate {
+pub(crate) struct TokenEstimator {
     tokens: u64,
     bytes: u64,
     beside: u64,
 }
 
-impl Default for Rate {
+impl Default for TokenEstimator {
     /// A guess, until a request is counted.
     fn default() -> Self {
         Self {
@@ -58,7 +58,7 @@ impl Default for Rate {
     }
 }
 
-impl Rate {
+impl TokenEstimator {
     /// Of a request of `bytes` counted as `tokens`. Text hardly takes more than a
     /// token to two bytes, so what is over does not grow with it.
     fn counted(tokens: u64, bytes: u64) -> Self {
@@ -96,10 +96,10 @@ pub(crate) struct Gauges {
     disk_walked: Option<Instant>,
     model_reminders: ration::ModelReminders,
     /// That of the last request its provider counted.
-    rate: Rate,
+    rate: TokenEstimator,
     /// The selection under which the last request was heard; after a resume, the
     /// one last chosen before it.
-    heard_by: Option<Selected>,
+    heard_by: Option<ModelSelection>,
     /// When that request was sent, in Unix milliseconds: a cache entry's life is
     /// counted from there. `None` once the context has been edited, since the
     /// next request then has another beginning.
@@ -108,7 +108,7 @@ pub(crate) struct Gauges {
 
 impl Gauges {
     /// Those of an agent that last asked under `heard_by`, if it ever did.
-    pub(super) fn after(heard_by: Option<Selected>) -> Self {
+    pub(super) fn after(heard_by: Option<ModelSelection>) -> Self {
         Self {
             heard_by,
             ..Self::default()
@@ -118,23 +118,23 @@ impl Gauges {
     /// A request of `bytes` was counted as `tokens`.
     pub(crate) fn record_measure(&mut self, tokens: u64, bytes: usize) {
         if tokens > 0 && bytes > 0 {
-            self.rate = Rate::counted(tokens, bytes as u64);
+            self.rate = TokenEstimator::counted(tokens, bytes as u64);
         }
     }
 
     /// A request sent at `at` under `selection` was heard: answered, or cut after
     /// output came. One cut before proves nothing of the cache.
-    pub(super) fn heard(&mut self, selection: &Selected, at: u64) {
+    pub(super) fn request_answered(&mut self, selection: &ModelSelection, at: u64) {
         self.heard_by = Some(selection.clone());
         self.heard_at = Some(at);
     }
 
     /// The context was edited, so what was heard is no beginning of it.
-    pub(super) fn edited(&mut self) {
+    pub(super) fn context_edited(&mut self) {
         self.heard_at = None;
     }
 
-    pub(crate) fn rate(&self) -> Rate {
+    pub(crate) fn rate(&self) -> TokenEstimator {
         self.rate
     }
 
@@ -197,8 +197,11 @@ impl Body {
     }
 
     /// Fold, with `copied` lines if any.
-    pub(super) fn fold(&mut self, copied: Option<NonEmpty<Stretch>>) -> Result<(), Unavailable> {
-        self.gauges.edited();
+    pub(super) fn fold(
+        &mut self,
+        copied: Option<NonEmpty<RecordedGist>>,
+    ) -> Result<(), Unavailable> {
+        self.gauges.context_edited();
         self.log.fold(copied)
     }
 

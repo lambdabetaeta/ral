@@ -11,7 +11,7 @@
 //! what is the view's own, and the unfinished answer, which no record holds yet,
 //! is given to [`Scrollback::render_window`].
 
-use super::block::{Above, BlockState, Chrome, Drawn};
+use super::block::{BlockState, Chrome, Drawn, RowAbove};
 use super::dial::{Detail, Part};
 use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
@@ -32,7 +32,7 @@ const KEPT: usize = 256;
 /// A row of the transcript: the `row`th that block `block` puts on screen.
 /// Ordered as read, and not moved by what happens to other blocks.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) struct Place {
+pub(super) struct RowPos {
     pub(super) block: usize,
     pub(super) row: usize,
 }
@@ -40,20 +40,20 @@ pub(super) struct Place {
 /// A block as it stands on screen: its rows after collapse, how many of them
 /// its `∴` part holds, and what it leaves below it, `None` with no rows.
 #[derive(Clone)]
-struct LaidBlock {
+struct BlockRows {
     rows: Vec<Row>,
     thinking: usize,
-    foot: Option<Above>,
+    foot: Option<RowAbove>,
 }
 
-impl LaidBlock {
-    fn under(above: Above, drawn: Drawn) -> Self {
+impl BlockRows {
+    fn under(above: RowAbove, drawn: Drawn) -> Self {
         let Drawn {
             mut rows,
             thinking,
             spacing,
         } = drawn;
-        let foot = Above::foot(spacing, &rows);
+        let foot = RowAbove::foot(spacing, &rows);
         let trimmed = rows.len() - above.collapse(spacing, &rows).len();
         rows.drain(..trimmed);
         Self {
@@ -82,11 +82,11 @@ pub(super) struct Scrollback {
     opening: Option<Card>,
     /// For some recorded blocks, exactly what laying out the whole transcript at
     /// `width` would give them: a cache, whose loss changes nothing on screen.
-    kept: BTreeMap<usize, LaidBlock>,
+    kept: BTreeMap<usize, BlockRows>,
     cap: usize,
     width: u16,
     /// The top row on screen, per-scrollback so each tab keeps its place.
-    top: Place,
+    top: RowPos,
     /// The unfinished answer as the last render drew it, dropped by whatever
     /// changes a block.
     tail: Tail,
@@ -97,7 +97,7 @@ pub(super) struct Scrollback {
 pub(super) struct RenderWindow {
     pub(super) lines: Vec<Row>,
     /// The position of each row in `lines`.
-    pub(super) places: Vec<Place>,
+    pub(super) places: Vec<RowPos>,
     /// Progress through the blocks in `0..=100`, or `None` when it all fits.
     /// The rule line shows it in place of a right-margin scrollbar.
     pub(super) scroll_pct: Option<u16>,
@@ -108,7 +108,7 @@ pub(super) struct RenderWindow {
 #[derive(Default)]
 struct Tail {
     from: usize,
-    blocks: Vec<LaidBlock>,
+    blocks: Vec<BlockRows>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,7 +132,7 @@ impl Scrollback {
             kept: BTreeMap::new(),
             cap: KEPT,
             width: 0,
-            top: Place::default(),
+            top: RowPos::default(),
             tail: Tail::default(),
             sticky: true,
         };
@@ -247,7 +247,7 @@ impl Scrollback {
 
     /// The block and part owning the row at `at`; `None` past the recorded
     /// blocks or their rows.
-    pub(super) fn block_at(&self, at: Place) -> Option<Hit> {
+    pub(super) fn block_at(&self, at: RowPos) -> Option<Hit> {
         if at.block >= self.mirror.fold.blocks().len() {
             return None;
         }
@@ -259,10 +259,10 @@ impl Scrollback {
     }
 
     /// The first row of `hit`'s part — the one carrying its rail glyph.
-    pub(super) fn block_head(&self, hit: Hit) -> Option<Place> {
+    pub(super) fn block_head(&self, hit: Hit) -> Option<RowPos> {
         let laid = self.laid(hit.block)?;
         let row = hit.part.start(laid.thinking);
-        (row < laid.rows.len()).then_some(Place {
+        (row < laid.rows.len()).then_some(RowPos {
             block: hit.block,
             row,
         })
@@ -270,7 +270,7 @@ impl Scrollback {
 
     /// Rendered cell width of the row at `at` — its content's extent, not the
     /// pane's, so a gesture binds tight to the text and ignores the dead margin.
-    pub(super) fn row_width(&self, at: Place) -> Option<usize> {
+    pub(super) fn row_width(&self, at: RowPos) -> Option<usize> {
         self.laid(at.block)?.rows.get(at.row).map(Row::width)
     }
 
@@ -336,7 +336,7 @@ impl Scrollback {
 
     /// Whether the row at `at` stands above all that the last frame drew of an
     /// unfinished answer.
-    pub(super) fn finished(&self, at: Place) -> bool {
+    pub(super) fn finished(&self, at: RowPos) -> bool {
         at.block < self.tail.from
     }
 
@@ -347,7 +347,7 @@ impl Scrollback {
         let blocks = lo.at.block..=hi.at.block;
         for (block, laid) in blocks.map_while(|b| Some((b, self.laid(b)?))) {
             for (row, line) in laid.rows.iter().enumerate() {
-                let at = Place { block, row };
+                let at = RowPos { block, row };
                 if (lo.at..=hi.at).contains(&at) {
                     let from = if at == lo.at { lo.col } else { 0 };
                     let to = if at == hi.at { hi.col } else { u16::MAX };
@@ -385,8 +385,8 @@ impl Scrollback {
     }
 
     /// Past the last row.
-    fn end(&self) -> Place {
-        Place {
+    fn end(&self) -> RowPos {
+        RowPos {
             block: self.total(),
             row: 0,
         }
@@ -400,19 +400,19 @@ impl Scrollback {
     }
 
     /// The boundary after the nearest preceding nonempty block.
-    fn above(&self, block: usize) -> Above {
+    fn above(&self, block: usize) -> RowAbove {
         let foot = |b| {
             let drawn = || {
                 let drawn = self.draw(b);
-                Above::foot(drawn.spacing, &drawn.rows)
+                RowAbove::foot(drawn.spacing, &drawn.rows)
             };
             self.kept.get(&b).map_or_else(drawn, |laid| laid.foot)
         };
-        (0..block).rev().find_map(foot).unwrap_or(Above::Other)
+        (0..block).rev().find_map(foot).unwrap_or(RowAbove::Other)
     }
 
     /// Block `block` where it need not be drawn: the tail's, or one kept.
-    fn held(&self, block: usize) -> Option<&LaidBlock> {
+    fn held(&self, block: usize) -> Option<&BlockRows> {
         match block.checked_sub(self.tail.from) {
             Some(i) => self.tail.blocks.get(i),
             None => self.kept.get(&block),
@@ -420,27 +420,27 @@ impl Scrollback {
     }
 
     /// Recorded block `block`, laid out afresh.
-    fn lay(&self, block: usize) -> LaidBlock {
+    fn lay(&self, block: usize) -> BlockRows {
         let drawn = self.draw(block);
         // Without rows it needs no look above, which in a long stretch of such
         // blocks would be a look through all of them for each.
         let above = if drawn.rows.is_empty() {
-            Above::Other
+            RowAbove::Other
         } else {
             self.above(block)
         };
-        LaidBlock::under(above, drawn)
+        BlockRows::under(above, drawn)
     }
 
     /// Block `block` as on screen; `None` past the last.
-    fn laid(&self, block: usize) -> Option<Cow<'_, LaidBlock>> {
+    fn laid(&self, block: usize) -> Option<Cow<'_, BlockRows>> {
         self.held(block)
             .map(Cow::Borrowed)
             .or_else(|| (block < self.tail.from).then(|| Cow::Owned(self.lay(block))))
     }
 
     /// [`Self::laid`], kept from now on.
-    fn keep(&mut self, block: usize) -> Option<&LaidBlock> {
+    fn keep(&mut self, block: usize) -> Option<&BlockRows> {
         if block < self.tail.from && !self.kept.contains_key(&block) {
             let laid = self.lay(block);
             if self.kept.len() >= self.cap {
@@ -457,13 +457,13 @@ impl Scrollback {
     }
 
     /// The place `n` rows before `at`, or the first.
-    fn up(&mut self, mut at: Place, mut n: usize) -> Place {
+    fn up(&mut self, mut at: RowPos, mut n: usize) -> RowPos {
         while n > at.row {
             n -= at.row;
             let Some(block) = at.block.checked_sub(1) else {
-                return Place::default();
+                return RowPos::default();
             };
-            at = Place {
+            at = RowPos {
                 block,
                 row: self.height_of(block),
             };
@@ -473,12 +473,12 @@ impl Scrollback {
     }
 
     /// The place `n` rows after `at`, or past the last.
-    fn down(&mut self, at: Place, n: usize) -> Place {
+    fn down(&mut self, at: RowPos, n: usize) -> RowPos {
         let mut row = at.row.saturating_add(n);
         for block in at.block..self.total() {
             let height = self.height_of(block);
             if row < height {
-                return Place { block, row };
+                return RowPos { block, row };
             }
             row -= height;
         }
@@ -486,7 +486,7 @@ impl Scrollback {
     }
 
     /// Up to `n` rows from `top` down, and where each stands.
-    fn screen(&mut self, top: Place, n: usize) -> (Vec<Row>, Vec<Place>) {
+    fn screen(&mut self, top: RowPos, n: usize) -> (Vec<Row>, Vec<RowPos>) {
         let (mut lines, mut places) = (Vec::new(), Vec::new());
         let mut skip = top.row;
         for block in top.block..self.total() {
@@ -497,7 +497,7 @@ impl Scrollback {
                 let rows = laid.rows.iter().enumerate().skip(skip);
                 for (row, line) in rows.take(n - lines.len()) {
                     lines.push(line.clone());
-                    places.push(Place { block, row });
+                    places.push(RowPos { block, row });
                 }
             }
             skip = 0;
@@ -560,7 +560,7 @@ impl Scrollback {
         let blocks = (resident.into_iter().chain(fresh))
             .map(|(kind, state): (&BlockKind, &BlockState)| {
                 let drawn = state.draw(kind, self.width, self.mirror.agent, (thought, said));
-                let laid = LaidBlock::under(above, drawn);
+                let laid = BlockRows::under(above, drawn);
                 above = laid.foot.unwrap_or(above);
                 laid
             })
@@ -582,7 +582,7 @@ impl Scrollback {
         let place = (self.top, self.sticky);
         if let Some(block) = cut {
             self.sticky = false;
-            self.top = self.up(Place { block, row: 0 }, height / 3);
+            self.top = self.up(RowPos { block, row: 0 }, height / 3);
         }
         let window = self.render_window(width, height, open);
         (self.top, self.sticky) = place;
@@ -623,7 +623,7 @@ impl Scrollback {
             clippy::cast_possible_truncation,
             reason = "scroll percentage already clamped to 0..=100"
         )]
-        let scroll_pct = (!self.sticky || self.top != Place::default()).then_some(pct as u16);
+        let scroll_pct = (!self.sticky || self.top != RowPos::default()).then_some(pct as u16);
         RenderWindow {
             lines,
             places,

@@ -1,4 +1,4 @@
-//! The agent layer makes and reaps engines through a factory: [`Home`] for
+//! The agent layer makes and reaps engines through a factory: [`LocalFactory`] for
 //! this process, `crate::vm` for a guest, and `crate::place` for a remote place.
 
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use crate::agent::EngineLost;
 use crate::agent::engine::Engine;
 use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::record::{FarEngine, ShellLocation};
+use crate::record::{RemoteEngine, ShellLocation};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use ral_core::Runtime;
 use ral_core::carrier::{Disconnect, IdentityTransport, SocketTransport, WaitError};
@@ -43,7 +43,7 @@ pub(crate) trait Reaper: Send + Sync {
     fn reap(&self, within: Option<&Scope>) -> Result<(), LocationError>;
 
     /// Information needed to end an engine that can outlive its agent process.
-    fn far(&self) -> Option<FarEngine> {
+    fn remote(&self) -> Option<RemoteEngine> {
         None
     }
 }
@@ -103,13 +103,13 @@ pub(crate) fn undialled(cause: LocationError, origin: &Origin) -> Disconnect {
 }
 
 /// Makes engines in this process, which share one runtime.
-pub(crate) struct Home {
+pub(crate) struct LocalFactory {
     runtime: Arc<Runtime>,
     definition: &'static EngineDefinition,
     _scratch: Arc<Scratch>,
 }
 
-impl Home {
+impl LocalFactory {
     pub(crate) fn new(
         definition: &'static EngineDefinition,
         terminal: TerminalState,
@@ -127,7 +127,7 @@ impl Home {
     }
 }
 
-impl Factory for Home {
+impl Factory for LocalFactory {
     fn make(&self, origin: Origin, _within: Option<&Scope>) -> Result<Engine, Disconnect> {
         IdentityTransport::make(Arc::clone(&self.runtime), self.definition, origin)
             .map(|transport| Engine::Identity(Arc::new(transport)))

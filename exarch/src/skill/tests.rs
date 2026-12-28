@@ -12,7 +12,7 @@ fn discover<T>(
 }
 
 /// The skills under `cwd`'s own roots, whatever they hold.
-fn found(cwd: &Path) -> Vec<Found> {
+fn found(cwd: &Path) -> Vec<SkillLocation> {
     let roots = roots_in(cwd, None, None);
     discover(&GrantStack::root(), cwd, |boot| discover_all(&roots, boot))
 }
@@ -42,10 +42,10 @@ fn builtin_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// The directory a found skill was read from; `None` for a built-in.
-fn dir_of(found: &Found) -> Option<&Path> {
+fn dir_of(found: &SkillLocation) -> Option<&Path> {
     match &found.source {
-        Source::Disk { dir, .. } => Some(dir),
-        Source::Builtin(_) => None,
+        SkillSource::Disk { dir, .. } => Some(dir),
+        SkillSource::Builtin(_) => None,
     }
 }
 
@@ -223,9 +223,9 @@ fn a_linked_skill_directory_is_a_skill() {
 
 #[test]
 fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
-    let broken = Found {
+    let broken = SkillLocation {
         name: "broken".into(),
-        source: Source::Builtin("---\nname: [unclosed\n---\nbody"),
+        source: SkillSource::Builtin("---\nname: [unclosed\n---\nbody"),
     };
     let error = read_skill_body(&broken).unwrap_err();
     let Reason::Host(host) = error.reason else {
@@ -241,9 +241,9 @@ fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
         host.message()
     );
     for body in ["plain body", "---\nanything: 1\n---\nplain body"] {
-        let found = Found {
+        let found = SkillLocation {
             name: "body-only".into(),
-            source: Source::Builtin(body),
+            source: SkillSource::Builtin(body),
         };
         assert_eq!(read_skill_body(&found).unwrap(), "plain body");
         assert!(parse_skill(&found).is_err());

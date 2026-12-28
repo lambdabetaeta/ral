@@ -163,7 +163,7 @@ fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() 
     }));
     assert!(wrote(&signals, &address, |record| matches!(
         record,
-        Record::Display(Display::HarnessCall {
+        Record::Display(ViewEvent::HarnessCall {
             verb: crate::record::EnquiryAction::Reply,
             outcome: Err(_),
             ..
@@ -291,7 +291,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     helper.say("finish your task").unwrap();
     signals.extend(wait_settled(&host));
     assert!(wrote(&signals, &root, |record| matches!(record,
-        Record::Display(Display::SubagentDone { name, outcome: Status::Replied(()), .. })
+        Record::Display(ViewEvent::SubagentDone { name, outcome: Status::Replied(()), .. })
             if name == "helper")));
     assert!(wrote(&signals, &root, |record| matches!(record,
         Record::Control(Control::JobSettled { job, stopped: true }) if *job == stopped_job)));

@@ -4,7 +4,7 @@ use crate::agent::gauge::judge::{Reading, thousands};
 use crate::agent::nudge::IdleQuestion;
 use crate::enquiry::{Grep, GrepScope};
 use crate::failure::{ContextFailure, ExarchFailure};
-use crate::record::{LocalTranscript, NonEmpty, Span, Stretch};
+use crate::record::{LocalTranscript, NonEmpty, RecordedGist, Span};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -63,7 +63,10 @@ impl Dispatch<'_> {
             .map_err(|cause| refused("exarch-context `grep", cause))
     }
 
-    pub(super) fn context_gist(&mut self, mut gists: NonEmpty<Stretch>) -> Result<FOValue, Error> {
+    pub(super) fn context_gist(
+        &mut self,
+        mut gists: NonEmpty<RecordedGist>,
+    ) -> Result<FOValue, Error> {
         let act = EnquiryAction::Gist;
         let all = gists
             .iter()

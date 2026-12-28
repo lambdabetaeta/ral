@@ -319,7 +319,7 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
         headless: true,
         seed: Some((SeedKind::Prompt, "again".into())),
         resume_on_reset: false,
-        shells: crate::record::recover::Shells::Here,
+        shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());

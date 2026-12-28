@@ -33,7 +33,7 @@ fn a_malformed_call_is_recorded_and_answered_without_dispatch() {
         matches!(
             records.as_slice(),
             [
-                Record::Display(Display::ToolCall { cmd, summary: None, .. }),
+                Record::Display(ViewEvent::ToolCall { cmd, summary: None, .. }),
                 Record::Transcript(Transcript::ToolResult(result)),
             ] if cmd == INVALID_INPUT && result.id == "paired" && result.content.contains("missing required string field `command`")
         ),

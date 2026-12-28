@@ -29,7 +29,7 @@ pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::W
 
     builder
         .manage(desktop)
-        .manage(state::Running::default())
+        .manage(state::CurrentConversation::default())
         .manage(accounts)
         .manage(state::SignIn::default())
         .setup(move |app| open_main_window(app.handle(), desktop.live_pages).map_err(Into::into))

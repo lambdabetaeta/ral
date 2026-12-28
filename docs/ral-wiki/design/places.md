@@ -62,4 +62,4 @@ A place is a Linux machine, since the sweep needs a subreaper. The agent's side 
 
 ## Where
 
-`exarch/src/place.rs` (`LIVENESS`) and `exarch/src/place/{link,keeper,words}.rs`; `core/src/carrier/socket/line.rs` (the waits); `Agent::note_engine`, `record/far.rs` (`FarEngine`) and `record/recover.rs` (`Shells`); `app/scratch.rs` (`SharedScratch`); `prompt/place.rs` and `data/place.ral` (the sections that the place's engine reads); `policy.rs` (`house`); `core/src/engine.rs` (`Engine::boot`, `house`). Shown against podman and `sshd` by `exarch/tests/integration/place.rs`.
+`exarch/src/place.rs` (`LIVENESS`) and `exarch/src/place/{link,keeper,messages}.rs`; `core/src/carrier/socket/line.rs` (the waits); `Agent::note_engine`, `record/remote.rs` (`RemoteEngine`) and `record/recover.rs` (`OldShellStatus`); `app/scratch.rs` (`SharedScratch`); `prompt/place.rs` and `data/place.ral` (the sections that the place's engine reads); `policy.rs` (`house`); `core/src/engine.rs` (`Engine::boot`, `house`). Shown against podman and `sshd` by `exarch/tests/integration/place.rs`.

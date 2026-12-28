@@ -2,8 +2,8 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, SystemTime};
 
-fn entry(name: &str, words: Option<&str>, age: u64) -> Entry {
-    Entry {
+fn entry(name: &str, words: Option<&str>, age: u64) -> RunSummary {
+    RunSummary {
         name: name.into(),
         run: name.into(),
         machine: false,
@@ -22,7 +22,7 @@ fn menu() -> RunsOverlay {
     open.unfit = Some("not shown of one that lives".into());
     let mut jailed = entry("c", Some("build the image again"), 12 * 86400 + 20 * 3600);
     jailed.unfit = Some("its shells were at the place 'jail'".into());
-    let silent = Entry {
+    let silent = RunSummary {
         lives: true,
         ..entry("b", None, 0)
     };

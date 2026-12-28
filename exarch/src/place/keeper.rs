@@ -1,10 +1,10 @@
 //! The far end of a place's link: one process beside each engine. It starts the engine, carries
 //! the link's bytes, unread, and leaves no descendant of the engine behind.
 
-use super::words::{Greeting, Mark, Verdict, spoken};
+use super::messages::{Greeting, LockState, Verdict, encode_line};
 use super::{LIVENESS, carry};
 use crate::app::SharedScratch;
-use crate::record::{Here, Token};
+use crate::record::{MachineBoot, Token};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use crate::site::{Silent, site};
 use guest_abi::layout::ENGINE_FD;
@@ -65,7 +65,7 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
     let mut mark = shared_scratch
         .claim(id.as_str())
         .map_err(|e| unprepared(&e))?;
-    let greeting = spoken(Greeting {
+    let greeting = encode_line(Greeting {
         here: here()?,
         scratch: scratch.clone(),
     });
@@ -272,7 +272,7 @@ fn proc_stat(pid: Pid, n: usize) -> Option<String> {
     fields.split_whitespace().nth(n).map(str::to_owned)
 }
 
-fn here() -> Result<Here, String> {
+fn here() -> Result<MachineBoot, String> {
     let read = |path: &str| {
         site!(Silent::PlaceProc, std::fs::read_to_string(path)).map(|text| text.trim().to_owned())
     };
@@ -284,7 +284,7 @@ fn here() -> Result<Here, String> {
         .nodename()
         .to_string_lossy()
         .into_owned();
-    Ok(Here {
+    Ok(MachineBoot {
         machine: format!("{name} {id}"),
         boot,
         // A `hidepid` mount hides process 1.
@@ -311,10 +311,10 @@ pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
     let deadline = Instant::now() + SWEEP;
     let engines = marks
         .into_iter()
-        .map(|mark| mark.map_or(Ok(Mark::Nothing), |mark| left(mark, deadline)))
+        .map(|mark| mark.map_or(Ok(LockState::Nothing), |mark| left(mark, deadline)))
         .collect::<Result<_, _>>()
         .map_err(unread)?;
-    let verdict = spoken(Verdict {
+    let verdict = encode_line(Verdict {
         here: here()?,
         engines,
     });
@@ -327,7 +327,7 @@ pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
 /// The agent is answered first, and waits for none of it.
 pub(crate) fn clear(run: &Token) -> Result<(), String> {
     let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
-    answer(&spoken(()))?;
+    answer(&encode_line(()))?;
     shared_scratch.clear(SWEEP);
     linger();
     Ok(())
@@ -359,15 +359,17 @@ fn ask(mark: &File) -> io::Result<()> {
 }
 
 /// Read the mark after its keeper exits or the deadline passes.
-fn left(mark: File, deadline: Instant) -> io::Result<Mark> {
+fn left(mark: File, deadline: Instant) -> io::Result<LockState> {
     while keeper(&mark)?.is_some() {
         if Instant::now() >= deadline {
-            return Ok(Mark::Kept);
+            return Ok(LockState::Kept);
         }
         std::thread::sleep(TICK);
     }
     // One byte more than a secret has, so that nothing longer passes for one.
     let mut written = Vec::new();
     mark.take(Token::LEN as u64 + 1).read_to_end(&mut written)?;
-    Ok(Mark::Free(String::from_utf8_lossy(&written).into_owned()))
+    Ok(LockState::Free(
+        String::from_utf8_lossy(&written).into_owned(),
+    ))
 }

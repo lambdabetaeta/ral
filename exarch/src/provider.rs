@@ -2,8 +2,9 @@
 //!
 //! History lives in the transcript the caller renders, not here; transport,
 //! request shaping, retry, streaming, usage, and what a service has said to a
-//! credential ([`rations`]) each keep their own sibling module.
+//! credential ([`account_reading`]) each keep their own sibling module.
 
+mod account_reading;
 pub mod accounts;
 pub mod allowance;
 pub mod credential;
@@ -18,7 +19,6 @@ pub mod listing;
 pub mod models;
 pub mod oauth;
 pub mod pricing;
-mod rations;
 mod request;
 pub(crate) mod reset;
 mod retry;
@@ -43,7 +43,7 @@ pub use identity::{built_in, built_in_services, scripted_service};
 pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::PATIENCE;
-pub use source::Named;
+pub use source::PickByName;
 pub use source::{Choice, Pick, ProviderSource, ProviderStores};
 pub use stream::{Delta, Served, StepOut};
 #[cfg(test)]
@@ -52,7 +52,7 @@ pub(crate) use thinking::keep_thoughts;
 pub use tools::Toolset;
 pub use transport::Pool;
 pub use usage::{Usage, UsageParts, humanize_tokens};
-pub use via::Via;
+pub use via::UpstreamList;
 
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
@@ -209,7 +209,7 @@ fn move_credentials_of(app: App) -> std::io::Result<()> {
 /// A model as chosen, recorded: what requests go out under.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Selected {
+pub struct ModelSelection {
     pub model: String,
     /// The catalog's window at the choice.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,14 +221,14 @@ pub struct Selected {
     pub service: String,
     pub account: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub via: Option<Via>,
+    pub via: Option<UpstreamList>,
     pub tuning: Tuning,
     /// Shared plans carry no output cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
 }
 
-impl Selected {
+impl ModelSelection {
     #[doc(hidden)]
     pub fn for_test(model: &str) -> Self {
         let account = Account::of_service(scripted_service());
@@ -265,7 +265,7 @@ pub struct ReplyAuthor {
 pub struct Provider {
     backend: Backend,
     account: Account,
-    selected: Selected,
+    selected: ModelSelection,
 }
 
 /// The shared [`Pool`], or a scripted replay so agent-loop tests never touch
@@ -281,7 +281,7 @@ impl Provider {
         Self {
             backend: Backend::Scripted(script),
             account: Account::of_service(scripted_service()),
-            selected: Selected::for_test(model),
+            selected: ModelSelection::for_test(model),
         }
     }
 
@@ -294,7 +294,7 @@ impl Provider {
         }
     }
 
-    pub fn selected(&self) -> &Selected {
+    pub fn selected(&self) -> &ModelSelection {
         &self.selected
     }
 
@@ -337,7 +337,7 @@ impl Provider {
         Self {
             backend: Backend::Live(Arc::clone(engine)),
             account: self.account.clone(),
-            selected: Selected {
+            selected: ModelSelection {
                 model: model.into(),
                 ..self.selected.clone()
             },
