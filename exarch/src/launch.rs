@@ -709,6 +709,11 @@ impl PendingLaunch<'_> {
             search: self.search,
             provider_source: Arc::clone(&self.opened.provider_source),
             roles: self.opened.roles.clone(),
+            saved_model: Mutex::new(agent::SavedModel {
+                project: (self.process.product.app.project(self.info.folder))
+                    .map_err(|error| error.to_string()),
+                line: 0,
+            }),
         }
     }
 }

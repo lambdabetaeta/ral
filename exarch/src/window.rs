@@ -3,7 +3,6 @@
 
 pub(crate) mod attach;
 pub use attach::{dissolve, reopen};
-mod live;
 #[cfg(any(test, feature = "test-util"))]
 mod scripted;
 pub(crate) mod start;
@@ -14,15 +13,13 @@ pub(crate) mod serve;
 pub(crate) mod socket;
 mod window_log;
 
-pub use crate::agent_directory::{ContextRead, ContextRewrite};
+pub use crate::agent_directory::{ContextRead, ContextRewrite, Vitals};
+use crate::agent_directory::{LiveUpdate, TextUpdate};
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
-pub use messages::Vitals;
-use messages::{
-    Greeting, LOG_LINE, LiveUpdate, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
-};
+use messages::{Greeting, LOG_LINE, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
 use send::ActionSender;
@@ -668,7 +665,7 @@ pub(crate) fn transcript(
     Ok(())
 }
 
-impl messages::TextUpdate {
+impl TextUpdate {
     /// Make `text` what the run has.
     fn apply(self, text: &mut String) -> io::Result<()> {
         if !text.is_char_boundary(self.keep) {

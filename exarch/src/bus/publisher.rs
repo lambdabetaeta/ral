@@ -1,16 +1,16 @@
 //! The fleet owns one publisher and hands its feed to the host.
 
 use super::channel::{BusReceiver, BusSender, WeakSender, channel};
+use super::live::Live;
 use super::signal::{LogCursors, Signal};
 use crate::provider::Usage;
 use crate::record::{AgentId, Commit, NonEmpty, Transient};
-use ral_core::sync::LockExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub(crate) struct Publisher {
     tx: WeakSender,
     /// Independent of the feed's attachment and retention.
-    usage: Mutex<Usage>,
+    live: Live,
 }
 
 impl Publisher {
@@ -19,6 +19,7 @@ impl Publisher {
     }
 
     pub(super) fn born(&self, id: AgentId, parent: Option<AgentId>) {
+        self.live.born(id, parent.is_none());
         self.send(Signal::Born(id, parent));
     }
 
@@ -31,15 +32,21 @@ impl Publisher {
     }
 
     pub(crate) fn transient(&self, id: AgentId, t: Transient) {
+        self.live.hear(id, t.clone());
         self.send(Signal::Transient(id, t));
     }
 
     pub(crate) fn add_usage(&self, usage: Usage) {
-        *self.usage.lock_ignore_poison() += usage;
+        self.live.add_usage(usage);
     }
 
+    pub(super) fn live(&self) -> &Live {
+        &self.live
+    }
+
+    #[cfg(test)]
     pub(crate) fn usage(&self) -> Usage {
-        *self.usage.lock_ignore_poison()
+        self.live.look(|state| state.usage)
     }
 }
 
@@ -54,7 +61,7 @@ impl FleetBus {
         let (tx, rx) = channel();
         let publisher = Arc::new(Publisher {
             tx: tx.downgrade(),
-            usage: Mutex::default(),
+            live: Live::default(),
         });
         (publisher, Self { _tx: tx, rx })
     }

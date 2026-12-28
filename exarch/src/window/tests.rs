@@ -1,15 +1,13 @@
 //! Windows on a live run, over the pipes.
 
-use super::live::LiveStates;
-use super::messages::{
-    Greeting, LiveUpdate, RunInfo, SHAPE, TextUpdate, ToWindow, Vitals, send, shape_of,
-};
+use super::messages::{Greeting, RunInfo, SHAPE, ToWindow, send, shape_of};
 use super::serve::Hub;
 use super::socket::Socket;
 use super::window_log::tests::{WAIT, config, folded, held};
 use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
+use crate::agent_directory::{LiveStates, LiveUpdate, TextUpdate, Vitals};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
 use crate::provider::roles::Roles;

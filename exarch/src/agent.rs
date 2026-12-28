@@ -35,7 +35,7 @@ pub use crate::failure::{LocationError, ReapRefusal};
 pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
-pub use build::{LaunchConfig, LaunchEngine};
+pub use build::{LaunchConfig, LaunchEngine, SavedModel};
 pub(crate) use engine::Engine;
 pub use engine_lost::EngineLost;
 pub(crate) use factory::{Dialled, Factory, Reaper, undialled};

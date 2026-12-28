@@ -1,11 +1,14 @@
 //! A frontend's whole reach into a host's agents.
 
 pub(crate) use crate::bus::{ActionId, Declined, UserAction, WORKER_PANIC_PREFIX};
-pub use crate::bus::{BusReceiver, Command, ContextRead, ContextRewrite, LogCursors, Signal, Sink};
+pub use crate::bus::{
+    BusReceiver, Command, ContextRead, ContextRewrite, LogCursors, Signal, Sink, Vitals,
+};
 #[cfg(test)]
 pub(crate) use crate::bus::{Emitter, channel, commits};
+pub(crate) use crate::bus::{LiveStates, LiveUpdate, SentStates, TextUpdate};
 
-use crate::bus::{Run, Visit};
+use crate::bus::{Live, Run, Visit};
 use crate::provider::{ModelSelection, Usage};
 use crate::record::{AgentId, Unavailable};
 use ral_core::process::RootCause;
@@ -42,9 +45,14 @@ impl AgentDirectory {
         self.run.judge(id, agent, action)
     }
 
+    /// What a frontend waits on.
+    pub(crate) fn live(&self) -> &Live {
+        self.run.live()
+    }
+
     /// How far the run log is written and certified.
     pub(crate) fn reach(&self) -> LogCursors {
-        self.run.reach()
+        self.live().look(|state| state.reach)
     }
 
     /// The run log, open for reading.
@@ -92,6 +100,6 @@ impl AgentDirectory {
 
     /// This run's spend, metered on append.
     pub fn usage(&self) -> Usage {
-        self.run.publisher().usage()
+        self.live().look(|state| state.usage)
     }
 }

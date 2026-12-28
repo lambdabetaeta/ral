@@ -40,6 +40,13 @@ pub(super) fn unstarted(why: &Disconnect, run_dir: &OwnDir) -> io::Error {
     io::Error::other(crate::agent::EngineLost::starting(why, run_dir))
 }
 
+/// The project's folder, or why no model can be saved in it, and the number of the last line
+/// whose switch was saved there.
+pub struct SavedModel {
+    pub project: Result<OwnDir, String>,
+    pub line: u64,
+}
+
 pub struct LaunchConfig {
     /// Stops the launch until there is a log.
     pub stop: Option<Scope>,
@@ -58,6 +65,7 @@ pub struct LaunchConfig {
     pub search: bool,
     pub provider_source: Arc<crate::provider::ProviderSource>,
     pub roles: crate::provider::roles::Roles,
+    pub saved_model: Mutex<SavedModel>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -80,6 +88,10 @@ impl LaunchConfig {
             search: false,
             provider_source: Arc::new(crate::provider::ProviderSource::scripted([])),
             roles: crate::provider::roles::Roles::default(),
+            saved_model: Mutex::new(SavedModel {
+                project: Err("a test run has no project".into()),
+                line: 0,
+            }),
         }
     }
 }

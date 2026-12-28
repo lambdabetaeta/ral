@@ -2,7 +2,7 @@
 //! unchanged and begin `{"sum":`; other lines are JSON objects tagged by a
 //! kind other than `sum`.
 
-use crate::agent_directory::{ContextRead, ContextRewrite};
+use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate};
 use crate::card::Card;
 use crate::provider::PickByName;
 use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
@@ -148,38 +148,6 @@ pub(super) fn shape_of(line: &[u8]) -> Option<u32> {
     match serde_json::from_slice(line).ok()? {
         Opening::Hello { shape } | Opening::Greeting { shape } => Some(shape),
     }
-}
-
-/// One agent's current state that the log does not record.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LiveUpdate {
-    pub(crate) agent: AgentId,
-    pub(crate) answer: TextUpdate,
-    pub(crate) thought: TextUpdate,
-    pub(crate) vitals: Vitals,
-}
-
-/// The unfinished text: keep so many bytes of it, then add these.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TextUpdate {
-    pub(crate) keep: usize,
-    pub(crate) add: String,
-}
-
-/// `since` and `silent` are stamps by the run's clock.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Vitals {
-    pub state: AgentState,
-    pub since: u64,
-    pub streamed: u64,
-    pub silent: Option<u64>,
-    /// Why it could not record.
-    pub fault: Option<String>,
-    /// Its life has ended, with what went wrong in that.
-    pub gone: Option<Vec<String>>,
 }
 
 /// Write `word` on a line of its own.

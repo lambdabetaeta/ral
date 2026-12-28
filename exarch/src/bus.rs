@@ -12,6 +12,7 @@ mod agent_log;
 mod channel;
 mod emitter;
 mod lease;
+mod live;
 mod live_agent;
 mod mailbox;
 mod name;
@@ -26,6 +27,7 @@ pub use channel::BusReceiver;
 #[cfg(test)]
 pub use channel::channel;
 pub use emitter::Emitter;
+pub use live::Vitals;
 pub use mailbox::{AgentAddress, Command, IdleLimit, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{ContextRead, ContextRewrite};
@@ -36,6 +38,7 @@ pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]
 pub(crate) use emitter::{commits, commits_after};
 pub(crate) use lease::Lease;
+pub(crate) use live::{Live, LiveStates, LiveUpdate, SentStates, TextUpdate};
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
     AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,

@@ -79,7 +79,7 @@ fn start(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
     (dir, scope, capture, run, commit)
 }
 
-fn helper(run: &Run) -> (AgentId, Commit) {
+pub(in crate::bus) fn helper(run: &Run) -> (AgentId, Commit) {
     let id = run.allocate().unwrap();
     let spawn = Decision::Birth(Birth {
         child: id,

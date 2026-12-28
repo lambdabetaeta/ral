@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 use super::emitter::Emitter;
+use super::live::Live;
 use super::live_agent::{LiveAgent, View};
 use super::mailbox::{AgentAddress, AgentIdentity, PostDetail};
 use super::name::NameEntry;
@@ -130,6 +131,7 @@ impl State {
         if let Some(published) = NonEmpty::collect(attached.cloned()) {
             publisher.commit(published);
         }
+        publisher.live().advance(commits, self.reach());
         publisher.log(self.reach());
     }
 }
@@ -498,6 +500,11 @@ impl Run {
     pub(crate) fn new(log: Log, scope: &SessionScope, publisher: Arc<Publisher>) -> Arc<Self> {
         let certified = log.written();
         let dir = log.dir().clone();
+        let reach = LogCursors {
+            written: certified,
+            certified,
+        };
+        publisher.live().advance(&[], reach);
         let run = Self {
             state: Mutex::new(State {
                 log,
@@ -665,11 +672,13 @@ impl Run {
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
+        self.publisher.live().advance(&[], guard.reach());
         self.publisher.log(guard.reach());
         drop(guard);
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn reach(&self) -> LogCursors {
         self.state.lock_ignore_poison().reach()
     }
@@ -784,6 +793,10 @@ impl Run {
     /// The scope every home is below; cancelled, the run has ended.
     pub(crate) fn scope(&self) -> &Scope {
         &self.root
+    }
+
+    pub(crate) fn live(&self) -> &Live {
+        self.publisher.live()
     }
 
     pub(crate) fn publisher(&self) -> &Arc<Publisher> {

@@ -1,11 +1,8 @@
 //! The stored shapes: one line of each kind of the log, and one word of each
 //! kind, held against what is written today.
 
-use super::{
-    Greeting, LiveUpdate, NumberedAction, RunInfo, SHAPE, SentAction, Session, TextUpdate, ToRun,
-    ToWindow, Vitals, send,
-};
-use crate::agent_directory::{ContextRead, ContextRewrite};
+use super::{Greeting, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send};
+use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate, TextUpdate, Vitals};
 use crate::card::{Card, Mark};
 use crate::provider::{PickByName, Tuning, UpstreamList};
 use crate::record::{

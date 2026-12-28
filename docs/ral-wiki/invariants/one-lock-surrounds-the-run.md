@@ -2,7 +2,7 @@
 
 **One mutex holds the run's log and the volatile state beside it, only its guard reaches them, and a panic under it ends the whole run.**
 
-- The run lock is a leaf but for the failure latch, the publisher's channel and the usage meter, which take no other lock.
+- The run lock is a leaf but for the failure latch, the publisher's channel and `Live` (`exarch/src/bus/live.rs`), which take no other lock. A waiter of `Live` may take a lock of its own under it, whose holder then never takes `Live`'s.
 - A line is written under the lock. A sync, engine work, provider work and a join never run under it.
 - Nothing that relocks is dropped under it: no `AgentMailbox`, `OfferedItems` or `NameReservation`, nor the signal guard, which joins a thread that may be waiting for the lock.
 - A closure run under it (an `inspect`, a `survey`, an admission, the rows of an operation) never calls back into `bus`.

@@ -2,10 +2,8 @@
 //! It never holds its lock while reading the log or writing to a window, so a
 //! window that does not read delays only itself.
 
-use super::live::{self, LiveStates};
 use super::messages::{
-    Greeting, LiveUpdate, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
-    send, shape_of,
+    Greeting, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send, shape_of,
 };
 use super::socket::{Socket, SocketStream, UnixListener};
 #[cfg(test)]
@@ -13,7 +11,8 @@ use super::{Dial, Ends};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
 use crate::agent_directory::{
-    ActionId, AgentDirectory, BusReceiver, Command, LogCursors, Signal, UserAction,
+    ActionId, AgentDirectory, BusReceiver, Command, LiveStates, LiveUpdate, LogCursors, SentStates,
+    Signal, UserAction,
 };
 use crate::app::now_unix_ms;
 use crate::provider::credential::CredentialStore;
@@ -64,7 +63,7 @@ struct State {
 /// How far one window has been told.
 struct WindowProgress {
     reach: LogCursors,
-    sent_states: live::SentStates,
+    sent_states: SentStates,
     troubles: usize,
 }
 
@@ -359,7 +358,7 @@ impl Hub {
                 written: Cursor::start(),
                 certified: Cursor::start(),
             },
-            sent_states: live::SentStates::default(),
+            sent_states: SentStates::default(),
             troubles,
         };
         // Before this window can act, and so end an agent.
@@ -609,7 +608,7 @@ mod tests {
                 written: Cursor::start(),
                 certified: Cursor::start(),
             },
-            sent_states: live::SentStates::default(),
+            sent_states: SentStates::default(),
             troubles: 0,
         }
     }
