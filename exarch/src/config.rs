@@ -28,7 +28,7 @@ use ral_core::own::UserFile;
 use ral_core::path::RemotePath;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
-use ral_core::source::{SourceDb, SourceFile, SourceOrigin};
+use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Value, View};
 use std::fmt::Write as _;
 
@@ -126,8 +126,8 @@ pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Declared, St
 /// What `source` declares. A key may be written anywhere in it by
 /// mistake, so a refusal quotes entry and field names, and no other text of it.
 fn read_declared(source: &str, origin: &SourceOrigin, label: &str) -> Result<Declared, String> {
-    let value = evaluate_trusted(source, origin, label, |why, sources| {
-        format!("{}\n{UNQUOTED}", why.unquoted(sources))
+    let value = evaluate_trusted(source, origin, label, |why| {
+        format!("{}\n{UNQUOTED}", why.unquoted())
     })?;
     decode(&value, &origin.to_string(), label)
 }
@@ -269,7 +269,7 @@ pub(crate) fn evaluate_trusted(
     source: &str,
     origin: &SourceOrigin,
     label: &str,
-    words: impl FnOnce(&LoadError, &SourceDb) -> String,
+    words: impl FnOnce(&LoadError) -> String,
 ) -> Result<Value, String> {
     let cwd = ral_core::host::cwd()
         .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))?;
@@ -289,7 +289,7 @@ pub(crate) fn evaluate_trusted(
                  should do?"
             ),
             LoadError::Run(Break::Escape(stop)) => format!("{label} {origin}: {stop}"),
-            other => format!("{label} {origin}: {}", words(&other, shell.sources())),
+            other => format!("{label} {origin}: {}", words(&other)),
         })
 }
 

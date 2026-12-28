@@ -154,7 +154,7 @@ pub fn builtin_ed_state(
     // Write is checked before the updater runs, not after it.
     shell.check(Flag::Editor(EditorVerb::Write), "_ed-state")?;
     let current = match answer::<Option<FOValue>>(shell, mooring, "_ed-state", Enquiry::State)? {
-        Some(stored) => site.admitted("_ed-state", Value::from(stored))?,
+        Some(stored) => site.admitted("_ed-state", Value::from(stored), shell)?,
         None => args[0].clone(),
     };
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;

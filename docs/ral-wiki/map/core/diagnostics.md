@@ -1,6 +1,6 @@
 ---
-generated_at_commit: d8c537b5e1c9ee69543d77b56151e2fb39b9c659
-generated_at_date: 2026-12-27
+generated_at_commit: 8e0c82e09
+generated_at_date: 2026-12-28
 covers_paths: [core/src/error.rs, core/src/fact/error.rs, core/src/fact/error/, core/src/source.rs, core/src/diagnostic.rs, core/src/syntax/report.rs]
 ---
 
@@ -8,8 +8,8 @@ covers_paths: [core/src/error.rs, core/src/fact/error.rs, core/src/fact/error/, 
 
 **Every failure is one typed `Error` located by byte spans and rendered before it leaves core.** Parse, type and runtime failures each build a `Report` against the source they came from; hosts receive rendered text ([[invariants/a-diagnostic-is-sent-rendered|a-diagnostic-is-sent-rendered]]).
 
-- `source.rs` — `Span` (half-open byte range) and `FileId`; `Spanned<T>`; `Source`, `SourceOrigin` (`File` or `Virtual`) and `SourceFile` (UTF-8 by construction, native path in `Datum`); `SourceDb`, the session's append-only registry of every loaded source, which resolves a span at render time; `CallSite` (script name, line, column). `Source::from_text` makes every line end `LF`, for a file, a script and the prompt alike.
-- `error.rs` — `Error { reason, provenance, hints, witness, context, unwound }`, `Place::{Live, Resolved}`, `Provenance { name, place }`, `FrameName`, `Unwound`. `Error::new` takes a typed `Reason`; `with_hint` appends and `with_context` prepends; `Place::leaving` resolves non-inherited spans for both provenance and witness. Provenance is claimed by `locate` in `shell/runtime/flow.rs` ([[map/core/shell-state|shell-state]]); the shape is [[design/failure|failure]]'s.
+- `source.rs` — `Span` (half-open byte range) and `FileId`; `Spanned<T>`; `Source`, `SourceOrigin` (`File` or `Virtual`) and `SourceFile` (UTF-8 by construction, native path in `Datum`); `SourceDb`, the session's registry of the texts that spans name, numbered and swept as a run ends ([[invariants/a-text-lives-as-long-as-a-block-or-an-error-of-it|a-text-lives-as-long-as-a-block-or-an-error-of-it]]); `Passage`, a span with its text; `CallSite` (script name, line, column). `Source::from_text` makes every line end `LF`, for a file, a script and the prompt alike.
+- `error.rs` — `Error { reason, provenance, hints, witness, context, unwound }`, `Place::{Live, Resolved}` (`Live` holds a `Passage`, or a bare `Span` in the evaluator's call-site register), `Provenance { name, place }`, `FrameName`, `Unwound`. `Error::new` takes a typed `Reason`; `with_hint` appends and `with_context` prepends; Provenance is claimed by `locate` in `shell/runtime/flow.rs` ([[map/core/shell-state|shell-state]]); the shape is [[design/failure|failure]]'s.
 - `fact/error.rs`, `fact/error/` — the shared `Reason` and its closed payload families (`decode`, `denial`, `evaluation`, `host`, `invalid`, `invariant`, `io`, `launch`, `protocol`, `shared`, `state`), with core-only payloads narrowed to `pub(crate) use` under `internal`; `host.rs` defines the open `HostCause` trait and `HostFailure { host, message, advice }` carrier ([[invariants/core-names-no-host|core-names-no-host]]). `ErrorFact` holds `frame`, `reason`, `site` and optional `WitnessSite` (`Line(Count) | At(CallSite)`), projected to the four-field `ErrorRecord` via `ErrorFact::record`; advice is composed at render time. `Located<C>` records the path to a failure as `Projection::{Field, Index, Payload}`; `InvalidFailure::detail` uses the encoded key `located`.
 - A failure's words stand on its variant, as `thiserror`'s `#[error("…")]`; words that depend on more are a small function that the attribute calls. `Display` is the message, and `advice` is separate.
 - `fact/error/launch.rs` — launch failures; a `PrepareStep` carries what it was done to; `MembershipStep::EnterScope` names a jail's failed Landlock entry. `fact/error/state.rs` — session and runtime failures, including `NoEnquiryHandler` (`no-enquiry-handler`).

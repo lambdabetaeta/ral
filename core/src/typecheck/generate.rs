@@ -683,7 +683,10 @@ impl Generator {
                 // Check a definition's requirements at its use sites.
                 let at = self.u.at.take();
                 let mut row = self.u.empty_row();
-                for (name, (scheme, _)) in public_exports(&module.top.phrases).into_iter().rev() {
+                for (name, (scheme, _)) in public_exports(&module.top.shape().phrases)
+                    .into_iter()
+                    .rev()
+                {
                     let imported = self.u.import_scheme(scheme);
                     let ty = self.u.instantiate(imported);
                     row = self.u.extend_row(Label::Field(name.clone()), ty, row);

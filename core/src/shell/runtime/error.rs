@@ -6,10 +6,11 @@ use crate::diagnostic::{Label, Report, palette};
 use crate::error::{Error, Place, Provenance, Unwound, under_context};
 use crate::fact::{Ending, Failure, FailureCode, Reason, WitnessSite, witnessed};
 use crate::process::CancelCause;
-use crate::source::{FileId, SourceDb};
+use crate::source::{Passage, Source};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::num::NonZeroU8;
+use std::sync::Arc;
 
 mod record;
 pub use record::exit_case;
@@ -33,8 +34,8 @@ fn advice(reason: &Reason, exit_hints: &ExitHints) -> Vec<String> {
 }
 
 impl Error {
-    /// Compact only when the error stayed inside `compact_root`'s file, the id
-    /// of an input that compiled to a single command.
+    /// Compact only when the error stayed inside `compact_root`, the text of an
+    /// input that compiled to a single command.
     ///
     /// Shape alone will not do: `boom` at the prompt is one command, but as an
     /// installed handler its error lives in the rc, where only a caret can point.
@@ -43,13 +44,8 @@ impl Error {
     /// expecting a trailing newline (`eprint!`, `write_all`, a protocol payload)
     /// keeps it as is; one that stores it for a later `println!`/`eprintln!`
     /// must `trim_end()` first, or that newline doubles.
-    pub fn render(
-        &self,
-        db: &SourceDb,
-        compact_root: Option<FileId>,
-        exit_hints: &ExitHints,
-    ) -> String {
-        render(&self.diagnosis(exit_hints), db, compact_root)
+    pub fn render(&self, compact_root: Option<&Arc<Source>>, exit_hints: &ExitHints) -> String {
+        render(&self.diagnosis(exit_hints), compact_root)
     }
 
     /// The report's words, uncoloured and unlaid: the message line under its
@@ -57,7 +53,11 @@ impl Error {
     /// word, where no session renders.
     #[must_use]
     pub fn plain(&self) -> String {
-        let (mut out, notes) = self.diagnosis(&ExitHints::default()).compose(None);
+        let (mut out, notes) = Diagnosis {
+            witness: None,
+            ..self.diagnosis(&ExitHints::default())
+        }
+        .compose();
         for hint in notes {
             out.push('\n');
             let _ = write!(out, "hint: {hint}");
@@ -73,7 +73,6 @@ impl Error {
                 witness: None,
                 ..self.diagnosis(exit_hints)
             },
-            &SourceDb::default(),
             None,
         )
     }
@@ -106,7 +105,7 @@ impl Error {
 struct Diagnosis<'a> {
     message: String,
     at: Option<&'a Provenance>,
-    witness: Option<&'a Place>,
+    witness: Option<&'a Passage>,
     hints: Vec<Cow<'a, str>>,
     shown: Option<NonZeroU8>,
     context: Option<&'a str>,
@@ -130,28 +129,23 @@ impl Stop {
 }
 
 impl Break {
-    pub(crate) fn render(&self, db: &SourceDb, exit_hints: &ExitHints) -> String {
+    pub(crate) fn render(&self, exit_hints: &ExitHints) -> String {
         match self {
-            Self::Error(error) => error.render(db, None, exit_hints),
+            Self::Error(error) => error.render(None, exit_hints),
             Self::Escape(Escape::Exit(code)) => format!("exit {code}\n"),
-            Self::Escape(Escape::Stopped(stop)) => render(&stop.diagnosis(), db, None),
+            Self::Escape(Escape::Stopped(stop)) => render(&stop.diagnosis(), None),
         }
     }
 }
 
 impl<V> Ending<V, Error, Stop> {
     /// Values, exits and reader-gone stops render silently.
-    pub fn render(
-        &self,
-        db: &SourceDb,
-        compact_root: Option<FileId>,
-        exit_hints: &ExitHints,
-    ) -> String {
+    pub fn render(&self, compact_root: Option<&Arc<Source>>, exit_hints: &ExitHints) -> String {
         match self {
             Self::Ok(_) | Self::Exited(_) => String::new(),
-            Self::Err(error) => render(&error.diagnosis(exit_hints), db, compact_root),
+            Self::Err(error) => render(&error.diagnosis(exit_hints), compact_root),
             Self::Stopped(stop) if stop.cause == CancelCause::ReaderGone => String::new(),
-            Self::Stopped(stop) => render(&stop.diagnosis(), db, compact_root),
+            Self::Stopped(stop) => render(&stop.diagnosis(), compact_root),
             Self::Panic(text) => render(
                 &Diagnosis {
                     message: format!("run panicked: {text}"),
@@ -163,57 +157,46 @@ impl<V> Ending<V, Error, Stop> {
                     unwound: Unwound::default(),
                     spawn: false,
                 },
-                db,
                 None,
             ),
         }
     }
 }
 
-/// Render the witness as a line number if it shares the live `FileId` at `at`.
-fn resolve_witness(
-    at: Option<&Place>,
-    witness: Option<&Place>,
-    db: Option<&SourceDb>,
-) -> Option<WitnessSite> {
-    let witness = witness?;
-    let site = match witness {
-        Place::Live(span) => db?.site(*span)?,
-        Place::Resolved(site) => (**site).clone(),
-    };
-    let same_source = matches!(
-        (at, witness),
-        (Some(Place::Live(a)), Place::Live(b)) if a.file == b.file
-    );
-    Some(if same_source {
+/// `witness`, if it lies in the text that `at` does.
+fn beside<'a>(at: Option<&Provenance>, witness: Option<&'a Passage>) -> Option<&'a Passage> {
+    let at = at.and_then(Provenance::at)?;
+    witness.filter(|witness| Arc::ptr_eq(&witness.source, &at.source))
+}
+
+/// The witness as a line number if it is [`beside`] `at`.
+fn resolve_witness(at: Option<&Provenance>, witness: Option<&Passage>) -> Option<WitnessSite> {
+    let site = witness?.site();
+    Some(if beside(at, witness).is_some() {
         WitnessSite::Line(u64::from(site.line).into())
     } else {
         WitnessSite::At(site)
     })
 }
 
-fn render(d: &Diagnosis<'_>, db: &SourceDb, compact_root: Option<FileId>) -> String {
-    let (message, notes) = d.compose(Some(db));
+fn render(d: &Diagnosis<'_>, compact_root: Option<&Arc<Source>>) -> String {
+    let (message, notes) = d.compose();
     let stays_in = |root| {
-        d.at.and_then(Provenance::span)
-            .is_none_or(|span| span.file == root)
+        d.at.and_then(Provenance::at)
+            .is_none_or(|at| Arc::ptr_eq(&at.source, root))
     };
     if compact_root.is_some_and(stays_in) {
         d.compact(&message, &notes)
     } else {
-        d.draw(db, &message, &notes)
+        d.draw(&message, &notes)
     }
 }
 
 impl Diagnosis<'_> {
     /// The words of a diagnosis before layout: the message under its context
     /// and resolved site, and the notes under it.
-    fn compose(&self, db: Option<&SourceDb>) -> (String, Vec<String>) {
-        let witness = resolve_witness(
-            self.at.map(|provenance| &provenance.place),
-            self.witness,
-            db,
-        );
+    fn compose(&self) -> (String, Vec<String>) {
+        let witness = resolve_witness(self.at, self.witness);
         let intrinsic = witnessed(&self.message, witness.as_ref());
         let message = under_context(self.context, &intrinsic);
         let message = match self.at {
@@ -245,15 +228,11 @@ impl Diagnosis<'_> {
         (message, notes)
     }
 
-    fn draw(&self, db: &SourceDb, message: &str, notes: &[String]) -> String {
-        let label = |span, text: &str| Label {
-            span: Some(span),
+    fn draw(&self, message: &str, notes: &[String]) -> String {
+        let label = |at: &Passage, text: &str| Label {
+            span: Some(at.span),
             text: text.into(),
         };
-        let resolved = self
-            .at
-            .and_then(Provenance::span)
-            .and_then(|sp| Some((sp, db.get(sp.file)?)));
         let report = |at, also| Report {
             code: "R0001",
             message: message.to_owned(),
@@ -261,15 +240,13 @@ impl Diagnosis<'_> {
             also,
             hint: (!notes.is_empty()).then(|| notes.join("\n\n")),
         };
-        if let Some((sp, src)) = resolved {
+        if let Some(at) = self.at.and_then(Provenance::at) {
             report(
-                Some(label(sp, "here")),
-                self.witness
-                    .and_then(Place::span)
-                    .filter(|w| w.file == sp.file)
-                    .map(|w| label(w, "the use this script makes of it")),
+                Some(label(at, "here")),
+                beside(self.at, self.witness)
+                    .map(|witness| label(witness, "the use this script makes of it")),
             )
-            .render(src)
+            .render(&at.source)
         } else {
             report(None, None).plain()
         }
@@ -296,21 +273,18 @@ mod tests {
     use crate::data::datum::Datum as _;
     use crate::fact::ErrorFact;
     use crate::shell::runtime::End;
-    use crate::source::{CallSite, Source, SourceOrigin, Span};
+    use crate::source::CallSite;
+    use crate::test_helper::passage;
 
-    fn register(db: &mut SourceDb, name: &str, text: &str) -> FileId {
-        db.register(Source::from_text(SourceOrigin::named(name), text))
-    }
-
-    fn boom(at: Option<Span>, witness: Option<Span>) -> Error {
+    fn boom(at: Option<Passage>, witness: Option<Passage>) -> Error {
         let mut error =
             Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom")).with_witness(witness);
-        error.provenance = at.map(|span| Provenance::live("fail", span));
+        error.provenance = at.map(|at| Provenance::live("fail", at));
         error
     }
 
-    fn render(error: &Error, db: &SourceDb, compact: Option<FileId>) -> String {
-        crate::io::ansi::strip(&error.render(db, compact, &ExitHints::default()))
+    fn render(error: &Error, compact: Option<&Arc<Source>>) -> String {
+        crate::io::ansi::strip(&error.render(compact, &ExitHints::default()))
     }
 
     /// `needles` occur in `text` once each, in this order.
@@ -333,24 +307,18 @@ mod tests {
             owner: None,
             at: None,
         });
-        assert_eq!(
-            end.render(&SourceDb::default(), None, &ExitHints::default()),
-            ""
-        );
+        assert_eq!(end.render(None, &ExitHints::default()), "");
     }
 
-    /// A caret is drawn into the source its span names, and into none if that
-    /// is not at hand.
+    /// A caret is drawn into the text the error holds, and none where it has
+    /// coordinates alone.
     #[test]
-    fn a_caret_is_drawn_in_the_source_its_span_names() {
-        let mut db = SourceDb::default();
-        register(&mut db, "main.ral", "use 'mod.ral'\n");
-        let module = register(
-            &mut db,
-            "mod.ral",
-            "let a = 1\nfail [status: 1, message: 'kaboom']\n",
-        );
-        let drawn = render(&boom(Some(Span::new(module, 10, 14)), None), &db, None);
+    fn a_caret_is_drawn_in_the_text_the_error_holds() {
+        let text = "let a = 1\nfail [status: 1, message: 'kaboom']\n";
+        let at = passage("mod.ral", text, 10..14);
+        let mut error = boom(None, None);
+        error.provenance = Some(Provenance::resolved("fail", at.site()));
+        let drawn = render(&boom(Some(at), None), None);
         in_order(
             &drawn,
             &[
@@ -359,10 +327,9 @@ mod tests {
                 "fail [status: 1, message: 'kaboom']",
             ],
         );
-        assert!(!drawn.contains("main.ral"), "{drawn}");
-        let lost = render(&boom(Some(Span::new(FileId::DUMMY, 2, 6)), None), &db, None);
-        in_order(&lost, &["R0001", "boom"]);
-        assert!(!lost.contains("here"), "{lost}");
+        let bare = render(&error, None);
+        in_order(&bare, &["R0001", "mod.ral:2:1: boom"]);
+        assert!(!bare.contains("here"), "{bare}");
     }
 
     /// Hints come in order: the site's own, the exit table's, what was
@@ -376,7 +343,7 @@ mod tests {
         let record = bare.fact(&shell);
         let unwound = bare.discarded(200).discarded(212).abandoning_tail();
         in_order(
-            &unwound.render(shell.sources(), None, &ExitHints::default()),
+            &unwound.render(None, &ExitHints::default()),
             &["412 bytes written", "later steps"],
         );
         let hinted = unwound
@@ -384,9 +351,9 @@ mod tests {
             .with_hint("second site")
             .with_context("inner")
             .with_context("outer");
-        let single = register(&mut SourceDb::default(), "single", "sh");
-        for compact in [None, Some(single)] {
-            let report = hinted.render(shell.sources(), compact, &exit_hints);
+        let single = passage("single", "sh", 0..2).source;
+        for compact in [None, Some(&single)] {
+            let report = hinted.render(compact, &exit_hints);
             let report = crate::io::ansi::strip(&report);
             let notes = [
                 "outer: inner: ",
@@ -427,53 +394,42 @@ mod tests {
     }
 
     /// The use that imposed a type is cited by its line in the failure's own
-    /// file, and by its place in any other, even one of the same name; a use
-    /// in no known file is not cited. The bare reason never cites it.
+    /// file, and by its place in any other, even one of the same name. The bare
+    /// reason never cites it.
     #[test]
     fn a_witness_is_cited_relative_to_the_failures_file() {
-        let mut shell = crate::test_helper::core_shell();
-        let here = register(&mut shell.session.sources, "<stdin>", "bind\nuse\n");
-        let twin = register(&mut shell.session.sources, "<stdin>", "other\nuse\n");
-        let at = Some(Span::new(here, 0, 4));
+        let shell = crate::test_helper::core_shell();
+        let at = passage("<stdin>", "bind\nuse\n", 0..4);
+        let mut here = at.clone();
+        here.span = passage("", "", 5..8).span;
+        let twin = passage("<stdin>", "other\nuse\n", 6..9);
+        let root = Some(&at.source);
         let place = WitnessSite::At(CallSite {
             script: "<stdin>".into(),
             line: 2,
             col: 1,
         });
         for (used, cited, said) in [
-            (
-                Span::new(here, 5, 8),
-                Some(WitnessSite::Line(2u64.into())),
-                "boom, line 2",
-            ),
-            (
-                Span::new(twin, 6, 9),
-                Some(place),
-                "boom, use at \"<stdin>\":2:1",
-            ),
-            (Span::new(FileId::DUMMY, 0, 1), None, "boom"),
+            (here, WitnessSite::Line(2u64.into()), "boom, line 2"),
+            (twin, place, "boom, use at \"<stdin>\":2:1"),
         ] {
-            let error = boom(at, Some(used)).with_context("context");
+            let same = Arc::ptr_eq(&used.source, &at.source);
+            let error = boom(Some(at.clone()), Some(used)).with_context("context");
             let fact = error.fact(&shell);
-            assert_eq!(fact.witness(), cited.as_ref());
+            assert_eq!(fact.witness(), Some(&cited));
             assert_eq!((&*fact.to_string(), &*fact.record().message), (said, said));
             assert_eq!(ErrorFact::decode(&fact.clone().encode()).unwrap(), fact);
             assert_eq!(error.describe(), "boom");
-            for compact in [None, Some(here)] {
-                let report = render(&error, shell.sources(), compact);
+            for compact in [None, root] {
+                let report = render(&error, compact);
                 in_order(&report, &[&format!("context: {said}")]);
                 assert_eq!(
                     report.contains("the use this script makes of it"),
-                    compact.is_none() && used.file == here,
+                    compact.is_none() && same,
                     "{report}"
                 );
             }
-            for sourceless in [
-                error.plain(),
-                render(&error, &SourceDb::default(), Some(here)),
-                error.render_spanless(&ExitHints::default()),
-                render(&error, &SourceDb::default(), None),
-            ] {
+            for sourceless in [error.plain(), error.render_spanless(&ExitHints::default())] {
                 assert!(
                     !sourceless.contains("line 2") && !sourceless.contains("use at"),
                     "{sourceless}"

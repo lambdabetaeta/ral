@@ -20,15 +20,14 @@ pub fn exit_case(
 }
 
 impl Error {
-    /// This failure, its provenance resolved against `shell`.
+    /// This failure, at its own provenance or else at the frame of `shell`.
     pub fn fact(&self, shell: &Shell) -> ErrorFact {
-        let provenance = self.provenance_or(shell.local.audit.call_site());
-        let db = &shell.session.sources;
-        let witness = super::resolve_witness(Some(&provenance.place), self.witness(), Some(db));
+        let provenance = self.provenance.clone().unwrap_or_else(|| shell.frame());
+        let witness = super::resolve_witness(Some(&provenance), self.witness());
         ErrorFact::new(
             self.reason.clone(),
             provenance.name().into(),
-            provenance.site(db),
+            provenance.site(),
         )
         .with_witness(witness)
     }

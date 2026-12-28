@@ -135,9 +135,7 @@ pub(super) fn launch_thread_stage(
             // Arm after spawn so a failed launch cannot report an unregistered stage.
             let settle = SettleOnDrop::new(sender);
             child.local.audit.install_active_policy(policy);
-            let end = child
-                .base(&mooring.home, |child| eval(comp, env, mooring, child))
-                .leaving(&child.session.sources);
+            let end = child.base(&mooring.home, |child| eval(comp, env, mooring, child));
             settle.send(StageObservation {
                 end,
                 audit: child.local.audit.take_trail(),

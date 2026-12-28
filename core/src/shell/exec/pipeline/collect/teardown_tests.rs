@@ -9,12 +9,11 @@ mod failed {
     use crate::fact::{DomainFailure, DomainStep, Failure, LaunchFailure, Reason};
     use crate::process::domain::{CgroupNotice, Session};
     use crate::shell::runtime::Provenance;
-    use crate::source::{FileId, Span};
 
     /// Use a distinct source to check failure provenance.
     fn frame() -> StageFrame {
         StageFrame {
-            provenance: Provenance::live("stage", Span::new(FileId::DUMMY, 3, 5)),
+            provenance: Provenance::live("stage", crate::test_helper::passage("s", "a | b", 3..5)),
             record: CommandRecord::silent(),
         }
     }

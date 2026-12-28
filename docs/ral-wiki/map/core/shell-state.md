@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e3f210e01
+generated_at_commit: 8e0c82e09
 generated_at_date: 2026-12-28
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -54,7 +54,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 - `handler.rs` — `HandlerFrame`, `HandlerLookup`; `Shell::lookup_handler` (`state/scope.rs`) searches the frames ([[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]).
 - `flow.rs` — `Settled<T> = Result<T, Break>`; `Break` is a catchable `Error` or an `Escape` ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]], [[map/core/diagnostics|diagnostics]]).
-- `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting `ErrorFact` (resolving boundary `WitnessSite` by `FileId`) and the `ErrorRecord` `try` hands its handler.
+- `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting `ErrorFact` (a boundary `WitnessSite` being a line when the witness lies in the same text as the failure) and the `ErrorRecord` `try` hands its handler.
 - `audit.rs`, `audit/` — the `Audit` collector and observation fan-out ([[design/audit|audit]]).
 - `exit_hints.rs` — the (command, status) table read while diagnosing a failure; `ExitHints::bundled` is the one in `exit-hints.txt` beside it.
 - `walk.rs` — `Shell::admitted_walk` judges a directory walk's root by the live grant and returns an `AdmittedWalk` over `path::tree::Walk` ([[map/core/path|path]]). An unreadable root stops the walk; `AdmittedWalk::next` yields an unreadable entry beneath it as an `Err` item and goes on.

@@ -5,7 +5,7 @@ use crate::error::{Error, Provenance};
 use crate::fact::{Done, Ending, ExitCode, FailureCode, StandardStream};
 use crate::io::Io;
 use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
-use crate::source::{SourceDb, Span};
+use crate::source::Span;
 use std::num::NonZeroU8;
 
 /// A stop: consumed by its owner, caught by no `try`.
@@ -84,11 +84,9 @@ impl Break {
     /// Claims an unset provenance for the frame `name` at `span`; a span the
     /// session cannot resolve claims nothing.
     pub(crate) fn locate(self, name: &str, span: Option<Span>, shell: &Shell) -> Self {
-        match span {
-            Some(span) if shell.shows(span) => {
-                self.claimed_by(|| Provenance::live(name.to_owned(), span))
-            }
-            _ => self,
+        match span.and_then(|span| shell.sources().passage(span)) {
+            Some(at) => self.claimed_by(|| Provenance::live(name.to_owned(), at)),
+            None => self,
         }
     }
 
@@ -180,7 +178,7 @@ impl Shell {
     ) -> End {
         End::of(|| {
             let settled = final_poll(body(self), home);
-            settled.map_err(|b| b.claimed_by(|| self.local.audit.call_site().clone()))
+            settled.map_err(|b| b.claimed_by(|| self.frame()))
         })
     }
 }
@@ -237,18 +235,6 @@ impl End {
         self
     }
 
-    /// Resolve local provenance and witnesses before leaving.
-    pub(crate) fn leaving(self, sources: &SourceDb) -> Self {
-        match self {
-            Self::Err(error) => Self::Err(error.leaving(sources)),
-            Self::Stopped(mut stop) => {
-                stop.at = stop.at.map(|provenance| provenance.leaving(sources));
-                Self::Stopped(stop)
-            }
-            end => end,
-        }
-    }
-
     /// Back into the machine's currency, a panic resumed.
     ///
     /// # Errors
@@ -287,10 +273,8 @@ pub(crate) fn panic_text(payload: &dyn std::any::Any) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Place;
     use crate::fact::Reason;
     use crate::process::{CancelCause as C, RootCause, ScopeNode, SessionScope};
-    use crate::source::{Source, SourceDb, SourceOrigin};
 
     fn stopped(result: Settled<Value>) -> Stop {
         match result {
@@ -380,49 +364,5 @@ mod tests {
         assert!(matches!(failed, End::Err(error) if error.provenance.is_some()));
         let panicked = shell.base(&calm, |_| panic!("boom"));
         assert!(matches!(panicked, End::Panic(text) if text == "boom"));
-    }
-
-    /// A forked registry keeps its inherited ids live and resolves the rest,
-    /// in an error, its witness and a stop.
-    #[test]
-    fn an_ending_resolves_provenance_past_the_forked_prefix() {
-        let source = |name: &str| Source::from_text(SourceOrigin::named(name), "a\nb\n");
-        let mut parent = SourceDb::default();
-        let inherited = parent.register(source("parent"));
-        let mut child = parent.fork();
-        let own = child.register(source("own"));
-        let ends = |file| {
-            let span = Span::new(file, 2, 3);
-            let at = Some(Provenance::live("fail", span));
-            let mut error =
-                Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).with_witness(Some(span));
-            error.provenance.clone_from(&at);
-            let stop = Stop {
-                cause: C::Cancelled,
-                owner: None,
-                at,
-            };
-            let left = [End::Err(error), End::Stopped(stop)].map(|end| end.leaving(&child));
-            let [End::Err(error), End::Stopped(stop)] = left else {
-                unreachable!("an ending keeps its kind")
-            };
-            let place = |at: Option<Provenance>| at.expect("located").place;
-            [
-                error.witness().expect("a witness").clone(),
-                place(error.provenance),
-                place(stop.at),
-            ]
-        };
-        assert!(
-            ends(inherited)
-                .iter()
-                .all(|at| matches!(at, Place::Live(_)))
-        );
-        for place in ends(own) {
-            let Place::Resolved(site) = place else {
-                panic!("the parent never held this file: {place:?}")
-            };
-            assert_eq!((&*site.script, site.line), ("own", 2));
-        }
     }
 }

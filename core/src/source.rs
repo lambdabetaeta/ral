@@ -7,6 +7,7 @@ use crate::data::datum::Datum;
 use crate::fact::{DecodeCause, DecodeFailure};
 use crate::path::NotUtf8;
 use crate::ty::Typed;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -303,8 +304,26 @@ fn saturate(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// A [`Span`] resolved against the session's [`SourceDb`]: script name and
-/// 1-indexed line/column, as it rides out on observations and capability checks.
+/// A span and the text that it lies in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passage {
+    pub source: Arc<Source>,
+    pub span: Span,
+}
+
+impl Passage {
+    pub(crate) fn site(&self) -> CallSite {
+        let (line, col) = self.source.line_col(self.span.start);
+        CallSite {
+            script: self.source.name().clone(),
+            line,
+            col,
+        }
+    }
+}
+
+/// A [`Passage`] as script name and 1-indexed line/column, as it rides out on
+/// observations and capability checks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum, Typed)]
 pub struct CallSite {
     pub script: Arc<str>,
@@ -318,102 +337,113 @@ impl std::fmt::Display for CallSite {
     }
 }
 
-/// Append-only source registry; live spans retain their [`FileId`]s.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The one hold on a text that all clones of a registry share: whoever else
+/// holds it is a block or an error.
+#[derive(Debug)]
+struct Kept(Arc<Source>);
+
+/// The texts that [`FileId`]s name. What outlives a run holds its own: a block
+/// in its [`Node`](crate::ir::Node), an error in its [`Passage`]s.
+#[derive(Clone, Debug, Default)]
 pub struct SourceDb {
-    sources: Arc<Vec<Source>>,
-    /// The length when a fork cloned this registry: below it an id names, in
-    /// the parent too, the file it names here; at or above it, only here.
+    sources: Arc<FxHashMap<FileId, Arc<Kept>>>,
+    /// The next id: none is given twice.
+    next: u32,
+    /// Ids below it came in a parent's image, whose blocks hold no text.
     inherited: u32,
 }
 
 impl SourceDb {
     /// Register `source`, returning the [`FileId`] that resolves to it.
-    pub fn register(&mut self, source: Source) -> FileId {
+    pub fn register(&mut self, source: Arc<Source>) -> FileId {
         let id = self.next_id();
-        Arc::make_mut(&mut self.sources).push(source);
+        Arc::make_mut(&mut self.sources).insert(id, Arc::new(Kept(source)));
+        self.next += 1;
         id
     }
 
-    /// A clone for a child shell, which registers on its own from here.
-    pub(crate) fn fork(&self) -> Self {
-        Self {
-            sources: Arc::clone(&self.sources),
-            inherited: self.next_id().0,
-        }
+    /// Forget each text that no block or error holds. Only between runs: a
+    /// running one names its text by id.
+    pub(crate) fn sweep(&mut self) {
+        let inherited = self.inherited;
+        Arc::make_mut(&mut self.sources)
+            .retain(|id, kept| id.0 < inherited || Arc::strong_count(&kept.0) > 1);
     }
 
-    /// Take back what `fork` registered; this one registered nothing meanwhile.
-    pub(crate) fn rejoin(&mut self, fork: &Self) {
-        self.sources = Arc::clone(&fork.sources);
+    /// The [`Source`] `id` names, or `None` for an id this registry does not
+    /// hold, as [`FileId::DUMMY`].
+    pub fn get(&self, id: FileId) -> Option<&Arc<Source>> {
+        self.sources.get(&id).map(|kept| &kept.0)
     }
 
-    /// Whether `id` names the same file in the registry this one was forked
-    /// from.
-    pub(crate) fn inherits(&self, id: FileId) -> bool {
-        id.0 < self.inherited
+    /// Its sources, in the order they were registered.
+    fn in_order(&self) -> Vec<(&FileId, &Source)> {
+        let mut sources: Vec<_> = (self.sources.iter())
+            .map(|(id, kept)| (id, &*kept.0))
+            .collect();
+        sources.sort_unstable_by_key(|(id, _)| *id);
+        sources
     }
 
-    /// The [`Source`] `id` resolves to, or `None` for an id this registry
-    /// does not hold — [`FileId::DUMMY`] among them, being `u32::MAX` and so
-    /// past the end of any registry a session could fill.
-    pub fn get(&self, id: FileId) -> Option<&Source> {
-        self.sources.get(id.0 as usize)
-    }
-
-    /// The files among the registered sources.
+    /// The files among its sources, in the order they were registered.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
-        (self.sources.iter()).filter_map(|source| source.origin().file())
+        let sources = self.in_order().into_iter();
+        sources.filter_map(|(_, source)| source.origin().file())
     }
 
-    /// `span` resolved to a script name and line/column; `None` when its
-    /// source is not registered here.
-    pub fn site(&self, span: Span) -> Option<CallSite> {
-        let source = self.get(span.file)?;
-        let (line, col) = source.line_col(span.start);
-        Some(CallSite {
-            script: source.name().clone(),
-            line,
-            col,
-        })
+    /// `span` in its text; `None` when that is not registered here.
+    pub fn passage(&self, span: Span) -> Option<Passage> {
+        let source = Arc::clone(self.get(span.file)?);
+        Some(Passage { source, span })
     }
 
     /// The [`FileId`] the next [`register`](Self::register) will mint, so a
     /// caller can stamp it onto spans before registering the source it names —
     /// sound exactly when nothing else registers in between.
     pub fn next_id(&self) -> FileId {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "FileId is u32; a run registers a handful of sources, far below 2^32"
-        )]
-        FileId(self.sources.len() as u32)
+        FileId(self.next)
     }
 }
 
 impl Serialize for SourceDb {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.sources.iter().map(|s| (s.origin(), s.text())))
+        serializer.collect_seq((self.in_order().iter()).map(|(id, s)| (id, s.origin(), s.text())))
     }
 }
 
 impl<'de> Deserialize<'de> for SourceDb {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let pairs = Vec::<(SourceOrigin, Arc<str>)>::deserialize(deserializer)?;
-        Ok(Self {
-            sources: Arc::new(
-                pairs
-                    .into_iter()
-                    .map(|(origin, text)| Source::new(origin, text))
-                    .collect(),
-            ),
-            inherited: 0,
-        })
+        let sent = Vec::<(FileId, SourceOrigin, Arc<str>)>::deserialize(deserializer)?;
+        let mut db = Self::default();
+        for (id, origin, text) in sent {
+            // The upper half is the child's own.
+            if id.0 < db.next || id.0 > u32::MAX / 2 {
+                return Err(serde::de::Error::custom("source ids must ascend to 2^31"));
+            }
+            db.next = id.0;
+            db.register(Arc::new(Source::new(origin, text)));
+        }
+        db.inherited = db.next;
+        Ok(db)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_whose_ids_do_not_ascend_is_refused() {
+        let read = |ids: &[u32]| {
+            let origin = SourceOrigin::named("t");
+            let sent: Vec<_> = ids.iter().map(|&id| (FileId(id), &origin, "x")).collect();
+            serde_json::from_value::<SourceDb>(serde_json::to_value(sent).unwrap())
+        };
+        assert_eq!(read(&[0, 3]).unwrap().next_id(), FileId(4));
+        for ids in [&[1, 0][..], &[2, 2], &[u32::MAX / 2 + 1]] {
+            assert!(read(ids).is_err(), "{ids:?}");
+        }
+    }
 
     #[test]
     fn one_leading_bom_is_stripped_before_line_endings_fold() {

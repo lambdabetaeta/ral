@@ -52,7 +52,8 @@ fn module(phrase: Arc<Comp>) -> Module {
                 Spanned::synthetic(Phrase::Run(phrase)),
             ],
             admits: vec![],
-        },
+        }
+        .into(),
         origin: SourceOrigin::named("linked module"),
     }
 }

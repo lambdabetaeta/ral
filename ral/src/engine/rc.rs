@@ -653,7 +653,7 @@ mod tests {
         );
         let at = error
             .witness()
-            .and_then(ral_core::error::Place::span)
+            .map(|at| at.span)
             .expect("the contract must name the use");
         assert!(source[at.start as usize..at.end as usize].contains("return $d"));
         assert!(!marker.exists(), "nothing after the decoder may run");

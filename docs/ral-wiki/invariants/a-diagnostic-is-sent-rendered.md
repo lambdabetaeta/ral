@@ -7,7 +7,7 @@ A `Report::Static` carries `rendered`, prefix, code, caret and hint included, a 
 ## Why
 
 - A diagnostic that travels as a sentence has already lost its caret, code, label and hint: the report is the diagnostic and the string is only how it travels.
-- The engine renders diagnostics before handing them to the host, while it still has the source registry, so every front-end prints the same text. The root text stays registered even when checking fails, so a rejection can always be drawn against it.
+- The engine renders diagnostics before handing them to the host, so every front-end prints the same text. A rejection and a runtime error hold the texts their carets point into, so drawing needs no registry ([[invariants/a-text-lives-as-long-as-a-block-or-an-error-of-it|a-text-lives-as-long-as-a-block-or-an-error-of-it]]).
 
 ## Where
 

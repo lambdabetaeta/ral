@@ -13,6 +13,7 @@ use guest_abi::egress::{Host, NetPolicy};
 use ral_core::Value;
 use ral_core::data::datum::Datum;
 use ral_core::own::UserFile;
+use ral_core::shell::load::LoadError;
 use ral_core::source::{SourceFile, SourceOrigin};
 
 const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
@@ -46,7 +47,7 @@ pub fn load() -> Result<NetPolicy, String> {
         )
     });
     decode(
-        &crate::config::evaluate_trusted(&source, &origin, LABEL, |why, _| why.plain())?,
+        &crate::config::evaluate_trusted(&source, &origin, LABEL, LoadError::plain)?,
         &origin.to_string(),
     )
 }
@@ -111,7 +112,7 @@ mod tests {
     fn parse(source: &str) -> Result<NetPolicy, String> {
         let origin = SourceOrigin::named("<test:net-policy>");
         decode(
-            &crate::config::evaluate_trusted(source, &origin, LABEL, |why, _| why.plain())?,
+            &crate::config::evaluate_trusted(source, &origin, LABEL, LoadError::plain)?,
             "<test:net-policy>",
         )
     }

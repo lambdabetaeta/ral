@@ -8,7 +8,7 @@ use crate::protocol::{Report, RunResult};
 use crate::shell::runtime::{
     BindingLease, Break, CapturePolicy, DefaultPolicy, HookName, HookSignature,
 };
-use crate::source::SourceOrigin;
+use crate::source::{FileId, SourceOrigin};
 use crate::test_helper::{
     SLEEP, absolute, core_runtime, core_shell, eventually, fresh_shell, layer, process_cwd, real,
 };
@@ -311,6 +311,124 @@ fn checks_do_not_age_or_prune_ready_workers() {
     assert!(shell.workers().is_empty());
 }
 
+/// How many texts the session keeps.
+fn texts(shell: &Shell) -> usize {
+    (0..shell.sources().next_id().0)
+        .filter(|id| shell.sources().get(FileId(*id)).is_some())
+        .count()
+}
+
+/// The report of `src`, which must fail.
+fn failing(shell: &mut Shell, src: &str) -> String {
+    let RunReport::Ran {
+        ending, compact, ..
+    } = shell.run(captured(src))
+    else {
+        panic!("{src} must run")
+    };
+    assert!(matches!(ending, End::Err(_)), "{src}: {}", verdict(&ending));
+    crate::io::ansi::strip(&ending.render(compact.as_ref(), shell.exit_hints()))
+}
+
+/// Whatever still has code of a text keeps it, and a caret in it, through
+/// runs that share nothing with it: a block, a member of a group, one inside
+/// a value, a module's own phrase, a worker, and an error nobody has read.
+#[test]
+fn a_text_lives_as_long_as_its_code_or_an_error_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("module.ral");
+    std::fs::write(&module, "let kept = 1\nfail [status: 1, message: 'boom']").unwrap();
+    let boom = "fail [status: 1, message: 'boom']";
+    for (bind, call, line) in [
+        (
+            format!("let f = {{ {boom} }}"),
+            "!$f",
+            &*format!("let f = {{ {boom} }}"),
+        ),
+        (
+            format!("let f = {{ |n| if $[$n == 0] {{ {boom} }} else {{ f $[$n - 1] }} }}"),
+            "f $[2]",
+            "if $[$n == 0]",
+        ),
+        (
+            format!("let r = [a: [{{ {boom} }}]]"),
+            "!$r[a][0]",
+            "let r = [a:",
+        ),
+        (
+            format!("let f = {{ use '{}' }}", module.display()),
+            "!$f",
+            boom,
+        ),
+        (
+            format!("let w = spawn {{ {boom} }}"),
+            "await $w",
+            "let w = spawn",
+        ),
+    ] {
+        let mut shell = core_shell();
+        assert!(matches!(
+            shell.run(captured(&*bind)).expect_ran(),
+            End::Ok(_)
+        ));
+        for _ in 0..3 {
+            shell.run(captured("let other = $[1 + 1]")).expect_ran();
+        }
+        let report = failing(&mut shell, call);
+        assert!(
+            report.contains("here") && report.contains(line),
+            "{call}: {report}"
+        );
+    }
+}
+
+#[test]
+fn a_text_goes_once_its_last_block_does() {
+    let mut shell = core_shell();
+    for n in 0..5 {
+        shell
+            .run(captured(format!("return $[{n} + 1]")))
+            .expect_ran();
+        assert_eq!(texts(&shell), 0);
+    }
+    shell.run(captured("let f = { return 1 }")).expect_ran();
+    shell.run(captured("let g = $f")).expect_ran();
+    shell.run(captured("let f = 2")).expect_ran();
+    shell.run(captured("return 0")).expect_ran();
+    assert_eq!(texts(&shell), 1, "g is f's block");
+    shell.run(captured("let g = 3")).expect_ran();
+    // The rollback of the last run still held it.
+    shell.run(captured("return 0")).expect_ran();
+    assert_eq!(texts(&shell), 0);
+}
+
+/// Workers that always overlap keep no dead text between them.
+#[test]
+fn a_running_worker_pins_no_text_for_the_session() {
+    let mut shell = core_shell();
+    for n in 0..6 {
+        let worker = format!("let w{} = spawn {{ {SLEEP} 30 }}", n % 2);
+        shell.run(captured(worker)).expect_ran();
+        shell.run(captured("return 1")).expect_ran();
+        assert!(texts(&shell) <= 2, "round {n}: {}", texts(&shell));
+    }
+    shell.session.workers.cancel_all();
+}
+
+/// A run within a run sweeps nothing: the outer one names its text by id.
+#[test]
+fn a_nested_run_leaves_the_outer_its_text() {
+    let mut runtime = core_runtime();
+    install_act(&mut runtime, "nest", |_, shell| {
+        shell.run(captured("return 1")).expect_ran();
+    });
+    let report = failing(
+        &mut shell_on(runtime),
+        "let x = 1\nnest\nfail [status: 1, message: 'boom']",
+    );
+    assert!(report.contains("here"), "{report}");
+}
+
 #[test]
 fn a_root_is_registered_before_its_modules_and_never_registered_twice() {
     let dir = tempfile::tempdir().unwrap();
@@ -323,10 +441,17 @@ fn a_root_is_registered_before_its_modules_and_never_registered_twice() {
         let report = shell.run(captured(program));
         assert!(!matches!(report, RunReport::Static { .. }));
         assert_eq!(shell.sources().next_id().0, root.0 + 2);
-        let text = |id| shell.sources().get(id).unwrap().as_str();
-        assert_eq!(text(root), src);
-        assert_eq!(text(FileId(root.0 + 1)), "let answer = 7");
+        assert_eq!(texts(&shell), 0, "no block was bound");
     }
+    // A run sweeps what it registered, so the order shows in a compile alone.
+    let mut shell = core_shell();
+    let root = shell.sources().next_id();
+    let scope = shell.scope.clone();
+    let origin = SourceOrigin::named("<test>");
+    assert!(compile_run(&mut shell, &src, &origin, &scope).is_ok());
+    let text = |id| shell.sources().get(id).unwrap().as_str();
+    assert_eq!(text(root), src);
+    assert_eq!(text(FileId(root.0 + 1)), "let answer = 7");
 }
 
 #[test]
@@ -862,9 +987,8 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
         );
         let provenance = error.provenance.as_ref().expect("provenance is kept");
         assert_eq!(provenance.name(), "/");
-        let span = provenance.span().expect("a live span, not coordinates");
-        assert_eq!(span.file, file);
-        assert_eq!(shell.sources().site(span).unwrap().line, 3);
+        let at = provenance.at().expect("a live place, not coordinates");
+        assert_eq!((at.span.file, at.site().line), (file, 3));
     }
 }
 
@@ -1432,30 +1556,6 @@ fn a_program_sent_with_carriage_returns_is_read_as_a_file_is() {
     let mut shell = shell_on(core_runtime());
     let run = captured("let a = 'x\r\ny'\rreturn [$a, z]\r\n");
     assert_eq!(verdict(&shell.run(run).expect_ran()), "[x\ny, z]");
-}
-
-/// An aside's report cites sources that only the aside registered.
-#[test]
-fn an_aside_hook_leaves_the_session_the_sources_it_registered() {
-    let registered = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&registered);
-    let mut runtime = core_runtime();
-    install_act(&mut runtime, "read-a-source", move |_, shell| {
-        let origin = SourceOrigin::named("<read>");
-        *seen.lock().unwrap() = Some(shell.install_script_context(&origin, "x"));
-    });
-    let mut shell = shell_on(runtime);
-    let name = HookName::session("buffer-change");
-    register(
-        &mut shell,
-        &name,
-        "{ read-a-source }",
-        DefaultPolicy::denied().aside(),
-    );
-    assert_eq!(verdict(&shell.run(hook_run(&name)).expect_ran()), "()");
-    let file = registered.lock().unwrap().expect("the hook ran");
-    let source = shell.sources().get(file).expect("the session holds it");
-    assert_eq!(&**source.name(), "<read>");
 }
 
 #[cfg(unix)]

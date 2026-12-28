@@ -91,6 +91,16 @@ pub fn site() -> crate::source::CallSite {
     }
 }
 
+/// `at` in a text of its own, registered nowhere.
+#[cfg(test)]
+pub(crate) fn passage(name: &str, text: &str, at: std::ops::Range<u32>) -> crate::source::Passage {
+    use crate::source::{FileId, Passage, Source, SourceOrigin, Span};
+    Passage {
+        source: std::sync::Arc::new(Source::from_text(SourceOrigin::named(name), text)),
+        span: Span::new(FileId::DUMMY, at.start, at.end),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn with_field(mut record: FOValue, key: &str, value: FOValue) -> FOValue {
     let FOValue::Map { entries } = &mut record else {

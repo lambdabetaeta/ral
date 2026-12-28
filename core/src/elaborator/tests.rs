@@ -612,7 +612,8 @@ fn linked_module() -> Arc<Module> {
         top: crate::ir::Toplevel {
             phrases: Vec::new(),
             admits: Vec::new(),
-        },
+        }
+        .into(),
         origin: crate::source::SourceOrigin::named("linked module"),
     })
 }

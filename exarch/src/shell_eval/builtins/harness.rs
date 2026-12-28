@@ -121,7 +121,7 @@ fn boundary_family<F: Family>(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let answer = builtin_family::<F>(args, mooring, shell)?;
-    site.admitted(&format!("exarch-{}", F::CLASS), answer)
+    site.admitted(&format!("exarch-{}", F::CLASS), answer, shell)
 }
 
 /// `exarch-agents <tag>`: `` `start `` marshals before it enquires, every other
@@ -133,7 +133,7 @@ fn builtin_agents(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let answer = agents(args, mooring, shell)?;
-    site.admitted(AGENTS, answer)
+    site.admitted(AGENTS, answer, shell)
 }
 
 fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {

@@ -308,7 +308,7 @@ fn unapplied_function() -> Error {
 
 /// A spanless computation stands at the innermost call site.
 fn or_call_site(span: Option<Span>, shell: &Shell) -> Option<Span> {
-    span.or_else(|| shell.local.audit.call_site().span())
+    span.or_else(|| shell.local.audit.call_site().at().copied())
 }
 
 /// A boundary runs saturated: inference η-expands an under-applied call, so
@@ -990,7 +990,7 @@ impl<'m> Stack<'m> {
         match frame {
             Frame::CallSite(prev) => {
                 let at = shell.local.audit.call_site();
-                let s = s.locate(at.name(), at.span(), shell);
+                let s = s.locate(at.name(), at.at().copied(), shell);
                 shell.local.audit.restore_site(*prev);
                 Err(s)
             }
@@ -1419,7 +1419,7 @@ mod tests {
             let (out, span) = run_spanned(source, &Mooring::adrift(), &mut shell);
             let provenance = error(out).provenance.expect("a located refusal");
             assert_eq!(
-                (provenance.name(), provenance.span()),
+                (provenance.name(), provenance.at().map(|at| at.span)),
                 ("nth", span),
                 "{source}"
             );
@@ -1596,8 +1596,8 @@ mod tests {
         let bad = || Spanned::with_span(span, Val::Int(1));
         for entry in [MapEntryV::Entry(bad(), bad()), MapEntryV::Spread(bad())] {
             let map = CompKind::Prim(Prim::Map(Box::new([entry])));
-            let located = error(eval(map, &mut shell)).provenance.unwrap().span();
-            assert_eq!(located, span);
+            let located = error(eval(map, &mut shell)).provenance.unwrap();
+            assert_eq!(located.at().map(|at| at.span), span);
         }
     }
 

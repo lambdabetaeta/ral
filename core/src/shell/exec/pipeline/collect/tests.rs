@@ -42,7 +42,7 @@ pub(in super::super) fn assumed_terminal(
 
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
     StageFrame {
-        provenance: shell.local.audit.call_site().clone(),
+        provenance: shell.frame(),
         record,
     }
 }

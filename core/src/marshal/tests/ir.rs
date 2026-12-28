@@ -185,7 +185,7 @@ fn linked(scheme: &Arc<Scheme>) -> Arc<Comp> {
         site: Some(site.clone()),
     });
     let module = |phrases, admits, origin| {
-        let top = Toplevel { phrases, admits };
+        let top = Toplevel { phrases, admits }.into();
         comp(CompKind::Use(Arc::new(Module { top, origin })))
     };
     let inner = module(

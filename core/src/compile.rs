@@ -153,7 +153,8 @@ impl std::fmt::Display for CompileError {
 
 impl CompileError {
     /// The reports, drawn against `source`.
-    pub fn reject(self, source: Source) -> Rejection {
+    pub fn reject(self, source: impl Into<Arc<Source>>) -> Rejection {
+        let source = source.into();
         let (reports, nested) = match self {
             Self::Parse(e) => (vec![e.report(&source)], None),
             Self::Elaborate(errors) => (errors.iter().map(ElaborateError::report).collect(), None),
@@ -369,7 +370,7 @@ mod tests {
             Err(UseRefusal::Compile(Box::new(nested())))
         });
         let rejection = error.unwrap_err().reject(source(text));
-        assert_eq!(rejection.nested.unwrap().source, source(")"));
+        assert_eq!(*rejection.nested.unwrap().source, source(")"));
     }
 
     fn unread(os: &std::io::Error) -> Error {
@@ -444,7 +445,7 @@ mod tests {
     fn module_exports_instantiate_polymorphically_and_hide_private_names() {
         let library = "let id = { |x| return $x }; let _private = $[1]";
         let module = Arc::new(Module {
-            top: compile(library, Unit::Module, &mut no_modules).unwrap(),
+            top: (compile(library, Unit::Module, &mut no_modules).unwrap()).into(),
             origin: SourceOrigin::named("library.ral"),
         });
         let using = |text: &str| {
@@ -460,7 +461,7 @@ mod tests {
     fn empty_host_sources_anchor_missing_options_at_eof() {
         for text in ["", " \t\n", "# café", "# comment\n \t"] {
             let source = Source::from_text(SourceOrigin::named("empty-rc"), text);
-            let file = SourceDb::default().register(source.clone());
+            let file = SourceDb::default().register(Arc::new(source.clone()));
             let unit = Unit::Host(&RC);
             let compiled = compile_and_typecheck(
                 text,

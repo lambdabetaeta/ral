@@ -74,10 +74,10 @@ fn write_sink_keeps_cancellation_owner_instead_of_turning_it_into_io() {
 
 #[test]
 fn at_site_restores_the_site_on_unwind() {
-    use crate::source::{Source, SourceOrigin, Span};
+    use crate::source::{SourceOrigin, Span};
     let mut shell = crate::test_helper::core_shell();
-    let source = Source::from_text(SourceOrigin::named("unwind.ral"), "let a = 1\nuse m");
-    let (file, _) = shell.register_root(&source);
+    let origin = SourceOrigin::named("unwind.ral");
+    let file = shell.install_script_context(&origin, "let a = 1\nuse m");
     let before = shell.call_site();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         shell.at_site("use", Some(Span::new(file, 10, 15)), |shell| {

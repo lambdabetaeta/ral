@@ -40,6 +40,6 @@ A check is seeded from the live session: one `SessionSchemes` carrying the name-
 
 ## Entry
 
-A run registers its root text before compiling it, because linking a module may register another source before the root's check finishes (`compile_run`). Host source loads (`shell::load`) return `LoadError` (`Compile { context, rejection } | Run(Break)`), keeping static compiler rejections distinct from runtime errors. Running the checked `Toplevel` is [[internals/a-run-end-to-end|a-run-end-to-end]]; the prelude's compilation is [[map/core/prelude|prelude]]; the machine is [[internals/evaluator-machine|evaluator-machine]].
+A run registers its root text before compiling it, because linking a module may register another source before the root's check finishes (`compile_run`). The blocks and recursive groups of a checked term hold the text they were written in (`Toplevel::holding`), so they outlast its run. Host source loads (`shell::load`) return `LoadError` (`Compile { context, rejection } | Run(Break)`), keeping static compiler rejections distinct from runtime errors. Running the checked `Toplevel` is [[internals/a-run-end-to-end|a-run-end-to-end]]; the prelude's compilation is [[map/core/prelude|prelude]]; the machine is [[internals/evaluator-machine|evaluator-machine]].
 
 See also [[design/types|types]], [[map/core|core]]. The formal account is `docs/SPEC.md`.

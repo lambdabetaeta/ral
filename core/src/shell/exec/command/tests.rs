@@ -430,7 +430,7 @@ mod lookup {
             let [remedy] = &error.reason.advice()[..] else {
                 panic!("the denial supplies its remedy");
             };
-            let rendered = error.render(shell.sources(), None, shell.exit_hints());
+            let rendered = error.render(None, shell.exit_hints());
             assert!(
                 rendered.find(remedy.as_str()).unwrap() < rendered.find(&unfound).unwrap(),
                 "{rendered}"

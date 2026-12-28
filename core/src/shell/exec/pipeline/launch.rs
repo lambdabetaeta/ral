@@ -132,7 +132,7 @@ fn launch_external_stage(
         match launched {
             Ok((started, held)) => {
                 let frame = StageFrame {
-                    provenance: shell.local.audit.call_site().clone(),
+                    provenance: shell.frame(),
                     record,
                 };
                 let run_output =

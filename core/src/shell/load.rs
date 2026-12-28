@@ -7,13 +7,13 @@ use crate::diagnostic::{Rejection, unquoted_line};
 use crate::elaborator::UsePath;
 use crate::error::under_context;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason};
-use crate::ir::{Module, Toplevel};
+use crate::ir::{Module, Node, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
 use crate::process::Scope;
 use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
 use crate::shell::evaluator::{Mode, PhraseRun, run_phrases};
 use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
-use crate::source::{FileId, Source, SourceDb, SourceFile, SourceOrigin, Span};
+use crate::source::{FileId, Source, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
 use std::borrow::Cow;
 use std::fmt;
@@ -66,14 +66,14 @@ impl LoadError {
         }
     }
 
-    /// Render this failure for terminal display against `db` and `exit_hints`.
+    /// Render this failure for terminal display with `exit_hints`.
     #[must_use]
-    pub fn render(&self, db: &SourceDb, exit_hints: &ExitHints) -> String {
+    pub fn render(&self, exit_hints: &ExitHints) -> String {
         match self {
             Self::Compile { context, rejection } => {
                 under_context(context.as_deref(), &rejection.render()).into_owned()
             }
-            Self::Run(b) => b.render(db, exit_hints),
+            Self::Run(b) => b.render(exit_hints),
         }
     }
 
@@ -94,7 +94,7 @@ impl LoadError {
     /// Where the source failed and what kind of failure it was, quoting none of
     /// it: for a source that may hold a secret.
     #[must_use]
-    pub fn unquoted(&self, db: &SourceDb) -> String {
+    pub fn unquoted(&self) -> String {
         match self {
             Self::Compile { rejection, .. } => rejection.unquoted(),
             Self::Run(Break::Error(error)) => {
@@ -106,7 +106,7 @@ impl LoadError {
                 error.provenance.as_ref().map_or_else(
                     || what.into(),
                     |provenance| {
-                        let site = provenance.site(db);
+                        let site = provenance.site();
                         unquoted_line((site.line, site.col), "R0001", what)
                     },
                 )
@@ -215,7 +215,7 @@ fn run_closed(top: &Toplevel, mooring: &Mooring, shell: &mut Shell) -> PhraseRun
 
 /// Run a linked module under Σ and return its public bindings as a record.
 pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    let ran = run_closed(&module.top, mooring, shell);
+    let ran = run_closed(module.top.shape(), mooring, shell);
     ran.outcome.map_err(|b| {
         b.map_error(|error| {
             if error.context().is_none() {
@@ -225,7 +225,7 @@ pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) 
             }
         })
     })?;
-    let exports = crate::ir::public_exports(&module.top.phrases)
+    let exports = crate::ir::public_exports(&module.top.shape().phrases)
         .into_keys()
         .map(|name| {
             let value = ran
@@ -310,9 +310,10 @@ pub(crate) fn load_module(
             limit: MAX_SOURCE_DEPTH,
         });
     }
-    let text = Source::from_text(origin.clone(), &read_source(&located, path.as_path())?);
+    let text = read_source(&located, path.as_path())?;
+    let text = Arc::new(Source::from_text(origin.clone(), &text));
     drop(located);
-    let file = shell.session.sources.register(text.clone());
+    let file = shell.session.sources.register(Arc::clone(&text));
     let schemes = shell.schemes_over(&Env::new());
     let scope = check.scope.clone();
     let mut below = 0;
@@ -329,7 +330,9 @@ pub(crate) fn load_module(
             Ok(module)
         },
     )
-    .map_err(|error| UseRefusal::Compile(Box::new(error.reject(text))))?;
+    .map_err(|error| UseRefusal::Compile(Box::new(error.reject(Arc::clone(&text)))))?;
+    let top = Node::from(top.holding(&text));
+    top.hold(&text);
     let linked = (Arc::new(Module { top, origin }), below + 1);
     check.linked.push(linked.clone());
     Ok(linked)
@@ -349,7 +352,7 @@ fn read_source(located: &Located<Reading>, path: &Path) -> Result<String, Error>
 /// Preserve the written origin, using resolved identity for cycle detection.
 /// The source text remains usable after its file disappears.
 pub(crate) fn compile_source(
-    source: &Source,
+    source: &Arc<Source>,
     file: FileId,
     schemes: SessionSchemes,
     unit: Unit,
@@ -380,6 +383,7 @@ pub(crate) fn compile_source(
             load_module(at, written, script, &chain, &mut check, shell).map(|(module, _)| module)
         },
     )
+    .map(|top| top.holding(source))
 }
 
 /// Register and check a host file against `env`, linking its written imports.
@@ -390,8 +394,8 @@ fn check_source(
     shell: &mut Shell,
     options: Option<&'static Table>,
 ) -> Result<Toplevel, LoadError> {
-    let text = Source::from_text(origin.clone(), source);
-    let file = shell.session.sources.register(text.clone());
+    let text = Arc::new(Source::from_text(origin.clone(), source));
+    let file = shell.session.sources.register(Arc::clone(&text));
     let schemes = shell.schemes_over(env);
     let scope = shell.scope.clone();
     compile_source(
@@ -433,7 +437,7 @@ mod tests {
             assert_eq!(context.as_deref(), Some("outer: inner"));
             assert_eq!(rejection.source.origin(), &origin);
             assert_eq!(rejection.source.as_str(), source);
-            let rendered = error.render(shell.sources(), shell.exit_hints());
+            let rendered = error.render(shell.exit_hints());
             assert!(rendered.starts_with("outer: inner: "), "{rendered}");
             assert!(rendered.contains(code), "{rendered}");
             let plain = error.plain();
@@ -445,10 +449,8 @@ mod tests {
     }
 
     fn import_site(shell: &mut Shell) -> Span {
-        let file = shell.session.sources.register(Source::from_text(
-            SourceOrigin::named("<importer>"),
-            "use 'module.ral'",
-        ));
+        let origin = SourceOrigin::named("<importer>");
+        let file = shell.install_script_context(&origin, "use 'module.ral'");
         Span::new(file, 4, 16)
     }
 
@@ -480,7 +482,7 @@ mod tests {
         let source = shell
             .session
             .sources
-            .get(module.top.phrases[0].span.unwrap().file)
+            .get(module.top.shape().phrases[0].span.unwrap().file)
             .expect("module source registered");
         assert_eq!(source.as_str(), "let exported = $[7]\nlet _hidden = $[8]\n");
         std::fs::write(

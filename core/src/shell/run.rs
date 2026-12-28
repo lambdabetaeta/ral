@@ -16,7 +16,7 @@ use crate::shell::runtime::{
     DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
     Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
 };
-use crate::source::{CallSite, FileId, Source as SourceText};
+use crate::source::{CallSite, Source as SourceText, Span};
 use crate::typecheck::Unit;
 use std::sync::Arc;
 
@@ -79,7 +79,8 @@ pub enum RunReport {
     Checked { trail: Vec<Observation> },
     Ran {
         ending: End,
-        compact: Option<FileId>,
+        /// The text of a run of one command.
+        compact: Option<Arc<SourceText>>,
         captured: Option<Captured>,
         /// Observations from the dispatch scope; empty if unrequested or panicked.
         trail: Vec<Observation>,
@@ -119,20 +120,25 @@ impl Shell {
     /// Run `req` under `under`, which may already be cancelled. A host can create
     /// a scope with [`Shell::run_cancel_handle`] and cancel it from another thread.
     pub(crate) fn run_under(&mut self, under: &Scope, mut req: RunRequest<'_>) -> RunReport {
-        if !req.run.aside {
-            return self.run_here(under, req);
+        let report = if req.run.aside {
+            req.run.worker_cap = Some(0);
+            self.beside(|aside| {
+                aside.env = Env::new();
+                aside.dynamic_env.handlers.clear();
+                // The compiler reads modules, so it too stands under the layer.
+                aside.with_layer(Layer::default(), |aside| aside.run_here(under, req))
+            })
+        } else {
+            self.run_here(under, req)
+        };
+        if self.local.machine_depth == 0 {
+            self.session.sources.sweep();
         }
-        req.run.worker_cap = Some(0);
-        self.beside(|aside| {
-            aside.env = Env::new();
-            aside.dynamic_env.handlers.clear();
-            // The compiler reads modules, so it too stands under the layer.
-            aside.with_layer(Layer::default(), |aside| aside.run_here(under, req))
-        })
+        report
     }
 
     /// Run `body` on a join of the session, keeping its trail and the sources
-    /// it registers: its report cites them.
+    /// it registers, which a block it returns may name.
     fn beside(&mut self, body: impl FnOnce(&mut Self) -> RunReport) -> RunReport {
         let mut aside = self.join_session();
         let policy = self.local.audit.active_policy();
@@ -141,7 +147,7 @@ impl Shell {
         for fact in aside.local.audit.take_trail() {
             self.local.audit.push(fact);
         }
-        self.session.sources.rejoin(&aside.session.sources);
+        self.session.sources.clone_from(&aside.session.sources);
         report
     }
 
@@ -237,9 +243,9 @@ impl Shell {
                     return RunReport::Checked { trail: Vec::new() };
                 }
                 let compact = root
-                    .span()
+                    .at()
                     .filter(|_| top.is_single_command())
-                    .map(|span| span.file);
+                    .and_then(|span| self.sources().get(span.file).cloned());
 
                 // Renew leases only when the source reaches evaluation.
                 if self.session.bindings.armed() {
@@ -306,8 +312,8 @@ impl Shell {
         req: RunRequest<'_>,
         foreground: ScopeNode,
         wall: Option<Deadline>,
-        root: Provenance,
-        compact: Option<FileId>,
+        root: Provenance<Span>,
+        compact: Option<Arc<SourceText>>,
         body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
     ) -> RunReport {
         let RunRequest {
@@ -387,7 +393,7 @@ struct IoLoan<'s> {
 }
 
 impl<'s> IoLoan<'s> {
-    fn install(shell: &'s mut Shell, next: Io, scope: Scope, base: Provenance) -> Self {
+    fn install(shell: &'s mut Shell, next: Io, scope: Scope, base: Provenance<Span>) -> Self {
         let saved = std::mem::replace(&mut shell.io, next);
         let saved_scope = std::mem::replace(&mut shell.scope, scope);
         let saved_site = Some(shell.local.audit.enter_site(base));
@@ -425,9 +431,9 @@ pub(super) fn compile_run(
     src: &str,
     origin: &crate::source::SourceOrigin,
     scope: &Scope,
-) -> Result<(Arc<crate::ir::Toplevel>, Provenance), Box<StaticDiagnostics>> {
+) -> Result<(Arc<crate::ir::Toplevel>, Provenance<Span>), Box<StaticDiagnostics>> {
     crate::process::clear();
-    let source = SourceText::from_text(origin.clone(), src);
+    let source = Arc::new(SourceText::from_text(origin.clone(), src));
     let (file, root) = shell.register_root(&source);
 
     #[cfg(debug_assertions)]
@@ -453,7 +459,6 @@ pub(super) fn compile_run(
         src.len(),
         t_tc.elapsed()
     );
-    // A refusal owns its diagnostic text; the registry keeps the root too.
     let top = Arc::new(
         outcome.map_err(|error| Box::new(StaticDiagnostics::Compile(error.reject(source))))?,
     );
@@ -468,10 +473,10 @@ fn run_framed(
     next: Io,
     last: bool,
     wall: Option<Deadline>,
-    root: Provenance,
+    root: Provenance<Span>,
     body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
 ) -> End {
-    let boundary = root.span().is_some();
+    let boundary = root.at().is_some();
     let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), root);
     let shell = &mut *guard.shell;
 

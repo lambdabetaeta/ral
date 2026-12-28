@@ -7,6 +7,7 @@ use crate::source::{Source, Span};
 use ariadne::{Color, Config, IndexType, ReportKind};
 use std::fmt::Write;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// A span and the phrase placed beside its underline; `None` is the end of
 /// the input.
@@ -27,14 +28,11 @@ pub struct Report {
     pub hint: Option<String>,
 }
 
-/// A compile failure with the text its carets point into.
-///
-/// Root and loaded module texts remain registered in the session's
-/// append-only [`SourceDb`](crate::source::SourceDb), even if checking fails.
-/// Each nested rejection retains the module text its own carets point into.
+/// A compile failure with the text its carets point into; each nested
+/// rejection has the text of its own module.
 #[derive(Debug, Clone)]
 pub struct Rejection {
-    pub source: Source,
+    pub source: Arc<Source>,
     pub reports: Vec<Report>,
     pub nested: Option<Box<Self>>,
 }
@@ -182,7 +180,7 @@ mod tests {
     #[test]
     fn an_unquoted_rejection_tells_of_the_module_that_failed() {
         let rejection = |code, nested| Rejection {
-            source: Source::from_text(SourceOrigin::named("secret"), "secret"),
+            source: Arc::new(Source::from_text(SourceOrigin::named("secret"), "secret")),
             reports: vec![Report {
                 code,
                 message: "secret".into(),

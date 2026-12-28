@@ -107,9 +107,7 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     match ral_core::shell::load::profile::apply_session_profiles(mooring, shell, &paths) {
         Ok(()) => {}
         Err(e @ (LoadError::Compile { .. } | LoadError::Run(Break::Error(_)))) => {
-            let diagnostic = e
-                .with_context("--capabilities")
-                .render(shell.sources(), shell.exit_hints());
+            let diagnostic = e.with_context("--capabilities").render(shell.exit_hints());
             return Ok(Value::from(
                 BootAnswer::CapabilitiesRefused(diagnostic).encode(),
             ));

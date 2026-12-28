@@ -143,7 +143,7 @@ fn readmit(top: &Toplevel, env: &Env, shell: &Shell) -> Settled<()> {
             site.admit(value).map_err(|mismatch| {
                 let operation = format!("${name}");
                 mismatch
-                    .refusal(&operation)
+                    .refusal(&operation, shell)
                     .locate(&operation, mismatch.witness(), shell)
             })?;
         }

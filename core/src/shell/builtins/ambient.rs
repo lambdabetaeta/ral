@@ -37,7 +37,7 @@ pub(super) fn builtin_env(
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    site.admitted("env", env(shell))
+    site.admitted("env", env(shell), shell)
 }
 
 pub(super) fn args(shell: &Shell) -> Value {

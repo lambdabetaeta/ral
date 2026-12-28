@@ -50,7 +50,7 @@ impl Shell {
             session: SessionState {
                 root,
                 anchor: scope,
-                sources: self.session.sources.fork(),
+                sources: self.session.sources.clone(),
                 exit_hints: Arc::clone(&self.session.exit_hints),
                 scratch: self.session.scratch.clone(),
                 runtime: Arc::clone(&self.session.runtime),
@@ -76,7 +76,7 @@ impl Shell {
     /// Create an aside with a fresh, owned worker registry and the parent's
     /// session scope and anchor. Dropping the aside drains its own registry.
     /// Its runs are siblings of the parent's, so run-local interrupts stay local.
-    pub fn join_session(&self) -> Self {
+    pub(crate) fn join_session(&self) -> Self {
         let root = self.session.root.clone();
         let worker_parent = WorkerParent::loose(Scope::clone(&root));
         self.child(InheritedState {
@@ -271,7 +271,7 @@ mod tests {
         let file = parent.install_script_context(&origin, "one\ntwo\nbad\n");
         let span = crate::source::Span::new(file, 8, 11);
         let line = in_worker(&parent, move |child| {
-            child.session.sources.site(span).map(|at| at.line)
+            child.sources().passage(span).map(|at| at.site().line)
         });
         assert_eq!(line, Some(3));
     }

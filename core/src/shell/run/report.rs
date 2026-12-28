@@ -1,5 +1,4 @@
-//! Project a [`RunReport`] into a protocol [`Report`], rendering diagnostics
-//! against the engine's source registry.
+//! Project a [`RunReport`] into a protocol [`Report`], rendering diagnostics.
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
@@ -47,7 +46,7 @@ impl RunReport {
                     End::Stopped(stop) => Ending::Stopped(stop),
                     End::Panic(text) => Ending::Panic(text),
                 };
-                let rendered = note + &ending.render(shell.sources(), compact, shell.exit_hints());
+                let rendered = note + &ending.render(compact.as_ref(), shell.exit_hints());
                 let ending = ending.map(identity, |error| error.fact(shell), |stop| stop.cause);
                 Report::Ran(RunResult {
                     ending,
@@ -163,7 +162,7 @@ mod tests {
         let shell = crate::test_helper::core_shell();
         let report = RunReport::Ran {
             ending,
-            compact: Some(crate::source::FileId(0)),
+            compact: Some(crate::test_helper::passage("s", "sh", 0..2).source),
             captured: None,
             trail: Vec::new(),
         };

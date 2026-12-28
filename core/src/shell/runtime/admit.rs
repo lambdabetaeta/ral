@@ -5,7 +5,7 @@
 
 use crate::error::Error;
 use crate::fact::{ActualValue, AdmissionFailure, DecodeCause, Expected, InvalidCause, ValueShape};
-use crate::shell::runtime::{Break, MapRef, Settled, Value, View};
+use crate::shell::runtime::{Break, MapRef, Settled, Shell, Value, View};
 use crate::source::Span;
 use crate::ty::{Fields, Head, Kind, Site, Tail, ValIx, ValShape, on_graph_stack};
 use std::collections::HashSet;
@@ -35,10 +35,11 @@ impl Mismatch {
         self.failure().advice()
     }
 
-    /// The portable refusal and its report-only use witness.
-    pub fn refusal(&self, operation: &str) -> Break {
+    /// The portable refusal and its report-only use witness, in a text of `shell`.
+    pub fn refusal(&self, operation: &str, shell: &Shell) -> Break {
+        let witness = self.witness.and_then(|span| shell.sources().passage(span));
         Error::invalid(operation, InvalidCause::Admission(self.failure.clone()))
-            .with_witness(self.witness)
+            .with_witness(witness)
             .into()
     }
 }
@@ -90,9 +91,9 @@ impl Site {
     ///
     /// # Errors
     /// As [`Self::admit`], as [`Mismatch::refusal`] words it.
-    pub fn admitted(&self, operation: &str, value: Value) -> Settled<Value> {
+    pub fn admitted(&self, operation: &str, value: Value, shell: &Shell) -> Settled<Value> {
         self.admit(&value)
-            .map_err(|mismatch| mismatch.refusal(operation))?;
+            .map_err(|mismatch| mismatch.refusal(operation, shell))?;
         Ok(value)
     }
 }

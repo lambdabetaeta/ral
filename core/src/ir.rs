@@ -8,7 +8,7 @@
 use crate::data::{Finite, Str};
 use crate::fact::DecodeFailure;
 use crate::path::Abbrev;
-use crate::source::{SourceOrigin, Span, Spanned};
+use crate::source::{Source, SourceOrigin, Span, Spanned};
 use crate::syntax::{
     BinaryOp, Name, Pattern, Redirects, StderrTarget, StdinSource, has_stack, on_term_stack,
 };
@@ -97,6 +97,9 @@ impl Mentions for Fields {
 pub struct Node<S> {
     shape: S,
     occ: OnceLock<Occ>,
+    /// The text that a block, a group or a module was written in, which lives
+    /// as long as it does.
+    source: OnceLock<Arc<Source>>,
 }
 
 impl<S> Node<S> {
@@ -106,6 +109,11 @@ impl<S> Node<S> {
 
     pub fn shape(&self) -> &S {
         &self.shape
+    }
+
+    /// Hold `source`, the text that this was written in; false if it does already.
+    pub(crate) fn hold(&self, source: &Arc<Source>) -> bool {
+        self.source.set(Arc::clone(source)).is_ok()
     }
 
     pub(crate) fn occ(&self) -> &Occ
@@ -122,12 +130,13 @@ impl<S: PartialEq> PartialEq for Node<S> {
     }
 }
 
-/// Occurrences start uncached, including after decoding.
+/// Occurrences start uncached and the text unheld, including after decoding.
 impl<S> From<S> for Node<S> {
     fn from(shape: S) -> Self {
         Self {
             shape,
             occ: OnceLock::new(),
+            source: OnceLock::new(),
         }
     }
 }
@@ -295,7 +304,7 @@ pub struct Toplevel {
 /// A checked module and where it was read from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Module {
-    pub top: Toplevel,
+    pub top: Node<Toplevel>,
     pub origin: SourceOrigin,
 }
 
@@ -371,6 +380,15 @@ impl CompKind {
 }
 
 impl Toplevel {
+    /// `self`, each of its blocks holding `source`, the text it was written in.
+    pub(crate) fn holding(self, source: &Arc<Source>) -> Self {
+        let Ok(()) = Part::Unit(&self).each(&mut |_way, part| {
+            part.hold(source);
+            Ok::<_, Infallible>(())
+        });
+        self
+    }
+
     /// True for exactly one `Run(Exec(..))` phrase, regardless of runtime dispatch.
     pub(crate) fn is_single_command(&self) -> bool {
         let [phrase] = self.phrases.as_slice() else {
@@ -902,7 +920,7 @@ impl<'a> Part<'a> {
             CompKind::Abbrev(_) => Ok(()),
             CompKind::Use(module) => {
                 let Module { top, origin: _ } = &**module;
-                see(&at.field("top"), Self::Unit(top))
+                see(&at.field("top"), Self::Unit(top.shape()))
             }
         }
     }
@@ -983,6 +1001,25 @@ impl<'a> Part<'a> {
                 Self::Val(value),
             ),
             Some(StderrTarget::Stdout) | None => Ok(()),
+        }
+    }
+
+    fn hold(self, source: &Arc<Source>) {
+        let new = match self {
+            Self::Thunk(node) => node.hold(source),
+            // Met once from each of its members.
+            Self::Group(node) => node.hold(source),
+            // A linked module's blocks hold its own.
+            Self::Unit(_) => false,
+            _ => true,
+        };
+        if new {
+            on_term_stack(|| {
+                let Ok(()) = self.each(&mut |_way, part| {
+                    part.hold(source);
+                    Ok::<_, Infallible>(())
+                });
+            });
         }
     }
 

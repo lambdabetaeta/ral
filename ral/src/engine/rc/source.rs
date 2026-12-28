@@ -61,7 +61,7 @@ pub(in crate::engine) fn or_default<T: Default>(
         Err(Stop::Exit(code)) => return Err(Break::Escape(Escape::Exit(code))),
         Err(Stop::Failed(msg)) => terminal::cmd_error("ral", &msg),
         Err(Stop::Refused(e)) => {
-            err!("{}", e.render(shell.sources(), shell.exit_hints()));
+            err!("{}", e.render(shell.exit_hints()));
             let why = match *e {
                 LoadError::Compile { .. } => "skipped, since it does not compile",
                 LoadError::Run(_) => "sourcing stopped at the error above",

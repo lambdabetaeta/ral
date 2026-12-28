@@ -76,16 +76,15 @@ pub(crate) fn eval(transport: &IdentityTransport, src: &str) -> Report {
 
 /// A host's error, with all that must not leave its process.
 pub(crate) fn host_error(reason: crate::fact::Reason) -> Error {
-    use crate::source::{FileId, Span};
-    let span = Span::new(FileId::DUMMY, 0, 1);
+    let at = crate::test_helper::passage("host", "x", 0..1);
     let mut error = Error::new(reason)
         .with_context("inner")
         .with_context("outer")
         .with_hints(["first", "second", "first", ""])
-        .with_witness(Some(span))
+        .with_witness(Some(at.clone()))
         .abandoning_tail()
         .discarded(17);
-    error.provenance = Some(crate::error::Provenance::live("host", span));
+    error.provenance = Some(crate::error::Provenance::live("host", at));
     error
 }
 

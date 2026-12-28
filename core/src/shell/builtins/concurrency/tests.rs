@@ -350,7 +350,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
         child.poll()?;
         unreachable!("the poll reports the stop")
     };
-    let source = |name| Source::from_text(SourceOrigin::named(name), "spawn");
+    let source = |name| Arc::new(Source::from_text(SourceOrigin::named(name), "spawn"));
     for (body, status, hints) in [(torn, 125, &["a site's hint"][..]), (timed_out, 124, &[])] {
         let (sink, m) = Deferred::default().mooring();
         let mut shell = core_shell();
@@ -376,7 +376,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
         );
 
         let awaited = error(await_handle(&handle, "await", &mut shell).unwrap_err());
-        assert_eq!(awaited.provenance, Some(birthplace));
+        assert_eq!(awaited.provenance, Some(birthplace.held(shell.sources())));
         assert_eq!(
             awaited.hints().iter().map(|h| &**h).collect::<Vec<_>>(),
             hints
@@ -388,15 +388,14 @@ fn a_workers_failure_is_one_record_to_every_observer() {
 /// The parent never held the worker's own file, and may since have filled its
 /// id with another.
 #[test]
-fn a_workers_failure_in_its_own_file_is_resolved_before_it_leaves() {
+fn a_workers_failure_brings_the_text_of_its_own_file() {
     use crate::source::Span;
     let mut shell = core_shell();
     let handle = spawn_with(&Mooring::adrift(), &mut shell, |_, child| {
         let file =
             child.install_script_context(&SourceOrigin::named("mod.ral"), "let x = 1\nfail\n");
-        let mut error = Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom"));
-        error.provenance = Some(Provenance::live("fail", Span::new(file, 10, 10)));
-        Err(error.into())
+        let error = Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom"));
+        Err(Break::from(error).locate("fail", Some(Span::new(file, 10, 10)), child))
     });
     wait_ended(&handle);
     shell.install_script_context(&SourceOrigin::named("later"), "unrelated\n");

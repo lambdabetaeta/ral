@@ -97,6 +97,32 @@ fn child_under(
     child
 }
 
+/// A child gets the texts of the blocks it gets, and keeps them.
+#[test]
+fn a_childs_inherited_block_still_shows_where_it_failed() {
+    let mut parent = Shell::fresh(runtime().into(), process_cwd(), false);
+    for n in 0..5 {
+        run(&mut parent, format!("let n{n} = $[{n} + 1]"));
+    }
+    run(&mut parent, "let f = { fail [status: 1, message: 'boom'] }");
+    let sent = parent.marshal(&SpawnGrant::Inherit).0;
+    let sent = String::from_utf8_lossy(&sent);
+    assert!(!sent.contains("let n0") && sent.contains("let f"));
+    let mut child = child_under(&parent, &SpawnGrant::Inherit, unexpected_profile);
+    run(&mut child, "return 1");
+    let origin = SourceOrigin::named("<child>");
+    let crate::shell::run::RunReport::Ran { ending, .. } =
+        child.run(crate::protocol::Run::captured("!$f", origin))
+    else {
+        panic!("the call must run")
+    };
+    let report = crate::io::ansi::strip(&ending.render(None, child.exit_hints()));
+    assert!(
+        report.contains("here") && report.contains("let f ="),
+        "{report}"
+    );
+}
+
 fn cwd_grant() -> SpawnGrant {
     SpawnGrant::Restrict(Box::new(Grant {
         allow: Side {
@@ -134,7 +160,8 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert_eq!(session.stack_limit, 12_345);
     assert_eq!(session.child_limits, sent.child_limits);
     assert_eq!(session.workers.retention(), Some(5));
-    assert_eq!(session.sources, sent.sources);
+    let image = |db| serde_json::to_value(db).unwrap();
+    assert_eq!(image(&session.sources), image(&sent.sources));
     assert!(session.exit_hints.lookup("false", 1).is_some());
     assert_eq!(child.scratch(), Some(SCRATCH));
     assert_eq!(child.dynamic_env.args, ["first", ""]);

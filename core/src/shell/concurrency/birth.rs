@@ -110,7 +110,7 @@ where
                 )
             });
             let end = end.flush_streams(&child.io, &child.scope);
-            let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
+            let end = convert_own_stop(end, &child.session.root);
             let done = end.done(child);
             let receipt =
                 receipt.map(|(started, title, surface)| (started, title, done.clone(), surface));

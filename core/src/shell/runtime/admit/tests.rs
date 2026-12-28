@@ -1,6 +1,6 @@
 use super::*;
 use crate::shell::runtime::{Env, block_over};
-use crate::source::FileId;
+use crate::source::{FileId, SourceOrigin};
 use crate::test_helper::deep::{DEPTH, on_a_small_stack};
 use crate::ty::{Label, Ty, closed_record, closed_variant};
 use crate::typecheck::{RowId, TyId, Unifier};
@@ -238,7 +238,9 @@ fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
 #[test]
 fn the_witness_is_the_use_that_fixed_the_structure() {
     let mut u = Unifier::new();
-    let [outer, inner] = [3, 9].map(|at| Some(Span::new(FileId::DUMMY, at, at + 1)));
+    let mut shell = crate::test_helper::core_shell();
+    let file = shell.install_script_context(&SourceOrigin::named("uses"), "0123456789");
+    let [outer, inner] = [3, 9].map(|at| Some(Span::new(file, at, at + 1)));
     u.at = inner;
     let (cited, int) = (u.fresh_kinded(Kind::Number), u.int());
     u.at = outer;
@@ -259,11 +261,10 @@ fn the_witness_is_the_use_that_fixed_the_structure() {
         );
         let mismatch = within(Value::string("x"));
         assert_eq!(mismatch.witness(), witness, "{tag}");
-        let Break::Error(error) = mismatch.refusal("from-json") else {
+        let Break::Error(error) = mismatch.refusal("from-json", &shell) else {
             panic!("a refusal is an error")
         };
-        let cited = error.witness().and_then(crate::error::Place::span);
-        assert_eq!(cited, witness, "{tag}");
+        assert_eq!(error.witness().map(|at| at.span), witness, "{tag}");
     }
 }
 

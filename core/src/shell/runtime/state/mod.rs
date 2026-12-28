@@ -65,8 +65,7 @@ pub struct SessionState {
     /// The scope a run entered through [`Shell::run`](crate::Shell::run) nests
     /// its foreground frame under.
     pub(crate) anchor: Scope,
-    /// Append-only source registry. Spans retain their source across nested
-    /// runs and remain resolvable after the run returns.
+    /// The texts that spans name, swept as a run ends.
     pub(crate) sources: SourceDb,
     pub(crate) exit_hints: Arc<crate::shell::runtime::ExitHints>,
     /// The host-provided base for grant `scratch` paths, inherited by children
@@ -198,9 +197,14 @@ impl Shell {
         self.session.sources.get(span.file).is_some()
     }
 
-    /// Return the current dispatch site, resolved against the session's sources.
+    /// The innermost visible frame, holding its text.
+    pub(crate) fn frame(&self) -> Provenance {
+        self.local.audit.call_site().held(&self.session.sources)
+    }
+
+    /// Return the current dispatch site.
     pub fn call_site(&self) -> CallSite {
-        self.local.audit.call_site().site(&self.session.sources)
+        self.frame().site()
     }
 
     /// Ask the host synchronously, using the current scope.
@@ -228,13 +232,13 @@ impl Shell {
     ) -> FileId {
         self.session
             .sources
-            .register(Source::from_text(origin.clone(), text))
+            .register(Arc::new(Source::from_text(origin.clone(), text)))
     }
 
     /// Register a top-level run's script, returning its file and the base
     /// register spanning it, for `run_framed` to install.
-    pub(crate) fn register_root(&mut self, source: &Source) -> (FileId, Provenance) {
-        let file = self.session.sources.register(source.clone());
+    pub(crate) fn register_root(&mut self, source: &Arc<Source>) -> (FileId, Provenance<Span>) {
+        let file = self.session.sources.register(Arc::clone(source));
         let len = u32::try_from(source.as_str().len()).unwrap_or(u32::MAX);
         let base = Provenance::live(source.origin().to_string(), Span::new(file, 0, len));
         (file, base)
