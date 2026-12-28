@@ -42,6 +42,18 @@ efe0b08df805fb567cc4023359ef8e94c773837e, licensed under the MIT License.
 The licence text is installed beside it as licenses/LICENSE-OPENVMM, and the
 notices of the third-party code it contains as licenses/THIRDPARTY-OPENVMM.
 
+Website fonts
+
+The website serves these fonts, each under the SIL Open Font License 1.1 and not
+under the licences of this workspace. The licence texts are in website/fonts,
+and are published with the fonts.
+
+- GFS Neohellenic, Copyright (c) 2007 Greek Font Society, with Reserved Font
+  Name 'GFS Neohellenic': compressed to WOFF2, not otherwise changed
+  (website/fonts/OFL-GFS-Neohellenic.txt).
+- Iosevka Fixed SS08, Copyright (c) 2015-2026 Renzhi Li: subset, with one added
+  character mapping (website/fonts/OFL-Iosevka.txt).
+
 Third-party crates
 
 Every binary ships with a THIRDPARTY-* file generated from its dependency
