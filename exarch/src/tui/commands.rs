@@ -18,7 +18,7 @@ use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::launcher::NO_MODEL;
 use crate::product::EXARCH_PRODUCT;
 use crate::provider::ProviderSource;
-use crate::provider::allowance::{Allowance, Consumption, Readings, Scope};
+use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::record::Memory;
 use crate::window::{ContextRead, ContextRewrite};
 use jiff::Timestamp;
@@ -420,15 +420,15 @@ pub(super) fn cmd_focus(app: &mut App, arg: &str) {
 /// Fetch allowances in the background and show one card, including per-account errors.
 fn cmd_limits(app: &mut App, provider_source: &ProviderSource) {
     let id = app.tabs.focused();
-    match provider_source.survey_allowances() {
+    match provider_source.stores().cloned() {
         None => app.push_error(
             id,
             "this session replays a scripted provider and surveys no accounts",
         ),
-        Some(survey) => {
+        Some(stores) => {
             let jobs = app.jobs.clone();
             std::thread::spawn(move || {
-                let card = limits_card(&survey());
+                let card = limits_card(&stores.survey_allowances());
                 let _ = jobs.send(Box::new(move |app, _| {
                     if !app.tabs.lingering(id) {
                         app.push_chrome(id, Chrome::Framed(card));
@@ -443,7 +443,7 @@ fn cmd_limits(app: &mut App, provider_source: &ProviderSource) {
 ///
 /// Unmetered accounts draw no section; when every account is one, the card
 /// names them in a sentence rather than reading as a claim of no limit.
-fn limits_card(readings: &Readings) -> Card {
+fn limits_card(readings: &[(String, Result<Vec<Allowance>, String>)]) -> Card {
     let now = Timestamp::now();
     if readings
         .iter()

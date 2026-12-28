@@ -1,5 +1,5 @@
 ---
-verified_at_commit: faf3e1f9f
+verified_at_commit: 5f6cba842
 verified_at_date: 2026-12-28
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, AgentDirectory::act, Window, Hub]
 ---
@@ -41,7 +41,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 
 ## The log and its lock
 
-- The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief and model), the last action number of each window, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
+- The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief and model), the last action number of each window, what was spent, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
 - One lock holds the log, the live state of every living agent, and the volatile marks: cut roots, attachments, the certified cursor and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context (an opening's turn among them: it is the next), writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses. The builders hold the policy and `apply` only the laws the folds and readers rely on, so an older line stays readable after a choice changes ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
 - A window's action is judged under the same lock (`AgentDirectory::act`). A number at or below the window's last is dropped. An action that cannot be done (the agent has ended, the job to stop is over, or nothing is queued to take back) is refused and writes nothing. Otherwise one line bears `Asked` and the effect of the action, written before the lock is let go and certified by the caller, so a stop waits for no sync.
@@ -51,8 +51,8 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 
 ## Publication and certification
 
-- The append gives `Live` its slices, their usage and the new cursors in one change, without waiting for a reader; so does each advance of the certified cursor ([[invariants/a-commit-is-published-under-its-append|commit publication]]).
-- Attachment checks health, scope, cuts and that the birth line is certified, and tells `Live` of the birth. Transients require attachment; a death and a silent shell go to `Live` directly. A death is one change: its cause, why the agent could not record, if so, and what went wrong. Nothing is heard of the agent after it. `AgentDirectory::{reach, usage}`, the hub and headless read it.
+- The append gives `Live` its slices and the new cursors in one change, without waiting for a reader; so does each advance of the certified cursor ([[invariants/a-commit-is-published-under-its-append|commit publication]]).
+- Attachment checks health, scope, cuts and that the birth line is certified, and tells `Live` of the birth. Transients require attachment; a death and a silent shell go to `Live` directly. A death is one change: its cause, why the agent could not record, if so, and what went wrong. Nothing is heard of the agent after it. `AgentDirectory::reach`, the hub and headless read it. What was spent is folded from the lines, by the same `Ledger` in the run, a window and a resume.
 - The written cursor is provisional. `Run::certify(line)` returns at once for a covered line, even after the run has failed. Otherwise one sync at a time samples the written cursor, flushes outside the lock and advances the certified cursor to that sample, never to a racing append. Appends proceed during a sync; a failed or panicked sync latches the failure and wakes every waiter. Asking for a line not yet written is an error that latches nothing.
 - Certify before each model attempt or shell dispatch and before returning a durable acknowledgement. An owner about to park certifies its own last line, not a streaming sibling's.
 - Whoever is about to release a line has it certified first: headless its reply, the agent that switched its model choice before saving it (never over a later line's, `LaunchConfig::saved_model`), a window a copy or an export, the desktop a settled job's end. A failure is reported and nothing is released. Drawing may show provisional lines. A window does not wait: it asks, holds the copy, and does it when it hears that the line is certified.

@@ -6,8 +6,8 @@
 //! (presentation), and [`Forensic`] (evidence and diagnostics; it folds nothing). Nothing
 //! outside this module tree reads physical lines.
 //!
-//! [`Transient`] is the disjoint, unrecorded half of the channel: deltas, the
-//! provisional open thinking line, and chrome that dies with the process.
+//! [`Transient`] is what no line says: it goes into [`crate::bus::Live`], and dies
+//! with the process.
 #![deny(unused_results)]
 #![deny(clippy::let_underscore_must_use)]
 #![deny(clippy::wildcard_enum_match_arm)]

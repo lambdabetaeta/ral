@@ -627,7 +627,7 @@ impl PendingLaunch<'_> {
                 starter: (input, output),
             } => {
                 let product = self.process.product;
-                let begun = host(&living).directory().reach().written.commit;
+                let begun = host(&living).directory().live().begun().commit;
                 // It ends with its starter unless something is said after this line; `None` stays.
                 let unsaid_since = match self.mode {
                     Frontend::Served {

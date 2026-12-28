@@ -11,7 +11,7 @@ use super::scripted::Script;
 
 use ral_core::sync::LockExt;
 
-use super::allowance::{self, Readings};
+use super::allowance::{self, Allowance};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, built_in_services, scripted_service};
 use super::models::{ListedModel, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
@@ -52,6 +52,19 @@ impl ProviderStores {
             store: Arc::new(Mutex::new(store)),
             catalog: Arc::new(catalog),
         }
+    }
+
+    /// As [`allowance::survey`], of the available accounts. It blocks.
+    pub fn survey_allowances(&self) -> Vec<(String, Result<Vec<Allowance>, String>)> {
+        let accounts = self.store.lock_ignore_poison().available();
+        allowance::survey(&accounts, |account, credential| {
+            allowance::read(
+                &self.engine,
+                account.service.meter,
+                credential,
+                &unrecorded(),
+            )
+        })
     }
 
     /// Stores over `store` that keep nothing on disk and fetch no prices.
@@ -388,20 +401,6 @@ impl ProviderSource {
             Self::Live(stores) => Some(stores),
             Self::Scripted(_) => None,
         }
-    }
-
-    /// The survey of the available accounts' allowances, to run off the UI thread. `None` for a scripted source.
-    pub fn survey_allowances(&self) -> Option<impl FnOnce() -> Readings + Send + use<>> {
-        let Self::Live(stores) = self else {
-            return None;
-        };
-        let accounts = stores.store.lock_ignore_poison().available();
-        let engine = Arc::clone(&stores.engine);
-        Some(move || {
-            allowance::survey(&accounts, |account, credential| {
-                allowance::read(&engine, account.service.meter, credential, &unrecorded())
-            })
-        })
     }
 }
 

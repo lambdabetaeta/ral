@@ -1,17 +1,44 @@
 use super::*;
 use crate::agent::testkit;
-use crate::bus::{Run, run_commits};
+use crate::bus::Run;
 use crate::failure::RecordingFailure;
 use crate::provider::ModelSelection;
 use crate::record::context::Context;
 use crate::record::{
-    Birth, BirthKind, Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript, RECORD,
+    Birth, BirthKind, Cause, Cursor, Decision, Draft, Forensic, Ledger, LocalControl,
+    LocalTranscript, RECORD,
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
+use std::io::Read as _;
 use std::sync::mpsc;
 
 const ROOT: AgentId = AgentId::new(0);
+
+/// Every commit of `emit`.
+pub(crate) fn commits(emit: &Emitter) -> Vec<Commit> {
+    commits_after(emit, None)
+}
+
+/// The commits of `emit` past `after`.
+pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
+    let mut commits = run_commits(emit.run(), after);
+    commits.retain(|commit| commit.agent() == emit.id());
+    commits
+}
+
+/// The commits of every agent of `run` past `after`.
+pub(crate) fn run_commits(run: &Run, after: Option<Cursor>) -> Vec<Commit> {
+    let after = after.map_or(0, |cursor| cursor.commit);
+    let mut log = Vec::new();
+    run.record().unwrap().read_to_end(&mut log).unwrap();
+    let mut ledger = Ledger::new();
+    log.split_inclusive(|&byte| byte == b'\n')
+        .filter(|line| line.ends_with(b"\n"))
+        .flat_map(|line| ledger.read(line, |_, _| {}).unwrap())
+        .filter(|commit| commit.number() > after)
+        .collect()
+}
 
 fn head(name: &str) -> Started {
     Started {

@@ -294,7 +294,7 @@ Six layers, each with a different relationship to staleness:
 ### exarch
 
 - [[invariants/a-broken-answer-runs-nothing|a-broken-answer-runs-nothing]] — No call of an answer that broke off is run, and an exchange asks the model to go on at most three times in a row without a call having run.
-- [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append with attached participants publishes their slices as one event under the run lock, in record order.
+- [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append gives `Live` its slices and the new cursors in one change, under the run lock.
 - [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message of the model projection is one every supported provider accepts, repaired as it is committed or filled as it is sent.
 - [[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]] — In mid-conversation a system message holds only what exarch itself says; whatever another agent, a worker, a guest or a model said is a user message.
 - [[invariants/only-a-final-tear-permits-tail-repair|only-a-final-tear-permits-tail-repair]] — Only an unterminated final fragment or a final syntax or sum failure after a valid start line is cut from the record.

@@ -580,8 +580,8 @@ impl Live {
             }
         }
         assert_eq!(
-            format!("{:?}", tree.usage),
-            format!("{:?}", self.run.live().look(|state| state.usage)),
+            format!("{:?}", tree.replay.usage()),
+            format!("{:?}", self.run.usage()),
             "usage after line {}",
             self.lines
         );

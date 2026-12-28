@@ -6,8 +6,6 @@ use super::messages::{
     Greeting, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send, shape_of,
 };
 use super::socket::{Socket, SocketStream, UnixListener};
-#[cfg(test)]
-use super::{Dial, Ends};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
 use crate::agent_directory::{
@@ -22,8 +20,6 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::panic::resume_unwind;
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -116,34 +112,6 @@ impl Hub {
             provider_source,
             run_info,
             state: Mutex::new(state),
-        })
-    }
-
-    /// Serve every stream dialled while `body` runs, which must drop its windows
-    /// before it returns, and end at the last root's death or at `body`'s return.
-    #[cfg(test)]
-    pub(crate) fn host<T>(self: &Arc<Self>, body: impl FnOnce(&Dial<'_>) -> T) -> T {
-        let left = AtomicBool::new(false);
-        thread::scope(|scope| {
-            let _ender = scope.spawn(|| {
-                self.directory.live().wait(None, |live| {
-                    (live.agents.ended() || left.load(Ordering::SeqCst)).then_some(())
-                });
-                let _ = self.ended(self.certify_last(), Vec::new());
-            });
-            let _leave = Finally(|| {
-                left.store(true, Ordering::SeqCst);
-                self.directory.live().wake();
-            });
-            body(&|| -> io::Result<Ends> {
-                let (from_window, to_run) = io::pipe()?;
-                let (from_run, to_window) = io::pipe()?;
-                // A window learns of a failure here by the end of its stream.
-                let _window = thread::Builder::new().spawn_scoped(scope, move || {
-                    drop(self.serve(from_window, to_window, true));
-                })?;
-                Ok((Box::new(from_run), Box::new(to_run)))
-            })
         })
     }
 
@@ -513,6 +481,37 @@ mod tests {
     use crate::provider::accounts::find;
     use crate::record::{Transient, Voice};
     use crate::window::window_log::tests::WAIT;
+    use crate::window::{Dial, Ends};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    impl Hub {
+        /// Serve every stream dialled while `body` runs, which must drop its windows
+        /// before it returns, and end at the last root's death or at `body`'s return.
+        pub(crate) fn host<T>(self: &Arc<Self>, body: impl FnOnce(&Dial<'_>) -> T) -> T {
+            let left = AtomicBool::new(false);
+            thread::scope(|scope| {
+                let _ender = scope.spawn(|| {
+                    self.directory.live().wait(None, |live| {
+                        (live.agents.ended() || left.load(Ordering::SeqCst)).then_some(())
+                    });
+                    let _ = self.ended(self.certify_last(), Vec::new());
+                });
+                let _leave = Finally(|| {
+                    left.store(true, Ordering::SeqCst);
+                    self.directory.live().wake();
+                });
+                body(&|| -> io::Result<Ends> {
+                    let (from_window, to_run) = io::pipe()?;
+                    let (from_run, to_window) = io::pipe()?;
+                    // A window learns of a failure here by the end of its stream.
+                    let _window = thread::Builder::new().spawn_scoped(scope, move || {
+                        drop(self.serve(from_window, to_window, true));
+                    })?;
+                    Ok((Box::new(from_run), Box::new(to_run)))
+                })
+            })
+        }
+    }
 
     fn unread() -> Reread {
         Arc::new(|_| StoreErrors::new())

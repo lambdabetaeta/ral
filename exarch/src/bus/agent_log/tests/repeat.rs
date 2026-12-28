@@ -240,7 +240,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
 
     let tree = scanned(&dir);
     assert_eq!(
-        (tree.usage.input, tree.usage.output),
+        (tree.replay.usage().input, tree.replay.usage().output),
         (usage.input, usage.output)
     );
     assert_eq!(tree.replay.head(child_id).last_activity, activity);

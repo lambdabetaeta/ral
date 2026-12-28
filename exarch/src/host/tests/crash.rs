@@ -380,8 +380,8 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
         let recovered = scan(&run);
         assert_eq!(facts(&recovered), expected_facts, "{point:?}");
         assert_eq!(
-            serde_json::to_value(recovered.usage).unwrap(),
-            serde_json::to_value(expected.usage).unwrap(),
+            serde_json::to_value(recovered.replay.usage()).unwrap(),
+            serde_json::to_value(expected.replay.usage()).unwrap(),
             "{point:?}"
         );
         assert_eq!(

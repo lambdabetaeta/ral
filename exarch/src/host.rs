@@ -228,7 +228,6 @@ impl Launch {
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
         let (stop, sandbox, brief) = (cfg.stop.clone(), cfg.sandbox.clone(), brief(&cfg));
-        let usage = tree.usage;
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
@@ -244,9 +243,7 @@ impl Launch {
             .commit()
             .map_err(|error| unwritten(error, before))?;
         crate::crash::hit(crate::crash::Point::ResumeSynced);
-        let launch = Self::assemble(prepared, recovered, seeds);
-        launch.assembled.fleet().log.live().add_usage(usage);
-        Ok(launch)
+        Ok(Self::assemble(prepared, recovered, seeds))
     }
 
     /// Start a run over the written log, and assemble its owners.

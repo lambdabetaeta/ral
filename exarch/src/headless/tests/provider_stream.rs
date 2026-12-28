@@ -293,7 +293,8 @@ pub(super) fn run_json(host: &Host, seed: PostId) -> Value {
 fn replay_usage(run: &OwnDir) -> Usage {
     recover::scan(run.open(record::RECORD).unwrap(), run)
         .unwrap()
-        .usage
+        .replay
+        .usage()
 }
 
 fn assert_usage_eq(left: Usage, right: Usage) {

@@ -11,7 +11,8 @@ use super::name::NameEntry;
 use crate::app::now_unix_ms;
 use crate::failure::{RecordingFailure, RecordingStage};
 #[cfg(test)]
-use crate::provider::{ModelSelection, Usage};
+use crate::provider::ModelSelection;
+use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
@@ -365,7 +366,7 @@ impl Guard<'_> {
         });
         let said = RunUpdate {
             line,
-            usage: self.run.live.look(|state| state.usage),
+            usage: self.log.usage(),
             agents: agents.collect(),
         };
         self.said.get_or_insert_default().push(said);
@@ -668,6 +669,11 @@ impl Run {
         let guard = self.lock()?;
         self.health()?;
         Ok(guard.log.written())
+    }
+
+    /// What its lines say was spent, also once the run has failed.
+    pub(crate) fn usage(&self) -> Usage {
+        self.state.lock_ignore_poison().log.usage()
     }
 
     /// Each retained helper, with its parent.

@@ -18,7 +18,6 @@ struct WindowAgent {
 pub struct WindowLog {
     ledger: Ledger,
     heads: BTreeMap<AgentId, WindowAgent>,
-    usage: Usage,
 }
 
 impl WindowLog {
@@ -26,7 +25,6 @@ impl WindowLog {
         Self {
             ledger: Ledger::new(),
             heads: BTreeMap::new(),
-            usage: Usage::default(),
         }
     }
 
@@ -47,7 +45,6 @@ impl WindowLog {
     }
 
     fn note(&mut self, commit: &Commit) {
-        self.usage += commit.usage();
         let (agent, at) = (commit.agent(), commit.at_unix_ms());
         let has = |wanted: fn(&Record) -> bool| {
             commit.records().iter().any(|record| wanted(record.value()))
@@ -172,7 +169,7 @@ impl WindowLog {
     }
 
     pub(crate) fn usage(&self) -> Usage {
-        self.usage
+        self.ledger.usage()
     }
 }
 

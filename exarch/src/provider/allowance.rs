@@ -210,17 +210,15 @@ pub(crate) fn read(
     }
 }
 
-/// Each account's label, with its allowances or why they could not be read.
-pub type Readings = Vec<(String, Result<Vec<Allowance>, String>)>;
-
 /// Run `read` on each of `accounts` concurrently, and block until all have
-/// reported. The readings are in the accounts' order.
+/// reported: in the accounts' order, each one's label with its allowances or why
+/// they could not be read.
 ///
 /// No cache: a TTL would hand `/limits` a stale number just when it is doubted.
 pub fn survey(
     accounts: &[Account],
     read: impl Fn(&Account, &Credential) -> Result<Vec<Allowance>, String> + Sync,
-) -> Readings {
+) -> Vec<(String, Result<Vec<Allowance>, String>)> {
     let fetch = |account: &Account| {
         let credential = account.credential().ok_or("no resolved credential")?;
         let reading = read(account, &credential)?;

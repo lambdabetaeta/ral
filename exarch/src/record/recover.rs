@@ -17,7 +17,6 @@ use super::{
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
-use crate::provider::Usage;
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -29,7 +28,6 @@ use std::time::Duration;
 pub(crate) struct ValidatedTree {
     pub(crate) file: File,
     pub(crate) measured_len: u64,
-    pub(crate) usage: Usage,
     pub(crate) replay: Replay,
 }
 
@@ -37,7 +35,6 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     let path = run_dir.path().join(RECORD);
     let measured_len = file.metadata()?.len();
     let mut replay = Replay::new(run_dir.clone());
-    let mut usage = Usage::default();
     for line in read_lines(&mut file, &path, replay.written(), measured_len)? {
         let line = match line {
             Ok(line) => line,
@@ -50,9 +47,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
             }
             Err(error) => return Err(error.into()),
         };
-        for commit in replay.accept(&line).map_err(invalid)? {
-            usage += commit.usage();
-        }
+        let _ = replay.accept(&line).map_err(invalid)?;
     }
     if replay.written().commit == 0 {
         return Err(invalid(format!(
@@ -63,7 +58,6 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     Ok(ValidatedTree {
         file,
         measured_len,
-        usage,
         replay,
     })
 }

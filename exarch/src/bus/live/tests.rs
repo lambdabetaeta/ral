@@ -63,15 +63,6 @@ fn every_write_wakes_a_waiter() {
         |live| live.advance(&[], reach),
     );
     wakes(
-        |state| state.usage.input == 1,
-        |live| {
-            live.add_usage(Usage {
-                input: 1,
-                ..Usage::default()
-            });
-        },
-    );
-    wakes(
         |state| !state.troubles.is_empty(),
         |live| live.trouble("t".into()),
     );
@@ -175,33 +166,4 @@ fn a_reader_that_does_not_read_holds_up_nobody() {
     assert_eq!(update.answer.add.len(), 1000);
     live.trouble("done".into());
     assert_eq!(waiter.join().unwrap(), Some(()));
-}
-
-#[test]
-fn usage_accumulates_and_says_what_was_not_told() {
-    let live = Live::new(Cursor::start());
-    let paid = Usage {
-        input: 100,
-        output: 20,
-        cache_creation: Some(3),
-        cache_read: Some(7),
-        dollars: 0.0364,
-        ..Usage::default()
-    };
-    let subscription = Usage {
-        input: 50,
-        output: 10,
-        unmetered: true,
-        ..Usage::default()
-    };
-    live.add_usage(paid);
-    live.add_usage(subscription);
-    live.add_usage(Usage::unreported(false));
-    let total = live.look(|state| state.usage);
-    assert_eq!(total.input, 150);
-    assert_eq!(total.output, 30);
-    assert_eq!(total.cache_creation, Some(3));
-    assert_eq!(total.cache_read, Some(7));
-    assert_eq!(total.unreported, 1);
-    assert_eq!(total.parts().cost, "$0.0364 + subscription (usage unknown)");
 }

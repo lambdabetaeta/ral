@@ -2,7 +2,6 @@
 //! history: a reader that falls behind sees only the latest.
 
 use crate::app::now_unix_ms;
-use crate::provider::Usage;
 use crate::record::{AgentId, AgentState, Cause, Commit, Cursor, Transient};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use serde::{Deserialize, Serialize};
@@ -28,7 +27,6 @@ pub(crate) struct Live {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) reach: LogCursors,
-    pub(crate) usage: Usage,
     pub(crate) agents: LiveStates,
     pub(crate) troubles: Vec<String>,
 }
@@ -73,15 +71,10 @@ impl Live {
     pub(super) fn advance(&self, commits: &[Commit], reach: LogCursors) {
         self.change(|state| {
             for commit in commits {
-                state.usage += commit.usage();
                 state.agents.record(commit);
             }
             state.reach = reach;
         });
-    }
-
-    pub(crate) fn add_usage(&self, usage: Usage) {
-        self.change(|state| state.usage += usage);
     }
 
     pub(crate) fn trouble(&self, why: String) {

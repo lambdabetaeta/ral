@@ -13,8 +13,6 @@ use crate::record::{
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
-use std::fs::File;
-use std::io::BufReader;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -85,30 +83,11 @@ fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
     }
 }
 
-/// Every commit of `log` up to `reach`.
-fn logged(log: File, reach: Cursor) -> Vec<Commit> {
-    let mut ledger = record::Ledger::new();
-    let mut log = BufReader::new(log);
-    let (mut line, mut commits) = (Vec::new(), Vec::new());
-    while ledger.written() < reach {
-        line.clear();
-        log.read_until(b'\n', &mut line).unwrap();
-        commits.extend(ledger.read(&line, |_, _| {}).unwrap());
-    }
-    commits
-}
-
 /// The run's commits, once they and its agents' states are as `done` wants.
 fn until_run(host: &Host, mut done: impl FnMut(&[Commit], &[LiveUpdate]) -> bool) -> Vec<Commit> {
-    let directory = host.directory();
-    directory
-        .live()
-        .wait(Some(Instant::now() + WAIT), |state| {
-            let commits = logged(directory.record().unwrap(), state.reach.written);
-            let now = state.agents.changed(&mut SentStates::default());
-            done(&commits, &now).then_some(commits)
-        })
-        .expect("the run must get there before the deadline")
+    testkit::until_lines(&host.fleet().log, Cursor::start(), |commits, agents| {
+        done(commits, &agents.changed(&mut SentStates::default()))
+    })
 }
 
 fn count(commits: &[Commit], id: AgentId, wanted: impl Fn(&Record) -> bool) -> usize {

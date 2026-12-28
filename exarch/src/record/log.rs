@@ -10,6 +10,7 @@ use super::{
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use crate::policy::Profile;
+use crate::provider::Usage;
 use ral_core::data::json::decode_structural;
 use ral_core::fact::{DecodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
@@ -345,6 +346,7 @@ pub(crate) struct Ledger {
     spoken: u64,
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
+    usage: Usage,
 }
 
 /// Encode `line` as the one after `written`.
@@ -379,6 +381,7 @@ impl Ledger {
             asked: BTreeMap::new(),
             spoken: 0,
             briefed: None,
+            usage: Usage::default(),
         }
     }
 
@@ -475,9 +478,17 @@ impl Ledger {
         self.spoken
     }
 
+    /// What all its lines say was spent.
+    pub(crate) fn usage(&self) -> Usage {
+        self.usage
+    }
+
     /// Step the folds over an applied line that ends at `written`.
     fn step(&mut self, written: Cursor, stepped: LineEffect, commits: &[Commit]) {
         self.written = written;
+        for commit in commits {
+            self.usage += commit.usage();
+        }
         for row in commits.iter().flat_map(Commit::records) {
             if matches!(row.value(), Record::Control(Control::Briefed(_))) {
                 self.briefed = Some(row.agent());
@@ -632,6 +643,11 @@ impl Replay {
 
     pub(crate) fn forest(&self) -> &Forest {
         self.ledger.forest()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn usage(&self) -> Usage {
+        self.ledger.usage()
     }
 
     /// The open agents, parents before their children.
@@ -852,6 +868,10 @@ impl Log {
 
     pub(crate) fn written(&self) -> Cursor {
         self.ledger.written()
+    }
+
+    pub(crate) fn usage(&self) -> Usage {
+        self.ledger.usage()
     }
 
     /// The last action number recorded for `window`.

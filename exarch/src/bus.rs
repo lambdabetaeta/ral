@@ -27,7 +27,7 @@ pub use post::{ContextRead, ContextRewrite};
 
 pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]
-pub(crate) use emitter::{commits, commits_after, run_commits};
+pub(crate) use emitter::tests::{commits, commits_after, run_commits};
 pub(crate) use lease::Lease;
 #[cfg(test)]
 pub(crate) use live::LiveStates;

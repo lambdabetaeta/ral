@@ -2,8 +2,6 @@
 
 use super::run::Run;
 use crate::failure::RecordingStage;
-#[cfg(test)]
-use crate::record::Cursor;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Commit, Failure, LocalControl, LocalRow, NonEmpty, Record, Recorded,
@@ -31,42 +29,6 @@ pub(super) fn rows_of(
             .map(LocalRow::Control)
             .chain(tail.into_iter().map(LocalRow::Authored))
             .collect(),
-    }
-}
-
-#[cfg(test)]
-pub(crate) use testkit::{commits, commits_after, run_commits};
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-mod testkit {
-    use super::{Commit, Cursor, Emitter, Run};
-    use crate::record::Ledger;
-    use std::io::Read as _;
-
-    /// Every commit of `emit`.
-    pub(crate) fn commits(emit: &Emitter) -> Vec<Commit> {
-        commits_after(emit, None)
-    }
-
-    /// The commits of `emit` past `after`.
-    pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
-        let mut commits = run_commits(emit.run(), after);
-        commits.retain(|commit| commit.agent() == emit.id());
-        commits
-    }
-
-    /// The commits of every agent of `run` past `after`.
-    pub(crate) fn run_commits(run: &Run, after: Option<Cursor>) -> Vec<Commit> {
-        let after = after.map_or(0, |cursor| cursor.commit);
-        let mut log = Vec::new();
-        run.record().unwrap().read_to_end(&mut log).unwrap();
-        let mut ledger = Ledger::new();
-        log.split_inclusive(|&byte| byte == b'\n')
-            .filter(|line| line.ends_with(b"\n"))
-            .flat_map(|line| ledger.read(line, |_, _| {}).unwrap())
-            .filter(|commit| commit.number() > after)
-            .collect()
     }
 }
 
