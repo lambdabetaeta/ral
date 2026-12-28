@@ -69,6 +69,13 @@ jobs:
       - run: just lint
       - run: just test
 
+      # Temporary: facts about Windows that only a Windows host can give.
+      - name: Probe Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: ./scripts/windows-probe.ps1
+
   # Synod's Windows graph exercises the most of packaging/about/about.toml's
   # clarifications (42 of 52), so drift in their checksums fails here rather
   # than at release. cargo-about reads the graph, so any runner can resolve it.
