@@ -129,13 +129,16 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
         Err(Exit::For(next)) => Ok(WindowExit::For(next)),
         Err(Exit::Start(pick)) => Ok(WindowExit::Picked(pick, app.prompt_state.prompt_text())),
     };
-    while !matches!(left, Ok(WindowExit::Ended))
-        && let Some(patience) = deadline.checked_duration_since(Instant::now())
-    {
+    // Also past the deadline, for as long as there is something heard already.
+    while !matches!(left, Ok(WindowExit::Ended)) {
         // Settled actions can still return text.
         let settled =
             cut_off || !matches!(left, Ok(WindowExit::Quit)) && app.window.unsettled().is_empty();
-        let limit = if settled { Duration::ZERO } else { patience };
+        let limit = if settled {
+            Duration::ZERO
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
         let Some(event) = app.window.within(limit) else {
             break;
         };
