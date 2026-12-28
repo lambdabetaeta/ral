@@ -43,19 +43,16 @@ pub(crate) fn local_attach(definition: &str, terminal: TerminalState) -> Result<
     ))
 }
 
-static DEFAULT_EXIT_HINTS: &str = include_str!("../../data/exit-hints.txt");
-
-/// Load exit-code hints: user override in data dir, else the embedded default.
+/// Load exit-code hints: user override in data dir, else the bundled one.
 /// No data base, or an override that cannot be read, is no override.
 pub(crate) fn load_exit_hints() -> ExitHints {
     let text = UserFile::xdg("ral", XdgKind::Data, "exit-hints.txt")
         .ok()
         .and_then(|file| file.read().ok().flatten())
         .unwrap_or_default();
-    let text = if text.is_empty() {
-        DEFAULT_EXIT_HINTS
+    if text.is_empty() {
+        ExitHints::bundled()
     } else {
-        &text
-    };
-    ExitHints::from_text(text)
+        ExitHints::from_text(&text)
+    }
 }

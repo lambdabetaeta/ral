@@ -115,9 +115,7 @@ pub fn boot_engine(
     crate::library::install_agent_library(&ral_core::shell::runtime::Mooring::adrift(), shell)
         .unwrap_or_else(|e| panic!("exarch: embedded agent library failed to load: {e:?}"));
     seed_no_color(shell);
-    shell.set_exit_hints(ral_core::shell::runtime::ExitHints::from_text(
-        include_str!("../../data/exit-hints.txt"),
-    ));
+    shell.set_exit_hints(ral_core::shell::runtime::ExitHints::bundled());
     shell_eval::arm_session_ledgers(shell);
     Ok(ceiling)
 }

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 34bcf63c1
+generated_at_commit: f63911745
 generated_at_date: 2026-12-28
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -56,5 +56,5 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `flow.rs` — `Settled<T> = Result<T, Break>`; `Break` is a catchable `Error` or an `Escape` ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]], [[map/core/diagnostics|diagnostics]]).
 - `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting `ErrorFact` (resolving boundary `WitnessSite` by `FileId`) and the `ErrorRecord` `try` hands its handler ([[decisions/261105_the-error-record|the-error-record]]).
 - `audit.rs`, `audit/` — the `Audit` collector and observation fan-out ([[design/audit|audit]]).
-- `exit_hints.rs` — the (command, status) table read while diagnosing a failure.
+- `exit_hints.rs` — the (command, status) table read while diagnosing a failure; `ExitHints::bundled` is the one in `exit-hints.txt` beside it.
 - `walk.rs` — `Shell::admitted_walk` judges a directory walk's root by the live grant and returns an `AdmittedWalk` over `path::tree::Walk` ([[map/core/path|path]]). An unreadable root stops the walk; `AdmittedWalk::next` yields an unreadable entry beneath it as an `Err` item and goes on.

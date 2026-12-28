@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 pub struct ExitHints(Vec<(String, i32, String)>);
 
 impl ExitHints {
+    pub fn bundled() -> Self {
+        Self::from_text(include_str!("exit-hints.txt"))
+    }
+
     /// Parse a hint table, skipping malformed lines.
     pub fn from_text(text: &str) -> Self {
         let entries = text.lines().filter_map(entry);
