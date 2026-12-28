@@ -1,7 +1,8 @@
 //! Frontend-neutral tab/menu completion.
 //!
 //! The completion *engine*, owned by no frontend: it classifies the token
-//! under the cursor (a `$`-variable, a command-position name, or a path),
+//! under the cursor (a `$`-variable, a command-position name, a program after
+//! `^`, or a path),
 //! asks the engine for what that position offers, and matches.  Only the
 //! `PATH` enumeration is kept between requests, in a [`PathScan`].
 //!
@@ -82,11 +83,25 @@ fn command_names(engine: &dyn Transport, scan: &PathScan) -> Vec<String> {
         .completion_names()
         .map_or_else(|_| Default::default(), |n| (n.bindings, n.handlers));
     let builtins = engine.builtin_names().unwrap_or_default();
-    let mut names: Vec<String> = [bindings, handlers, builtins]
-        .into_iter()
-        .flat_map(public)
-        .chain(scan.names(engine, Instant::now()).iter().cloned())
-        .collect();
+    once_each(
+        [bindings, handlers, builtins]
+            .into_iter()
+            .flat_map(public)
+            .chain(scan.names(engine, Instant::now()).iter().cloned()),
+    )
+}
+
+/// Every program `^` can seek by name, once each.
+fn program_names(engine: &dyn Transport, scan: &PathScan) -> Vec<String> {
+    once_each(
+        ral_core::uutils::bundled_tools()
+            .map(str::to_owned)
+            .chain(scan.names(engine, Instant::now()).iter().cloned()),
+    )
+}
+
+fn once_each(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.collect();
     names.sort_unstable();
     names.dedup();
     names
@@ -103,13 +118,23 @@ fn entries(engine: &dyn Transport, dir: &Path) -> Vec<PathEntry> {
 
 // ── The entry point ──────────────────────────────────────────────────────────
 
+/// Where the atom under the cursor stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Position {
+    Head,
+    /// Right after `^`.
+    Program,
+    Argument,
+}
+
 /// Complete the atom under the cursor at byte offset `pos` in `line`: the byte
 /// offset the replacement starts at, and the matching candidates.
 ///
 /// The atom is the last lexeme of `line[..pos]` touching `pos`, within the
 /// `$[…]` and `"…"` open there; it is at command position when what precedes it
 /// is nothing or a separator.  A path candidate replaces the whole atom, so it
-/// is one atom again — words that touch do not parse.
+/// is one atom again — words that touch do not parse — and at command position
+/// a quoted one gets a `^`, without which it is text.
 pub(super) fn complete(
     line: &str,
     pos: usize,
@@ -128,9 +153,16 @@ pub(super) fn complete(
         return nothing;
     };
     let seen = &tokens[..tokens.len() - 1]; // Exclude EOF.
-    let (atom, before) =
-        innermost(seen, pos).map_or((None, seen), |(atom, before)| (Some(atom), before));
-    let at_command = before.last().is_none_or(|l| separates(&l.token));
+    let (atom, preceding) = match innermost(seen, pos) {
+        Some((caret, _)) if caret.token == Token::Caret => (None, Some(caret)),
+        Some((atom, before)) => (Some(atom), before.last()),
+        None => (None, seen.last()),
+    };
+    let position = match preceding.map(|l| &l.token) {
+        Some(Token::Caret) => Position::Program,
+        Some(token) if !separates(token) => Position::Argument,
+        _ => Position::Head,
+    };
     let quoted =
         atom.is_some_and(|l| matches!(l.token, Token::SingleQuoted(_) | Token::DoubleQuoted(_)));
     // A quoted `~` is itself.
@@ -165,20 +197,21 @@ pub(super) fn complete(
     };
     // The engine anchors a relative directory against its logical cwd.
     let found = entries(engine, &partial.listing());
-    let command = at_command && partial.is_bare();
-    // At command position, only a directory: it may lead to an executable (`dir/cmd`).
+    let by_name = position != Position::Argument && partial.is_bare();
+    // Beside names, only a directory: it may lead to an executable (`dir/cmd`).
     let paths = found
         .iter()
-        .filter(|e| partial.offers(&e.name) && (e.dir || !command))
+        .filter(|e| partial.offers(&e.name) && (e.dir || !by_name))
         .map(|entry| Item::Path {
+            position,
             quoted,
             partial: &partial,
             entry,
         });
-    let names = if command {
-        command_names(engine, scan)
-    } else {
-        Vec::new()
+    let names = match position {
+        Position::Head if by_name => command_names(engine, scan),
+        Position::Program if by_name => program_names(engine, scan),
+        _ => Vec::new(),
     };
     let pool = names.iter().map(|n| Item::Name(n)).chain(paths);
     (start, offer(partial.needle(), pool))
@@ -227,6 +260,7 @@ fn variable_at(text: &str) -> Option<usize> {
 enum Item<'a> {
     Name(&'a str),
     Path {
+        position: Position,
         /// The atom stands in quotes.
         quoted: bool,
         partial: &'a PartialPath<'a>,
@@ -255,6 +289,7 @@ impl Item<'_> {
                 replacement: n.to_owned(),
             },
             Item::Path {
+                position,
                 quoted,
                 partial,
                 entry,
@@ -265,10 +300,15 @@ impl Item<'_> {
                     full
                 } else {
                     let full = partial.expand(&full);
-                    if quoted && !heads_command(&full) {
+                    let word = if quoted && !heads_command(&full) {
                         ral_core::syntax::quoted(&full, 0)
                     } else {
                         quote_word(&full).into_owned()
+                    };
+                    if position == Position::Head && !heads_command(&word) {
+                        format!("^{word}")
+                    } else {
+                        word
                     }
                 };
                 Candidate {
@@ -473,6 +513,8 @@ mod tests {
             ("ls ~/sp", full("sp ace")),
             ("ls xdg:data/sp", full("sp ace")),
             ("ls ~/co", full("co,mma")),
+            ("~/sp", format!("^{}", full("sp ace"))),
+            ("^~/sp", full("sp ace")),
         ] {
             let (_, found) = complete(line, line.len(), &engine, &PathScan::default());
             assert_eq!(found[0].replacement, replacement, "{line:?}");
@@ -598,6 +640,44 @@ mod tests {
                 "{needle:?} beside {more:?}"
             );
         }
+    }
+
+    /// A quoted path heads a call only after `^`, which after `^` is typed.
+    #[test]
+    fn a_quoted_path_at_the_head_gets_a_caret() {
+        let fixture = Fixture::new(&[], &["zz dir/"]);
+        for (line, start, replacement) in [
+            ("./zz", 0, "^'./zz dir/'"),
+            ("'zz", 0, "^'zz dir/'"),
+            ("echo a; ./zz", 8, "^'./zz dir/'"),
+            ("^./zz", 1, "'./zz dir/'"),
+            ("^'zz", 1, "'zz dir/'"),
+            ("ls ./zz", 3, "'./zz dir/'"),
+        ] {
+            let (at, found) = fixture.completed(line);
+            assert_eq!(at, start, "{line:?}");
+            assert_eq!(found[0].replacement, replacement, "{line:?}");
+        }
+    }
+
+    /// After `^` a name is a program: no binding, handler or builtin.
+    #[test]
+    fn a_caret_offers_programs_alone() {
+        let fixture = Fixture::new(&["zzgit"], &["zzgdir/", "zzgizmo"]);
+        for (line, start) in [("^zz", 1), ("foo | ^zz", 7)] {
+            let (at, found) = fixture.completed(line);
+            assert_eq!(
+                (at, displays(&found)),
+                (start, vec!["zzgdir/", "zzgit"]),
+                "{line:?}"
+            );
+        }
+        let bundled = once_each(ral_core::uutils::bundled_tools().map(str::to_owned));
+        let (at, found) = Fixture::new(&[], &[]).completed("^");
+        assert_eq!(
+            (at, displays(&found)),
+            (1, bundled.iter().map(String::as_str).collect())
+        );
     }
 
     /// A path replaces the whole atom, quoted when it is no bare word: `dir/'a
