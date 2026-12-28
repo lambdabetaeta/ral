@@ -348,14 +348,21 @@ pub(super) fn copy_permissions(old: &File, file: &File) -> io::Result<()> {
     Ok(rustix::fs::fchmod(file, mode)?)
 }
 
-/// `fchown`; `false` where this user may not.
+/// `fchown`; `false` where this user may not, or the group's quota is full.
 fn chown(file: &File, uid: Option<Uid>, gid: Option<Gid>) -> io::Result<bool> {
     use rustix::io::Errno;
     match rustix::fs::fchown(file, uid, gid) {
         Ok(()) => Ok(true),
         // `INVAL`: a user namespace has no name for the id. The last three: a
         // file server's answers.
-        Err(Errno::PERM | Errno::INVAL | Errno::ACCESS | Errno::NOTSUP | Errno::NOSYS) => Ok(false),
+        Err(
+            Errno::PERM
+            | Errno::DQUOT
+            | Errno::INVAL
+            | Errno::ACCESS
+            | Errno::NOTSUP
+            | Errno::NOSYS,
+        ) => Ok(false),
         Err(error) => Err(error.into()),
     }
 }
