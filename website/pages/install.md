@@ -43,7 +43,7 @@ exarch reads a provider's key from its usual environment variable, such as `ANTH
 
 ## synod
 
-synod runs on a Mac with Apple silicon, and on Windows on x86-64, where its virtual machine needs the Windows Hypervisor Platform.
+synod needs a Mac with Apple silicon, or Windows on x86-64 with the Windows Hypervisor Platform turned on.
 
 <!-- synod -->
 

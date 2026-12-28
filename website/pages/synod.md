@@ -18,8 +18,6 @@ synod is built on [exarch](../exarch/index.html), whose shell is [ral](../index.
 
 The machine has its own Linux kernel and no network adapter. Its only way out is a proxy in synod, which connects only to port 443 at the public addresses of hosts named exactly on a list, and records each connection.
 
-Where the computer cannot run the machine, as on Windows without the Windows Hypervisor Platform, synod works on the computer itself, and its window says so and why. Its programs then run under a grant: they may read and write only the shared folders and a scratch folder, may run only a fixed set of programs, and have no network.
-
 ## A program that it writes
 
 Asked for a letter to each member on a list, the agent writes a ral program such as this one, which ral type-checks before it touches a file. You need never read it.
@@ -58,10 +56,8 @@ What the agent reads of your documents is sent to the company that runs the mode
 
 A host on the list receives whatever is sent to it: synod checks where a connection goes, and does not inspect what it carries.
 
-Without the machine, the grant is enforced as [ral's page](../index.html#restricting-a-command) describes, with the same limits; on Windows nothing restricts which programs a permitted program starts in turn.
-
 ## What it needs
 
-A Mac with Apple silicon, or Windows on x86-64, and a ChatGPT account to sign in with. On Windows the machine needs the Windows Hypervisor Platform, an optional feature of Windows.
+A Mac with Apple silicon, or Windows on x86-64 with the Windows Hypervisor Platform turned on, and a ChatGPT account to sign in with. Where the computer cannot run the machine, synod says what is missing and starts no conversation.
 
 [Install synod](../install.html#synod)
