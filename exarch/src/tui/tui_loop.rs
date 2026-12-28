@@ -117,11 +117,8 @@ const PARTING: Duration = Duration::from_secs(5);
 
 /// Hear what becomes of what was asked, keep the draft, and say what is not known to be done.
 fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog), String> {
-    let patience = match app.window.lost_link() {
-        Some(_) => Duration::ZERO,
-        None => PARTING,
-    };
-    let deadline = Instant::now() + patience;
+    let deadline = Instant::now() + PARTING;
+    let cut_off = app.window.lost_link().is_some();
     let waited = std::mem::take(&mut app.waiting);
     app.prompt_state.restore_stopped_prompts(waited);
     let mut left = match ended {
@@ -136,7 +133,8 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
         && let Some(patience) = deadline.checked_duration_since(Instant::now())
     {
         // Settled actions can still return text.
-        let settled = !matches!(left, Ok(WindowExit::Quit)) && app.window.unsettled().is_empty();
+        let settled =
+            cut_off || !matches!(left, Ok(WindowExit::Quit)) && app.window.unsettled().is_empty();
         let limit = if settled { Duration::ZERO } else { patience };
         let Some(event) = app.window.within(limit) else {
             break;

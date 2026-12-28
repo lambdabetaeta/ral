@@ -65,6 +65,14 @@ fn heal(window: &mut Window, dial: impl Fn() -> io::Result<Ends> + Send + Sync +
     }));
 }
 
+impl Window {
+    /// Lose the link, for good.
+    pub(crate) fn cut_off(&mut self) {
+        heal(self, || Err(io::Error::other("no route")));
+        self.lose(&io::Error::other("cut by hand"));
+    }
+}
+
 /// A window whose first link carries `first`, and each later one everything; dropping what comes
 /// with it delivers what the first held back.
 fn cut_once(hub: &Arc<Hub>, first: [usize; 2]) -> (Window, mpsc::Sender<()>) {

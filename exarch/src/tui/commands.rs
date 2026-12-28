@@ -392,6 +392,11 @@ pub(super) fn cmd_copy(app: &mut App) {
 /// Render the focused tab's transcript to `arg`, never over an existing file.
 pub(super) fn cmd_export(app: &mut App, arg: &str, ctx: &CommandCtx<'_>) {
     let id = app.tabs.focused();
+    // It reads over a stream of its own, and would wait for that here.
+    if let Some(lost) = app.window.lost_link() {
+        let why = format!("nothing was exported: {lost}");
+        return app.push_error(id, &why);
+    }
     let dest = resolve_export_path(arg, ctx.cwd);
     let exported = app
         .tabs

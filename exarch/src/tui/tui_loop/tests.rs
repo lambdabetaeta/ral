@@ -1,3 +1,4 @@
+use super::*;
 use crate::agent::testkit::{self, scripted};
 use crate::agent_directory::{Command, ContextRead};
 use crate::bus::UserAction;
@@ -43,6 +44,38 @@ fn quit_asks_the_run_to_end_for_its_host_to_join() {
     assert_eq!(submit(&mut app, "/quit"), Some(Handoff::Quit));
     hear_until(&mut app, |_, event| matches!(event, WindowEvent::Ended));
     assert_eq!(host.end(), [] as [String; 0]);
+}
+
+#[test]
+fn without_a_link_nothing_waits_for_the_run_and_the_words_are_kept() {
+    ral_core::isolated!(
+        without_a_link_nothing_waits_for_the_run_and_the_words_are_kept,
+        || {
+            let state = tempfile::tempdir().unwrap();
+            // SAFETY: the test has a process of its own.
+            unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
+            let host = testkit::host(testkit::trunk(false));
+            let (mut app, _served) = app_for_host(&host);
+            app.window.cut_off();
+            assert_eq!(submit(&mut app, "/quit"), None);
+            assert_eq!(submit(&mut app, "/export notes.md"), None);
+            let shown = text(&mut app, AgentId::new(0));
+            for why in [
+                "could not be told to end",
+                "nothing was exported: no link to box",
+            ] {
+                assert!(shown.contains(why), "{shown}");
+            }
+            let began = Instant::now();
+            app.prompt_state = PromptState::new(false, History::open().unwrap());
+            app.window.post(AgentId::new(0), "parsley".into());
+            assert!(leave(app, Err(Exit::Detach)).is_ok());
+            assert!(began.elapsed() < PARTING);
+            let kept = state.path().join("exarch/prompt-history.json");
+            let kept = std::fs::read_to_string(kept).unwrap();
+            assert!(kept.contains("parsley"), "{kept}");
+        }
+    );
 }
 
 #[test]
