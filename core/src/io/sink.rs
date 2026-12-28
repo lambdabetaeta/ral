@@ -273,6 +273,8 @@ fn try_chunk(stream: impl AsFd, _: &Scope, bytes: &[u8]) -> io::Result<Option<us
     }
     match rustix::io::write(&stream, bytes) {
         Err(Errno::INTR | Errno::AGAIN) => Ok(None),
+        // Tried again, it would take nothing for ever.
+        Ok(0) => Err(io::ErrorKind::WriteZero.into()),
         written => Ok(Some(written?)),
     }
 }
