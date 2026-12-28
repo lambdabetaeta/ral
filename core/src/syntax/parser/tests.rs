@@ -61,9 +61,7 @@ fn shape(ast: &Ast<'_>) -> String {
         Ast::Call { head, operands } => {
             let head = match &head.item {
                 Head::Bare(s) => (*s).into(),
-                Head::ExternalName(s) => format!("^{s}"),
-                Head::Path(s) => format!("path:{s}"),
-                Head::Abbrev(path) => path.to_literal(),
+                Head::Program { text, .. } => format!("^{}", shape(&text.item)),
                 Head::Value(v) => format!("<{}>", shape(v)),
             };
             format!("({head}{})", each(operands, "", operand))
@@ -226,14 +224,53 @@ fn a_head_is_a_name_a_path_or_a_value() {
         ("^try arg", "(^try arg)"),
         ("^use lib.ral", "(^use lib.ral)"),
         ("^x=5", "(^x=5)"),
-        ("./script", "(path:./script)"),
-        ("~/bin/x a", "(~/bin/x a)"),
-        ("~/.local/bin/claude", "(~/.local/bin/claude)"),
+        ("./script", "(^path:./script)"),
+        ("^./script", "(^path:./script)"),
+        ("~/bin/x a", "(^~/bin/x a)"),
+        ("~/.local/bin/claude", "(^~/.local/bin/claude)"),
         ("echo ~bob \"\"", "(echo ~bob \"\")"),
         // `$[foo]` is the word as a value, never a command named `foo`.
         ("let x = $[foo]", "(let x foo)"),
         ("$[~]; let h = ~", "~; (let h ~)"),
     ]);
+}
+
+/// Any atom follows `^`; the head keeps what was typed, and its text's span
+/// stops short of the `^`.
+#[test]
+fn what_follows_a_caret_is_any_atom() {
+    for (src, typed) in [
+        ("^git", "git"),
+        ("^true", "true"),
+        ("^7", "7"),
+        ("^./x", "./x"),
+        ("./x", "./x"),
+        ("^~/x", "~/x"),
+        ("^'./a b'", "^'./a b'"),
+        ("^\"$d/x\"", "^\"$d/x\""),
+        ("^$tool", "^$tool"),
+        ("^$t[0]", "^$t[0]"),
+        ("^!{which x}", "^!{which x}"),
+        ("^[a, b]", "^[a, b]"),
+        ("^{ x }", "^{ x }"),
+        ("^()", "^()"),
+        ("^$[7]", "^$[7]"),
+    ] {
+        let ast = parse(src).expect(src);
+        let Ast::Call { head, .. } = &ast[0].item else {
+            panic!("{src:?}: a call")
+        };
+        let Head::Program {
+            text: atom,
+            written,
+        } = &head.item
+        else {
+            panic!("{src:?}: a program head")
+        };
+        assert_eq!(*written, typed, "{src:?}");
+        assert_eq!(text(src, atom.span), src.trim_start_matches('^'), "{src:?}");
+    }
+    refuses(&[("^...$x", "expected a value"), ("^ 'x'", "`^` attaches")]);
 }
 
 #[test]
@@ -436,7 +473,7 @@ fn touching_is_refused_naming_both_words_and_the_run() {
         ("cmd >$x'a'", "$x", "'a'", "$x'a'"),
         ("{a}'b'", "{a}", "'b'", "{a}'b'"),
         ("$[not$x]", "not", "$x", "not$x"),
-        ("^ls$x", "^ls", "$x", "^ls$x"),
+        ("^ls$x", "ls", "$x", "ls$x"),
         ("f !$x'a'", "!$x", "'a'", "!$x'a'"),
     ] {
         let (f, s, r) = touching(src);

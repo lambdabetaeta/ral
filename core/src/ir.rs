@@ -24,11 +24,11 @@ use strum::IntoStaticStr;
 
 /// A binder only the compiler writes: no source text can name it.
 pub(crate) fn synthetic(tag: &str, n: usize) -> Name {
-    format!("%{tag}{n}").into()
+    format!("!{tag}{n}").into()
 }
 
 pub(crate) fn is_synthetic(name: &str) -> bool {
-    name.starts_with('%')
+    name.starts_with('!')
 }
 
 /// Every name a shape mentions, bound or free: sorted, distinct.
@@ -153,41 +153,6 @@ pub struct Fields(Vec<(Name, Spanned<Val>)>);
 pub type FieldsNode = Node<Fields>;
 /// A record update's entries, in written order; the checker refuses equal keys.
 pub type UpdateFields = Box<[(Name, Spanned<Val>)]>;
-
-/// The head word of a command, in the shape the source wrote it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum CommandName {
-    Bare(Name),
-    /// A literal path, bearing a separator under the host's rules
-    /// ([`crate::path::names_a_path`]): skips the lookup chain, exec'd as
-    /// written.
-    Path(String),
-    /// `~/x` or `xdg:bin/x`, carried unexpanded until command resolution.
-    Abbrev(Abbrev),
-}
-
-impl CommandName {
-    /// A head named by a string at run time, classified as the lexer
-    /// classifies a source word: a path when it bears a separator under the
-    /// host's rules, else a bare name.  A `~` here is text, not home: home is
-    /// source syntax, which a string has left behind.
-    pub(crate) fn of(name: &str) -> Self {
-        if crate::path::names_a_path(name) {
-            Self::Path(name.into())
-        } else {
-            Self::Bare(name.into())
-        }
-    }
-
-    /// The written head for diagnostics, with `~` still unexpanded.
-    pub(crate) fn written(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            Self::Bare(name) => std::borrow::Cow::Borrowed(name),
-            Self::Path(name) => std::borrow::Cow::Borrowed(name),
-            Self::Abbrev(path) => std::borrow::Cow::Owned(path.to_literal()),
-        }
-    }
-}
 
 /// The CBPV value category: inert terms, including the typed literals of `$[…]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
@@ -377,6 +342,20 @@ pub(crate) fn public_exports<S>(
 pub type Unchecked = Vec<Spanned<Phrase<()>>>;
 
 impl CompKind {
+    /// Runs no block and no command, so it can neither read nor write.
+    pub(crate) fn forces_nothing(&self) -> bool {
+        on_term_stack(|| match self {
+            Self::Return(_) | Self::Prim(_) | Self::Abbrev(_) => true,
+            Self::If { then, else_, .. } => {
+                then.item.forces_nothing() && else_.item.forces_nothing()
+            }
+            Self::Bind { comp, rest, .. } => {
+                comp.item.forces_nothing() && rest.item.forces_nothing()
+            }
+            _ => false,
+        })
+    }
+
     /// `comp` to `pattern`, then `rest`.
     pub(crate) fn bind(
         pattern: Pattern,
@@ -400,6 +379,14 @@ impl Toplevel {
         let Phrase::Run(comp) = &phrase.item else {
             return false;
         };
+        let mut comp: &Comp = comp;
+        while let CompKind::Bind {
+            comp: bound, rest, ..
+        } = &comp.item
+            && bound.item.forces_nothing()
+        {
+            comp = rest;
+        }
         matches!(comp.item, CompKind::Exec(_))
     }
 
@@ -625,21 +612,24 @@ pub struct Exec {
     pub(crate) site: Option<SiteCell>,
 }
 
-/// Dispatch mode of an [`Exec`] head.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The head of an [`Exec`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub(crate) enum CommandWord {
-    /// Resolved at evaluation time: env, then handlers, then PATH.
-    Name(CommandName),
-    /// `^name` — like a path head, the external of that spelling directly:
-    /// skips the env, every native, and the handler stack alike.
-    External(CommandName),
+    /// Resolved at evaluation time: env, then handlers, then a program.
+    Name(Name),
+    /// `^V`, and a path head: the program `text` names, past env, natives and
+    /// handlers alike.
+    Program {
+        text: Spanned<Val>,
+        /// The head as typed: a word bare, anything else with its `^`.
+        written: Name,
+    },
 }
 
 impl CommandWord {
-    /// The head name, common to both variants.
-    pub fn name(&self) -> &CommandName {
+    pub(crate) fn written(&self) -> &Name {
         match self {
-            Self::Name(n) | Self::External(n) => n,
+            Self::Name(written) | Self::Program { written, .. } => written,
         }
     }
 }
@@ -790,7 +780,13 @@ impl<'a> Part<'a> {
                     see(&here.index(i).index(1), Self::Scheme(scheme))
                 })
             }
-            Self::Member(..) | Self::Head(_) | Self::Site(_) | Self::Scheme(_) => Ok(()),
+            Self::Head(head @ CommandWord::Program { text, .. }) => {
+                Self::spanned(text, &here.within(head).field("text"), see)
+            }
+            Self::Head(CommandWord::Name(_))
+            | Self::Member(..)
+            | Self::Site(_)
+            | Self::Scheme(_) => Ok(()),
         }
     }
 
@@ -992,13 +988,7 @@ impl<'a> Part<'a> {
 
     fn mentions(self, out: &mut Vec<&'a Name>) {
         match self {
-            Self::Val(Val::Variable(name)) => out.push(name),
-            // A `^name` head never reaches a binding, so this over-approximates.
-            Self::Head(head) => {
-                if let CommandName::Bare(name) = head.name() {
-                    out.push(name);
-                }
-            }
+            Self::Val(Val::Variable(name)) | Self::Head(CommandWord::Name(name)) => out.push(name),
             Self::Thunk(node) => out.extend(node.occ().names()),
             Self::Group(node) => out.extend(node.occ().names()),
             Self::Fields(node) => out.extend(node.occ().names()),
@@ -1008,7 +998,7 @@ impl<'a> Part<'a> {
             | Self::Site(_)
             | Self::Definition(..)
             | Self::Scheme(_) => {}
-            Self::Comp(_) | Self::Val(_) | Self::Update(_) => {
+            Self::Comp(_) | Self::Val(_) | Self::Update(_) | Self::Head(_) => {
                 on_term_stack(|| {
                     let Ok(()) = self.each(&mut |_way, part| {
                         part.mentions(out);

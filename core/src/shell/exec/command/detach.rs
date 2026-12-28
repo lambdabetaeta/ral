@@ -4,7 +4,6 @@ use super::{Command, Prepared};
 use crate::authority::policy::{Flag, ShellVerb};
 use crate::error::Error;
 use crate::fact::{LaunchFailure, Receipt};
-use crate::ir::CommandName;
 use crate::process::{Ownership, Scope, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell, Value};
 
@@ -23,12 +22,8 @@ pub(in crate::shell) fn detach(
         let refusal = Error::new(LaunchFailure::DetachInDomain(domain));
         return Err(refusal.with_context("detach").into());
     }
-    let command = Command::find(
-        &CommandName::of(program),
-        &shell.dynamic_env,
-        shell.baseline(),
-    )
-    .admit(mooring, shell)?;
+    let command =
+        Command::find(program, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
     let origin = CommandOrigin::Detached;
     command.with_record(argv, origin, None, mooring, shell, |command, shell| {
         let pid = command

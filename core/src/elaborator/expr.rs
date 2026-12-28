@@ -221,9 +221,9 @@ impl<'s, E> Elaborator<'_, E> {
                     .iter()
                     .enumerate()
                     .map(|(i, stage)| {
-                        Arc::new(
-                            self.with_span(stage.span, |this| this.elab_stage(&stage.item, i > 0)),
-                        )
+                        Arc::new(self.with_span(stage.span, |this| {
+                            this.elab_stage(&stage.item, i > 0, binds)
+                        }))
                     })
                     .collect();
                 comp!(self, CompKind::Pipeline { stages })

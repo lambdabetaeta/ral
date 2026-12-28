@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, CommandName, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head,
-    Operand, Pattern, Redirect, Redirects, Spanned, Val, ValListElem, WithSpan,
+    Arc, Ast, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head, Operand,
+    Pattern, Redirect, Redirects, Spanned, Val, ValListElem, WithSpan,
 };
 use either::Either;
 
@@ -13,7 +13,7 @@ impl<'s, E> Elaborator<'_, E> {
         redirects: Redirects<Val>,
     ) -> Comp {
         if argv.is_empty()
-            && let CommandWord::Name(CommandName::Bare(name)) = &head
+            && let CommandWord::Name(name) = &head
             && matches!(&**name, "exit" | "quit")
         {
             argv.push(ValListElem::Single(Spanned::synthetic(Val::Int(0))));
@@ -36,10 +36,17 @@ impl<'s, E> Elaborator<'_, E> {
         operands: &[Operand<'s>],
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
-        let head = self.with_span(head.span, |this| match &head.item {
-            Head::ExternalName(s) => {
-                Either::Left(CommandWord::External(CommandName::Bare((*s).into())))
-            }
+        let head = self.elab_head(head, binds);
+        self.elab_operands(head, operands, binds)
+    }
+
+    /// The command a head names, or the computation it applies.
+    pub(super) fn elab_head(
+        &mut self,
+        head: &Spanned<Head<'s>>,
+        binds: &mut Vec<(Pattern, Comp)>,
+    ) -> Either<CommandWord, Comp> {
+        self.with_span(head.span, |this| match &head.item {
             Head::Bare(s) => {
                 this.refer(s);
                 if this.is_bound(s) {
@@ -48,21 +55,26 @@ impl<'s, E> Elaborator<'_, E> {
                     // around it.
                     Either::Right(comp!(this, CompKind::Force(Val::Variable((*s).into()))))
                 } else {
-                    Either::Left(CommandWord::Name(CommandName::Bare((*s).into())))
+                    Either::Left(CommandWord::Name((*s).into()))
                 }
             }
-            Head::Path(path) => {
-                Either::Left(CommandWord::Name(CommandName::Path((*path).to_owned())))
-            }
-            Head::Abbrev(path) => {
-                Either::Left(CommandWord::Name(CommandName::Abbrev(path.clone())))
-            }
+            Head::Program { text, written } => Either::Left(CommandWord::Program {
+                text: this.spanned_val(text, binds),
+                written: (*written).into(),
+            }),
             Head::Value(value) => {
                 let value = this.to_val(value, binds);
                 Either::Right(comp!(this, CompKind::Force(value)))
             }
-        });
+        })
+    }
 
+    pub(super) fn elab_operands(
+        &mut self,
+        head: Either<CommandWord, Comp>,
+        operands: &[Operand<'s>],
+        binds: &mut Vec<(Pattern, Comp)>,
+    ) -> Comp {
         // Only an argument-position spread splices here: a list-literal
         // argument `f [...$xs]` stays one arg carrying its own spread.
         let mut argv = Vec::new();

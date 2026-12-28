@@ -205,7 +205,7 @@ pub(super) fn called_head(comp: &Comp) -> Option<String> {
         CompKind::Pipeline { stages } => stages.last().and_then(|stage| called_head(stage)),
         CompKind::Force(value) => written(value).map(str::to_owned),
         CompKind::App { head, .. } => called_head(head),
-        CompKind::Exec(exec) => Some(exec.head.name().written().into_owned()),
+        CompKind::Exec(exec) => Some(exec.head.written().to_string()),
         _ => None,
     }
 }

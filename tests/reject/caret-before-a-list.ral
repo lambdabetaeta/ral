@@ -1,0 +1,4 @@
+# codes: T0010
+# at: 4:2
+# contains: the program that a text names
+^['a', 'b']

@@ -151,6 +151,8 @@ pub enum Reason {
         next: Option<String>,
     },
     IfCond,
+    /// The operand of `^` against text.
+    ProgramName,
     /// A held `if` arm against the block it must be.
     IfArm,
     /// A form's parts against one another, where exactly one of them gives the

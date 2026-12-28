@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, CaseArm, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, IfBranch, Pattern,
-    Spanned, Val, WithSpan, ast, forces_nothing, wrap_binds,
+    Arc, Ast, CaseArm, Comp, CompKind, ElaborateErrorKind, Elaborator, Head, Idle, IfBranch,
+    Pattern, Spanned, Val, WithSpan, ast, forces_nothing, wrap_binds,
 };
 
 impl<'s, E> Elaborator<'_, E> {
@@ -122,9 +122,29 @@ impl<'s, E> Elaborator<'_, E> {
     /// Keep hoists inside the pipeline stage: a value stage reads or writes
     /// the pipe only through them, and without one is refused. `piped` if a
     /// `|` feeds it.
-    pub(super) fn elab_stage(&mut self, ast: &Ast<'s>, piped: bool) -> Comp {
+    ///
+    /// The exception goes `before` the pipeline: a program's name that forces
+    /// nothing, so that the program is looked up before any stage starts.
+    pub(super) fn elab_stage(
+        &mut self,
+        ast: &Ast<'s>,
+        piped: bool,
+        before: &mut Vec<(Pattern, Comp)>,
+    ) -> Comp {
         let mut stage_binds = Vec::new();
-        let body = self.elab_expr(ast, &mut stage_binds);
+        let body = match ast {
+            Ast::Call { head, operands } if matches!(head.item, Head::Program { .. }) => {
+                let mut named = Vec::new();
+                let head = self.elab_head(head, &mut named);
+                if named.iter().all(|(_, comp)| comp.item.forces_nothing()) {
+                    before.append(&mut named);
+                } else {
+                    stage_binds = named;
+                }
+                self.elab_operands(head, operands, &mut stage_binds)
+            }
+            _ => self.elab_expr(ast, &mut stage_binds),
+        };
         if ast.is_value() && forces_nothing(&stage_binds, &body) {
             let meant = Idle::of(ast, piped, false);
             self.refuse(self.current_span, ElaborateErrorKind::IdleValue(meant));

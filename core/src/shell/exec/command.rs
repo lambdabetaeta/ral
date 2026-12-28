@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
 use crate::io::Source;
 use crate::io::child::{Connection, Drains};
-use crate::ir::{CommandName, Exec};
+use crate::ir::{CommandWord, Exec};
 use crate::path::{self, Candidate, Kind, WalkFailure};
 #[cfg(seccomp)]
 use crate::process::jail::Identity;
@@ -79,8 +79,6 @@ pub(crate) enum Missing {
     NotFound {
         suggested_extension: Option<&'static str>,
     },
-    /// A `~` path with no home directory.
-    NoHome,
     /// The path exists but is not runnable.
     NotRunnable(NotRunnable),
 }
@@ -122,8 +120,6 @@ impl Missing {
             } => Error::new(Reason::process(shown, Failure::NotFound)).with_hints(
                 suggested_extension.map(|ext| format!("did you mean '{shown}.{ext}'?")),
             ),
-            Self::NoHome => Error::new(Reason::process(shown, Failure::NotFound))
-                .with_hint("no home directory is set"),
             Self::NotRunnable(details) => {
                 Error::new(Reason::process(shown, Failure::NotRunnable(details)))
             }
@@ -134,33 +130,18 @@ impl Missing {
 impl Command<Lookup> {
     /// Find the program and check that the grants let it run. Reports
     /// nothing.
-    pub(crate) fn find(name: &CommandName, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Self {
-        let grants = &dynamic_env.grants;
-        let at_path = |shown: String, file: PathBuf| Self {
-            state: lookup_path(&file, &shown, grants, baseline),
-            shown,
-            origin: Origin::Path,
+    pub(crate) fn find(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Self {
+        let (origin, state) = if path::names_a_path(name) {
+            let file = dynamic_env.resolver().for_launch(name);
+            let state = lookup_path(&file, name, &dynamic_env.grants, baseline);
+            (Origin::Path, state)
+        } else {
+            (Origin::Bare, lookup_bare(name, dynamic_env, baseline))
         };
-        match name {
-            CommandName::Bare(bare) => Self {
-                shown: bare.to_string(),
-                origin: Origin::Bare,
-                state: lookup_bare(bare, dynamic_env, baseline),
-            },
-            CommandName::Path(path) => {
-                at_path(path.clone(), dynamic_env.resolver().for_launch(path))
-            }
-            CommandName::Abbrev(path) => match path.base.dir(dynamic_env.env_overrides()) {
-                Some(dir) => at_path(
-                    path.shown(&dir),
-                    dynamic_env.resolver().for_launch(path.expand(&dir)),
-                ),
-                None => Self {
-                    shown: path.to_literal(),
-                    origin: Origin::Path,
-                    state: Err(Missing::NoHome.into()),
-                },
-            },
+        Self {
+            shown: name.to_owned(),
+            origin,
+            state,
         }
     }
 }
@@ -324,15 +305,16 @@ fn search_error(failures: Vec<LookupFailure>) -> LookupFailure {
 // ── Admission ───────────────────────────────────────────────────────────
 
 impl Command<Lookup> {
-    /// Look up the program that `exec` names and judge it. A refusal fails here; a missing
+    /// Look up `program`, which `exec` calls, and judge it. A refusal fails here; a missing
     /// program fails in `prepare`, within the command's record.
     pub(crate) fn judge(
+        program: &str,
         exec: &Exec,
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<Command<Result<Admitted, Error>>> {
         let offer = |e| offer_path_as_text(e, exec);
-        let command = Self::find(exec.head.name(), &shell.dynamic_env, shell.baseline());
+        let command = Self::find(program, &shell.dynamic_env, shell.baseline());
         let names_no_program = matches!(
             &command.state,
             Err(LookupFailure::Missing(missing)) if missing.names_no_program()
@@ -344,15 +326,15 @@ impl Command<Lookup> {
     }
 }
 
-/// `e`, offering a path head given no arguments as text: it was most likely
-/// meant as such.
+/// `e`, offering a path head typed without `^` and given no arguments as
+/// text: it was most likely meant as such.
 fn offer_path_as_text(e: Error, exec: &Exec) -> Error {
-    match exec.head.name() {
-        path @ (CommandName::Path(_) | CommandName::Abbrev(_)) if exec.argv.is_empty() => e
-            .with_hint(format!(
-                "to use the path as text, write `#'{}'#`",
-                path.written()
-            )),
+    match &exec.head {
+        CommandWord::Program { written, .. }
+            if !written.starts_with('^') && exec.argv.is_empty() =>
+        {
+            e.with_hint(format!("to use the path as text, write `#'{written}'#`"))
+        }
         _ => e,
     }
 }
@@ -405,9 +387,8 @@ impl Command<Lookup> {
 /// `PATH`, and admitted by the grants in force. Returns the error the run
 /// would raise.
 pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-    let name = CommandName::Bare(name.into());
     let command =
-        Command::find(&name, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
+        Command::find(name, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
     command.state.map(drop)?;
     let overrides = shell.dynamic_env.env_overrides();
     let confined = shell.has_active_capabilities();
@@ -799,13 +780,9 @@ impl Shell {
         args: &[Value],
         mooring: &Mooring,
     ) -> Settled<Value> {
-        Command::find(
-            &CommandName::of(program),
-            &self.dynamic_env,
-            self.baseline(),
-        )
-        .admit(mooring, self)?
-        .run(args, &Redirects::default(), None, mooring, self)
+        Command::find(program, &self.dynamic_env, self.baseline())
+            .admit(mooring, self)?
+            .run(args, &Redirects::default(), None, mooring, self)
     }
 }
 

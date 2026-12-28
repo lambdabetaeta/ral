@@ -1661,18 +1661,21 @@ impl<'s, 't> Parser<'s, 't> {
     fn parse_head(&mut self) -> Result<Head<'s>, ParseError> {
         if self.eat(&Token::Caret) {
             let caret = self.prev_byte_span();
-            self.attached("`^` attaches to the name it marks: write `^ls`")?;
-            return match *self.peek() {
-                Token::Word(Word::Plain(name)) => {
-                    self.advance();
-                    self.end_unit(caret.join(self.prev_byte_span()))?;
-                    Ok(Head::ExternalName(name))
+            self.attached("`^` attaches to the program it runs: write `^ls`")?;
+            // After `^` a plain word is text, `true` and `7` included.
+            let (span, atom) = self.capture_span(|p| match *p.peek() {
+                Token::Word(Word::Plain(word)) if !p.glued_atom(1) => {
+                    p.advance();
+                    Ok(Ast::Word(Word::Plain(word)))
                 }
-                Token::Word(Word::Path(_) | Word::Abbrev(_)) => {
-                    Err(self.error("`^` takes a bare command name, not a path"))
-                }
-                _ => Err(self.error("expected a bare command name after `^`")),
+                _ => p.parse_atom(),
+            })?;
+            let typed = if matches!(atom, Ast::Word(_)) {
+                span
+            } else {
+                caret.join(span)
             };
+            return Ok(self.program(typed, span, atom));
         }
         // `$[…]` is a value wherever it stands, whatever it unboxes to.
         if matches!(self.peek(), Token::Expr(_)) {
@@ -1682,14 +1685,23 @@ impl<'s, 't> Parser<'s, 't> {
             return Err(error);
         }
         // `true`, a word shaped like a number and a lone `~` are values too.
-        Ok(match self.parse_atom()? {
-            Ast::Word(Word::Path(s)) => Head::Path(s),
-            Ast::Word(Word::Plain(s)) if numeral::shape(s).is_none() => Head::Bare(s),
+        let (span, atom) = self.capture_span(Self::parse_atom)?;
+        Ok(match atom {
+            Ast::Word(Word::Path(_)) => self.program(span, span, atom),
             Ast::Word(Word::Abbrev(ref path)) if path.suffix.is_some() => {
-                Head::Abbrev(path.clone())
+                self.program(span, span, atom)
             }
+            Ast::Word(Word::Plain(s)) if numeral::shape(s).is_none() => Head::Bare(s),
             other => Head::Value(Box::new(other)),
         })
+    }
+
+    /// The head running the program `atom` names, typed as `typed`.
+    fn program(&self, typed: Span, span: Span, atom: Ast<'s>) -> Head<'s> {
+        Head::Program {
+            text: Box::new(Spanned::new(span, atom)),
+            written: &self.source[typed.range()],
+        }
     }
 
     /// Diagnose assignment-like bare heads (`x=5`, `X=1 cmd`); `^` bypasses this check.

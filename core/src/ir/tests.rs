@@ -60,7 +60,6 @@ fn module(phrase: Arc<Comp>) -> Module {
 /// Every IR form, with a value in each place that takes one: `r_*` labels a
 /// reference, `*_bound` a mere binder, `module_*` a linked module's own.
 pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
-    let bare = |name: &str| CommandName::Bare(name.into());
     let fields = |entries: Vec<(&str, Spanned<Val>)>| {
         FieldsNode::from_entries(entries.into_iter().map(|(key, value)| (key.into(), value)))
     };
@@ -148,7 +147,7 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
             args: [svar("r_app_arg"), svar("r_app_arg_second")].into(),
         },
         exec(
-            CommandWord::Name(bare("r_exec_name")),
+            CommandWord::Name("r_exec_name".into()),
             vec![
                 ValListElem::Single(svar("r_exec_arg")),
                 ValListElem::Spread(svar("r_exec_spread")),
@@ -160,7 +159,10 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
             },
         ),
         exec(
-            CommandWord::External(bare("r_exec_external")),
+            CommandWord::Program {
+                text: svar("r_exec_program"),
+                written: "written_bound".into(),
+            },
             vec![],
             Redirects::default(),
         ),

@@ -3,8 +3,7 @@ use super::{
 };
 use crate::fact::{DecodeCause, DecodeFailure, Projection};
 use crate::ir::{
-    CommandName, CommandWord, Comp, CompKind, Exec, Mentions as _, Module, Phrase, Toplevel, Val,
-    test_comps,
+    CommandWord, Comp, CompKind, Exec, Mentions as _, Module, Phrase, Toplevel, Val, test_comps,
 };
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Binding, Env, Value, View};
@@ -177,7 +176,10 @@ fn linked(scheme: &Arc<Scheme>) -> Arc<Comp> {
         schemes: vec![("x".into(), Arc::clone(scheme))],
     };
     let call = CompKind::Exec(Exec {
-        head: CommandWord::External(CommandName::Path("/bin/echo".into())),
+        head: CommandWord::Program {
+            text: Spanned::new(SPAN, Val::String("/bin/echo".into())),
+            written: "/bin/echo".into(),
+        },
         argv: Box::default(),
         redirects: Redirects::default(),
         site: Some(site.clone()),

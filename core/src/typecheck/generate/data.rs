@@ -2,8 +2,7 @@
 
 use super::{Generator, gives_at, written};
 use crate::ir::{
-    CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim, UpdateFields, Val,
-    ValListElem,
+    CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim, UpdateFields, Val, ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{ArithOp, BinaryOp, Name, Redirects};
@@ -193,7 +192,7 @@ impl Generator {
             let ty = self.u.thunk(body);
             if let Some(boundary) = boundary {
                 let block = self.builtin_exec(
-                    CommandWord::Name(CommandName::Bare(entry.name.as_ref().into())),
+                    CommandWord::Name(entry.name.as_ref().into()),
                     Vec::new(),
                     Redirects::default(),
                     Some(boundary),

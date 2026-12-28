@@ -103,16 +103,10 @@ fn comp(c: &Comp) -> String {
         CompKind::Prim(Prim::List(elems)) => format!("list({})", list(elems, slot)),
         CompKind::Abbrev(path) => format!("home({})", path.to_literal()),
         CompKind::Exec(exec) => {
-            let caret = match exec.head {
-                CommandWord::External(_) => "^",
-                CommandWord::Name(_) => "",
+            let mut words = match &exec.head {
+                CommandWord::Name(name) => name.to_string(),
+                CommandWord::Program { text, .. } => format!("^{}", val(&text.item)),
             };
-            let kind = match exec.head.name() {
-                CommandName::Bare(_) => "",
-                CommandName::Path(_) => "path:",
-                CommandName::Abbrev(_) => "home:",
-            };
-            let mut words = format!("{caret}{kind}{}", exec.head.name().written());
             for arg in &exec.argv {
                 write!(words, " {}", slot(arg)).unwrap();
             }
@@ -190,39 +184,63 @@ fn refused<'s>(src: &'s str, script: Option<&Path>) -> (&'s str, ElaborateErrorK
 }
 
 #[test]
+fn a_stages_program_name_that_forces_nothing_is_read_before_the_pipeline() {
+    for (src, before) in [
+        ("a | ^git", 0),
+        ("a | ~/x", 1),
+        ("a | ^$x[0]", 1),
+        ("a | ^\"$d/x\"", 2),
+        ("a | ^\"!{d}/x\"", 0),
+        ("a | ^git \"$d\"", 0),
+    ] {
+        let top = elaborated(src, None).expect(src);
+        let Phrase::Run(mut comp) = top[0].item.clone() else {
+            panic!("{src:?}: a statement")
+        };
+        let mut binds = 0;
+        while let CompKind::Bind { rest, .. } = &comp.item {
+            comp = Arc::clone(rest);
+            binds += 1;
+        }
+        assert!(matches!(comp.item, CompKind::Pipeline { .. }), "{src:?}");
+        assert_eq!(binds, before, "{src:?}");
+    }
+}
+
+#[test]
 fn a_statement_elaborates_to_its_computation() {
     for (src, want) in [
         // Heads: a command by name, path or home; a value is forced.
-        ("^git status", "^git \"status\""),
-        ("./script", "path:./script"),
+        ("^git status", "^\"git\" \"status\""),
+        ("./script", "^\"./script\""),
         (
             "~/.local/bin/claude update",
-            "home:~/.local/bin/claude \"update\"",
+            "home(~/.local/bin/claude) to !var1. ^$!var1 \"update\"",
         ),
         ("$map $upper ['a']", "(!$map)($upper, [\"a\"])"),
         // The prelude's names are bound only where the caller binds them.
         ("retry $[3] { echo a }", "retry 3 {echo \"a\"}"),
         // A trailing redirect sits on the command, where a stage finds it.
-        ("^cat < in", "^cat with 1 redirects"),
+        ("^cat < in", "^\"cat\" with 1 redirects"),
         ("cmd < in > out 2> err", "cmd with 3 redirects"),
         // Parts are hoisted in order, before any is rendered.
         (
             "\"!{a}!{b}\"",
-            "!{a} to %var1. !{b} to %var2. render($%var1) to %var3. render($%var2) to %var4. \
-             concat($%var3, $%var4)",
+            "!{a} to !var1. !{b} to !var2. render($!var1) to !var3. render($!var2) to !var4. \
+             concat($!var3, $!var4)",
         ),
-        ("\"$x\"", "render($x) to %var1. concat($%var1)"),
-        ("echo ~/x", "home(~/x) to %var1. echo $%var1"),
+        ("\"$x\"", "render($x) to !var1. concat($!var1)"),
+        ("echo ~/x", "home(~/x) to !var1. echo $!var1"),
         // A literal with a spread is a computation; without one, a value.
         ("return $[[1, $x]]", "return [1, $x]"),
         (
             "return $[[1, ...$xs]]",
-            "list(1, ...$xs) to %var1. return $%var1",
+            "list(1, ...$xs) to !var1. return $!var1",
         ),
         // A chain's hoist is guarded by the chain.
         (
             "return a ? echo !{b}",
-            "try {return \"a\"} {λ%var2. !{b} to %var1. echo $%var1}",
+            "try {return \"a\"} {λ!var2. !{b} to !var1. echo $!var1}",
         ),
         // An arm is a computation, and a lone one returns unit.
         (
@@ -240,7 +258,7 @@ fn a_statement_elaborates_to_its_computation() {
         // Options are fields, their computed values hoisted as written.
         (
             "within [z: !$a, b: !$c] { () }",
-            "!$a to %var1. !$c to %var2. within [b: $%var2, z: $%var1] {return ()}",
+            "!$a to !var1. !$c to !var2. within [b: $!var2, z: $!var1] {return ()}",
         ),
         ("grant [] { () }", "grant [] {return ()}"),
         (
@@ -257,11 +275,11 @@ fn a_statement_elaborates_to_its_computation() {
         ("{ |x x| $x }", "return {λx. λx. return $x}"),
         (
             "{ |[a, ...b] x| $x }",
-            "return {λ%var1. λx. return $%var1 to [a, ...b]. return $x}",
+            "return {λ!var1. λx. return $!var1 to [a, ...b]. return $x}",
         ),
         (
             "{ |[x] x| $x }",
-            "return {λ%var1. λ%var2. return $%var1 to [x]. return $%var2 to x. return $x}",
+            "return {λ!var1. λ!var2. return $!var1 to [x]. return $!var2 to x. return $x}",
         ),
     ] {
         assert_eq!(phrases(src), [want], "{src:?}");

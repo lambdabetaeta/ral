@@ -8,8 +8,8 @@
 //! lowers to `Exec`.
 
 use crate::ir::{
-    CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module, Phrase,
-    Unchecked, Val, ValListElem, synthetic,
+    CaseArm, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module, Phrase, Unchecked,
+    Val, ValListElem, synthetic,
 };
 use crate::path::Abbrev;
 use crate::source::Span;
@@ -18,7 +18,7 @@ use crate::source::WithSpan;
 use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, Operand, RecordEntry, ScopeAst, Stmt, Word,
 };
-use crate::syntax::{Name, Pattern, Redirect, Redirects, on_term_stack};
+use crate::syntax::{Name, Pattern, Redirect, Redirects};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
 use std::collections::{HashMap, HashSet};
@@ -205,7 +205,7 @@ impl<'a, 's, E> Elaborator<'a, E> {
     }
 
     /// Yield the `Val` the parent consumes: `Return(v)` passes through, and
-    /// anything else is bound to a fresh `%varN` pushed onto `binds`.
+    /// anything else is bound to a fresh `!varN` pushed onto `binds`.
     fn hoist(&mut self, mut comp: Comp, binds: &mut Vec<(Pattern, Comp)>) -> Val {
         if let CompKind::Return(v) = &mut comp.item {
             std::mem::replace(v, Val::Unit)
@@ -234,18 +234,10 @@ fn wrap_binds(span: Option<Span>, binds: Vec<(Pattern, Comp)>, inner: Comp) -> C
         })
 }
 
-/// Whether `body`, run after `binds`, forces nothing, so that it can neither
-/// read nor write.
+/// Whether `body`, run after `binds`, forces nothing.
 fn forces_nothing(binds: &[(Pattern, Comp)], body: &Comp) -> bool {
-    fn inert(comp: &Comp) -> bool {
-        on_term_stack(|| match &comp.item {
-            CompKind::Return(_) | CompKind::Prim(_) | CompKind::Abbrev(_) => true,
-            CompKind::If { then, else_, .. } => inert(then) && inert(else_),
-            CompKind::Bind { comp, rest, .. } => inert(comp) && inert(rest),
-            _ => false,
-        })
-    }
-    binds.iter().map(|(_, comp)| comp).chain([body]).all(inert)
+    let mut comps = binds.iter().map(|(_, comp)| comp).chain([body]);
+    comps.all(|comp| comp.item.forces_nothing())
 }
 
 /// Elaborate a top-level statement sequence into unchecked phrases.

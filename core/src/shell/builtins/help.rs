@@ -6,7 +6,6 @@
 
 use crate::authority::policy::Program;
 use crate::io::ansi::{BOLD, CYAN, DIM, RESET};
-use crate::ir::CommandName;
 use crate::path::shown;
 use crate::prelude_manifest::PRELUDE_DOCS;
 use crate::shell::exec::command::{Command, LookupFailure};
@@ -461,7 +460,7 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     if !found_argv_builtin && shell.session.runtime.builtins.argv_builtin(name).is_some() {
         sites.push(Where::Builtin);
     }
-    match Command::find(&CommandName::of(name), &shell.dynamic_env, shell.baseline()).state() {
+    match Command::find(name, &shell.dynamic_env, shell.baseline()).state() {
         Ok(admitted) => sites.push(match admitted.program() {
             Program::File { arg0, .. } => Where::Path(arg0.clone()),
             Program::Tool(_) => Where::Bundled,

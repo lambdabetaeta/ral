@@ -1,9 +1,7 @@
 //! Calls, argv boundaries and handler arms.
 
 use super::{ArgvBoundary, Call, Demand, Generator, eta_exec, exec_node, fresh_name, written};
-use crate::ir::{
-    CommandName, CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional,
-};
+use crate::ir::{CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, Scheme, SiteCell, ValIx};
@@ -491,13 +489,14 @@ impl Generator {
     pub(in crate::typecheck) fn exec(&mut self, comp: &Comp, exec: &Exec) -> (CompId, CompKind) {
         let redirects = self.redirect_operands(&exec.redirects);
         let (cty, node) = match &exec.head {
-            CommandWord::Name(CommandName::Bare(name)) => {
-                self.exec_comp_ty(comp, name, exec, redirects)
-            }
-            CommandWord::External(name)
-            | CommandWord::Name(name @ (CommandName::Path(_) | CommandName::Abbrev(_))) => {
-                let (cty, argv) = self.external_exec_comp_ty(&name.written(), &exec.argv, false);
-                (cty, exec_node(&exec.head, argv, redirects, None))
+            CommandWord::Name(name) => self.exec_comp_ty(comp, name, exec, redirects),
+            CommandWord::Program { text, written } => {
+                let head = CommandWord::Program {
+                    text: self.program_name(text),
+                    written: written.clone(),
+                };
+                let (cty, argv) = self.external_exec_comp_ty(written, &exec.argv, false);
+                (cty, exec_node(&head, argv, redirects, None))
             }
         };
         let cty = if exec.redirects.is_empty() {
@@ -506,6 +505,17 @@ impl Generator {
             self.redirected(comp, cty, &exec.redirects)
         };
         (cty, node)
+    }
+
+    /// The operand of `^`: text, blamed on itself.
+    fn program_name(&mut self, text: &Spanned<Val>) -> Spanned<Val> {
+        let node = self.with_span(text.span, |this| {
+            let (ty, node) = this.val(&text.item, text.span);
+            let string = this.u.string();
+            this.equate(ty, string, &Reason::ProgramName);
+            node
+        });
+        Spanned::with_span(text.span, node)
     }
 
     fn exec_comp_ty(
@@ -709,7 +719,7 @@ mod tests {
         Spanned::new(
             at(0),
             exec_node(
-                &CommandWord::Name(CommandName::Bare(name.into())),
+                &CommandWord::Name(name.into()),
                 argv,
                 Redirects::default(),
                 None,

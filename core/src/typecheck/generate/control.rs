@@ -510,7 +510,7 @@ fn stage_root_stdin_feed(stage: &Comp) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{CommandName, CommandWord, Prim};
+    use crate::ir::{CommandWord, Prim};
     use crate::source::{FileId, Span};
     use crate::syntax::Pattern;
     use crate::test_helper::core_schemes;
@@ -535,7 +535,10 @@ mod tests {
         node(
             start,
             exec_node(
-                &CommandWord::External(CommandName::Bare("emit".into())),
+                &CommandWord::Program {
+                    text: Spanned::new(at(start), Val::String("emit".into())),
+                    written: "emit".into(),
+                },
                 Box::default(),
                 Redirects::default(),
                 None,

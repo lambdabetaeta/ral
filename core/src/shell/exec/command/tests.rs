@@ -68,12 +68,8 @@ mod lookup {
         path
     }
 
-    fn bare(name: &str) -> CommandName {
-        CommandName::Bare(name.into())
-    }
-
-    fn path_name(file: &Path) -> CommandName {
-        CommandName::Path(file.to_string_lossy().into_owned())
+    fn path_name(file: &Path) -> String {
+        file.to_string_lossy().into_owned()
     }
 
     fn dir_key(dir: &Path) -> Target {
@@ -97,11 +93,11 @@ mod lookup {
         DynamicEnv::under_grants(crate::test_helper::stack([layer(grant)]))
     }
 
-    fn look_up(name: &CommandName, dynamic_env: &DynamicEnv) -> Lookup {
+    fn look_up(name: &str, dynamic_env: &DynamicEnv) -> Lookup {
         Command::find(name, dynamic_env, &Baseline::default()).state
     }
 
-    fn denied(name: &CommandName, dynamic_env: &DynamicEnv) -> Denial {
+    fn denied(name: &str, dynamic_env: &DynamicEnv) -> Denial {
         match look_up(name, dynamic_env) {
             Err(LookupFailure::Refused { denial, .. }) => *denial,
             _ => panic!("{name:?} must be refused"),
@@ -117,7 +113,7 @@ mod lookup {
     }
 
     /// The error the run would raise for `name`, before its bad argument.
-    fn refused(name: &CommandName, shell: &mut Shell) -> Error {
+    fn refused(name: &str, shell: &mut Shell) -> Error {
         let command = Command::find(name, &shell.dynamic_env, shell.baseline())
             .admit(&Mooring::adrift(), shell);
         match command.and_then(|command| {
@@ -131,18 +127,6 @@ mod lookup {
         }
     }
 
-    #[test]
-    fn a_tilde_path_is_shown_expanded_against_env_home() {
-        let mut shell = core_shell();
-        shell.dynamic_env.set_env_var("HOME", "/tmp/home").unwrap();
-        let tilde = CommandName::Abbrev(crate::path::Abbrev {
-            base: crate::path::Base::Home,
-            suffix: Some("/.local/bin/claude".into()),
-        });
-        let command = Command::find(&tilde, &shell.dynamic_env, shell.baseline());
-        assert_eq!(command.shown, "/tmp/home/.local/bin/claude");
-    }
-
     /// A bundled name is its tool whatever `PATH` holds: no walk is taken.
     #[cfg(feature = "coreutils")]
     #[test]
@@ -150,7 +134,7 @@ mod lookup {
         let (_tmp, [empty]) = dirs(["empty"]);
         let mut shell = core_shell();
         set_path(&mut shell.dynamic_env, &[&empty]);
-        let command = Command::find(&bare("ls"), &shell.dynamic_env, shell.baseline());
+        let command = Command::find("ls", &shell.dynamic_env, shell.baseline());
         let admitted = command.state.ok().expect("the open grant admits it");
         assert!(matches!(admitted.program(), policy::Program::Tool("ls")));
     }
@@ -172,7 +156,7 @@ mod lookup {
             ("link/../tool".into(), target.join("tool")),
         ];
         for (spelled, file) in cases {
-            let found = look_up(&CommandName::Path(spelled.clone()), &shell.dynamic_env);
+            let found = look_up(&spelled, &shell.dynamic_env);
             let (arg0, judged) = file_of(&found);
             assert_eq!(judged, &real(&file), "{spelled}");
             assert_eq!(arg0, tmp.path().join(&spelled), "{spelled}");
@@ -201,7 +185,7 @@ mod lookup {
             ("./absent/tool", None, 127),
             ("./tool/", None, 127),
         ] {
-            let error = refused(&CommandName::Path(shown.into()), &mut shell);
+            let error = refused(shown, &mut shell);
             let failure = why.map_or(Failure::NotFound, |why| Failure::not_runnable(shown, why));
             assert_eq!(error.reason, Reason::process(shown, failure));
             assert_eq!(error.failure_code().get(), code, "{shown}");
@@ -218,7 +202,7 @@ mod lookup {
         let name = plant(&bin, "zzwalk");
         let mut shell = shell_in(tmp.path());
         shell.dynamic_env.set_env_var("PATH", "./bin").unwrap();
-        let found = look_up(&bare(&name), &shell.dynamic_env);
+        let found = look_up(&name, &shell.dynamic_env);
         assert_eq!(file_of(&found).0, bin.join(&name));
 
         shell.seed_cwd(CwdPath::new(bin).unwrap());
@@ -249,7 +233,7 @@ mod lookup {
             drop(path::walk_dir(&LexicalPath::absolute(&admitted).unwrap()));
             let dir = steps() - before;
             let before = steps();
-            let found = look_up(&bare(&name), &dynamic_env);
+            let found = look_up(&name, &dynamic_env);
             assert_eq!(steps() - before, 5 * dir + 2 * spellings + 1);
             assert_eq!(file_of(&found).0, admitted.join(&name));
         });
@@ -266,13 +250,13 @@ mod lookup {
         let mut dynamic_env = under(exec(vec![dir_key(&admitted)], vec![]));
         set_path(&mut dynamic_env, &[&absent, &refused, &admitted]);
         assert!(matches!(
-            look_up(&bare("zzplain"), &dynamic_env),
+            look_up("zzplain", &dynamic_env),
             Err(LookupFailure::Refused { at, no_allowed_directory: false, .. })
                 if at == path::shown(refused.join("zzplain"))
         ));
         set_path(&mut dynamic_env, &[&absent, &admitted, &refused]);
         assert!(matches!(
-            look_up(&bare("zzplain"), &dynamic_env),
+            look_up("zzplain", &dynamic_env),
             Err(LookupFailure::Missing(Missing::NotRunnable(NotRunnable {
                 found,
                 why: Unrunnable::NotExecutable,
@@ -293,7 +277,7 @@ mod lookup {
         set_mode(&locked, 0o000);
         let mut shell = core_shell();
         set_path(&mut shell.dynamic_env, &[&empty, &locked]);
-        let error = refused(&bare(&name), &mut shell);
+        let error = refused(&name, &mut shell);
         set_mode(&locked, 0o755);
         let found = crate::path::shown(locked.join(&name));
         let failure = Failure::not_runnable(&*found, Unrunnable::PermissionDenied);
@@ -349,9 +333,9 @@ mod lookup {
         let git = planted.join(plant(&planted, "git"));
         let mut dynamic_env = under(exec(vec![Target::Name("git".into())], vec![]));
         set_path(&mut dynamic_env, &[&planted]);
-        assert!(denied(&bare("git"), &dynamic_env).missing_allowance());
+        assert!(denied("git", &dynamic_env).missing_allowance());
         dynamic_env.grants = GrantStack::root();
-        let found = look_up(&bare("git"), &dynamic_env);
+        let found = look_up("git", &dynamic_env);
         assert_eq!(file_of(&found).1, &real(git));
     }
 
@@ -434,7 +418,7 @@ mod lookup {
             }
             let (error, trail) = shell.with_layer(run_from(&dirs[0], vec![]), |shell| {
                 let scope = shell.local.audit.open(CapturePolicy::Off);
-                let error = refused(&bare(&name), shell);
+                let error = refused(&name, shell);
                 (error, shell.local.audit.close(scope))
             });
             assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
@@ -475,7 +459,7 @@ mod lookup {
         for (dirs, by_exclusion) in [(vec![&admitted], true), (vec![&outside, &admitted], false)] {
             set_path(&mut shell.dynamic_env, &dirs);
             let grant = run_from(&admitted, vec![excluded.clone()]);
-            let error = shell.with_layer(grant, |shell| refused(&bare(&name), shell));
+            let error = shell.with_layer(grant, |shell| refused(&name, shell));
             assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
             assert_eq!(error.hints(), []);
             let removal = [crate::authority::remedy::remove_the_exclusion().to_owned()];
@@ -503,7 +487,7 @@ mod lookup {
             .set_env_var("PATH", format!("{};", elsewhere.path().to_string_lossy()))
             .unwrap();
 
-        let e = refused(&CommandName::Bare(name.into()), &mut shell);
+        let e = refused(name, &mut shell);
         assert_eq!(e.failure_code().get(), 127);
         assert!(
             !format!("{e:?}").contains("permission denied"),
@@ -524,7 +508,7 @@ mod lookup {
                 .expect("a tempdir is a working directory"),
         );
 
-        let e = refused(&CommandName::Path(r".\zztool".into()), &mut shell);
+        let e = refused(r".\zztool", &mut shell);
         assert_eq!(e.failure_code().get(), 127);
         assert_eq!(
             e.hints().first().map(|h| &**h),
@@ -710,17 +694,13 @@ mod foreground {
                 shell.io.stdin = Source::Terminal;
                 shell.io.stdout = Sink::Stdout;
                 let mooring = Mooring::adrift();
-                let mut command = Command::find(
-                    &CommandName::Path("/bin/sleep".into()),
-                    &shell.dynamic_env,
-                    shell.baseline(),
-                )
-                .admit(&mooring, &mut shell)
-                .expect("unrestricted sleep")
-                .called_with(&[Value::string("30")])
-                .expect("a program and text")
-                .prepare(Ownership::Kept, &shell)
-                .expect("prepare sleep");
+                let mut command = Command::find("/bin/sleep", &shell.dynamic_env, shell.baseline())
+                    .admit(&mooring, &mut shell)
+                    .expect("unrestricted sleep")
+                    .called_with(&[Value::string("30")])
+                    .expect("a program and text")
+                    .prepare(Ownership::Kept, &shell)
+                    .expect("prepare sleep");
                 let pid_file = tempfile::tempfile().expect("pid file");
                 command.launch = ProgramLaunch::Direct(marked_sleep(&pid_file, MARKER));
                 let (mut observer, blocker) = terminal::checkpoints().expect("sink checkpoints");
@@ -827,17 +807,13 @@ mod process {
         /// `tools/build`, admitted and prepared with `args`.
         fn judge(shell: &mut Shell, args: &[&str]) -> Prepared {
             let args: Vec<_> = args.iter().map(|arg| Value::string(*arg)).collect();
-            Command::find(
-                &CommandName::Path("tools/build".into()),
-                &shell.dynamic_env,
-                shell.baseline(),
-            )
-            .admit(&Mooring::adrift(), shell)
-            .expect("an unrestricted shell admits the file")
-            .called_with(&args)
-            .expect("a program and text")
-            .prepare(Ownership::Kept, shell)
-            .expect("the file can be run")
+            Command::find("tools/build", &shell.dynamic_env, shell.baseline())
+                .admit(&Mooring::adrift(), shell)
+                .expect("an unrestricted shell admits the file")
+                .called_with(&args)
+                .expect("a program and text")
+                .prepare(Ownership::Kept, shell)
+                .expect("the file can be run")
         }
 
         fn stdout_of(prepared: Prepared) -> String {
@@ -1018,7 +994,6 @@ mod process {
         use crate::fact::{Failure, Reason, Unrunnable};
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
-        use crate::ir::CommandName;
         use crate::process::{Ownership, Placement};
         use crate::shell::runtime::{Break, Error, Mooring, Settled};
         use crate::test_helper::{absolute, plant_program};
@@ -1051,7 +1026,7 @@ mod process {
             });
             shell.with_layer(layer, |shell| {
                 let command = Command::find(
-                    &CommandName::Path(script.to_string_lossy().into_owned()),
+                    &script.to_string_lossy(),
                     &shell.dynamic_env,
                     shell.baseline(),
                 )
@@ -1264,17 +1239,13 @@ pub(in crate::shell::exec) fn joined_startup_report(
     use super::*;
     use crate::process::Launch;
     let mooring = Mooring::adrift();
-    let mut prepared = Command::find(
-        &CommandName::Path("/bin/sh".into()),
-        &shell.dynamic_env,
-        shell.baseline(),
-    )
-    .admit(&mooring, shell)
-    .expect("admit shell")
-    .called_with(&[])
-    .expect("a program and text")
-    .prepare(Ownership::Kept, shell)
-    .expect("prepare shell");
+    let mut prepared = Command::find("/bin/sh", &shell.dynamic_env, shell.baseline())
+        .admit(&mooring, shell)
+        .expect("admit shell")
+        .called_with(&[])
+        .expect("a program and text")
+        .prepare(Ownership::Kept, shell)
+        .expect("prepare shell");
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", script]);
     prepared.launch = ProgramLaunch::Direct(Launch::trampolined(command, report));

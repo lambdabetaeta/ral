@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::builtin::BuiltinEntry;
 use crate::io::{self, Sink};
-use crate::ir::{CaseArm, Comp, CompKind, Prim, Val, is_synthetic};
+use crate::ir::{CaseArm, CommandWord, Comp, CompKind, Prim, Val, is_synthetic};
 use crate::process::Scope;
 use crate::shell::concurrency::{
     Birth, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, exit_worker_group, legible_title,
@@ -24,7 +24,7 @@ use crate::shell::concurrency::{
 use crate::shell::exec::command::{Command, check_argv, check_base_argv};
 use crate::shell::exec::pipeline;
 use crate::shell::exec::redirect::RedirectState;
-use crate::shell::exec::resolve::Resolution;
+use crate::shell::exec::resolve::{Resolution, program_text};
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::{
     Binding, Break, CapturePolicy, DisplacedSite, Env, Error, FrameName, HandlerFrame,
@@ -266,8 +266,9 @@ fn operation_name(comp: &CompKind) -> Option<FrameName> {
     Some(FrameName::Static(name))
 }
 
-/// A call's name: its head as written, or what it forces or applies.
-fn call_name(comp: &CompKind) -> FrameName {
+/// A call's name: the program it runs, its head as written, or what it forces
+/// or applies.
+fn call_name(comp: &CompKind, env: &Env, sig: &Signature) -> FrameName {
     let forced = |val| forced_name(val).map(FrameName::from);
     match comp {
         CompKind::Force(val) => forced(val).unwrap_or(FrameName::Static("!")),
@@ -276,7 +277,13 @@ fn call_name(comp: &CompKind) -> FrameName {
             _ => None,
         }
         .unwrap_or(FrameName::Static("apply")),
-        CompKind::Exec(exec) => FrameName::from(exec.head.name().written().into_owned()),
+        CompKind::Exec(exec) => FrameName::from(match &exec.head {
+            CommandWord::Name(name) => name.to_string(),
+            // A text that names nothing fails at dispatch, under its spelling.
+            CommandWord::Program { text, written } => {
+                program_text(&text.item, env, sig).unwrap_or_else(|_| written.to_string())
+            }
+        }),
         _ => unreachable!("only a call is named by its head"),
     }
 }
@@ -567,7 +574,7 @@ impl<'m> Stack<'m> {
     ) -> Settled<Flow> {
         let operation = operation_name(&comp.item);
         let is_call = operation.is_none();
-        let name = operation.unwrap_or_else(|| call_name(&comp.item));
+        let name = operation.unwrap_or_else(|| call_name(&comp.item, &env, shell.sig()));
         // The one poll of the loop. A λ only binds: its body polls.
         shell.poll().map_err(|b| b.locate(&name, span, shell))?;
         let flow = if is_call {
@@ -834,7 +841,7 @@ impl<'m> Stack<'m> {
         let mooring = self.mooring;
         let argv = Value::close_argv(&exec.argv, env, shell.sig())?;
         let redirs = close_redirects(&exec.redirects, env, shell.sig())?;
-        Ok(match Resolution::of(&exec.head, env, shell) {
+        Ok(match Resolution::of(&exec.head, env, shell)? {
             Resolution::Env(v) => {
                 self.push_redirect(&redirs, span, shell)?;
                 match v.view() {
@@ -849,13 +856,13 @@ impl<'m> Stack<'m> {
                 catch_all,
                 depth,
             }) => {
-                let name = exec.head.name().written();
+                let name = exec.head.written();
                 // A stand-in takes what the command it stands for takes.
-                match shell.session.runtime.builtins.argv_builtin(&name) {
+                match shell.session.runtime.builtins.argv_builtin(name) {
                     Some(base) => check_base_argv(&base.decl, &argv)?,
-                    None => drop(check_argv(&name, &argv)?),
+                    None => drop(check_argv(name, &argv)?),
                 }
-                let args = render_handler_args(catch_all.then_some(&name), &argv);
+                let args = render_handler_args(catch_all.then_some(name), &argv);
                 if !redirs.is_empty() {
                     // Room for all that (Arm) pushes, before a file is opened.
                     self.room(2 + args.len(), shell)?;
@@ -873,8 +880,8 @@ impl<'m> Stack<'m> {
                 // Argv builtins receive the original values.
                 ControlFlow::Break(entry.run(&argv, None, span, mooring, shell)?)
             }
-            Resolution::External => {
-                let command = Command::judge(exec, mooring, shell)?;
+            Resolution::Program(program) => {
+                let command = Command::judge(&program, exec, mooring, shell)?;
                 ControlFlow::Break(command.run(&argv, &redirs, span, mooring, shell)?)
             }
         })

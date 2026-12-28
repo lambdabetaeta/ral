@@ -66,9 +66,10 @@ pub(super) fn spawn_stage(
     pipeline: &mut PipelineLaunch<'_>,
     sender: StageSender,
 ) -> Result<StageHandle, StartFailure> {
-    let name = match &stage.item {
-        crate::ir::CompKind::Exec(exec) => exec.head.name().written(),
-        _ => "pipeline".into(),
+    let name = match (&launch, &stage.item) {
+        (StageLaunch::Direct { command, .. }, _) => command.shown.clone(),
+        (StageLaunch::Thread, crate::ir::CompKind::Exec(exec)) => exec.head.written().to_string(),
+        (StageLaunch::Thread, _) => "pipeline".into(),
     };
     let span = stage.span;
     let (kind, held) = match launch {

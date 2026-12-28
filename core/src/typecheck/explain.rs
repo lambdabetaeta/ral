@@ -1323,6 +1323,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              block value (something built with `{ ... }`), not data"
                 .to_string(),
         ),
+        Reason::ProgramName => Some(
+            "`^` runs the program that a text names; a function is applied without it, `$f …`"
+                .to_string(),
+        ),
         Reason::IfCond => Some(
             "the condition of an `if` must be a Bool: either `true`/`false` \
              or an expression that produces one (e.g. `$[$x == 1]`)"

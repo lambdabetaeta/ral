@@ -210,13 +210,14 @@ pub(crate) type Stmt<'a> = Spanned<Ast<'a>>;
 pub enum Head<'a> {
     /// Bare name, subject to value/handler/builtin/PATH lookup.
     Bare(&'a str),
-    /// `^name` — external programs only, and exempt from the reserved-word
-    /// ban, so `^try` runs the program of that name.
-    ExternalName(&'a str),
-    /// A [`Word::Path`] head: `./x`, `/bin/x`.
-    Path(&'a str),
-    /// `~/x`; a lone `~` or `xdg:NAME` is a value head.
-    Abbrev(Abbrev),
+    /// `^atom`, and a path head (`./x`, `~/x`; a lone `~` is a value): the
+    /// program `text` names. `^` is exempt from the reserved-word ban, so
+    /// `^try` runs the program of that name.
+    Program {
+        text: Box<Spanned<Ast<'a>>>,
+        /// The head as typed: a word bare, anything else with its `^`.
+        written: &'a str,
+    },
     /// A value head: `$f`, `!$f`, a block literal, `$[…]`, `true`, a word
     /// shaped like a number, a lone `~`.
     Value(Box<Ast<'a>>),
