@@ -18,7 +18,7 @@ use crate::source::WithSpan;
 use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, Operand, RecordEntry, ScopeAst, Stmt, Word,
 };
-use crate::syntax::{Name, Pattern, Redirect, Redirects};
+use crate::syntax::{Name, Pattern, Redirect, Redirects, on_term_stack};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
 use std::collections::{HashMap, HashSet};
@@ -238,12 +238,12 @@ fn wrap_binds(span: Option<Span>, binds: Vec<(Pattern, Comp)>, inner: Comp) -> C
 /// read nor write.
 fn forces_nothing(binds: &[(Pattern, Comp)], body: &Comp) -> bool {
     fn inert(comp: &Comp) -> bool {
-        match &comp.item {
+        on_term_stack(|| match &comp.item {
             CompKind::Return(_) | CompKind::Prim(_) | CompKind::Abbrev(_) => true,
             CompKind::If { then, else_, .. } => inert(then) && inert(else_),
             CompKind::Bind { comp, rest, .. } => inert(comp) && inert(rest),
             _ => false,
-        }
+        })
     }
     binds.iter().map(|(_, comp)| comp).chain([body]).all(inert)
 }

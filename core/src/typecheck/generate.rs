@@ -994,7 +994,7 @@ impl Generator {
     /// The arrows and producers that `comp`'s text shows, whatever its types:
     /// where a call of it stops taking arguments.
     fn written_shape(&mut self, comp: &Comp) -> CompId {
-        match &comp.item {
+        on_term_stack(|| match &comp.item {
             CompKind::Lam { param, body } => {
                 let param_ty = self.u.fresh_ty();
                 let result = self.written_shape(body);
@@ -1029,7 +1029,7 @@ impl Generator {
                 shape
             }
             _ => self.u.fresh_comp(),
-        }
+        })
     }
 
     /// Every projection instantiates these schemes, so the group's own
@@ -1172,7 +1172,7 @@ pub(super) fn tail(mut comp: &Comp, function: bool) -> &Comp {
 pub(super) fn gives_at(comp: &Comp, at: Span) -> bool {
     let held = |value: &Val| matches!(value, Val::Thunk(block) if gives_at(block.shape(), at));
     let comp = tail(comp, true);
-    match &comp.item {
+    on_term_stack(|| match &comp.item {
         CompKind::If { then, else_, .. } => gives_at(then, at) || gives_at(else_, at),
         CompKind::Case { arms, rest, .. } => {
             let bodies = arms.iter().map(|arm| &arm.body).chain(rest);
@@ -1180,7 +1180,7 @@ pub(super) fn gives_at(comp: &Comp, at: Span) -> bool {
         }
         CompKind::Try { body, handler, .. } => held(&body.item) || held(&handler.item),
         _ => comp.span == Some(at),
-    }
+    })
 }
 
 /// The public definitions left undecided whose schemes `refused` picks out.

@@ -14,7 +14,8 @@ const N: usize = 20_000;
 fn a_term_deeper_than_the_callers_stack_compiles() {
     // Its check is quadratic, so it only passes what the test thread survives.
     let params = (1..=1_000).map(|i| format!("x{i}")).collect::<Vec<_>>();
-    let block = |tail: &str| format!("{{\n{}return {tail}\n}}", "let x = $[1]\n".repeat(N));
+    let lets = "let x = $[1]\n".repeat(N);
+    let block = |tail: &str| format!("{{\n{lets}return {tail}\n}}");
     for (shape, src, codes) in [
         ("sum", format!("return $[1{}]", "+1".repeat(N)), None),
         (
@@ -34,6 +35,11 @@ fn a_term_deeper_than_the_callers_stack_compiles() {
             None,
         ),
         ("block", block("$x"), None),
+        (
+            "recursive function late in a block",
+            format!("{{\n{lets}let f = {{ |n|\n{lets}f $n\n}}\nreturn $x\n}}"),
+            None,
+        ),
         ("ill-typed block", block("$['x' + 1]"), Some("T0074")),
     ] {
         let checked = compile_and_typecheck(
