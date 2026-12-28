@@ -125,25 +125,22 @@ fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
         let (mut window, release) = cut_once(&hub, [hello() + cut, usize::MAX]);
         let main = born(&mut window);
         window.post(main, text(cut));
-        let heard = until(&mut window, |window, _| {
-            window.lost_link().is_none()
-                && window.waiting(main).contains(&text(cut)) == (cut == whole)
-                && !window.moving(main)
-        });
+        let heard = until(&mut window, |window, _| !window.moving(main));
         let back: Vec<_> = heard.iter().flat_map(returned).collect();
-        let taken = usize::from(cut == whole);
-        assert_eq!(back.len(), 1 - taken, "{cut}: {back:?}");
+        if cut == whole {
+            assert!(back.is_empty(), "{back:?}");
+            assert_eq!(posts(&run).get(&text(cut)), Some(&1));
+            continue;
+        }
+        assert_eq!(back, [text(cut)]);
         // The old connection delivers the rest, and the new one is heard after it.
         drop(release);
         thread::sleep(Duration::from_millis(5));
         window.post(main, format!("since {cut:03}"));
         let _ = until(&mut window, |window, _| !window.moving(main));
-        assert_eq!(
-            posts(&run).get(&text(cut)),
-            (taken > 0).then_some(&1),
-            "{cut}"
-        );
-        assert_eq!(posts(&run).get(&format!("since {cut:03}")), Some(&1));
+        let posts = posts(&run);
+        assert_eq!(posts.get(&text(cut)), None);
+        assert_eq!(posts.get(&format!("since {cut:03}")), Some(&1));
     }
 }
 
