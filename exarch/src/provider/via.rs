@@ -1,7 +1,7 @@
 //! The upstreams a model is served via.
 //!
 //! A routing service fronts many upstreams of one model and, left alone,
-//! chooses among them per request by its own lights. A [`UpstreamList`] is the human's
+//! chooses among them per request by its own lights. An [`UpstreamList`] is the human's
 //! choice instead: endpoint tags in order of preference, sent with fallbacks
 //! off.
 

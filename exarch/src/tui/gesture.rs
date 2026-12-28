@@ -65,7 +65,7 @@ pub(super) enum Effect {
     Copy { text: String, finished: bool },
 }
 
-/// The left-button gesture.  `ModelSelection` outlives the release so the
+/// The left-button gesture.  `Selected` outlives the release so the
 /// selection stays painted until the next press or a clear.
 #[derive(Clone, Copy)]
 enum Phase {

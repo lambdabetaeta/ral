@@ -56,7 +56,7 @@ impl Focus {
     }
 }
 
-/// [`Picker::cycle`] drops `UpstreamList` for a model that does not route.
+/// [`Picker::cycle`] drops `Via` for a model that does not route.
 const FOCUS_ORDER: &[Focus] = &[
     Focus::Search,
     Focus::Via,

@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Name`, `Drop for Name` and `Run::{reserve, hold_name}` (`exarch/src/bus/name.rs`); `recover::admit` rejects duplicate open names (`exarch/src/record/recover.rs`), so a resumed agent takes its recorded name without asking.
+- `NameReservation`, its `Drop` and `Run::{reserve, hold_name}` (`exarch/src/bus/name.rs`); `recover::admit` rejects duplicate open names (`exarch/src/record/recover.rs`), so a resumed agent takes its recorded name without asking.
 - Tests: `a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown`, `retained_handles_do_not_reserve_a_closed_and_retired_owners_name`, `a_refused_name_spends_no_agent_id` (`exarch/src/agent/fleet/tests/directory.rs`).
 
 ## See also

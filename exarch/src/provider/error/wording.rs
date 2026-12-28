@@ -25,7 +25,7 @@ pub(in crate::provider) fn worded(error: &(dyn Error + 'static)) -> ServiceFailu
 }
 
 /// `error` and everything it wraps. A genai error at any depth is worded by
-/// its own arm, never by its `ViewEvent`, which can carry the request. Every text
+/// its own arm, never by its `Display`, which can carry the request. Every text
 /// that is not ours has `secrets` struck from it before it is cut.
 pub(in crate::provider) fn worded_struck(
     error: &(dyn Error + 'static),
@@ -82,7 +82,7 @@ fn genai_error(error: &genai::Error, secrets: &[&Secret]) -> ServiceFailure {
             &format!("calling {}", model(model_iden)),
             webc_error(cause, secrets),
         ),
-        // genai's `cause` text is the source's derived `ViewEvent`.
+        // genai's `cause` text is the source's derived `Display`.
         E::WebStream {
             model_iden,
             error: source,
@@ -202,7 +202,7 @@ fn genai_error(error: &genai::Error, secrets: &[&Secret]) -> ServiceFailure {
     }
 }
 
-/// `value_ext`'s `ViewEvent` is its `Debug`.
+/// `value_ext`'s `Display` is its `Debug`.
 fn unexpected_json(cause: &impl fmt::Display, secrets: &[&Secret]) -> ServiceFailure {
     ServiceFailure::new(format!(
         "the response JSON is not as expected: {}",
@@ -308,7 +308,7 @@ fn model(iden: &ModelIden) -> String {
     format!("{} model {:?}", iden.adapter_kind, iden.model_name.as_str())
 }
 
-/// `resolver::Error`'s `ViewEvent` is its `Debug`.
+/// `resolver::Error`'s `Display` is its `Debug`.
 fn resolution(error: &resolver::Error) -> String {
     match error {
         resolver::Error::ApiKeyEnvNotFound { env_name } => {

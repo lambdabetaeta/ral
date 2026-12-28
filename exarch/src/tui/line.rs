@@ -428,7 +428,7 @@ fn render_raw(bytes: &[u8]) -> Vec<Line<'static>> {
 }
 
 /// The permanent usage status bar, styling the pieces
-/// [`provider::Usage::parts`] yields.  `Usage`'s own `ViewEvent` is the
+/// [`provider::Usage::parts`] yields.  `Usage`'s own `Display` is the
 /// long-form log spelling instead.
 pub(super) fn usage_text(usage: &provider::Usage) -> Vec<Span<'static>> {
     let p = usage.parts();

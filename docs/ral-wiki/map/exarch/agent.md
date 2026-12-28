@@ -23,7 +23,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `bus/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
 - `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`; on `AgentMailbox`, `briefed`, `stop_descendant`, `schedule`, `unschedule`, `fire_schedule`, `narrow_window`.
 - `bus/mailbox/decision.rs`: the decisions that cross agents, all on `AgentMailbox`: `birth`, `message`, `deliver_report`, `close`, `dismiss`, `clear`, `rebound`; `DismissError`.
-- `bus/name.rs`: `Name`, an agent's hold on its name and `Run::{reserve, hold_name}`.
+- `bus/name.rs`: `NameReservation`, an agent's hold on its name and `Run::{reserve, hold_name}`.
 - `bus/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
 
 ## Attending
