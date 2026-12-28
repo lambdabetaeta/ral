@@ -10,8 +10,8 @@
 
 ## Where
 
-- `locked_scan`, `select_resume` and `admit_resume` (`exarch/src/lib.rs`); `recover::{admit, plan}` (`exarch/src/record/recover.rs`); `preflight` (`exarch/src/agent/recover.rs`); `Host::resume` (`exarch/src/host.rs`).
-- Tests: `resume_selection_skips_only_ineligible_candidates_and_never_repairs`, `headless_admission_refusals_leave_the_run_and_scratch_alone`, `a_root_that_cannot_reopen_leaves_the_file_unchanged` (`exarch/src/lib.rs`), `chat_preflight_refuses_before_truncating_the_torn_tail` (`exarch/src/agent/build/tests/resume_refusals.rs`), `a_stop_between_preflight_and_commit_leaves_the_record_unchanged` (`exarch/src/host/tests/resume.rs`).
+- `locked_scan`, `select` and `admit_resume` (`exarch/src/runs.rs`); `recover::{admit, plan}` (`exarch/src/record/recover.rs`); `preflight` (`exarch/src/agent/recover.rs`); `Host::resume` (`exarch/src/host.rs`).
+- Tests: `resume_selection_skips_only_ineligible_candidates_and_never_repairs`, `headless_admission_refusals_leave_the_run_and_scratch_alone`, `a_root_that_cannot_reopen_leaves_the_file_unchanged` (`exarch/src/runs/tests.rs`), `chat_preflight_refuses_before_truncating_the_torn_tail` (`exarch/src/agent/build/tests/resume_refusals.rs`), `a_stop_between_preflight_and_commit_leaves_the_record_unchanged` (`exarch/src/host/tests/resume.rs`).
 
 ## See also
 
