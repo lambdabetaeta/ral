@@ -13,7 +13,7 @@ Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `
 - **The files are one subject**, `read` and `write` together, lists of places. So ``allow: [read: [`cwd .]]`` writes nothing: were `write` its own subject, it would leave writing everywhere, and so, since writing reads, reading everywhere.
 - **The programs**, `run`: a list of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments. They are apart from the files, or a grant about files would stop every program.
 - **`net`** and **`gpu`** hold `` `any `` or nothing. ral dispatches no network or GPU operation, so neither has an in-process guard; each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
-- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged as a read alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile.
+- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged as a read alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile. A grant that does not name it permits it, as with every other subject; were `detach` to need naming, it would be the one subject on which silence refuses.
 
 **What is allowed is closed under what it needs, what is denied under what needs it.** Writing and running need reading. So `allow: [write: …]` lets its places be read, and `deny: [read: …]` also stops writing and running there; `deny: [write: …]` stops writing alone, and `deny: [run: …]` running alone.
 
