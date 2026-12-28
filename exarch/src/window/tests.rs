@@ -2,7 +2,7 @@
 
 use super::messages::{Greeting, RunInfo, SHAPE, ToWindow, send, shape_of};
 use super::serve::Hub;
-use super::socket::Socket;
+use super::socket::{Reading, Socket};
 use super::window_log::tests::{WAIT, config, folded, held};
 use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
@@ -746,7 +746,9 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
                 let _silent: Vec<_> = std::iter::from_fn(|| {
                     let (mut stream, _) = listener.accept().ok()?;
                     let mut hello = String::new();
-                    BufReader::new(&stream).read_line(&mut hello).unwrap();
+                    BufReader::new(Reading(&stream))
+                        .read_line(&mut hello)
+                        .unwrap();
                     if shape_of(hello.as_bytes()) == Some(0) {
                         send(&mut stream, &ToWindow::Greeting(said_greeting())).unwrap();
                     }

@@ -25,3 +25,10 @@
 - **What it costs is bounded** whatever the events are: one waking in the time given, ten events, each one line of at most 4 KiB, and 25 answers of the model until a person or another agent speaks to it. With a short prompt each waking adds 50 to 150 kB to the log, the system prompt and the events, before what the agent does.
 - **What strangers write** reaches a new agent alone ([[invariants/a-strangers-event-wakes-only-a-new-agent|a-strangers-event-wakes-only-a-new-agent]]).
 - **A server that cannot be reached** is asked again after 1, 2, 4 minutes and at most an hour, with one note as it goes and one as it comes back. One that limits how often it is asked (HTTP 429, or 403 with `Retry-After`) counts as such. One that refuses for good, or that a resume's narrower grant withholds, ends the listening. The agent is told so in exarch's words; the server's are shown to the person alone.
+
+## Left out
+
+- **Streams and webhooks** as ways to hear of events: a stream wins seconds and loses the bound on a flood, and a webhook needs a public address.
+- **Signing in by a browser:** a token is typed once.
+- **Calls from `spawn` and `par`:** a channel of their own could be added beneath the same verbs.
+- **In the apps:** exarch-gui has the verbs, and takes its tokens from `exarch login`. Synod keeps its accounts apart, so it has none.
