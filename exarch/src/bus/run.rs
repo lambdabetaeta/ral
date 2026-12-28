@@ -500,11 +500,7 @@ impl Run {
     pub(crate) fn new(log: Log, scope: &SessionScope, publisher: Arc<Publisher>) -> Arc<Self> {
         let certified = log.written();
         let dir = log.dir().clone();
-        let reach = LogCursors {
-            written: certified,
-            certified,
-        };
-        publisher.live().advance(&[], reach);
+        publisher.live().begin(certified);
         let run = Self {
             state: Mutex::new(State {
                 log,

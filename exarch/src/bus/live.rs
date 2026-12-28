@@ -12,41 +12,34 @@ use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 /// Written where the run publishes, not always under its lock. A leaf: no writer locks under it.
+#[derive(Default)]
 pub(crate) struct Live {
     state: Mutex<State>,
     changed: Condvar,
 }
 
+#[derive(Default)]
 pub(crate) struct State {
+    /// Where the log stood when the run began.
+    pub(crate) begun: Cursor,
     pub(crate) reach: LogCursors,
     pub(crate) usage: Usage,
     pub(crate) agents: LiveStates,
     pub(crate) troubles: Vec<String>,
 }
 
-impl Default for Live {
-    fn default() -> Self {
-        let start = Cursor::start();
-        let state = State {
-            reach: LogCursors {
-                written: start,
-                certified: start,
-            },
-            usage: Usage::default(),
-            agents: LiveStates::default(),
-            troubles: Vec::new(),
-        };
-        Self {
-            state: Mutex::new(state),
-            changed: Condvar::new(),
-        }
-    }
-}
-
 impl Live {
     fn change(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.state.lock_ignore_poison());
         self.changed.notify_all();
+    }
+
+    /// The run begins on a log that stands, certified, at `begun`.
+    pub(super) fn begin(&self, begun: Cursor) {
+        self.change(|state| {
+            state.begun = begun;
+            (state.reach.written, state.reach.certified) = (begun, begun);
+        });
     }
 
     pub(super) fn born(&self, agent: AgentId, root: bool) {
@@ -122,7 +115,6 @@ struct Activity {
     root: bool,
     answer: StreamingText,
     thought: StreamingText,
-    /// Its `gone` stays `None`: [`Activity::vitals`] words it from `death`.
     vitals: Vitals,
     /// Why its life ended, and what went wrong in that.
     death: Option<(Cause, Vec<String>)>,
@@ -132,25 +124,6 @@ impl Activity {
     fn cut(&mut self) {
         self.answer.clear();
         self.thought.clear();
-    }
-
-    fn vitals(&self) -> Vitals {
-        let gone = self.death.as_ref().map(|(reason, failures)| {
-            let mut failures = failures.clone();
-            // A root's death is a failure by its reason alone; a helper's is
-            // its parent's affair.
-            if self.root
-                && failures.is_empty()
-                && !matches!(reason, Cause::Ended | Cause::Cancelled)
-            {
-                failures.push(reason.explain());
-            }
-            failures
-        });
-        Vitals {
-            gone,
-            ..self.vitals.clone()
-        }
     }
 }
 
@@ -229,6 +202,16 @@ impl LiveStates {
             Transient::Died { reason, failures } => {
                 let live = self.touch(agent, now);
                 live.cut();
+                let mut gone = failures.clone();
+                // A root's death is a failure by its reason alone; a helper's is
+                // its parent's affair.
+                if live.root
+                    && gone.is_empty()
+                    && !matches!(reason, Cause::Ended | Cause::Cancelled)
+                {
+                    gone.push(reason.explain());
+                }
+                live.vitals.gone = Some(gone);
                 live.death = Some((reason, failures));
             }
             Transient::Fault { text } => self.touch(agent, now).vitals.fault = Some(text),
@@ -273,16 +256,12 @@ impl LiveStates {
                 agent,
                 answer: TextUpdate::default(),
                 thought: TextUpdate::default(),
-                vitals: live.vitals(),
+                vitals: live.vitals.clone(),
             })
             .collect()
     }
 
     /// Why `agent`'s life ended, if it has, with what went wrong in that.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "headless reads it from the next step")
-    )]
     pub(crate) fn death(&self, agent: AgentId) -> Option<&(Cause, Vec<String>)> {
         self.0.get(&agent)?.death.as_ref()
     }
@@ -298,7 +277,7 @@ impl LiveStates {
                     agent,
                     answer: live.answer.grown(answer),
                     thought: live.thought.grown(thought),
-                    vitals: live.vitals(),
+                    vitals: live.vitals.clone(),
                 });
             }
         }

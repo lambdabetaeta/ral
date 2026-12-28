@@ -16,7 +16,7 @@ use crate::agent_directory::{
 use crate::app::now_unix_ms;
 use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
-use crate::record::{Cursor, Token};
+use crate::record::Token;
 use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -57,6 +57,7 @@ struct State {
 }
 
 /// How far one window has been told.
+#[derive(Default)]
 struct WindowProgress {
     reach: LogCursors,
     sent_states: SentStates,
@@ -275,12 +276,8 @@ impl Hub {
         let number = state.served;
         let _ = state.declined.insert(number, Vec::new());
         let told = WindowProgress {
-            reach: LogCursors {
-                written: Cursor::start(),
-                certified: Cursor::start(),
-            },
-            sent_states: SentStates::default(),
             troubles,
+            ..WindowProgress::default()
         };
         drop(state);
         // Before this window can act, and so end an agent.
@@ -522,18 +519,6 @@ mod tests {
         Arc::new(|_| StoreErrors::new())
     }
 
-    /// How far a window that has read nothing is told.
-    fn untold() -> WindowProgress {
-        WindowProgress {
-            reach: LogCursors {
-                written: Cursor::start(),
-                certified: Cursor::start(),
-            },
-            sent_states: SentStates::default(),
-            troubles: 0,
-        }
-    }
-
     #[test]
     fn a_window_comes_by_the_socket_and_hears_the_end_of_the_run() {
         ral_core::isolated!(
@@ -660,7 +645,7 @@ mod tests {
         let message = genai::chat::ChatMessage::assistant("Hi");
         let log = &mut agent.body.log;
         log.append_assistant(message, None, None).unwrap();
-        let mut told = untold();
+        let mut told = WindowProgress::default();
         let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let update = words.iter().find_map(|word| match word {
             ToWindow::LiveUpdate(update) => Some(update),
@@ -690,7 +675,7 @@ mod tests {
         let (told, telling) = mpsc::channel();
         let hearing = Arc::clone(&hub);
         thread::spawn(move || {
-            let mut heard = untold();
+            let mut heard = WindowProgress::default();
             while let Some((_, words)) = hearing.round(1, &mut heard, BEAT) {
                 let settled = |word: &_| matches!(word, ToWindow::Certified(line) if *line == last);
                 if words.iter().any(settled) {
@@ -714,7 +699,7 @@ mod tests {
         );
         let declined = vec![(1, "no".into())];
         let _ = hub.change(|state| state.declined.insert(1, declined));
-        let mut told = untold();
+        let mut told = WindowProgress::default();
         let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let at = |wanted: fn(&ToWindow) -> bool| words.iter().position(wanted).expect("it is told");
         let refused = at(|word| matches!(word, ToWindow::Declined { .. }));

@@ -22,9 +22,12 @@ fn root_of(host: &Host) -> AgentAddress {
 }
 
 /// Whether `agent` wrote a row that satisfies `wanted`.
-fn wrote(signals: &[Signal], agent: &AgentAddress, wanted: impl Fn(&Record) -> bool) -> bool {
-    let id = agent.id();
-    signals.iter().any(|signal| has_fact(signal, id, &wanted))
+fn wrote(commits: &[Commit], agent: &AgentAddress, wanted: impl Fn(&Record) -> bool) -> bool {
+    has_fact(commits, agent.id(), wanted)
+}
+
+fn is_in(now: &[LiveUpdate], agent: &AgentAddress, state: AgentState) -> bool {
+    (now.iter()).any(|live| live.agent == agent.id() && live.vitals.state == state)
 }
 
 fn blocking_root() -> Agent {
@@ -153,15 +156,10 @@ fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() 
     let _ = stage(&root, "please work");
     let address = root.address().clone();
     let host = testkit::host(root);
-    let mut signals = wait_settled(&host);
     // It is ready again only after it has settled.
-    signals.extend(receive_until(&host, |signal| {
-        matches!(
-            signal,
-            Signal::Transient(_, Transient::State(AgentState::Ready))
-        )
-    }));
-    assert!(wrote(&signals, &address, |record| matches!(
+    wait_settled(&host, 1);
+    let commits = until_run(&host, |_, now| is_in(now, &address, AgentState::Ready));
+    assert!(wrote(&commits, &address, |record| matches!(
         record,
         Record::Display(ViewEvent::HarnessCall {
             verb: crate::record::EnquiryAction::Reply,
@@ -169,13 +167,13 @@ fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() 
             ..
         })
     )));
-    assert!(!wrote(&signals, &address, |record| {
+    assert!(!wrote(&commits, &address, |record| {
         matches!(record, Record::Control(Control::Status { .. }))
     }));
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
-/// The verdict on `root`, whose feed first carries a channel fault, while
+/// The verdict on `root`, whose live state first holds a channel fault, while
 /// `interfere` plays the outside world.
 fn verdict_after_fault(
     root: Agent,
@@ -235,12 +233,12 @@ fn converse_carries_context_from_one_job_into_the_next() {
     let host = frontend_host(script, false);
     let root = root_of(&host);
     root.say("first message").unwrap();
-    let first = wait_settled(&host);
+    let first = wait_settled(&host, 1);
     assert!(!wrote(&first, &root, |record| {
         matches!(record, Record::Control(Control::Status { .. }))
     }));
     root.say("second message").unwrap();
-    let second = wait_settled(&host);
+    let second = wait_settled(&host, 2);
     assert!(wrote(&second, &root, |record| matches!(record,
             Record::Transcript(Transcript::ToolResult(result))
                 if result.content.ends_with("TURN: 4"))));
@@ -248,11 +246,8 @@ fn converse_carries_context_from_one_job_into_the_next() {
 }
 
 /// A conversing root, which has opened a job and now waits on `helper`, given
-/// no work yet; and what the feed has carried.
-fn waiting_on_helper(
-    root: Script,
-    helper: Arc<Provider>,
-) -> (Host, AgentAddress, AgentAddress, Vec<Signal>) {
+/// no work yet.
+fn waiting_on_helper(root: Script, helper: Arc<Provider>) -> (Host, AgentAddress, AgentAddress) {
     let mut root = frontend_root(root, false);
     let mut child = marshalled_child(&root, "helper", "`inherit");
     set_provider(&mut child, helper);
@@ -262,16 +257,11 @@ fn waiting_on_helper(
     let host = testkit::host(root);
     let root = root_of(&host);
     root.say("please help").unwrap();
-    let mut opened = false;
-    let signals = receive_until(&host, |signal| {
-        opened |= has_fact(signal, root.id(), |record| {
-            matches!(record, Record::Control(Control::JobOpened))
-        });
-        opened
-            && matches!(signal, Signal::Transient(id, Transient::State(AgentState::WaitingOnAgents))
-                if *id == root.id())
+    until_run(&host, |commits, now| {
+        let opened = |record: &Record| matches!(record, Record::Control(Control::JobOpened));
+        wrote(commits, &root, opened) && is_in(now, &root, AgentState::WaitingOnAgents)
     });
-    (host, root, helper, signals)
+    (host, root, helper)
 }
 
 fn replied(agent: &AgentAddress, value: i64) -> bool {
@@ -284,20 +274,19 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     let script = Script::new()
         .then(Reply::text("waiting for help"))
         .then(Reply::text("thanks for the update"));
-    let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["$[42]"]));
+    let (host, root, helper) = waiting_on_helper(script, replying(&["$[42]"]));
     let stopped_job = job(&root).expect("the pending helper keeps the job open");
     assert_eq!(root.stop(stopped_job).unwrap(), Some(Vec::new()));
     assert!(helper.is_live(), "a stop cancels no helper life");
     helper.say("finish your task").unwrap();
-    signals.extend(wait_settled(&host));
-    assert!(wrote(&signals, &root, |record| matches!(record,
+    let commits = wait_settled(&host, 1);
+    assert!(wrote(&commits, &root, |record| matches!(record,
         Record::Display(ViewEvent::SubagentDone { name, outcome: Status::Replied(()), .. })
             if name == "helper")));
-    assert!(wrote(&signals, &root, |record| matches!(record,
+    assert!(wrote(&commits, &root, |record| matches!(record,
         Record::Control(Control::JobSettled { job, stopped: true }) if *job == stopped_job)));
     let opened = |record: &Record| matches!(record, Record::Control(Control::JobOpened));
-    let openings = signals.iter().filter(|s| has_fact(s, root.id(), opened));
-    assert_eq!(openings.count(), 1);
+    assert_eq!(count(&commits, root.id(), opened), 1);
     assert!(replied(&helper, 42));
     assert_eq!(root.stop(stopped_job).unwrap(), None, "a settled job");
     assert_eq!(host.end(), [] as [String; 0]);
@@ -314,14 +303,8 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
     let host = testkit::host(root);
     let root = root_of(&host);
     root.say("first").unwrap();
-    let first = wait_settled(&host);
-    let settled = first
+    let settled = wait_settled(&host, 1)
         .iter()
-        .filter_map(|signal| match signal {
-            Signal::Commit(commits) => Some(commits.iter()),
-            _ => None,
-        })
-        .flatten()
         .flat_map(Commit::values)
         .find_map(|record| match record {
             Record::Control(Control::JobSettled { job, .. }) => Some(*job),
@@ -333,14 +316,14 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
     assert_eq!(root.stop(settled).unwrap(), None);
     assert_eq!(root.queued(), ["next"]);
     drop(bar);
-    let next = wait_settled(&host);
+    let next = wait_settled(&host, 2);
     assert!(wrote(&next, &root, |record| matches!(record,
         Record::Control(Control::JobSettled { job, stopped: false }) if job.get() > settled.get())));
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
 #[test]
-fn a_reused_helper_keeps_its_thread_and_live_feed() {
+fn a_reused_helper_keeps_its_thread() {
     let again = "exarch-agents `message [to: 'helper', text: 'again']";
     let mut script = Script::new()
         .then(Reply::text("waiting for help"))
@@ -349,28 +332,21 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     for _ in 0..3 {
         script = script.then(Reply::text("thanks for the second reply"));
     }
-    let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["$[1]", "$[2]"]));
+    let (host, root, helper) = waiting_on_helper(script, replying(&["$[1]", "$[2]"]));
     helper.say("help").unwrap();
-    signals.extend(wait_settled(&host));
+    wait_settled(&host, 1);
     assert!(replied(&helper, 1));
     root.say("follow up").unwrap();
-    signals.extend(wait_settled(&host));
+    let commits = wait_settled(&host, 2);
     assert!(replied(&helper, 2));
-    signals.extend(host.feed().drain_pending());
-    assert!(matches!(signals.first(), Some(Signal::Born(id, _)) if *id == root.id()));
-    let births: Vec<_> = signals
-        .iter()
-        .filter_map(|signal| match signal {
-            Signal::Born(id, parent) => Some((*id, *parent)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(births, [(root.id(), None), (helper.id(), Some(root.id()))]);
-    let results = signals.iter().filter(|signal| {
-        has_fact(signal, helper.id(), |record| {
-            matches!(record, Record::Transcript(Transcript::ToolResult(_)))
-        })
+    let states =
+        (host.directory().live()).look(|state| state.agents.changed(&mut SentStates::default()));
+    let born: Vec<_> = states.iter().map(|live| live.agent).collect();
+    assert_eq!(born, [root.id(), helper.id()]);
+    assert_eq!(helper.who().parent_id(), Some(root.id()));
+    let results = count(&commits, helper.id(), |record| {
+        matches!(record, Record::Transcript(Transcript::ToolResult(_)))
     });
-    assert_eq!(results.count(), 2, "the feed carries both of its replies");
+    assert_eq!(results, 2, "the log holds both of its replies");
     assert_eq!(host.end(), [] as [String; 0]);
 }

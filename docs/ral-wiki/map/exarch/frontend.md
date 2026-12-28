@@ -1,12 +1,12 @@
 ---
-generated_at_commit: 9ed1b365c
+generated_at_commit: 8995dbcb6
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/action/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/emitter/, exarch/src/bus/live.rs, exarch/src/bus/live/, exarch/src/bus/post.rs, exarch/src/bus/publisher.rs, exarch/src/bus/run.rs, exarch/src/bus/agent_log.rs, exarch/src/bus/agent_log/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
 
-**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds an `AgentDirectory` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds an `AgentDirectory`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
 
 ## Bus
 
@@ -21,7 +21,7 @@ The flow is [[internals/session-record|session-record]].
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
 - `bus/publisher.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which writes `Live` as it sends.
-- `bus/live.rs`: `Live`, how far the run is and what its agents do that no line says: the log's cursors, the run's usage, `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.
+- `bus/live.rs`: `Live`, how far the run is and what its agents do that no line says: where the log stood when the run began, its cursors, the run's usage, `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.
 - `bus/post.rs`: inbound vocabulary: `ContextRead`, `ContextRewrite`, `AgentOutcome`, `Source` and `ScheduleId`.
 
 ## Record
@@ -42,7 +42,7 @@ The flow is [[internals/session-record|session-record]].
 
 ## Headless
 
-- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
+- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker and `OutputFormat` for ral text or JSON. It waits on `Live` and reads from the log the root's lines since the run began (`State::begun`). Each look takes the lines first and then the states, so an answer committed before its last words were seen is completed from its line. The seed's fate ends the wait, and a death seen after it is no part of the verdict. What came and went between two looks, a silence of the shell or the last words of an attempt that broke, is not told. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
 
 ## See also
 

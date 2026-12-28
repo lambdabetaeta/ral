@@ -333,7 +333,8 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
         &options,
     )
     .unwrap();
-    run_json(&host, staged[0].1);
+    let told = run_json(&host, staged[0].1);
+    assert_eq!(told["num_turns"], 1, "only what came since the resume");
     assert_eq!(host.end(), [] as [String; 0]);
     let requests = server.finish();
     assert_eq!(thoughts(&requests), [0, 1]);

@@ -37,36 +37,26 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     let id = root.id();
     let seed = stage(&root, "finish first");
     let host = testkit::host(root);
-    let (mut out, mut err) = (io::sink(), io::sink());
-    let mut headless = Headless::new(id, &mut out, &mut err, false);
-    headless.seed = Some(Seed::Pending(seed));
-    for signal in receive_until(&host, |signal| {
-        has_fact(signal, id, |record| {
+    let commits = until_run(&host, |commits, _| {
+        has_fact(commits, id, |record| {
             matches!(record, Record::Control(Control::Status { .. }))
         })
-    }) {
-        headless.accept(signal);
-    }
-    let Some(Seed::Settled(line, report)) = &headless.seed else {
-        panic!("the taken seed settled")
-    };
-    let (line, report) = (*line, report.clone());
+    });
+    let line = commits.iter().map(Commit::number).max().unwrap();
     host.directory().certify(line).unwrap();
     recorder.fail_after(0);
     let text = "late display".into();
     let failure = recorder.emit(ViewEvent::Thinking { text }).unwrap_err();
-    for signal in receive_until(
-        &host,
-        |signal| matches!(signal, Signal::Transient(of, Transient::Died { .. }) if *of == id),
-    ) {
-        headless.accept(signal);
-    }
-    assert!(
-        matches!(&headless.seed, Some(Seed::Settled(at, status)) if *at == line && *status == report)
-    );
-    let (_, failures) = headless.death.as_ref().expect("the root died");
+    let directory = host.directory();
+    let (_, failures) = (directory.live())
+        .wait(Some(Instant::now() + WAIT), |state| {
+            state.agents.death(id).cloned()
+        })
+        .expect("the root died");
     assert!(failures.contains(&failure.to_string()));
     assert!(address.say("no next job").is_err());
+    let shown = run_frontend(&host, seed, OutputFormat::Text);
+    assert_eq!((shown.verdict, shown.out.as_str()), (Ok(()), "42\n"));
     assert_eq!(host.end(), [failure.to_string()]);
 }
 

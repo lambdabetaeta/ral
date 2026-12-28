@@ -1123,7 +1123,7 @@ impl Seq {
 /// How far a reader has come through one log: the last commit it read, by
 /// its number and the byte its line ends at.
 /// Cursors of one log are ordered as their commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cursor {
     pub commit: u64,
@@ -1133,7 +1133,7 @@ pub struct Cursor {
 impl Cursor {
     /// The head of the log, before its first commit.
     pub fn start() -> Self {
-        Self { commit: 0, end: 0 }
+        Self::default()
     }
 
     /// The cursor from which the line containing `locus` is read first.

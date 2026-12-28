@@ -4,18 +4,19 @@
 //! summary go to stderr.
 
 use crate::SessionInfo;
-use crate::agent_directory::{AgentDirectory, BusReceiver, Signal, Sink, WORKER_PANIC_PREFIX};
+use crate::agent_directory::{AgentDirectory, LiveUpdate, SentStates, WORKER_PANIC_PREFIX};
 use crate::card::{self, Mark, Tag, observation_card};
 use crate::provider::{ModelSelection, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
-    self, AgentId, Blocks, Cause, Control, Delta, Event, Forensic, Member, PostId, Record,
-    Recorded, Status, Transcript, Transient, Unavailable,
+    self, AgentId, Blocks, Cause, Commit, Control, Delta, Event, Forensic, Ledger, Member, PostId,
+    Record, Recorded, Status, Transcript, Unavailable,
 };
 use crate::shell_eval::user_json;
 use ral_core::{data::FOValue, own::OwnDir};
 use serde_json::value::RawValue;
-use std::io::{self, Write};
+use std::collections::BTreeSet;
+use std::io::{self, BufRead as _, BufReader, Write};
 use std::time::Instant;
 
 /// Stdout format for the root agent's reply in headless mode.
@@ -28,8 +29,8 @@ pub enum OutputFormat {
     Json,
 }
 
-/// The [`Sink`] behind [`Self::run`], accumulating the run's
-/// totals for the closing `[done]` line and the deliberate reply.
+/// What [`Self::run`] has printed of the run, its totals for the closing `[done]` line, and the
+/// deliberate reply.
 pub struct Headless<'a> {
     out: &'a mut (dyn Write + Send),
     err: &'a mut (dyn Write + Send),
@@ -37,7 +38,7 @@ pub struct Headless<'a> {
     printed: Option<String>,
     /// Whether `err` stands inside a line.
     mid_line: bool,
-    /// Fleet usage is read once from the agent directory, never added by the sink.
+    /// Fleet usage is read once from the agent directory, never added up here.
     usage: Usage,
     root_id: AgentId,
     started: Instant,
@@ -50,23 +51,29 @@ pub struct Headless<'a> {
     reply: Option<ral_core::data::FOValue>,
     panicked: bool,
     shell_silent: bool,
+    /// Whose fault has been told.
+    faulted: BTreeSet<AgentId>,
     fold: Blocks,
-    seed: Option<Seed>,
-    death: Option<(Cause, Vec<String>)>,
+    seed: Seed,
 }
 
+/// What has become of the seed.
 #[derive(Debug)]
 enum Seed {
     Pending(PostId),
     Taken,
     Settled(u64, Status<FOValue>),
     Withdrawn,
+    /// The root died first: why, and what went wrong in that.
+    Orphaned(Cause, Vec<String>),
 }
 
 impl<'a> Headless<'a> {
-    /// Narrate `root`'s run onto `out` (the reply) and `err` (everything else).
+    /// Narrate the root's run onto `out` (the reply) and `err` (everything else), until it has
+    /// answered the staged `seed`.
     pub(crate) fn new(
         root_id: AgentId,
+        seed: PostId,
         out: &'a mut (dyn Write + Send),
         err: &'a mut (dyn Write + Send),
         terminal: bool,
@@ -84,9 +91,9 @@ impl<'a> Headless<'a> {
             reply: None,
             panicked: false,
             shell_silent: false,
+            faulted: BTreeSet::new(),
             fold: Blocks::default(),
-            seed: None,
-            death: None,
+            seed: Seed::Pending(seed),
         }
     }
 
@@ -94,21 +101,14 @@ impl<'a> Headless<'a> {
     ///
     /// # Errors
     /// Returns `Err` unless the seed receives a certified reply that can be written.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "launch supplies distinct handles and the staged post's identity"
-    )]
     pub(crate) fn run(
         mut self,
         directory: &AgentDirectory,
-        feed: &BusReceiver,
         info: &SessionInfo<'_>,
         selected: Option<&ModelSelection>,
         run_dir: &OwnDir,
-        seed: PostId,
         format: OutputFormat,
     ) -> Result<(), String> {
-        self.seed = Some(Seed::Pending(seed));
         // The account id, not a label: a label is relative to a set this banner
         // does not have, and the id is what `--provider` takes to reproduce the run;
         // `via=` prints what `--via` takes.
@@ -119,7 +119,7 @@ impl<'a> Headless<'a> {
                 selected.account, selected.model, info.sandbox.base
             ));
         }
-        let mut r = self.attend(feed, directory);
+        let mut r = self.attend(directory);
         self.usage = directory.usage();
         let elapsed = self.started.elapsed();
         // stderr and stdout may be one screen.
@@ -156,60 +156,158 @@ impl<'a> Headless<'a> {
         r
     }
 
-    fn attend(&mut self, feed: &BusReceiver, directory: &AgentDirectory) -> Result<(), String> {
-        let first = feed
-            .recv_past_log()
-            .map_err(|_| "the event feed closed before the root's birth")?;
-        match first {
-            Signal::Born(id, None) if id == self.root_id => {}
-            _ => return Err("the first signal of a run was not its root's birth".into()),
-        }
+    /// Print the root's lines since the run began, and what its agents do meanwhile, until the
+    /// seed's fate is known.
+    fn attend(&mut self, directory: &AgentDirectory) -> Result<(), String> {
+        let live = directory.live();
+        let begun = live.look(|state| state.begun.commit);
+        let unread = |why: io::Error| format!("the run's log cannot be read: {why}");
+        let mut log = BufReader::new(directory.record().map_err(unread)?);
+        let (mut ledger, mut sent) = (Ledger::new(), SentStates::default());
         while !self.finished() {
-            let signal = feed
-                .recv()
-                .map_err(|_| "the event feed closed before a certified reply")?;
-            self.accept(signal);
+            let (written, updates, death) = live
+                .wait(None, |state| {
+                    let updates = state.agents.changed(&mut sent);
+                    let death = state.agents.death(self.root_id);
+                    (state.reach.written > ledger.written() || !updates.is_empty())
+                        .then(|| (state.reach.written, updates, death.cloned()))
+                })
+                .expect("a wait without a deadline ends only in a find");
+            // Lines first: what streams at this look follows all of them.
+            while !self.finished() && ledger.written() < written {
+                let mut line = Vec::new();
+                log.read_until(b'\n', &mut line).map_err(unread)?;
+                let commits = ledger.read(&line, |_, _| {}).map_err(unread)?;
+                for commit in commits.iter().filter(|commit| commit.number() > begun) {
+                    self.commit(commit);
+                }
+            }
+            for update in updates {
+                self.hear(update);
+            }
+            if let Some(death) = death {
+                self.die(death);
+            }
         }
         self.verdict(|line| directory.certify(line))
     }
 
+    /// Step over the rows of `commit`, if it is the root's.
+    fn commit(&mut self, commit: &Commit) {
+        if commit.agent() == self.root_id {
+            for rec in commit.records() {
+                self.fact(rec);
+            }
+        }
+    }
+
+    fn fact(&mut self, rec: &Recorded<Record>) {
+        self.step(rec);
+        match (&self.seed, rec.value()) {
+            (Seed::Pending(seed), Record::Control(Control::Taken { posts }))
+                if posts.iter().any(|post| post == seed) =>
+            {
+                self.seed = Seed::Taken;
+            }
+            (Seed::Pending(seed), Record::Control(Control::Withdrawn { posts }))
+                if posts.iter().any(|post| post == seed) =>
+            {
+                self.seed = Seed::Withdrawn;
+            }
+            (Seed::Taken, Record::Control(Control::Status { status })) => {
+                self.seed = Seed::Settled(rec.locus().seq().commit(), status.clone());
+            }
+            _ => {}
+        }
+        match rec.value() {
+            Record::Transcript(Transcript::AssistantMessage {
+                stop_reason: Some(raw),
+                ..
+            }) if notable_stop(&StopReason::from(raw.clone())) => {
+                self.last_stop = Some(raw.clone());
+            }
+            Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX) => {
+                self.panicked = true;
+            }
+            // Text printed until now is of an attempt that broke.
+            Record::Forensic(Forensic::TurnStarted { .. } | Forensic::Retried { .. }) => {
+                if let Some(printed) = &mut self.printed {
+                    printed.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Print what an agent does that no line says.
+    fn hear(&mut self, update: LiveUpdate) {
+        let (answer, vitals) = (update.answer, update.vitals);
+        if update.agent == self.root_id {
+            if let Some(mut printed) = self.printed.take() {
+                // What is not kept is of an attempt that broke.
+                if answer.keep < printed.len() {
+                    printed.clear();
+                    self.end_line();
+                }
+                printed.push_str(&answer.add);
+                self.put(&answer.add);
+                self.printed = Some(printed);
+            }
+            let silent = vitals.silent.is_some();
+            if std::mem::replace(&mut self.shell_silent, silent) != silent {
+                self.note(if silent {
+                    "[the agent's shell is silent; waiting for it]"
+                } else {
+                    "[the agent's shell is heard again]"
+                });
+            }
+        }
+        if let Some(fault) = vitals.fault
+            && self.faulted.insert(update.agent)
+        {
+            self.note(fault);
+        }
+    }
+
+    /// Once the seed's fate is known, the root's death is no part of the verdict.
+    fn die(&mut self, (reason, failures): (Cause, Vec<String>)) {
+        if !self.finished() {
+            self.seed = Seed::Orphaned(reason, failures);
+        }
+    }
+
     fn finished(&self) -> bool {
-        matches!(self.seed, Some(Seed::Settled(..) | Seed::Withdrawn)) || self.death.is_some()
+        !matches!(self.seed, Seed::Pending(_) | Seed::Taken)
     }
 
     fn verdict(
         &mut self,
         certify: impl FnOnce(u64) -> Result<(), Unavailable>,
     ) -> Result<(), String> {
-        let result = match self.seed.take() {
-            Some(Seed::Settled(line, status)) => certify(line)
-                .map_err(|why| format!("the reply was recorded but could not be certified: {why}"))
-                .and_then(|()| match status {
+        match &self.seed {
+            Seed::Settled(line, status) => {
+                certify(*line).map_err(|why| {
+                    format!("the reply was recorded but could not be certified: {why}")
+                })?;
+                match status {
                     Status::Replied(value) => {
-                        self.reply = Some(value);
+                        self.reply = Some(value.clone());
                         Ok(())
                     }
                     Status::Failed(reason) => Err(reason.to_string()),
                     Status::Stopped => Err("the agent was stopped".into()),
-                }),
-            Some(Seed::Withdrawn) => {
-                Err("the staged prompt was withdrawn before it was taken".into())
+                }
             }
-            _ => Err(self.death.as_ref().map_or_else(
-                || "the agent ended without a certified reply".into(),
-                |(reason, _)| reason.explain(),
-            )),
-        };
-        let Some((_, failures)) = &self.death else {
-            return result;
-        };
-        match result {
-            Ok(()) if failures.is_empty() => Ok(()),
-            Ok(()) => Err(failures.join("\n")),
-            Err(reason) => Err(std::iter::once(reason.as_str())
-                .chain(failures.iter().map(String::as_str).filter(|&f| f != reason))
-                .collect::<Vec<_>>()
-                .join("\n")),
+            Seed::Withdrawn => Err("the staged prompt was withdrawn before it was taken".into()),
+            Seed::Orphaned(reason, failures) => {
+                self.panicked |= matches!(reason, Cause::Panicked(_));
+                let reason = reason.explain();
+                let mut lines = failures.clone();
+                lines.retain(|line| *line != reason);
+                lines.insert(0, reason);
+                Err(lines.join("\n"))
+            }
+            Seed::Pending(_) | Seed::Taken => unreachable!("the seed is attended to its fate"),
         }
     }
 
@@ -339,88 +437,6 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
         .unwrap_or_else(|_| String::from(r#"{"type":"result","is_error":true}"#))
 }
 
-impl Sink for Headless<'_> {
-    fn fact(&mut self, id: AgentId, rec: &Recorded<Record>) {
-        if id != self.root_id {
-            return;
-        }
-        self.step(rec);
-        match (&self.seed, rec.value()) {
-            (Some(Seed::Pending(seed)), Record::Control(Control::Taken { posts }))
-                if posts.iter().any(|post| post == seed) =>
-            {
-                self.seed = Some(Seed::Taken);
-            }
-            (Some(Seed::Pending(seed)), Record::Control(Control::Withdrawn { posts }))
-                if posts.iter().any(|post| post == seed) =>
-            {
-                self.seed = Some(Seed::Withdrawn);
-            }
-            (Some(Seed::Taken), Record::Control(Control::Status { status })) => {
-                self.seed = Some(Seed::Settled(rec.locus().seq().commit(), status.clone()));
-            }
-            _ => {}
-        }
-        match rec.value() {
-            Record::Transcript(Transcript::AssistantMessage {
-                stop_reason: Some(raw),
-                ..
-            }) if notable_stop(&StopReason::from(raw.clone())) => {
-                self.last_stop = Some(raw.clone());
-            }
-            Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX) => {
-                self.panicked = true;
-            }
-            _ => {}
-        }
-    }
-
-    fn transient(&mut self, id: AgentId, t: &Transient) {
-        if id != self.root_id
-            && !matches!(
-                t,
-                Transient::Fault { .. } | Transient::Elided { .. } | Transient::Died { .. }
-            )
-        {
-            return;
-        }
-        match t {
-            Transient::Fault { text } | Transient::Elided { text } => {
-                self.note(text);
-            }
-            Transient::Died { reason, failures } => {
-                if id == self.root_id {
-                    self.panicked |= matches!(reason, Cause::Panicked(_));
-                    self.death = Some((reason.clone(), failures.clone()));
-                }
-            }
-            Transient::ShellSilent(silent) => {
-                if std::mem::replace(&mut self.shell_silent, *silent) != *silent {
-                    self.note(if *silent {
-                        "[the agent's shell is silent; waiting for it]"
-                    } else {
-                        "[the agent's shell is heard again]"
-                    });
-                }
-            }
-            Transient::Token(text) => {
-                if let Some(printed) = &mut self.printed {
-                    printed.push_str(text);
-                    self.put(text);
-                }
-            }
-            // Text still in hand is of an attempt that broke.
-            Transient::Boundary => {
-                self.end_line();
-                if let Some(printed) = &mut self.printed {
-                    printed.clear();
-                }
-            }
-            Transient::Thinking(_) | Transient::State(_) => {}
-        }
-    }
-}
-
 impl Headless<'_> {
     /// Step the root's fold and print what the step added: blocks opened, a
     /// member joined to the tail, an effect joined to its call.  Reasoning is
@@ -484,13 +500,14 @@ impl Headless<'_> {
         }
     }
 
-    /// The prose whole, unless it is what was already shown.
+    /// The prose whole, or what is left of it if its start has streamed.
     fn print_answer(&mut self, text: &str) {
-        let shown = self.printed.as_mut().map(std::mem::take);
-        if shown.as_deref() != Some(text) {
+        let printed = self.printed.as_mut().map_or_default(std::mem::take);
+        let rest = text.strip_prefix(&printed).unwrap_or_else(|| {
             self.end_line();
-            self.put(text);
-        }
+            text
+        });
+        self.put(rest);
         self.end_line();
     }
 

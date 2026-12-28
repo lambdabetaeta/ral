@@ -1,14 +1,21 @@
 use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
+use crate::agent_directory::{Emitter, LiveStates, LiveUpdate, SentStates};
 use crate::card::Card;
 use crate::host::Host;
 use crate::policy::Sandbox;
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Commit, Forensic, NonEmpty, Transcript, Unavailable, ViewEvent};
+use crate::record::{
+    Commit, Cursor, Forensic, NonEmpty, Transcript, Transient, Unavailable, ViewEvent,
+};
+use ral_core::Value;
+use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
-use std::sync::Arc;
+use std::fs::File;
+use std::io::BufReader;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 mod bound;
@@ -56,12 +63,10 @@ struct Shown {
     err: String,
 }
 
-/// Attend `seed` through `feed` until the frontend is done.
-fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -> Shown {
+fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let verdict = Headless::new(host.children()[0], &mut out, &mut err, false).run(
+    let verdict = Headless::new(host.children()[0], seed, &mut out, &mut err, false).run(
         &host.directory(),
-        feed,
         &SessionInfo {
             system_size: 0,
             system_files: &[],
@@ -71,7 +76,6 @@ fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -
         },
         Some(Provider::scripted("test-model", Script::new()).selected()),
         host.run_dir(),
-        seed,
         format,
     );
     Shown {
@@ -81,67 +85,68 @@ fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -
     }
 }
 
-fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
-    attend(host, host.feed(), seed, format)
-}
-
-fn receive_until(host: &Host, mut done: impl FnMut(&Signal) -> bool) -> Vec<Signal> {
-    let deadline = Instant::now() + WAIT;
-    let mut signals = Vec::new();
-    loop {
-        let signal = host
-            .feed()
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("host must publish the expected signal before the deadline");
-        let finished = done(&signal);
-        signals.push(signal);
-        if finished {
-            return signals;
-        }
+/// Every commit of `log` up to `reach`.
+fn logged(log: File, reach: Cursor) -> Vec<Commit> {
+    let mut ledger = record::Ledger::new();
+    let mut log = BufReader::new(log);
+    let (mut line, mut commits) = (Vec::new(), Vec::new());
+    while ledger.written() < reach {
+        line.clear();
+        log.read_until(b'\n', &mut line).unwrap();
+        commits.extend(ledger.read(&line, |_, _| {}).unwrap());
     }
+    commits
 }
 
-fn has_fact(signal: &Signal, id: AgentId, predicate: impl Fn(&Record) -> bool) -> bool {
-    matches!(signal, Signal::Commit(commits) if commits.iter().any(|commit|
-        commit.agent() == id && commit.records().iter().any(|rec| predicate(rec.value()))))
-}
-
-fn wait_settled(host: &Host) -> Vec<Signal> {
-    let root = host.children()[0];
-    receive_until(host, |signal| {
-        has_fact(signal, root, |record| {
-            matches!(record, Record::Control(Control::JobSettled { .. }))
+/// The run's commits, once they and its agents' states are as `done` wants.
+fn until_run(host: &Host, mut done: impl FnMut(&[Commit], &[LiveUpdate]) -> bool) -> Vec<Commit> {
+    let directory = host.directory();
+    directory
+        .live()
+        .wait(Some(Instant::now() + WAIT), |state| {
+            let commits = logged(directory.record().unwrap(), state.reach.written);
+            let now = state.agents.changed(&mut SentStates::default());
+            done(&commits, &now).then_some(commits)
         })
-    })
+        .expect("the run must get there before the deadline")
 }
 
-fn fact_signal(id: AgentId, number: u64, record: Record) -> Signal {
-    Signal::Commit(NonEmpty::one(Commit::placeholder(
-        id,
-        number,
-        NonEmpty::one(record),
-    )))
+fn count(commits: &[Commit], id: AgentId, wanted: impl Fn(&Record) -> bool) -> usize {
+    (commits.iter())
+        .filter(|commit| commit.agent() == id)
+        .flat_map(Commit::values)
+        .filter(|record| wanted(record))
+        .count()
 }
 
-fn status_signal(id: AgentId, number: u64, status: Status<FOValue>) -> Signal {
-    fact_signal(id, number, Record::Control(Control::Status { status }))
+fn has_fact(commits: &[Commit], id: AgentId, wanted: impl Fn(&Record) -> bool) -> bool {
+    count(commits, id, wanted) > 0
 }
 
-fn seed_post(root: AgentId) -> PostId {
-    PostId::of(&Commit::placeholder(
-        root,
+/// The run's commits, once the root has settled `jobs` jobs.
+fn wait_settled(host: &Host, jobs: usize) -> Vec<Commit> {
+    let root = host.children()[0];
+    let settled = |record: &Record| matches!(record, Record::Control(Control::JobSettled { .. }));
+    until_run(host, |commits, _| count(commits, root, settled) >= jobs)
+}
+
+fn row(id: AgentId, number: u64, record: Record) -> Commit {
+    Commit::placeholder(id, number, NonEmpty::one(record))
+}
+
+fn status_row(id: AgentId, number: u64, status: Status<FOValue>) -> Commit {
+    row(id, number, Record::Control(Control::Status { status }))
+}
+
+fn seed_post() -> PostId {
+    PostId::of(&row(
+        ROOT,
         2,
-        NonEmpty::one(Record::Control(Control::Posted(crate::record::Post {
+        Record::Control(Control::Posted(crate::record::Post {
             sender: crate::record::Sender::Seed(crate::record::SeedKind::Prompt),
             text: "work".into(),
-        }))),
+        })),
     ))
-}
-
-fn track_seed(h: &mut Headless<'_>) -> PostId {
-    let seed = seed_post(h.root_id);
-    h.seed = Some(Seed::Pending(seed));
-    seed
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "a certifier that never fails")]
@@ -149,24 +154,45 @@ fn certifies(_: u64) -> Result<(), Unavailable> {
     Ok(())
 }
 
-fn taken_signal(id: AgentId, seed: PostId) -> Signal {
-    let posts = NonEmpty::one(seed);
-    fact_signal(id, 4, Record::Control(Control::Taken { posts }))
+fn take_seed(h: &mut Headless<'_>) {
+    let posts = NonEmpty::one(seed_post());
+    h.commit(&row(
+        h.root_id,
+        4,
+        Record::Control(Control::Taken { posts }),
+    ));
 }
 
-fn take_seed(h: &mut Headless<'_>, seed: PostId) {
-    h.accept(taken_signal(h.root_id, seed));
+/// A run's live states, as headless looks at them.
+#[derive(Default)]
+struct Looks(LiveStates, SentStates);
+
+impl Looks {
+    fn happen(&mut self, id: AgentId, transient: Transient) {
+        self.0.hear(id, transient, 0);
+    }
+
+    /// One look: the lines written since the last, then the states.
+    fn look(&mut self, h: &mut Headless<'_>, lines: &[Commit]) {
+        for commit in lines {
+            self.0.record(commit);
+            h.commit(commit);
+        }
+        for update in self.0.changed(&mut self.1) {
+            h.hear(update);
+        }
+    }
 }
 
-/// The JSON result of a frontend that has seen `signals` and ended with `verdict`.
+/// The JSON result of a frontend that has seen `commits` and ended with `verdict`.
 fn result_after(
-    signals: impl IntoIterator<Item = Signal>,
+    commits: impl IntoIterator<Item = Commit>,
     verdict: &Result<(), String>,
 ) -> serde_json::Value {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
-    for signal in signals {
-        h.accept(signal);
+    let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
+    for commit in commits {
+        h.commit(&commit);
     }
     serde_json::from_str(&result_json(&h, verdict, Duration::ZERO)).unwrap()
 }
@@ -176,7 +202,7 @@ fn a_recovered_worker_panic_is_an_error_in_the_json_result() {
     let panic = Forensic::Error {
         text: format!("{WORKER_PANIC_PREFIX}boom"),
     };
-    let result = result_after([fact_signal(ROOT, 1, Record::Forensic(panic))], &Ok(()));
+    let result = result_after([row(ROOT, 1, Record::Forensic(panic))], &Ok(()));
     assert_eq!(result["is_error"], true);
     assert_eq!(result["stop_reason"], "panicked");
 }
@@ -184,15 +210,15 @@ fn a_recovered_worker_panic_is_an_error_in_the_json_result() {
 #[test]
 fn only_the_roots_turns_are_counted() {
     let turns = [(ROOT, 1), (ROOT, 2), (HELPER, 1), (ROOT, 3)];
-    let signals = (1..).zip(turns).map(|(line, (agent, turn))| {
+    let commits = (1..).zip(turns).map(|(line, (agent, turn))| {
         let started = Forensic::TurnStarted {
             turn,
             tuning: crate::provider::Tuning::initial(),
             via: None,
         };
-        fact_signal(agent, line, Record::Forensic(started))
+        row(agent, line, Record::Forensic(started))
     });
-    assert_eq!(result_after(signals, &Ok(()))["num_turns"], 3);
+    assert_eq!(result_after(commits, &Ok(()))["num_turns"], 3);
 }
 
 /// The shared table of records, then what it lacks: a turn and two calls.
@@ -216,9 +242,9 @@ fn what_stderr_shows_of_each_record() {
         call("echo hi", None),
     ]);
     let (mut out, mut err) = (io::sink(), Vec::new());
-    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
+    let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
     for (line, record) in (1..).zip(records) {
-        h.accept(fact_signal(ROOT, line, record));
+        h.commit(&row(ROOT, line, record));
     }
     let err = String::from_utf8(err).unwrap();
     assert_eq!(err, include_str!("tests/stderr.txt"));
@@ -226,57 +252,69 @@ fn what_stderr_shows_of_each_record() {
 
 #[test]
 fn an_answer_is_shown_once_on_a_terminal_or_off_it() {
-    let said = |text: &str| Signal::Transient(ROOT, Transient::Token(text.into()));
-    let ending = || Signal::Transient(ROOT, Transient::Boundary);
-    let fault = || Signal::Transient(ROOT, Transient::Fault { text: "!".into() });
-    let answer =
-        |line, text| fact_signal(ROOT, line, crate::agent::testkit::answer_row(text).into());
+    let said = |text: &str| Transient::Token(text.into());
+    let answer = |line, text| row(ROOT, line, testkit::answer_row(text).into());
     for (terminal, shown) in [
-        (false, "!\none two\nwhole\n"),
-        (true, "lost\none \n!\ntwo\nwho\nwhole\n"),
+        (false, "!\none two\nwhole\nat once\n▪\nagain\n"),
+        (true, "lost\none \n!\ntwo\nwhole\nat once\nag\n▪\nagain\n"),
     ] {
         let (mut out, mut err) = (io::sink(), Vec::new());
-        let mut h = Headless::new(ROOT, &mut out, &mut err, terminal);
-        for signal in [
-            said("lost"),
-            ending(),
-            said("one "),
-            fault(),
-            said("two"),
-            answer(1, "one two"),
-            ending(),
-            said("who"),
-            answer(2, "whole"),
-        ] {
-            h.accept(signal);
-        }
-        assert_eq!(String::from_utf8(err).unwrap(), shown);
+        let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, terminal);
+        let mut run = Looks::default();
+        run.happen(ROOT, said("lost"));
+        run.look(&mut h, &[]);
+        run.happen(ROOT, Transient::Boundary);
+        run.look(&mut h, &[]);
+        run.happen(ROOT, said("one "));
+        run.look(&mut h, &[]);
+        run.happen(ROOT, Transient::Fault { text: "!".into() });
+        run.look(&mut h, &[]);
+        // Its end is committed before anyone looks.
+        run.happen(ROOT, said("two"));
+        run.look(&mut h, &[answer(1, "one two")]);
+        run.happen(ROOT, Transient::Boundary);
+        run.happen(ROOT, said("who"));
+        run.look(&mut h, &[]);
+        run.look(&mut h, &[answer(2, "whole")]);
+        // All of it comes and goes between two looks.
+        run.happen(ROOT, said("at once"));
+        run.look(&mut h, &[answer(3, "at once")]);
+        // An attempt breaks, and the next one is whole before anyone looks.
+        run.happen(ROOT, said("ag"));
+        run.look(&mut h, &[]);
+        run.happen(ROOT, Transient::Boundary);
+        let retried = Forensic::Retried {
+            error: crate::provider::ProviderError::Cancelled,
+        };
+        let retried = row(ROOT, 4, Record::Forensic(retried));
+        run.look(&mut h, &[retried, answer(5, "again")]);
+        let err = String::from_utf8(err).unwrap();
+        let retry = " request failed, and is made again for up to 10 minutes: cancelled";
+        assert_eq!(err.replace(retry, ""), shown);
     }
 }
 
 #[test]
-fn cards_faults_and_elisions_reach_stderr_and_fail_nothing() {
+fn cards_and_faults_reach_stderr_and_fail_nothing() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
+    let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
     let card = Card(vec![Mark::Raw {
         bytes: b"a rendered surface".to_vec(),
     }]);
-    h.accept(fact_signal(
-        ROOT,
-        1,
-        Record::Display(ViewEvent::Card { card }),
-    ));
-    let fault = |text: &str| Transient::Fault { text: text.into() };
-    h.accept(Signal::Transient(HELPER, fault("disk is full")));
-    let text = "elided".into();
-    h.accept(Signal::Transient(ROOT, Transient::Elided { text }));
-    let seed = track_seed(&mut h);
-    take_seed(&mut h, seed);
-    h.accept(status_signal(ROOT, 5, Status::Replied(FOValue::Unit)));
+    h.commit(&row(ROOT, 1, Record::Display(ViewEvent::Card { card })));
+    // A helper that began and ended between two looks.
+    let mut run = Looks::default();
+    let text = "disk is full".into();
+    run.happen(HELPER, Transient::Fault { text });
+    let (reason, failures) = (Cause::Ended, vec![]);
+    run.happen(HELPER, Transient::Died { reason, failures });
+    run.look(&mut h, &[]);
+    take_seed(&mut h);
+    h.commit(&status_row(ROOT, 5, Status::Replied(FOValue::Unit)));
     assert_eq!(h.verdict(certifies), Ok(()));
     assert!(!h.panicked);
     let err = String::from_utf8(err).unwrap();
-    for shown in ["a rendered surface", "disk is full", "elided"] {
+    for shown in ["a rendered surface", "disk is full"] {
         assert!(err.contains(shown), "{err:?}");
     }
 }
@@ -287,7 +325,7 @@ fn cards_faults_and_elisions_reach_stderr_and_fail_nothing() {
 fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
     let mut sink_out = Vec::new();
     let mut sink_err = Vec::new();
-    let mut h = Headless::new(ROOT, &mut sink_out, &mut sink_err, false);
+    let mut h = Headless::new(ROOT, seed_post(), &mut sink_out, &mut sink_err, false);
     h.reply = Some(FOValue::Map {
         entries: vec![
             ("z".into(), FOValue::Int { value: 1 }),
@@ -319,37 +357,29 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     let root = AgentId::new(1);
     let helper = AgentId::new(2);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut h = Headless::new(root, &mut out, &mut err, false);
-    let seed = track_seed(&mut h);
-    h.accept(status_signal(root, 3, Status::Failed(Cause::Restarted)));
+    let mut h = Headless::new(root, seed_post(), &mut out, &mut err, false);
+    h.commit(&status_row(root, 3, Status::Failed(Cause::Restarted)));
     assert!(!h.finished());
-    h.accept(fact_signal(
+    h.commit(&row(
         helper,
         3,
         Record::Control(Control::Taken {
-            posts: NonEmpty::one(seed),
+            posts: NonEmpty::one(seed_post()),
         }),
     ));
-    h.accept(status_signal(root, 4, Status::Stopped));
+    h.commit(&status_row(root, 4, Status::Stopped));
     assert!(!h.finished());
-    take_seed(&mut h, seed);
-    h.accept(status_signal(helper, 5, Status::Stopped));
-    h.accept(Signal::Transient(
-        helper,
-        Transient::Died {
-            reason: Cause::Panicked("helper".into()),
-            failures: vec![],
-        },
-    ));
-    h.accept(Signal::Transient(
-        root,
-        Transient::Fault {
-            text: "nonterminal".into(),
-        },
-    ));
+    take_seed(&mut h);
+    h.commit(&status_row(helper, 5, Status::Stopped));
+    let mut run = Looks::default();
+    let (reason, failures) = (Cause::Panicked("helper".into()), vec![]);
+    run.happen(helper, Transient::Died { reason, failures });
+    let text = "nonterminal".into();
+    run.happen(root, Transient::Fault { text });
+    run.look(&mut h, &[]);
     assert!(!h.finished());
-    h.accept(status_signal(root, 6, Status::Replied(FOValue::Unit)));
-    h.accept(status_signal(root, 7, Status::Stopped));
+    h.commit(&status_row(root, 6, Status::Replied(FOValue::Unit)));
+    h.commit(&status_row(root, 7, Status::Stopped));
     assert!(h.finished());
     let verdict = h.verdict(|line| {
         assert_eq!(
@@ -365,13 +395,12 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
 #[test]
 fn withdrawal_of_the_staged_seed_ends_the_wait() {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
-    let seed = track_seed(&mut h);
-    h.accept(fact_signal(
+    let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
+    h.commit(&row(
         h.root_id,
         3,
         Record::Control(Control::Withdrawn {
-            posts: NonEmpty::one(seed),
+            posts: NonEmpty::one(seed_post()),
         }),
     ));
     assert!(h.finished());
@@ -383,10 +412,9 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
     let root = AgentId::new(1);
     for died in [false, true] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut headless = Headless::new(root, &mut out, &mut err, false);
-        let seed = track_seed(&mut headless);
-        take_seed(&mut headless, seed);
-        headless.accept(status_signal(
+        let mut headless = Headless::new(root, seed_post(), &mut out, &mut err, false);
+        take_seed(&mut headless);
+        headless.commit(&status_row(
             root,
             5,
             Status::Replied(FOValue::String {
@@ -394,13 +422,7 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
             }),
         ));
         if died {
-            headless.accept(Signal::Transient(
-                root,
-                Transient::Died {
-                    reason: Cause::Ended,
-                    failures: vec!["sync failed".into()],
-                },
-            ));
+            headless.die((Cause::Ended, vec!["sync failed".into()]));
         }
         assert!(headless.finished());
         let why = headless
@@ -414,52 +436,58 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
     }
 }
 
+/// A builtin `test-break-sync`, which has the next sync of `recorder`'s run fail.
+fn sync_breaking(recorder: Arc<OnceLock<Emitter>>) -> Arc<[BuiltinEntry]> {
+    Arc::new([BuiltinEntry::new(
+        "test-break-sync".into(),
+        testkit::scheme_test_clear_block_forever,
+        "test-only: fail the next sync.",
+        BuiltinBody::Captured(Arc::new(move |_, _, _| {
+            let recorder = recorder.get().expect("the root is there to call this");
+            recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
+            Ok(Value::UNIT)
+        })),
+    )])
+}
+
 #[test]
 fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
-    let root = frontend_root(Script::new(), true);
-    let root_id = root.id();
-    let recorder = root.emitter().clone();
-    let text = "settled".into();
-    let settled = recorder.emit(ViewEvent::Thinking { text }).unwrap();
-    let line = settled.locus().seq().commit();
-    recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
-    // The host may sync at once, so all is set before it starts.
-    let host = testkit::host(root);
-    let seed = seed_post(root_id);
-    let reply = || FOValue::String {
-        value: "not durable".into(),
-    };
     for format in [OutputFormat::Text, OutputFormat::Json] {
-        let (tx, rx) = crate::agent_directory::channel();
-        for signal in [
-            Signal::Born(root_id, None),
-            taken_signal(root_id, seed),
-            status_signal(root_id, line, Status::Replied(reply())),
-        ] {
-            tx.send_signal(signal).unwrap();
-        }
-        let shown = attend(&host, &rx, seed, format);
+        let recorder = Arc::new(OnceLock::new());
+        let builtins = sync_breaking(recorder.clone());
+        let definition =
+            testkit::dressed(move |runtime| runtime.install_captured_builtins(&builtins));
+        let mut launch = crate::agent::TestLaunch {
+            definition,
+            ..crate::agent::TestLaunch::new("system")
+        };
+        launch.policy.returns = true;
+        let mut root = Agent::for_test_with(launch).unwrap();
+        set_provider(
+            &mut root,
+            scripted("test-model", reply_script("'not durable'; test-break-sync")),
+        );
+        let recorder = recorder.get_or_init(|| root.emitter().clone()).clone();
+        let seed = stage(&root, "please work");
+        let host = testkit::host(root);
+        let shown = run_frontend(&host, seed, format);
         let why = shown.verdict.unwrap_err();
         assert!(why.starts_with(UNCERTIFIED), "{why}");
         assert!(!shown.out.contains("not durable"), "{}", shown.out);
+        assert_eq!(
+            host.end(),
+            [recorder.check_available().unwrap_err().to_string()]
+        );
     }
-    assert_eq!(
-        host.end(),
-        [recorder.check_available().unwrap_err().to_string()]
-    );
 }
 
 #[test]
 fn a_dead_root_is_the_verdict_and_a_panic_the_json_stop_reason() {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
+    let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
     let reason = Cause::Panicked("whole owner".into());
     let failure = reason.to_string();
-    let failures = vec![];
-    h.accept(Signal::Transient(
-        ROOT,
-        Transient::Died { reason, failures },
-    ));
+    h.die((reason, vec![]));
     let verdict = h.verdict(|_| unreachable!("nothing settled"));
     assert_eq!(verdict, Err(failure.clone()));
     let json: serde_json::Value =

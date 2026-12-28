@@ -609,12 +609,11 @@ impl PendingLaunch<'_> {
                     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
                     let terminal = err.is_terminal();
                     let selected = host.directory().selected(root);
-                    headless::Headless::new(root, &mut out, &mut err, terminal).run(
+                    headless::Headless::new(root, seed, &mut out, &mut err, terminal).run(
                         &host.directory(),
                         info,
                         selected.as_ref(),
                         run,
-                        seed,
                         format,
                     )
                 } else {

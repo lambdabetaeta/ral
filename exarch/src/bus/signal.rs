@@ -7,7 +7,7 @@ use crate::record::{AgentId, Commit, Cursor, NonEmpty, Transient};
 
 /// How far the run log is written, and how far certified. Of one run's, the later
 /// is the greater.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogCursors {
     pub written: Cursor,
     pub certified: Cursor,
