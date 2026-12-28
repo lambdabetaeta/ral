@@ -53,8 +53,8 @@ packaged; none is committed, so none can drift from what it describes.
   `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, and its generated `THIRDPARTY-RAL`
   or `THIRDPARTY-EXARCH`; exarch archives also contain `LICENSE-EDTUI`, copied
   verbatim from `vendor/edtui/LICENSE.md` (MIT, Copyright 2023 Philipp Reiter).
-- Both the GitHub Actions matrix and `scripts/build-release.ral` use that
-  packager. Checksums cover the archives. Do not publish the loose binaries.
+- The GitHub Actions matrix uses that packager. Checksums cover the archives.
+  Do not publish the loose binaries.
 - Unix download installers retain legal files in
   `${XDG_DATA_HOME:-$HOME/.local/share}/{ral,exarch}`. The Windows exarch
   installer retains them alongside `exarch.exe`.

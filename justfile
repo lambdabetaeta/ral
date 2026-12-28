@@ -139,10 +139,6 @@ _install-crates:
     cargo +stable install --force --locked --path ral
     cargo +stable install --force --locked --path exarch
 
-# Build the release matrix, passing flags through, e.g. `just release --local`.
-release *args:
-    cargo run -p ral --quiet -- scripts/build-release.ral {{args}}
-
 # Build release and time the bench/*.ral benchmarks with hyperfine.
 bench:
     cargo run -p ral --quiet -- scripts/bench.ral
