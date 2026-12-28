@@ -3,6 +3,7 @@
 //! Scalars at their default are omitted, as in canonical proto3; submessages are always present.
 
 use crate::error::PowerEvent;
+use guest_abi::layout::GUEST_ID;
 
 /// Process exit codes for the guest's power events, one per `GuestPowerActions` event.
 pub(crate) const EXIT_SHUTDOWN: u8 = 0;
@@ -103,14 +104,16 @@ pub(crate) fn create_vm(machine: &Machine<'_>) -> Vec<u8> {
     message(1, &config)
 }
 
-/// `AddVpciDeviceRequest` bytes: a virtio-fs device serving `root` to the guest as `tag`.
+/// `AddVpciDeviceRequest` bytes: a virtio-fs device serving `root` to the guest as `tag`,
+/// every file in it owned by the guest's commands.
 pub(crate) fn add_vpci_virtio_fs(
     instance_id: &str,
     tag: &str,
     root: &str,
     read_only: bool,
 ) -> Vec<u8> {
-    let options = if read_only { "metadata;ro" } else { "metadata" };
+    let ro = if read_only { ";ro" } else { "" };
+    let options = format!("metadata;uid={GUEST_ID};gid={GUEST_ID}{ro}");
     let fs = message(
         7,
         &[
@@ -384,24 +387,24 @@ mod tests {
     #[test]
     fn add_vpci_virtio_fs_names_its_tag_folder_and_options() {
         let writable: &[&[u8]] = &[
-            &[0x0a, 0x18],             // AddVpciDeviceRequest 1: PcieDeviceKind device, 24 bytes
-            &[0x0a, 0x16],             //   1: VirtioDevice virtio, 22 bytes
-            &[0x3a, 0x14],             //     7: VirtioFs fs, 20 bytes
+            &[0x0a, 0x2e],             // AddVpciDeviceRequest 1: PcieDeviceKind device, 46 bytes
+            &[0x0a, 0x2c],             //   1: VirtioDevice virtio, 44 bytes
+            &[0x3a, 0x2a],             //     7: VirtioFs fs, 42 bytes
             &[0x0a, 0x02, b's', b'3'], //       1: tag
             &[0x12, 0x04],             //       2: root_path, 4 bytes
             br"C:\w",
-            &[0x1a, 0x08], //       3: mount_options, 8 bytes; 4: windows_options absent
-            b"metadata",
+            &[0x1a, 0x1e], //       3: mount_options, 30 bytes; 4: windows_options absent
+            b"metadata;uid=100000;gid=100000",
             &[0x12, 0x24], // 2: instance_id, 36 bytes
             ID.as_bytes(),
         ];
         // `;ro` lengthens the options and the three messages around them.
         let read_only: &[&[u8]] = &[
-            &[0x0a, 0x1b, 0x0a, 0x19, 0x3a, 0x17],
+            &[0x0a, 0x31, 0x0a, 0x2f, 0x3a, 0x2d],
             &[0x0a, 0x02, b's', b'3', 0x12, 0x04],
             br"C:\w",
-            &[0x1a, 0x0b],
-            b"metadata;ro",
+            &[0x1a, 0x21],
+            b"metadata;uid=100000;gid=100000;ro",
             &[0x12, 0x24],
             ID.as_bytes(),
         ];
