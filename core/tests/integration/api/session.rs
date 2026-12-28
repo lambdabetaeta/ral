@@ -143,6 +143,7 @@ fn check_errors(shell: &Shell, src: &str) -> Vec<TypeError> {
         FileId::DUMMY,
         None,
         Unit::Script,
+        &ral_core::process::SessionScope::default().child(),
         &mut crate::common::no_modules,
     ) {
         Ok(_) => Vec::new(),

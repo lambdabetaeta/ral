@@ -23,6 +23,7 @@ fn check(src: &str, builtins: &Builtins, unit: Unit) -> Result<Toplevel, Vec<Typ
         FileId::DUMMY,
         None,
         unit,
+        &ral_core::process::SessionScope::default().child(),
         &mut no_modules,
     ) {
         Ok(top) => Ok(top),

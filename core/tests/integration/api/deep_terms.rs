@@ -5,6 +5,7 @@
 
 use ral_core::Builtins;
 use ral_core::compile::{CompileError, compile_and_typecheck};
+use ral_core::process::{CancelCause, SessionScope};
 use ral_core::source::FileId;
 use ral_core::typecheck::Unit;
 
@@ -48,6 +49,7 @@ fn a_term_deeper_than_the_callers_stack_compiles() {
             FileId::DUMMY,
             None,
             Unit::Script,
+            &SessionScope::default().child(),
             &mut crate::common::no_modules,
         );
         match (checked, codes) {
@@ -58,4 +60,28 @@ fn a_term_deeper_than_the_callers_stack_compiles() {
             (other, _) => panic!("{shape}: {:?}", other.map(drop)),
         }
     }
+}
+
+/// The check of this one term takes far longer than the stop does to come.
+#[test]
+fn a_stop_ends_the_check_of_one_long_term() {
+    let fail = "fail [status: 1, message: 'x']";
+    let src = format!("{fail}{}", format!(" ? {fail}").repeat(N));
+    let scope = SessionScope::default().child();
+    let checked = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            scope.cancel(CancelCause::TimedOut);
+        });
+        compile_and_typecheck(
+            &src,
+            crate::common::schemes_for(&Builtins::default()),
+            FileId::DUMMY,
+            None,
+            Unit::Script,
+            &scope,
+            &mut crate::common::no_modules,
+        )
+    });
+    assert!(matches!(checked, Err(CompileError::Stopped(_))));
 }

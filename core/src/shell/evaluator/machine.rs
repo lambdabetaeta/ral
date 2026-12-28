@@ -1220,6 +1220,7 @@ mod tests {
             file,
             None,
             crate::typecheck::Unit::Script,
+            &crate::process::SessionScope::default().child(),
             &mut crate::compile::no_modules,
         )
         .expect("compile");

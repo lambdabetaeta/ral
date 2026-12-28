@@ -5,7 +5,7 @@ use crate::elaborator::{ElaborateError, Loader, Refusal, UsePath, elaborate};
 use crate::error::Error;
 use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
 use crate::ir::{Module, Toplevel};
-use crate::process::Cancellation;
+use crate::process::{Cancellation, Scope};
 use crate::source::{FileId, Source, SourceOrigin, Span};
 use crate::syntax::parser::{ParseError, parse_with};
 use crate::typecheck::{SessionSchemes, TypeError, Unit, typecheck};
@@ -20,6 +20,7 @@ pub enum CompileError {
     Elaborate(Vec<ElaborateError>),
     Types(Vec<TypeError>),
     Use { at: Span, refusal: UseRefusal },
+    Stopped(Cancellation),
 }
 
 impl From<ParseError> for CompileError {
@@ -51,8 +52,6 @@ pub enum UseRefusal {
         chain: Vec<SourceOrigin>,
         limit: usize,
     },
-    #[error("module loading was stopped: {0}")]
-    Stopped(Cancellation),
     #[error("module loading is unavailable: {reason}")]
     Unavailable { reason: &'static str },
 }
@@ -108,7 +107,6 @@ impl UseRefusal {
                 Vec::new(),
             ),
             Self::Unavailable { .. } => ("U0005", "module loading is unavailable here", Vec::new()),
-            Self::Stopped(_) => ("U0006", "this module was not read", Vec::new()),
         };
         Report {
             code,
@@ -140,6 +138,7 @@ impl std::fmt::Display for CompileError {
         match self {
             Self::Parse(e) => write!(f, "{e}"),
             Self::Use { refusal, .. } => write!(f, "{refusal}"),
+            Self::Stopped(stop) => write!(f, "the check was stopped: {stop}"),
             Self::Elaborate(errors) => {
                 let lines: Vec<String> = errors.iter().map(|e| e.item.message()).collect();
                 f.write_str(&lines.join("\n"))
@@ -166,6 +165,16 @@ impl CompileError {
                     _ => None,
                 };
                 (vec![report], nested)
+            }
+            Self::Stopped(_) => {
+                let report = Report {
+                    code: "U0006",
+                    message: self.to_string(),
+                    at: None,
+                    also: None,
+                    hint: None,
+                };
+                (vec![report], None)
             }
         };
         Rejection {
@@ -204,10 +213,12 @@ pub fn on_compile_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// without source context. `script` names the file behind that text (`None`
 /// for a virtual source) and fixes the value of `$SCRIPT` at elaboration.
 ///
-/// `loader` checks written module paths at their `use` sites.
+/// `loader` checks written module paths at their `use` sites. A stop on `scope`
+/// ends the check wherever it is.
 ///
 /// # Errors
-/// A parse or module-loading error, or the collected elaboration or type errors.
+/// That stop, a parse or module-loading error, or the collected elaboration or
+/// type errors.
 ///
 /// # Panics
 /// If the compile thread cannot be spawned or the parser's source-length invariant fails.
@@ -217,8 +228,10 @@ pub fn compile_and_typecheck(
     file: FileId,
     script: Option<&Path>,
     unit: Unit,
+    scope: &Scope,
     loader: Loader<'_, UseRefusal>,
 ) -> Result<Toplevel, CompileError> {
+    scope.poll().map_err(CompileError::Stopped)?;
     on_compile_stack(|| {
         let ast = parse_with(source, file).map_err(CompileError::Parse)?;
         let comp = elaborate(
@@ -227,7 +240,10 @@ pub fn compile_and_typecheck(
             script,
             loader,
         )?;
-        typecheck(&comp, schemes, unit).map_err(|mut errors| {
+        typecheck(&comp, schemes, unit, scope).map_err(|mut errors| {
+            if let Err(stop) = scope.poll() {
+                return CompileError::Stopped(stop);
+            }
             for error in &mut errors {
                 error.read_parentheses(source);
             }
@@ -248,6 +264,7 @@ pub fn compile_and_typecheck(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::SessionScope;
     use crate::source::{SourceDb, SourceOrigin};
     use crate::test_helper::core_schemes;
     use crate::typecheck::TypeErrorKind;
@@ -258,7 +275,15 @@ mod tests {
         unit: Unit,
         load: Loader<'_, UseRefusal>,
     ) -> Result<Toplevel, CompileError> {
-        compile_and_typecheck(text, core_schemes(), FileId::DUMMY, None, unit, load)
+        compile_and_typecheck(
+            text,
+            core_schemes(),
+            FileId::DUMMY,
+            None,
+            unit,
+            &SessionScope::default().child(),
+            load,
+        )
     }
 
     fn refused(text: &str) -> CompileError {
@@ -437,8 +462,15 @@ mod tests {
             let source = Source::from_text(SourceOrigin::named("empty-rc"), text);
             let file = SourceDb::default().register(source.clone());
             let unit = Unit::Host(&RC);
-            let compiled =
-                compile_and_typecheck(text, core_schemes(), file, None, unit, &mut no_modules);
+            let compiled = compile_and_typecheck(
+                text,
+                core_schemes(),
+                file,
+                None,
+                unit,
+                &SessionScope::default().child(),
+                &mut no_modules,
+            );
             let Err(CompileError::Types(errors)) = compiled else {
                 panic!("expected missing rc options for {text:?}");
             };

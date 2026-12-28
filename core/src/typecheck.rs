@@ -22,6 +22,7 @@ pub(crate) use self::unify::{RowId, TyId};
 
 use self::generate::Generator;
 use crate::ir::{Phrase, Toplevel};
+use crate::process::{Scope, SessionScope};
 use crate::source::Spanned;
 use crate::syntax::Name;
 use crate::ty::Scheme;
@@ -84,7 +85,8 @@ pub enum Unit {
 /// # Errors
 /// A unit with inference errors is refused before freezing. A module is also
 /// refused if any final public scheme still contains an undecided type, and a
-/// loaded or options file if one does beneath a thunk or handle.
+/// loaded or options file if one does beneath a thunk or handle. A stop on
+/// `scope` refuses the unit too, with the errors found by then, perhaps none.
 ///
 /// # Panics
 /// If a checked `Exec` carries a site the generator did not mint: a checker bug.
@@ -92,13 +94,17 @@ pub fn typecheck(
     phrases: &[Spanned<Phrase<()>>],
     schemes: SessionSchemes,
     unit: Unit,
+    scope: &Scope,
 ) -> Result<Toplevel, Vec<TypeError>> {
-    let mut generator = Generator::seeded(schemes);
+    let mut generator = Generator::seeded(schemes, scope.clone());
     let options = match unit {
         Unit::Host(table) => Some(table),
         Unit::Script | Unit::File | Unit::Module => None,
     };
     let pending = generator.phrases(phrases, options);
+    if scope.is_cancelled() {
+        return Err(generator.errors);
+    }
     generator.finish(pending, unit)
 }
 
@@ -114,7 +120,13 @@ pub fn typecheck(
 /// # Panics
 /// If the prelude fails to type-check, reporting the errors.
 pub fn bake_prelude(phrases: &[Spanned<Phrase<()>>], manifest: &Manifest) -> Toplevel {
-    match typecheck(phrases, SessionSchemes::new(manifest.clone()), Unit::Script) {
+    let scope = SessionScope::default().child();
+    match typecheck(
+        phrases,
+        SessionSchemes::new(manifest.clone()),
+        Unit::Script,
+        &scope,
+    ) {
         Ok(annotated) => annotated,
         Err(errs) => {
             let msgs: Vec<String> = errs.iter().map(ToString::to_string).collect();
@@ -136,7 +148,15 @@ mod tests {
         schemes: SessionSchemes,
         src: &str,
     ) -> Result<Toplevel, Vec<TypeError>> {
-        match compile_and_typecheck(src, schemes, FileId::DUMMY, None, unit, &mut no_modules) {
+        match compile_and_typecheck(
+            src,
+            schemes,
+            FileId::DUMMY,
+            None,
+            unit,
+            &SessionScope::default().child(),
+            &mut no_modules,
+        ) {
             Ok(top) => {
                 // Every site is filled.
                 test_sites(Part::Unit(&top));

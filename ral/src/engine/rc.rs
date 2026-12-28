@@ -573,6 +573,7 @@ mod tests {
             ral_core::source::FileId::DUMMY,
             None,
             ral_core::typecheck::Unit::Script,
+            &ral_core::process::SessionScope::default().child(),
             &mut |_, _, _| {
                 Err(UseRefusal::Unavailable {
                     reason: "this typechecking helper has no module loader",

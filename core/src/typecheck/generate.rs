@@ -17,6 +17,7 @@ use crate::ir::{
     CommandWord, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsNode, GroupNode, Phrase, Prim,
     Toplevel, Val, ValListElem, is_synthetic, public_exports, synthetic,
 };
+use crate::process::Scope;
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects, on_term_stack};
 use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell};
@@ -215,7 +216,7 @@ pub(super) struct Generator {
     pub(super) u: Unifier,
     pub(super) env: TyEnv,
     pub(super) builtins: Manifest,
-    errors: Vec<TypeError>,
+    pub(super) errors: Vec<TypeError>,
     /// Each error's position and message, so none is raised twice.
     said: HashSet<(Option<Span>, String)>,
     gates: Vec<(Option<Span>, TyId, ArgvBoundary)>,
@@ -231,6 +232,7 @@ pub(super) struct Generator {
     builtin_schemes: HashMap<Cow<'static, str>, SchemeId>,
     residual_uses: Vec<(Name, TyId)>,
     pub(super) synth_counter: usize,
+    scope: Scope,
 }
 
 impl WithSpan for Generator {
@@ -241,7 +243,7 @@ impl WithSpan for Generator {
 
 impl Generator {
     /// Seed at top-level rank; imported residuals retain one type throughout this unit.
-    pub(super) fn seeded(schemes: SessionSchemes) -> Self {
+    pub(super) fn seeded(schemes: SessionSchemes, scope: Scope) -> Self {
         let mut u = Unifier::new();
         let mut env = TyEnv::new();
         for (name, closed) in schemes.bindings {
@@ -267,6 +269,7 @@ impl Generator {
             builtin_schemes: HashMap::new(),
             residual_uses: Vec::new(),
             synth_counter: 0,
+            scope,
         }
     }
 
@@ -517,6 +520,11 @@ impl Generator {
     /// context and the earlier arms decided; elsewhere the synthesised type
     /// meets `expected` at `comp`. Checking yields `expected` itself.
     pub(super) fn comp_in(&mut self, comp: &Comp, expected: Expected<'_>) -> (CompId, Comp) {
+        if self.scope.is_cancelled() {
+            // `typecheck` refuses the unit.
+            let any = expected.map_or_else(|| self.u.fresh_comp(), |demand| demand.target);
+            return (any, comp.clone());
+        }
         on_term_stack(|| self.comp_on_stack(comp, expected))
     }
 
@@ -1210,6 +1218,7 @@ fn undecided_exports(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::SessionScope;
     use crate::source::FileId;
     use crate::typecheck::Manifest;
 
@@ -1228,7 +1237,10 @@ mod tests {
     }
 
     pub(super) fn generator() -> Generator {
-        Generator::seeded(SessionSchemes::new(Manifest::default()))
+        Generator::seeded(
+            SessionSchemes::new(Manifest::default()),
+            Scope::clone(&SessionScope::default().child()),
+        )
     }
 
     fn at(start: u32) -> Span {

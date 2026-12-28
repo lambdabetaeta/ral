@@ -84,6 +84,7 @@ fn a_family_builtin_refuses_a_block_in_its_argument_statically() {
             ral_core::source::FileId::DUMMY,
             None,
             ral_core::typecheck::Unit::Script,
+            &ral_core::process::SessionScope::default().child(),
             &mut |_, _, _| {
                 Err(ral_core::compile::UseRefusal::Unavailable {
                     reason: "this builtin type-checking test has no module loader",
@@ -103,6 +104,7 @@ fn a_family_builtin_refuses_a_block_in_its_argument_statically() {
             Err(ral_core::compile::CompileError::Use { refusal, .. }) => {
                 panic!("{src:?} must not load a module, got: {refusal}")
             }
+            Err(ral_core::compile::CompileError::Stopped(stop)) => panic!("{src:?}: {stop}"),
         }
     };
     for refused in [

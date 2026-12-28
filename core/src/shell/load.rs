@@ -241,7 +241,6 @@ pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) 
 
 /// What the modules of one check share.
 pub(crate) struct Check {
-    /// Its stop is heard before each module.
     scope: Scope,
     /// Each module linked so far, and the files of its longest chain, its own
     /// included.
@@ -268,7 +267,6 @@ pub(crate) fn load_module(
     check: &mut Check,
     shell: &mut Shell,
 ) -> Result<(Arc<Module>, usize), UseRefusal> {
-    check.scope.poll().map_err(UseRefusal::Stopped)?;
     let written = match written {
         UsePath::Text(path) => Cow::Borrowed(path),
         UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic_env.expand(abbrev)?),
@@ -316,6 +314,7 @@ pub(crate) fn load_module(
     drop(located);
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(&Env::new());
+    let scope = check.scope.clone();
     let mut below = 0;
     let top = compile_and_typecheck(
         text.as_str(),
@@ -323,6 +322,7 @@ pub(crate) fn load_module(
         file,
         origin.file(),
         Unit::Module,
+        &scope,
         &mut |at, written, script| {
             let (module, files) = load_module(at, written, script, &nested, check, shell)?;
             below = below.max(files);
@@ -375,6 +375,7 @@ pub(crate) fn compile_source(
         file,
         origin.file(),
         unit,
+        scope,
         &mut |at, written, script| {
             load_module(at, written, script, &chain, &mut check, shell).map(|(module, _)| module)
         },
