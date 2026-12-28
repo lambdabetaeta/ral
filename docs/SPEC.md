@@ -757,7 +757,7 @@ let helper = { echo 'help' }
 
 It follows that cutting an accepted program between two of its parts, each a statement or a whole stretch, and running the halves one after the other never changes what it means. The exception is `use`, whose file is found when its unit is checked, before an earlier `cd` in the unit has run (§14.2). Cutting can only refuse the second half, where a `let` that now stands in the first was what allowed a block to name one defined past its stretch. Conversely, a program refused for such a block may be accepted in halves: the first half knows nothing of the later block, so the name there means what it otherwise would, such as a program's name. Types are decided for each unit on its own, and this law does not cover them.
 
-Tail calls do not grow the stack. Other recursion is limited, and exceeding the limit is an error (§7.4).
+Tail calls do not grow the stack; other recursion is limited (§7.4).
 
 ### 5.7 Local bodies
 
@@ -981,8 +981,7 @@ Every ending of a run has a status, and this table is all of them.
 | a program that does not exist, or only a directory of the name is on `PATH` | 127 |
 | a program that could not be started: not executable, a directory named by its path, permission denied, or a missing `#!` interpreter or loader | 126 |
 | a failure of ral's own, including a refused program (§21.7) | 125 |
-| a worker that a cancel inside the session stopped, observed by `await` or `poll` | 143 |
-| a worker reached by a timeout on an enclosing scope, observed likewise | 124 |
+| a worker stopped by a cancel inside the session or a timeout on an enclosing scope, observed by `await` or `poll` | §11.3 |
 | a stop | its cause's status, §7.5 |
 | a panic of ral | 101 |
 
@@ -992,7 +991,7 @@ A program confined by a grant reports these statuses exactly as an unconfined on
 
 Runaway recursion is a failure of ral's own. Two limits apply, and a pipeline stage and a worker each start their own count.
 
-- Recursion deeper than the limit stops with `recursion limit exceeded (100000 frames)` and status 125. The limit can be raised (§21.2, §24.1). Tail calls do not count.
+- Recursion deeper than the limit stops with `recursion limit exceeded (100000 frames)` and status 125. The limit counts the frames that nest, function calls, `within`, `try` and the like, but not tail calls. It is 100000 by default and may be set to any positive number (§21.2, §24.1).
 - Some blocks nest at most 24 deep: those that `fold-lines` and the line functions over it, a host's builtin or a hook call, and the modules that `use` runs. This limit cannot be raised. Past it the error is `native re-entry depth exceeded (24)`.
 
 ### 7.5 Stops
@@ -1492,15 +1491,16 @@ A stage after a `|` may not take its standard input from elsewhere on the stage 
 
 Atomic `>` protects against failure; it is not a lock, and concurrent writers may still race. The rename comes when the command ends. What a process that the command left behind writes later is added to the published file, or is lost if the command failed or another `>` has replaced that file since.
 
-`>` follows a symbolic link and updates its target. It keeps an existing file's owner, group, mode and ACL as follows.
+`>` follows a symbolic link and replaces its target. What it publishes is a new file, which takes from the old one only the following:
 
-- **Owner and mode** are kept, except for the set-id bits that any write to a file clears: set-user-id, and set-group-id on a group-executable file. So a `>` over one's own file of mode 4755 leaves it 755. Where the user may not give the new file the old owner, `>` is refused before the body runs, and the error names the owner and `>~`, which writes the file in place. So it is with a file of another user, even one that all may write.
-- **Group** is kept where the user may give it. Group 65534 is not kept, since a container shows it for every group that it has no name for. Where the group is not kept, `>` goes on without a word. The new file is in the group that any file made there gets, and its group and others each get only the permissions that both had before, without set-user-id or set-group-id: 640 becomes 600, and 664 becomes 644.
-- On **Linux** the file's POSIX ACL is kept too, and a file without one gets none from its folder. Where the ACL, or the group that it speaks of, cannot be kept, the new file is its owner's alone. Where the old file's ACL cannot be read, `>` is refused.
-- On **macOS** the old file's ACL is not kept: the new file takes the ACL that it inherits from its folder.
-- On **Windows** neither owner nor access rules are kept: the new file belongs to its writer and has the access rules of its folder, as any file made there does.
+| | Kept | Where it cannot be kept |
+| --- | --- | --- |
+| owner, on Unix | yes | `>` is refused before the body runs, naming the owner and `>~`, which writes the file in place. So it is with a file of another user, even one that all may write. |
+| mode, on Unix | all but the set-id bits that any write to a file clears: set-user-id, and set-group-id on a group-executable file. So a `>` over one's own file of mode 4755 leaves it 755. | — |
+| group, on Unix | where the user may give it, but never group 65534, which a container shows for every group that it has no name for | `>` goes on without a word. The new file is in the group that any file made there gets, and its group and others each get only the permissions that both had before, without set-user-id or set-group-id: 640 becomes 600, and 664 becomes 644. |
+| POSIX ACL, on Linux | the ACL, or its absence: a file without one gets none from its folder | the new file is its owner's alone, where the ACL or the group that it speaks of cannot be kept; where the old file's ACL cannot be read, `>` is refused |
 
-Nothing else is carried over: another hard link keeps the old content, and extended attributes are lost. `>~` keeps the hard link, the extended attributes and the macOS ACL.
+Nothing else is kept. On macOS the new file takes the ACL that it inherits from its folder. On Windows neither owner nor access rules are kept: the new file belongs to its writer and has the access rules of its folder, as any file made there does. Another hard link keeps the old content, and extended attributes are lost. `>~` keeps the hard link, the extended attributes and the macOS ACL.
 
 A file's own write permission guards it from `>` as from `>~` and `>>`: an existing file that the user may not write is refused before the body runs, although its directory would let the rename replace it. `>` also needs the directory, to make and rename the temporary file; a sticky directory refuses the rename over another user's file. For a writable file whose directory refuses either step, use `>~`.
 
@@ -1601,7 +1601,7 @@ within [dir: /usr/share] {
 echo !{cwd}          # prints "/usr"
 ```
 
-The directory is used by ral's path operations, relative executable lookup, redirects and programs. It is not used by `use`, which is resolved before the body runs (§14.2). ral never changes the process's own working directory, since workers would race on it; instead, each program is launched in the logical directory.
+The directory is used by ral's path operations, relative executable lookup, redirects and programs. It is not used by `use` (§14.2). ral never changes the process's own working directory, since workers would race on it; instead, each program is launched in the logical directory.
 
 Setting the directory on entry to `within` is not a `cd`. So a `shell` list without `` `chdir `` does not refuse `dir`, although a `cd` in the body still needs `` `chdir ``.
 
@@ -1610,8 +1610,6 @@ Setting the directory on entry to `within` is not a `cd`. So a `shell` list with
 - a top-level `cd` persists into later runs;
 - a `cd` inside a function call or a forced block changes the caller's directory, up to the nearest `within [dir: …]`;
 - a `cd` in a pipeline stage is private to the stage (§9.1).
-
-A program is started only with variables that it can be given. A name that is empty or holds `=` fails the launch, and so does a name or value that holds NUL. `temp-file` and `temp-dir` also fail, before they make anything, since removing what they make is a launch.
 
 **`PWD` and `OLDPWD`.** ral keeps the working directory itself, and these two variables are not in the environment that `env` reads. `within [env: …]` cannot set them: naming either is refused before the body runs; use `cd` or `within dir`. A program is given `PWD` and its real working directory from the logical directory. It is given no `OLDPWD`, since ral keeps no previous directory.
 
@@ -1625,7 +1623,7 @@ within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] { build }
 
 An inner overlay shadows the same key in an outer one; other keys are inherited. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
 
-The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. A program is not started under an overlay with a name that is empty or contains `=` (§10.2).
+The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. A program is started only with variables that it can be given. A name that is empty or holds `=` fails the launch, and so does a name or value that holds NUL. `temp-file` and `temp-dir` also fail, before they make anything, since removing what they make is a launch.
 
 ### 10.4 Handlers
 
@@ -1759,10 +1757,14 @@ The worker's error, `exit` or stop is met at `await` (§11.3), not at `spawn`.
 
 **Buffered output.** Each worker has its own standard output and standard error buffers, and nothing it writes appears on the spawning run while it runs. `await` writes them to the awaiter's streams; `poll` returns them as `Bytes`. A claimed worker retains none.
 
-**Cut streams.** Each buffer holds at most 16 MiB. Past that, ral keeps the exact prefix and continues to drain the writer, so a chatty program cannot deadlock on a full pipe. It counts and discards the rest, and writes no marker into the stream. A *replay* of a cut stream, by `await`, `race` or a gather's join, writes the prefix and then does the following.
+**Cut streams.** Each buffer holds at most 16 MiB. Past that, ral keeps the exact prefix and continues to drain the writer, so a chatty program cannot deadlock on a full pipe. It counts and discards the rest, and writes no marker into the stream. A *replay* of a cut stream, by `await`, `race` or a gather's join, writes the prefix and then ends by how the block ended:
 
-- If the block returned, the replay fails, naming the worker, the stream and the bytes written and kept. It does so wherever the bytes go: `await $h > out.bin` keeps the old `out.bin`, and `await $h | cmd` fails though `cmd` has read the prefix, unless `cmd` stopped reading before its end (§9.2).
-- If the block failed, exited or was stopped, the replay ends as the block did, and a note on standard error says the same of each cut stream.
+| The block | The replay |
+| --- | --- |
+| returned | fails, naming the worker, the stream and the bytes written and kept |
+| failed, exited or was stopped | ends as the block did, with a note on standard error for each cut stream |
+
+A replay fails wherever the bytes go: `await $h > out.bin` keeps the old `out.bin`, and `await $h | cmd` fails though `cmd` has read the prefix, unless `cmd` stopped reading before its end (§9.2).
 
 A capture, or another worker's buffer, into which the prefix is replayed counts the lost bytes as written and keeps nothing after them. So a `try` around the `await` does not make the capture bind a prefix (§5.3).
 
@@ -1797,7 +1799,7 @@ A result is *claimed* atomically and at most once, by `await`, `race`, `cancel` 
 2. it writes the worker's standard output, then its standard error, to the awaiter's current streams (inside a capture, `let out = await $h` captures them; under `2> f` the errors go to `f`);
 3. it ends as the block ended: returns the value, raises the failure as it stands (cause, provenance and report decoration included), re-raises its `exit` or stop, or resumes its panic.
 
-Step 3 has two exceptions. If the bytes cannot be written, that failure is the `await`'s, and the block's ending is lost. If the block returned but wrote more to a stream than its buffer holds (§11.2), `await` fails, and the value is lost.
+Step 3 has two exceptions. If the bytes cannot be written, that failure is the `await`'s, and the block's ending is lost. A cut stream is the other (§11.2): a returned value is lost.
 
 So `await` of `spawn { echo hi }` is a command, and `let x = await $h` binds `"hi"`; `await` of `spawn { echo pre; return 5 }` writes `pre` and returns `5`. A failure that `await` raises belongs to the awaiting run, so `try` recovers it.
 
@@ -1872,7 +1874,7 @@ let first = race [$a, $b]
 
 `cancel` returns `()`. Afterwards `await` and `race` fail as already claimed, `poll` reads `` `stopping `` or `` `consumed ``, and `is-done` reads `true` once execution has ended. Cancellation is cooperative for ral code and is propagated to programs' process groups; a stopping worker is still live until its execution ends.
 
-A worker stopped by a parent's cancellation or a timeout, and not by its own `cancel`, ends as a ready failure of its own (§7.4). Cancelling a worker cancels every worker it started, and each of those ends with `cancelled`, status 143; a timeout on an enclosing scope ends them with `timed out`, status 124.
+A worker stopped by a parent's cancellation or a timeout, and not by its own `cancel`, ends as a ready failure of its own. Cancelling a worker cancels every worker it started, and each of those ends with `cancelled`, status 143; a timeout on an enclosing scope ends them with `timed out`, status 124.
 
 A cancelled worker claims its workers as it halts. So an `await` of one of them from outside meets that ending only if it claimed first.
 
@@ -1985,9 +1987,9 @@ echo $receipt[pid]
 
 **The receipt.** The record is a receipt, not a handle: no handle operation applies, and a pid may be recycled. A successful return says that the process was launched, not that it lives.
 
-The process's standard streams are the null device, it has no result and its status is unrecoverable. So it must write its own logs, and the caller must probe what it was to provide. It keeps the working directory, environment and sandbox in force at birth, and later grants cannot widen it. It leads a session of its own, so the terminal's signals miss it.
+The process's standard streams are the null device, it has no result and its status is unrecoverable. So it must write its own logs, and the caller must probe what it was to provide. It keeps for its whole life the working directory, environment and sandbox in force at birth: the filesystem, network and executable restrictions, which later grants cannot widen, and on Linux its envelope's namespaces. So there the receipt's `pid` names the envelope and not the program, the program's own `getpid()` is local to its namespace, and later grants cannot see it; it is reached only through what it serves. It leads a session of its own, so the terminal's signals miss it.
 
-A grant may refuse the birth by leaving `` `detach `` out of `shell` (§12.6). `detach` is Unix-only, with no budget (§27.1, §29.4, §30.2).
+A grant may refuse the birth by leaving `` `detach `` out of `shell` (§12.6); the verb decides only that, and is no part of the sandbox. `detach` is Unix-only, with no budget (§27.1, §30.2).
 
 ## 12. Grants
 
@@ -2048,7 +2050,7 @@ grant [allow: [run: [`name git, `name rg]]] {
 
 Authority is a ceiling, extended once and then only restricted. A host that composes profiles may extend a base once (§27); within ral there is no extension.
 
-An extension joins side by side: each list of the result is the union of the base's and the extension's. What an extension denies is removed, from a subject that the base leaves to `` `any `` too. It differs from a grant in one way: a subject that its `allow` does not name gains nothing. So it never removes an allowance of a place. A program allowed by name, however, is looked for under the extended grant, and is passed over where the extension lets programs write it (§12.3).
+An extension joins side by side: each list of the result is the union of the base's and the extension's. It differs from a grant in one way: a subject that its `allow` does not name gains nothing, so it never removes an allowance of a place. What it denies is removed, from a subject that the base leaves to `` `any `` too. So ``[allow: [read: [`cwd .]], deny: [net: [`any]]]`` extended by ``[allow: [write: [`cwd build]], deny: [read: [`cwd .env]]]`` reads the project and writes `build`, but neither reads nor writes `.env`, and still runs every program, offline. A program allowed by name, however, is looked for under the extended grant, and is passed over where the extension lets programs write it (§12.3).
 
 Underneath, nesting is a meet and extension a union, each taken subject by subject, and both are commutative, associative and idempotent. Extending is not symmetric between two written grants only because the base reads its silence as `` `any `` and the extension as nothing. The order of nesting counts in two rules: what a nested grant reads includes what the grants around it let run (§12.3), and whether a Unix socket is reached is settled from the outside in (§12.4).
 
@@ -2058,15 +2060,13 @@ Every list in a grant denotes a set: an entry written twice, in one list or thro
 
 A grant has the type of its body and ends as it does, with the former authority back. Its fields are checked when the grant runs, after the static checks.
 
-A refused program is an error of status 125, as in ``command "rg" denied by active grant: some layer's `allow: [run: …]` does not let it run``. A refused file operation says which access was refused, and names the list where a denial refused it. A missing program or a directory still fails with status 127 or 126 where the grant admits running that path (§12.3).
+A refused program is an error of status 125, as in ``command "rg" denied by active grant: some layer's `allow: [run: …]` does not let it run``. A refused file operation says which access was refused, and names the list where a denial refused it.
 
 Rules: §19.8, §20.7. How the grant is held, by ral and by each system, is §28.
 
 ### 12.1 Fields
 
-A grant takes `allow` and `deny`, each optional. Each of these takes `read`, `write`, `run`, `net`, `gpu`, `editor` and `shell`, each optional. An unknown name is refused before the program runs (T0076). The brackets are the form's own (§10.1): `[]` is the empty grant.
-
-The lists hold the following:
+A grant takes `allow` and `deny`, each optional, and each of these takes `read`, `write`, `run`, `net`, `gpu`, `editor` and `shell`, each optional, under the rule for written options (§10.1). `[]` is the empty grant.
 
 | Key | What its list holds |
 | --- | --- |
@@ -2093,7 +2093,9 @@ A *place* names one path. It is resolved when the grant is frozen, against the a
 | `` `gitdir S `` | `S` against the current repository's real Git directory, or the working directory outside one |
 | `` `xdg-config S ``, `` `xdg-data S ``, `` `xdg-cache S ``, `` `xdg-state S ``, `` `xdg-bin S `` | `S` against that XDG base |
 
-A *selector* names a set of directories that the environment chooses, not a path the author wrote. It is valid only as the payload of `dir` in a `run` list (§12.3), never in `read` or `write`.
+```ral
+grant [allow: [read: [`cwd src, `absolute /usr/share/doc]]] { ls src }
+```
 
 `P` is absolute under the host's rules. The one spelling read under neither host's rules is `/`, the filesystem root: as an allowance it names everywhere on every host, and as an exclusion it is refused.
 
@@ -2146,18 +2148,30 @@ That is ral's own reading; the OS sandbox knows only positions (§28.2).
 
 A second hard link is not necessarily held, a copy is a new object, and a stack received over a socket reacquires holds only at its recorded positions. An exclusion follows the object, not what is moved out of it: a file that a process allowed to write it renames or hard-links out of a denied folder is a new name, judged on its own. A link retargeted after the grant is still the denied link, and its new target is judged on its own.
 
-**What a grant's programs may rewrite decides nothing that it allows or denies.** The places they may rewrite are those that its `allow: [write: …]` reaches, its extension's included. A grant that leaves writing unrestricted, by `` `any `` or by writing `/`, adds none. A host counts more places as rewritable:
+**Led paths.** A path in a list, or a folder of a selector (§12.3), is *led* if reading it passed through a link that lies strictly inside a *rewritable* place, one that the grant's own programs may rewrite. Names are compared as a denial compares them, and a folder left by `..` counts as passed. A grant with a led path is refused, since a confined program could change the link. Here the working folder holds `notes`, a link to `../outside`:
+
+```ral
+grant [allow: [write: [`cwd .], read: [`cwd notes]]] { ls }
+```
+
+```text
+grant: field "allow": the grant reaches '/tmp/t/outside' through '/tmp/t/work/notes', which a confined program could change. Name the place itself: add `` allow: [read: [`absolute '/tmp/t/outside']] ``
+```
+
+The refusal names what the path passed, where it leads and the line that would say so. With that line added the grant runs, by the first exception below.
+
+The rewritable places are those that the grant's `allow: [write: …]` reaches, its extension's included. A grant that leaves writing unrestricted, by `` `any `` or by writing `/`, adds none. They decide nothing that the grant allows or denies. A host counts more places as rewritable:
 
 - a host that knows an earlier run may have written the working folder, as exarch does, counts that folder;
 - each `--restrict` file of exarch counts what the grants that it restricts let be written;
 - of grants that a host holds side by side (`--capabilities`, `--restrict`), one whose `allow` names neither `read` nor `write`, or writes `` `any ``, counts what the others let be written; one that writes `/` does not.
 
-A path in a list, or a folder of a selector, is *led* if reading it passed through a link that lies strictly inside a rewritable place. Names are compared as a denial compares them, and a folder left by `..` counts as passed. The first file that the `PATH` finds for a denied name counts as a path in a list. A denied `` `gitdir `` place is also led by the `.git` that it was found by. Take each folder from the working one up to the repository's that does not hold the place. The place is led if what a link at `.git` there passed, or the name `.git` itself, whatever is there and even if nothing is, lies strictly inside a rewritable place.
+Two more rules decide what is led. The first file that the `PATH` finds for a denied name counts as a path in a list. A denied `` `gitdir `` place is also led by the `.git` that it was found by: take each folder from the working one up to the repository's that does not hold the place; the place is led if what a link at `.git` there passed, or the name `.git` itself, whatever is there and even if nothing is, lies strictly inside a rewritable place.
 
-A grant with a led path is refused. The refusal names what the path passed, where it leads and the line that would say so. A led path does not refuse the grant in two cases:
+A led path does not refuse the grant in two cases:
 
-- What is left of the grant once every led path is taken out still says the same of the same place in the same list. A denied name is not a path, so it is left, and still vetoes the program of that name. An entry for a program speaks only for that program. `` `any `` under `run` speaks for no folder, since what is said to run is read too.
-- The path is listed under `allow: [read: …]` or under either `run` list, and leads to where the programs may write, since they could put a copy there.
+1. Something not led says the same: what is left of the grant once every led path is taken out still says the same of the same place in the same list. A place, or a folder under `run`, speaks for what lies beneath it; an entry for a program speaks only for that program; `` `any `` under `run` speaks for no folder, since what is said to run is read too. A denied name is not a path, so it is left, and still vetoes the program of that name.
+2. The path is listed under `allow: [read: …]` or under either `run` list, and leads to where the programs may write: they could put a copy there anyway.
 
 So moving a link in a rewritable place changes nothing outside those places. An allowance by `` `gitdir `` follows the repository as it is found at launch. To keep the outer of two nested repositories safe, deny it by its path.
 
@@ -2165,15 +2179,23 @@ So moving a link in a rewritable place changes nothing outside those places. An 
 
 `allow: [run: …]` and `deny: [run: …]` list *targets*. A target is:
 
-- `` `name N ``: the bare name `N`. It means the file that the `PATH` in force where the grant is read finds for `N`, and the bundled tool of that name.
-  - Only the absolute entries of the `PATH` are searched.
-  - The search passes over a file that lies where the grant's programs may rewrite, or that was reached by way of there (§12.2).
-  - A denied name means every file that the `PATH` finds for it, not the first alone: the first wherever it lies, and each later one that is not passed over in this way.
-  - A `PATH` scoped inside the body does not change what the name means.
-  - `N` must be bare. A path-shaped one is refused with a hint to use a place. Shape is judged by Windows rules on every host, so `a\b` and `C:x` are refused alike everywhere.
+- `` `name N ``: the program of the bare name `N`, as below;
 - `` `bundled ``: every tool that the running ral bundles (§6.5), and nothing else: no file of a tool's name, and not ral's own binary;
 - a place (§12.2): the one executable there, frozen to its real path. A place that is a directory is refused, with a hint to use `dir`;
-- `` `dir D ``: every executable beneath each directory that `D` names, recursively, frozen to its real path, `D` being a place or a selector. Directory scope is written, never inferred: `` `cwd tools/build `` names one file, `` `dir `cwd tools `` everything beneath `tools`.
+- `` `dir D ``: every executable beneath each directory that `D` names, recursively, frozen to its real path. Directory scope is written, never inferred: `` `cwd tools/build `` names one file, `` `dir `cwd tools `` everything beneath `tools`.
+
+`D` is a place or a *selector*, a set of directories that the environment chooses, not a path the author wrote. A selector is valid only as the payload of `dir`:
+
+- `` `path ``: every absolute directory in the `PATH` in force when the grant is read, a `within [env: …]` around it included; there must be one;
+- `` `system ``: every folder into which a distribution installs, `/bin`, `/sbin` and `/usr/{bin,sbin,lib,lib32,lib64,libx32,libexec,share,games}`, never `/usr/local` and without Homebrew; on macOS also the Command Line Tools and Xcode. Denied, it takes the dynamic loader with it on Linux, so no dynamically linked program runs;
+- a package manager, such as `` `rustup ``, `` `cargo ``, `` `go ``, `` `pyenv ``, `` `homebrew `` or `` `scoop `` (below); the checker's refusal of an unknown selector lists every name.
+
+```ral
+grant [allow: [run: [`dir `system, `dir `cwd tools]], deny: [run: [`name curl]]] {
+    git --version
+    curl --version   # denied
+}
+```
 
 Bare strings are not targets. Authority does not depend on arguments: an allowed program is admitted with any arguments, and a denied one is refused with any. There is no policy on a first argument or subcommand.
 
@@ -2181,31 +2203,25 @@ Every rule judges the file that will run, symlinks followed. A tool that ral bun
 
 A link inside a granted directory to a file outside it admits nothing: the grant covers the files beneath the directory, not the names in it. Where a distribution links `/usr/bin` entries to another folder, as Ubuntu's `coreutils-from-uutils` links into `/usr/lib/cargo/bin`, grant the folder that the links reach.
 
-`` `system `` is every folder into which a distribution installs, `/bin`, `/sbin` and `/usr/{bin,sbin,lib,lib32,lib64,libx32,libexec,share,games}`, never `/usr/local`; on macOS also the Command Line Tools and Xcode. Denied, it takes the dynamic loader with it on Linux, so no dynamically linked program runs.
+**Names.** `` `name N `` means the bundled tool of that name and files that the `PATH` in force where the grant is read finds for `N`, searching only its absolute entries. The search passes over a file that lies where the grant's programs may rewrite, or that was reached by way of there (§12.2). An allowed name means the first file found that is not passed over. A denied name means every file found: the first wherever it lies, and each later one that is not passed over. A `PATH` scoped inside the body does not change what the name means. `N` must be bare: a path-shaped one is refused with a hint to use a place. Shape is judged by Windows rules on every host, so `a\b` and `C:x` are refused alike everywhere.
 
 A bare name that is called is looked up in the `PATH` in force where it runs; a `` `name `` in a grant is resolved once. So the program launched is the program judged, with one residual: it is started by its real name, and a file put at that name between the judgment and the start runs unjudged. It also follows that `` `name git `` admits `/usr/bin/git` called by path, being the same file.
 
-A deny of a name also vetoes it wherever it lies. ral's own check refuses a program whose file bears the name, and a program called by a link that bears it. So `` deny: [run: [`name bash]] `` refuses `/opt/bin/bash`, a link to it of any name, and a link `bash` to another program. A folder of that name on the way, or a link in the middle of a chain, says nothing.
+A deny of a name also vetoes it wherever it lies. ral's own check refuses a program whose file bears the name, and a program called by a link that bears it. So `` deny: [run: [`name bash]] `` refuses `/opt/bin/bash`, a link to it of any name, and a link `bash` to another program. A folder of that name on the way, or a link in the middle of a chain, says nothing. How far the kernel holds the veto against what a child starts itself is §29.3.
 
 A denial holds every spelling that some filesystem takes for its name, in any case or Unicode form, so it refuses `BASH` too; an allowance holds its name only as stored. An excluded program is the object that its spelling reached when the grant was read: a hard link to it is the same program, and a copy is another.
 
-On Linux, what a child starts for itself is held by the kernel, which knows files and folders and no names. The kernel refuses the files that the `PATH` found for a denied name (§29.3 has the limits). To find other files of that name, ral searches, before each launch, the folders that the grant admits (§29.3). It searches all of them but the following, where a child, though not ral, can start a program of a vetoed name:
-
-- any folder, where the allowances together admit every program, as in `` [deny: [run: [`name rm]]] ``;
-- a folder that the child can write, or can make writable;
-- `/usr/lib`, `/usr/lib64` and `/usr/share`, too large to search, where `` `system `` alone admits them. A folder inside them that is admitted by its own name is searched, as `` `system `` does with `/usr/lib/git-core`, `/usr/lib/gcc` and `/usr/lib/cargo/bin`. A grant that names one of the three itself, or a folder that holds it, has all of it searched, and so has every grant nested with it; each launch then takes a few tenths of a second longer.
-
 A deny of `` `bundled `` is no veto on names: `` deny: [run: [`bundled]] `` refuses the `ls` that ral bundles, but not `/bin/ls`, nor the `ls` that an admitted `sh` starts, where the grant allows that file.
 
-There is no specificity: a target is permitted when some allowance covers it and no exclusion does, and the refusal names an exclusion that applies. For a call:
+**Calls.** There is no specificity: a target is permitted when some allowance covers it and no exclusion does, and the refusal names an exclusion that applies. For a call:
 
 - The call is judged before anything about its program is looked at. So a path that names nothing, a directory or a link loop fails with status 127 or 126 only where the grant admits running that path, and is refused elsewhere as a program there would be.
 - A bundled tool that is refused is refused: no file on `PATH` stands in for it, and `/bin/ls` is asked for by its path.
 - Any other bare name runs the first `PATH` candidate that is a program and that the grant admits, passing over refused ones. If every candidate fails, the first that was refused, lacked execute permission or could not be searched says why; otherwise the status is 127.
 
-`allow: [run: …]` refuses what it does not admit: `allow: [run: []]` admits no program, ral's own binary included. `deny: [run: …]` alone is every program less those; a layer that restricts nothing activates no launch hardening (§28.1). On Linux a program created during a launch on the spine of a denied path does not run until the next launch, and where files are restricted the sandbox's private `/tmp` runs nothing (§29.3).
+`allow: [run: …]` refuses what it does not admit: `allow: [run: []]` admits no program, ral's own binary included. `deny: [run: …]` alone is every program less those; a layer that restricts nothing activates no launch hardening (§28.1).
 
-**Running reads.** Whatever a grant lets run, by path, directory or name, and whatever it lets be written, may be read. A layer reads its own `read` and `write` places and the programs that its `allow: [run: …]`, and that of the grants around it, names. So a grant that names files alone does not hide the tools that an enclosing grant runs; to hide them, deny reading them. A nested grant never makes anything readable by naming it in `run`.
+**Running reads.** Whatever a grant lets run, by path, directory or name, and whatever it lets be written, may be read. A layer reads its own `read` and `write` places and the programs that its `allow: [run: …]`, and that of the grants around it, names. So a grant that names files alone does not hide the tools that an enclosing grant runs; to hide them, deny reading them. A nested grant never makes anything readable by naming it in `run`, and a layer held side by side with another (§21.5) reads nothing by the other's `run`: where one profile restricts programs alone and another files alone, a program runs only if the second reads it.
 
 A `deny: [run: …]` takes away running there, not reading. A `deny: [read: …]` over a run place also refuses running it.
 
@@ -2219,13 +2235,7 @@ On Linux and macOS, the interpreter that a script's `#!` names must itself be re
 - A grant that admits the folder holding ral admits ral (exarch's `reasonable` profile admits `~/.cargo/bin/`). A nested ral there is bound by the kernel alone, so bundled-tool rules and verbs do not bind it.
 - A bundled tool runs inside the confined child and reads ral's image. So a `deny: [read: …]` over ral's binary refuses every bundled tool, on every platform, while a `deny: [run: …]` of ral leaves bundled tools alone.
 
-**Selectors** are the payload of `dir`:
-
-- `` `path ``: every absolute directory in the `PATH` in force when the grant is read, a `within [env: …]` around it included; there must be one;
-- `` `system ``: ral's platform-defined system tool directories, without Homebrew;
-- a package manager, such as `` `rustup ``, `` `cargo ``, `` `go ``, `` `pyenv ``, `` `homebrew `` or `` `scoop ``; the checker's refusal of an unknown selector lists every name.
-
-A package manager's selector is a set of *locations*, the directories it installs programs into and those its shims dispatch into. Each location has an ordered list of *overrides*, each a host environment variable with an optional subpath (`$CARGO_HOME/bin`), and *defaults* anchored at an absolute path, the home or an XDG base. A location expands in two steps:
+**Package managers.** A package manager's selector is a set of *locations*, the directories it installs programs into and those its shims dispatch into. Each location has an ordered list of *overrides*, each a host environment variable with an optional subpath (`$CARGO_HOME/bin`), and *defaults* anchored at an absolute path, the home or an XDG base. A location expands in two steps:
 
 1. *Choose.* The first override with a usable value (non-empty and absolute under the host's rules) chooses, and is all the location has. An empty or relative value is skipped, as `path` skips a relative entry. Where no override is usable, every default is chosen. For a variable holding a path list (`GOPATH`) the override is its first non-empty entry.
 2. *Keep what exists.* Only directories that exist when the grant is frozen are kept. An override that chose a missing directory yields nothing and does not fall back: the environment said where the manager is, so a default it disowned is not granted.
@@ -2239,48 +2249,36 @@ Every kept directory, default or override, and every `` `path `` entry, is judge
 
 An override error names the variable and asks whether it is set correctly. A default error names the selector, the default spelling and, if that differs, where it leads, and points at the default directory or link and its HOME or XDG base. The test follows links and judges the directory, not its base, so `GOPATH=~`, which chooses `~/bin`, is accepted, and an ordinary tool directory outside `HOME` is valid. This is not the XDG home rule of §12.2.
 
-The selectors `` `homebrew ``, `` `macports ``, `` `nix `` and `` `pkgsrc `` name system-wide package prefixes outside any home. The read floor (§12.4) includes them wherever they exist, less any that lies inside the home (that is the user's, readable only where a grant says) or is a root or an ancestor of the home; the floor drops these without error.
-
-A floor directory may be chosen by the environment: one of these prefixes, or on Windows `%SystemRoot%`, `%ProgramFiles%` or `%ProgramFiles(x86)%`. If `` `absolute `` would refuse such a directory, or its walk fails, ral does not start; it names the variable and says what to change.
-
 ### 12.4 `read` and `write`
-
-```text
-[
-    allow: [read: [`cwd ., `xdg-data .], write: [`cwd build, `tempdir .]],
-    deny:  [read: [`cwd .secrets], write: [`cwd build/keep]],
-]
-```
 
 `allow: [read: …]` permits reads beneath the listed places. `allow: [write: …]` permits writes beneath them, and reads as well. `deny` takes away as §12 says. `name`, `bundled`, `dir` and selectors are refused here (T0020).
 
+```ral
+grant [
+    allow: [read: [`cwd ., `xdg-data .], write: [`cwd build, `tempdir .]],
+    deny:  [read: [`cwd .secrets], write: [`cwd build/keep]],
+] {
+    echo made > build/out
+}
+```
+
 The two keys are one subject: where `allow` names either, the files are what the two list. So `allow: [read: […]]` writes nothing, `allow: [write: []]` says no more than `allow: [read: []]`, and ``allow: [read: [`any]]`` reads everything and writes nothing. `allow: [read: []]` keeps only the floor and what this grant and those around it let run.
 
-The *floor* is the platform's fixed set of read-only system paths that any program needs to start (§29 to §32). Every restriction of the files admits it, whether or not the grant names it, and the in-process check and the sandbox agree on it. It admits reads alone, never writes and never execution. No nested grant narrows it; only a `deny: [read: …]` removes a floor path.
+The *floor* is the platform's fixed set of read-only system paths that any program needs to start (§29 to §32), and the system-wide package prefixes that the selectors `` `homebrew ``, `` `macports ``, `` `nix `` and `` `pkgsrc `` name, wherever they exist. Every restriction of the files admits it, whether or not the grant names it, and the in-process check and the sandbox agree on it. It admits reads alone, never writes and never execution. No nested grant narrows it; only a `deny: [read: …]` removes a floor path.
 
-A floor path that holds the home, or lies inside it, is left out, for what is there may be the person's. A home of `/`, which holds every path, leaves out only the package prefixes (§12.3).
+A floor path that holds the home, or lies inside it, is left out without error, for what is there may be the person's, readable only where a grant says; so is a package prefix that is a filesystem root. A home of `/`, which holds every path, leaves out only the package prefixes.
+
+A floor directory may be chosen by the environment: a package prefix, or on Windows `%SystemRoot%`, `%ProgramFiles%` or `%ProgramFiles(x86)%`. If `` `absolute `` would refuse such a directory, or its walk fails, ral does not start; it names the variable and says what to change.
 
 ral resolves the accessed path, symlinks included, before testing whether it lies under a prefix, and resolves the live path again at each use. Prefixes are resolved when the policy is read and keep that resolution.
 
-Nested policies are never flattened: each active layer keeps its own, and each check folds the whole stack. The allow region for reading or writing is the intersection of every layer's, the deny region is the union of every layer's, and a denial in any layer wins. The discard device (`/dev/null`; `\\.\NUL`), named without `..`, is always permitted.
-
-On Windows a path whose last component is a reserved DOS device name is refused, `\\.\NUL` being the one device name accepted. The reserved names are `NUL`, `CON`, `PRN`, `AUX`, `COM1` to `COM9`, `LPT1` to `LPT9`, `COM¹` to `COM³` and `LPT¹` to `LPT³`, in any case and with any extension.
-
-Also on Windows:
-
-- A path opening with two separators that is no well-formed share or verbatim path is resolved as written, `..` included.
-- So is a verbatim path spelled `\\?\` with backslashes alone, whose rest Windows hands to the kernel uninterpreted. One with `/` in its head, such as `//?/C:/x`, is normalised like any other.
-- A file operation fails, rather than reaching a path on the current drive, in three cases: its path has a head that names neither a share nor a namespace (`\\x`, `\\\srv\share`, `/\x`); the path reaches such a path through a symlink's target; or it reaches, through a symlink's target, a path relative to a drive's current directory (`C:x`).
-
-ral checks the file operations that it performs itself; a program's own access is confined by the host sandbox where there is one (§28).
+Nested policies are never flattened: each active layer keeps its own, and each check folds the whole stack. The allow region for reading or writing is the intersection of every layer's, the deny region is the union of every layer's, and a denial in any layer wins. The discard device (`/dev/null`; `\\.\NUL`), named without `..`, is always permitted. Windows adds path rules (§32.1).
 
 **A deny also pins.** Take a path that is denied, for reading or for writing alone. Every directory above it that lies within a written place, that place included, is pinned: no confined program can rename or remove it, since it could otherwise carry the denied object to a name that no later grant denies.
 
 This holds on every platform. A grant that writes a repository and denies writing `.git/config` refuses `mv .git .git.bak`, `rmdir .git` and moving the repository. ral's own `mv`, `rm` and `rmdir` run as confined programs and are held alike. What pinning leaves writable differs by system (§28.2).
 
-A `deny` may name a path that does not exist yet. ral's own check refuses what it denies there throughout, creation included; what the sandbox does with a name not yet there differs by system, and on Linux leaves a gap (§29.2).
-
-No grant admits a write onto a binary that the sandbox pinned at startup (§28.2).
+A `deny` may name a path that does not exist yet. What each system does with it is §29.2, where Linux leaves a gap, §31 and §32.2.
 
 **Sockets.** A sandboxed program reaches a Unix socket bound outside its sandbox only where it may write. It reaches none at all where some grant, with those around it, leaves writing everywhere, whatever it denies there, and yet restricts the programs, the network or the GPU: such a grant names no place whose sockets it could mean. So:
 
@@ -2320,7 +2318,7 @@ ral has no network primitive of its own, so there is no separate check, except t
 
 A verb is permitted only where every layer allows it and none denies it. A list in `allow` that names every verb is neutral, as `` [`any] `` is. An empty one withholds every verb. An unknown verb is refused (T0020), listing those on offer. An extension can add to `allow` a verb that the base's list lacks, but it cannot restore one that the base denies.
 
-So a layer whose `allow: [shell: …]` omits `` `detach `` denies the birth anywhere in the stack. This is the safe direction, since detach is the authority that outlives the session. `detach` itself is not part of the sandbox: it decides only whether the survivor is born (§29.4).
+So a layer whose `allow: [shell: …]` omits `` `detach `` denies the birth anywhere in the stack. This is the safe direction, since detach is the authority that outlives the session; what the survivor keeps is §11.7.
 
 An `_ed-*` builtin needs the verb of every operation it performs, checked before its first effect; `_ed-state` needs both `` `read `` and `` `write ``, and `_ed-parse` and `_ed-hyperlink` need none. A plugin hook that is given the line (on a key, `buffer-change` or `complete`) is installed only in a session with both (§25.3).
 
@@ -2452,7 +2450,7 @@ Whether a decision is recorded depends on the decision, not the grant. Whenever 
 
 A check is a leaf, with equal `start` and `end`, no arguments and no I/O. A denial is never encoded as a status and writes no `stderr` bytes. An `exec` check identifies the command by the name shown, never by the program it resolves to or by its arguments. A file check identifies the operation and the path as requested, so a refusal discloses no link's target. A denied `exec` also reaches the host's surface sink (§27), trail or no trail; other denials reach the trail alone, although a command that an `fs` denial refused still appears as a failed `` `command ``.
 
-A grant also records an advisory **deputy** finding, `` resource: `deputy, decision: `flagged ``. The finding is made when a layer that joins the grant stack leaves a folder both writable and runnable, since the body could replace or create a program there. There is one finding for each such folder, which `fields[prefix]` names. A finding reports this confused-deputy shape and denies nothing. A stack whose writing is left at `` `any ``, or whose programs are unrestricted, yields none.
+A grant also records an advisory **deputy** finding, `` resource: `deputy, decision: `flagged ``. The finding is made when a layer that joins the grant stack leaves a folder both writable and runnable, since the body could replace or create a program there. There is one finding for each such folder, and for each writable island under a runnable folder, which `fields[prefix]` names; a folder wholly excluded on either side yields none. A finding reports this confused-deputy shape and denies nothing. A stack whose writing is left at `` `any ``, or whose programs are unrestricted, yields none. Findings are recorded only into an open trail; a profile's are seen by pushing it as a session layer under one, for example `ral --audit --capabilities p.ral -c 'return ()'`, where `p.ral` is ``return [allow: [write: [`cwd .], run: [`dir `cwd .]]]``.
 
 ## 14. Programs and modules
 
@@ -4000,7 +3998,7 @@ The arguments are what `args` returns (§14.1). An argument that is not UTF-8 is
 | `-i`, `-s` | as above |
 | `--norc`, `--noprofile` | skip every startup file (§23.1) |
 | `--editor minimal\|readline` | the line editor (§23.3) |
-| `--recursion-limit N` | the number of frames that may nest; `N` is positive; the default is 100000 |
+| `--recursion-limit N` | the recursion limit (§7.4) |
 | `--capabilities FILE[,FILE…]` | restrict the session by capability profiles (§21.5); may be repeated |
 | `--check` | check the program and do not run it; with `-i`, against the interactive shell (§21.3) |
 | `--audit` | print the run's report as JSON (§21.4) |
@@ -4100,7 +4098,7 @@ Each profile is its own permanent layer on the session's grant stack. The layers
 Profiles still bear on each other here:
 
 - A profile that leaves writing at `` `any `` is still held, as it loads, against what the others let be written (§12.2).
-- A profile that speaks of files reads what its own `run` lets run (§12.3), not what only another profile's does. Where one profile restricts programs alone and another files alone, a program runs only if the second reads it.
+- Each reads by its own `run` alone (§12.3).
 
 ### 21.6 The environment
 
@@ -4313,7 +4311,7 @@ The rc's type is the closed record of the eleven keys below, and there are no hi
 | `edit-mode` | `String` | `emacs` | `emacs` or `vi` |
 | `bell` | `Bool` | `false` | the line editor's bell |
 | `editor` | `String` | `readline` | `minimal` or `readline` |
-| `recursion-limit` | setting of `Int` | `` `inherit `` | `` `inherit `` keeps `--recursion-limit`, else 100000; a set limit is positive and counts the frames that nest: function calls, `within`, `try` and the like |
+| `recursion-limit` | setting of `Int` | `` `inherit `` | `` `inherit `` keeps `--recursion-limit`, else the default; the limit is §7.4's |
 | `startup` | setting of a block `{Returns[ν] A}` | `` `inherit `` | a block run once after the configuration is applied (§23.1) |
 | `theme` | table of settings of `String` | each `` `inherit `` | `value-prefix` (default `"=> "`) and `value-color` (`black`, `red`, `green`, `yellow` (default), `blue`, `magenta`, `cyan`, `white` or `none`) |
 
@@ -4614,7 +4612,7 @@ The language is the core builtins and the prelude; a host may install more names
 | `ask` | at the terminal | at the terminal | fails | fails | fails |
 | live workers | unbounded | unbounded | 64 | 64 | 64 |
 | an unclaimed result is kept | for the session | for the run | 256 calls | 256 calls | 256 calls |
-| an unused binding is kept | for the session | for the run | 256 calls | 256 calls | 256 calls |
+| an unused top-level binding without a live handle is kept | for the session | for the run | 256 calls | 256 calls | 256 calls |
 | `spawn` without a title | accepted | accepted | refused | refused | refused |
 | grace for cleanup after a stop | 5 s | 5 s | 2 s | 2 s | 2 s |
 
@@ -4622,7 +4620,6 @@ Exarch's builtins are `exarch-surface`, `exarch-agents`, `exarch-schedules`, `ex
 
 In exarch:
 
-- a top-level name unused for 256 calls is removed, unless it holds a live handle;
 - a binding of 1 MiB or more draws a notice;
 - each call has a wall-clock limit, after which it is a `timed out` stop;
 - each call runs with `NO_COLOR`, and its observations keep no captured bytes;
@@ -4691,7 +4688,7 @@ A `deny: [write: …]` takes writing and leaves reading and running:
 
 An allowance never withdraws write authority: ral does not freeze a directory that `run` admits against a broader written place that covers it. So a broad `write` over such a folder lets a child write programs there, which the user may later run from their own `PATH`, outside any sandbox. For example, exarch's `edit-only` launched from the home directory can write `~/.local/bin`.
 
-The *deputy findings* name every folder a grant leaves both writable and runnable, and each writable island under a runnable folder; they name none that is wholly excluded on either side. They are recorded only into an open `audit` trail (§13.3), by pushing the profile as a session layer under one, for example `ral --audit --capabilities p.ral -c 'return ()'`, where `p.ral` is ``return [allow: [write: [`cwd .], run: [`dir `cwd .]]]``.
+The deputy findings of an `audit` trail name every such folder (§13.3).
 
 ## 29. Linux
 
@@ -4757,34 +4754,52 @@ With the GPU withheld, the device nodes (DRM render nodes, never the `card` node
 
 Each launch whose rendering finds the name absent keeps that gap for its lifetime, its processes included, so overlapping launches can share it.
 
-The risk includes leaked secrets that the host creates and planted files. ral's own check refuses what is denied throughout, before and after the name appears; a `deny: [write: …]` leaves reading. A symbolic link created at the name is not the denied object; what it reaches is judged on its own.
+The risk includes leaked secrets that the host creates and planted files. ral's own check, on every system, refuses what is denied there throughout, before and after the name appears, creation included; a `deny: [write: …]` leaves reading. A symbolic link created at the name is not the denied object; what it reaches is judged on its own.
 
 ### 29.3 Executables
 
-Landlock gates the path passed to `execve`, so a `run` restriction holds programs a child launches itself, as on macOS. Newer kernels hold more:
+Landlock gates the path passed to `execve`, so a `run` restriction holds the programs that a child launches itself, as on macOS. Here `sh` runs, and the kernel refuses the `rm` that it starts (`rm: Permission denied`):
 
-- On Linux 6.12 and later (Landlock ABI 6) the child can signal no process outside the envelope, even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it.
-- From Linux 7.1 (ABI 9) §12.4 decides which pathname sockets bound outside the envelope it can connect to.
-
-Landlock can admit but not subtract. So in each folder on the way down to a denied place ral admits, one by one, the entries that stand there at launch. In such a folder:
-
-- a socket that another program makes later waits for the next launch;
-- what the command itself makes there it cannot rename into an admitted folder beside it (`EXDEV`, on which `mv` copies), since it would gain a right on the way;
-- a folder that cannot be listed admits nothing.
-
-Below ABI 9 every pathname socket the envelope shows stays reachable, even with the network withheld; a `deny: [read: …]` hides those beneath it, and a `deny: [write: …]` does not.
-
-Because Landlock can only allow, the limits are these:
-
-- A directory in which an excluded path lies, or through which one leads, is listed: it admits its entries as they stand at launch, so a program added later is refused until the next launch. An entry, or a file admitted by name, that is an excluded object is refused under whatever name.
-- Any other directory is admitted whole, but only if a complete read of its subtree found no vetoed file. A library folder that `` `system `` alone admits is not read (§12.3): it is admitted whole, or listed where a folder inside it is admitted by its own name. A vetoed name added later to such a directory runs until the next launch.
-- Under every program less exclusions, a program created during a launch on the path of an excluded one waits for the next launch, and the private `/tmp` runs nothing.
-- A bare-name deny, beyond the files that the `PATH` found for it, is held by ral's own check alone beneath a directory the child can write, or can make writable as its owning user, and beneath a table that admits every program.
-- A program denied from running but not from reading runs if another program moves it, once the command has started, into a directory admitted whole. An excluded path that is a hard link to an admitted file runs only when the admitted name lies beneath a directory admitted whole, since Landlock admits inodes; for the same reason a file inside an excluded directory runs there too where a listed directory admits another name of it.
-- A symbolic link inside an admitted directory to a file outside it does not run unless the target is admitted on its own.
-- The writability check does not model filesystem servers that allow writes their modes do not show, or a directory shown read-only at one mount position and writable at another.
+```ral
+grant [allow: [run: [`dir `system]], deny: [run: [`name rm]]] { sh -c 'rm -f x' }
+```
 
 Neither ral's check nor the kernel reads a command's arguments: an admitted dynamic loader or interpreter runs any file it can read, whether ral starts it or a child does.
+
+Newer kernels hold more:
+
+- On Linux 6.12 and later (Landlock ABI 6) the child can signal no process outside the envelope, even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it.
+- From Linux 7.1 (ABI 9) §12.4 decides which pathname sockets bound outside the envelope it can connect to. Below ABI 9 every pathname socket the envelope shows stays reachable, even with the network withheld; a `deny: [read: …]` hides those beneath it, and a `deny: [write: …]` does not.
+
+**How a directory is admitted.** Landlock can admit but not subtract. So ral admits a directory, to run from it and from ABI 9 to reach its sockets, in one of two ways:
+
+| Directory | Admitted | Consequence |
+| --- | --- | --- |
+| one in which an exclusion lies, or through which one leads | entry by entry, as the entries stand at launch | a program or socket that another program adds later waits for the next launch; what the command itself makes there it cannot rename into an admitted folder beside it (`EXDEV`, on which `mv` copies), since it would gain a right on the way; a folder that cannot be listed admits nothing |
+| any other | whole, but only if a complete read of its subtree found no vetoed file | a vetoed name added later runs until the next launch |
+
+An entry, or a file admitted by name, that is an excluded object is refused under whatever name. Under every program less exclusions, the private `/tmp` of a launch that restricts files (§29.2) runs nothing.
+
+**Names.** The kernel knows files and folders, and no names. It refuses the files that the `PATH` found for a denied name (§12.3). To find the other files of that name, ral searches, before each launch, the folders that the grant admits. These are not searched, and there a child, though not ral, can start a program of a vetoed name:
+
+- any folder, where the allowances together admit every program, as in `` [deny: [run: [`name rm]]] ``;
+- a folder that the child can write, or can make writable as its owning user, and all beneath it;
+- `/usr/lib`, `/usr/lib64` and `/usr/share`, too large to search, where `` `system `` alone admits them. Each is admitted whole, or listed where a folder inside it is admitted by its own name; such a folder is searched, as `` `system `` does with `/usr/lib/git-core`, `/usr/lib/gcc` and `/usr/lib/cargo/bin`. A grant that names one of the three itself, or a folder that holds it, has all of it searched, and so has every grant nested with it; each launch then takes a few tenths of a second longer.
+
+Here `bin/rm` is a copy of `rm`. Called by ral it is refused; started by `sh` it runs, since the child may write `bin`. With ``read: [`cwd .]`` added to the `allow` the child writes nothing, `bin` is searched, and `sh` is refused it too:
+
+```ral
+grant [allow: [run: [`dir `system, `dir `cwd bin]], deny: [run: [`name rm]]] {
+    sh -c 'bin/rm -f x'
+}
+```
+
+**Further limits.**
+
+- A program denied from running but not from reading runs if another program moves it, once the command has started, into a directory admitted whole.
+- Landlock admits inodes, not names. So an excluded path that is a hard link of an admitted file runs when the admitted name lies beneath a directory admitted whole, and only then; and a file inside an excluded directory runs there too when a listed directory admits another name of it.
+- A symbolic link inside an admitted directory to a file outside it does not run unless the target is admitted on its own.
+- The writability check does not model filesystem servers that allow writes their modes do not show, or a directory shown read-only at one mount position and writable at another.
 
 ### 29.4 Processes, the terminal and signals
 
@@ -4794,24 +4809,22 @@ Neither ral's check nor the kernel reads a command's arguments: an admitted dyna
 - What a worker runs is lent nothing.
 - What the rc or an event hook runs shares ral's own hold of the terminal, so the modes that `stty` sets in the rc last.
 
-**Stages written in ral.** A stage written in ral runs on a thread of ral's own process, so it cannot read the terminal while the pipeline's process group owns it: that would raise `SIGTTIN` against the whole shell.
-
-- When the group holds the terminal, a stage with no upstream pipe gets the terminal as standard input, so that a program started inside the stage reads it as a member of the group.
-- Where the group does not hold it, such a stage reads end of file.
-
-A builtin that reads never reads a terminal (§9.2). An external stage that reads the terminal (`cat | grep x`) is in the group and is unaffected.
+**Stages written in ral.** A stage written in ral runs on a thread of ral's own process, so it cannot read the terminal while the pipeline's process group owns it: that would raise `SIGTTIN` against the whole shell. When the group holds the terminal, a stage with no upstream pipe gets the terminal as standard input, so that a program started inside the stage reads it as a member of the group; where the group does not hold it, such a stage reads end of file. An external stage that reads the terminal (`cat | grep x`) is in the group and is unaffected.
 
 **A command confined by a grant never holds your terminal, on any Unix.** Where it would be lent it, it has a private one instead, whose bytes ral carries. That is so for a command alone in the foreground, and for the last stage of a pipeline that is confined as a whole. So `grant […] { git log | less }` and, under `--capabilities`, `ls | fzf` work, and what such a command leaves running can read nothing you type later.
 
 The private terminal has your terminal's modes and size, and is the command's in full: Ctrl-C and resizes reach it, `/dev/tty` names it, a shell in it has job control. ral opens one only if a standard stream of the command would have been your terminal; with all three redirected the command can ask for nothing.
 
-**What was typed and not read at a private terminal.** What is typed while a command with a private terminal runs is that command's. ral never runs what it left unread.
+**What was typed and not read at a private terminal.** What is typed while a command with a private terminal runs is that command's, and ral never runs what it left unread. A bare Return typed ahead is not a line. What it left decides:
 
-- Of a line typed ahead and not read, or read in part, ral refuses the next line entered, once, says why, and does not keep it in the history, since what follows `cd build` must not run in the old folder. A bare Return does not count, and a Ctrl-C at the prompt does not lift the refusal.
-- The start of a line not yet ended when the command ends stands at ral's next prompt, to be ended or edited there.
-- That start too refuses the next line entered, lest the end of a line run alone, if any of these holds: the command had echo off; the start holds an erased or a control character; the command read a part of it; or the prompt is without the line editor.
-- The end of a line can still run alone after a program in raw mode that reads more than it uses or discards its input as it ends, and where the start held `Ctrl-V` Return or `Ctrl-D`, which ral takes for a line's end.
-- A parent shell can be told nothing. Under `ral script.ral`, what the script's last command left unread is lost, a whole line or the start of one, and the shell runs what follows it, as does an unconfined program that reads the terminal next.
+| Left unread | At ral's next prompt |
+| --- | --- |
+| the start of a line not yet ended, none of it read, typed while the command had echo on, and holding no erased or control character | it stands there, to be ended or edited; without the line editor, the next line entered is refused |
+| anything else: a line, whole or read in part, or the start of one that fails the row above | the next line entered is refused |
+
+A refusal comes once, says why, and keeps the refused line out of the history; a Ctrl-C at the prompt does not lift it. It keeps what follows `cd build` from running in the old folder, and the end of a line from running alone. The end of a line can still run alone after a program in raw mode that reads more than it uses or discards its input as it ends, and where the start held `Ctrl-V` Return or `Ctrl-D`, which ral takes for a line's end.
+
+A parent shell can be told nothing. Under `ral script.ral`, what the script's last command left unread is lost, a whole line or the start of one, and the shell runs what follows it, as does an unconfined program that reads the terminal next.
 
 On macOS a process of ral's waits beside a command that has a private terminal, inside the same sandbox, since the terminal goes with the process that leads its session. If that process is killed, ral kills the command too. Then, or if a key comes in the last instant, ral may take the start of a line for read.
 
@@ -4833,18 +4846,14 @@ A pipe changes that, since the program at its other end is in ral's process grou
 
 In the last two the whole job stops if `p` reads the terminal during a loan. ral looks at each command, so a batch stopped with Ctrl-Z and resumed with `bg` stops lending, and lends again after `fg`. A shell that gave the terminal to a child takes it back afterwards, and on exit hands it to the process group it started in.
 
-**Keys and cancellation.** Only a key that reached a command's group can make its failure a cancellation (§7.5).
+**Keys and cancellation.** Only a key that reached a command's group can make its failure a cancellation (§7.5); the keys are Ctrl-C, Ctrl-\ and a hangup. A signal from elsewhere is the command's own failure, as is any other death, such as `SIGSEGV`. Where the key goes depends on the command:
 
-- While a command or pipeline holds the terminal, Ctrl-C, Ctrl-\ or a hangup reaches ral when it takes the terminal back: a command that dies of the key is stopped with that key's cause, so `try` never sees it.
-- A pipeline hears the key itself, whatever its stages do with it.
-- A command that catches the key and carries on, or exits, has handled it.
-- An unconfined command holds the terminal before its program starts.
-- A key pressed at a private terminal is the command's alone, in a pipeline too: the line stops if the command dies of it, and an earlier stage hears of the key only then. Once the last stage has ended, the key is the pipeline's.
-- A signal from elsewhere is the command's own failure, as is any other death, such as `SIGSEGV`.
-- Ctrl-\ on a lent terminal aborts the job, and the session lives on.
-- A command that shares ral's process group, such as one that an event hook runs, is signalled by the terminal and by ral at once: if it dies of `SIGINT` and ral has been interrupted since it began, it is stopped as interrupted, and otherwise the signal is its own failure.
-
-A worker's programs lead their own sessions, and its pipelines a group the terminal never holds, so no key reaches them (§7.5).
+| The command | A key |
+| --- | --- |
+| holds the lent terminal, as an unconfined command does from before its program starts | reaches ral when it takes the terminal back. A command that dies of the key is stopped with that key's cause, so `try` never sees it; one that catches the key and carries on, or exits, has handled it. A pipeline hears the key itself, whatever its stages do with it. Ctrl-\ aborts the job, and the session lives on. |
+| has a private terminal | is the command's alone, in a pipeline too: the line stops if the command dies of it, and an earlier stage hears of the key only then. Once the last stage has ended, the key is the pipeline's. |
+| shares ral's process group, as one that an event hook runs does | is signalled by the terminal and by ral at once: if it dies of `SIGINT` and ral has been interrupted since it began, it is stopped as interrupted, and otherwise the signal is its own failure. |
+| is a worker's | never reaches it: a worker's programs lead their own sessions, and its pipelines a group the terminal never holds (§7.5). |
 
 **Signals to ral.** On Unix:
 
@@ -4861,8 +4870,6 @@ ral does not suspend (§11.6): a child stopped by `SIGTSTP`, `SIGTTIN`, `SIGTTOU
 A process that such a program sent to another group or session lives on, unless a pid namespace (§29.2) or a guest (§30.2) holds it, and ral does not wait for it.
 
 A lone command in a group of its own that dies of a Ctrl-C (above) counts as ended by ral: a server that it left running with `&` or `nohup` goes with it. A command that catches the key, or ends by itself, leaves the server alone. To keep a server, start it in a session of its own (`setsid`), or with `detach` (§11.7) where the host has it (§27.1).
-
-**Detached programs.** A detached program (§11.7) keeps the filesystem, network and executable restrictions in force at its birth, for its whole life. On Linux it also keeps its envelope's namespaces. So the receipt's `pid` names the envelope and not the program, the program's own `getpid()` is local to its namespace, and later grants cannot see it; it is reached only through what it serves. `detach` itself decides only whether it may be born.
 
 ## 30. The Linux guest
 
@@ -4976,6 +4983,10 @@ Every path ral returns or prints is `/`-separated, never `\`-separated: `cwd`, `
 
 A `\\?\` prefix that can be dropped without changing the meaning is dropped in display, and the rest shown with `/`. A grant's written value, and a refusal quoting it, keep the frozen head of the namespace, folding separators only where that can be reversed.
 
+Whatever the grants say, ral refuses a file operation on a path whose last component is a reserved DOS device name, `\\.\NUL` being the one device name accepted. The reserved names are `NUL`, `CON`, `PRN`, `AUX`, `COM1` to `COM9`, `LPT1` to `LPT9`, `COM¹` to `COM³` and `LPT¹` to `LPT³`, in any case and with any extension.
+
+A path opening with two separators that is no well-formed share or verbatim path is resolved as written, `..` included. So is a verbatim path spelled `\\?\` with backslashes alone, whose rest Windows hands to the kernel uninterpreted; one with `/` in its head, such as `//?/C:/x`, is normalised like any other. A file operation fails, rather than reaching a path on the current drive, in three cases: its path has a head that names neither a share nor a namespace (`\\x`, `\\\srv\share`, `/\x`); the path reaches such a path through a symlink's target; or it reaches, through a symlink's target, a path relative to a drive's current directory (`C:x`).
+
 ### 32.2 The sandbox
 
 ral confines a program in an AppContainer with a capability token of its own, filesystem capability identifiers and a Job Object.
@@ -4990,11 +5001,7 @@ ral confines a program in an AppContainer with a capability token of its own, fi
 
 **Refused regions.** A launch whose filesystem region holds every path, as under any grant that only denies files, for reading or for writing (exarch's `dangerous` with such a denial from `--extend` or `--restrict`), is refused before anything is stamped, since an AppContainer reaches only stamped folders and ral will not stamp every drive. ral's own check still judges.
 
-**Carving.** A sandbox cannot have access taken away beneath a folder it is granted, so an allowance that holds an exclusion is *carved* at each launch:
-
-- it is granted as its entries as they exist then, less those excluded by position or identity, down to each exclusion;
-- each directory on the way is granted only the listing of its own names;
-- the entries and listed directories are pinned and stamped through the handles that carving examined.
+**Carving.** A sandbox cannot have access taken away beneath a folder it is granted. So at each launch ral *carves* an allowance that holds an exclusion: in place of the folder it grants each entry that exists then, less those excluded by position or identity, and it carves in the same way each directory on the way down to an exclusion. Each directory on the way is granted only the listing of its own names. The entries and listed directories are pinned and stamped through the handles that carving examined.
 
 Consequently:
 
