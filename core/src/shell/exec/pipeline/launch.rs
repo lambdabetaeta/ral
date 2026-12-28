@@ -64,7 +64,7 @@ pub(super) fn spawn_stage(
     launch: StageLaunch,
     (stdin, stdout): (ByteIn, ByteOut),
     pipeline: &mut PipelineLaunch<'_>,
-    slot: StageSender,
+    sender: StageSender,
 ) -> Result<StageHandle, StartFailure> {
     let name = match &stage.item {
         crate::ir::CompKind::Exec(exec) => exec.head.name().written(),
@@ -73,10 +73,10 @@ pub(super) fn spawn_stage(
     let span = stage.span;
     let (kind, held) = match launch {
         StageLaunch::Direct { command, args } => {
-            launch_external_stage(command, &args, span, stdin, stdout, pipeline, &slot)
+            launch_external_stage(command, &args, span, stdin, stdout, pipeline, &sender)
                 .map(|(stage, held)| (StageKind::External(stage), held))
         }
-        StageLaunch::Thread => launch_thread_stage(stage, stdin, stdout, pipeline, slot.clone())
+        StageLaunch::Thread => launch_thread_stage(stage, stdin, stdout, pipeline, sender.clone())
             .map(|(stage, held)| (StageKind::Thread(stage), held))
             .map_err(StartFailure::from),
     }
@@ -84,7 +84,7 @@ pub(super) fn spawn_stage(
         failure.reason = Box::new(failure.reason.locate(&name, span, pipeline.shell));
         failure
     })?;
-    Ok(StageHandle::new(kind, held, slot))
+    Ok(StageHandle::new(kind, held, sender))
 }
 
 fn launch_external_stage(
@@ -94,7 +94,7 @@ fn launch_external_stage(
     stdin: ByteIn,
     stdout: ByteOut,
     pipeline: &mut PipelineLaunch<'_>,
-    slot: &StageSender,
+    sender: &StageSender,
 ) -> Result<(LiveExternal, Option<HeldEdge>), StartFailure> {
     let mooring = pipeline.mooring;
     let membership = pipeline.membership(&pipeline.shell.scope, &stdout);
@@ -136,7 +136,7 @@ fn launch_external_stage(
                 };
                 let run_output =
                     shell.io.stderr.is_stdout() || held.is_none() && shell.io.stdout.is_stdout();
-                let stage = started.register(slot, Some(Box::new(frame)), run_output);
+                let stage = started.register(sender, Some(Box::new(frame)), run_output);
                 Ok((stage, held))
             }
             Err(broke) => {
@@ -171,7 +171,7 @@ mod tests {
                     group,
                     crate::process::Scope::clone(&node),
                 ));
-                let placed = Placement::command(shell.group_owner(&Mooring::adrift()));
+                let placed = Placement::command(shell.target_group(&Mooring::adrift()));
                 assert!(matches!(placed, Placement::Join(_)));
                 assert_eq!(
                     matches!(shell.io.stdin.offered(placed.input()), Source::Terminal),

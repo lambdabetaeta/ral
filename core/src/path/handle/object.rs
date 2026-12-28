@@ -204,8 +204,8 @@ impl Op for Writing {
 }
 
 /// Confines authority minting so even submodules of `object` cannot fabricate
-/// an elevated marker without the matching proof token or parent stamp.
-mod stamp {
+/// an elevated marker without the matching proof token or parent marker.
+mod marker {
     use std::marker::PhantomData;
 
     #[cfg(any(target_os = "linux", windows))]
@@ -247,7 +247,7 @@ mod stamp {
     }
 }
 
-use stamp::AuthorityMarker;
+use marker::AuthorityMarker;
 
 /// An unjudged [`Located`] or [`Dir`] returned by a walk. Sealed.
 pub trait Handle: private::Sealed + Sized {
@@ -292,7 +292,7 @@ impl Handle for Located {
     }
 
     fn judged<O: Op>(self, verdict: Verdict<O>) -> Located<O> {
-        self.restamp(AuthorityMarker::judged(verdict))
+        self.with_marker(AuthorityMarker::judged(verdict))
     }
 }
 
@@ -308,7 +308,7 @@ impl Handle for Dir {
     }
 
     fn judged<O: Op>(self, verdict: Verdict<O>) -> Dir<O> {
-        self.restamp(AuthorityMarker::judged(verdict))
+        self.with_marker(AuthorityMarker::judged(verdict))
     }
 }
 
@@ -388,7 +388,7 @@ pub struct Dir<A: Authority = Unjudged> {
     node: Arc<Node>,
     trace: Trace,
     stat: Stat,
-    stamp: AuthorityMarker<A>,
+    marker: AuthorityMarker<A>,
 }
 
 impl<A: Authority> Dir<A> {
@@ -408,23 +408,23 @@ impl<A: Authority> Dir<A> {
                 stat: self.stat,
             },
             linked: None,
-            stamp: self.stamp,
+            marker: self.marker,
         }
     }
 
-    /// The same directory under another authority stamp.
-    fn restamp<B: Authority>(self, stamp: AuthorityMarker<B>) -> Dir<B> {
+    /// The same directory under another authority marker.
+    fn with_marker<B: Authority>(self, marker: AuthorityMarker<B>) -> Dir<B> {
         Dir {
             node: self.node,
             trace: self.trace,
             stat: self.stat,
-            stamp,
+            marker,
         }
     }
 
     #[cfg(test)]
     fn marked<B: Authority>(self) -> Dir<B> {
-        self.restamp(stamp::for_test())
+        self.with_marker(marker::for_test())
     }
 }
 
@@ -464,7 +464,7 @@ pub struct Located<A: Authority = Unjudged> {
     trace: Trace,
     leaf: Leaf,
     linked: Option<PathBuf>,
-    stamp: AuthorityMarker<A>,
+    marker: AuthorityMarker<A>,
 }
 
 /// A leaf as reached by the walk.
@@ -528,19 +528,19 @@ impl<A: Authority> Located<A> {
         self.linked.as_deref()
     }
 
-    /// The same object under another authority stamp.
-    fn restamp<B: Authority>(self, stamp: AuthorityMarker<B>) -> Located<B> {
+    /// The same object under another authority marker.
+    fn with_marker<B: Authority>(self, marker: AuthorityMarker<B>) -> Located<B> {
         Located {
             trace: self.trace,
             leaf: self.leaf,
             linked: self.linked,
-            stamp,
+            marker,
         }
     }
 
     #[cfg(test)]
     fn marked<B: Authority>(self) -> Located<B> {
-        self.restamp(stamp::for_test())
+        self.with_marker(marker::for_test())
     }
 
     /// What the walk stated of the leaf, for this module's own use: `None` when
@@ -675,7 +675,7 @@ impl<A: Authority> Located<A> {
                 node,
                 trace: self.trace,
                 stat,
-                stamp: self.stamp,
+                marker: self.marker,
             }),
             leaf => Err(Self { leaf, ..self }),
         }

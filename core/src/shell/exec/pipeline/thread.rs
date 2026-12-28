@@ -91,7 +91,7 @@ pub(super) fn launch_thread_stage(
     stdin: ByteIn,
     stdout: ByteOut,
     pipeline: &PipelineLaunch<'_>,
-    slot: StageSender,
+    sender: StageSender,
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
     let node = pipeline.shell.scope.child();
     let membership = pipeline.membership(&node, &stdout);
@@ -133,7 +133,7 @@ pub(super) fn launch_thread_stage(
             #[cfg(windows)]
             adopted.adopt();
             // Arm after spawn so a failed launch cannot report an unregistered stage.
-            let settle = SettleOnDrop::new(slot);
+            let settle = SettleOnDrop::new(sender);
             child.local.audit.install_active_policy(policy);
             let end = child
                 .base(&mooring.home, |child| eval(comp, env, mooring, child))
@@ -173,8 +173,8 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
             let shielded = home.shielded(20 * POLL_SLICE);
             let mut idle = crate::io::SourceReader::pipe(idle).interruptible(shielded.clone());
             let (mut collect, tx) = CollectState::for_step_test();
-            let slot = StageSender { ix: 0, tx };
-            let returned = SettleOnDrop::new(slot.clone());
+            let sender = StageSender { ix: 0, tx };
+            let returned = SettleOnDrop::new(sender.clone());
             let interrupter = crate::io::Interrupter::default();
             let adopted = interrupter.clone();
             let join = std::thread::spawn(move || {
@@ -194,7 +194,7 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
                     home: home.clone(),
                 }),
                 None,
-                slot,
+                sender,
             ));
 
             let (_held, writer) = crate::process::cloexec_pipe().unwrap();
@@ -277,10 +277,10 @@ mod tests {
             loan_source: None,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let slot = StageSender { ix: 0, tx };
+        let sender = StageSender { ix: 0, tx };
         let stage = compile_one(source);
         let (stage, _held) =
-            launch_thread_stage(&stage, ByteIn::Parent, stdout, &pipeline, slot).expect("launch");
+            launch_thread_stage(&stage, ByteIn::Parent, stdout, &pipeline, sender).expect("launch");
         strike(&stage);
         let event = rx.recv_timeout(crate::test_helper::NEVER_RETURNS);
         let Ok(super::super::collect::Event::Returned(_, obs)) = event else {
@@ -360,7 +360,7 @@ mod tests {
 
             let nested: super::super::StageEval = |_, env, mooring, shell| {
                 assert_eq!(mooring.terminal_access, TerminalAccess::Denied);
-                assert!(matches!(shell.group_owner(mooring), TargetGroup::Stage(_)));
+                assert!(matches!(shell.target_group(mooring), TargetGroup::Stage(_)));
                 let innermost: super::super::StageEval = |_, _, _, shell| {
                     assert!(!matches!(shell.io.stdin, Source::Reader(_)));
                     Ok(Value::bool(matches!(shell.io.stdin, Source::Terminal)))

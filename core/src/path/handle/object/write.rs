@@ -69,7 +69,7 @@ impl ScopedDir {
             node: Arc::clone(&self.directory.node),
             trace: self.directory.trace.clone(),
             stat: self.directory.stat.clone(),
-            stamp: AuthorityMarker::unjudged(),
+            marker: AuthorityMarker::unjudged(),
         }
     }
 
@@ -105,7 +105,7 @@ impl<A: Authority> Dir<A> {
                 dir: Arc::clone(&self.node),
             },
             linked: None,
-            stamp: AuthorityMarker::unjudged(),
+            marker: AuthorityMarker::unjudged(),
         }
     }
 }
@@ -439,7 +439,7 @@ impl Located<Writing> {
             }),
             trace: self.trace.extended([step], Vec::new()),
             stat,
-            stamp: AuthorityMarker::unjudged(),
+            marker: AuthorityMarker::unjudged(),
         })
     }
 }

@@ -84,7 +84,7 @@ impl fmt::Display for RemotePath {
 ///
 /// An engine that shares the front-end's computer — in its process, or a
 /// child of it — is told a [`Host`](Self::Host) path; one on another machine is
-/// told a [`Far`](Self::Far) path, which the front-end has no `PathBuf`
+/// told a [`Far`](Self::Remote) path, which the front-end has no `PathBuf`
 /// for.  Either way it is the engine's own namespace, so the engine reads both
 /// as [`native`](Self::native).
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
@@ -92,18 +92,18 @@ pub enum EnginePath {
     /// A path on the front-end's own computer, which the engine shares.
     Host(PathBuf),
     /// A path on the other machine the engine runs on.
-    Far(RemotePath),
+    Remote(RemotePath),
 }
 
 impl EnginePath {
     /// The path as the engine's operating system names it.
     ///
-    /// Engine-side only: a [`Far`](Self::Far) path is native to the
+    /// Engine-side only: a [`Far`](Self::Remote) path is native to the
     /// machine whose engine reads it, and to no front-end.
     pub(crate) fn native(&self) -> &Path {
         match self {
             Self::Host(path) => path,
-            Self::Far(path) => site!(Silent::FarNative, Path::new(path.as_str())),
+            Self::Remote(path) => site!(Silent::RemoteNative, Path::new(path.as_str())),
         }
     }
 }

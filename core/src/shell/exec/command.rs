@@ -545,7 +545,7 @@ impl Prepared {
         if shell.is_interactive() {
             shell.terminal().set_title(&self.program.shown);
         }
-        let placement = Placement::command(shell.group_owner(mooring));
+        let placement = Placement::command(shell.target_group(mooring));
         self.run_placed(placement, &shell.io.stdin, shell)
     }
 

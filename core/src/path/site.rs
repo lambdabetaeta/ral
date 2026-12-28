@@ -71,7 +71,7 @@ pub(in crate::path) enum Silent {
     ResolveSpelling,
     /// A remote path read by the engine of its own machine, whose OS spells it so:
     /// a lexical lift that opens no object.
-    FarNative,
+    RemoteNative,
     /// The UTF-8 check a name passes before it is rendered into a sandbox
     /// rule.  A name that is not UTF-8 is refused, never approximated.  A
     /// conversion, not an access.

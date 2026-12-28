@@ -161,7 +161,7 @@ impl Shell {
     /// Gather group ownership and terminal authority once, before capture.
     /// A peer in ral's group would lose keys to ral, which reads them for a
     /// confined command.
-    pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring<'_>) -> TargetGroup<'a> {
+    pub(crate) fn target_group<'a>(&'a self, mooring: &'a Mooring<'_>) -> TargetGroup<'a> {
         match &self.local.stage {
             Some(stage) => TargetGroup::Stage(stage.clone()),
             None => TargetGroup::Session {
@@ -246,7 +246,7 @@ mod tests {
     /// a pipe; a ral in the background and a stage's mooring never do, and a stage
     /// launches in its own group.
     #[test]
-    fn group_owner_gates_the_session_lease_and_preserves_stages() {
+    fn target_group_gates_the_session_lease_and_preserves_stages() {
         use TerminalAccess::{Denied, Leased};
         let check = |terminal: std::fs::File| {
             let mut shell = crate::test_helper::core_shell();
@@ -282,7 +282,7 @@ mod tests {
                             permit,
                             interactive: seen,
                             ..
-                        } = shell.group_owner(mooring)
+                        } = shell.target_group(mooring)
                         else {
                             panic!("the session owns a launch outside a stage")
                         };
@@ -305,13 +305,13 @@ mod tests {
                     terminal_access: Leased,
                     ..Mooring::adrift()
                 };
-                let owner = shell.group_owner(&mooring);
+                let owner = shell.target_group(&mooring);
                 assert!(matches!(owner, TargetGroup::Stage(m) if *m.group() == group));
 
                 shell.local.stage = None;
                 let lent = |shell: &Shell| {
                     matches!(
-                        shell.group_owner(&mooring),
+                        shell.target_group(&mooring),
                         TargetGroup::Session {
                             permit: Some(_),
                             ..
@@ -335,13 +335,13 @@ mod tests {
         };
         #[cfg(unix)]
         crate::test_helper::terminal::isolated(
-            "shell::runtime::state::host::tests::group_owner_gates_the_session_lease_and_preserves_stages",
+            "shell::runtime::state::host::tests::target_group_gates_the_session_lease_and_preserves_stages",
             crate::test_helper::terminal::Mode::Controlling,
             |pty| check(pty.slave().try_clone().unwrap()),
         );
         #[cfg(windows)]
         crate::isolated!(
-            group_owner_gates_the_session_lease_and_preserves_stages,
+            target_group_gates_the_session_lease_and_preserves_stages,
             || check(tempfile::tempfile().expect("a stand-in"))
         );
     }

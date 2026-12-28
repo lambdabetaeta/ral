@@ -18,7 +18,7 @@ pub(super) struct StageHandle {
     /// Drop the pipe hold before `kind` can join a writer blocked on the edge.
     held: Option<HeldEdge>,
     kind: StageKind,
-    slot: StageSender,
+    sender: StageSender,
     /// The strongest cancellation the collector sent this stage.
     pub(super) sent: Option<CancelCause>,
 }
@@ -72,11 +72,11 @@ pub(super) enum StageKind {
 }
 
 impl StageHandle {
-    pub(super) fn new(kind: StageKind, held: Option<HeldEdge>, slot: StageSender) -> Self {
+    pub(super) fn new(kind: StageKind, held: Option<HeldEdge>, sender: StageSender) -> Self {
         Self {
             kind,
             held,
-            slot,
+            sender,
             sent: None,
         }
     }
@@ -126,7 +126,7 @@ impl StageHandle {
                 held.edge.mark_dead();
             }
             if !held.listening.replace(true) {
-                sentinel::listen(&held.reader, self.slot.clone());
+                sentinel::listen(&held.reader, self.sender.clone());
             }
         }
     }
@@ -187,7 +187,7 @@ impl StageHandle {
     }
 
     #[cfg(test)]
-    fn test_external(slot: StageSender, watch: Arc<Watch>, payload: Option<GroupHandle>) -> Self {
+    fn test_external(sender: StageSender, watch: Arc<Watch>, payload: Option<GroupHandle>) -> Self {
         Self::new(
             StageKind::External(LiveExternal {
                 watch,
@@ -197,21 +197,21 @@ impl StageHandle {
                 end: ExternalEnd::bare(),
             }),
             None,
-            slot,
+            sender,
         )
     }
 
     #[cfg(test)]
-    pub(super) fn for_test(slot: StageSender, child: crate::process::ChildHandle) -> Self {
-        let watch = slot.watch(child);
-        Self::test_external(slot, watch, None)
+    pub(super) fn for_test(sender: StageSender, child: crate::process::ChildHandle) -> Self {
+        let watch = sender.watch(child);
+        Self::test_external(sender, watch, None)
     }
 
     /// Use a synthetic return event and a real scope for cancellation checks.
     #[cfg(test)]
-    pub(super) fn fake_thread_for_step_test(slot: StageSender) -> (Self, Scope) {
+    pub(super) fn fake_thread_for_step_test(sender: StageSender) -> (Self, Scope) {
         let (stage, scope) = ThreadStage::fake();
-        (Self::new(StageKind::Thread(stage), None, slot), scope)
+        (Self::new(StageKind::Thread(stage), None, sender), scope)
     }
 }
 
@@ -232,12 +232,12 @@ mod tests {
             Arc::new(child.into_watch(tx.clone(), move |outcome| (name, outcome)))
         };
         let (wrapper, payload) = (sleeper("wrapper"), sleeper("payload"));
-        let slot = StageSender {
+        let sender = StageSender {
             ix: 0,
             tx: std::sync::mpsc::channel().0,
         };
         let payload = GroupHandle::led_by(payload);
-        let mut handle = StageHandle::test_external(slot, wrapper, Some(payload));
+        let mut handle = StageHandle::test_external(sender, wrapper, Some(payload));
 
         handle.cut();
         assert_eq!(handle.sent, Some(CancelCause::ReaderGone));

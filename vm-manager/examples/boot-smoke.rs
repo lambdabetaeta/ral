@@ -171,7 +171,7 @@ fn attach(
         EngineSpec::new(INSTALLER_TAG),
         FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap(),
-            ..FreshSession::new(EnginePath::Far(workspace))
+            ..FreshSession::new(EnginePath::Remote(workspace))
         },
     );
     transport.attach(attach);

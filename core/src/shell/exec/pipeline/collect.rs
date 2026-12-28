@@ -345,21 +345,21 @@ impl StageSender {
 pub(super) struct SettleOnDrop(Option<StageSender>);
 
 impl SettleOnDrop {
-    pub(super) fn new(slot: StageSender) -> Self {
-        Self(Some(slot))
+    pub(super) fn new(sender: StageSender) -> Self {
+        Self(Some(sender))
     }
 
     pub(super) fn send(mut self, obs: StageObservation) {
-        if let Some(slot) = self.0.take() {
-            slot.send(Event::Returned(slot.ix, obs));
+        if let Some(sender) = self.0.take() {
+            sender.send(Event::Returned(sender.ix, obs));
         }
     }
 }
 
 impl Drop for SettleOnDrop {
     fn drop(&mut self) {
-        if let Some(slot) = self.0.take() {
-            slot.send(Event::Returned(slot.ix, StageObservation::unreported()));
+        if let Some(sender) = self.0.take() {
+            sender.send(Event::Returned(sender.ix, StageObservation::unreported()));
         }
     }
 }
@@ -467,9 +467,9 @@ impl CollectState {
     pub(super) fn lone(started: Started, shell: &Shell) -> Self {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let slot = StageSender { ix: 0, tx };
+        let sender = StageSender { ix: 0, tx };
         let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
-        let mut stage = started.register(&slot, None, run_output);
+        let mut stage = started.register(&sender, None, run_output);
         let terminal = std::mem::take(&mut stage.terminal);
         // A lone leader's zombie pins its group through settlement. In a stage it
         // is a payload like the stage's own.
@@ -487,7 +487,7 @@ impl CollectState {
             cleanup_grace: Duration::ZERO,
             teardown: None,
         };
-        state.push(StageHandle::new(StageKind::External(stage), None, slot));
+        state.push(StageHandle::new(StageKind::External(stage), None, sender));
         state
     }
 
@@ -857,7 +857,7 @@ impl Started {
     /// Register with the reaper.
     pub(super) fn register(
         self,
-        slot: &StageSender,
+        sender: &StageSender,
         frame: Option<Box<StageFrame>>,
         run_output: bool,
     ) -> LiveExternal {
@@ -873,7 +873,7 @@ impl Started {
             denials,
             drains,
         } = self;
-        let watch = slot.watch(child);
+        let watch = sender.watch(child);
         let payload = match group {
             #[cfg(unix)]
             Group::Owns => Some(GroupHandle::led_by(Arc::clone(&watch))),

@@ -21,7 +21,7 @@ impl Read for WhileHeld {
 
 /// Discard the snapshot's buffered bytes and report the next write. Keep
 /// draining for surviving writers, including shielded cleanup.
-pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, slot: StageSender) {
+pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, sender: StageSender) {
     #[cfg(unix)]
     let owed = pending_bytes(reader).unwrap_or(0);
     let hold = Arc::downgrade(reader);
@@ -34,9 +34,9 @@ pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, slot: StageSender) {
             return;
         }
         if edge.read_exact(&mut [0u8; 1]).is_ok() {
-            slot.send(Event::Wrote(slot.ix));
+            sender.send(Event::Wrote(sender.ix));
             // Let the event channel close even if draining continues.
-            drop(slot);
+            drop(sender);
             let _ = std::io::copy(&mut edge, &mut std::io::sink());
         }
     });

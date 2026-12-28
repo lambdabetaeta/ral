@@ -43,7 +43,7 @@ pub(crate) fn run(
 
     let (tx, rx) = std::sync::mpsc::channel();
 
-    let (group, terminal, input, loan_source) = match shell.group_owner(mooring) {
+    let (group, terminal, input, loan_source) = match shell.target_group(mooring) {
         TargetGroup::Stage(membership) => {
             let loan_source = membership.loan_source();
             (

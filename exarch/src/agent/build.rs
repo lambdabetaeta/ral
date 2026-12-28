@@ -150,7 +150,7 @@ impl LaunchEngine {
         FreshSession {
             env,
             host_config: ceiling.encode(),
-            ..FreshSession::new(EnginePath::Far(cwd))
+            ..FreshSession::new(EnginePath::Remote(cwd))
         }
     }
 }

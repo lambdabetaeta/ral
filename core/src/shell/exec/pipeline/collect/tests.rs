@@ -521,12 +521,12 @@ fn edged_thread() -> (
         reader: Arc::new(reader),
         listening: std::cell::Cell::default(),
     };
-    let slot = StageSender {
+    let sender = StageSender {
         ix: 0,
         tx: tx.clone(),
     };
     let thread = StageKind::Thread(super::super::thread::ThreadStage::fake().0);
-    state.push(StageHandle::new(thread, Some(held), slot));
+    state.push(StageHandle::new(thread, Some(held), sender));
     (state, tx, edge, writer)
 }
 
@@ -592,11 +592,11 @@ fn death_during_teardown(cause: CancelCause, cleanup_grace: Duration) -> Duratio
         .spawn(Placement::inherit(), &SessionScope::default().child())
         .expect("spawn the trapper")
         .child;
-    let slot = StageSender {
+    let sender = StageSender {
         ix: 1,
         tx: tx.clone(),
     };
-    state.push(StageHandle::for_test(slot, child));
+    state.push(StageHandle::for_test(sender, child));
     let pid = trapper.pid();
     let struck = Instant::now();
     let death = std::thread::spawn(move || {
@@ -633,11 +633,11 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
         let home = SessionScope::default().child();
         state.scope = Scope::clone(&home);
         let trapper = Trapper::new();
-        let slot = StageSender {
+        let sender = StageSender {
             ix: 1,
             tx: tx.clone(),
         };
-        let watch = slot.watch(spawned(trapper.launch()).child);
+        let watch = sender.watch(spawned(trapper.launch()).child);
         state.group = Group::Owns;
         state.owned = Some(GroupHandle::led_by(Arc::clone(&watch)));
         let external = StageKind::External(LiveExternal {
@@ -647,7 +647,7 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
             run_output: false,
             end: ExternalEnd::bare(),
         });
-        state.push(StageHandle::new(external, None, slot));
+        state.push(StageHandle::new(external, None, sender));
         trapper.pid();
         let (reached, heard) = std::thread::scope(|threads| {
             let striker = threads.spawn(|| {
@@ -861,7 +861,7 @@ fn interrupted_in_rals_group(before: bool) -> Settled<()> {
     if before {
         crate::process::request_interrupt();
     }
-    let placement = Placement::command(shell.group_owner(&mooring));
+    let placement = Placement::command(shell.target_group(&mooring));
     let mut launch = Launch::new("/bin/sh");
     launch.args(["-c", "kill -INT $$"]);
     let spawned = launch.spawn(placement, &scope).expect("spawn");
@@ -1281,9 +1281,9 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                 captured_descendant("exit 0", &frame, |launch| {
                     launch.spawn(placement, &frame).expect("spawn")
                 });
-            let slot = StageSender { ix: 0, tx };
+            let sender = StageSender { ix: 0, tx };
             let stage = LiveExternal {
-                watch: slot.watch(child),
+                watch: sender.watch(child),
                 payload: None,
                 terminal: TerminalGuard::default(),
                 run_output: false,
@@ -1292,7 +1292,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                     ..ExternalEnd::bare()
                 },
             };
-            collect.push(StageHandle::new(StageKind::External(stage), None, slot));
+            collect.push(StageHandle::new(StageKind::External(stage), None, sender));
             descendant.expect(b'R').expect("descendant holds stdout");
             collect.drive();
             collect.vacate();
@@ -1329,9 +1329,9 @@ fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {
         let left = sh("exec sleep 30").into_watch(heard, std::convert::identity);
         let payload = GroupHandle::led_by(Arc::new(left));
         let (mut collect, tx) = CollectState::for_step_test();
-        let slot = StageSender { ix: 0, tx };
+        let sender = StageSender { ix: 0, tx };
         let stage = LiveExternal {
-            watch: slot.watch(sh("exit 0")),
+            watch: sender.watch(sh("exit 0")),
             payload: Some(payload.clone()),
             terminal: TerminalGuard::default(),
             run_output: false,
@@ -1340,7 +1340,7 @@ fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {
                 ..ExternalEnd::bare()
             },
         };
-        collect.push(StageHandle::new(StageKind::External(stage), None, slot));
+        collect.push(StageHandle::new(StageKind::External(stage), None, sender));
         collect.drive();
         // One already killed reports the kill all the same.
         payload.signal(Signal::new(libc::SIGTERM));

@@ -199,7 +199,7 @@ fn as_root(
         },
     }
     .run_placed(
-        Placement::command(shell.group_owner(mooring)),
+        Placement::command(shell.target_group(mooring)),
         &Source::Empty,
         shell,
     )

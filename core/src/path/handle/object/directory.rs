@@ -93,7 +93,7 @@ impl<A: Vouched> Dir<A> {
                     }),
                     trace: self.trace.extended([step], Vec::new()),
                     stat,
-                    stamp: AuthorityMarker::child(&self.stamp),
+                    marker: AuthorityMarker::child(&self.marker),
                 })
             }
             Kind::Symlink => Err(io::Error::new(

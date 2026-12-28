@@ -261,7 +261,7 @@ impl Agent {
         let fleet = Arc::clone(&self.fleet);
         let launch = &fleet.launch;
         let mut session = launch.recipe().engine;
-        if let EnginePath::Far(_) = session.cwd {
+        if let EnginePath::Remote(_) = session.cwd {
             return RebindOutcome::Failed(
                 "this root's engine is on another machine, where grants that were resolved on this one mean nothing"
                     .into(),

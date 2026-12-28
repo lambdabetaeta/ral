@@ -1,6 +1,6 @@
 //! [`walk`] resolves spellings through directory handles and records a
 //! [`Trace`]. Operations use the retained handles under the appropriate
-//! [`Authority`] stamp.
+//! [`Authority`] marker.
 
 mod error;
 mod exclusion;
