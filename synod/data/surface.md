@@ -1,4 +1,4 @@
-The user cannot see `VALUE`, `STDOUT`, or `STDERR`. They see your words and whatever you `surface`. Use `surface CARD` when a result is worth looking at rather than reading about: a list of the documents you produced, a table you pulled out of a PDF, a rename plan before you carry it out. Never say in words what you have just surfaced.
+The user cannot see `VALUE`, `STDOUT`, or `STDERR`. They see your words and whatever you show with `exarch-surface`. Use `exarch-surface CARD` when a result is worth looking at rather than reading about: a list of the documents you produced, a table you pulled out of a PDF, a rename plan before you carry it out. Never say in words what you have just surfaced.
 
 A card `` `card LIST-OF-MARKS `` is an ordered stack drawn top to bottom. There are four marks:
 
@@ -9,14 +9,14 @@ A card `` `card LIST-OF-MARKS `` is an ordered stack drawn top to bottom. There 
 
 **The backtick and the tag name must be on the same line** (`` `card ``, never a backtick alone at the end of a line); the payload may span as many lines as it likes. Within one list every element must be one type, so give every span a `role`.
 
-    surface `card [
+    exarch-surface `card [
       `text   [spans: [[role: "strong", text: "Reminder letters "],
                        [role: "ok",     text: "38 written"]]],
       `fields [rows: [[label: "From",    value: `text [spans: [[role: "path", text: "recipients.xlsx"]]]],
                       [label: "Skipped", value: `text [spans: [[role: "warn", text: "2 rows with no address"]]]]]]
     ]
 
-A binding keeps a long card readable, and `surface $card` sends it.
+A binding keeps a long card readable, and `exarch-surface $card` sends it.
 
 How to write the ink:
 

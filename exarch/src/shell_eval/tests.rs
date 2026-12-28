@@ -1125,6 +1125,18 @@ fn the_prompt_grep_idioms_run() {
     }
 }
 
+/// The card each surfacing prompt prints is shown by the engine that exarch and Synod share.
+#[test]
+fn the_prompt_cards_are_surfaced() {
+    for md in [
+        include_str!("../../data/surface.md"),
+        include_str!("../../../synod/data/surface.md"),
+    ] {
+        let records = surfaced(&fresh(), &prompt_snippet(md, "exarch-surface `card ["));
+        assert_eq!(card_lines(&records).len(), 1, "{records:?}");
+    }
+}
+
 #[test]
 fn a_value_that_is_not_data_succeeds_with_a_note() {
     let transport = fresh();
