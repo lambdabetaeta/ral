@@ -7,7 +7,7 @@ use ral_core::data::json::{self, write::JsonDialect};
 use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
 use ral_core::own;
-use ral_core::protocol::{Program, Ran, Report, Run};
+use ral_core::protocol::{Program, Report, Run, RunResult};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{err, errln};
@@ -247,7 +247,7 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
             }
         }
         Report::Faulted { rendered, .. } => err!("{rendered}"),
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending,
             rendered,
             trail,

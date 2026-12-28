@@ -7,7 +7,7 @@ use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::fact::OWN_FAILURE;
 use ral_core::path::{Resolver, is_absolute, shown, utf8};
-use ral_core::protocol::{Ending, Program, Ran, Report};
+use ral_core::protocol::{Ending, Program, Report, RunResult};
 use ral_core::shell::runtime::HookName;
 use ral_core::ty::Typed;
 use ral_core::{err, errln};
@@ -89,7 +89,7 @@ pub(crate) fn settle(report: Result<Report, Disconnect>) -> Result<RcSettings, u
             errln!("ral: expected a boot result, received a check report");
             Err(OWN_FAILURE.get())
         }
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Ok(value),
             ..
         }) => match BootAnswer::decode(&value) {
@@ -103,13 +103,13 @@ pub(crate) fn settle(report: Result<Report, Disconnect>) -> Result<RcSettings, u
                 Err(OWN_FAILURE.get())
             }
         },
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Exited(_),
             ..
         }) => Err(code),
         Report::Static { rendered, .. }
         | Report::Faulted { rendered, .. }
-        | Report::Ran(Ran { rendered, .. }) => {
+        | Report::Ran(RunResult { rendered, .. }) => {
             err!("{rendered}");
             Err(code)
         }
@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     fn report(answer: BootAnswer) -> Report {
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Ok(answer.encode()),
             rendered: String::new(),
             single_command: false,
@@ -139,7 +139,7 @@ mod tests {
             )))),
             Err(status) if status == OWN_FAILURE.get()
         ));
-        let report = Report::Ran(Ran {
+        let report = Report::Ran(RunResult {
             ending: Ending::Err(ral_core::fact::ErrorFact::new(
                 ral_core::fact::Reason::raised(std::num::NonZeroU8::MIN, "rc failed"),
                 "fail".into(),

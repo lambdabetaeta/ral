@@ -5,26 +5,26 @@ use ral_core::process::interrupt_epoch;
 use std::io::{self, Write as _};
 
 use super::super::prompt::PromptText;
-use super::{Frontend, Read, continues, entered, failed};
+use super::{Frontend, ReadOutcome, continues, entered, failed};
 
 pub(in crate::repl) struct MinimalFrontend;
 
 impl Frontend for MinimalFrontend {
-    fn read(&mut self, prompt: &PromptText, _: bool) -> Read {
+    fn read(&mut self, prompt: &PromptText, _: bool) -> ReadOutcome {
         match read(prompt.shown()) {
-            Ok(Read::Line(line)) => entered(line),
+            Ok(ReadOutcome::Line(line)) => entered(line),
             Ok(read) => read,
             Err(e) => failed(&e),
         }
     }
 }
 
-fn read(mut prompt: &str) -> io::Result<Read> {
+fn read(mut prompt: &str) -> io::Result<ReadOutcome> {
     let epoch = interrupt_epoch();
     #[cfg(unix)]
-    let lines = Lines::new(rustix::stdio::stdin(), epoch)?;
+    let lines = LineReader::new(rustix::stdio::stdin(), epoch)?;
     #[cfg(windows)]
-    let lines = Lines;
+    let lines = LineReader;
     joined(|| {
         let mut out = io::stdout();
         let _ = out.write_all(prompt.as_bytes()).and_then(|()| out.flush());
@@ -39,30 +39,30 @@ fn read(mut prompt: &str) -> io::Result<Read> {
 
 /// Join lines, each with its terminator, into a complete input.  An empty one
 /// is the end of input, which drops what is incomplete.
-fn joined(mut next: impl FnMut() -> io::Result<String>) -> io::Result<Read> {
+fn joined(mut next: impl FnMut() -> io::Result<String>) -> io::Result<ReadOutcome> {
     let mut input = String::new();
     loop {
         let line = next()?;
         if line.is_empty() {
             return Ok(if input.is_empty() {
-                Read::End(0)
+                ReadOutcome::End(0)
             } else {
-                Read::Again
+                ReadOutcome::Again
             });
         }
         input.push_str(&line[..without_terminator(line.as_bytes()).len()]);
         if !continues(&input) {
-            return Ok(Read::Line(input));
+            return Ok(ReadOutcome::Line(input));
         }
         input.push('\n');
     }
 }
 
 #[cfg(windows)]
-struct Lines;
+struct LineReader;
 
 #[cfg(windows)]
-impl Lines {
+impl LineReader {
     #[allow(clippy::unused_self, reason = "as the Unix reader is asked")]
     fn next(&self) -> io::Result<String> {
         let mut line = String::new();
@@ -74,7 +74,7 @@ impl Lines {
 /// Waits for input or a signal's cause.  It reads a byte at a time, since the
 /// next command owns every byte after the line.
 #[cfg(unix)]
-struct Lines<'fd> {
+struct LineReader<'fd> {
     input: std::os::fd::BorrowedFd<'fd>,
     /// The interrupts there were when the prompt was drawn.
     epoch: u64,
@@ -84,7 +84,7 @@ struct Lines<'fd> {
 }
 
 #[cfg(unix)]
-impl<'fd> Lines<'fd> {
+impl<'fd> LineReader<'fd> {
     /// An interrupt since `epoch` is heard as one that arrives later is.
     fn new(input: std::os::fd::BorrowedFd<'fd>, epoch: u64) -> io::Result<Self> {
         let (heard, tell) = ral_core::process::cloexec_pipe()?;
@@ -154,7 +154,7 @@ mod tests {
     /// interrupt between lines drops it too.
     #[test]
     fn a_line_is_continued_until_it_is_complete_or_abandoned() {
-        let line = |text: &str| Ok(Read::Line(text.into()));
+        let line = |text: &str| Ok(ReadOutcome::Line(text.into()));
         for (lines, outcome) in [
             (vec![Ok("echo hi\n")], line("echo hi")),
             (
@@ -165,8 +165,8 @@ mod tests {
                 vec![Ok("{ echo a\n"), Ok("echo b\n"), Ok("}")],
                 line("{ echo a\necho b\n}"),
             ),
-            (vec![Ok("")], Ok(Read::End(0))),
-            (vec![Ok("echo hi |\n"), Ok("")], Ok(Read::Again)),
+            (vec![Ok("")], Ok(ReadOutcome::End(0))),
+            (vec![Ok("echo hi |\n"), Ok("")], Ok(ReadOutcome::Again)),
             (
                 vec![Ok("echo hi |\n"), Err(io::ErrorKind::Interrupted)],
                 Err(io::ErrorKind::Interrupted),
@@ -193,12 +193,12 @@ mod tests {
         drop(write);
         let epoch = interrupt_epoch();
         let kind = |e: io::Error| e.kind();
-        let interrupted = Lines::new(read.as_fd(), epoch.wrapping_sub(1));
+        let interrupted = LineReader::new(read.as_fd(), epoch.wrapping_sub(1));
         assert_eq!(
             interrupted.map(drop).map_err(kind),
             Err(io::ErrorKind::Interrupted)
         );
-        let lines = Lines::new(read.as_fd(), epoch).unwrap();
+        let lines = LineReader::new(read.as_fd(), epoch).unwrap();
         for line in [
             Ok("first\n"),
             Err(io::ErrorKind::InvalidData),

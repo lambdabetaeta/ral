@@ -12,7 +12,7 @@ use crate::record::{Brief, FolderChange, FolderOutcome, Proof, RecordedFolder, S
 pub use crate::vm::Folder;
 use crate::vm::{Mounts, Shared, SharedFolder, shared_of};
 use ral_core::authority::policy::{Baseline, GrantStack};
-use ral_core::path::{CwdPath, FarPath, shown, whereabouts};
+use ral_core::path::{CwdPath, RemotePath, shown, whereabouts};
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, Withdrawn};
@@ -221,7 +221,7 @@ impl Shares {
 
     fn path_of(&self, shared_folder: &SharedFolder) -> String {
         match self.place {
-            Place::Machine(_) => FarPath::from_static(guest_abi::layout::WORK)
+            Place::Machine(_) => RemotePath::from_static(guest_abi::layout::WORK)
                 .join(shared_folder.name.as_str())
                 .to_string(),
             Place::Here(_) => shared_folder.folder.root().to_string(),

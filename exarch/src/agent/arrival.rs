@@ -7,7 +7,7 @@ use crate::record::{
     joined,
 };
 use crate::shell_eval::surface::completion_display;
-use ral_core::carrier::Unanswered;
+use ral_core::carrier::WaitError;
 
 pub(crate) struct Prompt {
     pub(crate) text: String,
@@ -37,9 +37,9 @@ fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
     };
     match engine.workers_at_once() {
         Ok(rows) => done.unclaimed_in(&rows),
-        Err(Unanswered::Disconnected(_)) => false,
+        Err(WaitError::Disconnected(_)) => false,
         // Told twice is better than never.
-        Err(Unanswered::GivenUp(_)) => true,
+        Err(WaitError::GivenUp(_)) => true,
     }
 }
 

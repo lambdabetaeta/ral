@@ -1,10 +1,10 @@
 use super::*;
-use crate::authority::grant::value::{Grant, Side, Target, Whole, listed};
+use crate::authority::grant::value::{AnyWord, Grant, Side, Target, listed};
 use crate::fact::Observed;
 use crate::fact::Reason;
 use crate::process::cancel::TestClock;
 use crate::process::{CancelCause, RootCause};
-use crate::protocol::{Ran, Report};
+use crate::protocol::{Report, RunResult};
 use crate::shell::runtime::{
     BindingLease, Break, CapturePolicy, DefaultPolicy, HookName, HookSignature,
 };
@@ -694,7 +694,7 @@ fn a_stage_panic_stops_its_siblings_and_is_reraised() {
 /// The report of a run that must fault, its rendering without styles.
 fn fault(shell: &mut Shell, src: &str) -> (bool, String) {
     let report = shell.run(captured(src)).into_report(shell);
-    let Report::Ran(Ran {
+    let Report::Ran(RunResult {
         ending: crate::protocol::Ending::Err(_),
         rendered,
         single_command,
@@ -875,7 +875,7 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
 fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
     let offline = || Grant {
         deny: Side {
-            net: Some(vec![Whole::Any]),
+            net: Some(vec![AnyWord::Any]),
             ..Side::default()
         },
         ..Grant::default()
@@ -902,7 +902,7 @@ fn a_dispatch_trail_projects_and_round_trips_through_the_protocol() {
         trail: Some(CapturePolicy::Off),
         ..captured("/bin/echo hi")
     });
-    let Report::Ran(Ran { trail, .. }) = report.into_report(&shell) else {
+    let Report::Ran(RunResult { trail, .. }) = report.into_report(&shell) else {
         panic!("valid source must reach evaluation");
     };
     let decoded = trail.iter().map(crate::data::datum::Datum::decode);

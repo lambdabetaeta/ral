@@ -104,13 +104,13 @@ fn run_trampoline(
     args: &[String],
 ) -> Ran {
     use crate::authority::sandbox::launch::{bwrapped, issue};
-    use crate::authority::sandbox::warrant::{Confinement, Warrant};
+    use crate::authority::sandbox::warrant::{KernelPolicy, Warrant};
     let mut fds = FdPlan::default();
     let (slots, report) = issue(
         Warrant::new(
-            Confinement(None),
+            KernelPolicy(None),
             Ownership::Kept,
-            &Image::of(admitted),
+            &ProgramImage::of(admitted),
             &args
                 .iter()
                 .map(|arg| arg.as_str().into())
@@ -128,7 +128,7 @@ fn run_trampoline(
         plan(policy),
         fds,
         slots,
-        Image::of(admitted).tool(),
+        ProgramImage::of(admitted).tool(),
         policy,
         None,
         Ownership::Kept,

@@ -1,4 +1,4 @@
-//! Paths in this computer's file system or another machine's. [`FarPath`] follows
+//! Paths in this computer's file system or another machine's. [`RemotePath`] follows
 //! POSIX rules even on a Windows host; [`EnginePath`] records the namespace
 //! of a path passed to an engine.
 
@@ -20,16 +20,16 @@ use std::path::{Path, PathBuf};
 /// a path a machine reports is taken [`new`](Self::new); either grows by
 /// [`join`](Self::join).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FarPath(Cow<'static, str>);
+pub struct RemotePath(Cow<'static, str>);
 
-impl FarPath {
-    /// The far path `path` spells.
+impl RemotePath {
+    /// The remote path `path` spells.
     #[must_use]
     pub const fn from_static(path: &'static str) -> Self {
         Self(Cow::Borrowed(path))
     }
 
-    /// The far path `path` spells.
+    /// The remote path `path` spells.
     #[must_use]
     pub fn new(path: String) -> Self {
         Self(Cow::Owned(path))
@@ -48,7 +48,7 @@ impl FarPath {
         absolute_under(self.as_str(), PathRules::Posix)
     }
 
-    /// [`join_slash`](super::lex::join_slash) in the far namespace: `sub`
+    /// [`join_slash`](super::lex::join_slash) in the remote namespace: `sub`
     /// joined onto this path under Posix rules, whatever the host
     /// ([`join_under`]).
     ///
@@ -61,7 +61,7 @@ impl FarPath {
     }
 }
 
-impl Datum for FarPath {
+impl Datum for RemotePath {
     fn encode(self) -> FOValue {
         self.0.into_owned().encode()
     }
@@ -73,7 +73,7 @@ impl Datum for FarPath {
 
 /// As its machine spells it: already `/`-separated, which is how ral shows
 /// every path.
-impl fmt::Display for FarPath {
+impl fmt::Display for RemotePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -92,7 +92,7 @@ pub enum EnginePath {
     /// A path on the front-end's own computer, which the engine shares.
     Host(PathBuf),
     /// A path on the other machine the engine runs on.
-    Far(FarPath),
+    Far(RemotePath),
 }
 
 impl EnginePath {
@@ -110,22 +110,22 @@ impl EnginePath {
 
 #[cfg(test)]
 mod tests {
-    use super::FarPath;
+    use super::RemotePath;
 
     #[test]
-    fn a_far_join_is_slash_separated_on_every_host() {
-        let tmp = FarPath::from_static("/tmp");
+    fn a_remote_join_is_slash_separated_on_every_host() {
+        let tmp = RemotePath::from_static("/tmp");
         assert_eq!(tmp.join("pip").as_str(), "/tmp/pip");
         assert_eq!(tmp.join("/a//b/").as_str(), "/tmp/a/b");
-        assert_eq!(FarPath::from_static("/").join("work").as_str(), "/work");
+        assert_eq!(RemotePath::from_static("/").join("work").as_str(), "/work");
         // A drive is a name there, whatever the host reads it as.
         assert_eq!(tmp.join("C:/x").as_str(), "/tmp/C:/x");
     }
 
     #[test]
-    fn a_far_path_is_absolute_by_its_machines_rule() {
-        assert!(FarPath::from_static("/work").is_absolute());
-        assert!(!FarPath::from_static(r"C:\work").is_absolute());
-        assert!(!FarPath::from_static("work").is_absolute());
+    fn a_remote_path_is_absolute_by_its_machines_rule() {
+        assert!(RemotePath::from_static("/work").is_absolute());
+        assert!(!RemotePath::from_static(r"C:\work").is_absolute());
+        assert!(!RemotePath::from_static("work").is_absolute());
     }
 }

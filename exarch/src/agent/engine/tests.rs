@@ -28,7 +28,7 @@ fn a_rejected_probe_disconnects_with_its_fault() {
         probe,
         cause,
     }));
-    assert_eq!(failure, Unanswered::Disconnected(fault.clone()));
+    assert_eq!(failure, WaitError::Disconnected(fault.clone()));
     assert_eq!(engine.disconnect_cause(), Some(fault));
 }
 
@@ -50,7 +50,7 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     let fault = Fault::from(original.clone());
     let lost = Disconnect::Refused(fault);
     let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
-    let lost = Unanswered::Disconnected(lost);
+    let lost = WaitError::Disconnected(lost);
     assert_eq!(
         engine.read::<()>(None, |_| Err(ProbeError::Unanswered(lost.clone()))),
         Err(lost.clone())

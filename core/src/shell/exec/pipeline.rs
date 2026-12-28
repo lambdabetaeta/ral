@@ -12,13 +12,13 @@ mod stage;
 mod thread;
 
 use crate::ir::Comp;
-use crate::process::{GroupOwner, Lender, TerminalGuard, TerminalInput};
+use crate::process::{LoanSource, TargetGroup, TerminalGuard, TerminalInput};
 use crate::shell::runtime::{Break, Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use super::command::StartFailure;
-use collect::{CollectState, Event, Slot};
+use collect::{CollectState, Event, StageSender};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use collect::{collect_spawned, lone_end};
 use group::PipelineGroup;
@@ -43,30 +43,30 @@ pub(crate) fn run(
 
     let (tx, rx) = std::sync::mpsc::channel();
 
-    let (group, terminal, input, lender) = match shell.group_owner(mooring) {
-        GroupOwner::Stage(membership) => {
-            let lender = membership.lender();
+    let (group, terminal, input, loan_source) = match shell.group_owner(mooring) {
+        TargetGroup::Stage(membership) => {
+            let loan_source = membership.loan_source();
             (
                 PipelineGroup::joining(membership),
                 TerminalGuard::default(),
                 TerminalInput::Readable,
-                lender,
+                loan_source,
             )
         }
-        GroupOwner::Session { permit, .. } => {
+        TargetGroup::Session { permit, .. } => {
             // Readable input requires handover to succeed before launch.
             let input = if permit.is_some() {
                 TerminalInput::Readable
             } else {
                 TerminalInput::Withheld
             };
-            let lender = permit.map(|permit| permit.lender());
+            let loan_source = permit.map(|permit| permit.loan_source());
             // Capture terminal modes before spawning the anchor.
-            let snapshot = lender.clone().map(Lender::capture);
+            let snapshot = loan_source.clone().map(LoanSource::capture);
             let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot)?;
             // Grants only narrow: every stage is confined, or a free one may read.
-            let lender = lender.filter(|_| shell.confines());
-            (group, terminal, input, lender)
+            let loan_source = loan_source.filter(|_| shell.confines());
+            (group, terminal, input, loan_source)
         }
     };
 
@@ -78,7 +78,7 @@ pub(crate) fn run(
         eval,
         group: &group,
         input,
-        lender,
+        loan_source,
     };
     let launched = launch(stages, launches, &mut pipeline, &mut collect, &tx);
     // Let the channel close when the last producer drops its sender.
@@ -141,7 +141,13 @@ fn launch(
     let routes = open_stage_routes(stages.len())?;
     for (ix, ((stage, launch), route)) in stages.iter().zip(launches).zip(routes).enumerate() {
         pipeline.shell.poll()?;
-        let handle = spawn_stage(stage, launch, route, pipeline, Slot { ix, tx: tx.clone() })?;
+        let handle = spawn_stage(
+            stage,
+            launch,
+            route,
+            pipeline,
+            StageSender { ix, tx: tx.clone() },
+        )?;
         collect.push(handle);
     }
     Ok(())
@@ -150,7 +156,7 @@ fn launch(
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::collect::{Event, Slot, StageObservation};
+    use super::collect::{Event, StageObservation, StageSender};
     use super::stage::StageHandle;
     use super::{CollectState, PipelineGroup, finish};
     use crate::process::{CancelCause, Launch, Placement, Scope, ScopeNode, SessionScope};
@@ -283,7 +289,7 @@ mod tests {
             let terminal = crate::process::TerminalGuard::default();
             let mut collect =
                 CollectState::new(rx, &group, terminal, shell.scope.clone(), &mooring);
-            let (stage, _) = StageHandle::fake_thread_for_step_test(Slot {
+            let (stage, _) = StageHandle::fake_thread_for_step_test(StageSender {
                 ix: 0,
                 tx: tx.clone(),
             });
@@ -292,7 +298,7 @@ mod tests {
                 end: End::settled(ran),
                 audit: Vec::new(),
             };
-            Slot { ix: 0, tx }.send(Event::Returned(0, obs));
+            StageSender { ix: 0, tx }.send(Event::Returned(0, obs));
             let ending = finish(group, collect, Err(unstarted.into()), &mooring, &mut shell);
             let said = ending.expect_err("no stage ran well").to_string();
             assert!(said.contains(expected), "{said} is not {expected}");

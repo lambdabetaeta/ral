@@ -32,7 +32,7 @@ pub(crate) use exec::{ExecAllow, ExecDeny, KernelRules, Veto};
 pub(crate) use fs::Verdict;
 pub use fs::{Baseline, FsOp, LocateError, ReadRegion, Refused, Ungoverned};
 pub(crate) use fs::{FsAllow, FsLayer, FsRules, region};
-pub(crate) use lattice::Power;
+pub(crate) use lattice::Privilege;
 pub use lattice::{
     EditorVerb, Evidence, Extension, Extent, Flag, GrantPath, GrantStack, Join, Layer, Meet,
     ShellVerb,

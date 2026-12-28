@@ -4,7 +4,7 @@
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::{Ending, Reason};
-use crate::protocol::{Ran, Report};
+use crate::protocol::{Report, RunResult};
 use crate::shell::run::RunReport;
 use crate::shell::runtime::{End, Error, Shell};
 use std::convert::identity;
@@ -49,7 +49,7 @@ impl RunReport {
                 };
                 let rendered = note + &ending.render(shell.sources(), compact, shell.exit_hints());
                 let ending = ending.map(identity, |error| error.fact(shell), |stop| stop.cause);
-                Report::Ran(Ran {
+                Report::Ran(RunResult {
                     ending,
                     rendered,
                     single_command: compact.is_some(),
@@ -109,7 +109,7 @@ mod tests {
     /// The settled run of `src`, which must succeed.
     fn succeeded(src: &str) -> (FOValue, String) {
         match report(&mut crate::test_helper::core_shell(), src) {
-            Report::Ran(Ran {
+            Report::Ran(RunResult {
                 ending: Ending::Ok(value),
                 rendered,
                 ..
@@ -159,7 +159,7 @@ mod tests {
     }
 
     /// The protocol report for `ending`, that of a lone command.
-    fn projected(ending: End) -> Ran {
+    fn projected(ending: End) -> RunResult {
         let shell = crate::test_helper::core_shell();
         let report = RunReport::Ran {
             ending,

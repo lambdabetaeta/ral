@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use super::above::listed;
+use super::above_prompt::listed;
 use super::completion::{self, PathScan};
 use super::cursor;
 use super::highlight_style::escape;
@@ -42,12 +42,12 @@ pub(super) struct RalHelper {
     host: Arc<ReplHost>,
     terminal: ral_core::io::terminal::TerminalState,
     keymap: Keymap,
-    drawn: RefCell<Drawn>,
+    drawn: RefCell<HookMarks>,
 }
 
 /// The last line the `buffer-change` hooks saw, and what they drew on it.
 #[derive(Default)]
-struct Drawn {
+struct HookMarks {
     line: Line,
     marks: Vec<Mark>,
 }
@@ -95,13 +95,13 @@ impl RalHelper {
                 keymap: self.keymap,
             };
             let marks = marks(&*self.engine, &self.host, &change);
-            *self.drawn.borrow_mut() = Drawn { line, marks };
+            *self.drawn.borrow_mut() = HookMarks { line, marks };
         }
     }
 
     /// Before a read: the hooks see its first line anew.
     pub(super) fn forget(&mut self) {
-        *self.drawn.get_mut() = Drawn::default();
+        *self.drawn.get_mut() = HookMarks::default();
     }
 }
 

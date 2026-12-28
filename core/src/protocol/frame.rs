@@ -172,11 +172,11 @@ mod tests {
 
     #[test]
     fn a_deep_result_crosses_in_a_report_frame() {
-        use crate::protocol::{DispatchId, Ending, Event, Frame, Ran, Report};
+        use crate::protocol::{DispatchId, Ending, Event, Frame, Report, RunResult};
         on_a_small_stack(|| {
             let frame = Frame::Event {
                 id: DispatchId(1),
-                event: Event::Report(Report::Ran(Ran {
+                event: Event::Report(Report::Ran(RunResult {
                     ending: Ending::Ok(deep_mixed(DEPTH)),
                     rendered: String::new(),
                     single_command: false,

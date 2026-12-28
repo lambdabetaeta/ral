@@ -31,7 +31,7 @@ pub use protocol::{
     ProtocolData, ProtocolFailure, ProtocolPeer,
 };
 pub use shared::{
-    Count, CountRule, Expected, Found, JsonSyntaxFailure, Located, NumberFault, Projection,
+    ActualValue, Count, CountRule, Expected, JsonSyntaxFailure, Located, NumberFault, Projection,
     RegexCause, RegexFailure, Utf8Failure, ValueShape,
 };
 pub use state::{AmbientSetting, HookName, HookRegistrationFailure, HookSignature, StateFailure};

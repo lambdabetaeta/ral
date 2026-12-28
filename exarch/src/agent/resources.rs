@@ -17,7 +17,7 @@ use crate::bus::Idle;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
-use ral_core::carrier::Unanswered;
+use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use ral_core::protocol::probe::{RetainedCgroupRow, WorkerState};
 
@@ -80,7 +80,7 @@ fn resource_rows(
     fleet: &Fleet,
     address: &AgentAddress,
     within: Option<&Scope>,
-) -> Result<Vec<ProbeRow>, Unanswered> {
+) -> Result<Vec<ProbeRow>, WaitError> {
     let mut rows = Vec::new();
 
     let entries = engine.read(within, |t| t.workers())?;
@@ -229,11 +229,11 @@ pub(super) fn probe(
 ) -> Result<Card, String> {
     let engine = state.live(fleet.launch.run_dir())?;
     let rows = resource_rows(body, engine, fleet, address, within).map_err(|why| match why {
-        Unanswered::Disconnected(cause) => format!(
+        WaitError::Disconnected(cause) => format!(
             "the ral engine was lost ({}): {cause}; it will be replaced on the next turn",
             cause.code()
         ),
-        Unanswered::GivenUp(_) => format!("{why}; ask again in a while"),
+        WaitError::GivenUp(_) => format!("{why}; ask again in a while"),
     })?;
     Ok(resources_card(&rows))
 }

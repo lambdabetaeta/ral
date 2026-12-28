@@ -3,7 +3,7 @@
 //! supervises one that has a terminal, which would go with its session's leader.
 //! A kept Linux launch transfers its group before starting the image.
 
-use super::super::launch::Image;
+use super::super::launch::ProgramImage;
 use super::{Confined, Slots, Warrant};
 use crate::fact::{
     HandoffField, LaunchFailure, LaunchImageSubject, PrepareCause, PrepareFailure, PrepareStep,
@@ -123,7 +123,7 @@ impl Confined {
     /// this pid, which the parent waits on.
     fn replaced(self, startup_report: StartupReporter) -> u8 {
         match self.image {
-            Image::File { real, arg0 } => {
+            ProgramImage::File { real, arg0 } => {
                 let mut program = program(&real, &arg0, self.args);
                 let replaced: io::Result<std::convert::Infallible> =
                     crate::process::spawn_lock::while_text_busy(|| {
@@ -133,7 +133,7 @@ impl Confined {
                 startup_report.unstarted(&e, LaunchImageSubject::File(shown(real.as_path())));
                 UNSTARTED
             }
-            Image::Tool(tool) => {
+            ProgramImage::Tool(tool) => {
                 drop(startup_report);
                 serve(&tool, self.args)
             }
@@ -143,7 +143,7 @@ impl Confined {
 
 /// Classify only a failure of the image's `execve` as a program failure.
 #[derive(Debug)]
-enum Unbegun {
+enum ExecFailure {
     /// The `execve` of the program's own file failed.
     Program(io::Error),
     /// ral's own: a fork, or the child's setup before it became the program.
@@ -170,18 +170,18 @@ impl Confined {
     fn supervised(self, startup_report: StartupReporter, caught: &[c_int]) -> u8 {
         let supervisor = rustix::process::getpid();
         let subject = match &self.image {
-            Image::File { real, .. } => LaunchImageSubject::File(shown(real.as_path())),
-            Image::Tool(tool) => LaunchImageSubject::Bundled(tool.clone()),
+            ProgramImage::File { real, .. } => LaunchImageSubject::File(shown(real.as_path())),
+            ProgramImage::Tool(tool) => LaunchImageSubject::Bundled(tool.clone()),
         };
         let (startup_report, started) =
             start(self.image, self.args, caught, supervisor, startup_report);
         match started {
             Ok(pid) => supervise(startup_report, pid),
-            Err(Unbegun::Program(e)) => {
+            Err(ExecFailure::Program(e)) => {
                 startup_report.unstarted(&e, subject);
                 UNSTARTED
             }
-            Err(Unbegun::Ours(why)) => {
+            Err(ExecFailure::Ours(why)) => {
                 startup_report.refused(why);
                 UNSTARTED
             }
@@ -191,15 +191,17 @@ impl Confined {
 
 /// The supervisor retains the startup reporter across either kind of spawn.
 fn start(
-    image: Image,
+    image: ProgramImage,
     args: Vec<String>,
     caught: &[c_int],
     supervisor: Pid,
     startup_report: StartupReporter,
-) -> (StartupReporter, Result<Pid, Unbegun>) {
+) -> (StartupReporter, Result<Pid, ExecFailure>) {
     match image {
-        Image::File { real, arg0 } => (startup_report, start_file(&real, &arg0, args, supervisor)),
-        Image::Tool(tool) => start_tool(&tool, args, caught, supervisor, startup_report),
+        ProgramImage::File { real, arg0 } => {
+            (startup_report, start_file(&real, &arg0, args, supervisor))
+        }
+        ProgramImage::Tool(tool) => start_tool(&tool, args, caught, supervisor, startup_report),
     }
 }
 
@@ -240,9 +242,9 @@ fn start_file(
     arg0: &Path,
     args: Vec<String>,
     supervisor: Pid,
-) -> Result<Pid, Unbegun> {
+) -> Result<Pid, ExecFailure> {
     let subject = LaunchImageSubject::File(shown(real.as_path()));
-    let ours = |cause| Unbegun::Ours(LaunchFailure::Launcher(cause));
+    let ours = |cause| ExecFailure::Ours(LaunchFailure::Launcher(cause));
     let (hears, tells) = crate::process::cloexec_pipe().map_err(|e| {
         ours(LauncherFailure::ChildPipe {
             subject: subject.clone(),
@@ -264,7 +266,7 @@ fn start_file(
     spawned
         .map(|child| Pid::from_child(&child))
         .map_err(|e| match SetupStatus::heard(hears) {
-            SetupStatus::Ready if e.raw_os_error().is_some() => Unbegun::Program(e),
+            SetupStatus::Ready if e.raw_os_error().is_some() => ExecFailure::Program(e),
             SetupStatus::Ready => ours(LauncherFailure::NonNativeExecError {
                 subject: subject.clone(),
                 cause: Box::new(crate::io::failure(&e)),
@@ -287,9 +289,9 @@ fn start_tool(
     caught: &[c_int],
     supervisor: Pid,
     startup_report: StartupReporter,
-) -> (StartupReporter, Result<Pid, Unbegun>) {
+) -> (StartupReporter, Result<Pid, ExecFailure>) {
     let subject = LaunchImageSubject::Bundled(tool.to_owned());
-    let ours = |cause| Unbegun::Ours(LaunchFailure::Launcher(cause));
+    let ours = |cause| ExecFailure::Ours(LaunchFailure::Launcher(cause));
     let (hears, tells) = match crate::process::cloexec_pipe() {
         Ok(pipe) => pipe,
         Err(e) => {
@@ -555,7 +557,7 @@ mod tests {
         let me = rustix::process::getpid();
         let started = start_file(&real, &arg0, Vec::new(), me);
         assert!(
-            matches!(&started, Err(Unbegun::Program(e)) if e.kind() == io::ErrorKind::NotFound),
+            matches!(&started, Err(ExecFailure::Program(e)) if e.kind() == io::ErrorKind::NotFound),
             "{started:?}"
         );
     }
@@ -570,7 +572,7 @@ mod tests {
         assert!(
             matches!(
                 &started,
-                Err(Unbegun::Ours(LaunchFailure::Launcher(
+                Err(ExecFailure::Ours(LaunchFailure::Launcher(
                     LauncherFailure::ChildSetup { .. }
                 )))
             ),
@@ -586,7 +588,7 @@ mod tests {
         assert!(
             matches!(
                 &started,
-                Err(Unbegun::Ours(LaunchFailure::Launcher(
+                Err(ExecFailure::Ours(LaunchFailure::Launcher(
                     LauncherFailure::ChildSetup { .. }
                 )))
             ),

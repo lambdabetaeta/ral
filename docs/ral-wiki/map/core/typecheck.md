@@ -17,7 +17,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
   - `bind_rhs` picks a binding's `BindMode::{Run, Suspend, Capture}` once ([[design/capture|capture]]); `coerced` (`generate.rs`) writes a binder's coercion, capture or suspension; a `guard`'s acquisition, a producer, meets only capture.
 - `env.rs` — `TyEnv`: bound names to `(SchemeId, BindingOrigin)`; a member of a recursive group in checking keeps its definition.
 - `unify.rs`, `unify/` — the `Unifier`: CBPV, row, kind and grade unification; `generalize`, `instantiate`, `SchemeId`; failed equations return a boxed `UnifyError` and roll back ([[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]]).
-  - `unify/store.rs` — ranked union-find arenas per sort (`Rank`, `Slot`), the grade watch table and the undo trail; `transactional` and `probe`.
+  - `unify/store.rs` — ranked union-find arenas per sort (`Rank`, `ClassEntry`), the grade watch table and the undo trail; `transactional` and `probe`.
   - `unify/graph.rs` — the representation boundary: `embed_ty`, `import_scheme`, `snapshot_scheme`, `snapshot_site`, and `show_tys`/`show_comps` for diagnostics.
   - `MAX_UNIFY_DEPTH` is defined in `ty/graph.rs`; the unifier enforces it as `TypeTooDeep`.
 - `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: builtin declarations and their closed schemes; `Manifest::value` and `argv_builtin` find a declaration by its convention; `builtin_type_hint` shows their types.

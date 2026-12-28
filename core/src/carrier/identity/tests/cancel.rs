@@ -39,7 +39,7 @@ fn struck(
 }
 
 fn code(report: &Report) -> u8 {
-    let Report::Ran(Ran { ending, .. }) = report else {
+    let Report::Ran(RunResult { ending, .. }) = report else {
         panic!("the run reaches evaluation: {report:?}")
     };
     ending.code()

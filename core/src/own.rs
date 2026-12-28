@@ -316,10 +316,10 @@ fn root(path: &Path) -> Result<OwnDir, OwnError> {
 /// Entry operations are handle-relative and do not follow links. `Clone`
 /// shares the handle; display uses the stored path.
 #[derive(Clone)]
-pub struct OwnDir(Arc<Held>);
+pub struct OwnDir(Arc<OwnDirInner>);
 
 /// The handle of an [`OwnDir`] and the spelling it was reached by.
-struct Held {
+struct OwnDirInner {
     dir: Dir<Writing>,
     path: LexicalPath,
 }
@@ -341,7 +341,7 @@ impl Entry {
 
 impl OwnDir {
     fn new(dir: Dir<Writing>, path: LexicalPath) -> Self {
-        Self(Arc::new(Held { dir, path }))
+        Self(Arc::new(OwnDirInner { dir, path }))
     }
 
     /// Hold [`app_dir`] under the host's `kind` base. Follow links on the way

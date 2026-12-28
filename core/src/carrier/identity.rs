@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use super::{
     ClientEndpoint, ControlRoute, ControlSender, Disconnect, DispatchLoss, Host, ProbeError,
-    Transport, Unanswered, forbid_reentry,
+    Transport, WaitError, forbid_reentry,
 };
 use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
@@ -129,7 +129,7 @@ impl Transport for IdentityTransport {
         within: Option<&Scope>,
     ) -> Result<Report, DispatchLoss> {
         if let Some(cause) = self.disconnect_cause() {
-            return Err(DispatchLoss::NotSent(Unanswered::Disconnected(cause)));
+            return Err(DispatchLoss::NotSent(WaitError::Disconnected(cause)));
         }
         let scope = self.scopes.open(id, within);
         let (sender, events) = mpsc::channel();
@@ -157,7 +157,7 @@ impl Transport for IdentityTransport {
     fn probe(&self, probe: &Probe, _within: Option<&Scope>) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
         if let Some(cause) = self.disconnect_cause() {
-            return Err(ProbeError::Unanswered(Unanswered::Disconnected(cause)));
+            return Err(ProbeError::Unanswered(WaitError::Disconnected(cause)));
         }
         Ok(self.engine.lock_ignore_poison().probe(probe))
     }

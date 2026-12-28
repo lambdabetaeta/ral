@@ -205,7 +205,7 @@ impl<F: Filter> Walk<F> {
             .filter_map(Result::ok)
             .filter(|entry| entry.depth() > 0)
             .map(|entry| match entry.found {
-                Found::Seen(stat) if stat.kind == Kind::File => stat.len,
+                EntryStatus::Seen(stat) if stat.kind == Kind::File => stat.len,
                 _ => 0,
             })
             .sum()
@@ -222,12 +222,12 @@ pub struct WalkEntry {
     /// The names from the root down to the entry, its own last; none for
     /// the root.
     pub names: Vec<EntryName>,
-    pub found: Found,
+    pub found: EntryStatus,
 }
 
 /// What the walk found of an entry.
 #[derive(Debug)]
-pub enum Found {
+pub enum EntryStatus {
     /// Stated, and a directory in this state was entered.
     Seen(Stat),
     /// Listed, then unstatable: gone (`NotFound`) or unreadable; neither is
@@ -238,7 +238,7 @@ pub enum Found {
     Unentered { stat: Stat, why: Unentered },
 }
 
-impl Found {
+impl EntryStatus {
     /// Why the walk could not read the entry, if it could not: the entry was
     /// unseen, or a directory refused it entry.  A pruning is no failure.
     pub fn unread(&self) -> Option<&io::Error> {
@@ -275,15 +275,15 @@ impl WalkEntry {
 
     /// Whether the entry was seen, and a file.
     pub fn is_file(&self) -> bool {
-        matches!(&self.found, Found::Seen(stat) if stat.kind == Kind::File)
+        matches!(&self.found, EntryStatus::Seen(stat) if stat.kind == Kind::File)
     }
 
     /// Whether the entry is a directory, or a link the walk followed to one.
     pub fn is_dir(&self) -> bool {
         match &self.found {
-            Found::Seen(stat) => stat.kind == Kind::Dir,
-            Found::Unentered { .. } => true,
-            Found::Unseen(_) => false,
+            EntryStatus::Seen(stat) => stat.kind == Kind::Dir,
+            EntryStatus::Unentered { .. } => true,
+            EntryStatus::Unseen(_) => false,
         }
     }
 
@@ -406,9 +406,9 @@ impl<F: Filter> Entries<F> {
         })
     }
 
-    fn enter_root(&mut self, dir: Dir, state: F::State) -> Result<Found, Cancellation> {
+    fn enter_root(&mut self, dir: Dir, state: F::State) -> Result<EntryStatus, Cancellation> {
         let Ok(dir) = self.region.judge(dir) else {
-            return Ok(Found::Unseen(denied()));
+            return Ok(EntryStatus::Unseen(denied()));
         };
         let stat = dir.stat().clone();
         if !self.enters(&state, 0) {
@@ -420,7 +420,7 @@ impl<F: Filter> Entries<F> {
         }
         let shown = self.walk.root.clone();
         Ok(match self.enter(dir, shown, Vec::new(), state)? {
-            Ok(()) => Found::Seen(stat),
+            Ok(()) => EntryStatus::Seen(stat),
             Err(e) => refused(stat, e),
         })
     }
@@ -442,7 +442,7 @@ impl<F: Filter> Entries<F> {
 
     /// A root that could not be entered: a file, a link to nothing or round in
     /// a loop, or a directory the walk could not enter, with `why`.
-    fn shallow_root(&self, root: &LexicalPath, why: io::Error) -> Found {
+    fn shallow_root(&self, root: &LexicalPath, why: io::Error) -> EntryStatus {
         let followed = self.region.locate(root);
         // A followed walk that reaches nothing — an absent leaf, no directory on
         // the way, or a loop — is retried without following: the link is the entry.
@@ -489,7 +489,7 @@ impl<F: Filter> Entries<F> {
                 return Ok(Some(WalkEntry {
                     shown,
                     names,
-                    found: Found::Unseen(e),
+                    found: EntryStatus::Unseen(e),
                 }));
             }
         };
@@ -499,7 +499,7 @@ impl<F: Filter> Entries<F> {
             (false, Some(Err(e))) if !names_no_directory(&e) && !crate::path::is_loop(&e) => {
                 refused(object.stat, e)
             }
-            (false, _) => Found::Seen(object.stat),
+            (false, _) => EntryStatus::Seen(object.stat),
             (true, _) if !self.enters(&state, names.len()) => pruned(object.stat),
             (true, linked) => self.descend(&name, object, linked, (&shown, &names), state)?,
         };
@@ -533,7 +533,7 @@ impl<F: Filter> Entries<F> {
         linked: Option<io::Result<Dir<Reading>>>,
         (shown, names): (&LexicalPath, &[EntryName]),
         state: F::State,
-    ) -> Result<Found, Cancellation> {
+    ) -> Result<EntryStatus, Cancellation> {
         let beyond = |id: ObjectId| {
             let elsewhere = self.walk.same_file_system
                 && self.root_id.is_some_and(|root| !root.same_volume(id));
@@ -561,7 +561,7 @@ impl<F: Filter> Entries<F> {
         }
         Ok(
             match self.enter(dir, shown.clone(), names.to_vec(), state)? {
-                Ok(()) => Found::Seen(stat),
+                Ok(()) => EntryStatus::Seen(stat),
                 Err(e) => refused(stat, e),
             },
         )
@@ -788,24 +788,27 @@ fn denied() -> io::Error {
 }
 
 /// The root `located`, not entered; `dir` says what a directory is.
-fn stated(located: io::Result<Located<Reading>>, dir: impl FnOnce(Stat) -> Found) -> Found {
+fn stated(
+    located: io::Result<Located<Reading>>,
+    dir: impl FnOnce(Stat) -> EntryStatus,
+) -> EntryStatus {
     match located.map(|located| located.stat().cloned()) {
-        Ok(None) => Found::Unseen(io::ErrorKind::NotFound.into()),
+        Ok(None) => EntryStatus::Unseen(io::ErrorKind::NotFound.into()),
         Ok(Some(stat)) if stat.kind == Kind::Dir => dir(stat),
-        Ok(Some(stat)) => Found::Seen(stat),
-        Err(e) => Found::Unseen(e),
+        Ok(Some(stat)) => EntryStatus::Seen(stat),
+        Err(e) => EntryStatus::Unseen(e),
     }
 }
 
-fn refused(stat: Stat, e: io::Error) -> Found {
-    Found::Unentered {
+fn refused(stat: Stat, e: io::Error) -> EntryStatus {
+    EntryStatus::Unentered {
         stat,
         why: Unentered::Refused(e),
     }
 }
 
-fn pruned(stat: Stat) -> Found {
-    Found::Unentered {
+fn pruned(stat: Stat) -> EntryStatus {
+    EntryStatus::Unentered {
         stat,
         why: Unentered::Pruned,
     }

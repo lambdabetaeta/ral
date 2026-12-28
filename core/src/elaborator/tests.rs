@@ -495,7 +495,7 @@ fn a_spread_into_a_value_is_refused_at_its_text() {
 /// computation to act on.
 #[test]
 fn a_redirect_or_a_pipe_on_a_value_is_refused() {
-    use Idle::{Block, Data, Empty, Forced, Held, Piped};
+    use Idle::{Block, Data, Empty, Forced, Piped, Variable};
     for (src, at, meant, accepted) in [
         ("{ echo a } > k", "{ echo a } > k", Block, "!{ echo a } > k"),
         (
@@ -511,9 +511,9 @@ fn a_redirect_or_a_pipe_on_a_value_is_refused() {
             Block,
             "echo hi | !{ cat } > k",
         ),
-        ("$h > k", "$h > k", Held, "h > k"),
-        ("echo hi | $h", "$h", Held, "echo hi | h"),
-        ("echo hi | $r[f]", "$r[f]", Held, "echo hi | !$r[f]"),
+        ("$h > k", "$h > k", Variable, "h > k"),
+        ("echo hi | $h", "$h", Variable, "echo hi | h"),
+        ("echo hi | $r[f]", "$r[f]", Variable, "echo hi | !$r[f]"),
         (
             "[a: !{from-line}] < in",
             "[a: !{from-line}] < in",

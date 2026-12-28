@@ -5,7 +5,7 @@ use crate::process::cancel::ScopeNode;
 use crate::process::{Membership, Placement, TerminalPermit};
 
 /// Who owns the group a launch is about to land in.
-pub(crate) enum GroupOwner<'a> {
+pub(crate) enum TargetGroup<'a> {
     /// Its owner already chose what the stage's stdin reads.
     Stage(Membership),
     Session {
@@ -22,19 +22,19 @@ pub(crate) enum TerminalInput {
 }
 
 impl Placement {
-    pub(crate) fn command(owner: GroupOwner<'_>) -> Self {
+    pub(crate) fn command(owner: TargetGroup<'_>) -> Self {
         match owner {
-            GroupOwner::Stage(membership) => Self::Join(membership),
-            GroupOwner::Session {
+            TargetGroup::Stage(membership) => Self::Join(membership),
+            TargetGroup::Session {
                 permit: Some(permit),
                 ..
-            } => Self::Foreground(permit.lender().capture()),
-            GroupOwner::Session {
+            } => Self::Foreground(permit.loan_source().capture()),
+            TargetGroup::Session {
                 permit: None,
                 interactive: true,
                 home,
             } => Self::Inherit(KeyWatcher::sharing(home.clone())),
-            GroupOwner::Session {
+            TargetGroup::Session {
                 permit: None,
                 interactive: false,
                 ..

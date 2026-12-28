@@ -2,7 +2,7 @@
 
 //! A confined child cannot reach host peers over IP, local sockets or shared memory.
 
-use ral_core::authority::grant::value::{Grant, Side, Whole, listed};
+use ral_core::authority::grant::value::{AnyWord, Grant, Side, listed};
 use ral_core::test_helper::absolute;
 use ral_core::test_helper::confinement::{Output, admitted, denied, probe, run};
 use ral_core::test_helper::{layer, stack};
@@ -20,7 +20,7 @@ fn confined(root: &Path, offline: bool, args: &[&str], env: &[(&str, &str)]) -> 
             ..Side::default()
         },
         deny: Side {
-            net: offline.then(|| vec![Whole::Any]),
+            net: offline.then(|| vec![AnyWord::Any]),
             ..Side::default()
         },
     };

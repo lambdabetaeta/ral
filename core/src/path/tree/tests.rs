@@ -111,7 +111,7 @@ fn run_closed<F: Filter>(walk: Walk<F>, closed: &Path) -> Option<Vec<WalkEntry>>
     Some(entries)
 }
 
-fn found<'a>(entries: &'a [WalkEntry], name: &str) -> &'a Found {
+fn found<'a>(entries: &'a [WalkEntry], name: &str) -> &'a EntryStatus {
     let entry = entries
         .iter()
         .find(|entry| entry.key().as_deref() == Some(name));
@@ -150,7 +150,7 @@ fn a_dangling_root_link_is_the_only_entry_and_a_link() {
             assert_eq!(entries[0].shown, lexical(&at));
             assert!(matches!(
                 &entries[0].found,
-                Found::Seen(stat) if stat.kind == Kind::Symlink
+                EntryStatus::Seen(stat) if stat.kind == Kind::Symlink
             ));
         }
         #[cfg(unix)]
@@ -174,7 +174,7 @@ fn a_looping_root_link_is_an_entry_and_nothing_is_reached_through_it() {
         let entries = walk(&at);
         assert!(matches!(
             &entries[..],
-            [WalkEntry { found: Found::Seen(stat), .. }] if stat.kind == Kind::Symlink
+            [WalkEntry { found: EntryStatus::Seen(stat), .. }] if stat.kind == Kind::Symlink
         ));
         assert!(walk(&at.join("x"))[0].found.unread().is_some());
     }
@@ -190,7 +190,7 @@ fn a_root_link_through_a_file_is_an_entry_and_a_link() {
     let entries = run(Walk::all(&lexical(&at)), open());
     assert!(matches!(
         &entries[..],
-        [WalkEntry { found: Found::Seen(stat), .. }] if stat.kind == Kind::Symlink
+        [WalkEntry { found: EntryStatus::Seen(stat), .. }] if stat.kind == Kind::Symlink
     ));
 }
 
@@ -205,7 +205,9 @@ fn a_directory_the_region_refuses_is_not_entered() {
     let mut names = named(&entries);
     names.sort();
     assert_eq!(names, ["open", "open/a", "open/via"]);
-    assert!(matches!(found(&entries, "open/via"), Found::Seen(stat) if stat.kind == Kind::Symlink));
+    assert!(
+        matches!(found(&entries, "open/via"), EntryStatus::Seen(stat) if stat.kind == Kind::Symlink)
+    );
 }
 
 /// Links to a folder, a file, nothing and past a folder ral cannot enter, all
@@ -252,7 +254,7 @@ fn a_glob_tells_nothing_of_a_link_target_that_the_grant_withholds() {
             reading(&root, &[&secret]),
         );
         assert!(
-            matches!(&entries[..], [WalkEntry { found: Found::Unseen(e), .. }]
+            matches!(&entries[..], [WalkEntry { found: EntryStatus::Unseen(e), .. }]
                 if e.kind() == io::ErrorKind::PermissionDenied),
             "{name}: {entries:?}"
         );
@@ -291,7 +293,7 @@ fn following_links_stops_at_a_directory_already_on_the_way_down() {
     let entries = run(Walk::all(&lexical(&root)).follow_links(), open());
     assert!(matches!(
         found(&entries, "d/up"),
-        Found::Unentered {
+        EntryStatus::Unentered {
             why: Unentered::Pruned,
             ..
         }
@@ -315,7 +317,7 @@ fn staying_on_one_file_system_stops_at_a_mount() {
     let entries = run(walk, open());
     assert!(matches!(
         found(&entries, "dev"),
-        Found::Unentered {
+        EntryStatus::Unentered {
             why: Unentered::Pruned,
             ..
         }
@@ -329,10 +331,10 @@ fn the_depth_limit_prunes_what_it_does_not_enter() {
     lay(&root, &[("a/b/c.txt", "")]);
     let entries = run(Walk::all(&lexical(&root)).max_depth(Some(2)), open());
     assert_eq!(named(&entries), ["a", "a/b"]);
-    assert!(matches!(found(&entries, "a"), Found::Seen(_)));
+    assert!(matches!(found(&entries, "a"), EntryStatus::Seen(_)));
     assert!(matches!(
         found(&entries, "a/b"),
-        Found::Unentered {
+        EntryStatus::Unentered {
             why: Unentered::Pruned,
             ..
         }
@@ -582,7 +584,7 @@ fn what_the_walk_could_not_read_is_yielded_whatever_the_filter_yields() {
     assert_eq!(named(&entries), ["closed", "open/x"]);
     assert!(matches!(
         found(&entries, "closed"),
-        Found::Unentered { why: Unentered::Refused(e), .. }
+        EntryStatus::Unentered { why: Unentered::Refused(e), .. }
             if e.kind() == io::ErrorKind::PermissionDenied
     ));
 
@@ -596,7 +598,7 @@ fn what_the_walk_could_not_read_is_yielded_whatever_the_filter_yields() {
     let entry = entries.step(unseen).unwrap();
     assert!(matches!(
         entry.map(|entry| entry.found),
-        Some(Found::Unseen(e)) if e.kind() == io::ErrorKind::PermissionDenied
+        Some(EntryStatus::Unseen(e)) if e.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
@@ -619,7 +621,7 @@ fn a_root_the_walk_cannot_enter_is_unentered_with_the_walks_error() {
         assert_eq!(entries[0].depth(), 0);
         assert!(matches!(
             &entries[0].found,
-            Found::Unentered { stat: Stat { kind: Kind::Dir, .. }, why: Unentered::Refused(e) }
+            EntryStatus::Unentered { stat: Stat { kind: Kind::Dir, .. }, why: Unentered::Refused(e) }
                 if e.kind() == io::ErrorKind::PermissionDenied
         ));
     }
@@ -638,7 +640,7 @@ fn a_root_beneath_an_unenterable_directory_is_unseen() {
     assert_eq!(entries.len(), 1);
     assert!(matches!(
         &entries[0].found,
-        Found::Unseen(e) if e.kind() == io::ErrorKind::PermissionDenied
+        EntryStatus::Unseen(e) if e.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
@@ -722,7 +724,7 @@ fn a_dangling_link_is_an_entry_of_kind_symlink() {
     for walk in [all(), all().follow_links()] {
         let entries = run(walk, open());
         let found = found(&entries, "dangling");
-        assert!(matches!(found, Found::Seen(stat) if stat.kind == Kind::Symlink));
+        assert!(matches!(found, EntryStatus::Seen(stat) if stat.kind == Kind::Symlink));
     }
 }
 
@@ -737,7 +739,7 @@ fn a_link_the_walk_could_not_follow_is_reported() {
     let entries = run(Walk::all(&lexical(&root)).follow_links(), open());
     assert!(matches!(
         found(&entries, "long"),
-        Found::Unentered { stat, why: Unentered::Refused(_) } if stat.kind == Kind::Symlink
+        EntryStatus::Unentered { stat, why: Unentered::Refused(_) } if stat.kind == Kind::Symlink
     ));
 }
 
@@ -764,7 +766,7 @@ fn a_glob_examines_a_link_target_only_where_the_pattern_needs_it() {
         let found = found(&entries, key);
         assert_eq!(found.unread().is_none(), listed, "{pattern}");
         if listed {
-            assert!(matches!(found, Found::Seen(stat) if stat.kind == Kind::Symlink));
+            assert!(matches!(found, EntryStatus::Seen(stat) if stat.kind == Kind::Symlink));
         }
     }
 }

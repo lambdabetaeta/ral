@@ -2,7 +2,8 @@
 
 use crate::data::{FOValue, Finite, Payload};
 use crate::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerTarget, Expected, Found, ValueShape,
+    ActualValue, Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerTarget, Expected,
+    ValueShape,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU8;
@@ -23,7 +24,7 @@ pub trait Datum: Sized {
 fn expected(shape: ValueShape, v: &FOValue) -> DecodeFailure {
     DecodeFailure::new(DecodeCause::Shape {
         expected: Expected::Shape(shape),
-        found: Found::of(v),
+        found: ActualValue::of(v),
     })
 }
 
@@ -63,7 +64,7 @@ pub fn tagged<'a>(
     untag(v).ok_or_else(|| {
         DecodeFailure::new(DecodeCause::Shape {
             expected: Expected::Tags(tags.iter().map(|tag| tag.as_ref().into()).collect()),
-            found: Found::of(v),
+            found: ActualValue::of(v),
         })
     })
 }
@@ -84,7 +85,7 @@ pub fn bare(tag: &str, payload: Option<&FOValue>) -> Result<(), DecodeFailure> {
     payload.map_or(Ok(()), |found| {
         Err(DecodeFailure::new(DecodeCause::UnexpectedPayload {
             tag: tag.into(),
-            found: Found::of(found),
+            found: ActualValue::of(found),
         }))
     })
 }
@@ -144,7 +145,7 @@ pub fn exact_keys(v: &FOValue, keys: &[&str]) -> Result<(), DecodeFailure> {
     let FOValue::Map { entries } = v else {
         return Err(DecodeFailure::new(DecodeCause::Shape {
             expected: Expected::Record(keys.iter().map(|key| (*key).into()).collect()),
-            found: Found::of(v),
+            found: ActualValue::of(v),
         }));
     };
     let mut seen = std::collections::HashSet::new();
@@ -671,7 +672,7 @@ mod tests {
                 true.encode(),
                 DecodeCause::Shape {
                     expected: Expected::Tags(offered()),
-                    found: Found::Bool(true),
+                    found: ActualValue::Bool(true),
                 },
             ),
             (
@@ -685,7 +686,7 @@ mod tests {
                 tag("well-known", Some(true.encode())),
                 DecodeCause::UnexpectedPayload {
                     tag: "well-known".into(),
-                    found: Found::Bool(true),
+                    found: ActualValue::Bool(true),
                 },
             ),
         ] {
@@ -753,7 +754,7 @@ mod tests {
                 arm(vec![("z", "bad".to_owned().encode()), a()]),
                 DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
-                    found: Found::Text(TextPreview::new("bad")),
+                    found: ActualValue::Text(TextPreview::new("bad")),
                 })
                 .field("z")
                 .payload("arm"),
@@ -762,7 +763,7 @@ mod tests {
                 tag("arm", Some(42_i64.encode())),
                 in_arm(DecodeCause::Shape {
                     expected: Expected::Record(offered()),
-                    found: Found::Int(42),
+                    found: ActualValue::Int(42),
                 }),
             ),
             (tag("arm", None), missing("arm")),
@@ -778,7 +779,7 @@ mod tests {
                 true.encode(),
                 DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Tags(tags()),
-                    found: Found::Bool(true),
+                    found: ActualValue::Bool(true),
                 }),
             ),
         ] {

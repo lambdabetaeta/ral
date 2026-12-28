@@ -103,7 +103,7 @@ impl Shell {
 mod tests {
     use super::utf8;
     use crate::authority::grant::freeze::PathBase;
-    use crate::authority::grant::value::{Grant, Side, Whole, listed};
+    use crate::authority::grant::value::{AnyWord, Grant, Side, listed};
     use crate::path::Reading;
     use crate::shell::grant::SpawnGrant;
     use crate::shell::runtime::Shell;
@@ -165,7 +165,7 @@ mod tests {
         };
         let offline = Grant {
             deny: Side {
-                net: Some(vec![Whole::Any]),
+                net: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()

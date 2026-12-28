@@ -657,16 +657,16 @@ fn a_confined_program_that_is_lent_nothing_holds_no_terminal() {
 #[test]
 fn a_lost_reader_outranks_a_refused_write() {
     let refused = || {
-        Err(Lost::Sink(
+        Err(DrainFailure::Sink(
             StandardStream::Stdout,
             io::ErrorKind::StorageFull.into(),
         ))
     };
     for (first, next) in [
-        (refused(), Err(Lost::Reader)),
-        (Err(Lost::Reader), refused()),
+        (refused(), Err(DrainFailure::Reader)),
+        (Err(DrainFailure::Reader), refused()),
     ] {
         let both = combine_delivery(Ok(first), Ok(next)).unwrap();
-        assert!(matches!(both, Err(Lost::Reader)), "{both:?}");
+        assert!(matches!(both, Err(DrainFailure::Reader)), "{both:?}");
     }
 }

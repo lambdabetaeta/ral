@@ -541,7 +541,7 @@ mod lookup {
         let expected = crate::fact::InvalidFailure::new(
             "tool".into(),
             crate::fact::InvalidCause::Argv {
-                found: crate::fact::Found::List,
+                found: crate::fact::ActualValue::List,
                 refused: RefusedArg::List,
             },
         );
@@ -736,7 +736,7 @@ mod foreground {
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &mooring.home)
                     .expect("permit");
-                let placement = Placement::Foreground(permit.lender().capture());
+                let placement = Placement::Foreground(permit.loan_source().capture());
                 let io = Connection::new(
                     shell.io.stdin.offered(placement.input()),
                     &shell.io.stdout,
@@ -925,14 +925,14 @@ mod process {
     #[cfg(unix)]
     mod exec_error_tests {
         use super::{Origin, Program};
-        use crate::authority::sandbox::Image;
+        use crate::authority::sandbox::ProgramImage;
         use crate::fact::{Failure, Reason, Unrunnable};
         use std::io::Error;
 
         const INTERPRETER: &str = "/opt/x/bin/python3";
 
         /// `run`, whose `#!` named [`INTERPRETER`] when `image` was built.
-        fn run(origin: Origin, image: Image) -> Program {
+        fn run(origin: Origin, image: ProgramImage) -> Program {
             Program {
                 shown: "run".into(),
                 origin,
@@ -953,11 +953,11 @@ mod process {
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("run");
             std::fs::write(&script, "").unwrap();
-            let present = || Image::File {
+            let present = || ProgramImage::File {
                 real: crate::test_helper::real(&script),
                 arg0: script.clone(),
             };
-            let gone = Image::File {
+            let gone = ProgramImage::File {
                 real: crate::test_helper::trace(dir.path().join("gone"))
                     .real()
                     .clone(),
@@ -971,7 +971,10 @@ mod process {
                     missing_interpreter(&crate::path::shown(&script)),
                 ),
                 (run(Origin::Path, gone), not_found()),
-                (run(Origin::Path, Image::Tool("ls".into())), not_found()),
+                (
+                    run(Origin::Path, ProgramImage::Tool("ls".into())),
+                    not_found(),
+                ),
             ] {
                 let absent = Error::from_raw_os_error(libc::ENOENT);
                 assert_eq!(program.exec_error(&absent, || None).reason, expected);
@@ -985,7 +988,7 @@ mod process {
             let dir = tempfile::tempdir().unwrap();
             let program = run(
                 Origin::Path,
-                Image::File {
+                ProgramImage::File {
                     real: crate::test_helper::real(dir.path()),
                     arg0: "run".into(),
                 },

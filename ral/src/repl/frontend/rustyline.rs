@@ -24,7 +24,7 @@ use super::super::complete::{RalHelper, painted};
 use super::super::cursor::{erase_drawn, partial_line_marker};
 use super::super::host::ReplHost;
 use super::super::prompt::PromptText;
-use super::{Frontend, Read, entered, failed};
+use super::{Frontend, ReadOutcome, entered, failed};
 use crate::protocol::EDITOR_HOOK;
 use keys::{Key, Pressed};
 
@@ -106,7 +106,7 @@ impl RustylineFrontend {
     }
 
     /// Edit `line`, then act on the key that ended the read, if one did.
-    fn edit(&mut self, prompt: &PromptText, line: &Line) -> Read {
+    fn edit(&mut self, prompt: &PromptText, line: &Line) -> ReadOutcome {
         if let Some(helper) = self.rl.helper_mut() {
             helper.forget();
         }
@@ -125,7 +125,7 @@ impl RustylineFrontend {
             let pressed = self.pressed.lock_ignore_poison().take();
             let text = match read {
                 Ok(text) => text,
-                Err(ReadlineError::Eof) => return Read::End(0),
+                Err(ReadlineError::Eof) => return ReadOutcome::End(0),
                 // A signal that cuts a second key short comes as a `Signal`.
                 Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => {
                     drop_runs(&mut self.queue);
@@ -163,7 +163,7 @@ impl RustylineFrontend {
             for next in next.into_iter().rev() {
                 self.queue.push_front(next);
             }
-            Read::Again
+            ReadOutcome::Again
         })
     }
 }
@@ -226,7 +226,7 @@ fn edit_outside(t: &dyn Transport, host: &ReplHost, line: Line) -> Line {
 }
 
 impl Frontend for RustylineFrontend {
-    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read {
+    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> ReadOutcome {
         if interrupted {
             drop_runs(&mut self.queue);
         }
@@ -236,7 +236,7 @@ impl Frontend for RustylineFrontend {
             Some(Next::Run(line)) => {
                 // Echo the command before running it.
                 outln!("{}{}", prompt.shown(), painted(&line, []));
-                Read::Line(line)
+                ReadOutcome::Line(line)
             }
             next => {
                 // Print queued text above the new edit line.
@@ -248,7 +248,7 @@ impl Frontend for RustylineFrontend {
                 self.edit(prompt, &line)
             }
         };
-        if let Read::Line(line) = &read {
+        if let ReadOutcome::Line(line) = &read {
             let _ = self.rl.add_history_entry(line.trim());
         }
         read

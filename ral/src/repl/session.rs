@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use super::exec::{Step, step};
-use super::frontend::{Frontend, Read};
+use super::frontend::{Frontend, ReadOutcome};
 use super::host::{ReplHost, hook_run, teardown_notice};
 use super::prompt::{render as render_prompt, write_terminal_title};
 use crate::engine::ENGINE_DEFINITIONS;
@@ -167,7 +167,7 @@ impl Session {
             return ControlFlow::Break(code);
         }
         match read {
-            Read::Line(input) => {
+            ReadOutcome::Line(input) => {
                 let trimmed = input.trim();
                 if trimmed.is_empty() {
                     return ControlFlow::Continue(());
@@ -178,8 +178,8 @@ impl Session {
                 }
                 self.eval(trimmed)
             }
-            Read::Again => ControlFlow::Continue(()),
-            Read::End(code) => ControlFlow::Break(code),
+            ReadOutcome::Again => ControlFlow::Continue(()),
+            ReadOutcome::End(code) => ControlFlow::Break(code),
         }
     }
 

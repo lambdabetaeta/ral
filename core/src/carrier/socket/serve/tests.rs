@@ -10,7 +10,7 @@ use crate::path::EnginePath;
 use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::channel::Liveness;
-use crate::protocol::{Control, Ending, PROTOCOL_VERSION, Ran};
+use crate::protocol::{Control, Ending, PROTOCOL_VERSION, RunResult};
 use crate::source::SourceOrigin;
 use crate::test_helper::{SLEEP, eventually};
 
@@ -263,7 +263,7 @@ impl Front {
 fn is_two(report: &Report) -> bool {
     matches!(
         report,
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Ok(FOValue::Int { value: 2 }),
             ..
         })
@@ -511,7 +511,7 @@ fn both_carriers_surface_before_they_ask_and_report_the_answer_or_refusal() {
             message: "refused".into(),
             advice: vec!["host advice".into()],
         });
-        let Report::Ran(Ran {
+        let Report::Ran(RunResult {
             ending: Ending::Err(fact),
             rendered,
             ..
@@ -597,7 +597,7 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
             ("spawn { return $[1] }", "this run may start no worker"),
             ("watch 'x' { return $[1] }", "this run may start no worker"),
         ] {
-            let Report::Ran(Ran {
+            let Report::Ran(RunResult {
                 ending: Ending::Err(fact),
                 rendered,
                 ..
@@ -619,7 +619,7 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
         unread(false, "return $theirs", "undefined variable");
         assert!(!made());
 
-        let Report::Ran(Ran { ending, .. }) = run(true, "panic-now") else {
+        let Report::Ran(RunResult { ending, .. }) = run(true, "panic-now") else {
             panic!("a panic is a run's ending");
         };
         assert_eq!(ending, Ending::Panic("boom".into()));
@@ -746,7 +746,7 @@ fn a_dispatch_under_a_cancelled_scope_is_struck_first_and_runs_no_effect() {
             let within = SessionScope::default().child();
             within.cancel(cause);
             let source = format!("touch {}", effect.display());
-            let Report::Ran(Ran { ending, .. }) = dispatch(transport, &source, Some(&within))
+            let Report::Ran(RunResult { ending, .. }) = dispatch(transport, &source, Some(&within))
             else {
                 panic!("a struck run still reports its ending");
             };

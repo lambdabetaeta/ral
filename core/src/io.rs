@@ -42,7 +42,7 @@ pub fn failure(error: &io::Error) -> IoCause {
     }
     if error
         .get_ref()
-        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<crate::sync::Torn>)
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<crate::sync::PoisonedLock>)
     {
         return IoCause::new(IoLeaf::Torn);
     }
@@ -150,7 +150,7 @@ mod failure_tests {
     #[test]
     fn a_torn_state_is_its_own_leaf() {
         assert_eq!(
-            failure(&io::Error::from(crate::sync::Torn)),
+            failure(&io::Error::from(crate::sync::PoisonedLock)),
             IoCause::new(IoLeaf::Torn)
         );
     }

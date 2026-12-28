@@ -9,7 +9,7 @@ The guard's verdict is then a value the launcher must hold, not a check it may f
 ## Where
 
 - `Admitted { program }` has a private field, constructed only in `GrantStack::admit`; `into_program` is `pub(in crate::authority)` (`core/src/authority/policy/exec.rs`).
-- `Confinement::of` takes `&Admitted` and `Image::from` consumes one (`core/src/authority/sandbox/launch.rs`); `SandboxProjection::of` takes the admission (`core/src/authority/sandbox/projection.rs`).
+- `Confinement::of` takes `&Admitted` and `ProgramImage::from` consumes one (`core/src/authority/sandbox/launch.rs`); `SandboxProjection::of` takes the admission (`core/src/authority/sandbox/projection.rs`).
 - Structural: the private field is the enforcement; no test pins it.
 
 ## See also

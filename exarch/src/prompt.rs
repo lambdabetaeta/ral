@@ -478,7 +478,7 @@ fn skills_section(skills: &[String]) -> String {
 mod tests {
     use super::*;
     use ral_core::authority::grant::freeze::PathBase;
-    use ral_core::authority::grant::value::{Grant, Side, Target, Whole, listed};
+    use ral_core::authority::grant::value::{AnyWord, Grant, Side, Target, listed};
     use ral_core::authority::policy::EditorVerb;
     use ral_core::data::datum::Datum as _;
 
@@ -499,8 +499,8 @@ mod tests {
             deny: Side {
                 read: listed([work("/.env")]),
                 run: listed([Target::Name("bash".into())]),
-                net: Some(vec![Whole::Any]),
-                gpu: Some(vec![Whole::Any]),
+                net: Some(vec![AnyWord::Any]),
+                gpu: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
         };

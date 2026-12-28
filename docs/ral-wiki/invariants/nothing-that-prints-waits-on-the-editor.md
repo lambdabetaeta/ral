@@ -10,8 +10,8 @@
 
 ## Where
 
-- `Above::print` and `Above::reading` (`ral/src/repl/above.rs`): every text printed during a read goes through them. One thread alone calls rustyline's printer. `RalHelper::complete` (`ral/src/repl/complete.rs`) gives rustyline one text at most, so it never asks, lists or pages.
-- Pinned by `the_reading_thread_is_never_held` and `a_full_queue_holds_every_worker_and_frees_it` (`above.rs`), and by `a_tab_holds_up_neither_a_worker_nor_ctrl_c` and `a_printing_buffer_change_hook_loses_no_key` (`ral/tests/integration/cli/prompt/above.rs`).
+- `AbovePromptPrinter::print` and `AbovePromptPrinter::reading` (`ral/src/repl/above_prompt.rs`): every text printed during a read goes through them. One thread alone calls rustyline's printer. `RalHelper::complete` (`ral/src/repl/complete.rs`) gives rustyline one text at most, so it never asks, lists or pages.
+- Pinned by `the_reading_thread_is_never_held` and `a_full_queue_holds_every_worker_and_frees_it` (`above_prompt.rs`), and by `a_tab_holds_up_neither_a_worker_nor_ctrl_c` and `a_printing_buffer_change_hook_loses_no_key` (`ral/tests/integration/cli/prompt/above.rs`).
 
 ## See also
 

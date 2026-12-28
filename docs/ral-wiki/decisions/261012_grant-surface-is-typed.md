@@ -85,6 +85,6 @@ grant [
 - `core/src/authority/grant/value.rs`: `Grant`, `Side` and `Item`, the typed grant value, with its `Datum`; `Grant::filled`.
 - `core/src/authority/grant/resolve.rs`: `Grant::resolve`, the one freeze.
 - `core/src/shell/grant/decode.rs`: `read_grant`, `decode_capability_map`; `Shell::resolve_grant` in `core/src/shell/grant.rs`.
-- `core/src/authority/policy/lattice.rs`: `Powers`, `EditorVerb`, `ShellVerb`.
+- `core/src/authority/policy/lattice.rs`: `Privileges`, `EditorVerb`, `ShellVerb`.
 - `core/src/typecheck/table/grant.rs`: the checker's `GRANT` table, its vocabularies minted from the Rust types the decoder reads.
 - SPEC §12.1 to §12.6; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].

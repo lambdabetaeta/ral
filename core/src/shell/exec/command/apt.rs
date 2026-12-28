@@ -4,7 +4,7 @@
 use super::{Command, Origin, Prepared, Program, lookup_path};
 use crate::authority::guard::Denial;
 use crate::authority::policy::Admitted;
-use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
+use crate::authority::sandbox::{Confinement, ProgramImage, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{CountRule, Failure, InvalidCause, InvalidFailure, Reason};
 use crate::io::Source;
@@ -23,14 +23,14 @@ const UP_TO_DATE: &[u8] =
 
 /// What the words after `apt` ask for.
 #[derive(Debug, PartialEq, Eq)]
-enum Asked<'a> {
+enum AptRequest<'a> {
     /// Package names, at least one, each by [`is_package_name`].
     Install(Vec<&'a str>),
     Update,
     Program,
 }
 
-fn parse<'a>(words: &[&'a str]) -> Result<Asked<'a>, InvalidCause> {
+fn parse<'a>(words: &[&'a str]) -> Result<AptRequest<'a>, InvalidCause> {
     let mut rest = words.iter().copied().filter(|word| !TAKEN.contains(word));
     match rest.next() {
         Some("install") => {
@@ -41,17 +41,17 @@ fn parse<'a>(words: &[&'a str]) -> Result<Asked<'a>, InvalidCause> {
                     expected: CountRule::AtLeast(1u64.into()),
                     got: 0u64.into(),
                 }),
-                None => Ok(Asked::Install(names)),
+                None => Ok(AptRequest::Install(names)),
             }
         }
-        Some("update") if rest.next().is_none() => Ok(Asked::Update),
+        Some("update") if rest.next().is_none() => Ok(AptRequest::Update),
         Some(option)
             if option.starts_with('-')
                 && rest.find(|word| !word.starts_with('-')) == Some("install") =>
         {
             Err(InvalidCause::PackageName(option.to_owned()))
         }
-        _ => Ok(Asked::Program),
+        _ => Ok(AptRequest::Program),
     }
 }
 
@@ -80,12 +80,12 @@ pub(in crate::shell) fn apt(
         Error::new(failure)
     };
     match parse(&words).map_err(refused)? {
-        Asked::Program => shell.run_external(name, args, mooring),
-        Asked::Update => {
+        AptRequest::Program => shell.run_external(name, args, mooring),
+        AptRequest::Update => {
             shell.write_stdout(UP_TO_DATE)?;
             Ok(Value::UNIT)
         }
-        Asked::Install(packages) => install(name, args, &packages, mooring, shell),
+        AptRequest::Install(packages) => install(name, args, &packages, mooring, shell),
     }
 }
 
@@ -171,7 +171,7 @@ fn as_root(
     shell: &Shell,
 ) -> Settled<Value> {
     let jail = jail::guest().expect("`apt` is a builtin in a guest alone");
-    let image = Image::from(program);
+    let image = ProgramImage::from(program);
     let mut launch = image.launch(args)?;
     launch
         .seclude(environment())

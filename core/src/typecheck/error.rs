@@ -46,7 +46,7 @@ pub struct Callee(pub(super) Option<Name>);
 
 /// The parameter that an argument fills.
 #[derive(Debug, Clone)]
-pub struct Slot {
+pub struct ParamSlot {
     pub(super) callee: Callee,
     pub(super) param: Option<Name>,
     /// Its number in the call, from 1, where the call has several.
@@ -56,7 +56,7 @@ pub struct Slot {
 /// An argument that its parameter refuses.
 #[derive(Debug, Clone)]
 pub struct Argument {
-    pub(super) slot: Slot,
+    pub(super) slot: ParamSlot,
     /// The variable that it is, when it is one.
     pub(super) name: Option<Name>,
     /// The whole types of the parameter and of the argument, which the clash
@@ -109,7 +109,7 @@ pub enum Reason {
     Argument(Box<Argument>),
     /// A block argument against the parameter type; `params` belong to the block.
     Block {
-        slot: Slot,
+        slot: ParamSlot,
         params: Vec<Option<Name>>,
     },
     /// The argument to `fail` or `raise` against the expected record.

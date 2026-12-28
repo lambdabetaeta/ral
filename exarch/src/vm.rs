@@ -29,7 +29,9 @@ use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnDir;
-use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, to_text, walk_dir, whereabouts};
+use ral_core::path::{
+    RealPath, RemotePath, XdgKind, shown, spelled, to_text, walk_dir, whereabouts,
+};
 use ral_core::process::Scope;
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::protocol::EngineSpec;
@@ -569,7 +571,7 @@ pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
 
 fn root_session(ceiling: Grant) -> FreshSession {
     LaunchEngine::far_session(
-        FarPath::from_static(guest_abi::layout::WORK),
+        RemotePath::from_static(guest_abi::layout::WORK),
         root_env(),
         ceiling,
     )

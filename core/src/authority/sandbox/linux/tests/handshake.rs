@@ -17,7 +17,7 @@ fn confined_sh(
     let mut launch = wrapped(
         env,
         policy,
-        &Image::of(&sh()),
+        &ProgramImage::of(&sh()),
         &["-c".into(), script.into()],
         None,
         ownership,

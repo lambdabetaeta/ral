@@ -1,5 +1,5 @@
 use super::*;
-use crate::authority::grant::value::{Grant, Side, Target, Whole, listed};
+use crate::authority::grant::value::{AnyWord, Grant, Side, Target, listed};
 use crate::compile::{CompileError, compile_and_typecheck, no_modules};
 use crate::fact::{Check, Observed, Resource};
 use crate::host::test_support::with_vars_cleared;
@@ -41,9 +41,9 @@ fn package_names_are_debians() {
 
 #[test]
 fn only_install_and_a_bare_update_are_the_engines() {
-    let install = Asked::Install(vec!["tree", "jq"]);
+    let install = AptRequest::Install(vec!["tree", "jq"]);
     assert_eq!(parse(&["-y", "install", "tree", "-qq", "jq"]), Ok(install));
-    assert_eq!(parse(&["-q", "update", "-y"]), Ok(Asked::Update));
+    assert_eq!(parse(&["-q", "update", "-y"]), Ok(AptRequest::Update));
     for words in [
         &[][..],
         &["-y"],
@@ -51,7 +51,7 @@ fn only_install_and_a_bare_update_are_the_engines() {
         &["update", "tree"],
         &["-o", "A=B", "search", "install"],
     ] {
-        assert_eq!(parse(words), Ok(Asked::Program), "{words:?}");
+        assert_eq!(parse(words), Ok(AptRequest::Program), "{words:?}");
     }
     for (words, option) in [
         (&["--yes", "install", "tree"][..], "--yes"),
@@ -168,7 +168,7 @@ fn an_offline_grant_refuses_and_records_it() {
     let mut shell = core_shell();
     let offline = Grant {
         deny: Side {
-            net: Some(vec![Whole::Any]),
+            net: Some(vec![AnyWord::Any]),
             ..Side::default()
         },
         ..Grant::default()
@@ -278,7 +278,7 @@ fn the_environment_is_closed() {
             std::env::set_var("HOME", "/tmp/home");
             std::env::set_var("https_proxy", "http://proxy:1");
         }
-        let image = Image::File {
+        let image = ProgramImage::File {
             real: crate::test_helper::real("/usr/bin/env"),
             arg0: "/usr/bin/env".into(),
         };

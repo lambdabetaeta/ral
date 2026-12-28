@@ -5,7 +5,7 @@ use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, EngineLost};
 use crate::record::{AgentState, Forensic, Transient};
 use crate::shell_eval;
-use ral_core::carrier::{DispatchLoss, Unanswered};
+use ral_core::carrier::{DispatchLoss, WaitError};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
@@ -66,8 +66,8 @@ impl Agent {
                 // The worker probe is legal only at a run boundary, i.e. now.
                 let (workers, lost) = match engine.read(Some(exchange), |t| t.workers()) {
                     Ok(workers) => (workers, None),
-                    Err(Unanswered::GivenUp(_)) => (Vec::new(), None),
-                    Err(Unanswered::Disconnected(cause)) => (Vec::new(), Some(cause)),
+                    Err(WaitError::GivenUp(_)) => (Vec::new(), None),
+                    Err(WaitError::Disconnected(cause)) => (Vec::new(), Some(cause)),
                 };
                 let result = shell_eval::report::tool_result(
                     ran,
@@ -100,20 +100,20 @@ impl Agent {
             }
             Err(DispatchLoss::NotSent(why)) => {
                 let notice = match why {
-                    Unanswered::Disconnected(cause) => EngineLost::replaced_before_run(
+                    WaitError::Disconnected(cause) => EngineLost::replaced_before_run(
                         &cause,
                         self.replace_engine(&cause, exchange),
                     ),
-                    Unanswered::GivenUp(long) => EngineLost::stopped_before_run(long),
+                    WaitError::GivenUp(long) => EngineLost::stopped_before_run(long),
                 };
                 (notice, true)
             }
             Err(DispatchLoss::InFlight(why)) => {
                 let notice = match why {
-                    Unanswered::Disconnected(cause) => {
+                    WaitError::Disconnected(cause) => {
                         EngineLost::replaced_mid_run(&cause, self.replace_engine(&cause, exchange))
                     }
-                    Unanswered::GivenUp(long) => EngineLost::stopped_mid_run(long),
+                    WaitError::GivenUp(long) => EngineLost::stopped_mid_run(long),
                 };
                 let text = match audit {
                     Some(audit) => format!("{notice}\n{audit}"),

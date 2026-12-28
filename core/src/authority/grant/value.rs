@@ -53,7 +53,7 @@ pub(crate) fn said<T: PartialEq>(list: Vec<T>, silence: &[T]) -> Option<Vec<T>> 
 
 /// The one word of a subject that has no parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
-pub enum Whole {
+pub enum AnyWord {
     Any,
 }
 
@@ -68,9 +68,9 @@ pub struct Side {
     #[datum(optional)]
     pub run: Option<Vec<Item<Target>>>,
     #[datum(optional)]
-    pub net: Option<Vec<Whole>>,
+    pub net: Option<Vec<AnyWord>>,
     #[datum(optional)]
-    pub gpu: Option<Vec<Whole>>,
+    pub gpu: Option<Vec<AnyWord>>,
     #[datum(optional)]
     pub editor: Option<Vec<Item<EditorVerb>>>,
     #[datum(optional)]
@@ -98,8 +98,8 @@ impl Grant {
             allow.write.get_or_insert_with(any);
         }
         allow.run.get_or_insert_with(any);
-        allow.net.get_or_insert_with(|| vec![Whole::Any]);
-        allow.gpu.get_or_insert_with(|| vec![Whole::Any]);
+        allow.net.get_or_insert_with(|| vec![AnyWord::Any]);
+        allow.gpu.get_or_insert_with(|| vec![AnyWord::Any]);
         allow.editor.get_or_insert_with(any);
         allow.shell.get_or_insert_with(any);
         grant
@@ -209,14 +209,14 @@ fn decode_dir(v: &FOValue) -> Result<Target, DecodeFailure> {
 impl<T: Datum> Datum for Item<T> {
     fn encode(self) -> FOValue {
         match self {
-            Self::Any => Whole::Any.encode(),
+            Self::Any => AnyWord::Any.encode(),
             Self::One(one) => one.encode(),
         }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         match untag(v) {
-            Some(("any", _)) => Whole::decode(v).map(|Whole::Any| Self::Any),
+            Some(("any", _)) => AnyWord::decode(v).map(|AnyWord::Any| Self::Any),
             _ => T::decode(v).map(Self::One).map_err(|why| why.or_tag("any")),
         }
     }
@@ -355,8 +355,8 @@ mod tests {
         })
     }
 
-    fn whole(rng: &mut fastrand::Rng) -> Option<Vec<Whole>> {
-        [None, Some(vec![]), Some(vec![Whole::Any])][rng.usize(..3)].clone()
+    fn whole(rng: &mut fastrand::Rng) -> Option<Vec<AnyWord>> {
+        [None, Some(vec![]), Some(vec![AnyWord::Any])][rng.usize(..3)].clone()
     }
 
     #[cfg(windows)]

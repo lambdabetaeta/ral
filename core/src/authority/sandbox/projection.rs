@@ -555,7 +555,7 @@ mod rendered_tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::ExecProjection;
-    use crate::authority::grant::value::{Grant, Item, Side, Target, Whole, listed};
+    use crate::authority::grant::value::{AnyWord, Grant, Item, Side, Target, listed};
     use crate::authority::policy::Baseline;
     #[cfg(target_os = "linux")]
     use crate::path::GrantSpelling;
@@ -635,7 +635,7 @@ mod tests {
         let named = running(&[Target::Dir(absolute("/usr"))]);
         let narrowing = layer(Grant {
             deny: Side {
-                net: Some(vec![Whole::Any]),
+                net: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()
@@ -740,7 +740,7 @@ mod tests {
     fn a_withheld_gpu_alone_engages_the_sandbox() {
         let withheld = Grant {
             deny: Side {
-                gpu: Some(vec![Whole::Any]),
+                gpu: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()
@@ -832,7 +832,7 @@ mod windows_tests {
     fn a_withheld_gpu_engages_nothing_on_windows() {
         let layer = crate::test_helper::layer(crate::authority::grant::value::Grant {
             deny: crate::authority::grant::value::Side {
-                gpu: Some(vec![crate::authority::grant::value::Whole::Any]),
+                gpu: Some(vec![crate::authority::grant::value::AnyWord::Any]),
                 ..Default::default()
             },
             ..Default::default()

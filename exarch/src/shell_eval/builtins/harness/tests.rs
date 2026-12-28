@@ -312,7 +312,9 @@ mod typed_boundaries {
     use super::super::*;
     use ral_core::data::datum::tag;
     use ral_core::data::{NotData, Opaque};
-    use ral_core::fact::{DecodeCause, Found, InvalidCause, Projection, StateFailure, ValueShape};
+    use ral_core::fact::{
+        ActualValue, DecodeCause, InvalidCause, Projection, StateFailure, ValueShape,
+    };
     use ral_core::process::CancelCause;
     use ral_core::protocol::Run;
     use ral_core::shell::run::RunRequest;
@@ -397,7 +399,7 @@ mod typed_boundaries {
         let word = Value::variant("remove", Some(Value::int(7)));
         let cause = DecodeFailure::new(DecodeCause::Shape {
             expected: ral_core::fact::Expected::Shape(ValueShape::String),
-            found: Found::Int(7),
+            found: ActualValue::Int(7),
         })
         .payload("remove");
         let error = error(builtin_family::<Schedules>(
@@ -503,7 +505,7 @@ mod typed_boundaries {
             *cause.cause,
             DecodeCause::Shape {
                 expected: ral_core::fact::Expected::Shape(ValueShape::String),
-                found: Found::Int(3)
+                found: ActualValue::Int(3)
             }
         );
     }
@@ -580,7 +582,7 @@ mod typed_boundaries {
         .payload("start");
         let non_map_restrict = DecodeFailure::new(DecodeCause::Shape {
             expected: Expected::Record(vec!["allow".into()]),
-            found: Found::Int(7),
+            found: ActualValue::Int(7),
         })
         .payload("restrict")
         .field("grant")
@@ -606,7 +608,7 @@ mod typed_boundaries {
                 ProtocolData::Request,
                 DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::List),
-                    found: Found::Unit,
+                    found: ActualValue::Unit,
                 })
                 .payload("restrict")
                 .field("grant")

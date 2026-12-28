@@ -19,7 +19,7 @@ use crate::record::{
     Transient, Unavailable,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
-use ral_core::carrier::Unanswered;
+use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use std::time::Instant;
 
@@ -298,8 +298,8 @@ impl Agent {
     fn is_workless(&self) -> bool {
         match self.live_engine().map(Engine::workers_at_once) {
             Some(Ok(workers)) => !workers.iter().any(|w| w.state.live()),
-            Some(Err(Unanswered::GivenUp(_))) => false,
-            Some(Err(Unanswered::Disconnected(_))) | None => true,
+            Some(Err(WaitError::GivenUp(_))) => false,
+            Some(Err(WaitError::Disconnected(_))) | None => true,
         }
     }
 

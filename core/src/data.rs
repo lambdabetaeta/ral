@@ -54,14 +54,14 @@ pub enum FOValue {
 
 /// A node's children. Dropping them is a loop, whatever their depth.
 #[derive(Debug, Default)]
-pub struct Held<C: Children>(C);
+pub struct NodeChildren<C: Children>(C);
 
 /// A list's elements.
-pub type Items = Held<Vec<FOValue>>;
+pub type Items = NodeChildren<Vec<FOValue>>;
 /// A map's entries, in order, a key possibly repeated.
-pub type Entries = Held<Vec<(std::string::String, FOValue)>>;
+pub type Entries = NodeChildren<Vec<(std::string::String, FOValue)>>;
 /// A variant's payload.
-pub type Payload = Held<Box<FOValue>>;
+pub type Payload = NodeChildren<Box<FOValue>>;
 
 /// What holds the children of a node.
 pub trait Children: DerefMut + Default {
@@ -98,7 +98,7 @@ fn shed(value: &mut FOValue, pending: &mut Vec<FOValue>) {
     }
 }
 
-impl<C: Children> Drop for Held<C> {
+impl<C: Children> Drop for NodeChildren<C> {
     fn drop(&mut self) {
         let mut pending = Vec::new();
         for child in self.0.each() {
@@ -110,27 +110,27 @@ impl<C: Children> Drop for Held<C> {
     }
 }
 
-impl<C: Children> Held<C> {
+impl<C: Children> NodeChildren<C> {
     #[must_use]
     pub fn into_inner(mut self) -> C {
         std::mem::take(&mut self.0)
     }
 }
 
-impl<C: Children> Deref for Held<C> {
+impl<C: Children> Deref for NodeChildren<C> {
     type Target = C::Target;
     fn deref(&self) -> &C::Target {
         &self.0
     }
 }
 
-impl<C: Children> DerefMut for Held<C> {
+impl<C: Children> DerefMut for NodeChildren<C> {
     fn deref_mut(&mut self) -> &mut C::Target {
         &mut self.0
     }
 }
 
-impl<C: Children> From<C> for Held<C> {
+impl<C: Children> From<C> for NodeChildren<C> {
     fn from(children: C) -> Self {
         Self(children)
     }
@@ -142,13 +142,13 @@ impl From<FOValue> for Payload {
     }
 }
 
-impl<T, C: Children + FromIterator<T>> FromIterator<T> for Held<C> {
+impl<T, C: Children + FromIterator<T>> FromIterator<T> for NodeChildren<C> {
     fn from_iter<I: IntoIterator<Item = T>>(children: I) -> Self {
         Self(children.into_iter().collect())
     }
 }
 
-impl<C: Children + IntoIterator> IntoIterator for Held<C> {
+impl<C: Children + IntoIterator> IntoIterator for NodeChildren<C> {
     type Item = C::Item;
     type IntoIter = C::IntoIter;
     fn into_iter(self) -> C::IntoIter {

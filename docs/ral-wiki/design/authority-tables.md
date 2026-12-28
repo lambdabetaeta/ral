@@ -54,7 +54,7 @@ Laws 4, 7, 8 and 10 are why roles-as-types, writing reads, verb union and lookin
 ## Why FOUR, and the powers without places
 
 - **FOUR is kept** although no composition followed by `↓` tells Both from Deny, because PBel's other operators do (`¬⊤ = ⊤` but `¬f = t`), and adding one must not change the representation. So `[⊤ ↦ f]` is never applied below enforcement.
-- **The network, the GPU and the verbs are a table too** (`Powers`), whose scopes are held by equality: each is named or not, on either side. So every subject has the one meet and the one join, and a base can deny a verb, `detach` say, against any extension.
+- **The network, the GPU and the verbs are a table too** (`Privileges`), whose scopes are held by equality: each is named or not, on either side. So every subject has the one meet and the one join, and a base can deny a verb, `detach` say, against any extension.
 
 ## Extension: roles as types
 

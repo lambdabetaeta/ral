@@ -13,7 +13,7 @@ mod scope;
 
 use self::bindings::BindingLedger;
 pub use self::construct::Runtime;
-pub(crate) use self::construct::{Image, Terms};
+pub(crate) use self::construct::{SessionImage, Terms};
 use super::Env;
 use super::HandlerFrame;
 use super::audit::{Audit, DisplacedSite};

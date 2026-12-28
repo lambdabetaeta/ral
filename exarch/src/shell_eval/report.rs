@@ -15,7 +15,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::tag;
 use ral_core::fact::{ExitCode as _, Failure, Observation, WorkerRow};
 use ral_core::process::CancelCause;
-use ral_core::protocol::{Ending, Ran};
+use ral_core::protocol::{Ending, RunResult};
 use std::collections::HashSet;
 
 /// Enough of one call's fan-out to name without crowding the stderr it rides
@@ -48,7 +48,7 @@ const PANIC_TIP: &str = "\nral itself panicked: a bug in ral, not in this call. 
 /// streams, its settled value, and [`render`]'s suffix and exit; `audit` is
 /// the sentence for what the run already committed, if any.
 pub(crate) fn tool_result(
-    mut ran: Ran,
+    mut ran: RunResult,
     births: &HashSet<u64>,
     audit: Option<&str>,
     workers: &[WorkerRow],
@@ -96,13 +96,13 @@ fn cut_note((stream, retained): (&str, &ral_core::Retained)) -> Option<String> {
 /// taken at the run boundary.  A value without a note adds nothing; the audit
 /// is for an ending that is no value.
 fn render(
-    ran: &Ran,
+    ran: &RunResult,
     births: &HashSet<u64>,
     audit: Option<&str>,
     workers: &[WorkerRow],
     timeout_secs: u64,
 ) -> (String, u8) {
-    let Ran {
+    let RunResult {
         ending,
         rendered,
         single_command,

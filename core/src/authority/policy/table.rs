@@ -7,7 +7,7 @@
 //! beats every allowance, and only [`Evidence::permits`] closes a gap.  The fs
 //! [`FsRules`](super::fs::FsRules), the table inside
 //! [`ExecRules`](super::exec::ExecRules) and
-//! [`Powers`](super::lattice::Powers) are its instances.
+//! [`Privileges`](super::lattice::Privileges) are its instances.
 
 use super::{Evidence, Join, Meet};
 use crate::data::datum::Datum;

@@ -4,7 +4,7 @@
 
 ## Why
 
-Ignoring poison is sound where every mutation under the lock is total: the panic was unrelated, and propagating it would disable the lock for every later run. A lock restating the outside (a frame on a socket, a file's length) can be left disagreeing with it by a panic between the outside change and its restatement; resuming over that is worse than refusing, so `lock_strict` returns `Torn`.
+Ignoring poison is sound where every mutation under the lock is total: the panic was unrelated, and propagating it would disable the lock for every later run. A lock restating the outside (a frame on a socket, a file's length) can be left disagreeing with it by a panic between the outside change and its restatement; resuming over that is worse than refusing, so `lock_strict` returns `PoisonedLock`.
 
 ## Where
 

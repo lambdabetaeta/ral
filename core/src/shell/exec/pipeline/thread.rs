@@ -1,6 +1,6 @@
 //! Shell code runs on a stage thread; its children join the pipeline's process group.
 
-use super::collect::{SettleOnDrop, Slot, StageObservation};
+use super::collect::{SettleOnDrop, StageObservation, StageSender};
 use super::launch::PipelineLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge};
 use crate::io::{Io, Sink};
@@ -91,7 +91,7 @@ pub(super) fn launch_thread_stage(
     stdin: ByteIn,
     stdout: ByteOut,
     pipeline: &PipelineLaunch<'_>,
-    slot: Slot,
+    slot: StageSender,
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
     let node = pipeline.shell.scope.child();
     let membership = pipeline.membership(&node, &stdout);
@@ -173,7 +173,7 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
             let shielded = home.shielded(20 * POLL_SLICE);
             let mut idle = crate::io::SourceReader::pipe(idle).interruptible(shielded.clone());
             let (mut collect, tx) = CollectState::for_step_test();
-            let slot = Slot { ix: 0, tx };
+            let slot = StageSender { ix: 0, tx };
             let returned = SettleOnDrop::new(slot.clone());
             let interrupter = crate::io::Interrupter::default();
             let adopted = interrupter.clone();
@@ -274,10 +274,10 @@ mod tests {
             eval,
             group: &prepared_group(),
             input: crate::process::TerminalInput::Withheld,
-            lender: None,
+            loan_source: None,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let slot = Slot { ix: 0, tx };
+        let slot = StageSender { ix: 0, tx };
         let stage = compile_one(source);
         let (stage, _held) =
             launch_thread_stage(&stage, ByteIn::Parent, stdout, &pipeline, slot).expect("launch");
@@ -355,12 +355,12 @@ mod tests {
     fn a_nested_pipeline_retains_its_owners_input_decision() {
         crate::isolated!(a_nested_pipeline_retains_its_owners_input_decision, || {
             use crate::io::Source;
-            use crate::process::{GroupOwner, TerminalInput};
+            use crate::process::{TargetGroup, TerminalInput};
             use crate::shell::runtime::Value;
 
             let nested: super::super::StageEval = |_, env, mooring, shell| {
                 assert_eq!(mooring.terminal_access, TerminalAccess::Denied);
-                assert!(matches!(shell.group_owner(mooring), GroupOwner::Stage(_)));
+                assert!(matches!(shell.group_owner(mooring), TargetGroup::Stage(_)));
                 let innermost: super::super::StageEval = |_, _, _, shell| {
                     assert!(!matches!(shell.io.stdin, Source::Reader(_)));
                     Ok(Value::bool(matches!(shell.io.stdin, Source::Terminal)))

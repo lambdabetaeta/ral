@@ -6,7 +6,7 @@ use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, SessionScope};
-use ral_core::protocol::{Ending, Origin, Ran, Report};
+use ral_core::protocol::{Ending, Origin, Report, RunResult};
 use std::time::Duration;
 
 fn socket_engine() -> Engine {
@@ -46,7 +46,7 @@ fn dispatched(engine: &Engine, source: &str, host: &mut dyn Host) {
     assert!(
         matches!(
             report,
-            Report::Ran(Ran {
+            Report::Ran(RunResult {
                 ending: Ending::Ok(_),
                 ..
             })
@@ -124,7 +124,7 @@ fn cancelled_within_settles_an_in_flight_socket_run_promptly() {
     assert!(
         matches!(
             report,
-            Report::Ran(Ran {
+            Report::Ran(RunResult {
                 ending: Ending::Stopped(CancelCause::Cancelled),
                 ..
             })

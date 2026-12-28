@@ -5,7 +5,7 @@ use crate::repl::{ReplHost, line_run};
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
-use ral_core::protocol::{Ending, Program, Ran, Report, Run};
+use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::{DefaultPolicy, HookEvent, HookName, HookSignature};
 use ral_core::source::SourceOrigin;
 use ral_core::typecheck::builtins::ArgvAdmits;
@@ -141,7 +141,7 @@ pub(crate) fn dispatch_native_hook(
     assert!(
         matches!(
             report,
-            Ok(Report::Ran(Ran {
+            Ok(Report::Ran(RunResult {
                 ending: Ending::Ok(_),
                 ..
             }))

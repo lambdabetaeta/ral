@@ -275,7 +275,7 @@ Six layers, each with a different relationship to staleness:
 ### Synod
 
 - [[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]] — A guest image enters the cache only as a complete, synced file whose SHA-256 matches, so a failed or concurrent preparation never leaves a partial image visible.
-- [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]] — A path on another machine is a far path under POSIX rules on every host; the host never joins it, judges absoluteness by its own rules, or opens it.
+- [[invariants/a-remote-path-is-spelled-by-its-machine|a-remote-path-is-spelled-by-its-machine]] — A path on another machine is a remote path under POSIX rules on every host; the host never joins it, judges absoluteness by its own rules, or opens it.
 - [[invariants/folders-change-only-while-nobody-else-works|folders-change-only-while-nobody-else-works]] — Folders change, and a root is rebound, only while nobody else works.
 - [[invariants/a-tunnels-end-is-a-message|a-tunnels-end-is-a-message]] — Between PID 1 and the gate every end of a tunnel is bytes in its stream, never a shutdown or a close, so a carrier that loses either loses no end.
 - [[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]] — A folder asked back is never shared again on the word of a list older than the asking.

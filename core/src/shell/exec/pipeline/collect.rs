@@ -5,7 +5,7 @@ use super::super::command::{self, Started};
 use super::group::PipelineGroup;
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
-use crate::io::child::{Drains, Lost};
+use crate::io::child::{DrainFailure, Drains};
 use crate::process::domain::{Domain, Session};
 #[cfg(target_os = "linux")]
 use crate::process::jail::Identity;
@@ -137,18 +137,18 @@ fn forgives(
         && matches!(ending, Err(Break::Escape(Escape::Stopped(stop))) if Some(stop.cause) <= sent)
 }
 
-fn delivered(ending: Settled<()>, delivery: Result<(), Lost>, name: &str) -> Settled<()> {
+fn delivered(ending: Settled<()>, delivery: Result<(), DrainFailure>, name: &str) -> Settled<()> {
     let (operation, subject, failure) = match delivery {
         Ok(()) => return ending,
-        Err(Lost::Reader) => {
+        Err(DrainFailure::Reader) => {
             let lost = Break::stopped(CancelCause::ReaderGone, None);
             return Err(match ending {
                 Err(held) => stronger(held, lost),
                 Ok(()) => lost,
             });
         }
-        Err(Lost::Source(e)) => (IoOperation::Read, IoSubject::Pipe, e),
-        Err(Lost::Sink(stream, e)) => (IoOperation::Write, IoSubject::Stream(stream), e),
+        Err(DrainFailure::Source(e)) => (IoOperation::Read, IoSubject::Pipe, e),
+        Err(DrainFailure::Sink(stream, e)) => (IoOperation::Write, IoSubject::Stream(stream), e),
     };
     let error = Error::io(operation, subject, &failure).with_context(name);
     match ending {
@@ -204,7 +204,7 @@ fn drained(
         owned,
         teardown,
     }: Window<'_>,
-) -> (Option<CancelCause>, Cleanup, Result<(), Lost>) {
+) -> (Option<CancelCause>, Cleanup, Result<(), DrainFailure>) {
     let join = |drains: Drains| {
         // A cause on the scope cuts the join by itself.
         if sent == Some(CancelCause::ReaderGone) || (teardown.is_some() && scope.cause().is_none())
@@ -236,8 +236,8 @@ fn disposed(
     domain: Domain,
     in_force: bool,
     drains: Drains,
-    join: impl FnOnce(Drains) -> Result<(), Lost>,
-) -> (Result<(), DomainFailure>, Result<(), Lost>) {
+    join: impl FnOnce(Drains) -> Result<(), DrainFailure>,
+) -> (Result<(), DomainFailure>, Result<(), DrainFailure>) {
     let kill = in_force || domain.identity() == Identity::Root;
     let (cleanup, delivery) = if kill {
         match domain.finish(TEARDOWN_GRACE) {
@@ -266,8 +266,8 @@ fn disposed(
     domain: Domain,
     _: bool,
     _: Drains,
-    _: impl FnOnce(Drains) -> Result<(), Lost>,
-) -> (Result<(), DomainFailure>, Result<(), Lost>) {
+    _: impl FnOnce(Drains) -> Result<(), DrainFailure>,
+) -> (Result<(), DomainFailure>, Result<(), DrainFailure>) {
     match domain {}
 }
 
@@ -321,12 +321,12 @@ pub(super) enum Event {
 
 /// A stage's address on the collector's channel.
 #[derive(Clone)]
-pub(super) struct Slot {
+pub(super) struct StageSender {
     pub(super) ix: usize,
     pub(super) tx: Sender<Event>,
 }
 
-impl Slot {
+impl StageSender {
     /// A closed channel means the collector is already gone.
     pub(super) fn send(&self, event: Event) {
         let _ = self.tx.send(event);
@@ -342,10 +342,10 @@ impl Slot {
 
 /// Drop posts a panic report if [`Self::send`] did not report the outcome.
 /// Other producers may still hold the channel open.
-pub(super) struct SettleOnDrop(Option<Slot>);
+pub(super) struct SettleOnDrop(Option<StageSender>);
 
 impl SettleOnDrop {
-    pub(super) fn new(slot: Slot) -> Self {
+    pub(super) fn new(slot: StageSender) -> Self {
         Self(Some(slot))
     }
 
@@ -467,7 +467,7 @@ impl CollectState {
     pub(super) fn lone(started: Started, shell: &Shell) -> Self {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let slot = Slot { ix: 0, tx };
+        let slot = StageSender { ix: 0, tx };
         let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
         let mut stage = started.register(&slot, None, run_output);
         let terminal = std::mem::take(&mut stage.terminal);
@@ -857,7 +857,7 @@ impl Started {
     /// Register with the reaper.
     pub(super) fn register(
         self,
-        slot: &Slot,
+        slot: &StageSender,
         frame: Option<Box<StageFrame>>,
         run_output: bool,
     ) -> LiveExternal {

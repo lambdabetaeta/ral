@@ -354,7 +354,7 @@ mod disposition {
                 },
             }),
             None,
-            Slot { ix, tx: tx.clone() },
+            StageSender { ix, tx: tx.clone() },
         ));
         kill
     }

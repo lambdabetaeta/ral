@@ -4,7 +4,7 @@ use crate::carrier::testkit::{BARE, attach, boot, boot_at, definition, eval};
 use crate::carrier::{Dispatching, Stoppable, dispatch_to_report};
 use crate::fact::{ConnectionFailure, ConnectionFault};
 use crate::path::EnginePath;
-use crate::protocol::{Ending, FreshSession, Ran, Report};
+use crate::protocol::{Ending, FreshSession, Report, RunResult};
 use crate::shell::grant::SpawnGrant;
 use crate::source::SourceOrigin;
 use std::time::Duration;
@@ -108,7 +108,7 @@ fn a_panicking_dispatch_reports_and_the_session_survives() {
     let transport = boot(&PANICKY);
     let report = eval(&transport, "echo before; boom");
     assert_eq!(report.code(), crate::fact::PANIC_CODE);
-    let Report::Ran(Ran {
+    let Report::Ran(RunResult {
         ending: Ending::Panic(text),
         rendered,
         captured: None,
@@ -154,13 +154,13 @@ fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
     assert_eq!(transport.disconnect(later), first);
     assert_eq!(
         transport.cwd(),
-        Err(ProbeError::Unanswered(Unanswered::Disconnected(
+        Err(ProbeError::Unanswered(WaitError::Disconnected(
             first.clone()
         )))
     );
     assert_eq!(
         dispatch_to_report(&transport, captured("$[1 + 1]"), &mut (), None),
-        Err(DispatchLoss::NotSent(Unanswered::Disconnected(first)))
+        Err(DispatchLoss::NotSent(WaitError::Disconnected(first)))
     );
 }
 
@@ -168,7 +168,7 @@ fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
 
 /// A layer that withholds the net and reads one folder.
 fn granted() -> crate::authority::policy::Layer {
-    use crate::authority::grant::value::{Grant, Side, Whole, listed};
+    use crate::authority::grant::value::{AnyWord, Grant, Side, listed};
     use crate::test_helper::{Tree, absolute};
     crate::test_helper::layer(Grant {
         allow: Side {
@@ -176,7 +176,7 @@ fn granted() -> crate::authority::policy::Layer {
             ..Side::default()
         },
         deny: Side {
-            net: Some(vec![Whole::Any]),
+            net: Some(vec![AnyWord::Any]),
             ..Side::default()
         },
     })

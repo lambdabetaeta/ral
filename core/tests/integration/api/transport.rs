@@ -4,7 +4,7 @@
 
 use ral_core::Builtins;
 use ral_core::carrier::{
-    DispatchLoss, IdentityTransport, SocketTransport, Transport, Unanswered, dispatch_to_report,
+    DispatchLoss, IdentityTransport, SocketTransport, Transport, WaitError, dispatch_to_report,
 };
 use ral_core::data::datum::Datum as _;
 use ral_core::engine::EngineDefinition;
@@ -12,7 +12,7 @@ use ral_core::fact::ExitCode as _;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, Frame, Ran, Report, Run};
+use ral_core::protocol::{Attach, DispatchId, Frame, Report, Run, RunResult};
 use ral_core::shell::runtime::{CapturePolicy, Observation, Observed};
 use ral_core::source::SourceOrigin;
 use ral_core::test_access::{channel_from_stream, read_frame, write_frame};
@@ -65,7 +65,7 @@ fn a_stalled_write_disconnects_the_transport() {
     assert!(
         matches!(
             &lost,
-            Err(DispatchLoss::InFlight(Unanswered::Disconnected(_)))
+            Err(DispatchLoss::InFlight(WaitError::Disconnected(_)))
         ),
         "{lost:?}"
     );
@@ -118,7 +118,7 @@ fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
         "slept {:?} of its 30 s",
         started.elapsed()
     );
-    let Report::Ran(Ran { ending, trail, .. }) = report else {
+    let Report::Ran(RunResult { ending, trail, .. }) = report else {
         panic!("the run must reach evaluation, got {report:?}");
     };
     assert_eq!(ending.code(), 130, "the child is torn down with SIGINT");

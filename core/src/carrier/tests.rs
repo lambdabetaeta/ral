@@ -44,7 +44,7 @@ fn a_misshapen_probe_answer_disconnects_naming_its_probe() {
     }));
     let transport = Reading::new(value);
     let refused = transport.env_var("HOME");
-    let lost = Unanswered::Disconnected(cause.clone());
+    let lost = WaitError::Disconnected(cause.clone());
     assert_eq!(refused, Err(ProbeError::Unanswered(lost)));
     assert_eq!(transport.disconnect_cause(), Some(cause));
 }

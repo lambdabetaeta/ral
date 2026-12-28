@@ -12,7 +12,7 @@ use crate::agent::{Agent, Body};
 use crate::latch::Latch;
 use crate::provider::{Selected, Served, Usage};
 use crate::record::{Forensic, NonEmpty, Stretch, Unavailable};
-use ral_core::carrier::Unanswered;
+use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use std::time::{Duration, Instant};
 
@@ -222,7 +222,7 @@ impl Body {
 pub(super) fn scratch_bytes(
     engine: &Engine,
     within: Option<&Scope>,
-) -> Result<Option<(String, u64)>, Unanswered> {
+) -> Result<Option<(String, u64)>, WaitError> {
     let Some(scratch) = engine.read(within, |t| t.env_var(crate::app::SCRATCH_VAR))? else {
         return Ok(None);
     };
@@ -278,7 +278,7 @@ impl Agent {
     ///
     /// # Errors
     /// Why the engine did not answer the probes of its scratch.
-    fn disk_warning(&mut self, exchange: &Scope) -> Result<Option<Warning>, Unanswered> {
+    fn disk_warning(&mut self, exchange: &Scope) -> Result<Option<Warning>, WaitError> {
         let Some(ceiling) = self.fleet.launch.policy.disk_warn_bytes else {
             return Ok(None);
         };

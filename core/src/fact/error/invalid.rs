@@ -3,7 +3,7 @@
 use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
-    Count, CountRule, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, NumberFault,
+    ActualValue, Count, CountRule, Expected, IntOrFloat, JsonSyntaxFailure, Located, NumberFault,
     Projection, RegexFailure, Utf8Failure, ValueShape, counted, quoted, write_path,
 };
 use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
@@ -74,7 +74,10 @@ pub enum InvalidCause {
     )]
     PackageName(String),
     #[error("cannot pass {found} as an argument")]
-    Argv { found: Found, refused: RefusedArg },
+    Argv {
+        found: ActualValue,
+        refused: RefusedArg,
+    },
     #[error("{0}")]
     Admission(AdmissionFailure),
     #[error("{0}")]
@@ -732,19 +735,21 @@ impl AdmissionFailure {
             return None;
         };
         match (expected, found) {
-            (Expected::Shape(ValueShape::Int), Found::Float(_))
-            | (Expected::Shape(ValueShape::Float), Found::Int(_)) => Some(
+            (Expected::Shape(ValueShape::Int), ActualValue::Float(_))
+            | (Expected::Shape(ValueShape::Float), ActualValue::Int(_)) => Some(
                 "JSON has one number type, and ral reads a whole number as an Int and a number with a fraction as a Float; `float` or `int` at the use accepts the other",
             ),
-            (Expected::Shape(ValueShape::String), Found::Int(_) | Found::Float(_))
-            | (Expected::Shape(ValueShape::Int | ValueShape::Float), Found::Text(_)) => {
+            (Expected::Shape(ValueShape::String), ActualValue::Int(_) | ActualValue::Float(_))
+            | (Expected::Shape(ValueShape::Int | ValueShape::Float), ActualValue::Text(_)) => {
                 Some(crate::syntax::BARE_WORD_IS_TEXT)
             }
-            (Expected::Kind { heads, .. }, Found::Text(_)) if !heads.contains(&Head::String) => {
+            (Expected::Kind { heads, .. }, ActualValue::Text(_))
+                if !heads.contains(&Head::String) =>
+            {
                 Some("read a number from text with `int` or `float`, or sort text with `sort-text`")
             }
             (Expected::Shape(ValueShape::Variant) | Expected::Tags(_), found)
-                if !matches!(found, Found::Variant(_)) =>
+                if !matches!(found, ActualValue::Variant(_)) =>
             {
                 Some(
                     "a decoder produces no variants: a tag is matched only on a value the program built, or one a host answered",
@@ -1132,7 +1137,7 @@ mod tests {
         let argv = invalid(
             "arbitrary-program",
             InvalidCause::Argv {
-                found: Found::List,
+                found: ActualValue::List,
                 refused: RefusedArg::List,
             },
         );

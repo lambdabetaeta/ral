@@ -1,4 +1,4 @@
-//! Launch images ([`Image`]) and OS confinement for external or bundled programs.
+//! Launch images ([`ProgramImage`]) and OS confinement for external or bundled programs.
 //! `Command::prepare` in `shell::exec::command` routes here for a host projection or a guest jail.
 //!
 //! Env, cwd and resource limits are the caller's, layered on the returned
@@ -20,7 +20,7 @@ use super::linux::{
     landlock::{self, View},
 };
 #[cfg(unix)]
-use super::warrant::{Confinement as WarrantConfinement, FdPlan, Slots, Warrant};
+use super::warrant::{FdPlan, KernelPolicy, Slots, Warrant};
 use super::{Denials, SandboxProjection};
 use crate::Role;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
@@ -231,7 +231,7 @@ impl Confinement {
     /// guest jail, in any order.
     pub(crate) fn launch(
         &self,
-        image: &Image,
+        image: &ProgramImage,
         args: &[Cow<'_, str>],
         ownership: Ownership,
         cwd: &CwdPath,
@@ -311,12 +311,12 @@ impl Confinement {
 
 /// A host file with its checked path and user spelling, or a bundled tool, run as ral itself.
 #[derive(Clone, Debug, PartialEq, Eq, Datum)]
-pub(crate) enum Image {
+pub(crate) enum ProgramImage {
     File { real: RealPath, arg0: PathBuf },
     Tool(String),
 }
 
-impl From<Admitted> for Image {
+impl From<Admitted> for ProgramImage {
     /// Consume the admission evidence, releasing its handles before launch.
     fn from(admitted: Admitted) -> Self {
         match admitted.into_program() {
@@ -329,7 +329,7 @@ impl From<Admitted> for Image {
     }
 }
 
-impl Image {
+impl ProgramImage {
     /// The `argv[0]` of the process that runs a bundled tool: uucore takes the
     /// name a tool calls itself from it.
     #[cfg(unix)]
@@ -411,7 +411,7 @@ pub(crate) fn interpreter_of(admitted: &Admitted) -> Option<PathBuf> {
 )]
 fn sandboxed_command(
     projection: &SandboxProjection,
-    image: &Image,
+    image: &ProgramImage,
     args: &[Cow<'_, str>],
     ownership: Ownership,
     cwd: &CwdPath,
@@ -429,8 +429,8 @@ fn sandboxed_command(
         // The token loads the image at its real path, a bundled tool's being
         // ral.exe's own; a Windows child has no warrant to enter.
         let loaded = match image {
-            Image::File { real, .. } => Some(real.clone()),
-            Image::Tool(_) => super::reexec::own_binary().map(|own| own.real().clone()),
+            ProgramImage::File { real, .. } => Some(real.clone()),
+            ProgramImage::Tool(_) => super::reexec::own_binary().map(|own| own.real().clone()),
         };
         Ok(ProgramLaunch::Contained {
             launch: image.launch(args)?,
@@ -471,7 +471,7 @@ pub(super) fn issue(warrant: Warrant, fds: &mut FdPlan) -> Result<(Slots, Report
 #[cfg(target_os = "linux")]
 fn linux_sandboxed_command(
     projection: &SandboxProjection,
-    image: &Image,
+    image: &ProgramImage,
     args: &[Cow<'_, str>],
     ownership: Ownership,
     cwd: &CwdPath,
@@ -488,7 +488,7 @@ fn linux_sandboxed_command(
 pub(super) fn wrapped(
     wrapper: &Wrapper<'_>,
     projection: &SandboxProjection,
-    image: &Image,
+    image: &ProgramImage,
     args: &[Cow<'_, str>],
     chdir: Option<&CwdPath>,
     ownership: Ownership,
@@ -511,7 +511,7 @@ pub(super) fn wrapped(
         wrapper.host.landlock,
         &mut fds,
     )?;
-    let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
+    let warrant = Warrant::new(KernelPolicy(confinement), ownership, image, args);
     let (slots, report) = issue(warrant, &mut fds)?;
     let bwrap = super::linux::bwrap_command(
         wrapper,
@@ -530,7 +530,7 @@ pub(super) fn wrapped(
 #[cfg(seccomp)]
 pub(super) fn guest_trampolined(
     projection: &SandboxProjection,
-    image: &Image,
+    image: &ProgramImage,
     args: &[Cow<'_, str>],
     ownership: Ownership,
 ) -> Result<WrappedLaunch, Error> {
@@ -547,7 +547,7 @@ pub(super) fn guest_trampolined(
         landlock::Landlock::probe(),
         &mut fds,
     )?;
-    let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
+    let warrant = Warrant::new(KernelPolicy(confinement), ownership, image, args);
     let (slots, report) = issue(warrant, &mut fds)?;
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let mut cmd = own.command();
@@ -602,17 +602,14 @@ pub(super) fn bwrapped(
 #[cfg(target_os = "macos")]
 fn macos_sandboxed_command(
     projection: &SandboxProjection,
-    image: &Image,
+    image: &ProgramImage,
     args: &[Cow<'_, str>],
 ) -> Result<crate::process::Launch, Error> {
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     own.verify().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let profile = super::macos::build_profile(projection).map_err(refused)?;
     let mut fds = FdPlan::default();
-    let (slots, report) = issue(
-        Warrant::new(WarrantConfinement(profile), image, args),
-        &mut fds,
-    )?;
+    let (slots, report) = issue(Warrant::new(KernelPolicy(profile), image, args), &mut fds)?;
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
         crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
     })?;
@@ -660,8 +657,8 @@ mod tests {
     }
 
     /// Build the launch image for `program` without restrictions.
-    fn image(program: Program) -> Image {
-        Image::of(&admitted(program))
+    fn image(program: Program) -> ProgramImage {
+        ProgramImage::of(&admitted(program))
     }
 
     use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, FsOp, Rule};
@@ -1009,7 +1006,7 @@ mod tests {
         };
         let admitted = admitted(Program::file(script).expect("a script"));
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
-        let launch = macos_sandboxed_command(&projection, &Image::of(&admitted), &[])
+        let launch = macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[])
             .expect("build host command");
         let out = confined(launch);
         let hint = super::super::interpreter_hint(&projection, &interpreter);
@@ -1054,7 +1051,7 @@ mod tests {
         let projection = confined_to(&[&work], &[&work], &[], ExecProjection::Unrestricted);
         let admitted = admitted(Program::file(script).expect("a script"));
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
-        let launch = macos_sandboxed_command(&projection, &Image::of(&admitted), &[])
+        let launch = macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[])
             .expect("build host command");
         let out = confined(launch);
         let hint = super::super::interpreter_hint(&projection, &interpreter).unwrap_or_default();
@@ -1090,7 +1087,8 @@ mod tests {
             .unwrap();
         let projection = SandboxProjection::of(&grants, &baseline, Some(&admitted)).unwrap();
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
-        let launch = macos_sandboxed_command(&projection, &Image::of(&admitted), &[]).unwrap();
+        let launch =
+            macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[]).unwrap();
         plant_program(&script, "#!/usr/bin/false\n");
         let out = confined(launch);
         assert!(refused(&out), "{out:?}");
@@ -1145,7 +1143,7 @@ mod tests {
             .expect("the grant admits the script");
         let projection = SandboxProjection::of(&stack, &baseline, Some(&admitted))
             .expect("a restricted fs sandboxes");
-        let launch = macos_sandboxed_command(&projection, &Image::of(&admitted), &[])
+        let launch = macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[])
             .expect("build host command");
         let out = confined(launch);
         let _ = std::fs::remove_dir_all(&work);
@@ -1210,9 +1208,12 @@ mod tests {
             .expect("the grant admits the stub");
         let projection =
             SandboxProjection::of(&stack, &baseline, Some(&admitted)).expect("exec is restricted");
-        let launch =
-            macos_sandboxed_command(&projection, &Image::of(&admitted), &["--version".into()])
-                .expect("build host command");
+        let launch = macos_sandboxed_command(
+            &projection,
+            &ProgramImage::of(&admitted),
+            &["--version".into()],
+        )
+        .expect("build host command");
         let out = confined(launch).expect("the stub starts");
         assert!(out.status.success(), "{out:?}");
     }

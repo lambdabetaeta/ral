@@ -85,7 +85,7 @@ fn lost(cause: &ConnectionFailure) -> String {
 
 /// Why a wait for the engine ended without what it was for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Unanswered {
+pub enum WaitError {
     /// The connection is over.
     #[error("{0}")]
     Disconnected(Disconnect),
@@ -95,7 +95,7 @@ pub enum Unanswered {
     GivenUp(Duration),
 }
 
-impl Unanswered {
+impl WaitError {
     /// For a caller that cannot do without the answer, such an engine is a lost one.
     pub fn into_disconnect(self) -> Disconnect {
         match self {
@@ -114,14 +114,14 @@ pub enum ProbeError {
         probe: Probe,
         cause: ProbeFailure,
     },
-    Unanswered(Unanswered),
+    Unanswered(WaitError),
 }
 
 /// How a dispatch failed to reach a [`Report`]: before any of it left, or after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchLoss {
-    NotSent(Unanswered),
-    InFlight(Unanswered),
+    NotSent(WaitError),
+    InFlight(WaitError),
 }
 
 impl DispatchLoss {
@@ -404,7 +404,7 @@ pub(crate) fn read<T: Datum>(
             cause,
         };
         let lost = t.disconnect(Disconnect::Lost(ConnectionFailure::Faulted(fault)));
-        ProbeError::Unanswered(Unanswered::Disconnected(lost))
+        ProbeError::Unanswered(WaitError::Disconnected(lost))
     })
 }
 

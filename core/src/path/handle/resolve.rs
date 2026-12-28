@@ -18,8 +18,8 @@ use super::Installing;
 #[cfg(test)]
 use super::tests;
 use super::{
-    Authority, Child, Dir, Leaf, Located, Node, OpenDirectory, Sharing, Stamp, Visibility, Vouched,
-    counted, host, step_into,
+    Authority, AuthorityMarker, Child, Dir, Leaf, Located, Node, OpenDirectory, Sharing,
+    Visibility, Vouched, counted, host, step_into,
 };
 #[cfg(any(target_os = "linux", windows))]
 use crate::authority::sandbox::InstallToken;
@@ -140,7 +140,7 @@ impl RealPath {
             |_| true,
         ) {
             Ok(located) if located.observed().is_some() => {
-                Ok(Some(located.restamp(Stamp::installing(token))))
+                Ok(Some(located.restamp(AuthorityMarker::installing(token))))
             }
             Ok(_) => Ok(None),
             Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
@@ -170,7 +170,7 @@ impl RealPath {
             Ok(located) => Ok(located
                 .into_dir()
                 .ok()
-                .map(|dir| dir.restamp(Stamp::installing(token)))),
+                .map(|dir| dir.restamp(AuthorityMarker::installing(token)))),
             Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
             Err(e) => Err(e),
         }
@@ -235,7 +235,7 @@ impl<A: Vouched> Dir<A> {
     /// [`dangling`](super::super::error::dangling) reads.
     pub(crate) fn target(&self, name: &EntryName, mode: LeafMode) -> io::Result<Located<A::Child>> {
         beneath(self, name, mode, OnMissing::Fail)
-            .map(|located| located.restamp(Stamp::child(&self.stamp)))
+            .map(|located| located.restamp(AuthorityMarker::child(&self.stamp)))
     }
 
     /// Follow the link entry `name` to the directory it names: the link is
@@ -271,7 +271,7 @@ impl<A: Vouched> Dir<A> {
             .run()?
             .into_dir()
             .map_err(|_| io::Error::from(io::ErrorKind::NotADirectory))?;
-        Ok(dir.restamp(Stamp::child(&self.stamp)))
+        Ok(dir.restamp(AuthorityMarker::child(&self.stamp)))
     }
 }
 
@@ -615,7 +615,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
             trace,
             leaf,
             linked: self.linked,
-            stamp: Stamp::unjudged(),
+            stamp: AuthorityMarker::unjudged(),
         }
     }
 
@@ -631,7 +631,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                 stat,
             },
             linked: self.linked,
-            stamp: Stamp::unjudged(),
+            stamp: AuthorityMarker::unjudged(),
         })
     }
 
@@ -700,7 +700,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                 dir: self.cursor.into_top(),
             },
             linked: self.linked,
-            stamp: Stamp::unjudged(),
+            stamp: AuthorityMarker::unjudged(),
         }
     }
 }

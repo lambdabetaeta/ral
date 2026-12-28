@@ -73,7 +73,7 @@ pub(crate) use lex::{
 };
 #[cfg(windows)]
 pub(crate) use lex::{is_batch_image, is_volume_guid};
-pub use namespace::{EnginePath, FarPath};
+pub use namespace::{EnginePath, RemotePath};
 #[cfg(target_os = "linux")]
 pub(crate) use procfs::proc_fd_path;
 #[cfg(unix)]
@@ -89,5 +89,5 @@ pub use show::{shown, to_text};
 pub(crate) use which::locate_in;
 #[cfg(windows)]
 pub(crate) use which::with_exec_extensions;
-pub(crate) use which::{Candidate, Unreached, search};
+pub(crate) use which::{Candidate, WalkFailure, search};
 pub use which::{locate, path_dirs, path_entries};

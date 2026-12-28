@@ -13,7 +13,7 @@ mod trampoline;
 pub(super) use handoff::{FdPlan, FdSlot, Slots, parcel, parcel_io};
 pub(crate) use trampoline::serve_warrant;
 
-use super::launch::Image;
+use super::launch::ProgramImage;
 #[cfg(target_os = "linux")]
 use super::linux::landlock::Landlocked;
 use crate::data::datum::Datum;
@@ -32,16 +32,16 @@ const CAP: usize = 8 << 20;
 /// macOS: the Seatbelt profile the launch compiled.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
-pub(super) struct Confinement(pub(super) String);
+pub(super) struct KernelPolicy(pub(super) String);
 
 /// Linux: the Landlock ruleset the launch promised, at the slot it names,
 /// or none.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
-pub(super) struct Confinement(pub(super) Option<Landlocked>);
+pub(super) struct KernelPolicy(pub(super) Option<Landlocked>);
 
 #[cfg(target_os = "macos")]
-impl Confinement {
+impl KernelPolicy {
     fn enter(&self, keep: FdSlot) -> Result<(), LaunchFailure> {
         close_inherited(keep)?;
         super::macos::apply_profile(&self.0).map_err(LaunchFailure::Seatbelt)
@@ -49,7 +49,7 @@ impl Confinement {
 }
 
 #[cfg(target_os = "linux")]
-impl Confinement {
+impl KernelPolicy {
     fn enter(&self, keep: FdSlot) -> Result<(), LaunchFailure> {
         self.0
             .as_ref()
@@ -62,10 +62,10 @@ impl Confinement {
 /// The confinement, and the image to run inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub(super) struct Warrant {
-    confinement: Confinement,
+    confinement: KernelPolicy,
     #[cfg(target_os = "linux")]
     ownership: Ownership,
-    image: Image,
+    image: ProgramImage,
     args: Vec<String>,
 }
 
@@ -73,15 +73,15 @@ pub(super) struct Warrant {
 pub(super) struct Confined {
     #[cfg(target_os = "linux")]
     ownership: Ownership,
-    image: Image,
+    image: ProgramImage,
     args: Vec<String>,
 }
 
 impl Warrant {
     pub(super) fn new(
-        confinement: Confinement,
+        confinement: KernelPolicy,
         #[cfg(target_os = "linux")] ownership: Ownership,
-        image: &Image,
+        image: &ProgramImage,
         args: &[Cow<'_, str>],
     ) -> Self {
         Self {
@@ -145,7 +145,7 @@ impl Warrant {
         within_cap(bytes)?;
         let warrant: Self = from_datum_slice(bytes).map_err(WarrantFailure::Decode)?;
         match &warrant.image {
-            Image::Tool(tool) if crate::uutils::bundled_name(tool.as_ref()).is_none() => {
+            ProgramImage::Tool(tool) if crate::uutils::bundled_name(tool.as_ref()).is_none() => {
                 Err(WarrantFailure::UnknownBundledTool(tool.clone()))
             }
             _ => Ok(warrant),
@@ -170,22 +170,22 @@ mod tests {
     use crate::data::FOValue;
     use crate::data::datum::tag;
     use crate::fact::{
-        DecodeCause, DecodeFailure, Expected, Found, JsonInputFailure, LexicalPathFailure,
+        ActualValue, DecodeCause, DecodeFailure, Expected, JsonInputFailure, LexicalPathFailure,
     };
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt;
 
-    fn confinement() -> Confinement {
+    fn confinement() -> KernelPolicy {
         #[cfg(target_os = "macos")]
-        return Confinement("(version 1)\n(deny default)".into());
+        return KernelPolicy("(version 1)\n(deny default)".into());
         #[cfg(target_os = "linux")]
-        Confinement(Some(Landlocked {
+        KernelPolicy(Some(Landlocked {
             refer_root: true,
             at: FdSlot::parse("101", HandoffField::Report).expect("a slot"),
         }))
     }
 
-    fn warrant(image: Image, args: &[&str]) -> Warrant {
+    fn warrant(image: ProgramImage, args: &[&str]) -> Warrant {
         Warrant {
             confinement: confinement(),
             #[cfg(target_os = "linux")]
@@ -198,7 +198,7 @@ mod tests {
     fn file(real: &[u8], arg0: &[u8], args: &[&str]) -> Warrant {
         let real = crate::path::RealPath::unwalked_for_test(OsStr::from_bytes(real));
         let arg0 = OsStr::from_bytes(arg0).into();
-        warrant(Image::File { real, arg0 }, args)
+        warrant(ProgramImage::File { real, arg0 }, args)
     }
 
     /// `/bin/sh`'s warrant with `value` at `path`.
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn every_bundled_name_and_no_other_is_accepted() {
         let tool = |name: &str| {
-            let warrant = warrant(Image::Tool(name.into()), &[]);
+            let warrant = warrant(ProgramImage::Tool(name.into()), &[]);
             (Warrant::decode(&to_datum_vec(warrant.clone())), warrant)
         };
         for name in crate::uutils::bundled_tools() {
@@ -297,7 +297,7 @@ mod tests {
                 "args",
                 DecodeCause::Shape {
                     expected: Expected::Shape(crate::fact::ValueShape::List),
-                    found: Found::Unit,
+                    found: ActualValue::Unit,
                 }
             ),
         );
@@ -378,7 +378,8 @@ mod tests {
             gpu_withheld: false,
         };
         let mut warrant = file(b"/bin/echo", b"echo", &["warrant-arrived"]);
-        warrant.confinement = Confinement(super::super::macos::build_profile(&projection).unwrap());
+        warrant.confinement =
+            KernelPolicy(super::super::macos::build_profile(&projection).unwrap());
         let prepare = |warrant: &Warrant| {
             let mut fds = FdPlan::default();
             let (slots, report) = super::super::launch::issue(warrant.clone(), &mut fds)?;

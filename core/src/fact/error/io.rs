@@ -4,7 +4,7 @@ use super::decode::DecodeFailure;
 use super::shared::{Count, EntryNameFailure, JsonSyntaxFailure, words};
 use crate::data::datum::Datum;
 use crate::path::XdgKind;
-use crate::sync::Torn;
+use crate::sync::PoisonedLock;
 use crate::text::plural;
 use strum::IntoStaticStr;
 use thiserror::Error;
@@ -439,8 +439,8 @@ impl IoCause {
     }
 }
 
-impl From<Torn> for IoCause {
-    fn from(_: Torn) -> Self {
+impl From<PoisonedLock> for IoCause {
+    fn from(_: PoisonedLock) -> Self {
         Self::new(IoLeaf::Torn)
     }
 }

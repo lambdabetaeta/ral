@@ -3,13 +3,13 @@
 use super::flat::{self, Flat, FlatScalar, FlatValue, Row, RowId};
 use crate::data::json::RawDatum;
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Env, HandlerFrame, Image, ListRef, MapRef, Value, View};
+use crate::shell::runtime::{Env, HandlerFrame, ListRef, MapRef, SessionImage, Value, View};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-pub(super) fn flatten(image: Image, grant: &SpawnGrant) -> Flat {
-    let Image {
+pub(super) fn flatten(image: SessionImage, grant: &SpawnGrant) -> Flat {
+    let SessionImage {
         env,
         dynamic_env,
         sources,

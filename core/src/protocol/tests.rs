@@ -10,8 +10,8 @@ use crate::process::RootCause;
 use crate::test_helper::{decode_error, steps};
 use std::time::Duration;
 
-fn ran(ending: Ending) -> Ran {
-    Ran {
+fn ran(ending: Ending) -> RunResult {
+    RunResult {
         ending,
         rendered: "report text".into(),
         single_command: false,

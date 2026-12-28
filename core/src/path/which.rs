@@ -27,12 +27,12 @@ pub(crate) struct Candidate {
     /// What the program sees as `argv[0]`.
     pub(crate) spelled: LexicalPath,
     /// Links followed, as `execve` follows them.
-    pub(crate) walked: Result<Located, Unreached>,
+    pub(crate) walked: Result<Located, WalkFailure>,
 }
 
 /// A failed walk's error, and what it leaves to judge before that is told:
 /// its [`failure_trace`], `None` where nothing was walked.
-pub(crate) struct Unreached {
+pub(crate) struct WalkFailure {
     pub(crate) error: Rc<io::Error>,
     pub(crate) trace: Option<Trace>,
 }
@@ -41,7 +41,7 @@ impl Candidate {
     /// `file` walked; `None` where it is not absolute, so names nothing.
     pub(crate) fn walk(file: &Path) -> Option<Self> {
         let spelled = LexicalPath::absolute(file)?;
-        let walked = walk(&spelled, LeafMode::Follow).map_err(|error| Unreached {
+        let walked = walk(&spelled, LeafMode::Follow).map_err(|error| WalkFailure {
             trace: failure_trace(&spelled, &error).ok(),
             error: Rc::new(error),
         });
@@ -87,11 +87,11 @@ pub(crate) fn search<T, C>(
         for name in &names {
             let spelled = LexicalPath::from_lexed(dir.as_path().join(name.as_os_str()));
             let walked = match &held {
-                Ok(held) => (held.walk_on(name, LeafMode::Follow)).map_err(|error| Unreached {
+                Ok(held) => (held.walk_on(name, LeafMode::Follow)).map_err(|error| WalkFailure {
                     trace: held.failure_on(name, &error).ok(),
                     error: Rc::new(error),
                 }),
-                Err((error, trace)) => Err(Unreached {
+                Err((error, trace)) => Err(WalkFailure {
                     error: Rc::clone(error),
                     trace: trace.as_ref().map(|trace| trace.entry(name)),
                 }),
@@ -365,7 +365,7 @@ mod tests {
         let found = |Candidate { spelled, walked }: Candidate| {
             let walked = walked.map(|located| (located.trace().clone(), located.holds_program()));
             let real = |trace: Trace| (trace.real().clone(), trace.kind());
-            let failed = |e: Unreached| (e.error.to_string(), e.trace.map(real));
+            let failed = |e: WalkFailure| (e.error.to_string(), e.trace.map(real));
             (spelled, walked.map_err(failed))
         };
         let names = ["tool", "tool-dir", "up", "lost", "round", "none"];

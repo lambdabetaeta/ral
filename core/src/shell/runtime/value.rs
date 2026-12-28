@@ -6,7 +6,7 @@ use super::Env;
 use crate::builtin::BuiltinEntry;
 use crate::data::print::tag_run;
 use crate::data::{Bytes, Finite, Str};
-use crate::fact::{Found, TextPreview, ValueShape};
+use crate::fact::{ActualValue, TextPreview, ValueShape};
 use crate::ir::{Comp, Node, ThunkNode};
 use crate::shell::concurrency::{Handle, HandleInner};
 use crate::syntax::Name;
@@ -259,19 +259,19 @@ impl Value {
         }
     }
 
-    pub fn found(&self) -> Found {
+    pub fn found(&self) -> ActualValue {
         match self.view() {
-            View::Unit => Found::Unit,
-            View::Bool(b) => Found::Bool(b),
-            View::Int(n) => Found::Int(n),
-            View::Float(f) => Found::Float(f),
-            View::String(s) => Found::Text(TextPreview::new(s)),
-            View::Bytes(_) => Found::Bytes,
-            View::List(_) => Found::List,
-            View::Map(_) => Found::Map,
-            View::Variant { label, .. } => Found::Variant(label.to_string()),
-            View::Thunk { .. } | View::Builtin(_) => Found::Block,
-            View::Handle(_) => Found::Handle,
+            View::Unit => ActualValue::Unit,
+            View::Bool(b) => ActualValue::Bool(b),
+            View::Int(n) => ActualValue::Int(n),
+            View::Float(f) => ActualValue::Float(f),
+            View::String(s) => ActualValue::Text(TextPreview::new(s)),
+            View::Bytes(_) => ActualValue::Bytes,
+            View::List(_) => ActualValue::List,
+            View::Map(_) => ActualValue::Map,
+            View::Variant { label, .. } => ActualValue::Variant(label.to_string()),
+            View::Thunk { .. } | View::Builtin(_) => ActualValue::Block,
+            View::Handle(_) => ActualValue::Handle,
         }
     }
 

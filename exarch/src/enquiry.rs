@@ -10,7 +10,7 @@ use ral_core::data::datum::{
 };
 use ral_core::data::{Bytes, FOValue};
 use ral_core::fact::{
-    DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
+    ActualValue, DecodeCause, DecodeFailure, Expected, RegexCause, RegexFailure, ValueShape,
 };
 use ral_core::memoized_ty;
 use ral_core::protocol::Marshalled;
@@ -125,7 +125,7 @@ impl Datum for Launch {
         let FOValue::Map { entries } = v else {
             return Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Map),
-                found: Found::of(v),
+                found: ActualValue::of(v),
             }));
         };
         let rest = entries.iter().filter(|(k, _)| k != "grant").cloned();
@@ -369,7 +369,8 @@ impl Datum for Card {
         if let Some(field) = text_for_number(v) {
             return Err(refused(CardFailure::TextForNumber(field)));
         }
-        let card = value_to_card(v).ok_or_else(|| refused(CardFailure::NotCard(Found::of(v))))?;
+        let card =
+            value_to_card(v).ok_or_else(|| refused(CardFailure::NotCard(ActualValue::of(v))))?;
         if card.marks().is_empty() {
             return Err(refused(CardFailure::Empty));
         }
@@ -705,7 +706,7 @@ mod tests {
         }
         let unexpected = DecodeCause::UnexpectedPayload {
             tag: "list".into(),
-            found: Found::Int(1),
+            found: ActualValue::Int(1),
         };
         assert_eq!(
             cause(Pins::decode(&tag("list", Some(1_i64.encode())))),
@@ -813,11 +814,11 @@ mod tests {
         let keys = ["allow", "deny"];
         let shape = DecodeCause::Shape {
             expected: Expected::Record(keys.map(Into::into).into()),
-            found: Found::of(&text("everything")),
+            found: ActualValue::of(&text("everything")),
         };
         let unexpected = DecodeCause::UnexpectedPayload {
             tag: "confined".into(),
-            found: Found::Int(1),
+            found: ActualValue::Int(1),
         };
         for (grant, why) in [
             (

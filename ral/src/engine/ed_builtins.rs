@@ -256,7 +256,7 @@ mod tests {
     use super::*;
     use crate::repl::line_run;
     use ral_core::fact::Reason;
-    use ral_core::fact::{AdmissionFailure, Found};
+    use ral_core::fact::{ActualValue, AdmissionFailure};
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
     use ral_core::shell::runtime::{Break, EnquiryHandler};
@@ -353,7 +353,7 @@ mod tests {
         assert!(
             matches!(&failure.detail.cause, InvalidCause::Admission(AdmissionFailure {
                 pointer,
-                cause: ral_core::fact::DecodeCause::Shape { found: Found::Text(text), .. },
+                cause: ral_core::fact::DecodeCause::Shape { found: ActualValue::Text(text), .. },
             }) if pointer.is_empty() && text.preview() == "stale"),
             "{error:?}"
         );

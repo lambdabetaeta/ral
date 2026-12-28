@@ -177,7 +177,7 @@ const CHUNK: usize = 8 * 1024;
 
 /// Why a program's output did not all arrive.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Lost {
+pub(crate) enum DrainFailure {
     /// The run's output has lost its reader.
     #[error("the run's output has no reader")]
     Reader,
@@ -273,7 +273,7 @@ impl PendingDrain {
         scope: Scope,
         wake: Arc<OwnedFd>,
         requests: mpsc::Receiver<Disposition>,
-    ) -> Result<(), Lost> {
+    ) -> Result<(), DrainFailure> {
         let Self {
             reader,
             sink,
@@ -305,7 +305,8 @@ impl PendingDrain {
         // A failed sink phase may precede disposition. Keep taking data so a
         // live writer can exit, but still listen for the disposition.
         let disposition = disposition.or_else(|| {
-            let over = |end: &Result<(), Lost>| !matches!(end, Err(Lost::Source(_)));
+            let over =
+                |end: &Result<(), DrainFailure>| !matches!(end, Err(DrainFailure::Source(_)));
             if delivery.as_ref().is_ok_and(over)
                 || matches!(discard_until_request(&reader, &wake), Ok(false))
             {
@@ -318,7 +319,7 @@ impl PendingDrain {
         match disposition {
             Some((Disposition::HandOff(reply), closed)) => {
                 let held = (!matches!(&closed, Ok(true))).then_some(stream);
-                let probe = closed.map(|_| ()).map_err(Lost::from);
+                let probe = closed.map(|_| ()).map_err(DrainFailure::from);
                 let delivery = delivery.map(|result| result.and(probe));
                 let _ = reply.send((held, delivery));
                 if held.is_some() {
@@ -331,7 +332,7 @@ impl PendingDrain {
     }
 
     #[cfg(windows)]
-    fn run_windows(self, scope: &Scope, cut: &ReadCut) -> Result<(), Lost> {
+    fn run_windows(self, scope: &Scope, cut: &ReadCut) -> Result<(), DrainFailure> {
         let Self {
             reader,
             sink,
@@ -358,7 +359,7 @@ impl PendingDrain {
         };
         drop(sink);
         drop(window);
-        result.and_then(|()| refused.map_err(|e| Lost::Sink(stream, e)))
+        result.and_then(|()| refused.map_err(|e| DrainFailure::Sink(stream, e)))
     }
 }
 
@@ -387,7 +388,7 @@ fn deliver(
     scope: &Scope,
     buf: &[u8],
     read: Option<usize>,
-) -> ControlFlow<Result<(), Lost>> {
+) -> ControlFlow<Result<(), DrainFailure>> {
     let mut keep = |fault| {
         if refused.is_ok() {
             *refused = Err(fault);
@@ -401,7 +402,7 @@ fn deliver(
             .try_for_each(|piece| sink.write_under(scope, piece))
         {
             Err(WriteFault::BrokenPipe) if sink.is_stdout() => {
-                ControlFlow::Break(Err(Lost::Reader))
+                ControlFlow::Break(Err(DrainFailure::Reader))
             }
             Err(WriteFault::BrokenPipe) => {
                 // A redirect's FIFO: the program may have written its last.
@@ -428,10 +429,10 @@ fn deliver_unix(
     stream: StandardStream,
     scope: &Scope,
     on_wake: impl FnMut() -> bool,
-) -> Result<(), Lost> {
+) -> Result<(), DrainFailure> {
     let mut refused = Ok(());
     pass_on(reader, wake, sink, &mut refused, scope, on_wake)
-        .and_then(|()| refused.map_err(|e| Lost::Sink(stream, e)))
+        .and_then(|()| refused.map_err(|e| DrainFailure::Sink(stream, e)))
 }
 
 #[cfg(unix)]
@@ -442,7 +443,7 @@ fn pass_on(
     refused: &mut io::Result<()>,
     scope: &Scope,
     mut on_wake: impl FnMut() -> bool,
-) -> Result<(), Lost> {
+) -> Result<(), DrainFailure> {
     let mut buf = [0; CHUNK];
     let mut wake = Some(wake);
     loop {
@@ -510,7 +511,7 @@ fn deliver_cut(
     refused: &mut io::Result<()>,
     scope: &Scope,
     buf: &mut [u8],
-) -> Result<(), Lost> {
+) -> Result<(), DrainFailure> {
     #[cfg(test)]
     tests::checkpoint(tests::Point::BeforeCount)?;
     let mut prefix = reader.take(pending_bytes(reader)?);
@@ -564,7 +565,7 @@ fn hung_up(reader: &os_pipe::PipeReader) -> io::Result<bool> {
 #[derive(Debug, Default)]
 pub(crate) struct Drains(Vec<DrainThread>);
 
-type Delivery = thread::Result<Result<(), Lost>>;
+type Delivery = thread::Result<Result<(), DrainFailure>>;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
@@ -583,7 +584,7 @@ struct ReadCut {
 
 #[derive(Debug)]
 struct DrainThread {
-    thread: JoinHandle<Result<(), Lost>>,
+    thread: JoinHandle<Result<(), DrainFailure>>,
     /// Disconnects when the thread returns or unwinds.
     ended: mpsc::Receiver<Infallible>,
     /// It stands for a terminal, whose holders nobody waits for.
@@ -657,7 +658,9 @@ impl DrainThread {
 fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
     first.and_then(|first| {
         next.map(|next| match (first, next) {
-            (Err(Lost::Reader), _) | (_, Err(Lost::Reader)) => Err(Lost::Reader),
+            (Err(DrainFailure::Reader), _) | (_, Err(DrainFailure::Reader)) => {
+                Err(DrainFailure::Reader)
+            }
             (first, next) => first.and(next),
         })
     })
@@ -667,7 +670,7 @@ impl Drains {
     /// Wait for end of file; a pipe that stands for a terminal is only emptied.
     /// Once cancelled, kill once and take only what the pipes then hold: a
     /// process that left the group may never close them.
-    pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) -> Result<(), Lost> {
+    pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) -> Result<(), DrainFailure> {
         for drain in &self.0 {
             if drain.for_terminal {
                 drain.request_finish();
@@ -701,7 +704,7 @@ impl Drains {
     }
 
     /// Deliver each pipe's finite prefix, release the sinks and close the readers.
-    pub(crate) fn finish_cut(self) -> Result<(), Lost> {
+    pub(crate) fn finish_cut(self) -> Result<(), DrainFailure> {
         for drain in &self.0 {
             drain.request_finish();
         }
@@ -717,7 +720,7 @@ impl Drains {
         self.joined()
     }
 
-    fn joined(self) -> Result<(), Lost> {
+    fn joined(self) -> Result<(), DrainFailure> {
         self.0
             .into_iter()
             .map(|drain| drain.thread.join())
@@ -727,7 +730,12 @@ impl Drains {
 
     /// Cut sink delivery, leaving held pipes draining without their sinks.
     #[cfg(target_os = "linux")]
-    pub(crate) fn hand_off(self) -> (Vec<StandardStream>, thread::Result<Result<(), Lost>>) {
+    pub(crate) fn hand_off(
+        self,
+    ) -> (
+        Vec<StandardStream>,
+        thread::Result<Result<(), DrainFailure>>,
+    ) {
         let replies: Vec<_> = self
             .0
             .into_iter()

@@ -29,7 +29,7 @@ use std::sync::Arc;
 mod graph;
 mod store;
 
-use store::{Rank, Root, Slot, Sort, Undo, impl_sort};
+use store::{ClassEntry, Rank, Root, Sort, Undo, impl_sort};
 
 /// Top-level region depth.
 pub(crate) const TOP: NonZeroU32 = NonZeroU32::MIN;
@@ -186,10 +186,10 @@ pub(crate) fn named(param: &Name) -> Option<Name> {
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct Unifier {
     rank: NonZeroU32,
-    tys: Vec<Slot<TyId>>,
-    comps: Vec<Slot<CompId>>,
-    rows: Vec<Slot<RowId>>,
-    grades: Vec<Slot<GradeId>>,
+    tys: Vec<ClassEntry<TyId>>,
+    comps: Vec<ClassEntry<CompId>>,
+    rows: Vec<ClassEntry<RowId>>,
+    grades: Vec<ClassEntry<GradeId>>,
     /// The parameters' names; `None` is that of functions of one type which
     /// name theirs differently.
     params: Vec<Option<Name>>,

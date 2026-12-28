@@ -70,12 +70,12 @@ impl TerminalSnapshot {
 
 /// A terminal loan a confined pipeline can pass to its last stage.
 #[derive(Clone, Debug)]
-pub(crate) struct Lender {
+pub(crate) struct LoanSource {
     pub(in crate::process) terminal: Arc<ControllingTerminal>,
     pub(super) home: ScopeNode,
 }
 
-impl Lender {
+impl LoanSource {
     pub(crate) fn capture(self) -> TerminalSnapshot {
         TerminalSnapshot {
             saved: sys::Saved::capture(self.terminal),

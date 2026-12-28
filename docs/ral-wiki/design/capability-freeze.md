@@ -63,7 +63,7 @@ Rejected: following no link, which breaks linked dotfiles and package managers' 
 - **An exclusion is the objects its spelling reached**, the link and its target where it was a link; it holds under any new name the object gets ([[decisions/261021_one-path|one-path]]).
 - **A bare program name is resolved at decode** on the decoding environment's absolute `PATH` entries.
 - **The access is walked before matching.** Under a grant reading `` `home sandbox ``, a `sandbox/leak → /etc/passwd` link planted later lands outside the region, and the open goes through the handle the walk holds.
-- **A guest's grant is resolved inside the guest**, against the engine's own anchor. Spellings cross hosts; a position or an identity never does ([[design/engine-protocol|engine-protocol]], [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
+- **A guest's grant is resolved inside the guest**, against the engine's own anchor. Spellings cross hosts; a position or an identity never does ([[design/engine-protocol|engine-protocol]], [[invariants/a-remote-path-is-spelled-by-its-machine|a-remote-path-is-spelled-by-its-machine]]).
 
 ## The anchor is the launch cwd
 

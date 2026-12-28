@@ -5,10 +5,10 @@ use super::{
     pin_bwrap,
 };
 use crate::Role;
-use crate::authority::grant::value::{Grant, Side, Whole, listed};
+use crate::authority::grant::value::{AnyWord, Grant, Side, listed};
 use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Program};
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, GrantPath, Rule};
-use crate::authority::sandbox::launch::{Image, admitted, wrapped};
+use crate::authority::sandbox::launch::{ProgramImage, admitted, wrapped};
 use crate::authority::sandbox::warrant::{FdPlan, FdSlot, Slots};
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::path::{CwdPath, Excluded, GrantSpelling, RealPath, Trace};
@@ -138,7 +138,7 @@ fn start_granted<R>(
     let mut shell = crate::test_helper::core_shell();
     let layer = crate::test_helper::layer(Grant {
         deny: Side {
-            gpu: Some(vec![Whole::Any]),
+            gpu: Some(vec![AnyWord::Any]),
             ..Side::default()
         },
         ..Grant::default()
@@ -229,7 +229,7 @@ fn run_after(
     let mut launch = wrapped(
         env,
         policy,
-        &Image::of(admitted),
+        &ProgramImage::of(admitted),
         &args
             .iter()
             .map(|arg| arg.as_str().into())

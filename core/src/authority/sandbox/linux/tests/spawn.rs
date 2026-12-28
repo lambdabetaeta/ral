@@ -197,7 +197,7 @@ fn an_owned_stdout_terminal_remains_the_wrappers_console() {
     let mut launch = wrapped(
         &env,
         &policy,
-        &Image::of(&sh()),
+        &ProgramImage::of(&sh()),
         &["-c".into(), script.into()],
         None,
         Ownership::Kept,
@@ -244,7 +244,7 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
         let mut launch = wrapped(
             &env,
             &policy,
-            &Image::of(&program),
+            &ProgramImage::of(&program),
             &[],
             None,
             Ownership::Kept,
@@ -356,7 +356,7 @@ fn spawned(
     let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
     let cwd = crate::test_helper::process_cwd();
     let mut launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
-        .launch(&Image::of(program), &args, Ownership::Kept, &cwd)
+        .launch(&ProgramImage::of(program), &args, Ownership::Kept, &cwd)
         .expect("build confined launch");
     launch.launch_mut().stdin(StdioSpec::Null);
     streams(launch.launch_mut());
@@ -418,8 +418,13 @@ fn a_kept_guest_launch_lands_on_its_own_group_and_its_program_hears_term() {
     let (stdin, _held) = crate::process::cloexec_pipe().unwrap();
     let script = "trap 'echo GRACE; kill -USR1 $$' TERM; echo READY; read -r line";
     let args = sh_args(script).map(Into::into);
-    let mut launch = guest_trampolined(&unrestricted(), &Image::of(&sh()), &args, Ownership::Kept)
-        .expect("build guest launch");
+    let mut launch = guest_trampolined(
+        &unrestricted(),
+        &ProgramImage::of(&sh()),
+        &args,
+        Ownership::Kept,
+    )
+    .expect("build guest launch");
     (launch.launch_mut())
         .stdin(StdioSpec::from_owned(stdin))
         .stdout(StdioSpec::from_owned(stdout));
@@ -580,7 +585,7 @@ fn a_confined_program_releases_its_streams_before_it_exits() {
         ] {
             let args = [&prefix[..], std::slice::from_ref(&script)].concat();
             let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
-            let image = Image::of(&program);
+            let image = ProgramImage::of(&program);
             let mut launch =
                 wrapped(env, &unrestricted(), &image, &args, None, Ownership::Kept).unwrap();
             let (input, stdin) = crate::process::cloexec_pipe().unwrap();

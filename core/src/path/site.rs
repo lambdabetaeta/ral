@@ -69,7 +69,7 @@ pub(in crate::path) enum Silent {
     SpellingLift,
     /// Lifts a spelling for lexical anchoring; opens nothing.
     ResolveSpelling,
-    /// A far path read by the engine of its own machine, whose OS spells it so:
+    /// A remote path read by the engine of its own machine, whose OS spells it so:
     /// a lexical lift that opens no object.
     FarNative,
     /// The UTF-8 check a name passes before it is rendered into a sandbox

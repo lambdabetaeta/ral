@@ -4,7 +4,7 @@
 //! Admission validates the original value without coercion.
 
 use crate::error::Error;
-use crate::fact::{AdmissionFailure, DecodeCause, Expected, Found, InvalidCause, ValueShape};
+use crate::fact::{ActualValue, AdmissionFailure, DecodeCause, Expected, InvalidCause, ValueShape};
 use crate::shell::runtime::{Break, MapRef, Settled, Value, View};
 use crate::source::Span;
 use crate::ty::{Fields, Head, Kind, Site, Tail, ValIx, ValShape, on_graph_stack};
@@ -133,7 +133,12 @@ impl<'a> Walk<'a> {
         self.uses_found(value.found(), expected, witness)
     }
 
-    fn uses_found(&self, found: Found, expected: Expected, witness: Option<Span>) -> Mismatch {
+    fn uses_found(
+        &self,
+        found: ActualValue,
+        expected: Expected,
+        witness: Option<Span>,
+    ) -> Mismatch {
         self.mismatch(witness, DecodeCause::Shape { expected, found })
     }
 
@@ -166,7 +171,7 @@ impl<'a> Walk<'a> {
                         match fields.tail.item {
                             Tail::Closed => {
                                 return Err(self.uses_found(
-                                    Found::Variant(label.to_string()),
+                                    ActualValue::Variant(label.to_string()),
                                     Expected::Tags(owned_names(fields)),
                                     at,
                                 ));
@@ -178,7 +183,7 @@ impl<'a> Walk<'a> {
                     ValShape::Free { kind, .. } => {
                         if !kind.admits(Head::Variant) {
                             return Err(self.uses_found(
-                                Found::Variant(label.to_string()),
+                                ActualValue::Variant(label.to_string()),
                                 (*kind).into(),
                                 at,
                             ));
@@ -189,7 +194,7 @@ impl<'a> Walk<'a> {
                     }
                     shape => {
                         return Err(self.uses_found(
-                            Found::Variant(label.to_string()),
+                            ActualValue::Variant(label.to_string()),
                             expected(shape),
                             at,
                         ));

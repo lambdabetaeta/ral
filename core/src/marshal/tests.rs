@@ -8,7 +8,7 @@ use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::policy::Layer;
 use crate::fact::{DecodeCause, DecodeFailure, Projection, ProtocolData, ProtocolFailure, Reason};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Image, Shell, Value};
+use crate::shell::runtime::{SessionImage, Shell, Value};
 use crate::test_helper::{core_runtime, core_shell, steps};
 use crate::ty::{Binders, CompTy, Grade, Kind, Ty};
 use serde_json::{Value as Json, json};
@@ -23,7 +23,7 @@ fn child(parent: &Shell) -> Shell {
     Shell::child_of(Arc::new(core_runtime()), &parent, unexpected_profile).unwrap()
 }
 
-fn image(parent: &Marshalled) -> Image {
+fn image(parent: &Marshalled) -> SessionImage {
     read(&core_runtime(), parent).unwrap().0
 }
 

@@ -6,7 +6,7 @@ use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, Loca
 use crate::record::{FarEngine, Transient};
 use crate::shell_eval::surface;
 use ral_core::carrier::{
-    Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, Unanswered,
+    Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
 };
 use ral_core::data::FOValue;
 use ral_core::error::Error;
@@ -87,7 +87,7 @@ impl Engine {
         &self,
         within: Option<&Scope>,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
-    ) -> Result<T, Unanswered> {
+    ) -> Result<T, WaitError> {
         let transport = self.transport();
         let read = match within {
             Some(within) => probe(&Stoppable { transport, within }),
@@ -98,13 +98,13 @@ impl Engine {
             ProbeError::Rejected { probe, cause } => {
                 let fault = ConnectionFault::ProbeRejected { probe, cause };
                 let fault = Disconnect::Lost(ConnectionFailure::Faulted(fault));
-                Unanswered::Disconnected(transport.disconnect(fault))
+                WaitError::Disconnected(transport.disconnect(fault))
             }
         })
     }
 
     /// The shell's workers, for what exarch asks unbidden: a silent shell is not waited for.
-    pub(crate) fn workers_at_once(&self) -> Result<Vec<WorkerRow>, Unanswered> {
+    pub(crate) fn workers_at_once(&self) -> Result<Vec<WorkerRow>, WaitError> {
         let over = SessionScope::default().child();
         over.cancel(CancelCause::Cancelled);
         self.read(Some(&over), |transport| transport.workers())

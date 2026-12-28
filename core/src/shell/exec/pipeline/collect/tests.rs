@@ -37,7 +37,7 @@ pub(in super::super) fn assumed_terminal(
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home)
         .expect("permit");
-    permit.lender().capture().lent()
+    permit.loan_source().capture().lent()
 }
 
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
@@ -171,7 +171,7 @@ fn assert_dies(pid: i32) {
 fn a_collector_dropped_short_of_observation_kills_thegroup() {
     let (group, mut collect, tx) = owning_pipeline();
     let (child, pid) = spawn_stage_with_grandchild(joining(&group), "wait");
-    collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+    collect.push(StageHandle::for_test(StageSender { ix: 0, tx }, child));
     drop(collect);
     assert_dies(pid);
 }
@@ -181,7 +181,7 @@ fn a_collector_dropped_short_of_observation_kills_thegroup() {
 fn a_collector_that_observed_every_stage_kills_nothing() {
     let (group, mut collect, tx) = owning_pipeline();
     let (child, pid) = spawn_stage_with_grandchild(joining(&group), "exit 0");
-    collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+    collect.push(StageHandle::for_test(StageSender { ix: 0, tx }, child));
     collect.drive();
     drop(collect);
     let survived = unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
@@ -196,7 +196,7 @@ fn a_stage_that_left_the_group_is_killed_with_the_group_it_leads() {
     for cause in [CancelCause::Aborted, CancelCause::TimedOut] {
         let (_group, mut collect, tx) = owning_pipeline();
         let (child, grandchild) = spawn_stage_with_grandchild(Placement::NewSession, "wait");
-        collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+        collect.push(StageHandle::for_test(StageSender { ix: 0, tx }, child));
         let started = Instant::now();
         collect.cancel_all(cause);
         assert!(started.elapsed() < Duration::from_secs(5), "{cause:?}");
@@ -214,7 +214,7 @@ fn a_joining_collector_kills_its_externals_and_stops_as_torn_down() {
     collect.group = joiner.group();
     collect.owned = joiner.owned();
     let (child, grandchild) = spawn_stage_with_grandchild(joining(&owner), "wait");
-    collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+    collect.push(StageHandle::for_test(StageSender { ix: 0, tx }, child));
     collect.cancel_all(CancelCause::Aborted);
     assert_eq!(told(fold_of(collect)), "Aborted");
     let spared = unsafe { libc::kill(grandchild, libc::SIGKILL) } == 0;
@@ -228,7 +228,7 @@ fn threads_with(n: usize) -> (CollectState, Vec<Scope>, Sender<Event>) {
     let scopes = (0..n)
         .map(|ix| {
             let (handle, scope) =
-                StageHandle::fake_thread_for_step_test(Slot { ix, tx: tx.clone() });
+                StageHandle::fake_thread_for_step_test(StageSender { ix, tx: tx.clone() });
             state.push(handle);
             scope
         })
@@ -521,7 +521,7 @@ fn edged_thread() -> (
         reader: Arc::new(reader),
         listening: std::cell::Cell::default(),
     };
-    let slot = Slot {
+    let slot = StageSender {
         ix: 0,
         tx: tx.clone(),
     };
@@ -560,7 +560,7 @@ fn a_teardown_reads_an_abandoned_edge_and_cuts_nothing() {
 fn a_settle_guard_reports_once_and_a_panic_if_nothing_was_sent() {
     for sent in [true, false] {
         let (tx, rx) = std::sync::mpsc::channel();
-        let guard = SettleOnDrop::new(Slot { ix: 0, tx });
+        let guard = SettleOnDrop::new(StageSender { ix: 0, tx });
         if sent {
             guard.send(StageObservation::ok());
         } else {
@@ -592,7 +592,7 @@ fn death_during_teardown(cause: CancelCause, cleanup_grace: Duration) -> Duratio
         .spawn(Placement::inherit(), &SessionScope::default().child())
         .expect("spawn the trapper")
         .child;
-    let slot = Slot {
+    let slot = StageSender {
         ix: 1,
         tx: tx.clone(),
     };
@@ -633,7 +633,7 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
         let home = SessionScope::default().child();
         state.scope = Scope::clone(&home);
         let trapper = Trapper::new();
-        let slot = Slot {
+        let slot = StageSender {
             ix: 1,
             tx: tx.clone(),
         };
@@ -1281,7 +1281,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                 captured_descendant("exit 0", &frame, |launch| {
                     launch.spawn(placement, &frame).expect("spawn")
                 });
-            let slot = Slot { ix: 0, tx };
+            let slot = StageSender { ix: 0, tx };
             let stage = LiveExternal {
                 watch: slot.watch(child),
                 payload: None,
@@ -1329,7 +1329,7 @@ fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {
         let left = sh("exec sleep 30").into_watch(heard, std::convert::identity);
         let payload = GroupHandle::led_by(Arc::new(left));
         let (mut collect, tx) = CollectState::for_step_test();
-        let slot = Slot { ix: 0, tx };
+        let slot = StageSender { ix: 0, tx };
         let stage = LiveExternal {
             watch: slot.watch(sh("exit 0")),
             payload: Some(payload.clone()),
@@ -1423,7 +1423,7 @@ fn a_pid_no_event_reaches_is_killed_without_a_grace() {
         .spawn()
         .expect("spawn ping.exe");
     state.push(StageHandle::for_test(
-        Slot { ix: 0, tx },
+        StageSender { ix: 0, tx },
         crate::process::ChildHandle::from_std(child),
     ));
 

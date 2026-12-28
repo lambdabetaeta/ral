@@ -48,7 +48,7 @@ pub(super) struct Root<D> {
 }
 
 #[derive(Clone)]
-pub(super) enum Slot<I: Sort> {
+pub(super) enum ClassEntry<I: Sort> {
     Link(I),
     /// A class's representative, with the class's size for union by size.
     Root {
@@ -62,9 +62,9 @@ pub(super) trait Sort: Copy + Eq + Hash + Into<AnyId> + 'static {
     type Desc: Clone;
     fn at(ix: u32) -> Self;
     fn ix(self) -> usize;
-    fn arena(u: &Unifier) -> &Vec<Slot<Self>>;
-    fn arena_mut(u: &mut Unifier) -> &mut Vec<Slot<Self>>;
-    fn undo(self, prev: Slot<Self>) -> Undo;
+    fn arena(u: &Unifier) -> &Vec<ClassEntry<Self>>;
+    fn arena_mut(u: &mut Unifier) -> &mut Vec<ClassEntry<Self>>;
+    fn undo(self, prev: ClassEntry<Self>) -> Undo;
 }
 
 macro_rules! impl_sort {
@@ -77,13 +77,13 @@ macro_rules! impl_sort {
             fn ix(self) -> usize {
                 self.0 as usize
             }
-            fn arena(u: &Unifier) -> &Vec<Slot<Self>> {
+            fn arena(u: &Unifier) -> &Vec<ClassEntry<Self>> {
                 &u.$arena
             }
-            fn arena_mut(u: &mut Unifier) -> &mut Vec<Slot<Self>> {
+            fn arena_mut(u: &mut Unifier) -> &mut Vec<ClassEntry<Self>> {
                 &mut u.$arena
             }
-            fn undo(self, prev: Slot<Self>) -> Undo {
+            fn undo(self, prev: ClassEntry<Self>) -> Undo {
                 Undo::$variant(self, prev)
             }
         }
@@ -100,17 +100,17 @@ pub(super) use impl_sort;
 
 #[derive(Clone)]
 pub(super) enum Undo {
-    Ty(TyId, Slot<TyId>),
-    Comp(CompId, Slot<CompId>),
-    Row(RowId, Slot<RowId>),
-    Grade(GradeId, Slot<GradeId>),
+    Ty(TyId, ClassEntry<TyId>),
+    Comp(CompId, ClassEntry<CompId>),
+    Row(RowId, ClassEntry<RowId>),
+    Grade(GradeId, ClassEntry<GradeId>),
     WatchPush(TyId),
     WatchRemove(TyId, Vec<GradeId>),
 }
 
 /// Puts back `old` at `id`, unless `id` was allocated after the checkpoint
 /// `len`, which truncation removes.
-fn restore<I: Sort>(arena: &mut [Slot<I>], len: usize, id: I, old: Slot<I>) {
+fn restore<I: Sort>(arena: &mut [ClassEntry<I>], len: usize, id: I, old: ClassEntry<I>) {
     if id.ix() < len {
         arena[id.ix()] = old;
     }
@@ -148,7 +148,7 @@ impl Unifier {
     ) -> I {
         let arena = I::arena_mut(self);
         let id = I::at(u32::try_from(arena.len()).expect("unifier arena exhausted"));
-        arena.push(Slot::Root {
+        arena.push(ClassEntry::Root {
             size: 1,
             root: Root {
                 rank,
@@ -166,13 +166,13 @@ impl Unifier {
     /// Completes a placeholder allocated before recursing into a cyclic graph.
     pub(super) fn fill<I: Sort>(&mut self, id: I, desc: I::Desc) {
         match &mut I::arena_mut(self)[id.ix()] {
-            Slot::Root { root, .. } => root.desc = desc,
-            Slot::Link(_) => unreachable!("placeholder linked before it was filled"),
+            ClassEntry::Root { root, .. } => root.desc = desc,
+            ClassEntry::Link(_) => unreachable!("placeholder linked before it was filled"),
         }
     }
 
     pub(super) fn root<I: Sort>(&self, mut id: I) -> I {
-        while let Slot::Link(parent) = I::arena(self)[id.ix()] {
+        while let ClassEntry::Link(parent) = I::arena(self)[id.ix()] {
             id = parent;
         }
         id
@@ -181,8 +181,8 @@ impl Unifier {
     /// `root`'s class size and description.
     pub(super) fn class<I: Sort>(&self, root: I) -> (u32, &Root<I::Desc>) {
         match &I::arena(self)[root.ix()] {
-            Slot::Root { size, root } => (*size, root),
-            Slot::Link(_) => unreachable!("expected canonical root slot"),
+            ClassEntry::Root { size, root } => (*size, root),
+            ClassEntry::Link(_) => unreachable!("expected canonical root slot"),
         }
     }
 
@@ -195,7 +195,7 @@ impl Unifier {
         &self.root_slot(self.root(id)).desc
     }
 
-    pub(super) fn set_slot<I: Sort>(&mut self, id: I, next: Slot<I>) {
+    pub(super) fn set_slot<I: Sort>(&mut self, id: I, next: ClassEntry<I>) {
         let prev = std::mem::replace(&mut I::arena_mut(self)[id.ix()], next);
         if self.tx_depth > 0 {
             self.trail.push(id.undo(prev));
@@ -207,15 +207,15 @@ impl Unifier {
         let (size, root) = self.class(r);
         let mut root = root.clone();
         f(&mut root);
-        self.set_slot(r, Slot::Root { size, root });
+        self.set_slot(r, ClassEntry::Root { size, root });
     }
 
     pub(super) fn find<I: Sort>(&mut self, id: I) -> I {
         let root = self.root(id);
         let mut cur = id;
-        while let Slot::Link(parent) = I::arena(self)[cur.ix()] {
+        while let ClassEntry::Link(parent) = I::arena(self)[cur.ix()] {
             if parent != root {
-                self.set_slot(cur, Slot::Link(root));
+                self.set_slot(cur, ClassEntry::Link(root));
             }
             cur = parent;
         }
@@ -227,10 +227,10 @@ impl Unifier {
     pub(super) fn union<I: Sort>(&mut self, a: I, b: I, merged: Root<I::Desc>) -> I {
         let (size_a, size_b) = (self.class(a).0, self.class(b).0);
         let (child, parent) = if size_a > size_b { (b, a) } else { (a, b) };
-        self.set_slot(child, Slot::Link(parent));
+        self.set_slot(child, ClassEntry::Link(parent));
         self.set_slot(
             parent,
-            Slot::Root {
+            ClassEntry::Root {
                 size: size_a + size_b,
                 root: merged,
             },
@@ -261,7 +261,7 @@ impl Unifier {
             desc: to.desc.clone(),
         };
         let size = self.class(free).0;
-        self.set_slot(free, Slot::Root { size, root: bound });
+        self.set_slot(free, ClassEntry::Root { size, root: bound });
         self.lower(structure, &rank);
     }
 

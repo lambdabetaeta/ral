@@ -2,7 +2,7 @@
 
 use exarch::app::Scratch;
 use ral_core::authority::grant::freeze::{GrantResolver, PathBase, WrittenPath, host_absolute};
-use ral_core::authority::grant::value::{Grant, Side, Target, Whole, listed};
+use ral_core::authority::grant::value::{AnyWord, Grant, Side, Target, listed};
 use ral_core::authority::policy::{GrantStack, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
@@ -104,7 +104,7 @@ pub fn vm_ceiling() -> Grant {
             ..Side::default()
         },
         deny: Side {
-            gpu: Some(vec![Whole::Any]),
+            gpu: Some(vec![AnyWord::Any]),
             ..Side::default()
         },
     }
@@ -149,8 +149,8 @@ pub fn host_stack(
             ..Side::default()
         },
         deny: Side {
-            net: Some(vec![Whole::Any]),
-            gpu: Some(vec![Whole::Any]),
+            net: Some(vec![AnyWord::Any]),
+            gpu: Some(vec![AnyWord::Any]),
             ..Side::default()
         },
     };

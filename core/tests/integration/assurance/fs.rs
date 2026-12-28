@@ -146,7 +146,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     use ral_core::engine::EngineDefinition;
     use ral_core::io::terminal::TerminalState;
     use ral_core::path::EnginePath;
-    use ral_core::protocol::{Attach, EngineSpec, FreshSession, Ran, Report, Run};
+    use ral_core::protocol::{Attach, EngineSpec, FreshSession, Report, Run, RunResult};
     use ral_core::source::SourceOrigin;
 
     static ENGINES: [EngineDefinition; 1] = [EngineDefinition {
@@ -209,7 +209,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
             None,
         )
         .unwrap();
-        let Report::Ran(Ran {
+        let Report::Ran(RunResult {
             ending, captured, ..
         }) = report
         else {

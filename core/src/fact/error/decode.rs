@@ -2,8 +2,8 @@
 
 use super::host::{HostCause, HostFailure};
 use super::shared::{
-    Count, CountRule, EntryNameFailure, Expected, Found, JsonSyntaxFailure, Located, RegexFailure,
-    quoted,
+    ActualValue, Count, CountRule, EntryNameFailure, Expected, JsonSyntaxFailure, Located,
+    RegexFailure, quoted,
 };
 use crate::data::datum::Datum;
 use crate::environ::Reserved;
@@ -189,7 +189,10 @@ pub enum VarSort {
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum DecodeCause {
     #[error("expected {expected}, got {found}")]
-    Shape { expected: Expected, found: Found },
+    Shape {
+        expected: Expected,
+        found: ActualValue,
+    },
     #[error("missing required field {0:?}")]
     MissingField(String),
     #[error("unknown field {field:?}{}", offering(.field, .offered))]
@@ -201,7 +204,7 @@ pub enum DecodeCause {
     #[error("tag {0:?} requires a value")]
     MissingPayload(String),
     #[error("tag {tag:?} takes no value; got {found}")]
-    UnexpectedPayload { tag: String, found: Found },
+    UnexpectedPayload { tag: String, found: ActualValue },
     #[error("{value} is not {target}")]
     IntegerRange {
         value: i64,

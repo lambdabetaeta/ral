@@ -10,7 +10,7 @@ use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, Loca
 use crate::record::{FarEngine, ShellLocation};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use ral_core::Runtime;
-use ral_core::carrier::{Disconnect, IdentityTransport, SocketTransport, Unanswered};
+use ral_core::carrier::{Disconnect, IdentityTransport, SocketTransport, WaitError};
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ConnectionOperation, Reason};
@@ -81,7 +81,7 @@ impl Dialled {
             engine: EngineSpec::new(ENGINE_TAG),
             origin,
         });
-        (transport.await_attached(within)).map_err(Unanswered::into_disconnect)?;
+        (transport.await_attached(within)).map_err(WaitError::into_disconnect)?;
         Ok(Engine::Socket {
             transport: Box::new(transport),
             reaper,

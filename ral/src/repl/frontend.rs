@@ -16,7 +16,7 @@ use std::io;
 use super::prompt::PromptText;
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(super) enum Read {
+pub(super) enum ReadOutcome {
     Line(String),
     /// Prompt again: Ctrl-C, input that is not UTF-8, a refused line, or a key that ran a hook.
     Again,
@@ -26,7 +26,7 @@ pub(super) enum Read {
 
 pub(super) trait Frontend {
     /// `interrupted` is whether there was a Ctrl-C since the last read.
-    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read;
+    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> ReadOutcome;
 }
 
 /// Whether `line` is to be continued; one that will be refused is not.
@@ -36,41 +36,41 @@ pub(super) fn continues(line: &str) -> bool {
 
 /// `line` as it was entered, unless a confined command left unread what was typed
 /// before it, and no editor has shown that.
-fn entered(line: String) -> Read {
+fn entered(line: String) -> ReadOutcome {
     let begun = terminal::UNENDED
         .lock_ignore_poison()
         .replace(String::new());
     if begun.is_some_and(|begun| begun.is_empty()) {
-        return Read::Line(line);
+        return ReadOutcome::Line(line);
     }
     let why = "not run: the command before ended without reading all you typed; type it again";
     terminal::cmd_error("ral", why);
-    Read::Again
+    ReadOutcome::Again
 }
 
 /// What a failed read comes to.
-fn failed(error: &io::Error) -> Read {
+fn failed(error: &io::Error) -> ReadOutcome {
     match error.kind() {
         io::ErrorKind::Interrupted => {
             // The line's start goes with it; a refusal that is owed does not.
             if let Some(begun) = terminal::UNENDED.lock_ignore_poison().as_mut() {
                 begun.clear();
             }
-            Read::Again
+            ReadOutcome::Again
         }
         io::ErrorKind::InvalidData => {
             terminal::cmd_error(
                 "ral",
                 &format!("input is not valid UTF-8 and was discarded: {error}"),
             );
-            Read::Again
+            ReadOutcome::Again
         }
         // The terminal has gone: the status of a SIGHUP, whichever is heard first.
         #[cfg(unix)]
-        _ if error.raw_os_error() == Some(libc::EIO) => Read::End(143),
+        _ if error.raw_os_error() == Some(libc::EIO) => ReadOutcome::End(143),
         _ => {
             terminal::cmd_error("ral", &error.to_string());
-            Read::End(OWN_FAILURE.get())
+            ReadOutcome::End(OWN_FAILURE.get())
         }
     }
 }

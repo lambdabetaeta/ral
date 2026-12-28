@@ -3,7 +3,7 @@
 use super::{host_body, render, skills_section};
 use ral_core::carrier::{Transport, dispatch_to_report};
 use ral_core::data::datum::Datum;
-use ral_core::protocol::{Ending, Ran, Report, Run};
+use ral_core::protocol::{Ending, Report, Run, RunResult};
 use ral_core::source::SourceOrigin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,7 +52,7 @@ fn read(transport: &dyn Transport) -> Result<Facts, String> {
         Ok(Report::Checked { .. }) => return Err(unread("the engine only checked the source")),
         Err(lost) => return Err(unread(&lost.into_disconnect().to_string())),
     };
-    let Ran {
+    let RunResult {
         ending,
         rendered,
         captured,

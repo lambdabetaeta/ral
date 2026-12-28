@@ -3,9 +3,9 @@ use super::{
     unexpected_profile,
 };
 use crate::authority::grant::freeze::{GrantResolver, PathBase};
-use crate::authority::grant::value::{Grant, Side, Whole, listed};
+use crate::authority::grant::value::{AnyWord, Grant, Side, listed};
 use crate::authority::policy::{Baseline, FsOp, Layer};
-use crate::fact::{DecodeCause, Expected, Found, ValueShape};
+use crate::fact::{ActualValue, DecodeCause, Expected, ValueShape};
 use crate::marshal;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
@@ -162,7 +162,7 @@ fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
         assert_eq!(resolver.scratch(), Some(SCRATCH));
         let offline = Grant {
             deny: Side {
-                net: Some(vec![Whole::Any]),
+                net: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()
@@ -254,7 +254,7 @@ fn a_handler_arm_is_a_block_under_a_name_of_its_own() {
         value(json!({"Thunk": {"comp": synthetic(&json!({"Return": "Unit"})), "env": null}}));
     let int = DecodeCause::Shape {
         expected: Expected::Shape(ValueShape::Block),
-        found: Found::Int(7),
+        found: ActualValue::Int(7),
     };
     for (arms, catch_all, path, cause) in [
         (

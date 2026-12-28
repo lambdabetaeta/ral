@@ -70,7 +70,7 @@ pub use crate::fact::{HookRegistrationFailure, HookSignature};
 pub(crate) use state::DynamicEnv;
 pub use state::hooks::{DefaultPolicy, Hook};
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
-pub(crate) use state::{Image, Terms};
+pub(crate) use state::{SessionImage, Terms};
 
 pub use crate::shell::concurrency::{
     DoneEvent, Owner, ReapCause, ReapNotice, WatchEvent, WorkerEntry,

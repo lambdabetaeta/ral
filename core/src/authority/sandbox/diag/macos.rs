@@ -22,9 +22,9 @@ impl Denials {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Inert(String);
+struct EscapedText(String);
 
-impl Inert {
+impl EscapedText {
     fn of(text: &str) -> Self {
         let mut out = String::new();
         let mut chars = text.chars();
@@ -46,7 +46,7 @@ impl Inert {
     }
 }
 
-impl std::fmt::Display for Inert {
+impl std::fmt::Display for EscapedText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
@@ -55,9 +55,9 @@ impl std::fmt::Display for Inert {
 #[derive(Debug, PartialEq, Eq)]
 struct Record {
     pid: u32,
-    op: Inert,
+    op: EscapedText,
     /// What was denied, where the record names it: a path, a service or a socket.
-    operand: Option<Inert>,
+    operand: Option<EscapedText>,
 }
 
 fn parse_denial(line: &str) -> Option<Record> {
@@ -91,8 +91,8 @@ fn parse_denial(line: &str) -> Option<Record> {
         });
     (!op.is_empty()).then(|| Record {
         pid,
-        op: Inert::of(op),
-        operand: operand.map(Inert::of),
+        op: EscapedText::of(op),
+        operand: operand.map(EscapedText::of),
     })
 }
 
@@ -213,8 +213,8 @@ mod tests {
     fn parses_pid_operation_and_resolved_path_with_spaces() {
         let record = denial("file-read-data", "/Users/me/My Documents/the file.txt");
         assert_eq!(record.pid, 69436);
-        assert_eq!(record.op, Inert::of("file-read-data"));
-        let operand = Inert::of("/Users/me/My Documents/the file.txt");
+        assert_eq!(record.op, EscapedText::of("file-read-data"));
+        let operand = EscapedText::of("/Users/me/My Documents/the file.txt");
         assert_eq!(record.operand, Some(operand));
     }
 
@@ -225,7 +225,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(record.pid, 7);
-        assert_eq!(record.operand, Some(Inert::of("/bin/echo")));
+        assert_eq!(record.operand, Some(EscapedText::of("/bin/echo")));
     }
 
     #[test]
@@ -237,7 +237,7 @@ mod tests {
         let records: Vec<_> = json.lines().filter_map(parse_denial).collect();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].pid, 69436);
-        assert_eq!(records[0].operand, Some(Inert::of(operand)));
+        assert_eq!(records[0].operand, Some(EscapedText::of(operand)));
         let hint = build_hint(&records);
         assert!(!hint.contains("\nSandbox:"), "{hint}");
         assert!(!hint.contains('\x1b'), "{hint}");
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn inert_escapes_controls_and_caps_unicode_scalars() {
         let operand = "a\nSandbox: forged(7) deny(1) process-exec /bin/sh\r\t\x1b]52;c;secret\x07\x7f\u{85}\u{9b}";
-        let inert = Inert::of(operand);
+        let inert = EscapedText::of(operand);
         assert!(!inert.0.chars().any(char::is_control), "{inert}");
         assert!(inert.0.contains("\\nSandbox:"), "{inert}");
         assert!(inert.0.contains("\\r\\t\\u{1b}]52;"), "{inert}");
@@ -270,12 +270,17 @@ mod tests {
         for value in 0..=0x9f {
             let c = char::from_u32(value).unwrap();
             if c.is_control() {
-                assert!(!Inert::of(&c.to_string()).0.chars().any(char::is_control));
+                assert!(
+                    !EscapedText::of(&c.to_string())
+                        .0
+                        .chars()
+                        .any(char::is_control)
+                );
             }
         }
         let short = "é".repeat(512);
-        assert_eq!(Inert::of(&short).0, short);
-        let long = Inert::of(&"é".repeat(10_000));
+        assert_eq!(EscapedText::of(&short).0, short);
+        let long = EscapedText::of(&"é".repeat(10_000));
         assert_eq!(long.0, format!("{} [truncated]", "é".repeat(512)));
     }
 

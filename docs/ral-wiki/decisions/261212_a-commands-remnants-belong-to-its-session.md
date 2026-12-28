@@ -65,7 +65,7 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, Cgr
 - `core/src/process/domain.rs`, `core/src/process/domain/linux.rs`: `Session`, `Domain`, `Admission`, `CgroupNotice`, the remnant ledger, `enclosing`.
 - `core/src/process/jail.rs`, `core/src/process/jail/linux.rs`: `GuestJail` and the detached leaf.
 - `Drains::hand_off`: `core/src/io/child.rs`. Settlement (`drained`, `disposed`, `amend`, `kill_live`): `core/src/shell/exec/pipeline/collect.rs`.
-- The report: `core/src/shell/run/news.rs`. The probe: `Probe::RetainedCgroups`, `RetainedCgroupRow`, `exarch/src/agent/resources.rs`.
+- The report: `core/src/shell/run/notices.rs`. The probe: `Probe::RetainedCgroups`, `RetainedCgroupRow`, `exarch/src/agent/resources.rs`.
 - The refusal: `core/src/shell/exec/command/detach.rs`.
 - Init's side: `session_cgroup` and `DETACHED_CGROUP` (`guest-abi/src/layout.rs`), `Cgroup` (`ral-guest/src/cgroup.rs`), `Fleet` (`ral-guest/src/init/fleet.rs`).
 - See also [[design/exec|exec]], [[internals/pipeline-execution|pipeline-execution]], [[internals/output-capture-and-detachment|output-capture-and-detachment]], [[decisions/260727_detach-under-a-grant|detach-under-a-grant]], [[related/process-lifetime-domains|process-lifetime-domains]], `docs/SPEC.md` §11.1, §11.7, §30.2.

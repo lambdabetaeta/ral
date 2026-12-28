@@ -1,8 +1,8 @@
 //! Render structured type errors and their constraint provenance.
 
 use super::error::{
-    Argument, ArmTarget, Callee, Collection, Commitment, CycleVia, ExtraArgs, Join, Reason, Slot,
-    SpreadHead, TypeError, TypeErrorKind, UnitCall, Unwritten,
+    Argument, ArmTarget, Callee, Collection, Commitment, CycleVia, ExtraArgs, Join, ParamSlot,
+    Reason, SpreadHead, TypeError, TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
@@ -2105,7 +2105,7 @@ impl std::fmt::Display for Callee {
     }
 }
 
-impl Slot {
+impl ParamSlot {
     /// It takes `what`, which `returns` something, for this parameter.
     fn wants(&self, what: &str, returns: Option<&str>) -> String {
         let callee = &self.callee;
@@ -2332,7 +2332,7 @@ impl ParamsClash {
     }
 
     /// `this` is the block, which may be `written` in place.
-    fn blame(&self, nodes: &Nodes, slot: &Slot, this: &str, written: bool) -> Blame {
+    fn blame(&self, nodes: &Nodes, slot: &ParamSlot, this: &str, written: bool) -> Blame {
         let (own, curried, too_few) = (self.own, self.is_curried(), self.own < self.wanted);
         let next = ordinal(own + 1);
         let what = format!("a block of {}", plural(self.wanted, "parameter"));
@@ -2371,7 +2371,7 @@ impl ParamsClash {
 /// The place that made the parameter `slot`, or a part of it, what the
 /// argument is not; `types` are theirs, whole.  Nothing is said of a clash
 /// that does not lie in one place.
-pub(super) fn decider(slot: &Slot, types: &Graph<[ValIx; 2]>) -> Option<(Span, String)> {
+pub(super) fn decider(slot: &ParamSlot, types: &Graph<[ValIx; 2]>) -> Option<(Span, String)> {
     let nodes: &Nodes = types;
     let ([mut wanted, mut found], mut subject, mut many) = (types.root(), slot.subject(), false);
     // Bounded: a type may be cyclic.
@@ -2818,7 +2818,7 @@ mod tests {
         let TypeErrorKind::TyMismatch { types } = mismatch(&Ty::unit(), &Ty::unit()) else {
             unreachable!("two types make a mismatch")
         };
-        let slot = Slot {
+        let slot = ParamSlot {
             callee: Callee(Some("f".into())),
             param: None,
             nth: None,

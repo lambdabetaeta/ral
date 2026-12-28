@@ -36,7 +36,7 @@ pub enum Idle {
     /// A block or a lambda, written out.
     Block,
     /// `$x` or `$x[k]`.
-    Held,
+    Variable,
     /// Made by forcing, under a `<` or `2>` that covers none of the forces.
     Forced,
     /// `()` or `''` sent to a file.
@@ -53,7 +53,7 @@ impl Idle {
         match written {
             Ast::Return(Some(value)) => Self::of(&value.item, piped, to_file),
             Ast::Block(_) | Ast::Lambda { .. } => Self::Block,
-            Ast::Variable(_) | Ast::Index { .. } => Self::Held,
+            Ast::Variable(_) | Ast::Index { .. } => Self::Variable,
             Ast::Unit | Ast::Return(None) if to_file => Self::Empty,
             Ast::Literal(text) if to_file && text.is_empty() => Self::Empty,
             _ if piped => Self::Piped,
@@ -154,7 +154,7 @@ impl ElaborateErrorKind {
                     "`!{ … }` runs a block; a lambda runs once given its argument, as in \
                      `{ |x| … } $v`"
                 }
-                Idle::Held => {
+                Idle::Variable => {
                     "if it holds a block, `!$x` or `!$x[k]` runs it, and so does a bound name \
                      alone, as in `x > log`; if it is data, `echo $x` or an encoder writes it"
                 }

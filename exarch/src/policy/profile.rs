@@ -396,7 +396,7 @@ mod tests {
         #[test]
         fn every_profile_resolves_on_another_machine() {
             let shared_scratch =
-                ral_core::path::FarPath::from_static("/far/.cache/exarch/places/run");
+                ral_core::path::RemotePath::from_static("/far/.cache/exarch/places/run");
             for (home, sent) in [
                 (guest_abi::layout::HOME, crate::vm::root_env()),
                 ("/far", crate::app::Scratch::far_env(&shared_scratch)),

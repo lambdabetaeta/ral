@@ -6,7 +6,7 @@
 use super::exec::{ExecRules, nest};
 use super::fs::FsLayer;
 use super::table::{Allows, Denies, Table, Withheld};
-use crate::authority::grant::value::{Grant, Item, Side, Whole, said};
+use crate::authority::grant::value::{AnyWord, Grant, Item, Side, said};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
@@ -152,13 +152,13 @@ impl Flag {
 
 /// What a grant gives or withholds by its name alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Datum)]
-pub(crate) enum Power {
+pub(crate) enum Privilege {
     Net,
     Gpu,
     Verb(Flag),
 }
 
-impl Allows for Power {
+impl Allows for Privilege {
     type Subject<'a> = Self;
 
     fn contains(&self, subject: Self) -> bool {
@@ -170,17 +170,17 @@ impl Allows for Power {
     }
 }
 
-impl Denies<Self> for Power {
+impl Denies<Self> for Privilege {
     fn matches(&self, subject: Self) -> Option<MatchedBy> {
         self.contains(subject).then_some(MatchedBy::Name)
     }
 }
 
 /// `any` is every power of its subject.
-pub(crate) type Powers = Table<Power, Power>;
+pub(crate) type Privileges = Table<Privilege, Privilege>;
 
 impl Side {
-    fn powers(&self) -> impl Iterator<Item = Power> {
+    fn powers(&self) -> impl Iterator<Item = Privilege> {
         fn verbs<V: VariantArray>(list: Option<&[Item<V>]>) -> impl Iterator<Item = &V> {
             list.unwrap_or_default().iter().flat_map(|item| match item {
                 Item::Any => V::VARIANTS,
@@ -189,15 +189,15 @@ impl Side {
         }
         let editor = verbs(self.editor.as_deref()).map(|&v| Flag::Editor(v));
         let shell = verbs(self.shell.as_deref()).map(|&v| Flag::Shell(v));
-        (self.net.iter().flatten().map(|_| Power::Net))
-            .chain(self.gpu.iter().flatten().map(|_| Power::Gpu))
-            .chain(editor.chain(shell).map(Power::Verb))
+        (self.net.iter().flatten().map(|_| Privilege::Net))
+            .chain(self.gpu.iter().flatten().map(|_| Privilege::Gpu))
+            .chain(editor.chain(shell).map(Privilege::Verb))
     }
 }
 
 impl Grant {
-    pub(crate) fn powers(&self) -> Powers {
-        Powers::new(self.allow.powers(), self.deny.powers())
+    pub(crate) fn powers(&self) -> Privileges {
+        Privileges::new(self.allow.powers(), self.deny.powers())
     }
 }
 
@@ -296,7 +296,7 @@ impl GrantPath<Trace> {
 pub struct Layer {
     pub(crate) files: FsLayer,
     pub(crate) run: ExecRules,
-    pub(crate) powers: Powers,
+    pub(crate) powers: Privileges,
 }
 
 impl Layer {
@@ -326,7 +326,7 @@ impl Layer {
 
     fn restricts_beyond_files(&self) -> bool {
         let withheld = |power| self.powers.withheld(power).is_some();
-        !self.run.is_top() || withheld(Power::Net) || withheld(Power::Gpu)
+        !self.run.is_top() || withheld(Privilege::Net) || withheld(Privilege::Gpu)
     }
 
     /// Whether a reader of the stack needs this layer.  One that denotes `t`
@@ -345,8 +345,8 @@ impl Layer {
     pub fn written(&self) -> Grant {
         let Grant { allow, deny } = self.files.written();
         let [run, not_run] = self.run.written();
-        let [net, not_net] = self.words(&[(Power::Net, Whole::Any)]);
-        let [gpu, not_gpu] = self.words(&[(Power::Gpu, Whole::Any)]);
+        let [net, not_net] = self.words(&[(Privilege::Net, AnyWord::Any)]);
+        let [gpu, not_gpu] = self.words(&[(Privilege::Gpu, AnyWord::Any)]);
         let [editor, not_editor] = self.words(&every(Flag::Editor));
         let [shell, not_shell] = self.words(&every(Flag::Shell));
         Grant {
@@ -370,7 +370,7 @@ impl Layer {
     }
 
     /// What each side lists of a subject whose powers are `all`.
-    fn words<T: Clone + PartialEq>(&self, all: &[(Power, T)]) -> [Option<Vec<T>>; 2] {
+    fn words<T: Clone + PartialEq>(&self, all: &[(Privilege, T)]) -> [Option<Vec<T>>; 2] {
         let of = |side: fn(Evidence) -> bool| -> Vec<T> {
             let held = (all.iter()).filter(|(power, _)| side(self.powers.evidence(*power)));
             held.map(|(_, word)| word.clone()).collect()
@@ -381,9 +381,9 @@ impl Layer {
 }
 
 /// Every verb of a subject, as a power and as a grant lists it.
-fn every<V: VariantArray + Copy>(flag: fn(V) -> Flag) -> Vec<(Power, Item<V>)> {
+fn every<V: VariantArray + Copy>(flag: fn(V) -> Flag) -> Vec<(Privilege, Item<V>)> {
     (V::VARIANTS.iter())
-        .map(|&verb| (Power::Verb(flag(verb)), Item::One(verb)))
+        .map(|&verb| (Privilege::Verb(flag(verb)), Item::One(verb)))
         .collect()
 }
 
@@ -571,21 +571,21 @@ impl GrantStack {
 
     /// Whether any layer withholds the network.
     pub fn offline(&self) -> bool {
-        self.withheld(Power::Net).is_some()
+        self.withheld(Privilege::Net).is_some()
     }
 
     /// Whether any layer withholds the GPU.
     pub fn gpu_withheld(&self) -> bool {
-        self.withheld(Power::Gpu).is_some()
+        self.withheld(Privilege::Gpu).is_some()
     }
 
     /// Any layer can withhold `flag`.
     pub fn permits(&self, flag: Flag) -> bool {
-        self.withheld(Power::Verb(flag)).is_none()
+        self.withheld(Privilege::Verb(flag)).is_none()
     }
 
     /// Why the layers together withhold `power`, a denial first.
-    pub(crate) fn withheld(&self, power: Power) -> Option<Withheld<Power>> {
+    pub(crate) fn withheld(&self, power: Privilege) -> Option<Withheld<Privilege>> {
         let powers = self.layers().map(|layer| layer.powers.clone());
         powers.reduce(Meet::meet)?.withheld(power)
     }

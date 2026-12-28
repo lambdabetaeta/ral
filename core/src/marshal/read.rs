@@ -5,7 +5,9 @@ use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ValueShape};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Binding, Env, HandlerFrame, Image, Runtime, Signature, Value, View};
+use crate::shell::runtime::{
+    Binding, Env, HandlerFrame, Runtime, SessionImage, Signature, Value, View,
+};
 use std::collections::HashSet;
 
 mod ir;
@@ -41,7 +43,10 @@ pub(super) fn nesting(root: JsonRef<'_, '_>) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
-pub(super) fn image(runtime: &Runtime, flat: Flat) -> Result<(Image, SpawnGrant), DecodeFailure> {
+pub(super) fn image(
+    runtime: &Runtime,
+    flat: Flat,
+) -> Result<(SessionImage, SpawnGrant), DecodeFailure> {
     let mut reader = Reader {
         sig: &runtime.sig,
         total: flat.rows.len(),
@@ -86,7 +91,7 @@ pub(super) fn image(runtime: &Runtime, flat: Flat) -> Result<(Image, SpawnGrant)
         .validate()
         .map_err(|error| error.field("grant"))?;
     Ok((
-        Image {
+        SessionImage {
             env,
             dynamic_env,
             sources: flat.sources,

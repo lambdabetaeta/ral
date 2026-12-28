@@ -445,7 +445,7 @@ impl Drop for Guard<'_> {
     fn drop(&mut self) {
         let torn = !self.panicking && std::thread::panicking();
         if torn {
-            drop(self.latch(RecordingStage::Append, ral_core::sync::Torn.into()));
+            drop(self.latch(RecordingStage::Append, ral_core::sync::PoisonedLock.into()));
         }
         drop(self.state.take());
         if self.changed {
@@ -572,7 +572,7 @@ impl Run {
 
     /// The panicking guard has already woken every waiter.
     fn poisoned(&self) -> Unavailable {
-        self.latch(RecordingStage::Append, ral_core::sync::Torn.into())
+        self.latch(RecordingStage::Append, ral_core::sync::PoisonedLock.into())
     }
 
     /// Wake every parked owner: after a cancellation made outside the lock.

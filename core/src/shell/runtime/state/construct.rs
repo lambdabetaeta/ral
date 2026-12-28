@@ -200,14 +200,14 @@ impl Terms {
 }
 
 /// Session state carried in a marshalled parent image.
-pub(crate) struct Image {
+pub(crate) struct SessionImage {
     pub(crate) env: Env,
     pub(crate) dynamic_env: DynamicEnv,
     pub(crate) sources: SourceDb,
     pub(crate) terms: Terms,
 }
 
-impl Image {
+impl SessionImage {
     fn empty(cwd: CwdPath) -> Self {
         Self {
             env: Env::new(),
@@ -227,8 +227,8 @@ impl Image {
 impl Shell {
     /// A console session gets a hook table, inherited stdin and any startup
     /// terminal lease.
-    fn construct(runtime: Arc<Runtime>, image: Image, console: bool) -> Self {
-        let Image {
+    fn construct(runtime: Arc<Runtime>, image: SessionImage, console: bool) -> Self {
+        let SessionImage {
             env,
             dynamic_env,
             sources,
@@ -290,7 +290,7 @@ impl Shell {
 
     /// Encode the session image and `grant`. A live handle crosses as its title.
     pub fn marshal(&self, grant: &SpawnGrant) -> crate::protocol::Marshalled {
-        let image = Image {
+        let image = SessionImage {
             env: self.env.clone(),
             dynamic_env: self.dynamic_env.clone(),
             sources: self.session.sources.clone(),
@@ -319,7 +319,7 @@ impl Shell {
     /// `console` enables inherited stdin, the hook table and eligibility for a
     /// startup foreground terminal lease. The host forwards signals as `Control`.
     pub fn fresh(runtime: Arc<Runtime>, cwd: CwdPath, console: bool) -> Self {
-        Self::construct(runtime, Image::empty(cwd), console)
+        Self::construct(runtime, SessionImage::empty(cwd), console)
     }
 }
 

@@ -25,7 +25,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::own::UserFile;
-use ral_core::path::FarPath;
+use ral_core::path::RemotePath;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceDb, SourceFile, SourceOrigin};
@@ -368,7 +368,7 @@ fn decode_places(value: &Value, where_: &str) -> Result<Vec<(String, Place)>, St
             if place.run.is_empty() {
                 return Err(format!("{where_}: 'run' names no program. {PLACE_ENTRY}"));
             }
-            if !FarPath::new(place.cwd.clone()).is_absolute() {
+            if !RemotePath::new(place.cwd.clone()).is_absolute() {
                 return Err(format!(
                     "{where_}: 'cwd' must be an absolute path there, got '{}'",
                     place.cwd

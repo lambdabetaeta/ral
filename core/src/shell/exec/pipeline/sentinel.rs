@@ -1,6 +1,6 @@
 //! Drain an abandoned edge and report the first byte past its snapshot.
 
-use super::collect::{Event, Slot};
+use super::collect::{Event, StageSender};
 use crate::io::pending_bytes;
 use std::io::Read;
 use std::sync::{Arc, Weak};
@@ -21,7 +21,7 @@ impl Read for WhileHeld {
 
 /// Discard the snapshot's buffered bytes and report the next write. Keep
 /// draining for surviving writers, including shielded cleanup.
-pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, slot: Slot) {
+pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, slot: StageSender) {
     #[cfg(unix)]
     let owed = pending_bytes(reader).unwrap_or(0);
     let hold = Arc::downgrade(reader);
@@ -57,7 +57,7 @@ mod tests {
         let hold = Arc::new(r);
         w.write_all(b"prefix").expect("write before arming");
         let (tx, rx) = channel();
-        listen(&hold, Slot { ix: 0, tx });
+        listen(&hold, StageSender { ix: 0, tx });
         drop(w);
         assert!(
             matches!(
@@ -76,7 +76,7 @@ mod tests {
         let hold = Arc::new(r);
         w.write_all(b"prefix").expect("write before arming");
         let (tx, rx) = channel();
-        listen(&hold, Slot { ix: 0, tx });
+        listen(&hold, StageSender { ix: 0, tx });
         let taken = || (pending_bytes(&hold).expect("count") == 0).then_some(());
         eventually(Duration::from_secs(5), taken).expect("the sentinel takes the prefix");
         drop(hold);
@@ -92,7 +92,7 @@ mod tests {
         let (r, mut w) = crate::process::cloexec_pipe().expect("a pipe");
         let hold = Arc::new(r);
         let (tx, rx) = channel();
-        listen(&hold, Slot { ix: 0, tx });
+        listen(&hold, StageSender { ix: 0, tx });
         w.write_all(b"x").expect("write one byte after arming");
         assert!(
             matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Wrote(0))),

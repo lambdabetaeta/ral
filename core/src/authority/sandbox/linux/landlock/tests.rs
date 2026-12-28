@@ -847,7 +847,7 @@ fn guest_socket_admission_keeps_recorded_and_moved_native_exclusions() {
 #[cfg(seccomp)]
 #[test]
 fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
-    use crate::authority::sandbox::launch::{Image, guest_trampolined};
+    use crate::authority::sandbox::launch::{ProgramImage, guest_trampolined};
     use crate::authority::sandbox::{SandboxProjection, reexec};
     use crate::process::Ownership;
     use std::ffi::OsStr;
@@ -868,7 +868,7 @@ fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
     assert!(projection.fs.rendered().is_err());
     guest_trampolined(
         &projection,
-        &Image::Tool("basename".into()),
+        &ProgramImage::Tool("basename".into()),
         &[],
         Ownership::Surrendered,
     )

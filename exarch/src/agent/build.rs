@@ -17,7 +17,7 @@ use crate::provider::{Provider, Selected, Toolset};
 use crate::record::{AgentId, Resumed, Sandbox, Started};
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::{Disconnect, Unanswered};
+use ral_core::carrier::{Disconnect, WaitError};
 use ral_core::data::datum::Datum;
 #[cfg(test)]
 use ral_core::engine::EngineDefinition;
@@ -25,7 +25,7 @@ use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
-use ral_core::path::{CwdPath, EnginePath, FarPath};
+use ral_core::path::{CwdPath, EnginePath, RemotePath};
 use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{FreshSession, RecordedGrants};
 use std::{
@@ -136,7 +136,7 @@ impl LaunchEngine {
     #[must_use]
     pub(crate) fn far(
         factory: Arc<dyn Factory>,
-        cwd: FarPath,
+        cwd: RemotePath,
         env: EnvVars,
         ceiling: Grant,
     ) -> Self {
@@ -146,7 +146,7 @@ impl LaunchEngine {
         }
     }
 
-    pub(crate) fn far_session(cwd: FarPath, env: EnvVars, ceiling: Grant) -> FreshSession {
+    pub(crate) fn far_session(cwd: RemotePath, env: EnvVars, ceiling: Grant) -> FreshSession {
         FreshSession {
             env,
             host_config: ceiling.encode(),
@@ -163,7 +163,7 @@ impl Fleet {
         recorded: RecordedGrants,
     ) -> io::Result<(PreparedFleet, Engine)> {
         let run_dir = &cfg.run_dir;
-        let lost = |why: Unanswered| unstarted(&why.into_disconnect(), run_dir);
+        let lost = |why: WaitError| unstarted(&why.into_disconnect(), run_dir);
         let LaunchEngine { factory, session } = launch_engine;
         let mut recipe = Recipe {
             template: Arc::from(system),

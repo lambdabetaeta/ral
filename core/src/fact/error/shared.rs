@@ -255,7 +255,7 @@ impl Datum for TextPreview {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum Found {
+pub enum ActualValue {
     #[error("()")]
     Unit,
     #[error("the boolean {0}")]
@@ -280,7 +280,7 @@ pub enum Found {
     Handle,
 }
 
-impl Found {
+impl ActualValue {
     #[must_use]
     pub fn of(value: &FOValue) -> Self {
         match value {

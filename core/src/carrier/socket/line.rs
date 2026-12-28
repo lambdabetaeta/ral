@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::carrier::{Disconnect, Unanswered};
+use crate::carrier::{Disconnect, WaitError};
 use crate::fact::{ConnectionClosed, ConnectionFailure, ConnectionOperation};
 use crate::process::{CancelCause, FirstFailure, POLL_SLICE, Scope};
 use crate::protocol::channel::{self, Liveness};
@@ -48,7 +48,7 @@ pub(super) struct State {
     /// Frames for the writer.
     outbox: VecDeque<Encoded>,
     /// The request whose last event has not been taken: the engine is busy with it.
-    asked: Option<Asked>,
+    asked: Option<OpenRequest>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub(super) enum Session {
     Ended,
 }
 
-struct Asked {
+struct OpenRequest {
     id: DispatchId,
     /// None once it is given up: what still comes of it is dropped.
     events: Option<Events>,
@@ -82,7 +82,7 @@ const fn is_last(event: &Event) -> bool {
 }
 
 impl State {
-    fn asked(&mut self, id: DispatchId) -> Option<&mut Asked> {
+    fn asked(&mut self, id: DispatchId) -> Option<&mut OpenRequest> {
         self.asked.as_mut().filter(|asked| asked.id == id)
     }
 
@@ -279,7 +279,7 @@ impl Line {
         &self,
         within: Option<&Scope>,
         mut look: impl FnMut(&State) -> Option<T>,
-    ) -> Result<T, Unanswered> {
+    ) -> Result<T, WaitError> {
         Wait::new(self, within, true).until(|state, _| look(state))
     }
 
@@ -292,7 +292,7 @@ impl Line {
         is_run: bool,
         frame: Encoded,
         within: Option<&'a Scope>,
-    ) -> Result<Request<'a>, Unanswered> {
+    ) -> Result<Request<'a>, WaitError> {
         let mut wait = Wait::new(self, within, within.is_none() && !is_run);
         let mut strikes = PendingStops {
             run: is_run.then_some(id),
@@ -306,10 +306,10 @@ impl Line {
             let silence = self.silence();
             if state.asked.is_some() || silence.is_some() {
                 let unanswered = silence.unwrap_or_else(|| began.elapsed());
-                return stop.map(|_| Err(Unanswered::GivenUp(unanswered)));
+                return stop.map(|_| Err(WaitError::GivenUp(unanswered)));
             }
             strikes.tell(self, state, stop);
-            state.asked = Some(Asked {
+            state.asked = Some(OpenRequest {
                 id,
                 events: Some(Events::default()),
             });
@@ -353,7 +353,7 @@ impl<'a> Wait<'a> {
     fn until<T>(
         &mut self,
         mut look: impl FnMut(&mut State, Option<CancelCause>) -> Option<T>,
-    ) -> Result<T, Unanswered> {
+    ) -> Result<T, WaitError> {
         let line = self.line;
         let patience = line.liveness.patience;
         let mut state = line.lock();
@@ -372,15 +372,15 @@ impl<'a> Wait<'a> {
             }
             let silence = line.silence();
             if let Some(cause) = line.disconnected.cause() {
-                return Err(Unanswered::Disconnected(cause));
+                return Err(WaitError::Disconnected(cause));
             }
             if let Some(silence) = silence
                 && (stop.is_some() || self.within.is_none() && silence >= patience)
             {
-                return Err(Unanswered::GivenUp(silence));
+                return Err(WaitError::GivenUp(silence));
             }
             if self.spent >= patience {
-                return Err(Unanswered::GivenUp(self.spent));
+                return Err(WaitError::GivenUp(self.spent));
             }
             (state, _) = (line.bell).wait_timeout_ignore_poison(state, POLL_SLICE);
         }
@@ -415,7 +415,7 @@ pub(super) struct Request<'a> {
 }
 
 impl Request<'_> {
-    pub(super) fn next(&mut self) -> Result<Event, Unanswered> {
+    pub(super) fn next(&mut self) -> Result<Event, WaitError> {
         let (line, strikes) = (self.wait.line, &mut self.strikes);
         let event = self.wait.until(|state, stop| {
             strikes.tell(line, state, stop);
@@ -428,7 +428,7 @@ impl Request<'_> {
 
     /// Answer one of its enquiries, once what was sent before has been taken: an engine that
     /// asks and does not read fills nobody's memory.
-    pub(super) fn answer(&mut self, frame: Encoded) -> Result<(), Unanswered> {
+    pub(super) fn answer(&mut self, frame: Encoded) -> Result<(), WaitError> {
         let (line, strikes) = (self.wait.line, &mut self.strikes);
         let mut frame = Some(frame);
         self.wait.until(|state, stop| {

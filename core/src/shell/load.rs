@@ -11,7 +11,7 @@ use crate::ir::{Module, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
 use crate::process::Scope;
 use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
-use crate::shell::evaluator::{Mode, Ran, run_phrases};
+use crate::shell::evaluator::{Mode, PhraseRun, run_phrases};
 use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
 use crate::source::{FileId, Source, SourceDb, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
@@ -177,7 +177,7 @@ fn run_over_session(
     source: &str,
     origin: &SourceOrigin,
     options: Option<&'static Table>,
-) -> Result<Ran, LoadError> {
+) -> Result<PhraseRun, LoadError> {
     let env = shell.env.clone();
     let top = check_source(source, origin, &env, shell, options)?;
     Ok(run_phrases(&top, env, Mode::Local, mooring, shell))
@@ -209,7 +209,7 @@ pub fn evaluate_closed(
     ran.outcome.map_err(LoadError::Run)
 }
 
-fn run_closed(top: &Toplevel, mooring: &Mooring, shell: &mut Shell) -> Ran {
+fn run_closed(top: &Toplevel, mooring: &Mooring, shell: &mut Shell) -> PhraseRun {
     run_phrases(top, Env::new(), Mode::Local, mooring, shell)
 }
 

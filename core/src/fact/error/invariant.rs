@@ -1,6 +1,6 @@
 //! Portable invariant failure facts.
 
-use super::shared::{Expected, Found, ValueShape};
+use super::shared::{ActualValue, Expected, ValueShape};
 use crate::data::datum::Datum;
 use thiserror::Error;
 
@@ -16,7 +16,7 @@ pub enum InvariantFailure {
     IllTyped {
         operation: String,
         expected: Expected,
-        found: Found,
+        found: ActualValue,
     },
     #[error("the value boundary was handed {0} where a captured byte payload belongs")]
     CaptureNotBytes(ValueShape),

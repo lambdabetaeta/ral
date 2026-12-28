@@ -2,8 +2,8 @@
 //! Exec and filesystem refusals produce a [`Denial`] for the shell to record.
 
 use crate::authority::policy::{
-    Admitted, Baseline, ExecDenial, Flag, FsLayer, FsOp, GrantPath, GrantStack, LocateError, Power,
-    Program, Refused, Withheld,
+    Admitted, Baseline, ExecDenial, Flag, FsLayer, FsOp, GrantPath, GrantStack, LocateError,
+    Privilege, Program, Refused, Withheld,
 };
 use crate::path::{Excluded, LexicalPath, MatchedBy, Trace};
 use std::fmt::{self, Display};
@@ -178,7 +178,7 @@ pub(crate) fn fs_denial(
 
 /// Flags do not introduce an audit observation.
 pub(crate) fn check_flag(grants: &GrantStack, flag: Flag, who: &str) -> Result<(), Denial> {
-    let withheld = grants.withheld(Power::Verb(flag));
+    let withheld = grants.withheld(Privilege::Verb(flag));
     withheld.map_or(Ok(()), |why| {
         let denied = matches!(why, Withheld::Excluded { .. });
         Err(Denial::flag(who.into(), flag, denied))

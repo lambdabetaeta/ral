@@ -24,7 +24,7 @@ use ral_core::fact::{Denial, Ending, ExitCode as _, Failure, Reason};
 use ral_core::own::OwnDir;
 use ral_core::path::shown;
 use ral_core::protocol::channel::{self, Liveness};
-use ral_core::protocol::{Attach, Ran, Report, Run};
+use ral_core::protocol::{Attach, Report, Run, RunResult};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::{errln, outln};
@@ -289,7 +289,7 @@ fn check(
     };
     let report = dispatch_to_report(transport, run, &mut (), None)
         .map_err(|lost| format!("lost the guest engine: {}", lost.into_disconnect()))?;
-    let Ran {
+    let RunResult {
         ending,
         rendered,
         captured,

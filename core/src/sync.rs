@@ -25,24 +25,24 @@ pub trait LockExt<T> {
     /// state inconsistent with an external resource, such as the socket stream.
     ///
     /// # Errors
-    /// [`Torn`] where a prior holder panicked.
-    fn lock_strict(&self) -> Result<std::sync::MutexGuard<'_, T>, Torn>;
+    /// [`PoisonedLock`] where a prior holder panicked.
+    fn lock_strict(&self) -> Result<std::sync::MutexGuard<'_, T>, PoisonedLock>;
 }
 
 /// A poisoned lock whose invariant may be broken.
 #[derive(Debug)]
-pub struct Torn;
+pub struct PoisonedLock;
 
-impl fmt::Display for Torn {
+impl fmt::Display for PoisonedLock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a thread panicked while holding this lock, so the state it guards may be torn")
     }
 }
 
-impl std::error::Error for Torn {}
+impl std::error::Error for PoisonedLock {}
 
-impl From<Torn> for io::Error {
-    fn from(torn: Torn) -> Self {
+impl From<PoisonedLock> for io::Error {
+    fn from(torn: PoisonedLock) -> Self {
         Self::other(torn)
     }
 }
@@ -58,8 +58,8 @@ impl<T> LockExt<T> for std::sync::Mutex<T> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn lock_strict(&self) -> Result<std::sync::MutexGuard<'_, T>, Torn> {
-        site!(Silent::KeepPoison, self => lock()).map_err(|_| Torn)
+    fn lock_strict(&self) -> Result<std::sync::MutexGuard<'_, T>, PoisonedLock> {
+        site!(Silent::KeepPoison, self => lock()).map_err(|_| PoisonedLock)
     }
 }
 

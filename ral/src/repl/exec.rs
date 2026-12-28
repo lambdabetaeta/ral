@@ -11,7 +11,7 @@ use ral_core::data::FOValue;
 use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::fact::OWN_FAILURE;
 use ral_core::path::to_text;
-use ral_core::protocol::{Ending, Ran, Report, Run};
+use ral_core::protocol::{Ending, Report, Run, RunResult};
 use ral_core::shell::runtime::{Chpwd, EventPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
 use ral_core::{err, errln, outln};
@@ -129,7 +129,7 @@ pub(super) fn step(
     };
     let status = report.code();
     let step = match report {
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Ok(value),
             rendered,
             ..
@@ -138,7 +138,7 @@ pub(super) fn step(
             err!("{rendered}");
             Step::Continue
         }
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Exited(code),
             ..
         }) => Step::Exit(code),
@@ -146,7 +146,7 @@ pub(super) fn step(
             errln!("ral: expected an input-line result, received a check report");
             return Step::Exit(OWN_FAILURE.get());
         }
-        Report::Ran(Ran {
+        Report::Ran(RunResult {
             ending: Ending::Stopped(_),
             rendered,
             ..
@@ -156,7 +156,7 @@ pub(super) fn step(
         }
         Report::Static { rendered, .. }
         | Report::Faulted { rendered, .. }
-        | Report::Ran(Ran { rendered, .. }) => {
+        | Report::Ran(RunResult { rendered, .. }) => {
             err!("{rendered}");
             Step::Continue
         }

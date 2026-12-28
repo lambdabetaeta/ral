@@ -214,40 +214,40 @@ mod stamp {
     #[cfg(any(target_os = "linux", windows))]
     use crate::authority::sandbox::InstallToken;
 
-    pub(super) struct Stamp<A: Authority>(PhantomData<A>);
+    pub(super) struct AuthorityMarker<A: Authority>(PhantomData<A>);
 
-    impl Stamp<Unjudged> {
+    impl AuthorityMarker<Unjudged> {
         pub(super) const fn unjudged() -> Self {
             Self(PhantomData)
         }
     }
 
-    impl<O: Op> Stamp<O> {
+    impl<O: Op> AuthorityMarker<O> {
         pub(super) const fn judged(_: Verdict<O>) -> Self {
             Self(PhantomData)
         }
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    impl Stamp<Installing> {
+    impl AuthorityMarker<Installing> {
         pub(super) const fn installing(_: &InstallToken) -> Self {
             Self(PhantomData)
         }
     }
 
-    impl<A: Vouched> Stamp<A> {
-        pub(super) const fn child(_: &Self) -> Stamp<A::Child> {
-            Stamp(PhantomData)
+    impl<A: Vouched> AuthorityMarker<A> {
+        pub(super) const fn child(_: &Self) -> AuthorityMarker<A::Child> {
+            AuthorityMarker(PhantomData)
         }
     }
 
     #[cfg(test)]
-    pub(super) const fn for_test<A: Authority>() -> Stamp<A> {
-        Stamp(PhantomData)
+    pub(super) const fn for_test<A: Authority>() -> AuthorityMarker<A> {
+        AuthorityMarker(PhantomData)
     }
 }
 
-use stamp::Stamp;
+use stamp::AuthorityMarker;
 
 /// An unjudged [`Located`] or [`Dir`] returned by a walk. Sealed.
 pub trait Handle: private::Sealed + Sized {
@@ -292,7 +292,7 @@ impl Handle for Located {
     }
 
     fn judged<O: Op>(self, verdict: Verdict<O>) -> Located<O> {
-        self.restamp(Stamp::judged(verdict))
+        self.restamp(AuthorityMarker::judged(verdict))
     }
 }
 
@@ -308,7 +308,7 @@ impl Handle for Dir {
     }
 
     fn judged<O: Op>(self, verdict: Verdict<O>) -> Dir<O> {
-        self.restamp(Stamp::judged(verdict))
+        self.restamp(AuthorityMarker::judged(verdict))
     }
 }
 
@@ -388,7 +388,7 @@ pub struct Dir<A: Authority = Unjudged> {
     node: Arc<Node>,
     trace: Trace,
     stat: Stat,
-    stamp: Stamp<A>,
+    stamp: AuthorityMarker<A>,
 }
 
 impl<A: Authority> Dir<A> {
@@ -413,7 +413,7 @@ impl<A: Authority> Dir<A> {
     }
 
     /// The same directory under another authority stamp.
-    fn restamp<B: Authority>(self, stamp: Stamp<B>) -> Dir<B> {
+    fn restamp<B: Authority>(self, stamp: AuthorityMarker<B>) -> Dir<B> {
         Dir {
             node: self.node,
             trace: self.trace,
@@ -464,7 +464,7 @@ pub struct Located<A: Authority = Unjudged> {
     trace: Trace,
     leaf: Leaf,
     linked: Option<PathBuf>,
-    stamp: Stamp<A>,
+    stamp: AuthorityMarker<A>,
 }
 
 /// A leaf as reached by the walk.
@@ -529,7 +529,7 @@ impl<A: Authority> Located<A> {
     }
 
     /// The same object under another authority stamp.
-    fn restamp<B: Authority>(self, stamp: Stamp<B>) -> Located<B> {
+    fn restamp<B: Authority>(self, stamp: AuthorityMarker<B>) -> Located<B> {
         Located {
             trace: self.trace,
             leaf: self.leaf,

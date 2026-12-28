@@ -207,7 +207,7 @@ fn tenant_report_failure(pty: &PrivatePty) {
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), &scope)
         .unwrap();
-    let snapshot = permit.lender().capture();
+    let snapshot = permit.loan_source().capture();
     let launch = reported(cmd, report, None);
     let (finished, finish) = mpsc::channel();
     let worker = std::thread::spawn(move || {

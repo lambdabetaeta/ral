@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::loan::Lender;
+use super::loan::LoanSource;
 use crate::data::datum::Datum;
 use crate::io::terminal::{ControllingTerminal, TerminalState};
 use crate::process::ScopeNode;
@@ -11,13 +11,13 @@ use crate::process::ScopeNode;
 #[derive(Debug)]
 pub(crate) struct TerminalLease {
     terminal: Arc<ControllingTerminal>,
-    lends: Lends,
+    foreground: ForegroundPolicy,
 }
 
 /// What ral may lend the terminal to. A loan puts ral's group in the background,
 /// and with it any peer there: a program at the other end of one of ral's pipes.
 #[derive(Clone, Copy, Debug)]
-enum Lends {
+enum ForegroundPolicy {
     Nothing,
     /// Only a command that writes to ral's own stdout: the reader of ral's output
     /// may be a peer.
@@ -32,7 +32,7 @@ impl TerminalLease {
         let terminal = offered.then(ControllingTerminal::open)?.ok()?;
         Some(Self {
             terminal: Arc::new(terminal),
-            lends: Lends::at_startup(startup),
+            foreground: ForegroundPolicy::at_startup(startup),
         })
     }
 
@@ -45,7 +45,7 @@ impl TerminalLease {
         };
         Self {
             terminal: Arc::new(terminal),
-            lends: Lends::Anything,
+            foreground: ForegroundPolicy::Anything,
         }
     }
 
@@ -53,7 +53,7 @@ impl TerminalLease {
     #[cfg(test)]
     pub(crate) fn unlent(self) -> Self {
         Self {
-            lends: Lends::Nothing,
+            foreground: ForegroundPolicy::Nothing,
             ..self
         }
     }
@@ -62,13 +62,13 @@ impl TerminalLease {
     #[cfg(test)]
     pub(crate) fn piped(self) -> Self {
         Self {
-            lends: Lends::RunOutput,
+            foreground: ForegroundPolicy::RunOutput,
             ..self
         }
     }
 }
 
-impl Lends {
+impl ForegroundPolicy {
     /// A redirected stdin may be a pipe from a peer. There is none if ral leads
     /// the group, so that none came before it, and writes to no pipe: stderr
     /// tells of `ral s 2>&1 >log | peer`.
@@ -128,16 +128,16 @@ impl<'a> TerminalPermit<'a> {
     /// run's if `run_output`: from the background, a loan would take it from
     /// whoever holds it.
     pub(crate) fn lends(&self, run_output: bool) -> bool {
-        let admitted = match self.lease.lends {
-            Lends::Nothing => false,
-            Lends::RunOutput => run_output,
-            Lends::Anything => true,
+        let admitted = match self.lease.foreground {
+            ForegroundPolicy::Nothing => false,
+            ForegroundPolicy::RunOutput => run_output,
+            ForegroundPolicy::Anything => true,
         };
         admitted && self.lease.terminal.in_foreground()
     }
 
-    pub(crate) fn lender(&self) -> Lender {
-        Lender {
+    pub(crate) fn loan_source(&self) -> LoanSource {
+        LoanSource {
             terminal: Arc::clone(&self.lease.terminal),
             home: self.home.clone(),
         }

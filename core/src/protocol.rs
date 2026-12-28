@@ -445,7 +445,7 @@ pub enum Report {
     /// The source checked successfully, without evaluation.
     Checked { trail: Vec<FOValue> },
     /// The run ran to a settled result.
-    Ran(Ran),
+    Ran(RunResult),
     /// The engine could not report the run: a panic in the
     /// report plumbing, or a report the frame fuse would not pass. What the run
     /// did is unknown (it may have run in part or whole), so a host must read it
@@ -456,7 +456,7 @@ pub enum Report {
 
 /// A run that ran to a settled result.
 #[derive(Debug, Clone, PartialEq, Datum)]
-pub struct Ran {
+pub struct RunResult {
     pub ending: Ending,
     /// The ending's whole diagnostic, or the note on a value that crossed with a
     /// placeholder; empty for other values, exits and reader-gone stops.

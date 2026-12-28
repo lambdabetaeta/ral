@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub use crate::shell::exec::capture::with_capture;
 
 /// What one [`run_phrases`] run left behind.
-pub(crate) struct Ran {
+pub(crate) struct PhraseRun {
     /// The threaded `E` as it stood when the last phrase finished or the
     /// first one halted — written into `shell.env` only under
     /// `Mode::Session`.
@@ -34,21 +34,21 @@ pub(crate) enum Mode {
 }
 
 /// Admit `top` against `env`, then run its phrases in order, threading the
-/// environment. A halt leaves earlier bindings in `Ran::env`.
+/// environment. A halt leaves earlier bindings in `PhraseRun::env`.
 pub(crate) fn run_phrases(
     top: &Toplevel,
     env: Env,
     mode: Mode,
     mooring: &Mooring,
     shell: &mut Shell,
-) -> Ran {
+) -> PhraseRun {
     if let Err(error) = readmit(top, &env, shell) {
-        return Ran {
+        return PhraseRun {
             env,
             outcome: Err(error),
         };
     }
-    let mut ran = Ran {
+    let mut ran = PhraseRun {
         env,
         outcome: Ok(Value::UNIT),
     };
@@ -81,7 +81,7 @@ pub(crate) fn run_phrases(
     ran
 }
 
-impl Ran {
+impl PhraseRun {
     /// `Define { pattern, comp, schemes }`: the RHS's value is what the pattern
     /// destructures; under `Mode::Session` alone, each landed binding is also
     /// written to `shell.env`, and the binding ledger is told beside it.
@@ -182,7 +182,7 @@ pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
 mod tests {
     use super::*;
 
-    fn run(source: &str, env: Env, mode: Mode, shell: &mut Shell) -> Ran {
+    fn run(source: &str, env: Env, mode: Mode, shell: &mut Shell) -> PhraseRun {
         let top = crate::compile::compile_and_typecheck(
             source,
             shell.session_schemes(),

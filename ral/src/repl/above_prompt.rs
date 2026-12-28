@@ -17,16 +17,16 @@ const HELD: Duration = Duration::from_millis(100);
 /// rustyline's printer blocks its caller for as long as the editor waits for
 /// a second key, so one thread alone calls it.
 #[derive(Clone)]
-pub(super) struct Above(Arc<Shared>);
+pub(super) struct AbovePromptPrinter(Arc<Shared>);
 
 struct Shared {
-    lines: Mutex<Lines>,
+    lines: Mutex<PrintQueue>,
     /// Apart, so that no writer's push frees a held one.
     filled: Condvar,
     taken: Condvar,
 }
 
-struct Lines {
+struct PrintQueue {
     waiting: VecDeque<String>,
     /// How many texts have left `waiting`: a held worker is freed only when it
     /// grows, for a wait may end early.
@@ -41,7 +41,7 @@ struct Lines {
     bare: Box<dyn Write + Send>,
 }
 
-impl Lines {
+impl PrintQueue {
     fn write(&mut self, text: &str) {
         let _ = self
             .bare
@@ -50,17 +50,17 @@ impl Lines {
     }
 }
 
-impl Default for Above {
+impl Default for AbovePromptPrinter {
     fn default() -> Self {
         Self::new(std::io::stdout())
     }
 }
 
-impl Above {
+impl AbovePromptPrinter {
     /// Use `bare` when no terminal read is in progress.
     fn new(bare: impl Write + Send + 'static) -> Self {
         Self(Arc::new(Shared {
-            lines: Mutex::new(Lines {
+            lines: Mutex::new(PrintQueue {
                 waiting: VecDeque::new(),
                 takes: 0,
                 attached: false,
@@ -164,7 +164,7 @@ pub(super) fn listed(names: &[String], (cols, rows): (usize, usize)) -> String {
 
 #[cfg(test)]
 pub(super) mod testing {
-    use super::Above;
+    use super::AbovePromptPrinter;
     use std::sync::mpsc::{Receiver, channel};
 
     /// A printer that does `.0` with each text.
@@ -178,7 +178,7 @@ pub(super) mod testing {
     }
 
     /// Attach a printer to `above`, and hear what it is given.
-    pub(crate) fn heard(above: &Above) -> Receiver<String> {
+    pub(crate) fn heard(above: &AbovePromptPrinter) -> Receiver<String> {
         let (said, heard) = channel();
         above.attach(Printer(move |text| {
             let _ = said.send(text);
@@ -215,10 +215,10 @@ mod tests {
         }
     }
 
-    /// An `Above` whose printer takes one text and never returns, until the
+    /// An `AbovePromptPrinter` whose printer takes one text and never returns, until the
     /// sender is dropped.
-    fn stuck(bare: Bare) -> (Above, Sender<()>, impl Fn()) {
-        let above = Above::new(bare);
+    fn stuck(bare: Bare) -> (AbovePromptPrinter, Sender<()>, impl Fn()) {
+        let above = AbovePromptPrinter::new(bare);
         let (took, taken) = channel();
         let (release, held) = channel::<()>();
         above.attach(Printer(move |_| {
@@ -234,7 +234,7 @@ mod tests {
     }
 
     /// A read with nothing to do after it.
-    fn during(above: &Above, read: impl FnOnce()) {
+    fn during(above: &AbovePromptPrinter, read: impl FnOnce()) {
         above.reading(read, |()| ());
     }
 
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn texts_reach_the_printer_in_order() {
-        let above = Above::default();
+        let above = AbovePromptPrinter::default();
         let heard = heard(&above);
         during(&above, || {
             for i in 0..200 {
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn without_a_printer_nothing_waits() {
         let bare = Bare::default();
-        let above = Above::new(bare.clone());
+        let above = AbovePromptPrinter::new(bare.clone());
         during(&above, || {
             above.print("a".into());
             assert_eq!(bare.text(), "a");
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn what_is_said_while_a_read_is_acted_on_waits_until_it_is_done() {
         let bare = Bare::default();
-        let above = Above::new(bare.clone());
+        let above = AbovePromptPrinter::new(bare.clone());
         let heard = heard(&above);
         above.reading(
             || (),

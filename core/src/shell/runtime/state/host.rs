@@ -9,7 +9,7 @@ use crate::environ::Reserved;
 use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
-use crate::process::{GroupOwner, ScopeNode, SessionScope};
+use crate::process::{ScopeNode, SessionScope, TargetGroup};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
@@ -161,10 +161,10 @@ impl Shell {
     /// Gather group ownership and terminal authority once, before capture.
     /// A peer in ral's group would lose keys to ral, which reads them for a
     /// confined command.
-    pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring<'_>) -> GroupOwner<'a> {
+    pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring<'_>) -> TargetGroup<'a> {
         match &self.local.stage {
-            Some(stage) => GroupOwner::Stage(stage.clone()),
-            None => GroupOwner::Session {
+            Some(stage) => TargetGroup::Stage(stage.clone()),
+            None => TargetGroup::Session {
                 permit: mooring
                     .terminal_access
                     .reach(self.session.terminal_lease.as_ref(), &mooring.home)
@@ -278,7 +278,7 @@ mod tests {
                 for interactive in [false, true] {
                     shell.local.interactive = interactive;
                     for (mooring, permitted) in [(&mooring, permitted), (&staged, false)] {
-                        let GroupOwner::Session {
+                        let TargetGroup::Session {
                             permit,
                             interactive: seen,
                             ..
@@ -306,13 +306,13 @@ mod tests {
                     ..Mooring::adrift()
                 };
                 let owner = shell.group_owner(&mooring);
-                assert!(matches!(owner, GroupOwner::Stage(m) if *m.group() == group));
+                assert!(matches!(owner, TargetGroup::Stage(m) if *m.group() == group));
 
                 shell.local.stage = None;
                 let lent = |shell: &Shell| {
                     matches!(
                         shell.group_owner(&mooring),
-                        GroupOwner::Session {
+                        TargetGroup::Session {
                             permit: Some(_),
                             ..
                         }

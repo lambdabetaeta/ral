@@ -180,9 +180,9 @@ fn heard(peer: &mut channel::Channel) -> Frame {
     }
 }
 
-struct Told(Vec<FOValue>);
+struct SurfaceLog(Vec<FOValue>);
 
-impl Host for Told {
+impl Host for SurfaceLog {
     fn surface(&mut self, value: &FOValue) {
         self.0.push(value.clone());
     }
@@ -212,18 +212,18 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
         ));
         assert!(matches!(
             given_up,
-            Err(DispatchLoss::InFlight(Unanswered::GivenUp(_)))
+            Err(DispatchLoss::InFlight(WaitError::GivenUp(_)))
         ));
         id
     });
     assert!(matches!(
         transport.probe(&Probe::Cwd, Some(&stop)),
-        Err(ProbeError::Unanswered(Unanswered::GivenUp(_)))
+        Err(ProbeError::Unanswered(WaitError::GivenUp(_)))
     ));
     assert_eq!(transport.disconnect_cause(), None);
 
     let value = |value| FOValue::Int { value };
-    let mut told = Told(Vec::new());
+    let mut told = SurfaceLog(Vec::new());
     std::thread::scope(|threads| {
         let next = threads.spawn(|| {
             let fresh = SessionScope::default().child();
@@ -309,7 +309,7 @@ fn no_wait_goes_on_for_ever_over_an_engine_that_is_heard() {
     });
     for wait in waits {
         assert!(
-            matches!(wait, Some(Unanswered::GivenUp(spent)) if spent >= liveness.patience),
+            matches!(wait, Some(WaitError::GivenUp(spent)) if spent >= liveness.patience),
             "{wait:?}"
         );
     }
@@ -330,7 +330,7 @@ fn a_stop_ends_the_wait_for_a_busy_engine_before_anything_is_sent() {
     stop.cancel(CancelCause::Interrupted);
     assert!(matches!(
         dispatch_to_report(&transport, run(), &mut (), Some(&stop)),
-        Err(DispatchLoss::NotSent(Unanswered::GivenUp(_)))
+        Err(DispatchLoss::NotSent(WaitError::GivenUp(_)))
     ));
     drop(transport);
     // The drop may cut the attach or a ping short, but no dispatch: the run is over.
@@ -351,7 +351,7 @@ fn a_dispatch_stopped_before_the_silence_ends_is_never_sent() {
         stop.cancel(CancelCause::Interrupted);
         assert!(matches!(
             run.join().unwrap(),
-            Err(DispatchLoss::NotSent(Unanswered::GivenUp(_)))
+            Err(DispatchLoss::NotSent(WaitError::GivenUp(_)))
         ));
     });
     drop(transport);
@@ -480,7 +480,7 @@ fn a_refusal_from_the_engine_is_the_attach_verdict() {
     attach(&transport);
     assert_eq!(
         transport.await_attached(None),
-        Err(Unanswered::Disconnected(Disconnect::Refused(refused)))
+        Err(WaitError::Disconnected(Disconnect::Refused(refused)))
     );
 }
 
@@ -499,7 +499,7 @@ fn an_engine_of_another_version_is_refused_by_its_version() {
     let refused = Fault::from(Error::new(mismatch));
     assert_eq!(
         transport.await_attached(None),
-        Err(Unanswered::Disconnected(Disconnect::Refused(refused)))
+        Err(WaitError::Disconnected(Disconnect::Refused(refused)))
     );
 }
 
@@ -594,13 +594,13 @@ fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
     transport.disconnect(cause.clone());
     assert_eq!(
         dispatch(&transport),
-        Err(DispatchLoss::NotSent(Unanswered::Disconnected(
+        Err(DispatchLoss::NotSent(WaitError::Disconnected(
             cause.clone()
         )))
     );
     assert_eq!(
         transport.probe(&Probe::Cwd, None),
-        Err(ProbeError::Unanswered(Unanswered::Disconnected(cause)))
+        Err(ProbeError::Unanswered(WaitError::Disconnected(cause)))
     );
     assert!(peer.read_frame().unwrap().is_none(), "nothing was written");
 
@@ -609,7 +609,7 @@ fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
         let frame = peer.read_frame().unwrap();
         assert!(matches!(frame, Some(Frame::Dispatch { .. })));
     });
-    let eof = Unanswered::Disconnected(closed(ConnectionClosed::Eof(ProtocolPeer::Engine)));
+    let eof = WaitError::Disconnected(closed(ConnectionClosed::Eof(ProtocolPeer::Engine)));
     assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(eof)));
     peer.join().unwrap();
 
@@ -623,7 +623,7 @@ fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
         peer
     });
     let fault = ConnectionFailure::Faulted(ConnectionFault::ReadingForDispatch);
-    let fault = Unanswered::Disconnected(Disconnect::Lost(fault));
+    let fault = WaitError::Disconnected(Disconnect::Lost(fault));
     assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(fault)));
     peer.join().unwrap();
 }

@@ -297,7 +297,7 @@ fn a_guest_launch_refuses_what_its_exec_or_its_fs_excludes() {
     for policy in [exec_policy(admitting([allow(&allowed)])), by_fs] {
         let script = format!("{allowed} && echo ADMITTED; {denied}");
         let args = ["-c".into(), script.into()];
-        let out = guest_trampolined(&policy, &Image::of(&sh()), &args, Ownership::Kept)
+        let out = guest_trampolined(&policy, &ProgramImage::of(&sh()), &args, Ownership::Kept)
             .expect("build guest launch")
             .output()
             .expect("start guest shell");
@@ -318,7 +318,7 @@ fn a_guest_launch_runs_a_bundled_tool_in_its_domain() {
     }
     let out = crate::authority::sandbox::launch::guest_trampolined(
         &exec_policy(kernel([])),
-        &Image::Tool("basename".into()),
+        &ProgramImage::Tool("basename".into()),
         &["/path/to/result".into()],
         Ownership::Kept,
     )
@@ -719,7 +719,7 @@ fn an_exec_restricting_launch_without_landlock_spawns_nothing() {
     let launch = wrapped(
         &on(&stand_in(), host),
         &exec_policy(admitting([])),
-        &Image::of(&sh()),
+        &ProgramImage::of(&sh()),
         &["-c".into(), "echo RAN".into()],
         None,
         Ownership::Kept,
@@ -735,7 +735,7 @@ fn an_exec_restricting_launch_without_landlock_spawns_nothing() {
 /// down — is a launch it refuses, not one it runs open.
 #[test]
 fn a_promised_ruleset_that_never_arrived_runs_nothing() {
-    use crate::authority::sandbox::warrant::{Confinement, Warrant};
+    use crate::authority::sandbox::warrant::{KernelPolicy, Warrant};
     use std::os::fd::AsFd;
     let own = crate::authority::sandbox::reexec::own().expect("ral pins itself");
     let null = std::fs::File::open("/dev/null").expect("open /dev/null");
@@ -747,10 +747,10 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
         refer_root: false,
         at,
     });
-    let image = Image::of(&sh());
+    let image = ProgramImage::of(&sh());
     let args = ["-c".into(), "echo RAN".into()];
     // Run in this test's own group: nothing here may hand that group over.
-    let warrant = Warrant::new(Confinement(promise), Ownership::Surrendered, &image, &args);
+    let warrant = Warrant::new(KernelPolicy(promise), Ownership::Surrendered, &image, &args);
     let mut fds = FdPlan::default();
     let (slots, report) =
         crate::authority::sandbox::launch::issue(warrant, &mut fds).expect("issues");

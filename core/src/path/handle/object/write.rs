@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use super::super::error::directory_error;
 use super::{
-    Authority, Data, Dir, EntryName, Kind, Leaf, LeafMode, Located, Node, RealPath, Sharing,
-    StagedWrite, Stamp, Streamed, Trace, Writing, host, step_into,
+    Authority, AuthorityMarker, Data, Dir, EntryName, Kind, Leaf, LeafMode, Located, Node,
+    RealPath, Sharing, StagedWrite, Streamed, Trace, Writing, host, step_into,
 };
 
 /// What a data open is for: [`Located::open_data`]'s argument, and what each
@@ -69,7 +69,7 @@ impl ScopedDir {
             node: Arc::clone(&self.directory.node),
             trace: self.directory.trace.clone(),
             stat: self.directory.stat.clone(),
-            stamp: Stamp::unjudged(),
+            stamp: AuthorityMarker::unjudged(),
         }
     }
 
@@ -105,7 +105,7 @@ impl<A: Authority> Dir<A> {
                 dir: Arc::clone(&self.node),
             },
             linked: None,
-            stamp: Stamp::unjudged(),
+            stamp: AuthorityMarker::unjudged(),
         }
     }
 }
@@ -439,7 +439,7 @@ impl Located<Writing> {
             }),
             trace: self.trace.extended([step], Vec::new()),
             stat,
-            stamp: Stamp::unjudged(),
+            stamp: AuthorityMarker::unjudged(),
         })
     }
 }

@@ -12,7 +12,7 @@ use ral_core::authority::grant::value::Grant;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum;
 use ral_core::own::OwnDir;
-use ral_core::path::FarPath;
+use ral_core::path::RemotePath;
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
 use ral_core::protocol::channel;
@@ -66,9 +66,9 @@ pub(crate) fn launch(
     ceiling: Grant,
     stop: &Scope,
 ) -> Result<LaunchEngine, LocationError> {
-    let cwd = FarPath::new(place.cwd.clone());
+    let cwd = RemotePath::new(place.cwd.clone());
     let factory = dialler(name, place, run_dir, stop)?;
-    let env = Scratch::far_env(&FarPath::new(factory.scratch.clone()));
+    let env = Scratch::far_env(&RemotePath::new(factory.scratch.clone()));
     Ok(LaunchEngine::far(Arc::new(factory), cwd, env, ceiling))
 }
 

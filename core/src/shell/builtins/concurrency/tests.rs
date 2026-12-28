@@ -339,7 +339,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
     type Body = fn(&Mooring, &mut Shell) -> Settled<Value>;
     let torn: Body = |_, _| {
         let subject = IoSubject::Stream(StandardStream::Stdout);
-        let torn = std::io::Error::from(crate::sync::Torn);
+        let torn = std::io::Error::from(crate::sync::PoisonedLock);
         Err(Error::io(IoOperation::Write, subject, &torn)
             .with_context("output")
             .with_hint("a site's hint")

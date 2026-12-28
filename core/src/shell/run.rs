@@ -20,8 +20,8 @@ use crate::source::{CallSite, FileId, Source as SourceText};
 use crate::typecheck::Unit;
 use std::sync::Arc;
 
-mod kept;
-mod news;
+mod notices;
+mod output_files;
 mod report;
 #[cfg(unix)]
 pub(crate) use report::ReportFault;
@@ -520,7 +520,7 @@ impl Shell {
         let notices =
             crate::process::domain::session().map_or_else(Vec::new, Session::take_notices);
         if !notices.is_empty() {
-            let _ = self.write_stderr(news::lines(&notices).as_bytes());
+            let _ = self.write_stderr(notices::lines(&notices).as_bytes());
         }
         if mooring.surface.is_none() {
             return;

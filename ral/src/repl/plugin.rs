@@ -35,12 +35,12 @@ pub(super) struct Hook {
     /// The plugin's place in `plugins:`.
     pub(super) place: usize,
     pub(super) name: HookName,
-    on: On,
+    on: BoundTrigger,
     /// Failures in a row, an overrun wall being one.
     strikes: AtomicU32,
 }
 
-enum On {
+enum BoundTrigger {
     Event(HookEvent),
     Key(KeyBinding),
 }
@@ -49,8 +49,8 @@ impl Hook {
     /// The binding, of a key's hook.
     pub(super) fn key(&self) -> Option<&KeyBinding> {
         match &self.on {
-            On::Key(binding) => Some(binding),
-            On::Event(_) => None,
+            BoundTrigger::Key(binding) => Some(binding),
+            BoundTrigger::Event(_) => None,
         }
     }
 
@@ -81,8 +81,10 @@ impl Plugins {
                 place: hook.place.0,
                 plugin: hook.plugin,
                 on: match hook.on {
-                    Trigger::Event(event) => On::Event(event),
-                    Trigger::Key(spec) => On::Key(spec.bind().expect("the installer bound it")),
+                    Trigger::Event(event) => BoundTrigger::Event(event),
+                    Trigger::Key(spec) => {
+                        BoundTrigger::Key(spec.bind().expect("the installer bound it"))
+                    }
                 },
                 strikes: AtomicU32::new(0),
             })
@@ -96,7 +98,7 @@ impl Plugins {
     /// The hooks `event` fires, those turned off left out.
     pub(super) fn on(&self, event: HookEvent) -> impl Iterator<Item = &Hook> {
         self.hooks.iter().filter(move |hook| {
-            matches!(hook.on, On::Event(on) if on == event)
+            matches!(hook.on, BoundTrigger::Event(on) if on == event)
                 && hook.strikes.load(Ordering::Relaxed) < STRIKES
         })
     }
@@ -245,7 +247,7 @@ mod tests {
     use super::*;
     use crate::protocol::keys::parse_key_notation;
     use crate::protocol::plugin::KeySpec;
-    use crate::repl::above::testing::heard;
+    use crate::repl::above_prompt::testing::heard;
     use crate::testkit::{booted, dressed};
     use ral_core::Value;
     use ral_core::data::datum::UnsignedInt;

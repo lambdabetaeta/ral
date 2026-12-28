@@ -57,7 +57,7 @@ fn refused(site: &Site, value: &Value) -> Mismatch {
     site.admit(value).expect_err("the value is refused")
 }
 
-fn shape(found: Found, expected: impl Into<Expected>) -> DecodeCause {
+fn shape(found: ActualValue, expected: impl Into<Expected>) -> DecodeCause {
     let expected = expected.into();
     DecodeCause::Shape { expected, found }
 }
@@ -90,7 +90,7 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
             map([("o/", map([("e/~", map([("~l", Value::int(1))]))]))]),
             map([("o/", map([("e/~", map([("~l", Value::UNIT)]))]))]),
             "/o~1/e~1~0/~0l",
-            shape(Found::Unit, expects(ValueShape::Int)),
+            shape(ActualValue::Unit, expects(ValueShape::Int)),
         ),
         (
             ground(&a_int()),
@@ -114,7 +114,7 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
             float(3.0),
             Value::int(3),
             "",
-            shape(Found::Int(3), expects(ValueShape::Float)),
+            shape(ActualValue::Int(3), expects(ValueShape::Float)),
         ),
         (
             option(),
@@ -122,7 +122,7 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
             tag("other", None),
             "",
             shape(
-                Found::Variant("other".into()),
+                ActualValue::Variant("other".into()),
                 Expected::Tags(vec!["none".into(), "some".into()]),
             ),
         ),
@@ -131,7 +131,7 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
             tag("none", None),
             map([]),
             "",
-            shape(Found::Map, expects(ValueShape::Variant)),
+            shape(ActualValue::Map, expects(ValueShape::Variant)),
         ),
         (
             list_of(Kind::Number),
@@ -145,7 +145,7 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
             list([Value::int(1), Value::string("a"), handle()]),
             Value::UNIT,
             "",
-            shape(Found::Unit, expects(ValueShape::List)),
+            shape(ActualValue::Unit, expects(ValueShape::List)),
         ),
         (
             kinded(Kind::Data),
@@ -162,14 +162,14 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
                 ("b", block()),
             ]),
             "/a/2/payload",
-            shape(Found::Block, Kind::Data),
+            shape(ActualValue::Block, Kind::Data),
         ),
         (
             ground(&Ty::list(Ty::handle(crate::ty::Grade::Value, Ty::int()))),
             list([handle()]),
             list([block()]),
             "/0",
-            shape(Found::Block, expects(ValueShape::Handle)),
+            shape(ActualValue::Block, expects(ValueShape::Handle)),
         ),
     ] {
         assert!(admits(&site, &admitted), "{admitted}");
@@ -210,7 +210,10 @@ fn an_open_row_admits_what_its_tail_could_hold() {
             if deep {
                 let mismatch = refused(&site, &block);
                 assert_eq!(mismatch.failure.pointer, format!("{pointer}/payload"));
-                assert_eq!(mismatch.failure.cause, shape(Found::Block, Kind::Data));
+                assert_eq!(
+                    mismatch.failure.cause,
+                    shape(ActualValue::Block, Kind::Data)
+                );
                 assert_eq!(mismatch.witness(), Some(at));
             } else {
                 assert!(admits(&site, &block));
@@ -313,9 +316,9 @@ fn admission_of_deep_values_takes_constant_stack() {
             (
                 Value::variant("other", None),
                 DEPTH,
-                Found::Variant("other".into()),
+                ActualValue::Variant("other".into()),
             ),
-            (Value::variant("more", None), DEPTH + 1, Found::Unit),
+            (Value::variant("more", None), DEPTH + 1, ActualValue::Unit),
         ] {
             let failure = refused(&site, &list([deep(foot)])).failure;
             assert!(

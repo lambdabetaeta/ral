@@ -2,7 +2,7 @@
 
 use super::super::command::{Command, StartFailure};
 use super::super::record::CommandRecord;
-use super::collect::Slot;
+use super::collect::StageSender;
 use super::group::PipelineGroup;
 use super::resolve::StageLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge};
@@ -12,7 +12,7 @@ use crate::authority::policy::Admitted;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
-use crate::process::{Lender, Membership, Ownership, Placement, Scope, TerminalInput};
+use crate::process::{LoanSource, Membership, Ownership, Placement, Scope, TerminalInput};
 use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, Value};
 use crate::source::Span;
 use std::sync::Arc;
@@ -46,15 +46,15 @@ pub(super) struct PipelineLaunch<'a> {
     /// Terminal input policy fixed before launching stages.
     pub(super) input: TerminalInput,
     /// Lends the last stage a private terminal; no other may read one.
-    pub(super) lender: Option<Lender>,
+    pub(super) loan_source: Option<LoanSource>,
 }
 
 impl PipelineLaunch<'_> {
     /// The membership of the stage writing to `stdout`, under its `scope`.
     pub(super) fn membership(&self, scope: &Scope, stdout: &ByteOut) -> Membership {
         let last = matches!(stdout, ByteOut::Parent);
-        let lender = self.lender.as_ref().filter(|_| last).cloned();
-        self.group.membership(scope).lent_by(lender)
+        let loan_source = self.loan_source.as_ref().filter(|_| last).cloned();
+        self.group.membership(scope).with_loan_source(loan_source)
     }
 }
 
@@ -64,7 +64,7 @@ pub(super) fn spawn_stage(
     launch: StageLaunch,
     (stdin, stdout): (ByteIn, ByteOut),
     pipeline: &mut PipelineLaunch<'_>,
-    slot: Slot,
+    slot: StageSender,
 ) -> Result<StageHandle, StartFailure> {
     let name = match &stage.item {
         crate::ir::CompKind::Exec(exec) => exec.head.name().written(),
@@ -94,7 +94,7 @@ fn launch_external_stage(
     stdin: ByteIn,
     stdout: ByteOut,
     pipeline: &mut PipelineLaunch<'_>,
-    slot: &Slot,
+    slot: &StageSender,
 ) -> Result<(LiveExternal, Option<HeldEdge>), StartFailure> {
     let mooring = pipeline.mooring;
     let membership = pipeline.membership(&pipeline.shell.scope, &stdout);

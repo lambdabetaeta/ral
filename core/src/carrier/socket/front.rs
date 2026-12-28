@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::line::{Line, Session, small};
 use crate::carrier::{
-    ClientEndpoint, Disconnect, Host, ProbeError, Transport, Unanswered, mint_dispatch_id,
+    ClientEndpoint, Disconnect, Host, ProbeError, Transport, WaitError, mint_dispatch_id,
 };
 use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, forbid_reentry};
 use crate::data::FOValue;
@@ -176,7 +176,7 @@ impl SocketTransport {
     /// # Errors
     /// A refused `Attach`, a closed connection, or no answer: in time, or
     /// before `within` was cancelled over a silent engine.
-    pub fn await_attached(&self, within: Option<&Scope>) -> Result<(), Unanswered> {
+    pub fn await_attached(&self, within: Option<&Scope>) -> Result<(), WaitError> {
         self.line.wait(within, |state| {
             (state.session == Session::Attached && self.disconnect_cause().is_none()).then_some(())
         })
@@ -186,7 +186,7 @@ impl SocketTransport {
     ///
     /// # Errors
     /// As [`Self::await_attached`].
-    pub fn end(&self, within: Option<&Scope>) -> Result<(), Unanswered> {
+    pub fn end(&self, within: Option<&Scope>) -> Result<(), WaitError> {
         forbid_reentry(self);
         if self.line.session() != Session::Ended {
             self.line.send(small(Frame::Detach));
@@ -249,7 +249,7 @@ impl Transport for SocketTransport {
                 Event::Reading(_) => {
                     let fault = ConnectionFailure::Faulted(ConnectionFault::ReadingForDispatch);
                     let lost = self.disconnect(Disconnect::Lost(fault));
-                    return Err(DispatchLoss::InFlight(Unanswered::Disconnected(lost)));
+                    return Err(DispatchLoss::InFlight(WaitError::Disconnected(lost)));
                 }
                 Event::Report(report) => return Ok(report),
             }
@@ -274,7 +274,7 @@ impl Transport for SocketTransport {
             Event::Reading(answer) => answer.map_err(rejected),
             Event::Surface(_) | Event::Enquiry { .. } | Event::Report(_) => {
                 let lost = self.disconnect(unexpected(&self.line, FrameKind::Event));
-                Err(ProbeError::Unanswered(Unanswered::Disconnected(lost)))
+                Err(ProbeError::Unanswered(WaitError::Disconnected(lost)))
             }
         }
     }

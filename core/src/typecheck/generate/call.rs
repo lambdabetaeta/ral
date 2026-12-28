@@ -9,7 +9,7 @@ use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, Scheme, SiteCell, ValIx};
 use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl, Manifest};
 use crate::typecheck::error::{
-    Argument, ArmTarget, Callee, ExtraArgs, Reason, Slot, SpreadHead, TypeError, TypeErrorKind,
+    Argument, ArmTarget, Callee, ExtraArgs, ParamSlot, Reason, SpreadHead, TypeError, TypeErrorKind,
 };
 use crate::typecheck::explain::decider;
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource, named};
@@ -59,7 +59,7 @@ fn applied(head: Comp, args: Vec<Spanned<Val>>) -> CompKind {
 struct Passed<'v> {
     arg: &'v Spanned<Val>,
     ty: TyId,
-    slot: Slot,
+    slot: ParamSlot,
 }
 
 /// The variable `head` forces, when it is written `!$x`.
@@ -206,7 +206,7 @@ impl Generator {
             unchecked.push(Passed {
                 arg,
                 ty,
-                slot: Slot {
+                slot: ParamSlot {
                     callee: call.callee.clone(),
                     param: self.u.param_name(applied.cty),
                     nth,
@@ -345,7 +345,7 @@ impl Generator {
 
     /// Whether what made the parameter `slot` what it is was an argument too,
     /// in a call that a function makes to itself.
-    fn is_decided_by_recursion(&self, slot: &Slot, types: &Graph<[ValIx; 2]>) -> bool {
+    fn is_decided_by_recursion(&self, slot: &ParamSlot, types: &Graph<[ValIx; 2]>) -> bool {
         let Callee(Some(name)) = &slot.callee else {
             return false;
         };

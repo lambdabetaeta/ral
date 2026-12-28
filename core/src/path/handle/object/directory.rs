@@ -10,8 +10,8 @@ use std::sync::Arc;
 #[cfg(any(target_os = "linux", windows))]
 use super::Installing;
 use super::{
-    Dir, DirEntry, EntryName, Kind, Leaf, LeafMode, Listed, Listing, Located, Node, ObjectId,
-    ObjectStat, RealPath, Sharing, Stamp, Stat, Trace, Vouched, host, step_into,
+    AuthorityMarker, Dir, DirEntry, EntryName, Kind, Leaf, LeafMode, Listed, Listing, Located,
+    Node, ObjectId, ObjectStat, RealPath, Sharing, Stat, Trace, Vouched, host, step_into,
 };
 use crate::text::quote_native;
 
@@ -93,7 +93,7 @@ impl<A: Vouched> Dir<A> {
                     }),
                     trace: self.trace.extended([step], Vec::new()),
                     stat,
-                    stamp: Stamp::child(&self.stamp),
+                    stamp: AuthorityMarker::child(&self.stamp),
                 })
             }
             Kind::Symlink => Err(io::Error::new(

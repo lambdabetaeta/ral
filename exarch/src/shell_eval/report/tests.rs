@@ -38,8 +38,8 @@ fn failure(message: &str) -> Ending {
     ))
 }
 
-fn ran(ending: Ending, rendered: &str) -> Ran {
-    Ran {
+fn ran(ending: Ending, rendered: &str) -> RunResult {
+    RunResult {
         ending,
         rendered: rendered.into(),
         single_command: true,
@@ -167,7 +167,7 @@ fn a_panicked_run_reads_with_the_panic_tip() {
     let births = born(&[9]);
     let workers = [running(9, "job")];
     let result = tool_result(
-        Ran {
+        RunResult {
             single_command: false,
             ..ran(ending, "run panicked: boom\n")
         },
@@ -217,7 +217,7 @@ fn only_an_external_failure_carries_the_exit_tip() {
     };
     let ending = Ending::Err(ErrorFact::decode(&record).unwrap());
     for single_command in [true, false] {
-        let ran = Ran {
+        let ran = RunResult {
             single_command,
             ..ran(ending.clone(), "tool: exited with status 3\n")
         };
@@ -239,7 +239,7 @@ fn a_cut_stream_is_noted_in_rals_voice() {
         total,
         file: None,
     };
-    let ran = Ran {
+    let ran = RunResult {
         captured: Some(Box::new(ral_core::Streams {
             stdout: retained(b"abcd", 10),
             stderr: retained(b"err\n", 4),

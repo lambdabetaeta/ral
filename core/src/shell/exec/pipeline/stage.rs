@@ -1,7 +1,7 @@
 //! Running stage handles and resources retained after a stage exits.
 
 use super::super::record::CommandRecord;
-use super::collect::{Slot, StageEnd, StageObservation};
+use super::collect::{StageEnd, StageObservation, StageSender};
 use super::route::HeldEdge;
 use super::sentinel;
 use super::thread::ThreadStage;
@@ -18,7 +18,7 @@ pub(super) struct StageHandle {
     /// Drop the pipe hold before `kind` can join a writer blocked on the edge.
     held: Option<HeldEdge>,
     kind: StageKind,
-    slot: Slot,
+    slot: StageSender,
     /// The strongest cancellation the collector sent this stage.
     pub(super) sent: Option<CancelCause>,
 }
@@ -72,7 +72,7 @@ pub(super) enum StageKind {
 }
 
 impl StageHandle {
-    pub(super) fn new(kind: StageKind, held: Option<HeldEdge>, slot: Slot) -> Self {
+    pub(super) fn new(kind: StageKind, held: Option<HeldEdge>, slot: StageSender) -> Self {
         Self {
             kind,
             held,
@@ -187,7 +187,7 @@ impl StageHandle {
     }
 
     #[cfg(test)]
-    fn test_external(slot: Slot, watch: Arc<Watch>, payload: Option<GroupHandle>) -> Self {
+    fn test_external(slot: StageSender, watch: Arc<Watch>, payload: Option<GroupHandle>) -> Self {
         Self::new(
             StageKind::External(LiveExternal {
                 watch,
@@ -202,14 +202,14 @@ impl StageHandle {
     }
 
     #[cfg(test)]
-    pub(super) fn for_test(slot: Slot, child: crate::process::ChildHandle) -> Self {
+    pub(super) fn for_test(slot: StageSender, child: crate::process::ChildHandle) -> Self {
         let watch = slot.watch(child);
         Self::test_external(slot, watch, None)
     }
 
     /// Use a synthetic return event and a real scope for cancellation checks.
     #[cfg(test)]
-    pub(super) fn fake_thread_for_step_test(slot: Slot) -> (Self, Scope) {
+    pub(super) fn fake_thread_for_step_test(slot: StageSender) -> (Self, Scope) {
         let (stage, scope) = ThreadStage::fake();
         (Self::new(StageKind::Thread(stage), None, slot), scope)
     }
@@ -232,7 +232,7 @@ mod tests {
             Arc::new(child.into_watch(tx.clone(), move |outcome| (name, outcome)))
         };
         let (wrapper, payload) = (sleeper("wrapper"), sleeper("payload"));
-        let slot = Slot {
+        let slot = StageSender {
             ix: 0,
             tx: std::sync::mpsc::channel().0,
         };

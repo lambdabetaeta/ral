@@ -3,13 +3,13 @@
 use super::redirect::with_redirects;
 use crate::authority::guard::{Denial, check_exec, check_exec_name};
 use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
-use crate::authority::sandbox::{Confinement, Denials, Image, ProgramLaunch};
+use crate::authority::sandbox::{Confinement, Denials, ProgramImage, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
 use crate::io::Source;
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandName, Exec};
-use crate::path::{self, Candidate, Kind, Unreached};
+use crate::path::{self, Candidate, Kind, WalkFailure};
 #[cfg(seccomp)]
 use crate::process::jail::Identity;
 use crate::process::launch::nul_free;
@@ -258,7 +258,7 @@ fn try_file(
     let at = path::shown(spelled.as_path());
     let located = match walked {
         Ok(located) => located,
-        Err(Unreached { error, trace }) => {
+        Err(WalkFailure { error, trace }) => {
             if let Some(trace) = trace {
                 check_exec_name(grants, baseline, shown, spelled.as_path(), &trace).map_err(
                     |denial| LookupFailure::Refused {
@@ -447,7 +447,7 @@ impl Command<Call<'_>> {
         } = self;
         let confinement = Confinement::of(&shell.dynamic_env.grants, shell.baseline(), &admitted);
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
-        let image = Image::from(admitted);
+        let image = ProgramImage::from(admitted);
         let mut launch = confinement.launch(&image, &args, ownership, shell.dynamic_env.cwd())?;
         launch.launch_mut().situate(
             &shell
@@ -655,7 +655,7 @@ impl StartFailure {
 struct Program {
     shown: String,
     origin: Origin,
-    image: Image,
+    image: ProgramImage,
     /// The `#!` interpreter, read before the file handle was closed.
     interpreter: Option<PathBuf>,
 }
@@ -684,8 +684,8 @@ impl Program {
     /// The program location as named by lookup.
     fn found(&self) -> String {
         match &self.image {
-            Image::File { arg0, .. } => self.origin.found(&self.shown, arg0),
-            Image::Tool(_) => self.shown.clone(),
+            ProgramImage::File { arg0, .. } => self.origin.found(&self.shown, arg0),
+            ProgramImage::Tool(_) => self.shown.clone(),
         }
     }
 
@@ -709,7 +709,7 @@ impl Program {
             .flatten();
         match (denied, e.kind(), &self.image) {
             (Some(hint), ..) => failed(Unrunnable::PermissionDenied).with_hint(hint),
-            (None, NotFound, Image::File { real, .. })
+            (None, NotFound, ProgramImage::File { real, .. })
                 if site!(
                     Silent::SpawnedImageStat,
                     std::fs::symlink_metadata(real.as_path())

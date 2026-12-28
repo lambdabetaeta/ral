@@ -14,7 +14,7 @@ use ral_core::io::ansi::{self, DIM, RESET};
 use ral_core::io::terminal::ui_color;
 use ral_core::process::CancelCause;
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
-use ral_core::protocol::{Ending, Program, Ran, Report, Run};
+use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
@@ -22,7 +22,7 @@ use ral_core::text::plural;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::above::Above;
+use super::above_prompt::AbovePromptPrinter;
 use super::history::History;
 use super::plugin::{Hook, Plugins};
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
@@ -32,7 +32,7 @@ use crate::protocol::plugin::PluginHook;
 pub(crate) struct ReplHost {
     /// Told once, in the boot answer.
     plugins: OnceLock<Plugins>,
-    pub(super) above: Above,
+    pub(super) above: AbovePromptPrinter,
     pub(super) history: Mutex<History>,
     /// The session prompt's latest fault, so a broken prompt says so once.
     prompt_fault: Mutex<Option<String>>,
@@ -54,7 +54,7 @@ impl ReplHost {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             plugins: OnceLock::new(),
-            above: Above::default(),
+            above: AbovePromptPrinter::default(),
             history: Mutex::default(),
             prompt_fault: Mutex::default(),
             clipboard: Mutex::new(Clipboard::new(
@@ -176,7 +176,7 @@ fn settle(
         Err(cause) => format!("ral: {cause}"),
         Ok(Report::Checked { .. }) => "ral: expected a hook result, received a check report".into(),
         Ok(Report::Static { rendered, .. } | Report::Faulted { rendered, .. }) => rendered,
-        Ok(Report::Ran(Ran {
+        Ok(Report::Ran(RunResult {
             ending, rendered, ..
         })) => match ending {
             Ending::Ok(value) => return Ok(value),

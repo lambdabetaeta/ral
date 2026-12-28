@@ -17,9 +17,9 @@ use std::time::Duration;
 use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, write_request};
 use ral_core::carrier::{SocketTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
-use ral_core::path::{EnginePath, FarPath, shown};
+use ral_core::path::{EnginePath, RemotePath, shown};
 use ral_core::protocol::channel::{self, Liveness};
-use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Ran, Report, Run};
+use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::TitlePolicy;
 use ral_core::source::SourceOrigin;
 use ral_core::{RunIo, RunStdin, TerminalAccess};
@@ -103,7 +103,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let workspace = FarPath::from_static("/work");
+    let workspace = RemotePath::from_static("/work");
 
     let mut failures = match attach(control, workspace) {
         Ok(transport) => {
@@ -160,12 +160,12 @@ fn read_serial(
 
 fn attach(
     control: impl Into<channel::Stream>,
-    workspace: FarPath,
+    workspace: RemotePath,
 ) -> Result<SocketTransport, String> {
     let (control, _) = read_serial(control, "control")?;
     let transport = SocketTransport::adopt(control, Liveness::default())
         .map_err(|err| format!("could not take control of the machine: {err}"))?;
-    let scratch = FarPath::from_static("/tmp");
+    let scratch = RemotePath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
     let attach = Attach::fresh(
         EngineSpec::new(INSTALLER_TAG),
@@ -228,7 +228,7 @@ fn run(source: String) -> Run {
 /// Runs `source` in the guest's root engine and returns its standard output.
 fn in_guest(transport: &SocketTransport, source: &str) -> Result<String, String> {
     match dispatch_to_report(transport, run(source.to_owned()), &mut (), None) {
-        Ok(Report::Ran(Ran {
+        Ok(Report::Ran(RunResult {
             ending: ral_core::fact::Ending::Ok(_),
             captured,
             ..
@@ -236,7 +236,7 @@ fn in_guest(transport: &SocketTransport, source: &str) -> Result<String, String>
             String::from_utf8_lossy(&captured.stdout.bytes).into_owned()
         })),
         Ok(
-            Report::Ran(Ran { rendered, .. })
+            Report::Ran(RunResult { rendered, .. })
             | Report::Static { rendered, .. }
             | Report::Faulted { rendered, .. },
         ) => Err(format!("the guest ran {source:?} and failed: {rendered}")),

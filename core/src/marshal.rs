@@ -3,7 +3,7 @@
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Error, Image, Runtime};
+use crate::shell::runtime::{Error, Runtime, SessionImage};
 
 use crate::protocol::Marshalled;
 
@@ -12,7 +12,7 @@ pub(crate) use read::Unadmitted;
 mod flat;
 mod write;
 
-pub(crate) fn write(image: Image, grant: &SpawnGrant) -> Marshalled {
+pub(crate) fn write(image: SessionImage, grant: &SpawnGrant) -> Marshalled {
     Marshalled(serialize_structural(&write::flatten(image, grant), JsonFormat::Compact).into())
 }
 
@@ -21,7 +21,10 @@ pub(crate) fn write(image: Image, grant: &SpawnGrant) -> Marshalled {
 ///
 /// # Errors
 /// A decode failure at the refusing path, wrapped as a malformed parent.
-pub(crate) fn read(runtime: &Runtime, parent: &Marshalled) -> Result<(Image, SpawnGrant), Error> {
+pub(crate) fn read(
+    runtime: &Runtime,
+    parent: &Marshalled,
+) -> Result<(SessionImage, SpawnGrant), Error> {
     let decode = || {
         // The raw tree and the document drop recursively inside.
         stacker::grow(read::STACK, || {

@@ -5,7 +5,7 @@ use super::exec::{ExecRules, Subject};
 use super::fs::FsAllow;
 use super::*;
 use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
-use crate::authority::grant::value::{Grant, Item, Side, Target, Whole, listed};
+use crate::authority::grant::value::{AnyWord, Grant, Item, Side, Target, listed};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::path::{self, Excluded, GrantSpelling, Trace};
@@ -260,14 +260,14 @@ fn a_layer_restricts_unless_every_axis_denotes_top() {
         extending(exec_of(vec![], vec![bad()])),
         layer(Grant {
             deny: Side {
-                net: Some(vec![Whole::Any]),
+                net: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()
         }),
         layer(Grant {
             deny: Side {
-                gpu: Some(vec![Whole::Any]),
+                gpu: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()
@@ -522,8 +522,8 @@ fn an_extension_unions_verbs_and_keeps_either_veto() {
                 ..Side::default()
             },
             deny: Side {
-                net: one_in(&mut rng, 2).then(|| vec![Whole::Any]),
-                gpu: one_in(&mut rng, 2).then(|| vec![Whole::Any]),
+                net: one_in(&mut rng, 2).then(|| vec![AnyWord::Any]),
+                gpu: one_in(&mut rng, 2).then(|| vec![AnyWord::Any]),
                 ..Side::default()
             },
         });
@@ -664,7 +664,7 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
         few != many
     };
     let layer = |rng: &mut Rng| {
-        let whole = |rng: &mut Rng| one_in(rng, 4).then(|| vec![Whole::Any]);
+        let whole = |rng: &mut Rng| one_in(rng, 4).then(|| vec![AnyWord::Any]);
         let mut grant = u.written(rng);
         if one_in(rng, 4) {
             grant.allow.write = Some(vec![Item::Any]);
@@ -816,7 +816,7 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
 mod datum {
     use super::super::exec::{ExecAllow, ExecDeny, Veto};
     use super::super::fs::FsAllow;
-    use super::super::lattice::Powers;
+    use super::super::lattice::Privileges;
     use super::*;
     use crate::data::FOValue;
     use crate::data::datum::{Datum, record_map, tag};
@@ -868,10 +868,10 @@ mod datum {
             ],
         );
         let held = [
-            Power::Net,
-            Power::Gpu,
-            Power::Verb(Flag::Editor(EditorVerb::Read)),
-            Power::Verb(Flag::Shell(ShellVerb::Chdir)),
+            Privilege::Net,
+            Privilege::Gpu,
+            Privilege::Verb(Flag::Editor(EditorVerb::Read)),
+            Privilege::Verb(Flag::Shell(ShellVerb::Chdir)),
         ];
         let places = FsLayer::new(
             [read, both.clone()].map(FsAllow::Prefix),
@@ -881,7 +881,7 @@ mod datum {
         );
         let mut populated = GrantStack::of_chain(vec![vec![Layer {
             run: programs,
-            powers: Powers::new(held, []),
+            powers: Privileges::new(held, []),
             ..with_fs(places)
         }]]);
         let peers = ["/a", "/b"].map(|p| {
@@ -895,8 +895,8 @@ mod datum {
         populated.push_peers(peers.into());
         let withheld = Grant {
             deny: Side {
-                net: Some(vec![Whole::Any]),
-                gpu: Some(vec![Whole::Any]),
+                net: Some(vec![AnyWord::Any]),
+                gpu: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()

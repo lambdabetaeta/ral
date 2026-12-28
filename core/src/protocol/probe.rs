@@ -59,7 +59,7 @@ pub struct PathEntry {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::value::{Grant, Item, Side, Target, Whole, listed};
+    use crate::authority::grant::value::{AnyWord, Grant, Item, Side, Target, listed};
     use crate::authority::policy::EditorVerb;
     use crate::data::datum::Datum;
     use crate::test_helper::{absolute, layer, stack};
@@ -138,7 +138,7 @@ mod tests {
     fn a_gpu_veto_is_unheld_only_where_the_host_cannot_withhold_it() {
         let stack = stack([layer(Grant {
             deny: Side {
-                gpu: Some(vec![Whole::Any]),
+                gpu: Some(vec![AnyWord::Any]),
                 ..Side::default()
             },
             ..Grant::default()

@@ -239,7 +239,7 @@ fn post_ran_worker_probe_disconnect_preserves_output_and_appends_replacement_not
 #[test]
 fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
     use crate::test_helper::{FakeFactory, Guest};
-    use ral_core::carrier::Unanswered;
+    use ral_core::carrier::WaitError;
     use ral_core::process::CancelCause;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -277,7 +277,7 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
     assert!(stopped.text.contains("may run on"), "{}", stopped.text);
     let probe = session.engine().read(Some(&stop), |t| t.workers());
     assert!(
-        matches!(probe, Err(Unanswered::GivenUp(_))),
+        matches!(probe, Err(WaitError::GivenUp(_))),
         "{:?}",
         probe.err()
     );

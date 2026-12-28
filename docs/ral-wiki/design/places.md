@@ -9,7 +9,7 @@ An engine at `w` evaluates `M : F A` at `w`: its effects are effects on `w`. In 
 - **What returns means the same everywhere.** The protocol's payloads have no arm for anything but first-order values ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]).
 - **Source text is closed**, so it may be sent anywhere, and means there what it says there. A ceiling crosses as such a value and is resolved where it lands ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - **A shell's image is at one world**: it holds a cwd, resolved grants and object identities. A helper is born at its parent's place, from its parent's image.
-- **A path is a `◇` that crosses as a string.** No type tells it from a path here, so exarch shows such a path and never opens it ([[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
+- **A path is a `◇` that crosses as a string.** No type tells it from a path here, so exarch shows such a path and never opens it ([[invariants/a-remote-path-is-spelled-by-its-machine|a-remote-path-is-spelled-by-its-machine]]).
 
 No variable of the agent's environment crosses except the scratch directory's, and those that point tools into it. The providers' keys leave exarch's environment before any link starts, so an ssh client told to send them has none.
 

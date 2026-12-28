@@ -38,7 +38,7 @@ pub(crate) use schedule::{
 pub(crate) use skill::{FrontmatterFailure, PodKind, SkillFailure, SkillField, SkillPlace};
 
 use ral_core::Error;
-use ral_core::fact::{Count, Found, HostCause, Reason};
+use ral_core::fact::{ActualValue, Count, HostCause, Reason};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecodeRefusal {
@@ -54,7 +54,7 @@ pub(crate) enum DecodeRefusal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CardFailure {
-    NotCard(Found),
+    NotCard(ActualValue),
     Empty,
     TextForNumber(&'static str),
 }

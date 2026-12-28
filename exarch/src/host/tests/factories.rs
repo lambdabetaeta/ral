@@ -15,7 +15,7 @@ use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
-use ral_core::path::FarPath;
+use ral_core::path::RemotePath;
 use ral_core::process::SessionScope;
 use std::sync::Arc;
 
@@ -144,7 +144,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
 fn a_root_on_another_machine_is_not_rebound() {
     let run = OwnDir::for_test("rebind-far").unwrap();
     let factory = FakeFactory::new([Guest::Spawns]);
-    let at = FarPath::from_static("/tmp");
+    let at = RemotePath::from_static("/tmp");
     let engine = LaunchEngine::far(
         factory.clone(),
         at.clone(),
@@ -197,7 +197,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         ..LaunchConfig::for_test(run)
     };
     let engine = || {
-        let at = FarPath::from_static("/tmp");
+        let at = RemotePath::from_static("/tmp");
         let env = Scratch::far_env(&at);
         LaunchEngine::far(FakeFactory::new([Guest::Spawns]), at, env, Grant::default())
     };

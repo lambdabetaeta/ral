@@ -12,7 +12,7 @@ use super::cancel::{CancelCause, Scope};
 use super::outcome::Signal;
 #[cfg(unix)]
 use super::signal::KILL;
-use super::{KeyWatcher, Lender, TerminalSnapshot};
+use super::{KeyWatcher, LoanSource, TerminalSnapshot};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod pidfd;
@@ -224,11 +224,16 @@ impl Placement {
     pub(crate) fn loan(self) -> Option<TerminalSnapshot> {
         match self {
             Self::Foreground(snapshot) => Some(snapshot),
-            Self::Join(Membership { lender, group, .. }) => {
+            Self::Join(Membership {
+                loan_source, group, ..
+            }) => {
                 // A shell may have taken the terminal from the group since.
-                let held = |lender: &Lender| rustix::termios::tcgetpgrp(&lender.terminal.input);
-                let lender = lender.filter(|lender| held(lender) == Ok(group.as_pid()));
-                lender.map(Lender::capture)
+                let held = |loan_source: &LoanSource| {
+                    rustix::termios::tcgetpgrp(&loan_source.terminal.input)
+                };
+                let loan_source =
+                    loan_source.filter(|loan_source| held(loan_source) == Ok(group.as_pid()));
+                loan_source.map(LoanSource::capture)
             }
             Self::Inherit(_) | Self::NewSession => None,
         }
@@ -281,7 +286,7 @@ pub(crate) struct Membership {
     stage: Scope,
     /// The last stage's alone, and only where every stage is confined: a program
     /// in the group would lose its keys to it.
-    lender: Option<Lender>,
+    loan_source: Option<LoanSource>,
 }
 
 impl Membership {
@@ -289,16 +294,19 @@ impl Membership {
         Self {
             group,
             stage,
-            lender: None,
+            loan_source: None,
         }
     }
 
-    pub(crate) fn lent_by(self, lender: Option<Lender>) -> Self {
-        Self { lender, ..self }
+    pub(crate) fn with_loan_source(self, loan_source: Option<LoanSource>) -> Self {
+        Self {
+            loan_source,
+            ..self
+        }
     }
 
-    pub(crate) fn lender(&self) -> Option<Lender> {
-        self.lender.clone()
+    pub(crate) fn loan_source(&self) -> Option<LoanSource> {
+        self.loan_source.clone()
     }
 
     pub(crate) const fn group(&self) -> &Joined {
