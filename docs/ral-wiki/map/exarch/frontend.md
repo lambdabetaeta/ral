@@ -14,7 +14,7 @@ The flow is [[internals/session-record|session-record]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts, and outbound the log and `Live`; `WORKER_PANIC_PREFIX` and `panic_msg`.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope and `Live` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, exit_run}`.
-- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`.
+- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`. `Run::admits` makes void what a window had sent before it came back.
 - `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/live.rs`: `Live`, how far the run is and what its agents do that no line says: where the log stood when the run began, its cursors (`LogCursors`), `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.

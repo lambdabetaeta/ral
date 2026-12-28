@@ -2,8 +2,8 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::take_job;
 use crate::agent_directory::AgentDirectory;
-use crate::bus::{RunUpdate, commits};
-use crate::record::{Cause, Control, Record, Voice};
+use crate::bus::commits;
+use crate::record::{Cause, Control, Record};
 
 fn fixture() -> (Agent, AgentDirectory) {
     let agent = Agent::for_test("system").unwrap();
@@ -25,23 +25,10 @@ fn last_rows(agent: &Agent) -> Vec<Record> {
     commit.records().iter().map(|r| r.value().clone()).collect()
 }
 
-/// A repeated action writes no line.
-fn once(
-    agent: &Agent,
-    agents: &AgentDirectory,
-    window: &str,
-    number: u64,
-    action: impl Fn() -> UserAction,
-) {
-    let line = agents
-        .act(action_id(window, number), agent.id(), action())
-        .unwrap();
-    assert_eq!(line, Some(written(agent)));
-    let after = written(agent);
-    let again = agents
-        .act(action_id(window, number), agent.id(), action())
-        .unwrap();
-    assert_eq!((again, written(agent)), (None, after));
+/// Take `action` as a line of its own.
+fn taken(agent: &Agent, agents: &AgentDirectory, number: u64, action: UserAction) {
+    let line = agents.act(action_id("a", number), agent.id(), action);
+    assert_eq!(line.unwrap(), Some(written(agent)));
 }
 
 fn post() -> UserAction {
@@ -49,9 +36,11 @@ fn post() -> UserAction {
 }
 
 #[test]
-fn a_post_or_a_command_is_done_once_per_window_and_number() {
+fn what_a_window_sent_before_it_came_back_is_void() {
     let (agent, agents) = fixture();
-    once(&agent, &agents, "a", 2, post);
+    let window = |name| action_id(name, 0).window;
+    assert!(agents.admits(&window("a"), None).unwrap());
+    taken(&agent, &agents, 2, post());
     assert!(matches!(
         last_rows(&agent).as_slice(),
         [
@@ -59,34 +48,25 @@ fn a_post_or_a_command_is_done_once_per_window_and_number() {
             Record::Control(Control::Posted(_))
         ]
     ));
-    once(&agent, &agents, "a", 3, || {
-        UserAction::Command(Command::ContextRead(crate::bus::ContextRead::Context))
-    });
-    assert_eq!(agent.address().queued(), ["go", "/context"]);
-    let lower = agents.act(action_id("a", 1), agent.id(), post()).unwrap();
-    assert_eq!(lower, None);
-    once(&agent, &agents, "b", 1, post);
+    let context = || UserAction::Command(Command::ContextRead(crate::bus::ContextRead::Context));
+    taken(&agent, &agents, 3, context());
+    // The second is of a stream that was given up, and is heard last.
+    for sent in [5, 4] {
+        assert!(agents.admits(&window("a"), Some(sent)).unwrap());
+    }
+    let before = written(&agent);
+    for (number, action) in [(4, post()), (5, UserAction::Recall)] {
+        let late = agents.act(action_id("a", number), agent.id(), action);
+        assert_eq!((late.unwrap(), written(&agent)), (None, before));
+    }
+    taken(&agent, &agents, 6, post());
+    assert_eq!(agent.address().queued(), ["go", "/context", "go"]);
+    let unknown = agents.admits(&window("b"), Some(0)).unwrap();
+    assert!(!unknown, "it was another life that greeted it");
 }
 
 #[test]
-fn a_recall_repeated_leaves_what_was_queued_since() {
-    let (agent, agents) = fixture();
-    agent.address().say("first").unwrap();
-    agent.fleet.log.listen();
-    once(&agent, &agents, "a", 1, || UserAction::Recall);
-    let said: Vec<RunUpdate> = agent.fleet.log.said();
-    assert_eq!(said.len(), 1);
-    assert_eq!(said[0].agents[&agent.id()].recallable, [""; 0]);
-    agent.address().say("second").unwrap();
-    let again = agents
-        .act(action_id("a", 1), agent.id(), UserAction::Recall)
-        .unwrap();
-    assert_eq!(again, None);
-    assert_eq!(agent.address().recallable(), ["second"]);
-}
-
-#[test]
-fn a_stop_repeated_spares_the_next_exchange_of_its_job() {
+fn a_stop_ends_the_exchange_and_takes_back_what_is_queued() {
     let (mut agent, agents) = fixture();
     agent.address().say("go").unwrap();
     let (_, exchange) = take_job(&mut agent.mailbox).expect("the prompt");
@@ -100,7 +80,7 @@ fn a_stop_repeated_spares_the_next_exchange_of_its_job() {
     agent.mailbox.post_surface(0, None, Vec::new());
     agent.address().say("queued").unwrap();
 
-    once(&agent, &agents, "a", 1, stop);
+    taken(&agent, &agents, 1, stop());
     assert!(exchange.is_cancelled());
     assert!(matches!(
         last_rows(&agent).as_slice(),
@@ -112,12 +92,9 @@ fn a_stop_repeated_spares_the_next_exchange_of_its_job() {
     drop(exchange);
 
     let (_, second) = take_job(&mut agent.mailbox).expect("the waiting post");
-    let after = written(&agent);
-    let again = agents.act(action_id("a", 1), agent.id(), stop()).unwrap();
-    assert_eq!((again, written(&agent)), (None, after));
     assert!(!second.is_cancelled());
 
-    once(&agent, &agents, "a", 2, stop);
+    taken(&agent, &agents, 2, stop());
     assert!(second.is_cancelled());
     assert!(matches!(
         last_rows(&agent).as_slice(),
@@ -143,23 +120,6 @@ fn a_refused_action_writes_nothing() {
     for action in [post(), command, UserAction::Recall, UserAction::Stop(job)] {
         assert!(matches!(refused(action), Declined::Ended(ended) if ended == id));
     }
-}
-
-#[test]
-fn a_number_outlives_a_rewind_and_a_clear() {
-    let (mut agent, agents) = fixture();
-    once(&agent, &agents, "a", 5, post);
-    once(&agent, &agents, "a", 6, || UserAction::Recall);
-    agent
-        .body
-        .log
-        .append_user("turn".into(), Voice::Human)
-        .unwrap();
-    agent.body.log.rewind(1).unwrap();
-    agent.clear().unwrap();
-    let again = agents.act(action_id("a", 6), agent.id(), post()).unwrap();
-    assert_eq!(again, None);
-    once(&agent, &agents, "a", 7, post);
 }
 
 #[test]

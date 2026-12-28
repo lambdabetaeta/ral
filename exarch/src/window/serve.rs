@@ -18,7 +18,7 @@ use crate::record::Token;
 use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek as _, SeekFrom, Write};
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -29,6 +29,7 @@ use std::{mem, thread};
 const PARTING: Duration = Duration::from_secs(5);
 /// How long a window is told nothing before it is sent [`ToWindow::Beat`].
 const BEAT: Duration = Duration::from_secs(5);
+const BEGUN_AGAIN: &str = "the exarchate had ended while there was no link, and was begun again";
 
 /// Reads the accounts anew, and says what could not be read.
 pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> StoreErrors + Send + Sync>;
@@ -200,7 +201,7 @@ impl Hub {
 
     /// Serve one window over `input` and `output`, until the run is over or
     /// the window has gone. One that comes to a run that is ending finds it
-    /// gone, unless it is the `starter`'s.
+    /// gone, unless it is the `starter`'s. One that comes back is told what it has missed.
     ///
     /// # Errors
     /// The window sent what is not a word or not the word for now, or the log or
@@ -214,41 +215,52 @@ impl Hub {
         let mut input = BufReader::new(input);
         let mut output = BufWriter::new(output);
         let hello = next_line(&mut input)?.unwrap_or_default();
-        let window = match serde_json::from_slice(&hello) {
+        let (window, rejoin) = match serde_json::from_slice(&hello) {
             Ok(ToRun::Hello {
                 shape: SHAPE,
                 window,
-            }) => Some(window),
+                rejoin,
+            }) => (window, rejoin),
             // The greeting bears this run's number, and the window says both.
-            _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => None,
+            _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => {
+                send(&mut output, &ToWindow::Greeting(self.greeting(0)))?;
+                return output.flush();
+            }
             _ => return Err(broken("a window must say hello before anything else")),
         };
         // Counted before it is greeted.
-        let visit = window.as_ref().map(|_| self.directory.visit(starter));
-        let Ok(_visit) = visit.transpose() else {
+        let Ok(_visit) = self.directory.visit(starter) else {
             return Ok(());
         };
-        let troubles = if self.has_greeted() {
-            (self.directory.live()).look(|live| live.troubles.len())
-        } else {
-            0
-        };
-        send(&mut output, &ToWindow::Greeting(self.greeting()))?;
+        // Before the greeting too, whose position then has all that was ever taken of it.
+        let sent = rejoin.as_ref().map(|rejoin| rejoin.sent);
+        if !self.directory.admits(&window, sent)? {
+            send(&mut output, &ToWindow::Refused(BEGUN_AGAIN.into()))?;
+            return output.flush();
+        }
+        let mut told = WindowProgress::default();
+        if let Some(rejoin) = &rejoin {
+            (told.reach.written, told.troubles) = (rejoin.read_to, rejoin.troubles);
+        } else if self.has_greeted() {
+            told.troubles = (self.directory.live()).look(|live| live.troubles.len());
+        }
+        let greeting = self.greeting(told.troubles);
+        if told.reach.written > greeting.written {
+            return Err(broken("the window has read more than there is"));
+        }
+        send(&mut output, &ToWindow::Greeting(greeting))?;
         output.flush()?;
-        let Some(window) = window else {
-            return Ok(());
-        };
         let mut state = self.state();
         state.served += 1;
         let number = state.served;
         let _ = state.declined.insert(number, Vec::new());
-        let told = WindowProgress {
-            troubles,
-            ..WindowProgress::default()
-        };
         drop(state);
-        // Before this window can act, and so end an agent.
-        let gone = (self.directory.live()).look(|live| live.agents.gone());
+        // Before this window can act, and so end an agent. One that comes back may have their tabs,
+        // and hears it after their last lines.
+        let gone = match rejoin {
+            Some(_) => Vec::new(),
+            None => (self.directory.live()).look(|live| live.agents.gone()),
+        };
         let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
         let (lines, certify) = mpsc::channel();
@@ -268,7 +280,7 @@ impl Hub {
         })
     }
 
-    fn greeting(&self) -> Greeting {
+    fn greeting(&self, troubles: usize) -> Greeting {
         let (written, foremost) =
             (self.directory.live()).look(|live| (live.reach.written, live.agents.foremost()));
         let session = foremost.and_then(|(agent, state, since)| {
@@ -285,6 +297,7 @@ impl Hub {
             run_info: self.run_info.clone(),
             session,
             written,
+            troubles,
         }
     }
 
@@ -400,6 +413,7 @@ impl Hub {
                 return send(&mut out, &ToWindow::Trouble(trouble)).and_then(|()| out.flush());
             }
         };
+        let _ = log.seek(SeekFrom::Start(told.reach.written.end))?;
         // Before any birth: no line says that a root was cut.
         for update in gone {
             send(&mut out, &ToWindow::LiveUpdate(update))?;
@@ -450,7 +464,7 @@ impl Hub {
             }
             let updates = live.agents.changed(&mut told.sent_states);
             words.extend(updates.into_iter().map(ToWindow::LiveUpdate));
-            let troubles = live.troubles[told.troubles..].iter().cloned();
+            let troubles = live.troubles.iter().skip(told.troubles).cloned();
             words.extend(troubles.map(ToWindow::Trouble));
             if ended {
                 words.push(ToWindow::Ended {});
@@ -603,6 +617,7 @@ mod tests {
                 ToRun::Hello {
                     shape: SHAPE,
                     window: Token::mint().unwrap(),
+                    rejoin: None,
                 },
                 ToRun::Accounts {
                     gone: Some("openrouter".into()),

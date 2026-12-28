@@ -1,7 +1,9 @@
 //! The stored shapes: one line of each kind of the log, and one word of each
 //! kind, held against what is written today.
 
-use super::{Greeting, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send};
+use super::{
+    Greeting, NumberedAction, Rejoin, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send,
+};
 use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate, TextUpdate, Vitals};
 use crate::card::{Card, Mark};
 use crate::provider::{PickByName, Tuning, UpstreamList};
@@ -47,7 +49,9 @@ kinds! {
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Quit }
     asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
-    to_window_kind: ToWindow { Greeting, LiveUpdate, Certified, Declined, Trouble, Beat, Ended }
+    to_window_kind: ToWindow {
+        Greeting, Refused, LiveUpdate, Certified, Declined, Trouble, Beat, Ended,
+    }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -132,6 +136,11 @@ fn to_run() -> Vec<ToRun> {
         ToRun::Hello {
             shape: SHAPE,
             window: token(),
+            rejoin: Some(Rejoin {
+                sent: 1,
+                read_to: Cursor { commit: 1, end: 2 },
+                troubles: 1,
+            }),
         },
         ToRun::Sync(4),
         ToRun::Accounts {
@@ -168,7 +177,9 @@ fn to_window() -> Vec<ToWindow> {
                 since: 1,
             }),
             written: Cursor { commit: 1, end: 2 },
+            troubles: 1,
         }),
+        ToWindow::Refused("why".into()),
         ToWindow::LiveUpdate(LiveUpdate {
             agent: AgentId::new(0),
             answer: TextUpdate {

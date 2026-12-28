@@ -122,7 +122,11 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
         boot::face_process_signals(&terminal);
         tui::enter()
     };
-    let begin = |_: &mut window::Window, _| Vec::new();
+    // One that is lost before anything is shown ends with that.
+    let begin = |window: &mut window::Window, _| {
+        window.heal(machine.redial(&run));
+        Vec::new()
+    };
     watch(&machine, None, window, provider_source, vi, screen, begin).map(drop)
 }
 

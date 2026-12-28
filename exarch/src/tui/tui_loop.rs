@@ -117,7 +117,11 @@ const PARTING: Duration = Duration::from_secs(5);
 
 /// Hear what becomes of what was asked, keep the draft, and say what is not known to be done.
 fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog), String> {
-    let deadline = Instant::now() + PARTING;
+    let patience = match app.window.lost_link() {
+        Some(_) => Duration::ZERO,
+        None => PARTING,
+    };
+    let deadline = Instant::now() + patience;
     let waited = std::mem::take(&mut app.waiting);
     app.prompt_state.restore_stopped_prompts(waited);
     let mut left = match ended {

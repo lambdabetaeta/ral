@@ -442,6 +442,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             WindowEvent::Gone(..)
             | WindowEvent::Certified
             | WindowEvent::LiveState
+            | WindowEvent::Link
             | WindowEvent::Resumed(..) => {}
             WindowEvent::Ended => {
                 if let Some((.., message)) = self.due.take() {
@@ -555,7 +556,9 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         self.ending = Some(how);
         match self.run.window() {
             Some(_) if how == End::Left => {}
-            Some(live) => live.window.quit(),
+            Some(live) => {
+                let _ = live.window.quit();
+            }
             None => self.run = DriverPhase::Ended,
         }
     }

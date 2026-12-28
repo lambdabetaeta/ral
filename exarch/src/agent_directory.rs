@@ -8,7 +8,7 @@ pub(crate) use crate::bus::{LiveUpdate, SentStates, TextUpdate};
 
 use crate::bus::{Live, Run, Visit};
 use crate::provider::{ModelSelection, Usage};
-use crate::record::{AgentId, Unavailable};
+use crate::record::{AgentId, Token, Unavailable};
 use ral_core::process::RootCause;
 use std::fs::File;
 use std::io;
@@ -30,7 +30,7 @@ impl AgentDirectory {
     }
 
     /// Carry out a window's action on `agent`: the line it became, or `None` if it
-    /// had been done before. The line is written and not certified.
+    /// is void. The line is written and not certified.
     ///
     /// # Errors
     /// It cannot be done, and nothing was written; or the run could not record it.
@@ -64,6 +64,11 @@ impl AgentDirectory {
     /// As [`Run::visit`].
     pub(crate) fn visit(&self, starter: bool) -> Result<Visit, Unavailable> {
         self.run.visit(starter)
+    }
+
+    /// As [`Run::admits`].
+    pub(crate) fn admits(&self, window: &Token, sent: Option<u64>) -> Result<bool, Unavailable> {
+        self.run.admits(window, sent)
     }
 
     /// As [`Run::dissolve_when_idle`].

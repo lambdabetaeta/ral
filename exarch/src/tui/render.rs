@@ -24,7 +24,7 @@ use super::block::queued_prompt_rows;
 use super::gesture::{FrameGeom, Toast};
 use super::line;
 use super::matrix::strip;
-use super::palette::{LIME_HOT, PROMPT_FRAME, READ_W, SLATE};
+use super::palette::{LIME_HOT, PROMPT_FRAME, READ_W, RED_HOT, SLATE};
 use super::row::Row;
 use super::scrollback::{RowPos, Scrollback};
 use super::select::highlight_range;
@@ -193,7 +193,18 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         .scrollback(focused)
         .map_or((0, None), Scrollback::gauge);
     let total_usage = app.window.log().usage();
-    let status_model = status_model(app);
+    let status = match app.window.lost_link() {
+        Some(lost) => Line::styled(lost.to_string(), Style::default().fg(RED_HOT)),
+        None => rule_line(
+            s.text.width.min(READ_W) as usize,
+            state,
+            scroll_pct,
+            &total_usage,
+            last_input,
+            context_window,
+            &status_model(app),
+        ),
+    };
     // Whether `/detach` would leave an exarchate that goes on.
     let leaves = app.window.started() && app.window.run_info().alone.is_none();
     // Field-wise from here: the editor draws through `&mut prompt_state` while
@@ -219,18 +230,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         if let Some(matrix) = matrix_lines {
             f.render_widget(Paragraph::new(matrix), s.tabs);
         }
-        f.render_widget(
-            Paragraph::new(rule_line(
-                s.text.width.min(READ_W) as usize,
-                state,
-                scroll_pct,
-                &total_usage,
-                last_input,
-                context_window,
-                &status_model,
-            )),
-            s.status,
-        );
+        f.render_widget(Paragraph::new(status), s.status);
         // One geometry for the box's interior: the editor draws inside it, and
         // the completion popup aligns its left edge with the text.
         let inner = prompt_block(Style::default()).inner(s.prompt);

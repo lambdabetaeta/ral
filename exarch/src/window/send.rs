@@ -2,15 +2,16 @@
 //! by the run's refusal; and the words that come back.
 
 use super::WindowEvent;
-use super::messages::{NumberedAction, SentAction, ToRun, send};
+use super::messages::{NumberedAction, Rejoin, SentAction, ToRun, send};
 use crate::agent_directory::ContextRewrite;
 use crate::record::{
-    AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
+    AgentId, Commit, Control, Cursor, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped,
+    joined,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-const LOST: &str = "the window has lost the exarchate; nothing was sent";
+pub(super) const LOST: &str = "the window has lost the exarchate; nothing was sent";
 
 pub(super) struct ActionSender {
     window: Token,
@@ -58,7 +59,8 @@ impl ActionSender {
         self.out = None;
     }
 
-    pub(super) fn act(&mut self, agent: AgentId, action: SentAction) -> Option<WindowEvent> {
+    /// Send `action`, or return its number if the stream has failed.
+    pub(super) fn act(&mut self, agent: AgentId, action: SentAction) -> Result<(), u64> {
         self.last += 1;
         let number = self.last;
         let _ = self.unsettled.insert(number, (agent, action.clone()));
@@ -68,10 +70,44 @@ impl ActionSender {
             action,
         });
         if self.send(&action) {
-            None
+            Ok(())
         } else {
-            self.declined(number, LOST.into())
+            Err(number)
         }
+    }
+
+    /// What it says of itself when it comes back, having hung up. The run then takes nothing
+    /// more of what was sent until now.
+    pub(super) fn rejoin(&self, read_to: Cursor, troubles: usize) -> (Token, Rejoin) {
+        let rejoin = Rejoin {
+            sent: self.last,
+            read_to,
+            troubles,
+        };
+        (self.window.clone(), rejoin)
+    }
+
+    /// Speak on `out`, all being read that the log held when the run greeted this window again:
+    /// what no line of it bears was not taken, and is given back or named.
+    pub(super) fn resume(&mut self, out: Box<dyn Write + Send>) -> Vec<WindowEvent> {
+        self.out = Some(out);
+        let borne: BTreeSet<u64> = self.borne.iter().map(|&(_, number)| number).collect();
+        let untaken = (self.unsettled).extract_if(.., |number, _| !borne.contains(number));
+        // The latest first, since each is put before what is in the box.
+        let mut untaken: Vec<_> = untaken
+            .map(|(_, (agent, action))| {
+                let (what, back) = match action {
+                    SentAction::Post(text) => {
+                        ("your message, which is in the box".into(), Some(text))
+                    }
+                    other => (format!("this: {other}"), None),
+                };
+                let why = format!("the link was cut, and the exarchate's log does not have {what}");
+                WindowEvent::Declined { agent, why, back }
+            })
+            .collect();
+        untaken.reverse();
+        untaken
     }
 
     /// Whether this window sent `post` to `agent`.

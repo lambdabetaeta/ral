@@ -584,8 +584,12 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         }
         Command::Detach => return Some(Handoff::Detach),
         Command::Quit => {
-            app.window.quit();
-            return Some(Handoff::Quit);
+            if app.window.quit() {
+                return Some(Handoff::Quit);
+            }
+            let untold =
+                "the exarchate could not be told to end: there is no link. /detach leaves it";
+            app.push_error(app.tabs.focused(), untold);
         }
         Command::Rewind => rewind::rewind(app),
         Command::Resume => runs::resume(app, ctx),

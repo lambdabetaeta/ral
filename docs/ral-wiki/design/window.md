@@ -5,7 +5,7 @@
 - **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run nothing and keeps no second copy.
 - **What no line says is a state, not a history:** the unfinished text of an answer, what an agent is doing, whether it is gone. A window that fell behind is told what is, so one that does not read costs nothing that grows.
 - **What is unfinished is what no line holds**, and it is the line that ends it: the run says both in one, so a window sees no text twice, and none is missing. An answer's thoughts and prose are both unfinished until its one line comes ([[internals/session-record|session record]]).
-- **A repeat does nothing.** A window numbers its actions, the line an action causes bears the number, and the run drops a number that is not above the window's last. The answer to "was it done?" is in the log.
+- **No action is sent twice.** A window numbers its actions, and the line an action causes bears the number, so the answer to "was it done?" is in the log, also after a cut link.
 - **Words wait for certification.** A prompt that a Stop, a recall or a close took out of the queue returns to the draft only once the line that took it is durable. Else a power cut could leave it both in the draft and with the agent. For the same reason one that still waits as the exarchate ends stays in the log, to be read when that is opened again: an app gives back only what no certified line bears.
 - **A Stop belongs to its moment:** it names the job, and its stream leads to one process of the run, so one that arrives late stops nothing.
 - **The end is said.** The run says that it is over; a stream that merely ends, or a far one that falls silent, is a lost link, and says nothing of the run.
@@ -28,8 +28,19 @@
 - **Each window has its own size, tab, scroll and draft**; all see every line. A draft that is left goes into the prompt history of the machine where it was typed.
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **On a Mac an update cuts a living exarchate off from its confined commands**: its shells run ral anew by path, find that the file there is no longer theirs, and refuse the launch ([[internals/confined-launch|confined-launch]]).
-- **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
-- **A dead link is noticed, though nothing closes it.** The run sends a beat to a window that it has told nothing for 5 s, and a read or a write of a link to a place that waits 20 s ends the link. A link to a place that ends before the run has said that it is over ends in an error, which says why: the wait that gave it up, else ssh's last words, else that it was cut or the exarchate there has ended. That holds only once the far end has spoken, since ssh may first ask for a password, and a read's time counts only while the window reads, so one busy in an editor cuts nothing. A window on the run's own machine has no deadline. A beat that cannot be written also ends the serving of a window that has gone.
+- **A dead link is noticed, though nothing closes it.** The run sends a beat to a window that it has told nothing for 5 s, and a read or a write of a link to a place that waits 20 s ends the link. That holds only once the far end has spoken, since ssh may first ask for a password, and a read's time counts only while the window reads, so one busy in an editor cuts nothing. A link that is dialled again has both from the start. A window on the run's own machine has no deadline. A beat that cannot be written also ends the serving of a window that has gone.
+
+## When a link is lost
+
+**A window needs no reliable stream: the log has everything that it shows, by position, and every action that was taken, by its number. So after a cut it dials again, says how far it has read, and reads on.**
+
+- **A window on another machine waits for its exarchate, one on this machine ends with its stream.** It dials after 1, 2, 4 and then every 30 s, for as long as it is open; meanwhile it can be read, and the draft written, and no action is sent: each is answered at once, and words go back to the box. A link lost before the window is first drawn ends it.
+- **What was sent before the cut is taken by the time of the new greeting, or never.** The window says the number of its last action (`Rejoin::sent`). The run makes all up to that void under its lock, and only then greets (`Run::admits`), so an old connection may deliver what it held at any time. Once the window has read as far as the log stood at the greeting, what no line bears was not taken: words go back to the box, the rest is named. It is not said why, for the run may have refused it and the reason been lost.
+- **Until then the window sends nothing**, and once it has, it asks for certification up to there, for words that were on their way back.
+- **A run knows the windows that it has greeted in this life.** One that comes back to another life is refused (`ToWindow::Refused`) and ends: its log is the same, but not what no line says. `exarch window NAME` says the same word where nobody answers at the socket.
+- **Only what is said ends a window**: a refusal, another shape, a line that is whole and wrong. Silence, an end without a word and a dial in vain say nothing of the run, and are reasons to try again.
+- **Each connection has a reading thread of its own, which the window starts.** The error is the last thing that a thread hands on, so by then the window knows itself how far it has read. Its wait before a dial ends with the window, and it hands on the writing end before it reads; so whoever drops the window ends the thread.
+- `/quit` needs a link, for a run that was not told goes on; and after it nothing is dialled again.
 
 ## When an exarchate dissolves itself
 

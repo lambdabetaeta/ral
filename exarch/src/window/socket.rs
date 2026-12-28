@@ -1,5 +1,6 @@
 //! A run listens on a socket named for the run, in a private folder outside file grants.
 
+use super::Ends;
 use super::messages::{ToRun, send};
 use crate::app::{App, WINDOWS, parse_run_name};
 use crate::failure::one_line;
@@ -12,7 +13,7 @@ use ral_core::path::XdgKind;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -160,41 +161,55 @@ pub(super) fn survey(app: App) -> io::Result<Vec<(String, Option<String>)>> {
 #[derive(Clone)]
 pub(super) struct SocketStream {
     stream: Arc<UnixStream>,
-    /// Link to a remote run, how long it may be silent, and why a write gave it up.
-    link: Option<Arc<(Link, Duration, OnceLock<String>)>>,
+    /// Link to a remote run, and how long it may be silent.
+    link: Option<Arc<(Link, Duration)>>,
 }
 
 impl SocketStream {
     pub(super) fn new(stream: UnixStream, link: Option<(Link, Duration)>) -> Self {
         Self {
             stream: Arc::new(stream),
-            link: link.map(|(link, limit)| Arc::new((link, limit, OnceLock::new()))),
+            link: link.map(Arc::new),
+        }
+    }
+
+    /// Both directions, to be used apart.
+    pub(super) fn ends(self) -> Ends {
+        (Box::new(self.clone()), Box::new(self))
+    }
+
+    /// From now on a link is silent no longer than its limit.
+    pub(super) fn limit(&self) {
+        if let Some((_, limit)) = self.link.as_deref() {
+            // A Mac refuses this once the far end has closed, and then no read waits.
+            let _ = self.stream.set_read_timeout(Some(*limit));
+            let _ = self.stream.set_write_timeout(Some(*limit));
         }
     }
 }
 
 impl Drop for SocketStream {
     fn drop(&mut self) {
-        if let Some((link, ..)) = self.link.as_deref() {
+        if let Some((link, _)) = self.link.as_deref() {
             link.kill();
         }
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
-/// Whether a read or a write outlasted its time, which Windows calls `TimedOut`.
+/// Whether a read outlasted its time, which Windows calls `TimedOut`.
 fn outlasted(why: &io::Error) -> bool {
     matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 
 impl Read for SocketStream {
-    /// The end of a link is an error that says why.
+    /// The end of a link is an error, in its last words: it says nothing of the run.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let link = self.link.as_deref();
         let read = match ((&*self.stream).read(buffer), link) {
             // The far end left before it had read all that was said to it.
             (Err(why), _) if why.kind() == ErrorKind::ConnectionReset => 0,
-            (Err(why), Some((_, limit, _))) if outlasted(&why) => {
+            (Err(why), Some((_, limit))) if outlasted(&why) => {
                 let limit = limit.as_secs();
                 let why = format!("nothing came over the link for {limit} s, so it was given up");
                 return Err(io::Error::other(why));
@@ -202,44 +217,26 @@ impl Read for SocketStream {
             (read, _) => read?,
         };
         match link {
-            Some((link, _, stalled)) if read == 0 => {
-                let why = stalled.get().cloned().unwrap_or_else(|| {
-                    let said = one_line(&link.last_words());
-                    if said.is_empty() {
-                        "the link ended without saying why: it was cut, or the exarchate there has \
-                         ended"
-                            .into()
-                    } else {
-                        said
-                    }
-                });
-                Err(io::Error::other(why))
+            Some((link, _)) if read == 0 => {
+                let said = one_line(&link.last_words());
+                Err(io::Error::other(if said.is_empty() {
+                    "the link ended without a word".into()
+                } else {
+                    said
+                }))
             }
-            Some((_, limit, _)) => {
-                // Not before it has spoken, since ssh may ask for a password. A Mac refuses this
-                // once the far end has closed, and then no read waits.
-                let _ = self.stream.set_read_timeout(Some(*limit));
-                let _ = self.stream.set_write_timeout(Some(*limit));
+            _ => {
+                // Not before it has spoken, since ssh may ask for a password.
+                self.limit();
                 Ok(read)
             }
-            None => Ok(read),
         }
     }
 }
 
 impl Write for SocketStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = (&*self.stream).write(bytes);
-        if let (Err(why), Some((_, limit, stalled))) = (&written, self.link.as_deref())
-            && outlasted(why)
-        {
-            let limit = limit.as_secs();
-            let why =
-                format!("nothing could be sent over the link for {limit} s, so it was given up");
-            // The first reason stands.
-            let _ = stalled.set(why);
-        }
-        written
+        (&*self.stream).write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -258,6 +255,7 @@ pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     let hello = ToRun::Hello {
         shape: 0,
         window: Token::mint()?,
+        rejoin: None,
     };
     send(&mut stream, &hello)?;
     let mut line = String::new();
@@ -377,30 +375,12 @@ mod tests {
             why,
             "nothing came over the link for 1 s, so it was given up"
         );
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_link_that_takes_nothing_or_ends_in_silence_says_so() {
-        let link = |script: &str, limit| {
-            let ssh = ["sh", "-c", script, "ssh"].map(str::to_owned);
-            let (near, link) = Link::open(&ssh, &["window"]).unwrap();
-            SocketStream::new(near, Some((link, limit)))
-        };
-        let why =
-            |half: &mut SocketStream| half.read_to_end(&mut Vec::new()).unwrap_err().to_string();
-        let mut silent = link("true", Duration::MAX);
-        assert!(why(&mut silent).starts_with("the link ended without saying why"));
-
-        let mut deaf = link("echo; exec sleep 60", Duration::from_secs(1));
-        deaf.read_exact(&mut [0]).unwrap();
-        let mut writing = deaf.clone();
-        writing.write_all(&vec![0; 1 << 24]).unwrap_err();
-        drop(writing);
-        assert_eq!(
-            why(&mut deaf),
-            "nothing could be sent over the link for 1 s, so it was given up"
-        );
+        // Where nobody can be asked for a password, it is not waited for either.
+        let (near, link) = Link::open(&["sleep", "60"].map(str::to_owned), &[]).unwrap();
+        let mut half = SocketStream::new(near, Some((link, Duration::from_millis(100))));
+        half.limit();
+        half.read_to_end(&mut heard).unwrap_err();
     }
 
     #[test]

@@ -31,6 +31,8 @@ use std::io::{BufRead, BufReader};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+mod rejoin;
+
 /// [`Window::wait`], for no longer than a test may take.
 fn next(window: &mut Window) -> WindowEvent {
     window.within(WAIT).expect("the window heard nothing")
@@ -617,6 +619,7 @@ fn said_greeting() -> ToWindow {
         run_info: RunInfo::for_test(BTreeMap::new()),
         session: None,
         written: Cursor::start(),
+        troubles: 0,
     })
 }
 
@@ -861,7 +864,7 @@ fn an_opening_is_a_window_once_greeted_and_is_notified_of_all_it_hears_and_of_th
     loop {
         while let Some(event) = window.within(Duration::ZERO) {
             match event {
-                WindowEvent::Born(_) => window.quit(),
+                WindowEvent::Born(_) => assert!(window.quit()),
                 WindowEvent::Ended => return,
                 WindowEvent::Lost(why) => panic!("lost: {why}"),
                 _ => {}

@@ -1,7 +1,8 @@
 //! Windows on runs that live in processes of their own: on this machine over their sockets, at a
 //! place over a link that ends in `exarch window` there.
 
-use super::messages::Greeting;
+use super::away::Redial;
+use super::messages::{Greeting, ToWindow, send};
 use super::socket::SocketStream;
 use super::start::named;
 use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
@@ -33,7 +34,14 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         ral_core::outln!("{END}");
         return Ok(());
     };
-    let to_window = Arc::new(socket::reach(EXARCH, run).map_err(|why| why.to_string())?);
+    let to_window = match socket::reach(EXARCH, run) {
+        // Said in the stream, so that a window does not take it for a cut link.
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            let refused = ToWindow::Refused(why.to_string());
+            return send(&mut io::stdout(), &refused).map_err(|why| why.to_string());
+        }
+        reached => Arc::new(reached.map_err(|why| why.to_string())?),
+    };
     let to_run = Arc::clone(&to_window);
     let _upward = thread::spawn(move || {
         carry(io::stdin(), &*to_run);
@@ -73,11 +81,27 @@ impl Machine {
     }
 
     pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
-        let half = match self {
+        Ok(match self {
             Self::Here(app) => SocketStream::new(socket::reach(*app, run)?, None),
             Self::At { place, .. } => linked(place, &["window", run])?,
+        }
+        .ends())
+    }
+
+    /// How a window on `run` finds it again, unless it is on this machine.
+    pub(crate) fn redial(&self, run: &str) -> Option<Redial> {
+        let Self::At { name, place } = self else {
+            return None;
         };
-        Ok((Box::new(half.clone()), Box::new(half)))
+        let (place, run) = (place.clone(), run.to_owned());
+        Some(Redial {
+            place: name.clone(),
+            dial: Arc::new(move || {
+                let half = linked(&place, &["window", &run])?;
+                half.limit();
+                Ok(half.ends())
+            }),
+        })
     }
 
     fn runs(&self) -> Result<Vec<LiveRun>, String> {

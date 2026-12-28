@@ -422,7 +422,7 @@ impl App {
                 &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
             ),
             WindowEvent::Slice(commit) => self.commit(&commit),
-            WindowEvent::LiveState => {}
+            WindowEvent::LiveState | WindowEvent::Link => {}
             WindowEvent::Fault(id, why) => {
                 if !self.tabs.lingering(id) {
                     self.push_error(id, &why);

@@ -1271,43 +1271,6 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
     run.assert_refused(job(), "an idle or interrupted session");
 }
 
-fn asked(agent: AgentId, window: &Token, actions: &[u64]) -> Line {
-    let rows = actions.iter().map(|&action| {
-        let window = window.clone();
-        LocalRow::Control(LocalControl::Asked { window, action })
-    });
-    Line::Local {
-        agent,
-        rows: NonEmpty::collect(rows).expect("an act"),
-    }
-}
-
-fn window(digit: &str) -> Token {
-    digit.repeat(Token::LEN).parse().unwrap()
-}
-
-#[test]
-fn each_windows_acts_only_rise_on_whichever_agent_they_fall() {
-    let mut run = Seeded::new();
-    let (one, two) = (window("1"), window("2"));
-    for line in [
-        asked(ROOT, &one, &[3]),
-        asked(ROOT, &two, &[1]),
-        asked(CHILD, &one, &[4, 6]),
-    ] {
-        assert!(run.log.append(line, Some(&mut run.context), AT).is_ok());
-    }
-    let before = run.facts();
-    for line in [
-        asked(ROOT, &one, &[6]),
-        asked(GRAND, &one, &[5]),
-        asked(ROOT, &two, &[2, 2]),
-    ] {
-        run.assert_refused(line, "is not above its last");
-        assert_eq!(run.facts(), before);
-    }
-}
-
 #[test]
 fn a_ledger_alone_folds_what_the_run_folded() {
     let mut run = Seeded::new();
@@ -1315,7 +1278,11 @@ fn a_ledger_alone_folds_what_the_run_folded() {
         let line = line(&run);
         let _ = run.log.append(line, Some(&mut run.context), AT).unwrap();
     };
-    append(|_| asked(CHILD, &window("1"), &[1]));
+    append(|_| {
+        let window = "1".repeat(Token::LEN).parse().unwrap();
+        let row = LocalControl::Asked { window, action: 1 };
+        local(CHILD, LocalRow::Control(row))
+    });
     append(|run| Line::Decision(opening(run, |_| {})));
     append(|run| {
         let turn = run.context.next_id();
@@ -1361,6 +1328,4 @@ fn a_ledger_alone_folds_what_the_run_folded() {
         assert_eq!(ledger.forest().get(agent), run.log.node(agent), "{agent}");
         assert_eq!(ledger.waits(agent), run.log.waits(agent), "{agent}");
     }
-    assert_eq!(ledger.asked(&window("1")), Some(1));
-    assert_eq!(ledger.asked(&window("2")), None);
 }

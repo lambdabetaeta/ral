@@ -8,9 +8,9 @@ pub(super) mod build;
 
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalControl, LocalRow,
-    Mail, Memory, NonEmpty, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
-    SideRow, Started, Status, Token, Transcript, Verb,
+    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow, Mail, Memory,
+    NonEmpty, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow,
+    Started, Status, Transcript, Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -556,8 +556,6 @@ pub(crate) struct PreState<'a> {
     pub(crate) stamp: u64,
     pub(crate) forest: &'a Forest,
     pub(crate) states: &'a BTreeMap<AgentId, ControlState>,
-    /// The last action number recorded for each window.
-    pub(crate) asked: &'a BTreeMap<Token, u64>,
 }
 
 impl PreState<'_> {
@@ -671,7 +669,6 @@ fn stepped_state<'a>(
 pub(crate) struct LineEffect {
     pub(super) delta: ForestDelta,
     pub(crate) touched: BTreeMap<AgentId, ControlState>,
-    pub(super) asked: BTreeMap<Token, u64>,
 }
 
 impl LineEffect {
@@ -852,22 +849,12 @@ impl LineEffect {
             return Ok(());
         }
         let state = stepped_state(&mut self.touched, pre, agent)?;
-        let asked = &mut self.asked;
         controls.try_for_each(|(slot, control)| {
-            let refuse =
-                |why| Refusal::at(Seq::new(pre.number, slot), format!("agent {agent}: {why}"));
-            if let LocalControl::Asked { window, action } = control {
-                let last = asked.get(window).or_else(|| pre.asked.get(window));
-                if let Some(last) = last.filter(|last| *action <= **last) {
-                    return Err(refuse(format!(
-                        "Asked: act {action} of window {window:?} is not above its last, {last}"
-                    )));
-                }
-                let _ = asked.insert(window.clone(), *action);
-            }
             state
                 .step_local(pre.number, parent, control)
-                .map_err(refuse)
+                .map_err(|why| {
+                    Refusal::at(Seq::new(pre.number, slot), format!("agent {agent}: {why}"))
+                })
         })
     }
 

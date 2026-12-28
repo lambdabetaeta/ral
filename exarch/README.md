@@ -263,6 +263,12 @@ laptop$  exarch attach --at box ral                # by its folder, or the begin
 box$     exarch dissolve ral                       # ends it, as /quit in a window does
 ```
 
+A link that is cut, by a night's sleep or another network, is dialled again for as
+long as the window is open; what was missed then appears. Nothing is sent
+meanwhile. If your ssh shares connections (`ControlMaster`), it needs
+`ServerAliveInterval`, or a new dial joins the dead one, and `ControlPersist`, or
+the first window takes the others with it.
+
 `box` is a place that the laptop's `config.ral` declares, as above; without `--at`
 all of these mean this machine. Both ends need exarch, whose versions must agree.
 `--detach` takes the flags of a launch (`--resume`, `--base`, `--at`), with

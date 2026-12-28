@@ -3,6 +3,9 @@
 
 pub(crate) mod attach;
 pub use attach::{dissolve, reopen};
+mod away;
+pub use away::LostLink;
+use away::{Away, Redial};
 #[cfg(any(test, feature = "test-util"))]
 mod scripted;
 pub(crate) mod start;
@@ -19,10 +22,12 @@ use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
-use messages::{Greeting, LOG_LINE, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of};
+use messages::{
+    Greeting, LOG_LINE, Rejoin, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
-use send::ActionSender;
+use send::{ActionSender, LOST};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
@@ -38,6 +43,8 @@ type Input = BufReader<Box<dyn io::Read + Send>>;
 
 /// What the stream brings: a line of the log, or another message.
 enum Incoming {
+    /// Of a stream dialled again, and before all else: where to speak.
+    Out(Box<dyn Write + Send>),
     Line(Vec<u8>),
     Word(ToWindow),
 }
@@ -86,14 +93,16 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
     }
     match parse_incoming(line)? {
         Incoming::Word(ToWindow::Greeting(greeting)) => Ok(greeting),
+        Incoming::Word(ToWindow::Refused(why)) => Err(broken(one_line(&why))),
         _ => Err(broken("the exarchate did not begin with a greeting")),
     }
 }
 
-fn hello(out: &mut impl Write, window: Token) {
+fn hello(out: &mut impl Write, window: Token, rejoin: Option<Rejoin>) {
     let hello = ToRun::Hello {
         shape: SHAPE,
         window,
+        rejoin,
     };
     // A stream that is already gone says why when it is read.
     let _ = send(out, &hello).and_then(|()| out.flush());
@@ -145,6 +154,8 @@ pub enum WindowEvent {
     },
     Certified,
     Trouble(String),
+    /// There is no link any more, or there is again, as [`Window::lost_link`] says.
+    Link,
     Ended,
     Lost(String),
 }
@@ -163,6 +174,9 @@ pub struct Window {
     live: BTreeMap<AgentId, LiveState>,
     events: VecDeque<WindowEvent>,
     stream: Stream,
+    /// Without it, a window ends with its stream.
+    redial: Option<Redial>,
+    away: Option<Away>,
 }
 
 enum Stream {
@@ -182,9 +196,8 @@ fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: im
     let rest = std::iter::from_fn(|| hear(&mut input).transpose())
         .filter(|next| !matches!(next, Ok(Incoming::Word(ToWindow::Beat {}))));
     for next in std::iter::once(greeting).chain(rest) {
-        // After `Ended` a far link still ends in an error, which is nothing to tell.
-        let last = matches!(next, Err(_) | Ok(Incoming::Word(ToWindow::Ended {})));
-        if incoming.send(next).is_err() || last {
+        let failed = next.is_err();
+        if incoming.send(next).is_err() || failed {
             break;
         }
         notify();
@@ -207,7 +220,7 @@ impl Opening {
     /// The system gives no thread or no random name.
     pub fn on((input, mut out): Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
         let window = Token::mint()?;
-        hello(&mut out, window.clone());
+        hello(&mut out, window.clone(), None);
         let (sender, incoming) = mpsc::sync_channel(16);
         let input = BufReader::new(input);
         // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
@@ -273,6 +286,7 @@ impl Window {
             run_info,
             session: None,
             written: Cursor::start(),
+            troubles: 0,
         };
         let actions = ActionSender::new(Token::mint()?, None);
         Ok(Self::new(greeting, actions, Stream::None))
@@ -290,7 +304,19 @@ impl Window {
             live: BTreeMap::new(),
             events: VecDeque::new(),
             stream,
+            redial: None,
+            away: None,
         }
+    }
+
+    /// From now on a lost stream is dialled again, if there is a way.
+    pub(crate) fn heal(&mut self, redial: Option<Redial>) {
+        self.redial = redial;
+    }
+
+    /// While the link to the run is lost, and is dialled again.
+    pub fn lost_link(&self) -> Option<&LostLink> {
+        self.away.as_ref().map(|away| &away.link)
     }
 
     /// Whether there is an exarchate, and not only a window before one.
@@ -338,10 +364,42 @@ impl Window {
                     "the connection ended before the exarchate said that it was over",
                 )),
             };
-            if let Err(why) = incoming.and_then(|incoming| self.apply(incoming)) {
-                self.end(Stream::Lost(why.to_string()));
+            match incoming.and_then(|incoming| self.apply(incoming)) {
+                Ok(()) => self.come_back(),
+                Err(why) => self.lose(&why),
             }
         }
+    }
+
+    /// The stream has failed. If it was cut, and is not wrong in itself, it is dialled again.
+    fn lose(&mut self, why: &io::Error) {
+        let (redial, before) = (self.redial.take(), self.away.take());
+        self.end(Stream::Lost(why.to_string()));
+        let Some(redial) = redial.filter(|_| why.kind() != io::ErrorKind::InvalidData) else {
+            return;
+        };
+        let rejoin = (self.actions).rejoin(self.log.written(), self.greeting.troubles);
+        match Away::begin(&redial, before, why, rejoin) {
+            Ok((away, incoming)) => {
+                self.stream = Stream::Open(incoming);
+                (self.redial, self.away) = (Some(redial), Some(away));
+                self.events.push_back(WindowEvent::Link);
+            }
+            Err(why) => self.stream = Stream::Lost(why.to_string()),
+        }
+    }
+
+    /// Speak again, once all is read that the log held at the new greeting.
+    fn come_back(&mut self) {
+        let read = self.log.written();
+        let back = |away: &mut Away| away.written.is_some_and(|written| written <= read);
+        let Some(Away { out: Some(out), .. }) = self.away.take_if(back) else {
+            return;
+        };
+        self.events.extend(self.actions.resume(out));
+        self.events.push_back(WindowEvent::Link);
+        // What was asked before may not have arrived.
+        self.sync(read.commit);
     }
 
     /// Past where the log stood at the greeting, with all of that handed out.
@@ -487,22 +545,48 @@ impl Window {
         let _ = self.actions.send(&ToRun::Accounts { gone });
     }
 
-    pub fn quit(&mut self) {
-        let _ = self.actions.send(&ToRun::Quit {});
+    /// Tell the run to end. This window then ends with its stream; if it returns `false`, the run
+    /// was not told, and the window goes on.
+    pub fn quit(&mut self) -> bool {
+        if self.actions.send(&ToRun::Quit {}) {
+            self.redial = None;
+        }
+        self.redial.is_none()
     }
 
     fn send(&mut self, agent: AgentId, action: SentAction) {
-        self.events.extend(self.actions.act(agent, action));
+        if self.away.is_some() {
+            let back = match action {
+                SentAction::Post(text) => Some(text),
+                _ => None,
+            };
+            let why = "not sent: there is no link".into();
+            return (self.events).push_back(WindowEvent::Declined { agent, why, back });
+        }
+        // One that may come back learns from the log whether it was taken.
+        if let Err(number) = self.actions.act(agent, action)
+            && self.redial.is_none()
+        {
+            self.events
+                .extend(self.actions.declined(number, LOST.into()));
+        }
     }
 
     fn end(&mut self, stream: Stream) {
         self.actions.hang_up();
+        (self.redial, self.away) = (None, None);
         self.stream = stream;
     }
 
     fn apply(&mut self, incoming: Incoming) -> io::Result<()> {
         let word = match incoming {
             Incoming::Line(line) => return self.line(&line),
+            Incoming::Out(out) => {
+                if let Some(away) = &mut self.away {
+                    away.out = Some(out);
+                }
+                return Ok(());
+            }
             Incoming::Word(word) => word,
         };
         match word {
@@ -511,10 +595,20 @@ impl Window {
             ToWindow::Declined { action, why } => {
                 self.events.extend(self.actions.declined(action, why));
             }
-            ToWindow::Trouble(trouble) => self.events.push_back(WindowEvent::Trouble(trouble)),
+            ToWindow::Trouble(trouble) => {
+                self.greeting.troubles += 1;
+                self.events.push_back(WindowEvent::Trouble(trouble));
+            }
             ToWindow::Beat {} => {}
             ToWindow::Ended {} => self.end(Stream::Ended),
-            ToWindow::Greeting(_) => return Err(broken("the exarchate greeted twice")),
+            ToWindow::Greeting(greeting) if let Some(away) = &mut self.away => {
+                away.written = Some(greeting.written);
+                // Its own clock stood still while the machine slept.
+                (self.greeting.now, self.greeted) = (greeting.now, Instant::now());
+            }
+            ToWindow::Greeting(_) | ToWindow::Refused(_) => {
+                return Err(broken("the exarchate greeted twice"));
+            }
         }
         Ok(())
     }
@@ -638,7 +732,7 @@ pub(crate) fn transcript(
     mut each: impl FnMut(Commit) -> io::Result<()>,
 ) -> io::Result<()> {
     let (input, mut out) = dial()?;
-    hello(&mut out, Token::mint()?);
+    hello(&mut out, Token::mint()?, None);
     let mut input = BufReader::new(input);
     let _ = greeting(&mut input)?;
     send(&mut out, &ToRun::Sync(line))?;

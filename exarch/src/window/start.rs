@@ -280,6 +280,7 @@ mod tests {
             run_info: RunInfo::for_test(BTreeMap::new()),
             session: None,
             written: Cursor::start(),
+            troubles: 0,
         };
         let declined = ToWindow::Declined {
             action: 1,

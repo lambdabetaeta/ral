@@ -71,7 +71,8 @@ return [
     # A container with exarch and bwrap in its image, made with
     # `podman run -d --user 1000 --security-opt=unmask=ALL ...`.
     jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work'],
-    # A Linux machine that ssh reaches without asking for a password.
+    # A Linux machine that ssh reaches without asking for a password. If ssh is to share
+    # connections (ControlMaster), set ServerAliveInterval and ControlPersist too.
     box: [run: [ssh, box, exarch], cwd: '/home/me/work'],
   ],
 ]

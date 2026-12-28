@@ -366,7 +366,10 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     kill_process(frozen.pid(), Signal::CONT).unwrap();
     frozen.shows("heard");
 
-    // The link of a window is lost, under an unsent draft.
+    // The link of a window is lost, and cannot be had again for a while.
+    let client = there.ssh.home().with_file_name("ssh.conf");
+    let away = client.with_extension("away");
+    std::fs::rename(&client, &away).unwrap();
     let window = Command::new("pgrep")
         .args(["-P", &cut.pid().as_raw_nonzero().to_string()])
         .output();
@@ -375,17 +378,24 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
         .trim()
         .parse()
         .unwrap();
-    cut.press("parsley");
     kill_process(Pid::from_raw(link).unwrap(), Signal::KILL).unwrap();
-    let (well, screen) = cut.ended();
+    cut.shows("no link to there since ");
+    cut.enter("/quit");
+    cut.shows("could not be told to end");
+    cut.enter("parsley");
+    cut.shows("not sent: there is no link");
+    // The words are in the box, for as long as it takes.
+    std::fs::rename(&away, &client).unwrap();
+    soon("parsley", || {
+        cut.press("\r");
+        (there.posts("parsley") == 1).then_some(())
+    });
     let back = format!("exarch attach {run} --at there");
-    assert!(!well && screen.contains(&back), "{screen}");
     let history = there
         .lap
         .path()
         .join(".local/state/exarch/prompt-history.json");
     let kept = || std::fs::read_to_string(&history).unwrap();
-    assert!(kept().contains("parsley"), "{}", kept());
 
     // A terminal that closes leaves the run too, and the draft here.
     let mut closed = there.attach(&[&run]);
@@ -404,7 +414,16 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     let (well, screen) = left.ended();
     assert!(well && screen.contains(&back), "{screen}");
     there.posted("sage", 1);
+    assert_eq!(there.posts("parsley"), 1);
     assert!(there.runs().contains(&run));
+
+    // One whose exarchate is no more ends, and keeps the draft.
+    cut.press("chervil");
+    end(std::slice::from_ref(&run));
+    let (well, screen) = cut.ended();
+    let gone = format!("no exarchate {run} answers");
+    assert!(!well && screen.contains(&gone), "{screen}");
+    assert!(kept().contains("chervil"), "{}", kept());
 }
 
 /// Tries each path in the file `go`, once there is one.

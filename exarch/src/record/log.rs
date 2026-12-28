@@ -6,7 +6,7 @@ use super::recover::{Recovered, Unwritten, failed};
 use super::{
     AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, Forest, Line, Locus,
     Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal, RemoteEngine,
-    Sandbox, Seq, ShellLocation, Started, Token, Transcript, fold_transcripts, transcript_witness,
+    Sandbox, Seq, ShellLocation, Started, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use crate::policy::Profile;
@@ -341,7 +341,6 @@ pub(crate) struct Ledger {
     written: Cursor,
     forest: Forest,
     agents: BTreeMap<AgentId, ControlState>,
-    asked: BTreeMap<Token, u64>,
     /// The last line in which a human said anything to an agent, or zero.
     spoken: u64,
     /// The agent that was last told of the folders, all of them.
@@ -378,7 +377,6 @@ impl Ledger {
             written: Cursor::start(),
             forest: Forest::default(),
             agents: BTreeMap::new(),
-            asked: BTreeMap::new(),
             spoken: 0,
             briefed: None,
             usage: Usage::default(),
@@ -431,7 +429,6 @@ impl Ledger {
             stamp: at,
             forest: &self.forest,
             states: &self.agents,
-            asked: &self.asked,
         }
     }
 
@@ -468,11 +465,6 @@ impl Ledger {
         self.control(self.briefed?)
     }
 
-    /// The last action number recorded for `window`.
-    pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
-        self.asked.get(window).copied()
-    }
-
     /// The last line in which a human said anything to an agent, or zero.
     pub(crate) fn spoken(&self) -> u64 {
         self.spoken
@@ -501,7 +493,6 @@ impl Ledger {
         }
         self.forest.install(stepped.delta);
         self.agents.extend(stepped.touched);
-        self.asked.extend(stepped.asked);
     }
 }
 
@@ -872,11 +863,6 @@ impl Log {
 
     pub(crate) fn usage(&self) -> Usage {
         self.ledger.usage()
-    }
-
-    /// The last action number recorded for `window`.
-    pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
-        self.ledger.asked(window)
     }
 
     /// As [`Ledger::spoken`].

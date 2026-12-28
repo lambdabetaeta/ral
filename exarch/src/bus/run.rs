@@ -16,7 +16,7 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Refusal, Transient,
+    JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Refusal, Token, Transient,
     Unavailable,
 };
 #[cfg(test)]
@@ -58,6 +58,8 @@ pub(super) struct State {
     pub(super) names: BTreeMap<Arc<str>, NameEntry>,
     /// How many windows there are.
     windows: usize,
+    /// Each window greeted in this life, and the action up to which what it sent is void.
+    pub(super) void: BTreeMap<Token, u64>,
     /// When any of this last changed.
     stirred: Instant,
     /// Roots cut in memory; the first cause stands.
@@ -495,6 +497,7 @@ impl Run {
                 live_agents: BTreeMap::new(),
                 names: BTreeMap::new(),
                 windows: 0,
+                void: BTreeMap::new(),
                 stirred: Instant::now(),
                 cuts: BTreeMap::new(),
                 certified,
@@ -726,6 +729,25 @@ impl Run {
         guard.windows += 1;
         drop(guard);
         Ok(Visit(Arc::clone(self)))
+    }
+
+    /// Whether `window` may be greeted: as a new one, or as one that comes back to the life that
+    /// greeted it. Of the actions it had `sent` by then none is taken any more.
+    pub(crate) fn admits(&self, window: &Token, sent: Option<u64>) -> Result<bool, Unavailable> {
+        let mut guard = self.lock()?;
+        let known = match (sent, guard.void.get_mut(window)) {
+            (Some(sent), Some(void)) => {
+                *void = sent.max(*void);
+                true
+            }
+            (Some(_), None) => false,
+            (None, _) => {
+                let _ = guard.void.entry(window.clone()).or_default();
+                true
+            }
+        };
+        drop(guard);
+        Ok(known)
     }
 
     /// End `run` once, for `idle`, it has had no window and nothing to do: ask `after` so long.

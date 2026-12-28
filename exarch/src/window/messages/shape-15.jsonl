@@ -60,7 +60,7 @@
 {"sum":"a38cca280ebaa410","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"side":{"forensic":{"prune":{"names":["binding"],"idle_calls":[18446744073709551615]}}}}}]}}}}
 {"sum":"319b09272e5ce5a0","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"side":{"forensic":{"retried":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
 {"sum":"b4fdd98e944569c1","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"side":{"forensic":{"provider_error":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
-{"hello":{"shape":14,"window":"cccccccccccccccccccccccccccccccc"}}
+{"hello":{"shape":15,"window":"cccccccccccccccccccccccccccccccc","rejoin":{"sent":1,"read_to":{"commit":1,"end":2},"troubles":1}}}
 {"sync":4}
 {"accounts":{"gone":"openai"}}
 {"quit":{}}
@@ -76,7 +76,8 @@
 {"numbered_action":{"number":1,"agent":0,"action":{"context_rewrite":"close"}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"folder":{"share":{"folder":"/w","read_only":true}}}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"folder":{"withdraw":{"folder":0,"survivors":"stop"}}}}}
-{"greeting":{"shape":14,"now":2,"run_info":{"folder":"/w","run":"/r","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}},"alone":"why"},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
+{"greeting":{"shape":15,"now":2,"run_info":{"folder":"/w","run":"/r","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}},"alone":"why"},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2},"troubles":1}}
+{"refused":"why"}
 {"live_update":{"agent":0,"answer":{"keep":1,"add":"a"},"thought":{"keep":0,"add":""},"vitals":{"state":"waiting_on_agents","since":1,"streamed":2,"silent":3,"fault":"full","gone":["why"]}}}
 {"certified":1}
 {"declined":{"action":1,"why":"over"}}

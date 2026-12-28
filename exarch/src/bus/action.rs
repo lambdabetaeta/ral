@@ -1,4 +1,4 @@
-//! The run judges window actions under one lock. It drops repeats, refuses
+//! The run judges window actions under one lock. It drops void ones, refuses
 //! actions it cannot carry out, and writes a line for each action it takes.
 
 use super::Command;
@@ -69,7 +69,7 @@ impl Run {
             window,
             action: number,
         } = id;
-        if guard.log.asked(&window).is_some_and(|last| number <= last) {
+        if guard.void.get(&window).is_some_and(|&void| number <= void) {
             return Ok(None);
         }
         let _ = guard.live_agent(agent).map_err(declined)?;

@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 14;
+pub(crate) const SHAPE: u32 = 15;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -23,6 +23,8 @@ pub(crate) enum ToRun {
     Hello {
         shape: u32,
         window: Token,
+        /// What it has of a run that greeted it before.
+        rejoin: Option<Rejoin>,
     },
     NumberedAction(NumberedAction),
     /// Certify the log up to this line.
@@ -33,6 +35,16 @@ pub(crate) enum ToRun {
     },
     /// End the run.
     Quit {},
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rejoin {
+    /// The number of its last action: up to that, what has not been taken is void.
+    pub(crate) sent: u64,
+    pub(crate) read_to: Cursor,
+    /// How many troubles it was told, or came too late for.
+    pub(crate) troubles: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +85,8 @@ impl fmt::Display for SentAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ToWindow {
     Greeting(Greeting),
+    /// Instead of a greeting: why there is no run here for this window.
+    Refused(String),
     LiveUpdate(LiveUpdate),
     /// The log is certified through this line.
     Certified(u64),
@@ -97,6 +111,8 @@ pub(crate) struct Greeting {
     /// Its first session at work, or else the first that is open.
     pub(crate) session: Option<Session>,
     pub(crate) written: Cursor,
+    /// How many troubles were before this window's time.
+    pub(crate) troubles: usize,
 }
 
 /// Facts fixed for the whole run.
