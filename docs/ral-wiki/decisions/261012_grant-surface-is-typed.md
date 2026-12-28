@@ -1,6 +1,5 @@
 ---
 status: active
-amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
 verified_at_commit: 76f689f41
 verified_at_date: 2026-12-27
 anchors: [Grant, Side, Item, Grant::filled, Grant::resolve, WrittenPath, PathBase, Selector, GrantResolver::walked, read_grant, decode_capability_map, EditorVerb, ShellVerb]

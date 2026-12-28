@@ -52,8 +52,7 @@ Bruns and Huth's PBel over Belnap's FOUR
   layer beneath it withholds.
 - **Writing reads, at the layer.** A write allowance is a read allowance.
 - **Carriers and the dynamic linker are support**, joined as allowances that
-  yield to every exclusion on either axis
-  ([[decisions/261004_exec-carriers|exec-carriers]]).
+  yield to every exclusion on either axis.
 - **Activation is denotational.** A layer restricts exactly where some axis
   does not denote `t`; an exec table of every program with no exclusion
   restricts nothing.

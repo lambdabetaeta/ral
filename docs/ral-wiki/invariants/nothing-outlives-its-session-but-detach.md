@@ -23,4 +23,4 @@ In a shell a background process either escapes for good or holds a captured pipe
 
 ## See also
 
-[[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[decisions/260727_detach-under-a-grant|detach-under-a-grant]], [[internals/the-guest|the-guest]].
+[[internals/the-guest|the-guest]].

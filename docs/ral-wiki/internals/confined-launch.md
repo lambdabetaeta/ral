@@ -43,7 +43,7 @@ On Linux, the supervisor reads a separate child setup status: `Ready` for a comp
 ## Becoming or supervising
 
 - **On macOS the trampoline becomes a program that has no terminal:** a host file is `execve`d in place and keeps the child's pid and exact wait status; a bundled tool runs in place once the report is dropped.
-- **On Linux, and on macOS where the program has a private terminal, it supervises and never `execve`s** ([[invariants/a-supervisor-never-execs|a-supervisor-never-execs]], [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]]): it spawns the host file or forks the bundled tool, says `started`, waits, and says `ended` with the exact status.
+- **On Linux, and on macOS where the program has a private terminal, it supervises and never `execve`s** ([[invariants/a-supervisor-never-execs|a-supervisor-never-execs]]): it spawns the host file or forks the bundled tool, says `started`, waits, and says `ended` with the exact status.
 - **The warrant says whether ral keeps the launch** (`kept` or `surrendered`, Linux only). A `detach` launch is surrendered: it hands over nothing and survives ral.
 
 ## The payload's group (Linux)
@@ -62,7 +62,7 @@ On Linux, the supervisor reads a separate child setup status: `Ready` for a comp
 - **The pinned inode's residual:** a second hard link to it elsewhere on the host, or another mount of its filesystem, is a writable name the read-only bind does not cover ([[design/sandbox-limits|sandbox-limits]]).
 - **A launch whose confinement cannot be installed is refused,** and the refusal says the sandbox is why (`LaunchFailure::Unavailable`): a host with no bwrap, a kept launch on a kernel without group pidfd signalling, a launcher that fails to exec, a wrapper that ends before its trampoline reports (`vanished`, with bwrap's stderr). A launch holds at most one `Launcher`, which fixes who is blamed when it cannot start, and `Launcher::heard` is the one reading of a first word; blame is not re-derived from the shell's state.
 
-Bundled coreutils and rg take the same branch as an external file ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
+Bundled coreutils and rg take the same branch as an external file.
 
 ## See also
 

@@ -15,4 +15,4 @@
 
 ## See also
 
-[[decisions/260706_signals-are-causes|signals are causes]], [[internals/signals-and-gestures|signals and gestures]], [[invariants/a-key-stops-a-job-never-an-agent|a key stops a job, never an agent]].
+[[internals/signals-and-gestures|signals and gestures]], [[invariants/a-key-stops-a-job-never-an-agent|a key stops a job, never an agent]].

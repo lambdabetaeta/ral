@@ -65,7 +65,7 @@ Frontmatter:
 ```yaml
 ---
 status: active
-amended_by: [decisions/261102_a-written-key-is-a-name]
+amended_by: [decisions/261225_a-bare-word-is-text]
 verified_at_commit: 8cd5879
 verified_at_date: 2026-05-31
 anchors: [run_phrases, Machine]
@@ -218,7 +218,7 @@ editor session.
 Use Obsidian wikilinks. Always give a path link a display alias so reading view
 shows a clean name rather than a slash-path: write `[[design/cbpv|cbpv]]`, not
 `[[design/cbpv]]`; for a dated decision strip the prefix,
-`[[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]`. A bare
+`[[decisions/261225_a-bare-word-is-text|a-bare-word-is-text]]`. A bare
 same-folder link like `[[a-function-has-fixed-arity]]` needs no alias. Cross-link ral and exarch aggressively — the connections are the point
 (an exarch sandbox page must link the ral `grant` page). Link to `docs/SPEC.md`
 sections and to source paths rather than restating them.

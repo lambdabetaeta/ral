@@ -17,4 +17,4 @@ A second statement of the refused set would drift until a user met one refusal a
 
 ## See also
 
-[[design/exec|exec]], [[decisions/260812_exec-boundary-gated-statically|exec-boundary-gated-statically]], [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]
+[[design/exec|exec]], [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]

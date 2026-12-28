@@ -15,4 +15,4 @@
 
 ## See also
 
-[[decisions/261111_a-guard-acquires|a guard acquires]], [[design/failure|failure]].
+[[design/failure|failure]].

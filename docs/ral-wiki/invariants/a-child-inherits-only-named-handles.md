@@ -16,4 +16,4 @@ Inheritance is a window: a descriptor is created and only then marked close-on-e
 
 ## See also
 
-[[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]], [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-child-is-placed-before-it-runs|a-child-is-placed-before-it-runs]].
+[[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-child-is-placed-before-it-runs|a-child-is-placed-before-it-runs]].

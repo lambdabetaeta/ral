@@ -40,7 +40,7 @@ Residents are graded by independence from the session. The order is partial: two
 
 ## Remnants
 
-**A guest command's remnants are the one session-bound population without a capability** ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+**A guest command's remnants are the one session-bound population without a capability**.
 
 - Identity is the command and its domain, a leaf of the session's cgroup; there is no lease, so the session's end kills them; the probe is the domain's `pids.current`.
 - No verb lists or kills a remnant. A remnant survives a later `cancel` of the worker that ran its command, the one break in hereditary cancellation ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).

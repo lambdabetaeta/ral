@@ -17,4 +17,4 @@ A script's meaning must not depend on its host. A binding that is legal on one m
 
 ## See also
 
-[[design/name-resolution|name-resolution]], [[decisions/260930_a-binding-shadows-a-command|a-binding-shadows-a-command]], [[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]]
+[[design/name-resolution|name-resolution]], [[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]]

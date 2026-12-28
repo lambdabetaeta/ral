@@ -41,7 +41,7 @@ anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bin
 - Each node carries a `Rank`: `Region(n)` (the unit top level is 1, each region one deeper), `Weak(source)` or `Generic`. Merging takes the meet and lowers every reachable region node.
 - `generalizing` enters a region, runs its body, exits, and generalises the types the body names: every reachable node deeper than the current rank becomes `Generic`, yielding a `SchemeId`. No region exists without its generalisation. `let` and pattern binding use it.
 - A lambda parameter is monomorphic. `instantiate` copies only `Generic` nodes at the current rank and shares shallower ones, registering fresh grade watches on copied producers.
-- There is no value restriction and no scan of the environment for free variables: rank is the environment ([[decisions/260930_a-let-generalises-what-is-not-weak|a-let-generalises-what-is-not-weak]]).
+- There is no value restriction and no scan of the environment for free variables: rank is the environment.
 - A recursive group is checked once under `generalizing`, monomorphic within itself, and each member generalises on region exit. Group results are cached by source identity, so every projection shares one image.
 
 ## Weak residuals

@@ -1,6 +1,5 @@
 ---
 status: active
-amended_by: [decisions/261102_a-written-key-is-a-name, decisions/261227_caret-runs-a-text]
 verified_at_commit: 7e3e0408c
 verified_at_date: 2026-12-25
 anchors: [builtin_env, BOUNDARY_BUILTINS, seed_host_env, require_home, CompKind::Abbrev, Abbrev, variable_val]
@@ -21,7 +20,7 @@ Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) ma
 ## Decision
 
 - **The environment has one home, the dynamic context.** Startup seeds the host's `HOME`, `USER`, `PATH` and the rest into it only; nothing is seeded into the lexical scope. An overlay is therefore seen identically by `env`, `home`, `~`, child processes and `PATH` search ([[design/scoping|scoping]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
-- **Six nullary builtins read ambient state.** `cwd`, `args`, `user`, `home` and `nproc` are natives; each is a computation, so `let [a, b] = args` binds what it returns and `"!{cwd}/x"` splices it. `env` is a boundary: each call admits the text variables against the record or map the script uses ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]). `cwd` is the logical working directory; `PWD` and `OLDPWD` are absent from `env`.
+- **Six nullary builtins read ambient state.** `cwd`, `args`, `user`, `home` and `nproc` are natives; each is a computation, so `let [a, b] = args` binds what it returns and `"!{cwd}/x"` splices it. `env` is a boundary: each call admits the text variables against the record or map the script uses. `cwd` is the logical working directory; `PWD` and `OLDPWD` are absent from `env`.
 - **They are ordinary names.** A lexical binding of the same name shadows one, and `^env` and `^nproc` run the coreutils programs of those names.
 - **`$NAME` is a variable, always.** ALL-CAPS names bind like any other. `$SCRIPT` is the one reserved name: a literal the elaborator bakes from the file it compiles, which is lexical by construction.
 - **There is no `$1`.** `let [first, second] = args` destructures.

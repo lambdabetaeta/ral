@@ -1,6 +1,6 @@
 ---
 status: active
-amended_by: [decisions/261125_hot-shared-folders, decisions/261218_a-location-makes-and-reaps]
+amended_by: [decisions/261125_hot-shared-folders]
 verified_at_commit: a31af0f9
 verified_at_date: 2026-12-18
 anchors: [OpenVmm, Devices, SessionDisk, SESSION_BYTES, HypervisorPlatformOff, NoVmm, NoPlainSpelling, SocketPathTooLong, Unanswered, create_vm, EXIT_RESET, VmmFailed]
@@ -24,7 +24,7 @@ anchors: [OpenVmm, Devices, SessionDisk, SESSION_BYTES, HypervisorPlatformOff, N
 - **Folders are virtio-fs devices hot-added over VPCI** ([[decisions/261125_hot-shared-folders|hot-shared-folders]]); the machine is created with none. Every path OpenVMM receives is in Windows' plain spelling, and a path whose plain spelling does not read back as itself (a trailing dot or space, a device name) is refused, since it would share a different folder from the one granted. Each is mounted with `uid=` and `gid=` set to `GUEST_ID`, so every file shows the guest's commands as its owner: a file made on the host would otherwise show uid 0, and they could not `chmod` it, nor replace it with `>`, which keeps the owner.
 - **Every connection uses OpenVMM's hybrid vsock relay over `AF_UNIX`.** A guest connection to a port is relayed to a listener synod binds before the machine resumes; a host dial into the guest writes `CONNECT <port>` and reads a bounded `OK`. Host dials to `FACTORY`, `MOUNTS` and `INIT` therefore work on Windows for helper and replacement engines, folder changes, session reaping and shutdown.
 - **A Job Object is the machine's lifetime.** The child runs in an anonymous kill-on-close job with no breakaway, inherits only `NUL` and its log as standard handles and a three-variable environment, and works in the session directory: a synod that dies by any means takes OpenVMM with it. Readiness is the first successful RPC connection, never OpenVMM closing stdout, which an unrelated process could delay by inheriting the pipe end.
-- **Teardown is a halt request and the process handle, never an RPC.** Shutdown sends guest PID 1 a best-effort halt on its init port, so the guest powers off even with a connection still open ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]); it then waits for OpenVMM's exit and terminates the job past the stop grace. Guest power events are exit codes (shutdown, reset, crash, watchdog); any other code is OpenVMM's own failure.
+- **Teardown is a halt request and the process handle, never an RPC.** Shutdown sends guest PID 1 a best-effort halt on its init port, so the guest powers off even with a connection still open; it then waits for OpenVMM's exit and terminates the job past the stop grace. Guest power events are exit codes (shutdown, reset, crash, watchdog); any other code is OpenVMM's own failure.
 - **One session directory under a 107-byte `AF_UNIX` budget.** The lease, the disk and every socket live in the one private session directory ([[design/guest-machine#What the host leaves behind|swept]]); a socket path over 107 bytes is refused, telling the user to point `TMP` and `TEMP` at a short folder.
 - **The console is a named pipe synod serves** before the machine exists, granted to the user alone and refusing remote clients.
 

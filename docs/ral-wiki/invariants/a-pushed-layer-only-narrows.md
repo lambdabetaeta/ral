@@ -13,4 +13,4 @@ Delegation and nesting are safe only if authority is monotone: a `grant` block o
 
 ## See also
 
-[[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]], [[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]].
+[[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]].

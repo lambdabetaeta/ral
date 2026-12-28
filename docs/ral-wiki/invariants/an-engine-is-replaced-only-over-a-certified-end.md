@@ -14,4 +14,4 @@
 
 ## See also
 
-[[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[internals/agent-lifecycle|agent-lifecycle]], [[a-teardown-cancels-before-it-joins]].
+[[internals/agent-lifecycle|agent-lifecycle]], [[a-teardown-cancels-before-it-joins]].

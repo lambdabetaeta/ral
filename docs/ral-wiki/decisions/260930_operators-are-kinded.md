@@ -1,6 +1,6 @@
 ---
 status: active
-amended_by: [decisions/261102_a-written-key-is-a-name, decisions/261225_a-bare-word-is-text]
+amended_by: [decisions/261225_a-bare-word-is-text]
 verified_at_commit: f3451e433
 verified_at_date: 2026-12-25
 anchors: [Kind, Unifier::admit, meet_kind, KindMismatch]

@@ -29,7 +29,7 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
 - `EnvReport` (Unix) — writes the host environment on fd 3 and exits, unpinned.
 - `PipelineAnchor` — holds a pipeline's process group open; spawns nothing, so unpinned.
 - `Engine` (Unix), `GuestEngine` (Linux with seccomp) — `authority::sandbox::boot`, then `carrier::run_engine(ENGINE_DEFINITIONS)`; the guest engine first installs its jail domain and exits 125 if that is refused ([[internals/the-guest|the-guest]]).
-- `BundledTool` — `authority::sandbox::pin`, then the tool runs in this child ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
+- `BundledTool` — `authority::sandbox::pin`, then the tool runs in this child.
 - `Shell` — `authority::sandbox::boot`, then `identify` reads argv with clap.
 
 ## See also

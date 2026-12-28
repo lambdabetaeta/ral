@@ -13,4 +13,4 @@ A value of undecided type has been admitted against nothing yet. Data can be adm
 
 ## See also
 
-[[invariants/schemes-leave-closed|schemes-leave-closed]], [[decisions/260930_a-let-generalises-what-is-not-weak|a-let-generalises-what-is-not-weak]], [[decisions/260606_cacheless-module-loader|cacheless-module-loader]].
+[[invariants/schemes-leave-closed|schemes-leave-closed]].

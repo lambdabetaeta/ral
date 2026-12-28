@@ -20,7 +20,7 @@
 - No `||` joins commands: it would force a precedence against `?` and `|` for a case `try` covers. The `||` inside `$[…]` is a `Bool` connective that never inspects command success.
 - `attempt` and `retry` are prelude code over `try`; `attempt` discards both result and failure, and `retry` tail-calls its body on the final attempt without `try` so the last failure's typed cause and live span survive untouched.
 
-**`guard A K R` acquires a resource, calls `K` on it, then calls `R` with the resource and the body's ending.** `R` observes the ending, `` `ok | `err record | `exited n | `stopped cause ``, and cannot consume it: no returned value suppresses a halt, and a release that halts pre-empts it ([[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]], [[decisions/261111_a-guard-acquires|a-guard-acquires]]). Log-and-continue belongs inside the release, as `try`.
+**`guard A K R` acquires a resource, calls `K` on it, then calls `R` with the resource and the body's ending.** `R` observes the ending, `` `ok | `err record | `exited n | `stopped cause ``, and cannot consume it: no returned value suppresses a halt, and a release that halts pre-empts it ([[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]]). Log-and-continue belongs inside the release, as `try`.
 
 ## An exit status that is an answer
 
@@ -34,7 +34,7 @@
 
 ## What a failure is
 
-A failure is one reason and one provenance (`Place`); its message (including any resolved boundary-admission `WitnessSite`) and status are projections, and a program reads only the projection ([[decisions/261105_the-error-record|the-error-record]]).
+A failure is one reason and one provenance (`Place`); its message (including any resolved boundary-admission `WitnessSite`) and status are projections, and a program reads only the projection. A program is not shown the reason: branching on it would bind programs to Rust's taxonomy of causes and make the checker carry its type.
 
 - `fail [status: n, message: m]` raises a stated failure; there is no default status. By the custom of `grep`, `test` and `diff`, a program keeps 1 for "no" and 2 for trouble.
 - `raise e` takes any record, caught, changed or hand-built, as it stands. Both refuse status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-states-a-failure|raise-states-a-failure]]).

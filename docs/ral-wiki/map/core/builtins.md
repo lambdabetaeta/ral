@@ -31,7 +31,7 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 - `collections.rs` — `nth`, `length`, `range`, `elem`, `sort-indices` and `fold-lines`, the sole core builtin that applies a function. The list combinators are in the [[map/core/prelude|prelude]].
 - `predicates.rs` (`keys`, `has`), `strings.rs` (string, regex and coercion), `math.rs` (`round`, `floor`); equality and order are `Value::equals` and `Value::compare`.
 - `fs.rs` — the path predicates, `list-dir`, `file-info`, `glob`, `glob-all`, `resolve-path`, `absolute-path`, `abbreviate-home`, `temp-dir`, `temp-file`; `with-temp-*` are the prelude's ([[map/core/prelude|prelude]]).
-- `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface` ([[decisions/261105_the-error-record|the-error-record]]).
+- `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface`.
 - `concurrency.rs` — the rows `watch`, `detach`, `await`, `poll`, `is-done`, `first-settled`, `race`, `cancel`, `workers`: each decodes its arguments, calls the verb in `shell::concurrency` and shapes the value (`WorkerRow::ral_record` wrapped via `Value::from`). `spawn` is the machine's ([[map/core/shell-state|shell-state]]).
 - `help.rs` — `help` and `explain`; `LANGUAGE_DOCS` holds a line for each control form, and a page for `grant` and `within`, to which exarch's prompt sends its agents; it is checked against the parser's keyword tables.
 - `print.rs` — `Printable` for `Value` (`type Child<'a> = &'a Self`) over the one printer, `data/print.rs`. The builtins re-export no printer: each reader owns its `PrintParams` (`ral/src/repl/exec.rs`, `exarch/src/shell_eval.rs`, `core/src/authority/grant/value.rs`).
@@ -41,4 +41,4 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 
 - `declare_coreutils!` (`cross` and `unix` lists, `COREUTILS_UNIX_ONLY_TOOLS`), `DIFFUTILS_TOOLS` (`cmp`, `diff`), `RIPGREP_TOOLS` (`rg`).
 - `bundled_tools` and `bundleable_tools` iterate tool names for this build and for any build, respectively. `bundled_name` and `bundled` classify a head; `serve` is the `--ral-bundled-tool` entry, whose `invoke` dispatches over the three families.
-- A bundled head is a `Program::Tool`, never a manifest row: it runs as a re-exec'd child ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]], [[invariants/ral-is-one-executable|ral-is-one-executable]]).
+- A bundled head is a `Program::Tool`, never a manifest row: it runs as a re-exec'd child ([[invariants/ral-is-one-executable|ral-is-one-executable]]).

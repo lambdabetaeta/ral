@@ -30,6 +30,6 @@ Cancellation is one operation, `poll`, performed at every step and once per slic
 - A `guard` cleanup shields `poll` for its extent, lifting what an outer scope would answer for, as self-masking does.
 - `exit` and the host's stops are top-level effects no frame of the program interprets.
 
-The argument and the construct-by-signal table are in [[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]] and [[design/control-operators|control-operators]]; the mechanism is [[internals/cancellation|cancellation]].
+The construct-by-signal table is in [[design/control-operators|control-operators]]; the mechanism is [[internals/cancellation|cancellation]].
 
 See also [[design/scoping|scoping]], [[design/grant|grant]], [[design/builtins|builtins]].

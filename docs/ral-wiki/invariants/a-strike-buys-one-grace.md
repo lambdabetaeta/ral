@@ -15,4 +15,4 @@
 
 ## See also
 
-[[decisions/261111_a-guard-acquires|a guard acquires]], [[internals/cancellation|cancellation]], [[invariants/cancellation-is-monotone|cancellation is monotone]].
+[[internals/cancellation|cancellation]], [[invariants/cancellation-is-monotone|cancellation is monotone]].

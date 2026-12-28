@@ -6,11 +6,11 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/actio
 
 # Map: exarch / frontend
 
-**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds an `AgentDirectory` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]) ([[decisions/261029_a-frontend-holds-an-agent-directory|a-frontend-holds-an-agent-directory]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds an `AgentDirectory` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
 
 ## Bus
 
-The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-log|one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
+The flow is [[internals/session-record|session-record]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, reach, with_admission, address, named, survey, cut_open, exit_run}`.

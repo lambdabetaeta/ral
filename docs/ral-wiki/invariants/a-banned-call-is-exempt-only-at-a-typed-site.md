@@ -6,7 +6,7 @@ Test, example and build code carries one blanket per unit (a test crate root, a 
 
 ## Why
 
-One lint backs every ban, so a hand-written `allow` for one call silences every banned call in its scope, and its reason is prose no compiler checks. A variant is a value the compiler checks, its doc says why the place is exempt, and the `#[expect]` that `site!` emits makes a stale exemption an error.
+One lint backs every ban, so a hand-written `allow` for one call silences every banned call in its scope, and its reason is prose no compiler checks. A variant is a value the compiler checks, its doc says why the place is exempt, and the `#[expect]` that `site!` emits makes a stale exemption an error. The macro is `include!`d, not shared, because an expectation placed by another crate's macro is never reported unfulfilled.
 
 ## Where
 
@@ -16,4 +16,4 @@ One lint backs every ban, so a hand-written `allow` for one call silences every 
 
 ## See also
 
-[[decisions/261022_typed-sites|typed-sites]], [[decisions/261022_own-files|own-files]]
+[[design/exarch-config-dir|exarch-config-dir]]

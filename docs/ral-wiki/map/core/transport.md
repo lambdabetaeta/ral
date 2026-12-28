@@ -32,7 +32,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 ## Spawn grant
 
-- `shell/grant/spawn.rs` — `SpawnGrant` is `Inherit`, `Profile(name)` or `Restrict(record)`; `resolve` uses the child's environment, and `push_onto` pushes the resulting layer ([[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]], [[design/capability-freeze|capability-freeze]]). `EngineDefinition::resolve_profile` supplies the `ProfileResolver` for named profiles.
+- `shell/grant/spawn.rs` — `SpawnGrant` is `Inherit`, `Profile(name)` or `Restrict(record)`; `resolve` uses the child's environment, and `push_onto` pushes the resulting layer ([[design/capability-freeze|capability-freeze]]). `EngineDefinition::resolve_profile` supplies the `ProfileResolver` for named profiles.
 
 ## Frames
 

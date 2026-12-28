@@ -35,7 +35,7 @@ The model already declares "writing meets running" ([[design/sandbox-limits|sand
 - **Exec the judged real path, never the spelling.** Pre-placement cannot reproduce this: `./tools/build`, a link to an admitted file, retargeted after judgment by a writer of `tools/`. Exec by spelling would follow the new target; placing a file at the link's location beforehand fails, because that location is not admitted.
 - **The user's spelling as `argv[0]`** for native images; a script's `$0` is its real path.
 - **The boot pins on ral's own binary and on bwrap** guard the enforcers against a swapped build mid-session, a different property ([[invariants/no-write-reaches-a-pinned-binary|no-write-reaches-a-pinned-binary]]).
-- **The envelope mounts by handle** ([[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]]); the image keeps its bind, opened without following links.
+- **The envelope mounts by handle**; the image keeps its bind, opened without following links.
 
 ## Rejected
 

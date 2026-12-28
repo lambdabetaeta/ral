@@ -15,4 +15,4 @@
 
 ## See also
 
-[[decisions/260830_status-is-the-outcome|status-is-the-outcome]], [[design/endings|endings]], [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]].
+[[design/endings|endings]], [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]].

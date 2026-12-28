@@ -4,7 +4,7 @@
 
 ## Why
 
-A closure that captured the whole session environment would keep every earlier binding resident, so no name could expire while any closure formed after it was alive. Narrowing ρ to occ(M) changes nothing observable, only residency. Because containers hold evaluated values directly with no environment, projecting a field or taking a list suffix drops unreferenced siblings immediately ([[decisions/260926_a-closure-keeps-only-what-it-mentions|the decision]]).
+A closure that captured the whole session environment would keep every earlier binding resident, so no name could expire while any closure formed after it was alive. Narrowing ρ to occ(M) changes nothing observable, only residency. Because containers hold evaluated values directly with no environment, projecting a field or taking a list suffix drops unreferenced siblings immediately.
 
 ## Where
 
@@ -14,4 +14,4 @@ A closure that captured the whole session environment would keep every earlier b
 
 ## See also
 
-[[internals/evaluator-machine|evaluator machine]], [[internals/binding-leases|binding leases]], [[decisions/261216_runtime-values-are-evaluated-data|runtime values are evaluated data]]
+[[internals/evaluator-machine|evaluator machine]], [[internals/binding-leases|binding leases]]

@@ -1,6 +1,5 @@
 ---
 status: active
-amended_by: [decisions/261027_unix-sockets-follow-writes]
 verified_at_commit: bb71ca623
 verified_at_date: 2026-12-19
 anchors: [plan, build, guest_trampolined, ExecProjection::meet_read, View, WrappedLaunch::jailed, enter_layer, mutable_by, Walk::clean, Walk::whole, Excluded::positions, Rights::REFER]
@@ -23,10 +22,10 @@ anchors: [plan, build, guest_trampolined, ExecProjection::meet_read, View, Wrapp
 
 Four facts about Landlock shape the layer:
 
-1. **It is allow-list only.** A deny outside every admission is already absence. Inside an admission the table subtracts it by listing entries along the excluded spine, judging each under every spelling ([[decisions/261006_denies-hold-under-every-spelling|denies-hold-under-every-spelling]]). A listing is a snapshot: a program added there waits for the next launch. A name veto walks only where the payload cannot write now or after its own `chmod`, and never beneath a table that admits every program. Where a veto walks, one rule admits a directory whole only after a complete read of the relevant subtree finds no vetoed file. The proof is memoized per inode, as rules are. An I/O error probing writability never proves a directory admissible whole.
+1. **It is allow-list only.** A deny outside every admission is already absence. Inside an admission the table subtracts it by listing entries along the excluded spine, judging each under every spelling. A listing is a snapshot: a program added there waits for the next launch. A name veto walks only where the payload cannot write now or after its own `chmod`, and never beneath a table that admits every program. Where a veto walks, one rule admits a directory whole only after a complete read of the relevant subtree finds no vetoed file. The proof is memoized per inode, as rules are. An I/O error probing writability never proves a directory admissible whole.
 2. **Cross-directory references must be granted in every layer.** When layers stack, a scoped layer can deny cross-directory rename and hard link even if it handles no filesystem rights. A grant in one layer cannot lift a refusal in another. From ABI 2 every entered layer handles `REFER` and grants it on its own `/`; granting only on the mounted handles would miss private mounts the parent cannot see. ABI 1 cannot grant this right. A rename that would gain file rights still gets `EXDEV`.
-3. **`execve` needs `Execute` on the binary and its `PT_INTERP` only**, and for a `#!` script on its interpreter, admitted as a carrier ([[decisions/261004_exec-carriers|exec-carriers]]); mapped libraries need nothing. So the platform base is the loader files, never a command directory. **The layer gates which paths may be `execve`d, never which code runs**: a loader handed an unadmitted binary, an interpreter handed a script, and `mmap(PROT_EXEC)` run code it never sees.
-4. **The scopes are an envelope invariant, not a projection.** From ABI 6 every wrapped host launch scopes signals and abstract Unix sockets, even without a private pid or network namespace. The guest jail enters the same scopes for every command, projected or not. Pathname socket resolution is a separate right ([[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]]).
+3. **`execve` needs `Execute` on the binary and its `PT_INTERP` only**, and for a `#!` script on its interpreter, admitted as a carrier; mapped libraries need nothing. So the platform base is the loader files, never a command directory. **The layer gates which paths may be `execve`d, never which code runs**: a loader handed an unadmitted binary, an interpreter handed a script, and `mmap(PROT_EXEC)` run code it never sees.
+4. **The scopes are an envelope invariant, not a projection.** From ABI 6 every wrapped host launch scopes signals and abstract Unix sockets, even without a private pid or network namespace. The guest jail enters the same scopes for every command, projected or not. Pathname socket resolution is a separate right.
 
 ## Rejected
 

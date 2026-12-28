@@ -15,4 +15,4 @@ A guest refuses a command line carrying a `ral.` key it does not know, so a skew
 
 ## See also
 
-[[design/guest-machine|guest-machine]], [[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]], [[map/vm|vm]].
+[[design/guest-machine|guest-machine]], [[map/vm|vm]].

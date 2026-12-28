@@ -16,4 +16,4 @@
 
 ## See also
 
-[[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]], [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]], [[internals/workers|workers]], [[internals/binding-leases|binding-leases]].
+[[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]], [[internals/workers|workers]], [[internals/binding-leases|binding-leases]].

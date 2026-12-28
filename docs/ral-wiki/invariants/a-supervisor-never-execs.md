@@ -4,7 +4,7 @@
 
 ## Why
 
-Under the envelope bwrap folds a payload's death into an exit status of `128 + n`, which cannot tell `signaled 11` from `exit 139`. Only a process that waits for the program can say what happened to it, and only if it outlives the program and the signals sent to the payload's group. macOS has no envelope, so a program without a terminal takes the trampoline's place, keeps its pid, and its wait status is exact. One with a terminal is supervised there too: the terminal is revoked when the leader of its session exits, and ral must first look at what was typed and not read ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]). The choice is [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]].
+Under the envelope bwrap folds a payload's death into an exit status of `128 + n`, which cannot tell `signaled 11` from `exit 139`. Only a process that waits for the program can say what happened to it, and only if it outlives the program and the signals sent to the payload's group. macOS has no envelope, so a program without a terminal takes the trampoline's place, keeps its pid, and its wait status is exact. One with a terminal is supervised there too: the terminal is revoked when the leader of its session exits, and ral must first look at what was typed and not read ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]).
 
 ## Where
 

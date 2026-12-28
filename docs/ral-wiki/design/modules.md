@@ -9,7 +9,7 @@ A module is an ordinary ral file whose public bindings (those not starting with 
 - **`use` is syntax, not a function.** It takes one written path, a constant word or a quoted string with no interpolation, so the file it names is known while the importer is checked ([[design/control-operators|control-operators]]).
 - **The importer's check reads, checks and links the module.** A module that is missing, unreadable, ill-typed, cyclic or too deep refuses the importer before any of its commands run, and no `try` can catch the refusal, even in code that never executes.
 - **A linked module is part of the checked unit.** A `use` inside a function is linked when the function's unit is checked; the module body then runs on every call. Bind the record once when repeated evaluation is unwanted.
-- **There is no cache between checks.** Each check reads and compiles its modules afresh, a file that several of them import once, so a REPL submission sees an edit made since the last one, while a thunk already checked keeps the IR it linked ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
+- **There is no cache between checks.** Each check reads and compiles its modules afresh, a file that several of them import once, so a REPL submission sees an edit made since the last one, while a thunk already checked keeps the IR it linked.
 
 ## A module is a closed unit
 
@@ -22,7 +22,7 @@ A module is an ordinary ral file whose public bindings (those not starting with 
 
 ## What the check reads
 
-- **One path, no search.** A bare `~` or `xdg:` head expands, a quoted one being text, an absolute path stays as written, and a relative path anchors at the containing file, or at the session's working directory at check time when the unit has no file. There is no search list and no implied extension.
+- **One path, no search.** A bare `~` or `xdg:` head expands, a quoted one being text, an absolute path stays as written, and a relative path anchors at the containing file, or at the session's working directory at check time when the unit has no file. There is no search list and no implied extension. A search path or lookup by name would make which file a program loads depend on the host's environment.
 - **Resolution and the read are judged at check time** by the session's environment, working directory and file grant. A surrounding `within` or `grant`, or an earlier `cd` in the same unit, cannot change which file is read or authorise the read. A refused read stays in the dispatch's trail at the responsible `use`, even when the check fails ([[design/audit|audit]]).
 - **The chain is an argument, not state.** The check carries the files being loaded; a file already on the chain is a cycle, and a chain of 100 files is too deep. Both are compile errors that print the chain.
 
@@ -35,4 +35,4 @@ Host-authored sources go through the same closed check and run:
 - exarch's agent library is checked and run against the session, and its `let`s join it at once;
 - a plugin is a module exporting `plugin`, its manifest or a function from options to it; `plugins.ral`, a host file read after the rc and checked against the session like it, links it by `use` under the rules above and lists the manifests. There is no plugin loader and no plugin directory ([[map/repl/plugins|plugins]]).
 
-The entry points are named in [[decisions/260606_cacheless-module-loader|cacheless-module-loader]]. See also [[internals/compilation-ladder|compilation-ladder]].
+See also [[internals/compilation-ladder|compilation-ladder]].

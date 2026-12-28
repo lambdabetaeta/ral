@@ -56,4 +56,4 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## See also
 
-[[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]], [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261029_a-frontend-holds-an-agent-directory|a-frontend-holds-an-agent-directory]], [[design/window|window]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[design/live-page-egress|live-page-egress]].
+[[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]], [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[design/window|window]], [[design/live-page-egress|live-page-egress]].

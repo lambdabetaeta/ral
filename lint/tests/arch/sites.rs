@@ -1,5 +1,6 @@
 //! Check Clippy's exemptions, lint groups, workspace coverage, and fixed
-//! caller set (ADRs `261022_typed-sites`, `261021_one-path`, `261022_own-files`).
+//! caller set (wiki: `invariants/a-banned-call-is-exempt-only-at-a-typed-site`,
+//! `decisions/261021_one-path`).
 //!
 //! `clippy.toml` bans every filesystem, process, network and lock constructor,
 //! and the raw wrappers the walk is made of, under the one lint

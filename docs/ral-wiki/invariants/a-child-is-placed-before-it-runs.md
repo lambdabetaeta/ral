@@ -14,4 +14,4 @@ A kill, a cancellation and a terminal handoff all address a group or job, not a 
 
 ## See also
 
-[[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]], [[invariants/a-child-lands-once|a-child-lands-once]], [[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]].
+[[invariants/a-child-lands-once|a-child-lands-once]], [[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]].

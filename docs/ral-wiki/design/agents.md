@@ -4,8 +4,8 @@
 
 ## What an agent is
 
-- A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's ([[decisions/261218_a-location-makes-and-reaps|a location makes and reaps]]). All engines of a run live at one location; at a [[design/places|place]] a helper is born beside its parent.
-- An address admits messages and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory ([[decisions/261029_a-frontend-holds-an-agent-directory|a-frontend-holds-an-agent-directory]]).
+- A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's. All engines of a run live at one location; at a [[design/places|place]] a helper is born beside its parent.
+- An address admits messages and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory.
 - A human root answers to the human, not to another agent; a helper answers to the agent that launched it. Birth assigns a spawn budget and whether the agent returns.
 - Lives nest: the fleet contains the human roots, a parent's life contains its helpers', and a life contains its exchanges.
 
@@ -22,7 +22,7 @@
 - Memory is the launch's `type`: `amnemon` imports no history, so only the snapshot and the prompt cross; `mnemon` imports the parent's turns and gists and appends the prompt, sharing the provider's cache. Memory changes neither shell isolation nor authority.
 - Selective delegation is data flow: bind what a read answers and name the binding in an `amnemon` child's prompt.
 - A child's model is `inherit` or a `role` the human bound at launch; a role carries a provider, never a grant.
-- Authority is one layer pushed at the spawn ([[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]]); depth is bounded by fuel ([[invariants/spawn-depth-is-bounded-by-fuel|spawn-depth-is-bounded-by-fuel]]).
+- Authority is one layer pushed at the spawn; depth is bounded by fuel ([[invariants/spawn-depth-is-bounded-by-fuel|spawn-depth-is-bounded-by-fuel]]). One `grant` field says it: at the root `--base` and `--restrict` differ, at a spawn both push a layer.
 
 ## Replying by value
 

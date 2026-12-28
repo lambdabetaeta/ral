@@ -14,4 +14,4 @@ A change replaces what the agents can reach, and on this computer the root's eng
 
 ## See also
 
-[[one-lock-surrounds-the-run]], [[internals/a-folder-change|a-folder-change]], [[internals/agent-lifecycle|agent-lifecycle]] (the rebind order), [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[map/exarch/agent|agent]].
+[[one-lock-surrounds-the-run]], [[internals/a-folder-change|a-folder-change]], [[internals/agent-lifecycle|agent-lifecycle]] (the rebind order), [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[map/exarch/agent|agent]].

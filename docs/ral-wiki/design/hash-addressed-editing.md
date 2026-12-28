@@ -24,7 +24,7 @@ All editing tools are path-based: each takes a path and reads the whole on-disk 
 - `grep-files PATTERN PATH` and `grep-hidden PATTERN PATH` return `[file, line, text]` with no witness: search finds *where*, and `view-hash-around` over a hit turns a location into a handle. `grep-hidden` also walks hidden and gitignored entries except `.git`.
 - **A witness is valid only for the bytes it was computed over.** Because every tool reads the whole file through the same read, the hash a view shows is always a valid handle for the `edit-hash` that follows. A function taking a slice or a stream could hash bytes no edit resolves against.
 - **Each tool is one logical surface.** `view-hash` raises one read, `edit-hash` one change; the reads sink below the redirect frame ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]]). An `edit-hash` written as a `< file > file` filter would surface three effects for one edit and lose the path its diff is labelled by.
-- **The diff is cut at the edit.** The editor holds both texts, so it diffs them there and only the hunks cross the surface and the record ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]). A committed `>` never holds both sides and is diffed from bounded snapshots instead.
+- **The diff is cut at the edit.** The editor holds both texts, so it diffs them there and only the hunks cross the surface and the record. A committed `>` never holds both sides and is diffed from bounded snapshots instead.
 - Line endings are preserved: a file that is wholly CRLF is rewritten as CRLF, and an edit rewrites no line it did not name.
 
 ## The batch

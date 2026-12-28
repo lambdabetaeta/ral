@@ -6,7 +6,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 # Map: exarch / shell eval
 
-**`run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.** The run itself is core's ([[internals/a-run-end-to-end|a-run-end-to-end]], [[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]); the builtins are on [[map/exarch/builtins|builtins]].
+**`run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.** The run itself is core's ([[internals/a-run-end-to-end|a-run-end-to-end]]); the builtins are on [[map/exarch/builtins|builtins]].
 
 ## `shell_eval.rs`
 

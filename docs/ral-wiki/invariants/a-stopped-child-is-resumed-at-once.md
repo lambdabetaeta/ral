@@ -13,4 +13,4 @@ ral has no job control, so nothing in it could resume a stopped child later ([[d
 
 ## See also
 
-[[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]], [[internals/pipeline-collector|pipeline-collector]].
+[[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]], [[internals/pipeline-collector|pipeline-collector]].

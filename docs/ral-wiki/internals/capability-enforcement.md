@@ -66,7 +66,7 @@ Where a platform has a mechanism for a restriction a grant states but the host c
 
 | | held by | where the host lacks it |
 |---|---|---|
-| the places and denials of `read` and `write` | bwrap mounts of handles ral opened without following a symlink; each mask, or read-only bind over what only writing is denied, at every name a bind shows the denied path ([[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]]) | refused |
+| the places and denials of `read` and `write` | bwrap mounts of handles ral opened without following a symlink; each mask, or read-only bind over what only writing is denied, at every name a bind shows the denied path | refused |
 | a `run` path, a deny inside an allowed directory included, over the tree at launch | Landlock ruleset lowered against the binds ([[internals/exec-judgment|exec-judgment]]) | refused |
 | a `run` bare-name veto beneath a directory the payload can write | the guard | the guard stands alone |
 | die with parent, new session, no core, the seccomp deny-set | bwrap and the payload's pre-exec hook | applied where possible |

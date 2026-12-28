@@ -44,7 +44,7 @@ Variables differ in what they can say.
 - **Open cards over closed marks is the only split that is extensible and total.** A closed set of cards needs a decoder and a renderer per kind; an open set of marks would leave the renderer partial. With five marks one decoder and one interpreter are total, and width reflow, disclosure and the structured log keep working.
 - An unrecognised mark or role degrades to plain text instead of dropping the card, because a card is a deliberate act of the model.
 - The card's mark tree is the fact in the record; the TUI and headless printers each style the same tree.
-- A card is not the only source of presentation. Core reports observations that carry no mark, and exarch alone composes cards from them ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]). A file write or edit is not a card but one `Change` with its diff cut at the source ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]).
+- A card is not the only source of presentation. Core reports observations that carry no mark, and exarch alone composes cards from them ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]). A file write or edit is not a card but one `Change` with its diff cut at the source. The diff is taken where both texts already stand, in the edit builtin or from core's write snapshots, so the record carries hunks and never the bytes.
 - The model is taught the marks in its system prompt; the files are in [[map/exarch/cards|cards]].
 
 ## Events: one line of one shape

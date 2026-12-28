@@ -57,4 +57,4 @@ let f = { … $big … }        # f is called every run
 
 A settled worker's registry entry expires on the same clock under its own retention bound; see [[internals/workers|workers]].
 
-See [[map/core/shell-state|shell-state]], [[map/exarch/agent|agent]], [[decisions/260926_a-closure-keeps-only-what-it-mentions|a closure keeps only what it mentions]].
+See [[map/core/shell-state|shell-state]], [[map/exarch/agent|agent]].

@@ -8,7 +8,7 @@
 
 ## Why
 
-A death read as its own cause would raise a cancellation off no scope, and a child could defeat its caller's `try` by killing itself ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
+A death read as its own cause would raise a cancellation off no scope, and a child could defeat its caller's `try` by killing itself.
 
 ## Where
 

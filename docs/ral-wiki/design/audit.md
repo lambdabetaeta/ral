@@ -8,7 +8,7 @@
 - The surface rail, `ral --audit`'s JSON and the engine protocol's trail all project this one value, so a reader that handles one handles all.
 - An observation carries only its own tag's fields. A `` `command `` carries `argv`, status and bytes, never a returned value. An optional field is a variant, `` `some `` or `` `none ``, never a missing key.
 - `` `grep `` and `` `act `` are host-authored, stamped with the same site and principal as core's own: exarch's grep builtin raises `` `grep ``, and `` `act `` is reserved for harness acts and has no producer.
-- `outcome` is `` `ok `` of the body's value or `` `err `` of exactly the record `try` hands its handler ([[decisions/261105_the-error-record|the error record]]); `try`, `poll` and `audit` report failure in one vocabulary. An `exit` and a stop are not failures and pass the report by ([[design/failure|failure]]).
+- `outcome` is `` `ok `` of the body's value or `` `err `` of exactly the record `try` hands its handler; `try`, `poll` and `audit` report failure in one vocabulary. An `exit` and a stop are not failures and pass the report by ([[design/failure|failure]]).
 - `succeeded $report` and `commands $report` in the prelude answer the two usual questions: did it work, and what ran.
 
 ## What is recorded

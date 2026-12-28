@@ -14,4 +14,4 @@
 
 ## See also
 
-[[decisions/260706_signals-are-causes|signals are causes]], [[invariants/an-interactive-interrupt-never-escalates|an interactive interrupt never escalates]].
+[[invariants/an-interactive-interrupt-never-escalates|an interactive interrupt never escalates]].

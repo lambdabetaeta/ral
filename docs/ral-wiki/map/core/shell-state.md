@@ -6,7 +6,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 # Map: core / shell / runtime
 
-**`shell/runtime/` holds evaluated runtime values, a shell's state partitioned by lifetime, and a run's fixed half beside it as the mooring, while `shell/concurrency/` holds a worker from birth to claim; this page points at their files.** `shell/runtime.rs` is the re-export facade (`Value`, `View`, `ListRef`, `MapRef`, `Env`, `Binding`; [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]); the machine that steps over them is [[map/core/evaluator|evaluator]], the compiler IR [[map/core/ir|ir]].
+**`shell/runtime/` holds evaluated runtime values, a shell's state partitioned by lifetime, and a run's fixed half beside it as the mooring, while `shell/concurrency/` holds a worker from birth to claim; this page points at their files.** `shell/runtime.rs` is the re-export facade (`Value`, `View`, `ListRef`, `MapRef`, `Env`, `Binding`); the machine that steps over them is [[map/core/evaluator|evaluator]], the compiler IR [[map/core/ir|ir]].
 
 ## Values
 
@@ -18,11 +18,11 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 ## The shell
 
-- `state/mod.rs` — `Shell` checkpoints its lexical `env`, `dynamic_env` and binding ledger. `io` and `scope` are loaned per run; `SessionState` holds the worker registry and binding ledger; `LocalState` holds audit, `worker_parent`, host-stack `machine_depth`, interactivity and stage membership ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). `Shell::sig` reads Σ from `session.runtime.sig`.
+- `state/mod.rs` — `Shell` checkpoints its lexical `env`, `dynamic_env` and binding ledger. `io` and `scope` are loaned per run; `SessionState` holds the worker registry and binding ledger; `LocalState` holds audit, `worker_parent`, host-stack `machine_depth`, interactivity and stage membership. `Shell::sig` reads Σ from `session.runtime.sig`.
 - `state/construct.rs` — `Runtime` (Σ, builtin table), `SessionImage`, `Terms` (carrying `ceiling_len` into a child), and `Shell::{construct, fresh, child_of}`. `console` gives a session the hook table and any startup terminal lease.
 - `state/inherit.rs` — `Shell::child`, the one literal for thread children, and `spawn_worker` and `spawn_stage`, which take a `ThreadMooring` ([[invariants/a-same-thread-body-runs-in-the-callers-shell|a-same-thread-body-runs-in-the-callers-shell]]); what a marshalled child inherits is [[map/core/transport|transport]].
 - `state/scope.rs` — lexical binding operations and persistent handler edits (`install_handler`, `remove_handler`, guarded by `assert_handler_edits_allowed`).
-- `state/host.rs`, `state/dynamic_env.rs`, `state/cwd.rs` — host methods, environment and `Resolver` methods, and cwd. `state/dynamic_env.rs` implements `Datum` for `DynamicEnv<()>` ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
+- `state/host.rs`, `state/dynamic_env.rs`, `state/cwd.rs` — host methods, environment and `Resolver` methods, and cwd. `state/dynamic_env.rs` implements `Datum` for `DynamicEnv<()>` ([[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`; `with_layer`, `push_session_capabilities`, `push_session_stack`, `meet_session_capabilities`, and `recorded_grants`, the narrowings above `ceiling_len`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
 - `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).
 - `state/hooks.rs` — `Hook`, checked against a `HookSignature` (event vocabulary `hook_events!`/`HookEvent`/`HookPayload`/`Guard` lives in `fact/hook.rs`, `HookName` in `fact/error/state.rs`, both re-exported through `shell::runtime`; [[map/repl/plugins|plugins]]).
@@ -54,7 +54,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 - `handler.rs` — `HandlerFrame`, `HandlerLookup`; `Shell::lookup_handler` (`state/scope.rs`) searches the frames ([[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]).
 - `flow.rs` — `Settled<T> = Result<T, Break>`; `Break` is a catchable `Error` or an `Escape` ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]], [[map/core/diagnostics|diagnostics]]).
-- `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting `ErrorFact` (resolving boundary `WitnessSite` by `FileId`) and the `ErrorRecord` `try` hands its handler ([[decisions/261105_the-error-record|the-error-record]]).
+- `error.rs`, `error/record.rs` — rendering of a runtime `Error` and minting `ErrorFact` (resolving boundary `WitnessSite` by `FileId`) and the `ErrorRecord` `try` hands its handler.
 - `audit.rs`, `audit/` — the `Audit` collector and observation fan-out ([[design/audit|audit]]).
 - `exit_hints.rs` — the (command, status) table read while diagnosing a failure; `ExitHints::bundled` is the one in `exit-hints.txt` beside it.
 - `walk.rs` — `Shell::admitted_walk` judges a directory walk's root by the live grant and returns an `AdmittedWalk` over `path::tree::Walk` ([[map/core/path|path]]). An unreadable root stops the walk; `AdmittedWalk::next` yields an unreadable entry beneath it as an `Err` item and goes on.

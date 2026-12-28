@@ -6,7 +6,7 @@ anchors: [confine, fs_capability_name, ensure_frozen_grant, FrozenPin, carve, re
 
 # The Windows AppContainer
 
-**On Windows a confined child runs under a per-launch AppContainer token whose fs grants are capability SIDs derived from (path, kind), stamped once on held handles, with exclusions carved out of the grants they sit inside.** There is no trampoline: the parent's own `CreateProcessW` carries the token, so nothing the child runs precedes its confinement ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]). The reasons for path-keyed SIDs are [[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]'s; this page is how a launch is confined.
+**On Windows a confined child runs under a per-launch AppContainer token whose fs grants are capability SIDs derived from (path, kind), stamped once on held handles, with exclusions carved out of the grants they sit inside.** There is no trampoline: the parent's own `CreateProcessW` carries the token, so nothing the child runs precedes its confinement. The reasons for path-keyed SIDs are [[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]'s; this page is how a launch is confined.
 
 ## One launch
 

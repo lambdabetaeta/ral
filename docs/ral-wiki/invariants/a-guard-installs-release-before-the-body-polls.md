@@ -14,4 +14,4 @@
 
 ## See also
 
-[[decisions/261111_a-guard-acquires|a guard acquires]], [[invariants/a-strike-buys-one-grace|a strike buys one grace]].
+[[invariants/a-strike-buys-one-grace|a strike buys one grace]].

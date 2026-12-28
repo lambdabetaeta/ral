@@ -6,11 +6,11 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 # Map: core / engine protocol
 
-**A session engine speaks the same frame algebra in process and over a socket.** The laws are [[design/engine-protocol|engine-protocol]] and [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]; what crosses a process boundary, and its admission, is [[map/core/transport|transport]]; one run end to end is [[internals/a-run-end-to-end|a-run-end-to-end]].
+**A session engine speaks the same frame algebra in process and over a socket.** The laws are [[design/engine-protocol|engine-protocol]]; what crosses a process boundary, and its admission, is [[map/core/transport|transport]]; one run end to end is [[internals/a-run-end-to-end|a-run-end-to-end]].
 
 ## Engine
 
-- `engine.rs` — `EngineDefinition { tag, runtime, boot, resolve_profile }` describes the compiled-in runtime, fresh-session boot and child grant profile resolver. `Engine::boot` selects a definition by tag and stands the session under `house`, the ceiling of the engine's own machine; `Engine::make` handles `Origin::{Fresh, Child}`. `Scopes` handles `Control`; `surface` binds a `DispatchEventSender` to a dispatch id ([[decisions/260610_host-embedding-api|host-embedding-api]]).
+- `engine.rs` — `EngineDefinition { tag, runtime, boot, resolve_profile }` describes the compiled-in runtime, fresh-session boot and child grant profile resolver. `Engine::boot` selects a definition by tag and stands the session under `house`, the ceiling of the engine's own machine; `Engine::make` handles `Origin::{Fresh, Child}`. `Scopes` handles `Control`; `surface` binds a `DispatchEventSender` to a dispatch id.
 - `engine/probe.rs`, `engine/probe/fs.rs` — `Engine::probe` reads session state, including `Probe::RecordedGrants`; `fs.rs` reads the engine's filesystem relative to its cwd under its live grant.
 
 ## Frames
@@ -30,7 +30,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 - `carrier/socket/front.rs` — `SocketTransport::{adopt, attach, await_attached, end, watch_silence}`.
 - `carrier/socket/line.rs` — `Line`, the state that the reader, the writer and every wait share: `heard`, `deliver`, `write_to`, `wait`, `ask`. A `Request` dropped before its last event is given up.
 - `carrier/socket/serve.rs` — `run_engine` adopts `ENGINE_FD` and calls `engine_session`; `Enquiries` is borrowed by one run and waits for an `Answer` or cancellation. `SETTLE_TIMEOUT` bounds teardown.
-- `carrier/testkit.rs` (`cfg(test)`) — test engine definitions and attach fixtures. `IdentityTransport::inspect` and `test_access` (feature `test-util`) expose engine state to tests ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
+- `carrier/testkit.rs` (`cfg(test)`) — test engine definitions and attach fixtures. `IdentityTransport::inspect` and `test_access` (feature `test-util`) expose engine state to tests.
 
 ## Report
 

@@ -1,6 +1,6 @@
 # Records and maps
 
-**A written key is a name and a computed key is data: records type labels, maps type data, the parser classifies, and the two types never unify; a partial table is written, a total table is a closed record type.** Quotes never choose between them ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]] fixes the surface and its three read rules).
+**A written key is a name and a computed key is data: records type labels, maps type data, the parser classifies, and the two types never unify; a partial table is written, a total table is a closed record type.** Quotes never choose between them.
 
 ## One carrier, two types
 
@@ -32,7 +32,7 @@ A bare word, a single-quoted word, or a double-quoted string without a splice is
 
 - A written position is a whole number from zero; a numeric field name is quoted, `$r['0']`. A computed list position is `nth $i $xs`.
 - The AST and IR carry the form (`Label`, `Position`, `Data`); no pass recovers it from a value's shape.
-- Each read unifies at once, with no deferred read constraint and no index-made weak variable, so `let lookup = { |m k| $m[$k] }` generalises over map element types.
+- Each read unifies at once, with no deferred read constraint and no index-made weak variable, so `let lookup = { |m k| $m[$k] }` generalises over map element types. A read typed as a disjunction, settled by later uses or by the quotes, would cost principal types. `$r.host` is not a spelling: it collides with `"$f.txt"`.
 - A refused read is explained from the read's `Reason` and the head it met: the message says which kind of key the value needs and the spelling that fits ([[map/core/typecheck|typecheck]] locates the help).
 
 ## Structural builtins see the whole record
@@ -62,6 +62,6 @@ Why a table is not always a record: a row slot is a label and a type and nothing
 
 ## Evaluation order
 
-All operands run before assembly validates the keys. Map operands are hoisted into binds in written order, each key then its value, a spread in place. An operand failure stops the rest, and a repeated computed key is refused only after every operand has run. Assembly is a primitive on values ([[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]]).
+All operands run before assembly validates the keys. Map operands are hoisted into binds in written order, each key then its value, a spread in place. An operand failure stops the rest, and a repeated computed key is refused only after every operand has run. Assembly is a primitive on values.
 
 See also [[design/types|types]]. Formal rules: `docs/SPEC.md` §4.7–4.9, §24.

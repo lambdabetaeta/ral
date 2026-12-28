@@ -51,4 +51,4 @@ Derive the SID from the path, let the token select, and treat an exclusion as th
 - `carve` (`core/src/authority/sandbox/carve.rs`).
 - Tests: `a_deny_inside_a_grant_is_carved_out`, `an_xdg_config_style_grant_is_carved_and_launches`, `a_deny_apart_from_every_grant_launches_and_stays_dark`, `a_deny_the_token_reaches_anyway_is_refused` (`windows/session/tests.rs`); `carve/tests.rs`.
 
-See also [[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]], [[design/two-enforcers|two-enforcers]].
+See also [[design/two-enforcers|two-enforcers]].

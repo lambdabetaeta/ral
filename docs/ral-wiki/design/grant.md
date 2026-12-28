@@ -13,7 +13,7 @@ Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `
 - **The files are one subject**, `read` and `write` together, lists of places. So ``allow: [read: [`cwd .]]`` writes nothing: were `write` its own subject, it would leave writing everywhere, and so, since writing reads, reading everywhere.
 - **The programs**, `run`: a list of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments. They are apart from the files, or a grant about files would stop every program.
 - **`net`** and **`gpu`** hold `` `any `` or nothing. ral dispatches no network or GPU operation, so neither has an in-process guard; each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
-- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged as a read alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
+- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged as a read alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile.
 
 **What is allowed is closed under what it needs, what is denied under what needs it.** Writing and running need reading. So `allow: [write: …]` lets its places be read, and `deny: [read: …]` also stops writing and running there; `deny: [write: …]` stops writing alone, and `deny: [run: …]` running alone.
 
@@ -29,7 +29,7 @@ Restricting one subject restricts no other: ``grant [allow: [read: [...]]] { …
 
 ## What `grant` governs
 
-- **The body evaluates in process.** ral's own filesystem effects are judged on the object each path reaches ([[invariants/grants-judge-objects|grants-judge-objects]]); a child the body spawns, a bundled tool included, is confined by the projection ([[design/two-enforcers|two-enforcers]], [[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
+- **The body evaluates in process.** ral's own filesystem effects are judged on the object each path reaches ([[invariants/grants-judge-objects|grants-judge-objects]]); a child the body spawns, a bundled tool included, is confined by the projection ([[design/two-enforcers|two-enforcers]]).
 - **A detached survivor is confined for life** by the projection of the frame that started it: no later frame can name the process to widen it.
 - **Running and writing read** ([[invariants/what-a-layer-lets-write-it-lets-read|what-a-layer-lets-write-it-lets-read]]). A bundled tool reads ral's binary, so denying it for reading refuses every bundled tool and denying it for running leaves them alone ([[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]]).
 - **Every subject gates authority; none gates recording.** With a trail open every denial is recorded and no admitted request is, so no inner grant hides from its caller's trail a denial the caller's authority produced ([[design/audit|audit]]).

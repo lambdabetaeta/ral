@@ -16,4 +16,4 @@
 
 ## See also
 
-[[decisions/260706_signals-are-causes|signals are causes]], [[internals/cancellation|cancellation]], [[invariants/a-strike-buys-one-grace|a strike buys one grace]] (the one mask).
+[[internals/cancellation|cancellation]], [[invariants/a-strike-buys-one-grace|a strike buys one grace]] (the one mask).

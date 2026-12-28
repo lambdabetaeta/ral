@@ -1,6 +1,5 @@
 ---
 status: active
-amended_by: [decisions/260905_one-delivery-path]
 verified_at_commit: 47cdda56
 verified_at_date: 2026-12-17
 anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
@@ -44,4 +43,4 @@ anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
 - `core/src/shell/exec/redirect.rs`: `PendingWrite`.
 - Pinned by `wait_revives_an_ownerless_sigstopped_child` in `core/src/shell/exec/pipeline/collect/tests.rs` and `a_sigstopped_watched_child_is_running_again_when_killed` in `reaper/unix.rs`.
 
-See [[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[internals/cancellation|cancellation]] and `docs/SPEC.md` §11.6.
+See [[internals/cancellation|cancellation]] and `docs/SPEC.md` §11.6.

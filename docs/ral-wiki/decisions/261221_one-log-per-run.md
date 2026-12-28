@@ -24,6 +24,7 @@ One host process owns every agent of a run, even when its engines live elsewhere
 ## Rejected
 
 - **Per-agent logs with cross-file intents and compensations.** A prefix of each file is not necessarily a causal cut of the run. Recovery would need a separate protocol to discover and finish partially recorded decisions.
+- **Separate logs for model context, screen and trace.** They need join keys, coupled rotation and a policy for half-failures, and can disagree; each is a projection of the one log.
 - **A lock per agent.** One lock replaced it. A decision over several agents held several at once, which required an acquisition order, a re-entrancy check, rechecking a subtree after locking it, and polling to learn of another agent's change. The locks bought no separate failure domain for states that restate one file. The price of one lock is that every append wakes every parked owner; a run has few.
 - **Closing a faulted agent on disk.** A fault is no basis for a durable settlement, and an isolated close can strand open descendants under a closed ancestor. A volatile cut leaves an admissible prefix intact.
 

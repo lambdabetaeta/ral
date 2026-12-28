@@ -23,4 +23,4 @@ A server outside the envelope acts with the user's authority, not the client's p
 
 ## See also
 
-[[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]], [[internals/linux-envelope|linux-envelope]], [[internals/seatbelt-profile|seatbelt-profile]], [[design/grant|grant]].
+[[internals/linux-envelope|linux-envelope]], [[internals/seatbelt-profile|seatbelt-profile]], [[design/grant|grant]].

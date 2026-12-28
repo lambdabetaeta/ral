@@ -1,6 +1,6 @@
 ---
 status: active
-amended_by: [decisions/261102_a-written-key-is-a-name, decisions/261206_single-pass-graph-hm, decisions/261225_a-bare-word-is-text]
+amended_by: [decisions/261206_single-pass-graph-hm, decisions/261225_a-bare-word-is-text]
 verified_at_commit: f3451e433
 verified_at_date: 2026-12-25
 anchors: [BOUNDARY_BUILTINS, BuiltinEntry::boundary, Decl::is_boundary, Site, Site::admit, readmit, Generator::boundary]
@@ -16,8 +16,8 @@ Hindley–Milner cannot know the shape of a value decoded from JSON, CSV or the 
 
 ## Decision
 
-- **The boundary set is the builtins registered as boundaries.** Core registers `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`; a host registers its own (exarch's `exarch-agents`, `exarch-pins` and `exarch-context`, the editor's `_ed-state`). A registered boundary's body is handed the site of its call. A linked module is not a boundary ([[decisions/260606_cacheless-module-loader|cacheless module loader]]).
-- **The site is on the call.** The checker marks the call's result weak ([[decisions/260930_a-let-generalises-what-is-not-weak|a let generalises what is not weak]]), and at the unit's end seals the solved type as a `Site`: a graph with one node per variable root, so cycles close and sharing survives, keeping the span that imposed each structure and each free variable's kind. The site travels with the IR, so an engine child admits too. There is no check frame: a frame would see the value only after the boundary had let it go.
+- **The boundary set is the builtins registered as boundaries.** Core registers `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`; a host registers its own (exarch's `exarch-agents`, `exarch-pins` and `exarch-context`, the editor's `_ed-state`). A registered boundary's body is handed the site of its call. A linked module is not a boundary.
+- **The site is on the call.** The checker marks the call's result weak, and at the unit's end seals the solved type as a `Site`: a graph with one node per variable root, so cycles close and sharing survives, keeping the span that imposed each structure and each free variable's kind. The site travels with the IR, so an engine child admits too. There is no check frame: a frame would see the value only after the boundary had let it go.
 - **`Site::admit` walks the value and the graph together:**
   - a ground scalar position needs that scalar's head; a JSON `3` is an `Int` and `2.5` a `Float` there as under a variable, and a boundary never reads `3` as `3.0`;
   - a free variable is checked against its kind alone at every occurrence, with no memory between decodes: ordering takes numbers, so no operation fails on two admissible values of different types;

@@ -14,4 +14,4 @@ Ignoring poison is sound where every mutation under the lock is total: the panic
 
 ## See also
 
-[[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]], [[decisions/261022_own-files|own-files]]
+[[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]

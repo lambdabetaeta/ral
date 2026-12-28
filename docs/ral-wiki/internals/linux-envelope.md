@@ -19,7 +19,7 @@ anchors: [MountPlan::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask
 
 ## Bind: by handle, in layer order
 
-**`Binds::open` opens every object once, without following a symlink, and lends a copy per bind;** `bwrap_argv` renders `--ro-bind-fd` and `--bind-fd` from the same vector ([[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]]). A symlink anywhere on a resolved allowance's path refuses the launch, naming it. Under a restricted fs the argv is laid out so that the last mount wins where it should:
+**`Binds::open` opens every object once, without following a symlink, and lends a copy per bind;** `bwrap_argv` renders `--ro-bind-fd` and `--bind-fd` from the same vector. A symlink anywhere on a resolved allowance's path refuses the launch, naming it. Under a restricted fs the argv is laid out so that the last mount wins where it should: Mounting by name would let any same-uid writer swap a granted path for a link between judgment and mount; for the same reason an old bwrap gets no by-name fallback.
 
 1. a `--tmpfs /tmp`, and for a cwd the grant does not cover an empty `0555` stand-in, before the binds, which may hide it;
 2. `Layer::Shown`, the read region;

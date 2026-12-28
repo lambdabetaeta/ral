@@ -16,4 +16,4 @@
 
 ## See also
 
-[[design/endings|endings]] (the exit-status table), [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]], [[decisions/261105_the-error-record|the-error-record]].
+[[design/endings|endings]] (the exit-status table), [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]].

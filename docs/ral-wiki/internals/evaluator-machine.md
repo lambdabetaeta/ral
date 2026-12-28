@@ -18,8 +18,7 @@ shell effects act on the caller's live state.**
   run's `Mooring`; `step`, `resume`, `next_arg` and `enter` are its methods, so
   `Machine::run` keeps ownership of every frame across a panic. No state holds a
   returned value, a break, or a function awaiting arguments.
-- Value representation: [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]].
-  Symbol map: [[map/core/evaluator|evaluator]].
+- Symbol map: [[map/core/evaluator|evaluator]].
 
 ## Why a CEK machine
 
@@ -95,8 +94,7 @@ next_arg(K; σ)                = fail unapplied-function   otherwise (To, any ot
   use) over-approximates the names it mentions; `Value::thunk` and
   `Value::thunk_node` restrict `ρ` to `occ` at formation, and names under a
   thunk resolve `ρ` then `Σ` when it runs. Lists, maps and variants hold
-  evaluated `Value`s directly and carry no environment
-  ([[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]).
+  evaluated `Value`s directly and carry no environment.
 - `Env::EMPTY` is refcount-free; small environments are `ThinArc`. Compiled
   bounds: `Env ≤ 16`, `Value ≤ 48`, `Frame ≤ 128` bytes.
 - No sink, cwd, handler stack, worker ownership or lease enters a capture:
@@ -219,7 +217,7 @@ unwound(Exits(ns, h), s, K; σ)        = deliver(Err(s), K; σ)        otherwise
   arguments takes them from K across `Try(h)`. Because `Try(h)` is popped before
   the handler is entered, it cannot catch its handler's failure; a native
   crossing an inner `Try` meets the outer handler. `record` is the plain error
-  record ([[decisions/261105_the-error-record|the error record]]), which
+  record, which
   replaces the error; a returned block runs later, outside the catch.
 
 **`guard` shields acquisition and installs release before the body's first
@@ -374,8 +372,7 @@ continuation.**
 
 - Named operations run under `at_site`; `Exec`, `App` and `Force` push a
   `CallSite` that restores provenance on success, break and panic. Adjacent call
-  sites coalesce and cost no stack budget
-  ([[decisions/261105_the-error-record|the error record]]).
+  sites coalesce and cost no stack budget.
 - On a panic `run` abandons frames top-down through `Frame::abandon`, which
   restores sinks, scopes, handlers, grants, worker parent and provenance and
   aborts redirects and audits. It does not run guard release code; a panic is a defect,

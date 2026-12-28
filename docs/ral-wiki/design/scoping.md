@@ -13,7 +13,7 @@ A tail-recursive call inside a `within` or `grant` block stays under that scope 
 
 - **Capabilities** nest by intersection: each layer narrows reachability ([[design/grant|grant]]).
 - **Environment** overlays nest by shadowing: an inner `KEY: VAL` overrides the outer. The environment has no lexical copy; it is read through builtins (`!{env}[KEY]`), so an overlay is seen alike by `env`, `home`, `~`, child processes and `PATH` search ([[decisions/261005_ambient-reads-are-builtins|ambient-reads-are-builtins]]).
-- **The working directory** is one state cell. `within [dir:]` is its local-state handler: it saves the cell, sets it, runs the body and restores it on every exit, and `cd` is the cell's set, so a `cd` inside moves only the innermost scope's copy ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]]). A plain block or function is not a handler: a `cd` in one persists past it.
+- **The working directory** is one state cell. `within [dir:]` is its local-state handler: it saves the cell, sets it, runs the body and restores it on every exit, and `cd` is the cell's set, so a `cd` inside moves only the innermost scope's copy. A plain block or function is not a handler: a `cd` in one persists past it. A scope that overrode only the read would break the state equations: a `cd` in its body would be invisible inside and surface after it.
 - **Handlers** nest by nearest matching frame, with self-masking when an arm runs ([[design/effects-handlers|effects-handlers]]).
 
 No shell writes its process's own working directory or environment; the cell and the overlay are the shell's own state ([[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).

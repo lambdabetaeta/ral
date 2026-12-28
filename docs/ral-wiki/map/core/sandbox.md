@@ -12,7 +12,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 - `sandbox.rs` — module root: `pin` and `boot` (startup pinning, and on Windows the orphan sweep), `teardown_session`, `EXEC_ENFORCED` (each backend's `RENDERS_EXEC`), `WITHHOLDS_GPU`, `protected_images`, `InstallToken` (the sandbox side's proof for `Installing` handles).
 - `projection.rs` — `SandboxProjection::of` folds a stack into `FsProjection` and `ExecProjection` (`meet_read` for guest exec). `FsLists` holds read, write and deny lists; `FsProjection::rendered` returns `RenderedFs`, with Unix `pinned_dirs` derived from `exclusion_positions` and write prefixes. Support joins as allowances ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]).
-- `carriers.rs` — `carriers`, `linkers`, `trusted_real`, `system_only`: the live support a script or dynamic program needs to start ([[decisions/261004_exec-carriers|exec-carriers]]).
+- `carriers.rs` — `carriers`, `linkers`, `trusted_real`, `system_only`: the live support a script or dynamic program needs to start.
 - `launch.rs` — the per-command launcher: `Confinement` (`Unconfined`, `Projected`, `Guest`), `ProgramImage` (`File`, `Tool`), `ProgramLaunch` (`Direct`, `Wrapped`, and on Windows `Contained`, whose spawn mints the AppContainer token), `sandboxed_command`, `guest_trampolined`, `interpreter_of`, `kernel_floor`; `apply_guest_jail`, which lowers the grant's `Net` to the jail's `Network` and fetches the compiled deny-set ([[internals/the-guest|the-guest]]).
 - `reexec.rs` — `Pinned`, `OWN`, `pin_self`, `own_binary`: executables pinned at boot and exec'd by descriptor ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]).
 - `diag.rs` — `Denials`, `interpreter_hint`: hints on failures of confined commands.
@@ -23,7 +23,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 - `warrant.rs` — `Warrant` (the confinement to enter and the `ProgramImage` to run), `Confined`, and the per-platform `KernelPolicy` it carries; it crosses as its `Datum`.
 - `warrant/handoff.rs` — `FdPlan`, `FdSlot`, `Slots`, `parcel`: fixed descriptor slots, inherited files and descriptor sweep.
-- `warrant/trampoline.rs` — `serve_warrant` and `SetupStatus::{Ready, Failed, Silent}`: `ral --warrant <w> <r>`; enters the confinement, runs the image and reports its ending ([[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]], [[invariants/a-supervisor-never-execs|a-supervisor-never-execs]], [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]]). Flow: [[internals/confined-launch|confined-launch]].
+- `warrant/trampoline.rs` — `serve_warrant` and `SetupStatus::{Ready, Failed, Silent}`: `ral --warrant <w> <r>`; enters the confinement, runs the image and reports its ending ([[invariants/a-supervisor-never-execs|a-supervisor-never-execs]], [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]]). Flow: [[internals/confined-launch|confined-launch]].
 
 ## Linux — [[internals/linux-envelope|linux-envelope]]
 

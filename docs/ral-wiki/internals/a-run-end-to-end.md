@@ -8,7 +8,7 @@ anchors: [Shell::run, Shell::run_under, Engine::run, RunRequest, RunReport, Prog
 
 **Every host evaluates a top-level program the same way: a run enters the shell, compiles under the run's wall, evaluates in a frame split into a fixed mooring and loaned streams, and reports one ending; hosts differ only in the request.**
 
-A run is one synchronous call against a persistent `Shell`. The host-facing entry is `Shell::run`; the engine's own is `Shell::run_under`, which `Engine::run` enters under the scope the dispatch was given, so a cancel can land before the run's frame exists ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). No host reimplements evaluation: a front-end dispatches a `Run` through a transport and renders the `Report` it gets back ([[design/engine-protocol|engine-protocol]]).
+A run is one synchronous call against a persistent `Shell`. The host-facing entry is `Shell::run`; the engine's own is `Shell::run_under`, which `Engine::run` enters under the scope the dispatch was given, so a cancel can land before the run's frame exists. No host reimplements evaluation: a front-end dispatches a `Run` through a transport and renders the `Report` it gets back ([[design/engine-protocol|engine-protocol]]).
 
 ## The request
 
@@ -28,7 +28,7 @@ A run is one synchronous call against a persistent `Shell`. The host-facing entr
 6. **Close.** With `last`, the body is a gather's: its workers are joined, or cancelled and drained, before the base returns ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]). The wall is then disarmed, and the base's closing poll reads the run's scope once more, so a stop that landed after the body's last poll is not lost. The result folds into one ending: value, error, exit, stop or panic.
 7. **Ready boundary.** A source run that did not panic does its housekeeping while its frame is still installed, so everything rides the run's own streams and precedes its report: settled workers past retention are swept; large-binding warnings and session news go to stderr; and, only when the run has a surface sink, reaped workers are reported and expired leased bindings are pruned from `env`, each as a notice.
 8. **Report.** `IoLoan` drops and restores the streams. `RunReport::Ran` carries the ending, the compact file for a single command, and any captured bytes. `run_here` closes the trail scope and attaches its observations; a panic closes it and discards them, restores `(env, context)` and the binding ledger to the entry checkpoint and reports `Ran` with a panic ending ([[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]]).
-9. **Projection.** `Engine::run` calls `into_report`, the one lossy step to the protocol: the value becomes first-order data (a block or handle in it becomes a placeholder, and `rendered` a note; the run has not failed), and any other ending is rendered in core against the shell's sources. `protocol::Ending` carries the value, an error's fact or a stop's cause ([[decisions/261105_the-error-record|the-error-record]], [[design/endings|endings]]).
+9. **Projection.** `Engine::run` calls `into_report`, the one lossy step to the protocol: the value becomes first-order data (a block or handle in it becomes a placeholder, and `rendered` a note; the run has not failed), and any other ending is rendered in core against the shell's sources. `protocol::Ending` carries the value, an error's fact or a stop's cause ([[design/endings|endings]]).
 
 ## How hosts differ
 

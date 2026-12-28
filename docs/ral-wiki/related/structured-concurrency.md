@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 verified_at_date: 2026-12-20
-against: [design/control-operators, internals/cancellation, design/residency, decisions/261020_gather, decisions/261111_a-guard-acquires]
+against: [design/control-operators, internals/cancellation, design/residency, decisions/261020_gather]
 ---
 
 # Structured concurrency, regions and brackets
@@ -15,7 +15,7 @@ The works compared share one question: which scope ends the work, or frees the m
 - **A nursery is a gather.** Trio's `async with open_nursery()` waits for every child at exit and cancels the rest when one raises. A `gather` joins its children on return and cancels and drains them on a halt; a worker's body is an implicit gather.
 - **Cancel scopes are scope nodes.** A Trio task inherits its nursery's cancel scopes; a worker's scope hangs under its gather's entry scope ([[internals/workers|workers]]). A shielded cancel scope is a cleanup's shield ([[internals/cancellation|cancellation]]).
 - **A gather's child table is a `ResourceT` table.** `runResourceT` is one bracket over a mutable table of release actions, which `allocate` extends and `release` shrinks. A gather's table holds handles: `spawn` enrols a child, a child leaves once claimed and ended, and the exit drains the rest.
-- **`bracket` is `guard`.** Both shield acquisition and release, both release in LIFO order, and a `guard`'s release receives the ending, as `generalBracket`'s does ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- **`bracket` is `guard`.** Both shield acquisition and release, both release in LIFO order, and a `guard`'s release receives the ending, as `generalBracket`'s does.
 - **Regions share the limitation.** `letregion ρ in e` frees ρ at the exit of `e`, so a value with a queue-shaped lifetime must live in an outer region. Aiken, Fähndrich and Levien separate allocation and freeing from lexical scope; the capability calculus of Walker, Crary and Morrisett and the linear regions of Fluet, Morrisett and Ahmed make regions first-class, so their lifetimes need not nest.
 - **A frame that acts after its body costs a tail call.** `dynamic-wind`, an effect handler, `letregion` and `guard` each leave a frame behind their body, so the body is not in tail position (Clinger). A `gather` is one such frame around all of `par`'s scheduler, whose recursion beneath it is a tail call.
 

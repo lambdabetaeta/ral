@@ -1,6 +1,5 @@
 ---
 status: active
-amended_by: [decisions/261216_runtime-values-are-evaluated-data]
 verified_at_commit: f3451e433
 verified_at_date: 2026-12-25
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Scheme, Site, SiteCell, comp_in, generalizing, bind_rhs, snapshot_scheme, import_scheme, typecheck]

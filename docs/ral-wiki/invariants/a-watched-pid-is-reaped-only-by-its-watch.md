@@ -17,4 +17,4 @@ A bare pid held outside a watch is racy against reuse: a signal sent after the c
 
 ## See also
 
-[[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]], [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]].
+[[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]].

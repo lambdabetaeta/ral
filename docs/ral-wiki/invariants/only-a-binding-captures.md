@@ -13,4 +13,4 @@ One coercion site keeps the checked tree equal to what was typed: a producer is 
 
 ## See also
 
-[[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]], [[decisions/260811_a-coercion-is-syntax|a-coercion-is-syntax]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]], [[internals/type-inference|type-inference]].
+[[decisions/261224_the-grade-on-f-stays|the-grade-on-f-stays]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]], [[internals/type-inference|type-inference]].

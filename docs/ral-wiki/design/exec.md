@@ -37,7 +37,7 @@ context: cwd, env overrides, stdin, stdout, stderr, grant stack,
                   → ⟨ ⇑ stop(c) | κ ⟩                        cancelled by cause c
 ```
 
-A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an escape that no `try` sees. Exit codes and the observers of an ending are [[design/endings|endings]]; the failure record is [[decisions/261105_the-error-record|the error record]]; how each failure is classified is [[internals/an-external-end-to-end|an-external-end-to-end]]. **A successful performance returns `()`:** the exit status is not a value and the bytes are not the result. Bytes become a value only at a capture or a decoder ([[design/codecs|codecs]]).
+A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an escape that no `try` sees. Exit codes and the observers of an ending are [[design/endings|endings]]; the failure record is [[design/failure|failure]]'s; how each failure is classified is [[internals/an-external-end-to-end|an-external-end-to-end]]. **A successful performance returns `()`:** the exit status is not a value and the bytes are not the result. Bytes become a value only at a capture or a decoder ([[design/codecs|codecs]]).
 
 ## Which heads denote it
 
@@ -49,10 +49,10 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 | caret | `^git status`, `^"$dir/x" a` | nothing | the bundled tool of that name, else a `PATH` search |
 | path | `./build`, `/usr/bin/env`, `~/bin/tool` | nothing | that file, anchored at the logical cwd: short for `^` before it |
 
-- **`^` takes one text, the program's name, then the arguments** ([[decisions/261227_caret-runs-a-text|caret-runs-a-text]]). A text with a path separator is a path; any other is a bare name. It is never split or globbed. With no `HOME`, `~/bin/tool` is `~`'s own error.
+- **`^` takes one text, the program's name, then the arguments**. A text with a path separator is a path; any other is a bare name. It is never split or globbed. With no `HOME`, `~/bin/tool` is `~`'s own error. A quoted word at the head does not run a program: a written string would then mean two things by where it stands.
 
 - **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^` heads, path heads among them, skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
-- **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
+- **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement.
 - **Dispatch to an arm does not itself launch a process.** If the arm forwards, its command resolves under the visible handler prefix ([[design/effects-handlers|effects-handlers]]) and uses the caller's ambient execution context ([[design/scoping|scoping]]). Audit records what the arm does, not a process launch for the intercepted call. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6.3).
 
 ## Inputs
@@ -70,7 +70,7 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 - A host requests terminal access per run: the REPL and batch lease it, exarch denies it. A lease exists only if ral owned the foreground at startup.
 - A command's placement follows from who owns its group: a pipeline stage joins its owner's group; a session command with a permit leads a fresh group lent the foreground, wherever its output goes, as in every shell: a program asks on `/dev/tty` whatever its streams are. Without a permit it shares ral's group (interactive) or leads a headless session (not). A headless session reads EOF where a startup terminal would be.
 - **A refused handoff refuses the command, a pipeline as a lone command.** EOF in its place would let `cat | wc -l` succeed silently where `cat` alone fails, and would leave every stage in a background group, where `less` in `git log | less` cannot read the terminal it opens.
-- ral has no job control: the reaper answers every stop with `SIGCONT`, so Ctrl-Z suspends nothing ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]). Only a terminal ral lent can turn a key into a cancellation ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
+- ral has no job control: the reaper answers every stop with `SIGCONT`, so Ctrl-Z suspends nothing ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]). Only a terminal ral lent can turn a key into a cancellation.
 - Windows has no terminal handoff: the members of a pipeline share the console and are supervised as one Job Object.
 
 The handoff and its refusal are [[internals/an-external-end-to-end|an-external-end-to-end]]'s.
@@ -85,13 +85,13 @@ The handoff and its refusal are [[internals/an-external-end-to-end|an-external-e
 - **A redirected command.** The child writes or reads the file itself; no bytes pass through ral.
 - **Under `audit`.** Both streams are teed, so every pipeline stage becomes a thread ([[design/audit|audit]]).
 - **Inside a worker.** `spawn { … }` runs in a child shell with empty stdin, buffered output, no terminal lease and headless groups ([[internals/workers|workers]]).
-- **Detached.** `detach description program args` is a Unix builtin that launches the program as `^$program` would, with null streams, and surrenders ownership so the process outlives the session. A grant in force when it is born confines it for life ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
-- **In a guest command domain.** Under synod a kept command lives in a cgroup only it may kill; what outlives the command passes to the session ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+- **Detached.** `detach description program args` is a Unix builtin that launches the program as `^$program` would, with null streams, and surrenders ownership so the process outlives the session. A grant in force when it is born confines it for life.
+- **In a guest command domain.** Under synod a kept command lives in a cgroup only it may kill; what outlives the command passes to the session.
 - **A host hook.** The REPL's external editor runs as `^program args…`, for a host holding no syntax. Every other hook reaches exec only by evaluating ral code.
 
 ## Confined launch
 
-**A restrictive grant confines each external at its own spawn**, when its projection has something to enforce: a restricted filesystem, an offline network, a withheld GPU, or an exec table the kernel can render. On macOS the trampoline enters Seatbelt and becomes the program, or supervises it if it has a terminal ([[internals/seatbelt-profile|seatbelt-profile]]); on a Linux host it runs inside `bwrap` and supervises the program ([[internals/linux-envelope|linux-envelope]], [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]]). In the guest, every command runs under the guest jail, with an additional exec layer for projected commands ([[internals/the-guest|the-guest]]). On Windows the child runs under an AppContainer token ([[internals/windows-appcontainer|windows-appcontainer]]). The mechanism is [[internals/confined-launch|confined-launch]].
+**A restrictive grant confines each external at its own spawn**, when its projection has something to enforce: a restricted filesystem, an offline network, a withheld GPU, or an exec table the kernel can render. On macOS the trampoline enters Seatbelt and becomes the program, or supervises it if it has a terminal ([[internals/seatbelt-profile|seatbelt-profile]]); on a Linux host it runs inside `bwrap` and supervises the program ([[internals/linux-envelope|linux-envelope]]). In the guest, every command runs under the guest jail, with an additional exec layer for projected commands ([[internals/the-guest|the-guest]]). On Windows the child runs under an AppContainer token ([[internals/windows-appcontainer|windows-appcontainer]]). The mechanism is [[internals/confined-launch|confined-launch]].
 
 ## A process's obligations
 

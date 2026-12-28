@@ -6,7 +6,7 @@ anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_in
 
 # Signals and gestures
 
-**A signal or key only raises a cause on the one cancellation order; hosts forward ambient causes to the scopes they face, and only the third shutdown signal since the last acknowledgment forces exit.** What a cause does once raised is [[internals/cancellation|cancellation]]; this page is how a signal or key becomes one, and what each host does with it ([[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]], [[decisions/260706_signals-are-causes|signals-are-causes]]).
+**A signal or key only raises a cause on the one cancellation order; hosts forward ambient causes to the scopes they face, and only the third shutdown signal since the last acknowledgment forces exit.** What a cause does once raised is [[internals/cancellation|cancellation]]; this page is how a signal or key becomes one, and what each host does with it ([[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
 
 ## Ambient causes
 
@@ -86,4 +86,4 @@ What each host does with an ambient cause:
 | SIGINT, SIGTERM, SIGHUP | a starting window waiting for the greeting | its stream closes, cancelling startup |
 | Ctrl-C, Ctrl-Break | exarch on a Windows console | exarch's handler requests an interrupt and reports it handled, so ral's ladder never sees it; `face` forwards it |
 
-An agent's life, exchanges and the host's own endings (`/quit`, a writer failure, an idle timeout) are in [[internals/agent-lifecycle|agent-lifecycle]]; the lent terminal's return of the key is [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]].
+An agent's life, exchanges and the host's own endings (`/quit`, a writer failure, an idle timeout) are in [[internals/agent-lifecycle|agent-lifecycle]]. ral does not keep its own process group for a lone command so as to hear Ctrl-C itself: that would take the key from a program that reads it, such as an editor, a REPL or `less`.

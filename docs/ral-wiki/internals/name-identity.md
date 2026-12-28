@@ -6,7 +6,7 @@ anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded
 
 # Name identity
 
-**ral judges an exclusion under the coarsest identity any filesystem may give a name and an allowance under the name as stored; the collision key is chosen to be at least as coarse as every filesystem's fold.** The rule and its argument are [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]] and [[decisions/261006_denies-hold-under-every-spelling|denies-hold-under-every-spelling]]; where it sits in the tables is [[design/authority-tables|authority-tables]].
+**ral judges an exclusion under the coarsest identity any filesystem may give a name and an allowance under the name as stored; the collision key is chosen to be at least as coarse as every filesystem's fold.** The rule and its argument are [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]]; where it sits in the tables is [[design/authority-tables|authority-tables]].
 
 ## Two readings
 

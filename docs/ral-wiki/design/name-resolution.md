@@ -4,9 +4,9 @@
 
 ## The three tiers
 
-- **A binding** is anything in lexical scope: a user `let`, a prelude function, a core builtin that takes arguments (`$upper` is a first-class value). A binding shadows a command of the same name at every scope, and the choice reads no host state ([[decisions/260930_a-binding-shadows-a-command|a-binding-shadows-a-command]]).
+- **A binding** is anything in lexical scope: a user `let`, a prelude function, a core builtin that takes arguments (`$upper` is a first-class value). A binding shadows a command of the same name at every scope, and the choice reads no host state.
 - **A handler** comes from the nearest visible frame with a named arm or an eligible catch-all. Within a frame the named arm wins; catch-alls skip names declared as argv builtins. If no frame matches, use the argv builtin if there is one. See [[design/effects-handlers|effects-handlers]] for which frames an arm can see.
-- **A program** is a bundled tool, re-exec'd as a child of ral's own image, or an executable found on `PATH` ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]). Its output becomes a value only at a binding ([[design/capture|capture]]).
+- **A program** is a bundled tool, re-exec'd as a child of ral's own image, or an executable found on `PATH`. Its output becomes a value only at a binding ([[design/capture|capture]]).
 
 A `^` head skips the first two tiers and lands on the third with the text it names, whatever else installs under that spelling ([[design/exec|exec]]).
 

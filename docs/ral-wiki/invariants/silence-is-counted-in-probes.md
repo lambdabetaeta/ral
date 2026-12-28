@@ -17,4 +17,4 @@ A configured deadline is turned into a count of the reader's own waits. The fron
 
 ## See also
 
-[[decisions/260920_silence-is-counted-in-probes|silence-is-counted-in-probes]], [[design/engine-protocol|engine-protocol]].
+[[design/engine-protocol|engine-protocol]].

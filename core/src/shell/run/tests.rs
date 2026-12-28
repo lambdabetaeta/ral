@@ -1180,7 +1180,7 @@ fn an_abort_passes_a_cleanup() {
     assert_eq!((&*verdict, finished), ("Aborted", false));
 }
 
-/// The shield is cooperative (wiki: `decisions/261111_a-guard-acquires`): a
+/// The shield is cooperative (wiki: `invariants/a-strike-buys-one-grace`): a
 /// signalled child is a failure `try` catches, no cause being in force.
 #[cfg(unix)]
 #[test]

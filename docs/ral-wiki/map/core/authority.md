@@ -24,7 +24,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ### `guard/` — the in-process enforcer
 
-- `enforce.rs` — free functions over the whole stack: `check_exec`, `check_exec_name`, `check_flag`, `check_device_name`, `fs_denial`; each returns a `Denial` (from `fact`), never a runtime value ([[decisions/260605_witness-collapse|witness-collapse]]).
+- `enforce.rs` — free functions over the whole stack: `check_exec`, `check_exec_name`, `check_flag`, `check_device_name`, `fs_denial`; each returns a `Denial` (from `fact`), never a runtime value.
 
 ### `grant/` — construction from authored values
 
@@ -44,7 +44,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ## `core/src/own.rs`, `own/`
 
-- `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `open_named`, `kind_named`, `create_named`; authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own` ([[decisions/261022_own-files|own-files]]).
+- `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `open_named`, `kind_named`, `create_named`; authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own`.
 - `OwnDir::{xdg_existing, xdg_fresh, position}` — uncached XDG lookup, with creation only in `xdg_fresh`, and the held directory's resolved position.
 - `OwnDir::{create_dir, try_stat, rename_vacant, publish}` — exclusive directory creation, absence-sensitive stat, and no-replace rename or publication. `publish` returns the installed read-write handle; Windows does not sync the directory namespace.
 - `own/site.rs` — `Silent::{Read, Write}` mark the authority mints; `Silent::ListEntryName` marks the Unicode check for listing entries.

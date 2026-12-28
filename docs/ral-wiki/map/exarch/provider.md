@@ -51,4 +51,4 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 
 ## See also
 
-[[design/providers|providers]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]], [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]], [[decisions/260625_shared-transport|shared-transport]], [[map/exarch/agent|agent]], [[map/exarch/policy|policy]], [[map/synod|synod]].
+[[design/providers|providers]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]], [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]], [[map/exarch/agent|agent]], [[map/exarch/policy|policy]], [[map/synod|synod]].

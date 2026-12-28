@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 verified_at_date: 2026-12-20
-against: [design/exec, decisions/261212_a-commands-remnants-belong-to-its-session]
+against: [design/exec]
 ---
 
 # Process lifetime domains
@@ -31,7 +31,7 @@ against: [design/exec, decisions/261212_a-commands-remnants-belong-to-its-sessio
 
 A namespace changes PID visibility and needs permission to create it; it is not a transparent substitute for native host execution. A [subreaper][subreaper] adopts orphans; adoption is not containment, but a subreaper with no child left has no descendant left, which is how a [[design/places|place]]'s keeper certifies an engine's end without privilege. A live descendant that it cannot signal, a set-user-id one, leaves it waiting.
 
-**On a host, under the user's own uid, no examined mechanism closes admission.** Any unconfined process of the owning uid can move a process into a delegated cgroup, directly or through the user manager, and in the upstream kernel enter a live PID namespace that uid owns. The guest closes it by running payloads under a separate unprivileged uid, with `NO_NEW_PRIVS`, beneath a root-owned cgroupfs ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+**On a host, under the user's own uid, no examined mechanism closes admission.** Any unconfined process of the owning uid can move a process into a delegated cgroup, directly or through the user manager, and in the upstream kernel enter a live PID namespace that uid owns. The guest closes it by running payloads under a separate unprivileged uid, with `NO_NEW_PRIVS`, beneath a root-owned cgroupfs.
 
 **Group-directed pidfd.** A [pidfd][pidfd] addresses an original group identity without converting it back to a recyclable number, but contains no group members. It must be acquired while identity is known, not from a stale PID. Linux 6.9 introduced the group-signalling flag; the [kernel implementation][pidfd-source] uses the held `struct pid` as the group identity.
 
@@ -70,7 +70,7 @@ An inherited policy is a marker that descriptor scrubbing cannot erase, but find
 
 ## What ral provides
 
-Identity is met on every host; containment, completion and owner-failure cleanup are met in full only in the guest. The statement is [[design/exec|exec]]'s; the pieces are [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]] (identity), [[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]] and [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]] (the guest's domain), and [[internals/the-guest|the-guest]] (init's cleanup).
+Identity is met on every host; containment, completion and owner-failure cleanup are met in full only in the guest. The statement is [[design/exec|exec]]'s; the pieces are [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]] (identity), [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]] (the guest's domain), and [[internals/the-guest|the-guest]] (init's cleanup).
 
 ## Boundary of the claim
 

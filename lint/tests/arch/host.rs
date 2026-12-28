@@ -1,6 +1,6 @@
 //! Architecture token guards for the boundary between core and its hosts.
 //!
-//! [[decisions/260618_run-turn-is-host-api]] makes the run entry
+//! [[invariants/ral-core-is-synchronous]] makes the run entry
 //! (`Shell::run`) / `RunRequest` / `RunReport` the only host-facing
 //! evaluation boundary. These scans hold three lexical consequences:
 //!
@@ -72,18 +72,17 @@ fn assert_absent(crate_name: &str, banned: &[&str]) {
     }
     assert!(
         sites.is_empty(),
-        "{banned:?} must not appear in `{crate_name}` (run-turn-is-host-api cutover):\n{}",
+        "{banned:?} must not appear in `{crate_name}` (a run is one blocking call):\n{}",
         sites.join("\n"),
     );
 }
 
-/// The host-loop ADR's invariant: tokio never enters `ral_core`. The boundary is
-/// a synchronous `EventSink`; the host owns the runtime. `tokio` is the
-/// decisive token — banning it transitively bans `tokio::select!`,
-/// `tokio::sync::mpsc`, and `tokio::task::spawn_blocking`, the three the ADR
-/// lists. Bare `mpsc`/`select` are *not* banned: core's structured
-/// concurrency (`spawn`/`await`) is built on `std::sync::mpsc`, and "select"
-/// occurs in sandbox path names — neither is the async runtime.
+/// Tokio never enters `ral_core`. The boundary is a synchronous `EventSink`; the
+/// host owns the runtime. `tokio` is the decisive token: banning it transitively
+/// bans `tokio::select!`, `tokio::sync::mpsc` and `tokio::task::spawn_blocking`.
+/// Bare `mpsc`/`select` are *not* banned: core's structured concurrency
+/// (`spawn`/`await`) is built on `std::sync::mpsc`, and "select" occurs in
+/// sandbox path names, neither being the async runtime.
 #[test]
 fn ral_core_names_no_async_runtime() {
     assert_absent("core", &["tokio", "spawn_blocking"]);

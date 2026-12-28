@@ -4,7 +4,7 @@
 
 ## Why
 
-The checker types a primitive as a value judgement with no effect, which is the calculus's typing. A primitive that could dispatch, spawn or evaluate a computation would need sub-evaluation inside an operation, and the checker's types would not describe the run. Computations an operation depends on are hoisted into binds before it ([[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]]).
+The checker types a primitive as a value judgement with no effect, which is the calculus's typing. A primitive that could dispatch, spawn or evaluate a computation would need sub-evaluation inside an operation, and the checker's types would not describe the run. Computations an operation depends on are hoisted into binds before it.
 
 ## Where
 

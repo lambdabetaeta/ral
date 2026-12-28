@@ -6,7 +6,7 @@ covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 
 # Map: the VM stack
 
-**The VM stack is five crates — `guest-abi`, `ral-guest`, `netgate`, `vm-manager`, `vm-image` — layered as [[decisions/261027_the-vm-crates-are-layered|the-vm-crates-are-layered]] fixes.** The idea is [[design/guest-machine|guest-machine]]; inside the guest, [[internals/the-guest|the-guest]]; engine reaping and shutdown, [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]; the network gate, [[design/egress|egress]]. The host harness that drives them (`MachineFactory`, `GuestReaper`, `Guest`) is `exarch/src/vm.rs` (feature `vm`, [[map/exarch|exarch]]). Each crate's `site.rs` registers its typed I/O sites.
+**The VM stack is five crates — `guest-abi`, `ral-guest`, `netgate`, `vm-manager`, `vm-image` — layered over `guest-abi`, and `netgate` never depends on `exarch`.** The idea is [[design/guest-machine|guest-machine]]; inside the guest, [[internals/the-guest|the-guest]]; engine reaping and shutdown, [[internals/agent-lifecycle|agent-lifecycle]]; the network gate, [[design/egress|egress]]. The host harness that drives them (`MachineFactory`, `GuestReaper`, `Guest`) is `exarch/src/vm.rs` (feature `vm`, [[map/exarch|exarch]]). Each crate's `site.rs` registers its typed I/O sites.
 
 ## guest-abi/
 

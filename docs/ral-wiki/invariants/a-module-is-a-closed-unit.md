@@ -14,4 +14,4 @@ A module's exported schemes and values must be a function of its own source. A n
 
 ## See also
 
-[[design/modules|modules]], [[decisions/260606_cacheless-module-loader|cacheless-module-loader]], [[design/control-operators|control-operators]]
+[[design/modules|modules]], [[design/control-operators|control-operators]]

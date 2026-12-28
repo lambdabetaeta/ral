@@ -164,8 +164,8 @@ the Codex CLI public client; Grok reuses pi's xAI public client. Public-client
 reuse does **not** establish issuer approval. No live authentication or
 inference is claimed: Grok's initial ID token with subject, Xai inference and
 `/v1/models` compatibility remain unverified. Missing identity fails without
-saving. See the [sign-in decision](../docs/ral-wiki/decisions/261008_sign-in-with-chatgpt-token-sharing.md)
-for policy caveats and deferred live acceptance.
+saving. See the [sign-in routes](../docs/ral-wiki/design/providers.md#sign-ins)
+for the policy caveat.
 
 Chatgpt/Grok accounts key by returned subject, not email; Chatgpt workspaces
 are independently selectable only if their returned subjects differ. Codex

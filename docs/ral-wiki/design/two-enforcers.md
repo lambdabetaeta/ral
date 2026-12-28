@@ -11,7 +11,7 @@
 
 - **It is blind after the spawn.** Once ral starts `sh`, the guard's work is done: `sh` may read, write and re-exec freely. Confining that needs the kernel.
 - **Some dimensions have no guard.** ral dispatches no network operation and no GPU access, so `net` and `gpu` are held by the sandbox alone.
-- **Bundled tools are children.** A bundled tool runs as a re-exec of ral's image ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]), so its own reads and writes are the kernel's to confine, like an external's.
+- **Bundled tools are children.** A bundled tool runs as a re-exec of ral's image, so its own reads and writes are the kernel's to confine, like an external's.
 
 ## Why the sandbox alone is not enough
 
@@ -29,8 +29,8 @@
 **Authority takes three forms, and the combined permission of a stack is a judgment, not a smaller rule.**
 
 - The *grant value* is the rule an author writes: silent where it says nothing, spelled as positions-to-be ([[design/capability-freeze|capability-freeze]]).
-- The *live judgment* answers one request against the whole stack. It cannot be precomputed into a rule: a bare name means whichever file `PATH` finds, a program is judged by the file that will run, and a path means nothing until its links are resolved against the live disk. The fold over every layer is what guarantees a verdict weighed against all of them ([[decisions/260605_witness-collapse|witness-collapse]]).
-- The *projection* is the flat list the sentry can read, folded once at spawn from the same tables: every allowance as its resolved real position, every exclusion as the objects its walk held, plus the support a launch needs (carriers, the linker; [[decisions/261004_exec-carriers|exec-carriers]]).
+- The *live judgment* answers one request against the whole stack. It cannot be precomputed into a rule: a bare name means whichever file `PATH` finds, a program is judged by the file that will run, and a path means nothing until its links are resolved against the live disk. The fold over every layer is what guarantees a verdict weighed against all of them.
+- The *projection* is the flat list the sentry can read, folded once at spawn from the same tables: every allowance as its resolved real position, every exclusion as the objects its walk held, plus the support a launch needs (carriers, the linker; [[design/authority-tables|authority-tables]] §Support).
 
 Handing the flat list to the judge discards its precision; asking the sentry to read the live rule is impossible. So the forms stay apart.
 

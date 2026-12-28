@@ -17,4 +17,4 @@ A position or object identity resolved on one host means nothing on another: a W
 
 ## See also
 
-[[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]], [[design/engine-protocol|engine-protocol]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]].
+[[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]], [[design/engine-protocol|engine-protocol]].

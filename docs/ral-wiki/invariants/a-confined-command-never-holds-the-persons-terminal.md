@@ -60,4 +60,4 @@ The relay takes keys as they come, or no Ctrl-C would be heard. What it took and
 
 ## See also
 
-[[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]], [[internals/confined-launch|confined-launch]].
+[[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[internals/confined-launch|confined-launch]].

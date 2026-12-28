@@ -13,4 +13,4 @@
 
 ## See also
 
-[[invariants/value-depth-costs-no-stack|value depth costs no stack]], [[decisions/261216_runtime-values-are-evaluated-data|runtime values are evaluated data]]
+[[invariants/value-depth-costs-no-stack|value depth costs no stack]]

@@ -16,4 +16,4 @@ bwrap has no negative path rule: a deny is a mount laid over the denied name, an
 
 ## See also
 
-[[decisions/260905_an-envelope-does-not-touch-the-host|an-envelope-does-not-touch-the-host]], [[design/sandbox-limits|sandbox-limits]].
+[[design/sandbox-limits|sandbox-limits]].

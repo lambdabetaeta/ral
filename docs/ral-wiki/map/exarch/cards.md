@@ -15,7 +15,7 @@ A card is a closed set of marks decoded once and drawn by one interpreter; this 
 - `encode.rs` — `encode_card`, the inverse of `value_to_card` on its image, `encode_edit` and `encode_skill`. A pin reads back through it ([[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]]).
 - `value.rs` — the field readers the decoders share.
 - `diff.rs` — `Diff`, `Hunk`, `Row`, `Tag`, `Seg`; `Diff::between` is the one place two texts become hunks, cut at the source.
-- `change.rs` — `Change { path, outcome, diff }`, `Change::of` (a write observation to its change), `change_card`, `settled` ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]).
+- `change.rs` — `Change { path, outcome, diff }`, `Change::of` (a write observation to its change), `change_card`, `settled`.
 - `observation.rs` — `DrawnObservation::of`, the one refinement of a core observation to what the host draws; `observation_card` for an effect, and the `Listing`s that group a burst's reads, greps and execs. Core's observation carries no mark ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]).
 - `done.rs` — `elapsed_phrase`, how long something took.
 - `session.rs` — `session_card`, which opens a view of a run.

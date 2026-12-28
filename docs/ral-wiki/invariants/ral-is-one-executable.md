@@ -18,4 +18,4 @@ Linking the tools in gives the same tools on every platform, chosen by ral's own
 
 ## See also
 
-[[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]], [[map/repl/startup|startup]].
+[[map/repl/startup|startup]].

@@ -1,6 +1,5 @@
 ---
 status: active
-amended_by: [decisions/261006_a-file-change-is-one-fact]
 verified_at_commit: 21dcee55
 verified_at_date: 2026-12-17
 anchors: [Redirects::bind, check_outputs, RedirectState, with_redirects, Sink::same_destination]
@@ -21,7 +20,7 @@ anchors: [Redirects::bind, check_outputs, RedirectState, with_redirects, Sink::s
 - **`2>&1` is position-free**: it binds stderr to stdout's destination, so `2>&1 > f` and `> f 2>&1` are one command.
 - **One interpreter.** `RedirectState` opens the targets and installs the sinks for a fused external and a redirect block alike, in one fixed order (stdin, stdout, stderr), so both read a list the same way and the audit order is canonical.
 - **An external gets a `>` file as its own descriptor**, with no pump thread between, and `2>&1` stays a `dup2` when stderr's sink is stdout's destination, so `let x = sh -c 'echo err >&2; echo out' 2>&1` is `"err\nout"`.
-- **A streaming write is committed at its open**, even if the body fails; only an atomic `>` can be aborted. `2>` always streams. The report is made when the frame settles, so it can say what landed ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]).
+- **A streaming write is committed at its open**, even if the body fails; only an atomic `>` can be aborted. `2>` always streams. The report is made when the frame settles, so it can say what landed.
 - **A pipeline stage with redirects runs as a thread stage** through the same `RedirectState`; a direct external stage has none.
 - **Dup cycles cannot be written**: the lexer refuses `1>&2` ([[decisions/260819_diagnostics-are-a-builtin|diagnostics-are-a-builtin]]), and an identity dup binds nothing.
 

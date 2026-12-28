@@ -16,4 +16,4 @@
 
 ## See also
 
-[[decisions/261105_the-error-record|the-error-record]], [[invariants/core-is-layered|core-is-layered]], [[invariants/ral-is-a-dag|ral-is-a-dag]], [[invariants/exarch-is-a-dag|exarch-is-a-dag]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]].
+[[invariants/core-is-layered|core-is-layered]], [[invariants/ral-is-a-dag|ral-is-a-dag]], [[invariants/exarch-is-a-dag|exarch-is-a-dag]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]].

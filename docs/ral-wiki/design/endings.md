@@ -12,12 +12,12 @@ protocol::Ending = Ending<FOValue, ErrorFact, CancelCause>
 exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCause
 ```
 
-- An exit case (`exit_case_ty`, `exit_case`) is what a `guard` release reads, with `α = Unit`, and what `poll`'s `ready.outcome` carries, with the block's value: `Ending` without `panic`, under its tag table; a unit test pins the closed type to `Done`'s without `panic`. The machine builds a release's from the borrowed body outcome and keeps that outcome to restore after it ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- An exit case (`exit_case_ty`, `exit_case`) is what a `guard` release reads, with `α = Unit`, and what `poll`'s `ready.outcome` carries, with the block's value: `Ending` without `panic`, under its tag table; a unit test pins the closed type to `Done`'s without `panic`. The machine builds a release's from the borrowed body outcome and keeps that outcome to restore after it.
 - `Stop { cause, owner, at }` keeps the scope that may consume a stop and the location it unwound through. Errors and stops stay distinct types because observers consume them differently.
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
 - One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data and checker labels.
 - A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
-- A failure is sent as `ErrorFact`, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value holds a handle or block ends `Ok`: each crosses as an `` `opaque `` placeholder, and the report's `rendered` is a note.
+- A failure is sent as `ErrorFact`, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program. A run whose value holds a handle or block ends `Ok`: each crosses as an `` `opaque `` placeholder, and the report's `rendered` is a note.
 - `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.
 - The protocol and Unit encodings are in [[map/core/engine-protocol|engine-protocol]].
 
@@ -35,7 +35,7 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 | Pipeline collector | last value | ranked verdict | tears siblings down, ranks | forgives by stage name; foreign: tears down, ranks | tears down, resumes at the fold |
 | Host exit | 0 | failure code | chosen byte | cause's code | 101 |
 
-`first-settled` and `is-done` never inspect an ending. A worker's base converts an in-session `cancelled` or `timed out` stop to its own error before these observations; every other stop remains an escape ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]], [[design/control-operators|control-operators]]). Hosts word and draw each ending in their own presentation, mapped in [[map/core/engine-protocol|engine-protocol]], [[map/exarch/cards|cards]] and [[map/repl/loop|loop]].
+`first-settled` and `is-done` never inspect an ending. A worker's base converts an in-session `cancelled` or `timed out` stop to its own error before these observations; every other stop remains an escape ([[design/control-operators|control-operators]]). Hosts word and draw each ending in their own presentation, mapped in [[map/core/engine-protocol|engine-protocol]], [[map/exarch/cards|cards]] and [[map/repl/loop|loop]].
 
 ## One rendering, one status
 

@@ -17,6 +17,8 @@ A *line* is one of two things:
 
 Its *projection* is a function of the line alone: the rows each agent's readers see, in physical order. `Seq` names the line and a slot in that projection; a `Locus` adds the line's byte range and sum. Rows the folds can derive are not spelled out: a close, clear or opening writes no job settlement, unscheduling or descendant status.
 
+The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value.
+
 A local batch may carry `LocalControl::Asked`, the number of a window's action: each must be above the last that window wrote, on whichever agent it fell. The row moves no agent's state and no view shows it, so a line of it alone is legal.
 
 `Control` rows determine mail, schedules, pins, the brief on the folders (`Briefed`, the newest standing), what the sandbox is made of (`Sandboxed`, likewise; [[internals/resume|resume]]), model and lineage; `Transcript` rows determine model context, a picture's bytes included (`Looked`), so nothing the model is sent lies outside the file. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.

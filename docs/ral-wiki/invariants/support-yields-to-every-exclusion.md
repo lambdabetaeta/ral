@@ -13,4 +13,4 @@ Support exists only so that what the guard admitted can start. If it outranked a
 
 ## See also
 
-[[decisions/261004_exec-carriers|exec-carriers]], [[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]].
+[[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]].

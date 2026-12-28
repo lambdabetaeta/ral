@@ -24,4 +24,4 @@ bwrap runs before any confinement, and at spawn the only environment in scope is
 
 ## See also
 
-[[internals/linux-envelope|linux-envelope]], [[internals/confined-launch|confined-launch]], [[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]].
+[[internals/linux-envelope|linux-envelope]], [[internals/confined-launch|confined-launch]].

@@ -4,7 +4,7 @@
 
 ## Why
 
-The process cwd and environment are global to every thread, so a write by one shell would race every other and leak out of its scope. Each shell owns its cwd as one cell and its variables as an overlay over the host environment; a child is launched with both stated explicitly. `PWD` is the cell and ral keeps no previous directory, so neither name may be bound ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[design/scoping|scoping]]).
+The process cwd and environment are global to every thread, so a write by one shell would race every other and leak out of its scope. Each shell owns its cwd as one cell and its variables as an overlay over the host environment; a child is launched with both stated explicitly. `PWD` is the cell and ral keeps no previous directory, so neither name may be bound ([[design/scoping|scoping]]).
 
 ## Where
 

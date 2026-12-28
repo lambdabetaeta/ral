@@ -14,7 +14,7 @@ Every external, in a pipeline or alone, is waited by one collector. A standalone
 
 Every lifecycle edge arrives as one `Event` on one channel. `Event` has five variants:
 
-- `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]). Filing it (`file_external_end`) consumes a wrapped stage's payload group and kills what the stage left there, the moment at which a private pid namespace would have ended it and so before the terminal returns or a drain is joined; what a guest's domain holds is spared for the session to adopt.
+- `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch. Filing it (`file_external_end`) consumes a wrapped stage's payload group and kills what the stage left there, the moment at which a private pid namespace would have ended it and so before the terminal returns or a drain is joined; what a guest's domain holds is spared for the session to adopt.
 - `Returned(ix, observation)`: a thread stage's own report, sent as its last act or, if it unwinds, by its `SettleOnDrop` as an unreported panic. No stage index can go silent.
 - `Wrote(ix)`: the sentinel read a byte past its snapshot on an abandoned edge.
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
@@ -46,7 +46,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 - A thread report is filed with the stage's node identity, not a sent cause. Its named stop is forgiven regardless of which permitted writer raised the cause; the audit is kept. A stop naming another node is forwarded.
 - An external death is attributed once, using the sent cause and the scope resampled after drain settlement. A reader-gone cause on the scope alone does not establish attribution or select a finite finish. For an external, the ordinary drain operation is an EOF join; `sent == ReaderGone`, or a teardown with no cause on the scope, selects a finite finish, regardless of the raw death or eventual verdict. Domain disposition can require hand-off instead ([[internals/output-capture-and-detachment|output capture and detachment]]).
 - Before constructing records, run output that found no reader becomes an unowned reader-gone stop, unless a stronger break stands; any other delivery failure, of a finite prefix or of a whole stream, replaces success (including a forgiven reader-gone death) or a named reader-gone stop. It becomes an error of reading the pipe, or of writing the stream where its destination refused it, with command context and provenance. A program error keeps its reason and exit status, with delivery failure as context; an exit or stronger stop wins, even if subsequently forgiven.
-- Domain cleanup is separate and applied after delivery. Its failure displaces success or an error, which it keeps as context; beside an exit or a stop it goes to the session's notices ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+- Domain cleanup is separate and applied after delivery. Its failure displaces success or an error, which it keeps as context; beside an exit or a stop it goes to the session's notices.
 
 ## A lone command
 
@@ -74,4 +74,4 @@ The collector forgives thread stops by node identity and external deaths by the 
 - `drain_job` waits for every member to leave the job, a leader's descendants included, and kills it once under a cause in force. It waits at the job's completion port, so the last exit ends the wait, and reads the scope between slices. The port only wakes it: the job's own count of members decides, since a post is not promised, and the end of a job nested in this one is posted here too. A lone command's job is drained between `drive` and `settle_lone`.
 - The last handle's drop closes the job, and `KILL_ON_JOB_CLOSE` kills any member left.
 
-See also [[decisions/260902_stages-are-threads|stages-are-threads]], [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[decisions/260905_one-delivery-path|one-delivery-path]], [[internals/cancellation|cancellation]], [[map/core/exec|exec]].
+See also [[decisions/260902_stages-are-threads|stages-are-threads]], [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/cancellation|cancellation]], [[map/core/exec|exec]].

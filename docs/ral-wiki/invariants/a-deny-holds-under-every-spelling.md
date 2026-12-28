@@ -13,4 +13,4 @@ Each polarity takes the identity whose error is a refusal. An exclusion that und
 
 ## See also
 
-[[decisions/261006_denies-hold-under-every-spelling|denies-hold-under-every-spelling]], [[internals/name-identity|name-identity]], [[invariants/grants-judge-objects|grants-judge-objects]].
+[[internals/name-identity|name-identity]], [[invariants/grants-judge-objects|grants-judge-objects]].

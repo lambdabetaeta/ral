@@ -14,4 +14,4 @@ A provider requires every tool call of an assistant message to be answered befor
 
 ## See also
 
-[[decisions/260616_tool-boundary-steering|tool-boundary-steering]], [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]].
+[[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]].

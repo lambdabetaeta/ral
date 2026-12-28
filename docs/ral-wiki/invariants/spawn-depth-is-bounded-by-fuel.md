@@ -16,4 +16,4 @@
 
 ## See also
 
-[[design/agents|agents]], [[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]].
+[[design/agents|agents]].

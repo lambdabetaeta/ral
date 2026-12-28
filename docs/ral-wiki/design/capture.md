@@ -35,7 +35,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 - **The binder's demanded type never selects capture.** Only the right-hand side's head is read, never a later use of the bound name.
 - **The choice is made in checking order.** It sees every constraint checked before the binding, including the context and earlier arms of a join, and none after. Checking goes as written, but a call's written blocks come after its other arguments, so a later argument can decide a `let` in one. A constraint that establishes an unconstrained parameter as a command must precede a `let` that would otherwise commit it to `p`. A later clash with that guess cites the binding and the way out: move the constraining use above it, or bind `$f` rather than running it.
 - **Nothing else coerces.** Arguments and handler arms unify with their demands; the arms of `if`, `case`, `try` and `?` meet one join. A tail command is never captured.
-- Neither capture, decode nor suspension has surface syntax, so a session cannot redefine them ([[decisions/260811_a-coercion-is-syntax|a-coercion-is-syntax]]).
+- Neither capture, decode nor suspension has surface syntax, so a session cannot redefine them. Lowering one to a named command would let a handler or binding change what the checker had typed, and reserving names would only forbid the environment from doing so.
 - The rule is one syntactic coercion site, at a binding, not an omnidirectional elaboration ([[related/omnidirectional-type-inference|omnidirectional-type-inference]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
 ## Capture is exactly the bytes written

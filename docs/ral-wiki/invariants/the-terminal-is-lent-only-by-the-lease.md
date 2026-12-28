@@ -26,4 +26,4 @@ The authority to lend the terminal is a value the session holds, not a predicate
 
 ## See also
 
-[[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]], [[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]], [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]].
+[[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]], [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]].

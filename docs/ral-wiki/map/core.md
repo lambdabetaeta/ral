@@ -6,7 +6,7 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 
 # Map: core (ral-core)
 
-**`core/` is the `ral-core` crate, the language engine that `ral` and [[map/exarch|exarch]] embed; this hub names its crate-root interfaces and links one map page per subsystem.** Its top-level modules partition into ten ordered `STRATA` strictly below the runtime knot, and `process` names no `authority` path ([[invariants/core-is-layered|core-is-layered]]); core names no host builtin, `$EXARCH_` variable, or host failure taxonomy ([[invariants/core-names-no-host|core-names-no-host]]). An item is `pub` only where an outside crate names it, and tests reach internals through the feature-gated `core::test_access` ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
+**`core/` is the `ral-core` crate, the language engine that `ral` and [[map/exarch|exarch]] embed; this hub names its crate-root interfaces and links one map page per subsystem.** Its top-level modules partition into ten ordered `STRATA` strictly below the runtime knot, and `process` names no `authority` path ([[invariants/core-is-layered|core-is-layered]]); core names no host builtin, `$EXARCH_` variable, or host failure taxonomy ([[invariants/core-names-no-host|core-names-no-host]]). An item is `pub` only where an outside crate names it, and tests reach internals through the feature-gated `core::test_access`.
 
 ## Strata (bottom to top)
 

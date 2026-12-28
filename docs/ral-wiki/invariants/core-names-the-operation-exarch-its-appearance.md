@@ -16,4 +16,4 @@
 
 ## See also
 
-[[design/transcript-graphic|transcript-graphic]], [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[map/exarch/cards|cards]], [[decisions/261022_typed-sites|typed-sites]].
+[[design/transcript-graphic|transcript-graphic]], [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[map/exarch/cards|cards]].

@@ -2,7 +2,7 @@
 
 **`ral_core` names no async runtime and no host arms a process lifetime: a host times a run only through the wall in its request and owns its own concurrency.**
 
-A run is one blocking call ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). Core sends first-order data to the host through a synchronous `EventSink`; whether a host prints, queues or crosses a channel is its own decision. The wall is a field of the `Run`: core arms the deadline on the run's foreground scope from it, before compiling.
+A run is one blocking call of `Shell::run`, the only host-facing entry for a program. Core sends first-order data to the host through a synchronous `EventSink`; whether a host prints, queues or crosses a channel is its own decision. The wall is a field of the `Run`: core arms the deadline on the run's foreground scope from it, before compiling.
 
 ## Why
 

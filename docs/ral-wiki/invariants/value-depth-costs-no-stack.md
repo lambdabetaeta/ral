@@ -15,4 +15,4 @@ A lazy stream is a chain of closures, each capturing an environment holding the 
 
 ## See also
 
-[[design/engine-protocol|engine protocol]], [[decisions/261216_runtime-values-are-evaluated-data|runtime values are evaluated data]]
+[[design/engine-protocol|engine protocol]]
