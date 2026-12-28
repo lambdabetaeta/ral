@@ -97,7 +97,9 @@
 
 ; ── Bypass ───────────────────────────────────────────────────────────────────
 
+; After `^` every plain word names a program.
 (bypass "^" @operator)
+(bypass [(identifier) (word) (boolean) (integer) (float)] @function.call)
 
 ; ── Patterns ─────────────────────────────────────────────────────────────────
 

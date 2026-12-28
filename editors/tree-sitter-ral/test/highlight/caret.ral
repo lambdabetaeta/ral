@@ -1,0 +1,12 @@
+^ls -l
+# <- operator
+#^ function.call
+
+^true
+#^ function.call
+
+^7
+#^ function.call
+
+^$t x
+#^ !function.call
