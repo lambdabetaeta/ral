@@ -1,0 +1,4 @@
+# codes: E0009
+# at: 4:1
+# contains: `^` before a text runs the program it names
+'./x' > out

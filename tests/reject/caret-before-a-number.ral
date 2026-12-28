@@ -1,0 +1,4 @@
+# codes: T0010
+# at: 4:2
+# contains: a function is applied without it, `$f …`
+^$[7]

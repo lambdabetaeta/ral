@@ -1,0 +1,5 @@
+# codes: T0072
+# at: 5:1
+# contains: `^$tool` runs the program it names, `^tool` the command `tool`
+let tool = 'rg'
+tool a

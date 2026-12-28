@@ -28,7 +28,7 @@ impl ParseError {
             ParseErrorKind::Lex(kind) => {
                 lex_report(src, kind, self.span).unwrap_or_else(|| plain(None, None))
             }
-            ParseErrorKind::Touching(atoms) => self.touching(src, atoms),
+            ParseErrorKind::Touching { atoms, program } => self.touching(src, atoms, *program),
             ParseErrorKind::EntryRuns {
                 entry,
                 head,
@@ -39,16 +39,17 @@ impl ParseError {
     }
 
     /// Touching atoms, and their spelling as one string where there is one.
-    fn touching(&self, src: &Source, atoms: &[Span]) -> Report {
+    fn touching(&self, src: &Source, atoms: &[Span], program: bool) -> Report {
         let text = |atom: &Span| &src.as_str()[atom.range()];
         let apart = "put a space between them for separate words";
+        let caret = if program { "^" } else { "" };
         Report {
             code: "P0002",
             message: self.message.clone(),
             at: Some(label(self.span, "this word starts with no space before it")),
             also: Some(label(atoms.first().copied(), "this word ends here")),
             hint: Some(match one_word(atoms.iter().map(text)) {
-                Some(one) => format!("{apart}, or write one: {one}"),
+                Some(one) => format!("{apart}, or write one: {caret}{one}"),
                 None => apart.into(),
             }),
         }

@@ -51,7 +51,11 @@ pub(crate) enum ParseErrorKind {
     },
     Lex(LexErrorKind),
     /// A unit and the atoms that touch on from it.
-    Touching(Vec<Span>),
+    Touching {
+        atoms: Vec<Span>,
+        /// The run names a program to run, so the one word offered takes `^`.
+        program: bool,
+    },
     /// An entry whose value is followed by more: the would-be command up to
     /// the next `,` or `]`, and the value it opens with.
     EntryRuns {
@@ -1558,7 +1562,10 @@ impl<'s, 't> Parser<'s, 't> {
                 atoms.push(self.capture_span(Self::parse_arg_unchecked)?.0);
             }
             Ok(ParseError {
-                kind: ParseErrorKind::Touching(atoms),
+                kind: ParseErrorKind::Touching {
+                    atoms,
+                    program: false,
+                },
                 ..ParseError::new(
                     Some(second),
                     "words touch: whitespace separates words, and nothing joins them",
@@ -1662,14 +1669,20 @@ impl<'s, 't> Parser<'s, 't> {
         if self.eat(&Token::Caret) {
             let caret = self.prev_byte_span();
             self.attached("`^` attaches to the program it runs: write `^ls`")?;
+            if self.peek() == &Token::Spread {
+                return Err(self
+                    .error("`^` takes one word, the program")
+                    .with_hint("`let [program, ...args] = $cmd; ^$program ...$args`"));
+            }
             // After `^` a plain word is text, `true` and `7` included.
-            let (span, atom) = self.capture_span(|p| match *p.peek() {
-                Token::Word(Word::Plain(word)) if !p.glued_atom(1) => {
-                    p.advance();
-                    Ok(Ast::Word(Word::Plain(word)))
+            let (span, atom) = match *self.peek() {
+                Token::Word(Word::Plain(word)) if !self.glued_atom(1) => {
+                    let span = self.span();
+                    self.advance();
+                    (span, Ast::Word(Word::Plain(word)))
                 }
-                _ => p.parse_atom(),
-            })?;
+                _ => self.head_atom(true)?,
+            };
             let typed = if matches!(atom, Ast::Word(_)) {
                 span
             } else {
@@ -1685,7 +1698,7 @@ impl<'s, 't> Parser<'s, 't> {
             return Err(error);
         }
         // `true`, a word shaped like a number and a lone `~` are values too.
-        let (span, atom) = self.capture_span(Self::parse_atom)?;
+        let (span, atom) = self.head_atom(false)?;
         Ok(match atom {
             Ast::Word(Word::Path(_)) => self.program(span, span, atom),
             Ast::Word(Word::Abbrev(ref path)) if path.suffix.is_some() => {
@@ -1694,6 +1707,20 @@ impl<'s, 't> Parser<'s, 't> {
             Ast::Word(Word::Plain(s)) if numeral::shape(s).is_none() => Head::Bare(s),
             other => Head::Value(Box::new(other)),
         })
+    }
+
+    /// A head's atom. A run touching there names a program if `^` was typed or
+    /// an operand follows.
+    fn head_atom(&mut self, caret: bool) -> Result<(Span, Ast<'s>), ParseError> {
+        let start = self.span().start;
+        let mut parsed = self.capture_span(Self::parse_atom);
+        if let Err(error) = &mut parsed
+            && let ParseErrorKind::Touching { atoms, program } = &mut error.kind
+            && atoms[0].start == start
+        {
+            *program = caret || !self.at_cmd_end();
+        }
+        parsed
     }
 
     /// The head running the program `atom` names, typed as `typed`.

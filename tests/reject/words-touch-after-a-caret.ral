@@ -1,0 +1,4 @@
+# codes: P0002
+# at: 4:4
+# contains: or write one: ^"ls$x"
+^ls$x

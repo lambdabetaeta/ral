@@ -1,0 +1,4 @@
+# codes: T0011
+# at: 4:1
+# contains: to run the program it names, put `^` before it
+'./my tools/x' a

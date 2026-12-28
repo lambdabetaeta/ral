@@ -1,0 +1,5 @@
+# codes: T0010
+# at: 5:2
+# contains: a function is applied without it, `$f …`
+let f = { |x| return $x }
+^$f

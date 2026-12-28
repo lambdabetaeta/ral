@@ -43,6 +43,8 @@ pub enum Idle {
     Empty,
     /// Fed by a `|`.
     Piped,
+    /// A written text, which may name a program.
+    Text,
     Data,
 }
 
@@ -57,6 +59,7 @@ impl Idle {
             Ast::Unit | Ast::Return(None) if to_file => Self::Empty,
             Ast::Literal(text) if to_file && text.is_empty() => Self::Empty,
             _ if piped => Self::Piped,
+            Ast::Literal(_) | Ast::Interpolation(_) => Self::Text,
             _ => Self::Data,
         }
     }
@@ -167,6 +170,7 @@ impl ElaborateErrorKind {
                     "to drop what is piped in and return a value, write \
                      `cmd > /dev/null; return 5`"
                 }
+                Idle::Text => "`^` before a text runs the program it names; `echo` writes it",
                 Idle::Data => "`echo`, or an encoder such as `to-json`, writes it",
             }
             .into(),

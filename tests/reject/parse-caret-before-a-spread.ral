@@ -1,0 +1,5 @@
+# codes: P0001
+# at: 5:2
+# contains: let [program, ...args] = $cmd; ^$program ...$args
+let cmd = ['ls']
+^...$cmd

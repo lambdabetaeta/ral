@@ -514,7 +514,9 @@ mod tests {
         refuses(grant, &[(src, "T0079", "`allow` is a table", at)]);
         let error = &check(grant, core_schemes(), src).unwrap_err()[0];
         assert_eq!(error.kind.render_label(), "a computed value hides its keys");
-        assert!(!error.to_string().contains('%'), "{error}");
+        let hoisted = crate::ir::synthetic("var", 0);
+        let stem = hoisted.trim_end_matches('0');
+        assert!(!error.to_string().contains(stem), "{error}");
     }
 
     /// A total table's file ends in any value of its type, checked in every

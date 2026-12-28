@@ -1019,6 +1019,13 @@ fn unit_note(call: &UnitCall) -> String {
 
 /// Guidance by error kind or the [`Reason`] for the failed constraint.
 fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
+    // Before the kind hints: a number after `^` is no text to quote.
+    if matches!(reason, Some(Reason::ProgramName)) {
+        return Some(
+            "`^` runs the program that a text names; a function is applied without it, `$f …`"
+                .into(),
+        );
+    }
     if let TypeErrorKind::KindMismatch {
         found,
         kind: required,
@@ -1093,6 +1100,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::TypeTooDeep => Some(
             "reduce the type's nesting; composing functions that repeatedly wrap their input can exceed the supported depth".into(),
         ),
+        TypeErrorKind::CommandNotFunction { ty } if *head(ty) == ValShape::String => {
+            Some("this is text; to run the program it names, put `^` before it".into())
+        }
         TypeErrorKind::CommandNotFunction { .. } => Some(
             "a command head must be a function or a thunk; \
              a value here is data, not something you can invoke: pass it \
@@ -1142,6 +1152,12 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             Some(prefix) if !parenthesised => hyphen_boundary_hint(prefix),
             _ => unbound_variable_hint(name, suggestions, *parenthesised),
         }),
+        TypeErrorKind::HeadBoundToValue { name, ty } if *head(ty) == ValShape::String => {
+            Some(format!(
+                "`${name}` is the value; `^${name}` runs the program it names, \
+                 `^{name}` the command `{name}`"
+            ))
+        }
         TypeErrorKind::HeadBoundToValue { name, .. } => Some(format!(
             "`${name}` is the value; if you meant a command named `{name}`, `^{name}` runs it"
         )),
@@ -1323,10 +1339,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              block value (something built with `{ ... }`), not data"
                 .to_string(),
         ),
-        Reason::ProgramName => Some(
-            "`^` runs the program that a text names; a function is applied without it, `$f …`"
-                .to_string(),
-        ),
         Reason::IfCond => Some(
             "the condition of an `if` must be a Bool: either `true`/`false` \
              or an expression that produces one (e.g. `$[$x == 1]`)"
@@ -1439,6 +1451,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         | Reason::Operands(_)
         // A clash of the kind these words, `ArgumentCount`, has its own help.
         | Reason::Call
+        | Reason::ProgramName
         | Reason::RedirectShape(_) => None,
     }
 }

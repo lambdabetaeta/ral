@@ -270,7 +270,7 @@ fn what_follows_a_caret_is_any_atom() {
         assert_eq!(*written, typed, "{src:?}");
         assert_eq!(text(src, atom.span), src.trim_start_matches('^'), "{src:?}");
     }
-    refuses(&[("^...$x", "expected a value"), ("^ 'x'", "`^` attaches")]);
+    refuses(&[("^...$x", "takes one word"), ("^ 'x'", "`^` attaches")]);
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn a_missing_part_names_what_stands_there() {
 fn touching(src: &str) -> (Span, Span, Span) {
     match parse(src).expect_err(src) {
         ParseError {
-            kind: ParseErrorKind::Touching(atoms),
+            kind: ParseErrorKind::Touching { atoms, .. },
             ..
         } => (atoms[0], atoms[1], atoms[0].join(atoms[atoms.len() - 1])),
         err => panic!("{src:?} must be refused as touching, got: {}", err.message),

@@ -513,7 +513,7 @@ fn a_spread_into_a_value_is_refused_at_its_text() {
 /// computation to act on.
 #[test]
 fn a_redirect_or_a_pipe_on_a_value_is_refused() {
-    use Idle::{Block, Data, Empty, Forced, Piped, Variable};
+    use Idle::{Block, Data, Empty, Forced, Piped, Text, Variable};
     for (src, at, meant, accepted) in [
         ("{ echo a } > k", "{ echo a } > k", Block, "!{ echo a } > k"),
         (
@@ -559,7 +559,8 @@ fn a_redirect_or_a_pipe_on_a_value_is_refused() {
         ("'' >~ f", "'' >~ f", Empty, "echo '' >~ f"),
         ("5 << 'x'", "5 << 'x'", Data, "echo 5 << 'x'"),
         ("~ > f", "~ > f", Data, "echo ~ > f"),
-        ("'3' | cat", "'3'", Data, "echo '3' | cat"),
+        ("'3' | cat", "'3'", Text, "echo '3' | cat"),
+        ("'./x' > out", "'./x' > out", Text, "^'./x' > out"),
         (
             "yes | return ()",
             "return ()",

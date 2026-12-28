@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 6:1
 # contains: cannot be used as a command head
-# contains: function or a thunk
+# contains: to run the program it names, put `^` before it
 # absent: argument type
 'foo' bar baz
