@@ -4655,23 +4655,25 @@ There are two enforcers. ral's own check judges what ral does itself, redirects,
 
 `editor` and `shell` govern ral's own verbs; a program's own `chdir` and its own forks are not theirs. ral builds for Linux, macOS and Windows only.
 
-The guest row for files needs a word. A projected guest command and its descendants may *execute* only what both `run` and the read region admit. Nothing else holds what a grant says of files against a program: the guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
+In a guest, a grant's files hold against a program only through execution: a projected command and its descendants may *execute* only what both `run` and the read region admit. Nothing else holds what a grant says of files against a program. The guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
 
 A withheld GPU in a guest is enforced by nobody: the jail adds nothing for it, and the machine ral builds has no GPU device. On Windows an AppContainer reaches the GPU through Direct3D and has no capability to withhold, so the launch goes on with the GPU in reach, and the grant exarch shows its agent says so.
 
 ### 28.1 When the sandbox is built
 
-At each launch ral folds the grant stack into what the operating system is asked to hold: its files, `net`, `gpu` and, where the backend can, `run`. A grant that restricts only `run` is enough to build it where the backend can hold `run`, so on Linux and macOS a grant that narrows only which programs run is still held by the kernel. A guest jails every command, restricted or not.
+At each launch ral folds the grant stack into what the operating system is asked to hold: its files, `net`, `gpu` and, where the backend can, `run`. A grant that restricts only `run` is enough to build the sandbox where the backend can hold `run`, so on Linux and macOS a grant that narrows only which programs run is still held by the kernel. A guest jails every command, restricted or not.
 
-A stack *restricts* when some layer denotes less than everything: programs other than every program less nothing, files other than all written with no denial, a withheld network or GPU, or a verb withheld. A layer that restricts nothing (`[]`, a policy that denotes everything, or full `editor` and `shell` lists) changes no protection, and no judgment but what a nested grant reads by the programs it names (§12.3). While a restriction is active, the loader variables `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` and `DYLD_*` are removed from child environments. A grant filters nothing else. Confined Unix children also get resource limits; Windows confines a process tree with a Job Object.
+A stack *restricts* when some layer denotes less than everything: programs other than every program less nothing, files other than all written with no denial, a withheld network or GPU, or a verb withheld. A layer that restricts nothing (`[]`, a policy that denotes everything, or full `editor` and `shell` lists) changes no protection, and no judgment but what a nested grant reads by the programs it names (§12.3).
+
+While a restriction is active, the loader variables `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` and `DYLD_*` are removed from child environments. A grant filters nothing else. Confined Unix children also get resource limits; Windows confines a process tree with a Job Object.
 
 ### 28.2 What both enforcers hold
 
-The sandbox holds a denial where a denied object was named and, on Linux and macOS, where it is at the launch (§12.2); on Windows ral keeps no hold on the object, and carving compares identities besides (§32.2). An exclusion beats every allowance there too: no backend makes an exception for a carrier, the dynamic linker or ral's own binary.
+The sandbox holds a denial where the denied object was named and, on Linux and macOS, where it is at the launch (§12.2). On Windows ral keeps no hold on the object, and carving compares identities besides (§32.2). In the sandbox too an exclusion beats every allowance: no backend makes an exception for a carrier, the dynamic linker or ral's own binary.
 
 The pins of a `deny` (§12.4) differ by system: on Linux and macOS the entries of a pinned directory stay writable; on Windows it is carved (§32.2). On Linux a pinned directory that has become a symbolic link since the grant was read refuses the launch, naming it.
 
-No grant admits a write onto a binary that the sandbox pinned at startup, every bubblewrap on Linux (§29.1) and ral's own executable on Unix, judged by inode, so a hard link or a rename since startup names it too. The refusal names the binary and is not a grant denial. Replacing such a file by rename is permitted, and the session keeps running the copy it pinned.
+No grant admits a write onto a binary that the sandbox pinned at startup: every bubblewrap on Linux (§29.1) and ral's own executable on Unix. The binary is judged by inode, so a hard link or a rename made since startup names it too. The refusal names the binary and is not a grant denial. Replacing such a file by rename is permitted, and the session keeps running the copy it pinned.
 
 A `deny: [write: …]` takes writing and leaves reading and running:
 
@@ -4685,9 +4687,9 @@ A `deny: [write: …]` takes writing and leaves reading and running:
 
 ### 28.3 What an allowance cannot take back
 
-An allowance never withdraws write authority: ral does not freeze a directory that `run` admits against a broader written place that covers it. So a broad `write` over such a folder lets a child write programs there, which the user may later run from their own `PATH`, outside any sandbox: exarch's `edit-only` launched from the home directory can write `~/.local/bin`.
+An allowance never withdraws write authority: ral does not freeze a directory that `run` admits against a broader written place that covers it. So a broad `write` over such a folder lets a child write programs there, which the user may later run from their own `PATH`, outside any sandbox. For example, exarch's `edit-only` launched from the home directory can write `~/.local/bin`.
 
-The *deputy findings* name every folder a grant leaves both writable and runnable, each writable island under a runnable folder, and none that is wholly excluded on either side. They are recorded only into an open `audit` trail (§13.3), by pushing the profile as a session layer under one, for example `ral --audit --capabilities p.ral -c 'return ()'`, where `p.ral` is ``return [allow: [write: [`cwd .], run: [`dir `cwd .]]]``.
+The *deputy findings* name every folder a grant leaves both writable and runnable, and each writable island under a runnable folder; they name none that is wholly excluded on either side. They are recorded only into an open `audit` trail (§13.3), by pushing the profile as a session layer under one, for example `ral --audit --capabilities p.ral -c 'return ()'`, where `p.ral` is ``return [allow: [write: [`cwd .], run: [`dir `cwd .]]]``.
 
 ## 29. Linux
 
@@ -4695,9 +4697,9 @@ This section holds what Linux does, and what every Unix does with processes, ter
 
 ### 29.1 The envelope
 
-ral confines a program with bubblewrap to restrict files or to withhold the network or the GPU, and on x86-64 and aarch64 with a seccomp filter on every confined child. A program's executable paths are held by a Landlock domain that the child enters inside the envelope, since bubblewrap has no path-based filter.
+ral confines a program with bubblewrap to restrict files or to withhold the network or the GPU; the bubblewrap sandbox of a command is its *envelope*. On x86-64 and aarch64 every confined child also gets a seccomp filter. A program's executable paths are held by a Landlock domain that the child enters inside the envelope, since bubblewrap has no path-based filter.
 
-At startup ral pins every `bwrap` on the `PATH` it was given, ranking first those neither found in nor reached through its working directory. A launch runs the first that its grant's programs cannot write: neither the file, nor any directory or link on the way to it, lies under a written place. A grant that writes the whole filesystem runs the first. If every one is passed over, the launch is refused and names them.
+At startup ral pins every `bwrap` on the `PATH` it was given, ranking first those neither found in nor reached through its working directory. A launch runs the first that its grant's programs cannot write, meaning that neither the file, nor any directory or link on the way to it, lies under a written place. A grant that writes the whole filesystem runs the first. If every one is passed over, the launch is refused and names them.
 
 | Needs | Or |
 |---|---|
@@ -4706,33 +4708,71 @@ At startup ral pins every `bwrap` on the `PATH` it was given, ranking first thos
 | Linux 6.9, for a command ral keeps (all but `detach`) | it is refused: ral signals its process group only through a pidfd, never by number |
 | Landlock (5.13), for a grant that limits which programs run | such a grant is refused |
 
-The seccomp filter kills, with `SIGSYS`, `ptrace` and the calls that act on another process, `perf_event_open`, `bpf`, module loading, `kexec`, `reboot`, swap, the keyrings, `userfaultfd`, `open_by_handle_at` and the mount family. It refuses with an errno user-namespace creation, `setns`, `clone3`, `ioctl(TIOCSTI)` and `ioctl(TIOCLINUX)`, so there is no mounting and no container inside a grant; `socket` outside Unix, IPv4, IPv6 and routing netlink; `socketpair` outside Unix; and all three io_uring calls, since io_uring can create and connect sockets through no call the filter sees. It applies whatever `net` says. Routing netlink stays, for interface discovery.
+The seccomp filter applies whatever `net` says.
 
-ral opens every path the envelope shows itself, never through a symbolic link, and has bubblewrap mount that open file rather than a name. A path replaced by a link after the grant was read therefore shows nothing the grant did not name; one whose components became a link refuses the launch, as does a mount point turned into a link after the open.
+- It kills, with `SIGSYS`: `ptrace` and the calls that act on another process, `perf_event_open`, `bpf`, module loading, `kexec`, `reboot`, swap, the keyrings, `userfaultfd`, `open_by_handle_at` and the mount family.
+- It refuses with an errno: user-namespace creation, `setns`, `clone3`, `ioctl(TIOCSTI)` and `ioctl(TIOCLINUX)`, so there is no mounting and no container inside a grant; `socket` outside Unix, IPv4, IPv6 and routing netlink; `socketpair` outside Unix; and all three io_uring calls, since io_uring can create and connect sockets through no call the filter sees.
+
+Routing netlink stays, for interface discovery.
+
+ral opens every path the envelope shows itself, never through a symbolic link, and has bubblewrap mount that open file rather than a name. A path replaced by a link after the grant was read therefore shows nothing the grant did not name. A path whose components became a link refuses the launch, as does a mount point turned into a link after the open.
 
 A confined command whose working directory lies at or beneath a directory the grant denies reading is refused.
 
 ### 29.2 What the child sees
 
-The read floor (§12.4) is `/bin`, `/usr`, `/lib`, `/lib64`; under `/etc` only what dynamic linking, name resolution, user lookup, certificates and toolchain resolution need; the system-wide package prefixes of `` `homebrew ``, `` `macports ``, `` `nix `` and `` `pkgsrc `` that exist; and of `/sys` only `/sys/devices/system/cpu` and `/sys/kernel/mm/transparent_hugepage`. It is read-only. The rest of `/sys` describes the host (`class/net` lists the host's interfaces whatever `net` says), and a grant that wants it lists `/sys` under `read`. A directory `run` admits is readable inside. No Linux resolver socket is admitted: name resolution falls back to DNS over IP.
+The read floor (§12.4) is read-only and consists of:
 
-Where files are restricted the child has a private `/tmp` and its own `/dev`, and no host terminal is reachable by name. Where bubblewrap cannot create a fresh devpts (a container whose mount policy refuses it, as SELinux's `container_t` does), the envelope has no devpts at all: the child keeps the terminals it inherits and allocates none, so `tmux`, `script` and `ssh -t` fail there. Running the container `--privileged` lifts it.
+- `/bin`, `/usr`, `/lib`, `/lib64`;
+- under `/etc` only what dynamic linking, name resolution, user lookup, certificates and toolchain resolution need;
+- the system-wide package prefixes of `` `homebrew ``, `` `macports ``, `` `nix `` and `` `pkgsrc `` that exist;
+- of `/sys` only `/sys/devices/system/cpu` and `/sys/kernel/mm/transparent_hugepage`.
 
-Every confined child has its own ipc and uts namespaces and, where the host can mount a fresh procfs, its own pid namespace with its own `/proc`, whatever the grants say of files: it sees and can signal no host process. Where the kernel can, it has a cgroup namespace, so `/sys/fs/cgroup` is ral's cgroup and a runtime reads its real limits; where it cannot, the child sees the host's tree. A container runtime that masks `/proc` prevents the pid namespace; the launch still runs. Each other isolation the host cannot build is likewise absent while the launch runs.
+The rest of `/sys` describes the host (`class/net` lists the host's interfaces whatever `net` says), and a grant that wants it lists `/sys` under `read`. A directory `run` admits is readable inside. No Linux resolver socket is admitted: name resolution falls back to DNS over IP.
+
+Where files are restricted the child has a private `/tmp` and its own `/dev`, and no host terminal is reachable by name. Where bubblewrap cannot create a fresh devpts (a container whose mount policy refuses it, as SELinux's `container_t` does), the envelope has no devpts at all. The child then keeps the terminals it inherits and allocates none, so `tmux`, `script` and `ssh -t` fail there. Running the container `--privileged` lifts it.
+
+Every confined child is isolated as follows, whatever the grants say of files:
+
+- its own ipc and uts namespaces;
+- where the host can mount a fresh procfs, its own pid namespace with its own `/proc`, so it sees and can signal no host process. A container runtime that masks `/proc` prevents the pid namespace;
+- where the kernel can, a cgroup namespace, so `/sys/fs/cgroup` is ral's cgroup and a runtime reads its real limits; where it cannot, the child sees the host's tree.
+
+Each other isolation the host cannot build is likewise absent, and the launch still runs.
 
 When a confined command that ral waits for ends, what it left running is killed. Without the pid namespace this reaches only the command's own process group: a process that moved to another group lives on, without a terminal (§29.4).
 
-With the network withheld the child has its own network namespace. With the GPU withheld the device nodes (DRM render nodes, never the `card` nodes; NVIDIA's; AMD's `kfd`; WSL's `dxg`) and the sysfs a driver finds the render nodes by are hidden, over an unrestricted filesystem by masking them. A grant that reads `/sys` is shown that sysfs, and still no node.
+With the network withheld the child has its own network namespace.
 
-A denied file is held as it stands at the launch. One put in its place by rename, which is how many programs save, is neither masked nor read-only to a command that already runs, on Linux alone; the next launch holds it, and ral's own check does throughout. A denied folder holds whatever is put into it, so deny the folder of a file that is replaced.
+With the GPU withheld, the device nodes (DRM render nodes, never the `card` nodes; NVIDIA's; AMD's `kfd`; WSL's `dxg`) and the sysfs a driver finds the render nodes by are hidden, over an unrestricted filesystem by masking them. A grant that reads `/sys` is shown that sysfs, and still no node.
 
-A denial naming a path that does not exist gets no mask or read-only bind, since making a mount point would touch the host. Even under a read-only grant the host can create the name during a launch, and that launch reads it; the next masks it. Under a writable grant the child can create the name, use it, and leave it on disk. Each launch whose rendering finds the name absent keeps that gap for its lifetime, its processes included, so overlapping launches can share it. The risk includes leaked secrets that the host creates and planted files. ral's own check refuses what is denied throughout, before and after the name appears; a `deny: [write: …]` leaves reading. A symbolic link created there is not the denied object; what it reaches is judged on its own.
+**What a denial holds.** A denied file is held as it stands at the launch. A file put in its place by rename, which is how many programs save, is neither masked nor read-only to a command that already runs, on Linux alone; the next launch holds it, and ral's own check does throughout. A denied folder holds whatever is put into it, so deny the folder of a file that is replaced.
+
+**A denial of a path that does not exist** gets no mask or read-only bind, since making a mount point would touch the host. So there is a gap:
+
+- even under a read-only grant, the host can create the name during a launch, and that launch reads it; the next masks it;
+- under a writable grant, the child can create the name, use it, and leave it on disk.
+
+Each launch whose rendering finds the name absent keeps that gap for its lifetime, its processes included, so overlapping launches can share it.
+
+The risk includes leaked secrets that the host creates and planted files. ral's own check refuses what is denied throughout, before and after the name appears; a `deny: [write: …]` leaves reading. A symbolic link created at the name is not the denied object; what it reaches is judged on its own.
 
 ### 29.3 Executables
 
-Landlock gates the path passed to `execve`, so a `run` restriction holds programs a child launches itself, as on macOS. On Linux 6.12 and later (Landlock ABI 6) the child can also signal no process outside the envelope, even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it. From Linux 7.1 (ABI 9) §12.4 decides which pathname sockets bound outside the envelope it can connect to. Landlock can admit but not subtract, so in each folder on the way down to a denied place ral admits, one by one, the entries that stand there at launch. A socket that another program makes in such a folder later waits for the next launch; what the command itself makes there it cannot rename into an admitted folder beside it (`EXDEV`, on which `mv` copies), since it would gain a right on the way; and a folder there that cannot be listed admits nothing. Below ABI 9 every pathname socket the envelope shows stays reachable, even with the network withheld; a `deny: [read: …]` hides those beneath it, and a `deny: [write: …]` does not.
+Landlock gates the path passed to `execve`, so a `run` restriction holds programs a child launches itself, as on macOS. Newer kernels hold more:
 
-Landlock can only allow. The limits follow from that:
+- On Linux 6.12 and later (Landlock ABI 6) the child can signal no process outside the envelope, even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it.
+- From Linux 7.1 (ABI 9) §12.4 decides which pathname sockets bound outside the envelope it can connect to.
+
+Landlock can admit but not subtract. So in each folder on the way down to a denied place ral admits, one by one, the entries that stand there at launch. In such a folder:
+
+- a socket that another program makes later waits for the next launch;
+- what the command itself makes there it cannot rename into an admitted folder beside it (`EXDEV`, on which `mv` copies), since it would gain a right on the way;
+- a folder that cannot be listed admits nothing.
+
+Below ABI 9 every pathname socket the envelope shows stays reachable, even with the network withheld; a `deny: [read: …]` hides those beneath it, and a `deny: [write: …]` does not.
+
+Because Landlock can only allow, the limits are these:
 
 - A directory in which an excluded path lies, or through which one leads, is listed: it admits its entries as they stand at launch, so a program added later is refused until the next launch. An entry, or a file admitted by name, that is an excluded object is refused under whatever name.
 - Any other directory is admitted whole, but only if a complete read of its subtree found no vetoed file. A library folder that `` `system `` alone admits is not read (§12): it is admitted whole, or listed where a folder inside it is admitted by its own name. A vetoed name added later to such a directory runs until the next launch.
@@ -4746,27 +4786,81 @@ Neither ral's check nor the kernel reads a command's arguments: an admitted dyna
 
 ### 29.4 Processes, the terminal and signals
 
-On every Unix the programs of one pipeline share a process group that ral is not in. **A command or pipeline that ral runs in the foreground is lent the terminal for as long as it runs, wherever its output goes**, at a prompt and in a script alike. So `cat > notes` takes what is typed, `sudo make > log` can ask for a password, and `let x = !{fzf}` can draw. A command confined by a grant is lent another in its place (below). ral restores the terminal's modes afterwards. What a worker runs is lent nothing. What the rc or an event hook runs shares ral's own hold of the terminal, so the modes that `stty` sets in the rc last.
+**Who is lent the terminal.** On every Unix the programs of one pipeline share a process group that ral is not in. **A command or pipeline that ral runs in the foreground is lent the terminal for as long as it runs, wherever its output goes**, at a prompt and in a script alike. So `cat > notes` takes what is typed, `sudo make > log` can ask for a password, and `let x = !{fzf}` can draw. ral restores the terminal's modes afterwards. These differ:
 
-A stage written in ral runs on a thread of ral's own process, so it cannot read the terminal while the pipeline's process group owns it: that would raise `SIGTTIN` against the whole shell. When the group holds the terminal, a stage with no upstream pipe gets the terminal as standard input, so that a program started inside the stage reads it as a member of the group; a builtin that reads never reads a terminal (§9.2). Where the group does not hold it, the stage reads end of file. An external stage that reads the terminal (`cat | grep x`) is in the group and is unaffected.
+- A command confined by a grant is lent another terminal in its place (below).
+- What a worker runs is lent nothing.
+- What the rc or an event hook runs shares ral's own hold of the terminal, so the modes that `stty` sets in the rc last.
 
-**A command confined by a grant never holds your terminal, on any Unix.** Where it would be lent it, it has a private one instead, whose bytes ral carries: alone in the foreground, or as the last stage of a pipeline that is confined as a whole. So `grant […] { git log | less }` and, under `--capabilities`, `ls | fzf` work, and what such a command leaves running can read nothing you type later. The private terminal has your terminal's modes and size, and is the command's in full: Ctrl-C and resizes reach it, `/dev/tty` names it, a shell in it has job control. ral opens one only if a standard stream of the command would have been your terminal; with all three redirected the command can ask for nothing. What is typed while the command runs is the command's. ral never runs what it left unread: of a line typed ahead and not read, or read in part, ral refuses the next line entered, once, says why, and does not keep it in the history, since what follows `cd build` must not run in the old folder. A bare Return does not count, and a Ctrl-C at the prompt does not lift the refusal. The start of a line not yet ended when the command ends stands at ral's next prompt, to be ended or edited there. If the command had echo off, if the start holds an erased or a control character, if the command read a part of it, or at a prompt without the line editor, that too refuses the next line entered, lest the end of a line run alone. It still can after a program in raw mode that reads more than it uses or discards its input as it ends, and where the start held `Ctrl-V` Return or `Ctrl-D`, which ral takes for a line's end. A parent shell can be told nothing. Under `ral script.ral` what the script's last command left unread is lost, a whole line or the start of one, and the shell runs what follows it, as does an unconfined program that reads the terminal next. On macOS a process of ral's waits beside a command that has a private terminal, inside the same sandbox, since the terminal goes with the process that leads its session; if that process is killed, ral kills the command too. Then, or if a key comes in the last instant, ral may take the start of a line for read.
+**Stages written in ral.** A stage written in ral runs on a thread of ral's own process, so it cannot read the terminal while the pipeline's process group owns it: that would raise `SIGTTIN` against the whole shell.
 
-Any other confined command has no terminal: an earlier stage of a pipeline, a stage of a pipeline that is not confined as a whole (`grant […] { git log } | less`, or `git log | grant […] { less }`, whose `less` then only prints), and what a worker, an event hook or the rc runs. Its input from the terminal is empty, `/dev/tty` does not open, and what it writes to the terminal goes through ral, so it may leave out its colours. ral shows what it wrote by its end, and does not wait for a process that it left running. A grant that does not restrict files leaves a program your files, the terminals' devices among them.
+- When the group holds the terminal, a stage with no upstream pipe gets the terminal as standard input, so that a program started inside the stage reads it as a member of the group.
+- Where the group does not hold it, such a stage reads end of file.
 
-ral lends only a terminal that it holds: in the background, or with no controlling terminal, it neither lends nor asks. Redirecting its standard streams to files changes nothing where it leads its process group, as a shell's job does: under `ral script.ral < data > log`, an unconfined command may still read the keyboard from `/dev/tty`. A pipe changes that, since the program at its other end is in ral's process group and a loan would put it in the background. In `p | ral script.ral` and `ral script.ral < data | p` ral lends nothing, though `ask`, which needs no loan, works. In `ral script.ral | p` it lends only to a command that writes to ral's own standard output, and to a confined command nothing, since ral would read the keys that `p` waits for. In `{ ral script.ral > log; } | p` none of ral's streams tells of `p`, and ral lends as usual. In these last two the whole job stops if `p` reads the terminal during a loan. ral looks at each command, so a batch stopped with Ctrl-Z and resumed with `bg` stops lending, and lends again after `fg`. A shell that gave the terminal to a child takes it back afterwards, and on exit hands it to the process group it started in.
+A builtin that reads never reads a terminal (§9.2). An external stage that reads the terminal (`cat | grep x`) is in the group and is unaffected.
 
-Only a key that reached a command's group can make its failure a cancellation (§7.5). While a command or pipeline holds the terminal, Ctrl-C, Ctrl-\ or a hangup reaches ral when it takes the terminal back: a command that dies of the key is stopped with that key's cause, so `try` never sees it. A pipeline hears the key itself, whatever its stages do with it. A command that catches the key and carries on, or exits, has handled it. An unconfined command holds the terminal before its program starts. A key pressed at a private terminal is the command's alone, in a pipeline too: the line stops if the command dies of it, and an earlier stage hears of the key only then. Once the last stage has ended, the key is the pipeline's. A signal from elsewhere is the command's own failure, as is any other death, such as `SIGSEGV`. Ctrl-\ on a lent terminal aborts the job, and the session lives on. A command that shares ral's process group, such as one that an event hook runs, is signalled by the terminal and by ral at once: if it dies of `SIGINT` and ral has been interrupted since it began, it is stopped as interrupted, and otherwise the signal is its own failure.
+**A command confined by a grant never holds your terminal, on any Unix.** Where it would be lent it, it has a private one instead, whose bytes ral carries. That is so for a command alone in the foreground, and for the last stage of a pipeline that is confined as a whole. So `grant […] { git log | less }` and, under `--capabilities`, `ls | fzf` work, and what such a command leaves running can read nothing you type later.
+
+The private terminal has your terminal's modes and size, and is the command's in full: Ctrl-C and resizes reach it, `/dev/tty` names it, a shell in it has job control. ral opens one only if a standard stream of the command would have been your terminal; with all three redirected the command can ask for nothing.
+
+**What was typed and not read at a private terminal.** What is typed while a command with a private terminal runs is that command's. ral never runs what it left unread.
+
+- Of a line typed ahead and not read, or read in part, ral refuses the next line entered, once, says why, and does not keep it in the history, since what follows `cd build` must not run in the old folder. A bare Return does not count, and a Ctrl-C at the prompt does not lift the refusal.
+- The start of a line not yet ended when the command ends stands at ral's next prompt, to be ended or edited there.
+- That start too refuses the next line entered, lest the end of a line run alone, if any of these holds: the command had echo off; the start holds an erased or a control character; the command read a part of it; or the prompt is without the line editor.
+- The end of a line can still run alone after a program in raw mode that reads more than it uses or discards its input as it ends, and where the start held `Ctrl-V` Return or `Ctrl-D`, which ral takes for a line's end.
+- A parent shell can be told nothing. Under `ral script.ral`, what the script's last command left unread is lost, a whole line or the start of one, and the shell runs what follows it, as does an unconfined program that reads the terminal next.
+
+On macOS a process of ral's waits beside a command that has a private terminal, inside the same sandbox, since the terminal goes with the process that leads its session. If that process is killed, ral kills the command too. Then, or if a key comes in the last instant, ral may take the start of a line for read.
+
+**Other confined commands have no terminal:** an earlier stage of a pipeline, a stage of a pipeline that is not confined as a whole (`grant […] { git log } | less`, or `git log | grant […] { less }`, whose `less` then only prints), and what a worker, an event hook or the rc runs. For such a command:
+
+- its input from the terminal is empty, and `/dev/tty` does not open;
+- what it writes to the terminal goes through ral, so it may leave out its colours;
+- ral shows what it wrote by its end, and does not wait for a process that it left running.
+
+A grant that does not restrict files leaves a program your files, the terminals' devices among them.
+
+**Which terminal ral lends.** ral lends only a terminal that it holds: in the background, or with no controlling terminal, it neither lends nor asks. Redirecting its standard streams to files changes nothing where it leads its process group, as a shell's job does: under `ral script.ral < data > log`, an unconfined command may still read the keyboard from `/dev/tty`.
+
+A pipe changes that, since the program at its other end is in ral's process group and a loan would put it in the background.
+
+- In `p | ral script.ral` and `ral script.ral < data | p` ral lends nothing, though `ask`, which needs no loan, works.
+- In `ral script.ral | p` it lends only to a command that writes to ral's own standard output, and to a confined command nothing, since ral would read the keys that `p` waits for.
+- In `{ ral script.ral > log; } | p` none of ral's streams tells of `p`, and ral lends as usual.
+
+In the last two the whole job stops if `p` reads the terminal during a loan. ral looks at each command, so a batch stopped with Ctrl-Z and resumed with `bg` stops lending, and lends again after `fg`. A shell that gave the terminal to a child takes it back afterwards, and on exit hands it to the process group it started in.
+
+**Keys and cancellation.** Only a key that reached a command's group can make its failure a cancellation (§7.5).
+
+- While a command or pipeline holds the terminal, Ctrl-C, Ctrl-\ or a hangup reaches ral when it takes the terminal back: a command that dies of the key is stopped with that key's cause, so `try` never sees it.
+- A pipeline hears the key itself, whatever its stages do with it.
+- A command that catches the key and carries on, or exits, has handled it.
+- An unconfined command holds the terminal before its program starts.
+- A key pressed at a private terminal is the command's alone, in a pipeline too: the line stops if the command dies of it, and an earlier stage hears of the key only then. Once the last stage has ended, the key is the pipeline's.
+- A signal from elsewhere is the command's own failure, as is any other death, such as `SIGSEGV`.
+- Ctrl-\ on a lent terminal aborts the job, and the session lives on.
+- A command that shares ral's process group, such as one that an event hook runs, is signalled by the terminal and by ral at once: if it dies of `SIGINT` and ral has been interrupted since it began, it is stopped as interrupted, and otherwise the signal is its own failure.
 
 A worker's programs lead their own sessions, and its pipelines a group the terminal never holds, so no key reaches them (§7.5).
 
-On Unix, Ctrl-C is a foreground interrupt (§7.5); at an idle prompt it discards the line being edited. Ctrl-\ asks for a root abort, and `SIGTERM` and `SIGHUP` for the session's end. The batch host counts repeated termination signals and, on the third, exits at once. An interactive Ctrl-C never takes that path. **A ral that is killed outright (`SIGKILL`) while a confined command runs leaves the terminal in raw mode**, which an unconfined command that sets no modes does not; `bash` and `zsh` put it right, and elsewhere `stty sane` does.
+**Signals to ral.** On Unix:
+
+- Ctrl-C is a foreground interrupt (§7.5); at an idle prompt it discards the line being edited.
+- Ctrl-\ asks for a root abort.
+- `SIGTERM` and `SIGHUP` ask for the session's end. The batch host counts repeated termination signals and, on the third, exits at once. An interactive Ctrl-C never takes that path.
+
+**A ral that is killed outright (`SIGKILL`) while a confined command runs leaves the terminal in raw mode**, which an unconfined command that sets no modes does not; `bash` and `zsh` put it right, and elsewhere `stty sane` does.
 
 ral does not suspend (§11.6): a child stopped by `SIGTSTP`, `SIGTTIN`, `SIGTTOU` or `kill -STOP` is resumed at once by whoever waits on it, so Ctrl-Z in `vim` does nothing visible.
 
-**What a teardown reaches.** When ral ends a command (§7.5, §9.2), it signals and then kills the process group that the command runs in and the programs that it started itself, one that moved to a group of its own included, with that group: so `timeout 60 make` ends as `make` does. A process that such a program sent to another group or session lives on, unless a pid namespace (§29.2) or a guest (§30.2) holds it, and ral does not wait for it. A lone command in a group of its own that dies of a Ctrl-C (above) counts as ended by ral: a server that it left running with `&` or `nohup` goes with it, while a command that catches the key, or ends by itself, leaves it alone. To keep a server, start it in a session of its own (`setsid`), or with `detach` (§11.7) where the host has it (§27.1).
+**What a teardown reaches.** When ral ends a command (§7.5, §9.2), it signals and then kills the process group that the command runs in and the programs that it started itself. That includes a program that moved to a group of its own, together with that group; so `timeout 60 make` ends as `make` does.
 
-A detached program (§11.7) keeps the filesystem, network and executable restrictions in force at its birth, for its whole life. On Linux it also keeps its envelope's namespaces, so the receipt's `pid` names the envelope and not the program, the program's own `getpid()` is local to its namespace, and later grants cannot see it; it is reached only through what it serves. `detach` itself decides only whether it may be born.
+A process that such a program sent to another group or session lives on, unless a pid namespace (§29.2) or a guest (§30.2) holds it, and ral does not wait for it.
+
+A lone command in a group of its own that dies of a Ctrl-C (above) counts as ended by ral: a server that it left running with `&` or `nohup` goes with it. A command that catches the key, or ends by itself, leaves the server alone. To keep a server, start it in a session of its own (`setsid`), or with `detach` (§11.7) where the host has it (§27.1).
+
+**Detached programs.** A detached program (§11.7) keeps the filesystem, network and executable restrictions in force at its birth, for its whole life. On Linux it also keeps its envelope's namespaces. So the receipt's `pid` names the envelope and not the program, the program's own `getpid()` is local to its namespace, and later grants cannot see it; it is reached only through what it serves. `detach` itself decides only whether it may be born.
 
 ## 30. The Linux guest
 
@@ -4774,11 +4868,30 @@ A synod guest runs ral in a virtual machine. `--guest-engine` takes the absolute
 
 ### 30.1 The jail
 
-Every command a script names runs under one shared unprivileged user and group, in a cgroup with limits of 6 GiB of memory, 1024 tasks and 400% CPU, with `NO_NEW_PRIVS`, the seccomp filter of §29.1, and its descriptors above standard error closed. Any failure to set this up refuses the launch.
+Every command a script names runs under one shared unprivileged user and group, with:
 
-The engine is the same user by its effective user id, so what ral itself opens in a guest, for a redirect or a builtin, is what a command could open. The engine keeps root as its saved user id alone, for three uses: a thread takes it back for one system call, to change a cgroup or to send a signal, since an install's processes are root's (§30.3), and a child takes it back to enter its jail. A thread that cannot give it up again ends the engine. No program inherits it. The engine's real user id is no command's, so by user id too no command can signal it.
+- a cgroup with limits of 6 GiB of memory, 1024 tasks and 400% CPU;
+- `NO_NEW_PRIVS`;
+- the seccomp filter of §29.1;
+- its descriptors above standard error closed.
 
-The jail gives each command a Landlock domain: no command can signal a process or reach an abstract Unix socket outside its own. Yama's `ptrace_scope` is 3, so no command can attach to or open another's memory, nor can the engine open any process's; other accessible `/proc` entries stay visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with the loopback up: local IP works within the command, and nothing leaves. Below ABI 9 pathname Unix sockets stay reachable through the shared filesystem and can relay for it; from ABI 9 a projected command reaches an outside one by the rule of §12.4, as §29.3 says, whichever list denies a place.
+Any failure to set this up refuses the launch.
+
+The engine is the same user by its effective user id, so what ral itself opens in a guest, for a redirect or a builtin, is what a command could open. The engine keeps root as its saved user id alone, for three uses:
+
+- to change a cgroup;
+- to send a signal, since an install's processes are root's (§30.3);
+- to enter a child's jail.
+
+A thread takes it back for one system call to do either of the first two, and a child takes it back for the third. A thread that cannot give it up again ends the engine. No program inherits it. The engine's real user id is no command's, so by user id too no command can signal it.
+
+The jail gives each command a Landlock domain: no command can signal a process or reach an abstract Unix socket outside its own. Beyond the domain:
+
+- Yama's `ptrace_scope` is 3, so no command can attach to or open another's memory, nor can the engine open any process's; other accessible `/proc` entries stay visible.
+- `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`.
+- An offline command gets its own network namespace with the loopback up: local IP works within the command, and nothing leaves.
+
+Below ABI 9 pathname Unix sockets stay reachable through the shared filesystem and can relay for an offline command. From ABI 9 a projected command reaches an outside one by the rule of §12.4, as §29.3 says, whichever list denies a place.
 
 Landlock refuses renaming and hard-linking across directories in any layer that does not grant it, so the jail grants it on `/` to keep the ordinary operations; a projected layer that handles filesystem rights grants it too, and neither can lift the other's refusal.
 
@@ -4786,15 +4899,27 @@ Every attach checks the protocol's version, which covers confinement and frames,
 
 ### 30.2 A command's processes
 
-Every process a command starts lives in a cgroup only that command may kill, its *domain*. When the command's own process ends and no cancellation is in force, an empty domain is removed, and a populated one, the command's *remnants* (a daemon it started), is adopted by the session; only an install's (§30.3) is killed. Adoption is not a failure. The command's captured output is exactly what its pipes held when its process ended, and what a remnant writes afterwards to an inherited stream is discarded. The end of the top-level run reports each adoption on the run's standard error: the command, how many processes it left, up to three of them by name and pid, and which streams they held.
+Every process a command starts lives in a cgroup only that command may kill, its *domain*. When the command's own process ends and no cancellation is in force:
+
+- an empty domain is removed;
+- a populated one, holding the command's *remnants* (a daemon it started), is adopted by the session. Adoption is not a failure. Only an install's (§30.3) remnants are killed instead.
+
+The command's captured output is exactly what its pipes held when its process ended, and what a remnant writes afterwards to an inherited stream is discarded. The end of the top-level run reports each adoption on the run's standard error: the command, how many processes it left, up to three of them by name and pid, and which streams they held.
 
 Nothing else reaches a remnant: no builtin lists or kills one, only its own command (`tmux kill-server`, say) ends it early, and the session kills them when it ends. A host may list remnants among its resources.
 
 A cancellation in force when the command ends (an interrupt, a wall-clock limit, `cancel`, a sibling stage's failure or `exit`) kills the whole domain instead. A remnant already adopted therefore survives a later `cancel` of the worker that ran its command. A stage reading a pipe that a remnant still holds waits until the remnant closes it or the run is cancelled.
 
-The session's end kills and removes every domain. If ral cannot kill, observe or remove a domain, or a killed domain still holds processes after the grace, the command fails with that cleanup failure, which keeps the command's own failure as context; beside an `exit` or a stop, which it never displaces, the failure is reported at the end of the run. A stage cut because its reader ended otherwise succeeded, so a failed cleanup is its failure; a stage the pipeline stopped is a stop. A cgroup already gone counts as killed and removed.
+The session's end kills and removes every domain. If ral cannot kill, observe or remove a domain, or a killed domain still holds processes after the grace, the command fails with that cleanup failure.
 
-Detached programs (§11.7) join one shared cgroup, `ral-exec/detached`, with one command's allowance, and each runs under the same user. They outlive the session that started them, and the machine's halt kills them. Only the session's own shell can detach: a ral running inside a command's domain refuses `detach` before any process is born, since that domain ends with its command or session; a program that daemonises there is adopted instead. Preparing, failing or abandoning a launch never tears down the shared cgroup. The receipt of a detached command that a grant confines names its supervisor.
+- That failure keeps the command's own failure as context.
+- Beside an `exit` or a stop, which it never displaces, the failure is reported at the end of the run.
+- A stage cut because its reader ended otherwise succeeded, so a failed cleanup is its failure; a stage the pipeline stopped is a stop.
+- A cgroup already gone counts as killed and removed.
+
+Detached programs (§11.7) join one shared cgroup, `ral-exec/detached`, with one command's allowance, and each runs under the same user. They outlive the session that started them, and the machine's halt kills them.
+
+Only the session's own shell can detach. A ral running inside a command's domain refuses `detach` before any process is born, since that domain ends with its command or session; a program that daemonises there is adopted instead. Preparing, failing or abandoning a launch never tears down the shared cgroup. The receipt of a detached command that a grant confines names its supervisor.
 
 ### 30.3 Installing packages
 
@@ -4827,23 +4952,49 @@ What a confined command leaves running is not killed as the command ends, unless
 
 ## 32. Windows
 
-ral enables virtual-terminal processing where the console has it. There are no Unix process groups and no stop signals. A pipeline's members share the console and are supervised as one job; there is no foreground handoff. Nothing a worker starts gets a console event: its processes lead console groups ral never signals. Where Unix uses signals, ral opens a teardown with Ctrl-Break and ends it with one fixed exit code, and a process that ends by either while a cause is in force is reported as that cause; a Ctrl-C exit reads as an interrupt only while an interrupt is in force. Cancellation messages and statuses are as elsewhere.
+ral enables virtual-terminal processing where the console has it. There are no Unix process groups and no stop signals. A pipeline's members share the console and are supervised as one job; there is no foreground handoff. Nothing a worker starts gets a console event: its processes lead console groups ral never signals.
 
-Direct execution refuses `.bat` and `.cmd` images, recognised after Windows drops trailing dots and blanks (`run.bat.`, `run.bat `), because their second `cmd.exe` quoting pass has no safe general argument encoding; invoke `cmd.exe` explicitly if that risk is acceptable. `ral-sh` is a Unix login-shell bridge and is not a usable Windows shell dispatcher.
+Where Unix uses signals, ral opens a teardown with Ctrl-Break and ends it with one fixed exit code. A process that ends by either while a cause is in force is reported as that cause; a Ctrl-C exit reads as an interrupt only while an interrupt is in force. Cancellation messages and statuses are as elsewhere.
+
+Direct execution refuses `.bat` and `.cmd` images, recognised after Windows drops trailing dots and blanks (`run.bat.`, `run.bat `), because their second `cmd.exe` quoting pass has no safe general argument encoding; invoke `cmd.exe` explicitly if that risk is acceptable.
+
+`ral-sh` is a Unix login-shell bridge and is not a usable Windows shell dispatcher.
 
 ### 32.1 Paths
 
-A relative path is read against the working directory, which is always absolute and on a drive or a share: `cd` and `within [dir: …]` refuse any other, and ral does not start in a process that has none. Two more spellings are relative, read as Windows reads them: `\x` and `/x` name `x` at the root of the working directory's drive or share, and `C:x` names `x` in the working directory when that is on `C:`, and otherwise in the current directory Windows keeps for `C:`, or at `C:\` when it keeps none.
+A relative path is read against the working directory, which is always absolute and on a drive or a share: `cd` and `within [dir: …]` refuse any other, and ral does not start in a process that has none. Two more spellings are relative, read as Windows reads them:
 
-Every path ral returns or prints is `/`-separated, never `\`-separated: `cwd`, `home`, `~`, `$SCRIPT`, `absolute-path`, `resolve-path`, `list-dir` and `file-info` names, `glob` matches, `temp-dir`, `temp-file` and paths in error messages. Two exceptions: a command written as a path is named in its error as the user wrote it, so a failed `.\missing` reports `.\missing`; and a path only the operating system can read literally, such as `\\?\UNC\server\share\x` or `\\.\pipe\name`, keeps its backslashes, because `/` is no separator there. A `\\?\` prefix that can be dropped without changing the meaning is dropped in display, and the rest shown with `/`. A grant's written value, and a refusal quoting it, keep the frozen head of the namespace, folding separators only where that can be reversed.
+- `\x` and `/x` name `x` at the root of the working directory's drive or share;
+- `C:x` names `x` in the working directory when that is on `C:`, and otherwise in the current directory Windows keeps for `C:`, or at `C:\` when it keeps none.
+
+Every path ral returns or prints is `/`-separated, never `\`-separated: `cwd`, `home`, `~`, `$SCRIPT`, `absolute-path`, `resolve-path`, `list-dir` and `file-info` names, `glob` matches, `temp-dir`, `temp-file` and paths in error messages. There are two exceptions:
+
+- a command written as a path is named in its error as the user wrote it, so a failed `.\missing` reports `.\missing`;
+- a path only the operating system can read literally, such as `\\?\UNC\server\share\x` or `\\.\pipe\name`, keeps its backslashes, because `/` is no separator there.
+
+A `\\?\` prefix that can be dropped without changing the meaning is dropped in display, and the rest shown with `/`. A grant's written value, and a refusal quoting it, keep the frozen head of the namespace, folding separators only where that can be reversed.
 
 ### 32.2 The sandbox
 
-ral confines a program in an AppContainer with a capability token of its own, filesystem capability identifiers and a Job Object. Deny-by-default holds: a child confined only to withhold the network does not keep ordinary access to the user's working tree. Offline means the token omits the network capabilities. Windows has no path-based executable filter, so an admitted program may run any other it can see. Network and UNC paths in grants are unsupported. The read floor is `%SystemRoot%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, which an AppContainer already reads. A host's ambient `ALL APPLICATION PACKAGES` grants may reach beyond the floor: the kernel is then wider than ral's own check, never narrower, and only a less-privileged AppContainer could close it. Capability entries are attached to NTFS objects, so a same-volume rename or hard link may carry or lose authority where a path-based rule would not.
+ral confines a program in an AppContainer with a capability token of its own, filesystem capability identifiers and a Job Object.
 
-A launch whose filesystem region holds every path, as under any grant that only denies files, for reading or for writing (exarch's `dangerous` with such a denial from `--extend` or `--restrict`), is refused before anything is stamped, since an AppContainer reaches only stamped folders and ral will not stamp every drive. ral's own check still judges.
+- Deny-by-default holds: a child confined only to withhold the network does not keep ordinary access to the user's working tree.
+- Offline means the token omits the network capabilities.
+- Windows has no path-based executable filter, so an admitted program may run any other it can see.
+- Network and UNC paths in grants are unsupported.
+- The read floor is `%SystemRoot%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, which an AppContainer already reads.
+- A host's ambient `ALL APPLICATION PACKAGES` grants may reach beyond the floor: the kernel is then wider than ral's own check, never narrower, and only a less-privileged AppContainer could close it.
+- Capability entries are attached to NTFS objects, so a same-volume rename or hard link may carry or lose authority where a path-based rule would not.
 
-A sandbox cannot have access taken away beneath a folder it is granted, so an allowance that holds an exclusion is *carved* at each launch: granted as its entries as they exist then, less those excluded by position or identity, down to each exclusion, with each directory on the way granted only the listing of its own names. The entries and listed directories are pinned and stamped through the handles that carving examined. Consequently:
+**Refused regions.** A launch whose filesystem region holds every path, as under any grant that only denies files, for reading or for writing (exarch's `dangerous` with such a denial from `--extend` or `--restrict`), is refused before anything is stamped, since an AppContainer reaches only stamped folders and ral will not stamp every drive. ral's own check still judges.
+
+**Carving.** A sandbox cannot have access taken away beneath a folder it is granted, so an allowance that holds an exclusion is *carved* at each launch:
+
+- it is granted as its entries as they exist then, less those excluded by position or identity, down to each exclusion;
+- each directory on the way is granted only the listing of its own names;
+- the entries and listed directories are pinned and stamped through the handles that carving examined.
+
+Consequently:
 
 - an entry made in a carved directory during a run is unreadable to that run, the excluded name included;
 - nothing can be created or renamed into a carved directory;
@@ -4851,4 +5002,6 @@ A sandbox cannot have access taken away beneath a folder it is granted, so an al
 - its entries' names and listed metadata are visible;
 - a launch is refused whose exclusion lies on or around an allowance that it takes from (one for writing alone, a writable one), the program it runs included, since nothing can be carved there.
 
-Every exclusion is then checked at each launch against the sandbox's own access, and the launch is refused, naming the object, if anything beneath the exclusion is open to it for what is denied: an entry granted to every sandbox (`ALL APPLICATION PACKAGES`), or a hard link to a granted file. One denial is not checked so: a `deny: [write: …]` that no written place holds or lies in, since the sandbox is given writing in the written places alone and the check reads the rights of every file beneath the denial. So the program writes an object there whose own rights let it, as those granted to every sandbox do, or those of a written place that the object was linked or moved out of, and the launch is not refused. A `deny` naming a path that does not exist grants nothing that could reach it.
+**The check.** Every exclusion is then checked at each launch against the sandbox's own access. The launch is refused, naming the object, if anything beneath the exclusion is open to it for what is denied: an entry granted to every sandbox (`ALL APPLICATION PACKAGES`), or a hard link to a granted file.
+
+One denial is not checked so: a `deny: [write: …]` that no written place holds or lies in, since the sandbox is given writing in the written places alone and the check reads the rights of every file beneath the denial. So the program writes an object there whose own rights let it, as those granted to every sandbox do, or those of a written place that the object was linked or moved out of, and the launch is not refused. A `deny` naming a path that does not exist grants nothing that could reach it.
