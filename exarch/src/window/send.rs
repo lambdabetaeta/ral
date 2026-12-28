@@ -35,6 +35,15 @@ struct ReturnedPrompts {
     lost: bool,
 }
 
+/// `action` was not taken: words go back.
+pub(super) fn refused(agent: AgentId, action: SentAction, why: String) -> WindowEvent {
+    let back = match action {
+        SentAction::Post(text) => Some(text),
+        _ => None,
+    };
+    WindowEvent::Declined { agent, why, back }
+}
+
 impl ActionSender {
     pub(super) fn new(window: Token, out: Option<Box<dyn Write + Send>>) -> Self {
         Self {
@@ -87,23 +96,24 @@ impl ActionSender {
         (self.window.clone(), rejoin)
     }
 
-    /// Speak on `out`, all being read that the log held when the run greeted this window again:
-    /// what no line of it bears was not taken, and is given back or named.
-    pub(super) fn resume(&mut self, out: Box<dyn Write + Send>) -> Vec<WindowEvent> {
+    pub(super) fn speak_on(&mut self, out: Box<dyn Write + Send>) {
         self.out = Some(out);
+    }
+
+    /// All being read that the log held when the run greeted this window again: what no line of
+    /// it bears was not taken, and is given back or named.
+    pub(super) fn untaken(&mut self) -> Vec<WindowEvent> {
         let borne: BTreeSet<u64> = self.borne.iter().map(|&(_, number)| number).collect();
         let untaken = (self.unsettled).extract_if(.., |number, _| !borne.contains(number));
         // The latest first, since each is put before what is in the box.
         let mut untaken: Vec<_> = untaken
             .map(|(_, (agent, action))| {
-                let (what, back) = match action {
-                    SentAction::Post(text) => {
-                        ("your message, which is in the box".into(), Some(text))
-                    }
-                    other => (format!("this: {other}"), None),
+                let what = match &action {
+                    SentAction::Post(_) => "your message, which is in the box".into(),
+                    other => format!("this: {other}"),
                 };
                 let why = format!("the link was cut, and the exarchate's log does not have {what}");
-                WindowEvent::Declined { agent, why, back }
+                refused(agent, action, why)
             })
             .collect();
         untaken.reverse();
@@ -176,15 +186,8 @@ impl ActionSender {
     /// what is so already.
     pub(super) fn declined(&mut self, number: u64, why: String) -> Option<WindowEvent> {
         let (agent, action) = self.unsettled.remove(&number)?;
-        let back = match action {
-            SentAction::Post(text) => Some(text),
-            SentAction::ContextRead(_)
-            | SentAction::ContextRewrite(_)
-            | SentAction::Model(_)
-            | SentAction::Folder(_) => None,
-            SentAction::Recall | SentAction::Stop(_) => return None,
-        };
-        Some(WindowEvent::Declined { agent, why, back })
+        let moot = matches!(action, SentAction::Recall | SentAction::Stop(_));
+        (!moot).then(|| refused(agent, action, why))
     }
 
     /// Note what one slice does to this window's actions and posts, given the

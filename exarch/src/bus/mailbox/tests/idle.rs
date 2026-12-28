@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::agent_directory::Declined;
-use crate::record::{Schedule, ScheduleOrigin};
+use crate::bus::Visit;
+use crate::record::{Schedule, ScheduleOrigin, Token};
 use ral_core::process::RootCause;
 use std::time::Instant;
 
@@ -21,6 +22,12 @@ fn dissolves(root: &AgentMailbox) -> bool {
     run.dissolve_if_idle(NOW).is_none()
 }
 
+/// A new window comes.
+fn visit(run: &Arc<Run>, starter: bool) -> Result<Visit, Unavailable> {
+    let visit = run.visit(starter, &Token::mint().unwrap(), None)?;
+    Ok(visit.expect("a new window has no other life"))
+}
+
 /// The count that `begin` starts anew, though it ran before.
 fn starts_the_count(run: &Run, begin: impl FnOnce()) {
     certify(run);
@@ -36,7 +43,7 @@ fn starts_the_count(run: &Run, begin: impl FnOnce()) {
 fn a_window_holds_it_and_its_going_starts_the_count() {
     let (_dir, root) = mailbox();
     let run = root.address().run().clone();
-    let window = run.visit(false).unwrap();
+    let window = visit(&run, false).unwrap();
     assert!(!dissolves(&root));
     starts_the_count(&run, || drop(window));
     assert!(dissolves(&root));
@@ -160,8 +167,8 @@ fn whatever_comes_after_the_end_finds_it_gone() {
     let (_dir, root) = mailbox();
     let run = root.address().run().clone();
     assert!(dissolves(&root));
-    assert!(run.visit(false).is_err());
-    let _starter = run.visit(true).unwrap();
+    assert!(visit(&run, false).is_err());
+    let _starter = visit(&run, true).unwrap();
     assert!(matches!(
         root.address().say("late"),
         Err(Declined::Ended(_))
@@ -173,7 +180,7 @@ fn a_run_that_was_told_to_end_lets_no_window_in_either() {
     let (_dir, root) = mailbox();
     let run = root.address().run();
     run.exit_run(RootCause::Cancelled);
-    assert!(run.visit(false).is_err());
+    assert!(visit(run, false).is_err());
 }
 
 #[test]
@@ -196,7 +203,7 @@ fn a_message_is_in_time_to_keep_a_run_or_finds_it_gone() {
 fn the_deadline_dissolves_it_and_never_while_a_window_is_there() {
     let (_dir, root) = mailbox();
     let run = root.address().run().clone();
-    let window = run.visit(false).unwrap();
+    let window = visit(&run, false).unwrap();
     let idle = Duration::from_millis(30);
     Run::dissolve_when_idle(Arc::downgrade(&run), idle, idle);
     std::thread::sleep(Duration::from_millis(150));

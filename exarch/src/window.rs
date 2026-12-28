@@ -27,7 +27,7 @@ use messages::{
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
-use send::{ActionSender, LOST};
+use send::{ActionSender, LOST, refused};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
@@ -393,13 +393,12 @@ impl Window {
     fn come_back(&mut self) {
         let read = self.log.written();
         let back = |away: &mut Away| away.written.is_some_and(|written| written <= read);
-        let Some(Away { out: Some(out), .. }) = self.away.take_if(back) else {
-            return;
-        };
-        self.events.extend(self.actions.resume(out));
-        self.events.push_back(WindowEvent::Link);
-        // What was asked before may not have arrived.
-        self.sync(read.commit);
+        if self.away.take_if(back).is_some() {
+            self.events.extend(self.actions.untaken());
+            self.events.push_back(WindowEvent::Link);
+            // What was asked before may not have arrived.
+            self.sync(read.commit);
+        }
     }
 
     /// Past where the log stood at the greeting, with all of that handed out.
@@ -548,7 +547,7 @@ impl Window {
     /// Tell the run to end. This window then ends with its stream; if it returns `false`, the run
     /// was not told, and the window goes on.
     pub fn quit(&mut self) -> bool {
-        if self.actions.send(&ToRun::Quit {}) {
+        if self.away.is_none() && self.actions.send(&ToRun::Quit {}) {
             self.redial = None;
         }
         self.redial.is_none()
@@ -556,12 +555,8 @@ impl Window {
 
     fn send(&mut self, agent: AgentId, action: SentAction) {
         if self.away.is_some() {
-            let back = match action {
-                SentAction::Post(text) => Some(text),
-                _ => None,
-            };
             let why = "not sent: there is no link".into();
-            return (self.events).push_back(WindowEvent::Declined { agent, why, back });
+            return self.events.push_back(refused(agent, action, why));
         }
         // One that may come back learns from the log whether it was taken.
         if let Err(number) = self.actions.act(agent, action)
@@ -582,9 +577,7 @@ impl Window {
         let word = match incoming {
             Incoming::Line(line) => return self.line(&line),
             Incoming::Out(out) => {
-                if let Some(away) = &mut self.away {
-                    away.out = Some(out);
-                }
+                self.actions.speak_on(out);
                 return Ok(());
             }
             Incoming::Word(word) => word,

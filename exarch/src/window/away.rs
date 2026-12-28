@@ -7,7 +7,7 @@ use crate::failure::one_line;
 use crate::record::{Cursor, Token};
 use jiff::{Timestamp, tz::TimeZone};
 use std::convert::Infallible;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::Duration;
@@ -48,7 +48,6 @@ pub(super) struct Away {
     failed: usize,
     /// Dropped, it ends the wait for the next dial.
     _wait: Sender<Infallible>,
-    pub(super) out: Option<Box<dyn Write + Send>>,
     /// Where the log stood at the new greeting.
     pub(super) written: Option<Cursor>,
 }
@@ -83,7 +82,6 @@ impl Away {
             link,
             failed,
             _wait: wait,
-            out: None,
             written: None,
         };
         Ok((away, incoming))

@@ -62,13 +62,13 @@ impl AgentDirectory {
     }
 
     /// As [`Run::visit`].
-    pub(crate) fn visit(&self, starter: bool) -> Result<Visit, Unavailable> {
-        self.run.visit(starter)
-    }
-
-    /// As [`Run::admits`].
-    pub(crate) fn admits(&self, window: &Token, sent: Option<u64>) -> Result<bool, Unavailable> {
-        self.run.admits(window, sent)
+    pub(crate) fn visit(
+        &self,
+        starter: bool,
+        window: &Token,
+        sent: Option<u64>,
+    ) -> Result<Option<Visit>, Unavailable> {
+        self.run.visit(starter, window, sent)
     }
 
     /// As [`Run::dissolve_when_idle`].

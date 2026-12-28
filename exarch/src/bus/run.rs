@@ -719,35 +719,30 @@ impl Run {
         self.wake();
     }
 
-    /// Count a window until what is returned drops. Once the run has ended none is let in but its
-    /// `starter`, who is to hear why.
-    pub(crate) fn visit(self: &Arc<Self>, starter: bool) -> Result<Visit, Unavailable> {
+    /// Count `window` until what is returned drops. Once the run has ended none is let in but its
+    /// `starter`, who is to hear why. Of one that comes back, nothing that it had `sent` is taken
+    /// any more; `None` if it was greeted in another life.
+    pub(crate) fn visit(
+        self: &Arc<Self>,
+        starter: bool,
+        window: &Token,
+        sent: Option<u64>,
+    ) -> Result<Option<Visit>, Unavailable> {
         let mut guard = self.lock()?;
         if !starter {
             guard.check_running()?;
         }
+        if let Some(sent) = sent {
+            let Some(void) = guard.void.get_mut(window) else {
+                return Ok(None);
+            };
+            *void = sent.max(*void);
+        } else {
+            let _ = guard.void.entry(window.clone()).or_default();
+        }
         guard.windows += 1;
         drop(guard);
-        Ok(Visit(Arc::clone(self)))
-    }
-
-    /// Whether `window` may be greeted: as a new one, or as one that comes back to the life that
-    /// greeted it. Of the actions it had `sent` by then none is taken any more.
-    pub(crate) fn admits(&self, window: &Token, sent: Option<u64>) -> Result<bool, Unavailable> {
-        let mut guard = self.lock()?;
-        let known = match (sent, guard.void.get_mut(window)) {
-            (Some(sent), Some(void)) => {
-                *void = sent.max(*void);
-                true
-            }
-            (Some(_), None) => false,
-            (None, _) => {
-                let _ = guard.void.entry(window.clone()).or_default();
-                true
-            }
-        };
-        drop(guard);
-        Ok(known)
+        Ok(Some(Visit(Arc::clone(self))))
     }
 
     /// End `run` once, for `idle`, it has had no window and nothing to do: ask `after` so long.

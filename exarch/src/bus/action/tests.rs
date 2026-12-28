@@ -39,7 +39,8 @@ fn post() -> UserAction {
 fn what_a_window_sent_before_it_came_back_is_void() {
     let (agent, agents) = fixture();
     let window = |name| action_id(name, 0).window;
-    assert!(agents.admits(&window("a"), None).unwrap());
+    let comes = |name, sent| agents.visit(false, &window(name), sent).unwrap().is_some();
+    assert!(comes("a", None));
     taken(&agent, &agents, 2, post());
     assert!(matches!(
         last_rows(&agent).as_slice(),
@@ -52,7 +53,7 @@ fn what_a_window_sent_before_it_came_back_is_void() {
     taken(&agent, &agents, 3, context());
     // The second is of a stream that was given up, and is heard last.
     for sent in [5, 4] {
-        assert!(agents.admits(&window("a"), Some(sent)).unwrap());
+        assert!(comes("a", Some(sent)));
     }
     let before = written(&agent);
     for (number, action) in [(4, post()), (5, UserAction::Recall)] {
@@ -61,8 +62,7 @@ fn what_a_window_sent_before_it_came_back_is_void() {
     }
     taken(&agent, &agents, 6, post());
     assert_eq!(agent.address().queued(), ["go", "/context", "go"]);
-    let unknown = agents.admits(&window("b"), Some(0)).unwrap();
-    assert!(!unknown, "it was another life that greeted it");
+    assert!(!comes("b", Some(0)), "it was another life that greeted it");
 }
 
 #[test]

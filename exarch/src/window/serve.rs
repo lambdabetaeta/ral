@@ -228,16 +228,15 @@ impl Hub {
             }
             _ => return Err(broken("a window must say hello before anything else")),
         };
-        // Counted before it is greeted.
-        let Ok(_visit) = self.directory.visit(starter) else {
+        // Before the greeting, whose position then has all that was ever taken of what it had sent.
+        let sent = rejoin.as_ref().map(|rejoin| rejoin.sent);
+        let Ok(visit) = self.directory.visit(starter, &window, sent) else {
             return Ok(());
         };
-        // Before the greeting too, whose position then has all that was ever taken of it.
-        let sent = rejoin.as_ref().map(|rejoin| rejoin.sent);
-        if !self.directory.admits(&window, sent)? {
+        let Some(_visit) = visit else {
             send(&mut output, &ToWindow::Refused(BEGUN_AGAIN.into()))?;
             return output.flush();
-        }
+        };
         let mut told = WindowProgress::default();
         if let Some(rejoin) = &rejoin {
             (told.reach.written, told.troubles) = (rejoin.read_to, rejoin.troubles);
