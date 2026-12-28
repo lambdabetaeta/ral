@@ -27,7 +27,7 @@ A terminal once given cannot be taken back: no call closes another process's des
 
 ## A line typed over a command's end
 
-The relay takes keys as they come, or no Ctrl-C would be heard. What it took and the command did not read is gone from the person's terminal, and no call puts it back (Linux refuses `TIOCSTI`). So the rule is that **a line is never cut at ral's prompt: it is whole there, or it does not run**, save as under [[#What it does not hold]].
+The relay takes keys as they come, or no Ctrl-C would be heard. What it took and the command did not read is gone from the person's terminal, and no call puts it back (Linux refuses `TIOCSTI`). So the rule is that **a line is never cut at ral's prompt: it is whole there, or it does not run**, save as under [What it does not hold](#what-it-does-not-hold).
 
 - By lines nobody can read one before its end, so the keys since the last line end are known to be unread. `UNENDED` (`core/src/io/terminal.rs`) carries them to the next prompt as text to edit, or to the next private terminal as keys.
 - **Of anything else left unread ral says so, and refuses the next line entered, once.** `cd build` and a Return, typed ahead and never read, would leave the line after it to run in the old folder. ral does not run what was left, nor offer it: the command chooses what it reads, and so would choose what stands at an unconfined prompt.
