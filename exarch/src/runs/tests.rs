@@ -1,6 +1,7 @@
 use super::{RunDeclined, claim, clear_unbegun, list, locked_scan, select, sweep_unbegun};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
+use crate::product::{EXARCH_PRODUCT, Product, Shells};
 use crate::provider::credential::CredentialStore;
 use crate::provider::{ProviderSource, ProviderStores};
 use crate::record::{
@@ -11,7 +12,7 @@ use crate::tests::with_xdg_home;
 use clap::Parser;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -580,28 +581,38 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
                 read_only: true,
                 withdrawn: None,
             };
-            let begun = |at: &Path, second, words: Option<&str>| {
+            let begun = |at: &Path, second, location, words: Option<&str>| {
                 let run = nth(&app::EXARCH.project(at).unwrap(), second);
                 drop(app::RunLock::try_acquire(&run).unwrap());
-                start(&run);
+                start_with(&run, &location, false, "test-model");
                 shared(&run, vec![folder.clone()]);
                 words.inspect(|words| said(&run, words));
                 run
             };
             let other = cwd.join("other");
-            let ended = begun(cwd, 0, Some("alpha"));
-            let elsewhere = begun(&other, 1, Some("beta"));
+            let ended = begun(cwd, 0, ShellLocation::Here, Some("alpha"));
+            let elsewhere = begun(&other, 1, ShellLocation::Machine, Some("beta"));
             // Not listed: one without words, and a terminal's.
-            let _ = begun(cwd, 2, None);
+            let _ = begun(cwd, 2, ShellLocation::Here, None);
             let terminals = nth(&app::EXARCH.project(&other).unwrap(), 3);
             start(&terminals);
             said(&terminals, "gamma");
             assert!(app::EXARCH.windows().is_ok());
 
             let shown = |run: &OwnDir| ral_core::path::shown(run.path());
-            let listed = super::of_app(app::EXARCH).unwrap();
-            let runs: BTreeSet<_> = listed.into_iter().map(|entry| entry.run).collect();
-            assert_eq!(runs, [&ended, &elsewhere].map(shown).into());
+            let fit = |shells| {
+                let product = Product {
+                    shells,
+                    ..EXARCH_PRODUCT
+                };
+                let listed = super::of_app(&product).unwrap().into_iter();
+                listed
+                    .map(|entry| (entry.run, entry.unfit.is_none()))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let both = |ends| [(shown(&ended), ends), (shown(&elsewhere), true)].into();
+            assert_eq!(fit(Shells::LaunchDirectory), both(true));
+            assert_eq!(fit(Shells::MachineOnly), both(false));
 
             let used = |run| {
                 let lock = app::RunLock::try_existing(run).unwrap();

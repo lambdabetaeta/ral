@@ -121,7 +121,7 @@ function item(row) {
 
   if (!closing.has(run)) {
     const act = actionButton(open ? "Close" : "Remove", `row-act btn-mini ${open ? "close" : "remove"}`, () => open ? close(row) : remove(row));
-    if (open) act.title = "Close it. It can be opened again.";
+    if (open && unfit === null) act.title = "Close it. It can be opened again.";
     li.append(act);
   }
   const failure = failures.get(run);

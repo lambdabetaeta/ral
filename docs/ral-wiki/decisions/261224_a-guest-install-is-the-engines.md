@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 5eeb5c91c
-verified_at_date: 2026-12-24
+verified_at_commit: fb581adaf
+verified_at_date: 2026-12-28
 anchors: [GUEST_ARGV_BUILTINS, Identity, PACKAGE_PLACES, enter_layer, Domain::identity, PLAN, vm_ceiling]
 ---
 
@@ -24,7 +24,7 @@ anchors: [GUEST_ARGV_BUILTINS, Identity, PACKAGE_PLACES, enter_layer, Domain::id
 - **Nothing the agent holds shapes what root runs.** The environment, the directory and the input are fixed; the home is `/root`, not the one that commands may write. Directly in the shared `/tmp` the kernel refuses planted links, files and FIFOs; it does not in a directory that a command made there, so a script that wrote into a guessed one would be led astray, though never out of the places of packages.
 - **Nothing of root's outlives the install.** Its leaf is killed when it ends, however it ends, and no package starts a service.
 - **The next install repairs an interrupted one:** it first has dpkg finish what was left half done. A package whose own script fails is tried again each time, and stays half-configured while it fails.
-- **The ceiling names no program.** The machine, its folders, the unprivileged user, the jail and the network gate are the bounds. A `grant` that restricts `run` narrows as before. On the host, where there is no machine, the list stands.
+- **The ceiling names no program.** The machine, its folders, the unprivileged user, the jail and the network gate are the bounds. A `grant` that restricts `run` narrows as before.
 
 ## Rejected
 

@@ -1,3 +1,5 @@
+Everything named below is already installed, so solve the problem with it first. What is missing is an `apt install NAME…` away, for this conversation only: find the name with `apt search WORD`, and raise `timeout_secs` for a big one. Only ral's own `apt` installs, not one started from Python or `sh`. `pip3 install --user` adds Python packages from permitted package sites.
+
 ## Spreadsheets
 
 `in2csv` is the quickest way to see inside a workbook, and `csvlook` prints a table you can read:

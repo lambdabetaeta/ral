@@ -16,6 +16,9 @@ export async function loadProduct() {
   product = await bootstrap();
 }
 
+/** A product with no runtime but its machine starts no conversation where that cannot run. */
+export const cannotStart = () => !product.capabilities.runtime_choice && product.vm_unavailable !== null;
+
 /** Whether `options`' profile forces every shared folder read-only, by the shell's own flag.
  * @param {StartOptions} options */
 export const readOnly = ({ profile }) => product.profiles.some((p) => p.id === profile && p.read_only);

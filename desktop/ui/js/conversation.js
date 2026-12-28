@@ -29,7 +29,7 @@ import {
 } from "./chat-document.js";
 import { onDesktopEvent, onRewind } from "./projector.js";
 import { chipNote, chips, notice, settle } from "./folders.js";
-import { holdsReadOnly, product, readOnly, runtimeNames } from "./product.js";
+import { cannotStart, holdsReadOnly, product, readOnly, runtimeNames } from "./product.js";
 import { getModelMenu, onModelMenu, rememberedOr } from "./model-menu.js";
 import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
@@ -112,7 +112,8 @@ const isDraft = () => assistant.phase === "draft";
 
 /** A draft takes a message too: its first Send starts the session. */
 function canCompose() {
-  return isDraft() || assistant.phase === "accepted" || assistant.phase === "ready";
+  if (isDraft()) return !cannotStart();
+  return assistant.phase === "accepted" || assistant.phase === "ready";
 }
 
 function busy() {
@@ -208,10 +209,10 @@ function startDraft(picked) {
     (attempt) => startConversation(folders, picked, startOptions, attempt));
 }
 
-/** A draft of the product's usual kind, or the splash to choose one. @param {Drafted[]} folders */
+/** A draft in the machine, or the splash where there is a choice. @param {Drafted[]} folders */
 export function freshDraft(folders) {
   if (product.capabilities.runtime_choice) showSplash(folders, choice);
-  else enterDraft({ runtime: product.default_runtime, profile: null }, folders, choice);
+  else enterDraft({ runtime: "vm", profile: null }, folders, choice);
 }
 
 /** Puts away what stands in the message box, for what stood in that of `run`. @param {string | null} run */
@@ -326,15 +327,15 @@ function pickerMode() {
 }
 
 /** A draft shows the welcome and, with a splash behind it, the way back; a session, neither.
- * A fall back to the host is always named, with its reason; a runtime the user chose is not repeated. */
+ * Where the VM was offered and cannot run, a session names its runtime, with that reason. */
 function refreshBar() {
   const drafting = isDraft();
   const returns = drafting && product.capabilities.runtime_choice;
-  const fellBack = product.vm_unavailable !== null;
+  const vmMissed = product.capabilities.runtime_choice && product.vm_unavailable !== null;
   const label = describeRuntime(startOptions);
   $("welcome").hidden = !drafting;
   const tag = $("runtime-tag");
-  tag.hidden = returns || !fellBack;
+  tag.hidden = returns || !vmMissed;
   tag.textContent = label;
   tag.title = product.vm_unavailable ?? "";
   const back = $("runtime-back");

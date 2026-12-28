@@ -147,7 +147,7 @@ pub(crate) fn house(
 ///
 /// # Errors
 /// Fails if any file, credential, or binary path cannot be resolved or excluded.
-pub fn secure_host_stack(
+pub(crate) fn secure_host_stack(
     stack: GrantStack,
     files: &[PathBuf],
     resolver: &GrantResolver,

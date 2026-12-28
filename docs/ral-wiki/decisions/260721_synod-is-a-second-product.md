@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261125_hot-shared-folders]
-verified_at_commit: eee541e35
-verified_at_date: 2026-12-27
-anchors: [DESKTOP_APP, DesktopApp, Product, Scratch, SYNOD, Guest, boot_media, secure_host_stack]
+verified_at_commit: fb581adaf
+verified_at_date: 2026-12-28
+anchors: [DESKTOP_APP, DesktopApp, Product, SYNOD, Guest, boot_media]
 ---
 
 # Synod is a second product over exarch-as-a-library
@@ -18,13 +18,12 @@ Both products run one loop ([[design/exarch-architecture|exarch-architecture]]):
 
 Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reuses through exarch's public library API:
 
-- the re-exec trampoline, so synod re-execs itself for its sandbox child as ral and exarch do;
 - the provider layer (transport, streaming, retry, usage, credentials; [[design/providers|providers]]);
 - the whole exarchate, in a process of its own to which the app is a window ([[design/window|window]]);
 - the card vocabulary and the record types frontends draw ([[map/exarch/cards|cards]]);
-- the per-product identity and scratch directory;
+- the per-product identity;
 - the language reference text of its prompts;
-- the host-stack sealing, the network-policy loader and the one guest-machine harness.
+- the network-policy loader and the one guest-machine harness.
 
 Synod owns its grant (a fixed ceiling over the guest's `/work` and scratch, each shared folder admitted on the host), its persona and toolbox, and its prompt assembly. It owns no turn loop, no provider code and no renderer.
 
@@ -44,6 +43,6 @@ The window is the `desktop` crate, which synod shares with `exarch-gui`: a `Desk
 
 - `synod/src/lib.rs`: `DESKTOP_APP`; `synod/src/main.rs`: `exarch::main`, then `desktop::run`.
 - `desktop/src/desktop_app.rs`: `DesktopApp`; `desktop/src/lib.rs`: `run`.
-- `exarch/src/app.rs`: `Scratch`, `SYNOD`; `exarch/src/prompt.rs`: `RAL_REFERENCE`, `EDIT_REPLACE`; `exarch/src/policy.rs`: `secure_host_stack`; `exarch/src/net_policy.rs`: `load`; `exarch/src/window.rs`: `begin`, `Opening`, `Window`.
+- `exarch/src/app.rs`: `SYNOD`; `exarch/src/prompt.rs`: `RAL_REFERENCE`, `EDIT_REPLACE`; `exarch/src/net_policy.rs`: `load`; `exarch/src/window.rs`: `begin`, `Opening`, `Window`.
 - `exarch/src/product.rs`: `Product`; `exarch/src/vm.rs`: `Guest`, `boot_media`, `available`, `Folder::admit`.
 - Map: [[map/synod|synod]].

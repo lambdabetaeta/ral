@@ -1,29 +1,18 @@
-//! System prompt assembly for `synod` across VM and Host sessions.
+//! System prompt assembly for `synod`.
 
 use exarch::app::SYNOD;
 use guest_abi::layout::WORK;
 use ral_core::own::UserFile;
-use ral_core::path::{CwdPath, XdgKind};
+use ral_core::path::XdgKind;
 
 /// Trusted config, never a granted folder; instructions cannot widen authority.
 const HOUSE_RULES: &str = "house-rules.md";
 
-const VM_TOOLBOX: &str = "Everything named below is already installed, so solve the problem with it \
-    first. What is missing is an `apt install NAME…` away, for this conversation only: find the name \
-    with `apt search WORD`, and raise `timeout_secs` for a big one. Only ral's own `apt` installs, \
-    not one started from Python or `sh`. `pip3 install --user` adds Python packages from permitted \
-    package sites.";
-
-const HOST_TOOLBOX: &str = "This is the user's own computer, not a prepared machine: of the \
-    programs the grant under Host names, only those it has installed will run, and nothing can be \
-    installed. Check with `which` before planning around one; when one is missing, tell the user \
-    rather than working around it.";
-
-/// Assemble the VM guest prompt.
+/// The system prompt.
 ///
 /// # Errors
 /// Fails if reading optional host house rules fails.
-pub fn assemble_vm() -> Result<String, String> {
+pub fn assemble() -> Result<String, String> {
     let folders = format!(
         "{}\nEach folder shared with you is a directory of `{WORK}`, named as the user knows it; \
          `{WORK}` itself cannot be written, and outside its folders there is only the scratch \
@@ -34,46 +23,13 @@ pub fn assemble_vm() -> Result<String, String> {
          path.\n",
         include_str!("../data/folder.md"),
     );
-    assemble_spine(
-        &format!("{VM_TOOLBOX}\n\n{}", include_str!("../data/toolbox.md")),
-        folders,
-        include_str!("../data/network.md"),
-        host_section(
-            "Linux (Ubuntu userland)",
-            WORK,
-            "this machine's own temporary space, gone when the conversation ends",
-        ),
-    )
-}
-
-/// Assemble the direct host-runtime prompt.
-///
-/// # Errors
-/// Fails if reading optional host house rules fails.
-pub fn assemble_host(cwd: &CwdPath) -> Result<String, String> {
-    let folders = format!(
-        "{}\n{}\n",
-        include_str!("../data/folder.md"),
-        include_str!("../data/host.md"),
+    let host = format!(
+        "- os: Linux (Ubuntu userland)\n- cwd: {WORK}\n\n{}- scratch: `${}` = {}; this \
+         machine's own temporary space, gone when the conversation ends\n",
+        exarch::prompt::GRANT_PLACEHOLDER,
+        exarch::app::SCRATCH_VAR,
+        exarch::prompt::SCRATCH_PLACEHOLDER
     );
-    assemble_spine(
-        HOST_TOOLBOX,
-        folders,
-        include_str!("../data/host-network.md"),
-        host_section(
-            std::env::consts::OS,
-            &ral_core::path::shown(cwd.as_path()),
-            "this session's own temporary space, gone when the conversation ends",
-        ),
-    )
-}
-
-fn assemble_spine(
-    toolbox: &str,
-    folders: String,
-    network: &str,
-    host: String,
-) -> Result<String, String> {
     let mut sections: Vec<(Option<&str>, String)> = vec![
         (None, include_str!("../data/system.md").into()),
         (
@@ -85,9 +41,9 @@ fn assemble_spine(
             ),
         ),
         (Some("Editing"), exarch::prompt::EDIT_REPLACE.into()),
-        (Some("Toolbox"), toolbox.into()),
+        (Some("Toolbox"), include_str!("../data/toolbox.md").into()),
         (Some("The folders"), folders),
-        (Some("Network"), network.into()),
+        (Some("Network"), include_str!("../data/network.md").into()),
         (Some("Host"), host),
     ];
     let rules = UserFile::xdg(SYNOD.name(), XdgKind::Config, HOUSE_RULES)
@@ -101,34 +57,4 @@ fn assemble_spine(
     ));
     sections.push((Some("Live pages"), include_str!("../data/live.md").into()));
     Ok(exarch::prompt::render(&sections))
-}
-
-fn host_section(os: &str, cwd: &str, scratch_note: &str) -> String {
-    use std::fmt::Write;
-    let mut s = String::new();
-    let _ = writeln!(s, "- os: {os}");
-    let _ = writeln!(s, "- cwd: {cwd}");
-    format!(
-        "{s}\n{}- scratch: `${}` = {}; {scratch_note}\n",
-        exarch::prompt::GRANT_PLACEHOLDER,
-        exarch::app::SCRATCH_VAR,
-        exarch::prompt::SCRATCH_PLACEHOLDER
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_machine_prompt_names_the_installed_toolbox() {
-        let toolbox = include_str!("../data/toolbox.md");
-        let vm = assemble_vm().expect("the VM prompt");
-        let cwd = ral_core::test_helper::process_cwd();
-        let host = assemble_host(&cwd).expect("the host prompt");
-        assert!(vm.contains(toolbox.trim()));
-        assert!(!host.contains(toolbox.trim()));
-        assert!(host.contains(HOST_TOOLBOX));
-    }
 }

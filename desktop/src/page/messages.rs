@@ -337,7 +337,6 @@ pub(crate) struct ProductBootstrap {
     pub(crate) product: String,
     pub(crate) name: String,
     pub(crate) tagline: String,
-    pub(crate) default_runtime: RuntimeMode,
     /// The first is the default.
     pub(crate) profiles: Vec<Profile>,
     pub(crate) logins: Vec<SignInServiceInfo>,

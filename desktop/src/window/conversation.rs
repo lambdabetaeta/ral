@@ -12,6 +12,7 @@ use crate::page::messages::{
     FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities,
     Profile, SignInServiceInfo,
 };
+use exarch::product::Shells;
 use exarch::provider::{ProviderStores, Tuning, oauth};
 use exarch::runs;
 use exarch::window::{self, Opening, PickByName};
@@ -108,16 +109,10 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
 #[tauri::command(async)]
 pub(crate) fn bootstrap(desktop: State<'_, &'static DesktopApp>) -> ProductBootstrap {
     let product = &desktop.product;
-    let vm_unavailable = product.machine().err();
     ProductBootstrap {
         product: product.app.name().to_string(),
         name: product.name.to_string(),
         tagline: desktop.tagline.to_string(),
-        default_runtime: if product.only_in_machine && vm_unavailable.is_none() {
-            RuntimeMode::Vm
-        } else {
-            RuntimeMode::Host
-        },
         profiles: desktop
             .profiles
             .iter()
@@ -137,11 +132,11 @@ pub(crate) fn bootstrap(desktop: State<'_, &'static DesktopApp>) -> ProductBoots
                     .collect(),
             })
             .collect(),
-        vm_unavailable,
+        vm_unavailable: product.machine().err(),
         capabilities: ProductCapabilities {
             live_pages: desktop.live_pages,
             mid_session_model_switch: desktop.mid_session_model_switch,
-            runtime_choice: !product.only_in_machine,
+            runtime_choice: !matches!(product.shells, Shells::MachineOnly),
         },
     }
 }
@@ -245,7 +240,7 @@ fn converse(
 pub(crate) fn list_conversations(
     desktop: State<'_, &'static DesktopApp>,
 ) -> Result<Vec<ConversationRow>, String> {
-    let entries = runs::of_app(desktop.product.app)?;
+    let entries = runs::of_app(&desktop.product)?;
     Ok(entries.into_iter().map(ConversationRow::from).collect())
 }
 

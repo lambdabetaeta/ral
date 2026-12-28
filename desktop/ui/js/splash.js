@@ -18,13 +18,12 @@ const profileSelect = /** @type {HTMLSelectElement} */ ($("splash-profile"));
 /** @returns {Profile | null} */
 const chosenProfile = () => product.profiles.find((p) => p.id === profileSelect.value) ?? null;
 
-/** The shell falls `default_runtime` back to the host when the VM cannot run, so the accented card is enabled.
- * @param {(typeof RUNTIMES)[number]} spec @param {(runtime: RuntimeMode) => void} enter */
+/** @param {(typeof RUNTIMES)[number]} spec @param {(runtime: RuntimeMode) => void} enter */
 function card({ runtime, note }, enter) {
   const unavailable = runtime === "vm" ? product.vm_unavailable : null;
   const el = document.createElement("button");
   el.type = "button";
-  el.className = runtime === product.default_runtime ? "runtime-card default" : "runtime-card";
+  el.className = runtime === "host" ? "runtime-card default" : "runtime-card";
   // Not `disabled`: the card stays focusable, so the reason it states can be reached.
   if (unavailable !== null) el.setAttribute("aria-disabled", "true");
   el.append(span("runtime-name", runtimeNames[runtime]), span("runtime-note", unavailable ?? note));

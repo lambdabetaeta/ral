@@ -7,7 +7,7 @@ use crate::bus::IdleLimit;
 use crate::cli::{self, Frontend};
 use crate::host::{Host, Stage};
 use crate::launcher::resume_options;
-use crate::product::{self, Product};
+use crate::product::{self, Product, Shells};
 use crate::provider::credential::CredentialStore;
 use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
@@ -42,7 +42,7 @@ pub(crate) fn dispatch(
     matches: &ArgMatches,
     mut c: cli::Cli,
 ) -> Result<(), String> {
-    if product.workspace.is_none() && !c.launch.vm && !c.launch.folders.is_empty() {
+    if !product.shells.is_app() && !c.launch.vm && !c.launch.folders.is_empty() {
         return Err("--folder needs --vm: without a machine the agent works in this folder".into());
     }
     if !product.takes_base && c.launch.base.is_some() {
@@ -51,7 +51,7 @@ pub(crate) fn dispatch(
             product.name
         ));
     }
-    if product.workspace.is_some() && (c.launch.extend.is_some() || !c.launch.restrict.is_empty()) {
+    if product.shells.is_app() && (c.launch.extend.is_some() || !c.launch.restrict.is_empty()) {
         return Err(format!(
             "{} takes no --extend and no --restrict",
             product.name
@@ -133,23 +133,11 @@ fn launch(
     if mode.is_headless() && stage.is_none() {
         return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue where an agent that answers to you was interrupted".into());
     }
-    let location = c.location();
+    let location = product.location(&c)?;
+    #[cfg(feature = "vm")]
     if location == ShellLocation::Machine {
         // First, so a host that cannot run a machine refuses before anything is set up.
-        #[cfg(feature = "vm")]
         product.machine()?;
-        #[cfg(not(feature = "vm"))]
-        return Err(
-            "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
-        );
-    }
-    #[cfg(feature = "vm")]
-    if product.only_in_machine && location != ShellLocation::Machine && product.machine().is_ok() {
-        return Err(format!(
-            "{name} works only in its own machine, and that machine can run on this computer now, \
-             so nothing was started. Quit and reopen {name} to work in the machine.",
-            name = product.name
-        ));
     }
     #[cfg(not(unix))]
     if let ShellLocation::At(name) = &location {
@@ -167,7 +155,7 @@ fn launch(
         })
         .transpose()?;
     // An app's is restored under the profile that it had, and never under a guessed one.
-    if product.workspace.is_some()
+    if product.shells.is_app()
         && product.takes_base
         && c.base.is_none()
         && let Some(resume) = &resume
@@ -196,20 +184,26 @@ fn launch(
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
     // The log of an app's has none.
-    let had = resume.as_ref().filter(|_| product.workspace.is_none());
+    let had = resume.as_ref().filter(|_| !product.shells.is_app());
     let sandbox = sandbox(&c, cwd, had)?;
-    #[cfg(feature = "vm")]
-    if let Some(workspace) = product.workspace
-        && location == ShellLocation::Here
-    {
-        return run_given(&c, mode, &sandbox, &process, terminal, resume, workspace);
-    }
-    match location {
-        #[cfg(unix)]
-        ShellLocation::At(name) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
+    match (product.shells, location) {
         #[cfg(feature = "vm")]
-        ShellLocation::Machine => run_vm(&c, mode, &sandbox, &process, terminal, stage, resume),
-        _ => run_local(&c, mode, &sandbox, &process, terminal, stage, resume),
+        (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
+            run_vm(&c, mode, &sandbox, &process, terminal, stage, resume)
+        }
+        #[cfg(not(feature = "vm"))]
+        (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
+            Err("--vm is unavailable: this exarch binary was built without the `vm` feature".into())
+        }
+        #[cfg(feature = "vm")]
+        (Shells::Folders(workspace), ShellLocation::Here) => {
+            run_given(&c, mode, &sandbox, &process, terminal, resume, workspace)
+        }
+        #[cfg(unix)]
+        (_, ShellLocation::At(name)) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
+        (Shells::LaunchDirectory | Shells::Folders(_), _) => {
+            run_local(&c, mode, &sandbox, &process, terminal, stage, resume)
+        }
     }
 }
 
@@ -698,7 +692,7 @@ impl PendingLaunch<'_> {
             run_dir: self.run.clone(),
             returns: headless,
             folder_host: None,
-            sandbox: (self.process.product.workspace.is_none()).then(|| self.info.sandbox.clone()),
+            sandbox: (!self.process.product.shells.is_app()).then(|| self.info.sandbox.clone()),
             agent_idle: c
                 .agent_idle
                 .unwrap_or(IdleLimit::After(agent::fleet::AGENT_IDLE)),
@@ -709,7 +703,7 @@ impl PendingLaunch<'_> {
                 provider::Toolset::offered(c.thinking_tool)
             },
             // The apps do not show that work is booked.
-            resume_on_reset: !headless && self.process.product.workspace.is_none(),
+            resume_on_reset: !headless && !self.process.product.shells.is_app(),
             disk_warn_bytes: self.disk_warn_bytes,
             fuel: agent::SPAWN_FUEL,
             search: self.search,
@@ -922,7 +916,7 @@ fn run_vm(
         resume.options.shells = recover::OldShellStatus::NewMachine { left };
     }
     let first = folders.first().map(|first| &first.folder);
-    let folder = if product.workspace.is_some() {
+    let folder = if product.shells.is_app() {
         folders::project_of(first).to_owned()
     } else {
         sandbox.cwd.as_path().to_owned()
@@ -938,7 +932,7 @@ fn run_vm(
     boot::face_process_signals(&terminal);
     let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &folder, mode)?;
     let host_folders: Vec<_> = folders.iter().map(|had| had.share().folder).collect();
-    let system = (product.prompt)(None, &|| {
+    let system = (product.prompt)(&|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)
     })?;
@@ -994,7 +988,7 @@ fn shares(
             let had = resume.tree.replay.shared();
             return Ok(folders::share_again(product, had, profile, machine));
         }
-        _ if chosen.is_empty() && product.workspace.is_none() => {
+        _ if chosen.is_empty() && !product.shells.is_app() => {
             vec![(launched_in.as_path(), profile.holds(false, machine))]
         }
         _ => (chosen.iter())
@@ -1002,15 +996,21 @@ fn shares(
             .collect(),
     };
     // An app's were chosen by the path that is shared, and exarch's as they were typed.
-    let admit = |path: &Path| match product.workspace {
-        Some(_) => product.admit_chosen(path, machine),
-        None => product.open(path, machine),
+    let admit = |path: &Path| {
+        if product.shells.is_app() {
+            product.admit_chosen(path, machine)
+        } else {
+            product.open(path, machine)
+        }
     };
     vm::opening_folders(chosen, admit)
         .map(|folders| (folders, vec![]))
-        .map_err(|why| match product.workspace {
-            Some(_) => why,
-            None => format!("{why} (Without --folder, the launch directory is shared.)"),
+        .map_err(|why| {
+            if product.shells.is_app() {
+                why
+            } else {
+                format!("{why} (Without --folder, the launch directory is shared.)")
+            }
         })
 }
 

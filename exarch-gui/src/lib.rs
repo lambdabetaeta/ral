@@ -2,15 +2,15 @@
 
 use desktop::DesktopApp;
 use exarch::policy::Profile;
-use exarch::product::{EXARCH_PRODUCT, Product};
+use exarch::product::{EXARCH_PRODUCT, Product, Shells};
 use exarch::provider::identity::Login;
 
 pub const DESKTOP_APP: DesktopApp = DesktopApp {
     product: Product {
-        workspace: Some(|profile, folders, scratch| {
+        shells: Shells::Folders(|profile, folders, scratch| {
             exarch::policy::for_workspace(profile, folders, scratch).map_err(|e| e.to_string())
         }),
-        prompt: |_, own| own().map(naming_files),
+        prompt: |own| own().map(naming_files),
         ..EXARCH_PRODUCT
     },
     tagline: "Coding workspace agent over local or isolated VM folders.",
@@ -60,7 +60,9 @@ mod tests {
                 assert!(!net.search);
             }
 
-            let workspace = product.workspace.expect("an app's");
+            let Shells::Folders(workspace) = product.shells else {
+                panic!("it runs shells here");
+            };
             let (grants, cwd) =
                 workspace(id, &[(repo.clone(), false)], &scratch).expect("workspace succeeds");
             assert_eq!(cwd.as_path(), repo);
@@ -85,7 +87,7 @@ mod tests {
                 "{id} write expectation mismatch"
             );
         }
-        let prompt = (product.prompt)(None, &|| Ok("exarch's own".into())).unwrap();
+        let prompt = (product.prompt)(&|| Ok("exarch's own".into())).unwrap();
         assert!(prompt.starts_with("exarch's own") && prompt.contains(NAME_FILES));
     }
 }

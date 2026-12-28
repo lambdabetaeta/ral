@@ -2,6 +2,7 @@
 
 use crate::failure::one_line;
 use crate::policy::Profile;
+use crate::product::{Product, Shells};
 use crate::provider::{ProviderSource, state::STATE_FILE};
 use crate::record::{self, RecordedFolder, Sandbox, ShellLocation, recover};
 use crate::window::socket;
@@ -107,12 +108,13 @@ pub(crate) fn list(
     Ok(entries)
 }
 
-/// [`list`] of all of `app`'s projects: in exarch's state, which the terminal shares, only those
-/// that an app began.
+/// [`list`] of all the projects of the app `product`: in exarch's state, which the terminal shares,
+/// only those that an app began. One that worked where the product does not is unfit.
 ///
 /// # Errors
 /// A project cannot be listed.
-pub fn of_app(app: app::App) -> Result<Vec<RunSummary>, String> {
+pub fn of_app(product: &Product) -> Result<Vec<RunSummary>, String> {
+    let app = product.app;
     let Some(state) = OwnDir::xdg_existing(app.name(), XdgKind::State)? else {
         return Ok(Vec::new());
     };
@@ -120,6 +122,17 @@ pub fn of_app(app: app::App) -> Result<Vec<RunSummary>, String> {
     let projects: Vec<_> = state.list()?.into_iter().filter_map(project).collect();
     let mut entries = list(app, &projects, false, None)?;
     entries.retain(|entry| app != app::EXARCH || entry.folders.is_some());
+    if matches!(product.shells, Shells::MachineOnly) {
+        for entry in entries.iter_mut().filter(|entry| !entry.machine) {
+            entry.unfit.get_or_insert_with(|| {
+                format!(
+                    "it worked on this computer, outside the virtual machine, so {} can no \
+                     longer open it",
+                    product.name
+                )
+            });
+        }
+    }
     Ok(entries)
 }
 

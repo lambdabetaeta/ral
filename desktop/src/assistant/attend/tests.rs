@@ -28,7 +28,7 @@ use vm_manager::{StopEvidence, UnmountError, WithdrawalProof};
 
 /// Every folder change panics.
 static BROKEN: Product = Product {
-    prompt: |_, _| panic!("a change panics"),
+    prompt: |_| panic!("a change panics"),
     ..EXARCH_PRODUCT
 };
 

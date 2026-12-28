@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 044fc1dd4
-verified_at_date: 2026-12-26
+verified_at_commit: fb581adaf
+verified_at_date: 2026-12-28
 anchors: [Share, Shares, ShareBackend, ChangeFailure, MountError, UnmountError, StopEvidence, WithdrawalProof, MAX_FOLDERS, Survivors, IdleMark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, SharedFolder, Withdrawal, Proof]
 ---
 
@@ -80,4 +80,4 @@ anchors: [Share, Shares, ShareBackend, ChangeFailure, MountError, UnmountError, 
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
 - `exarch/src/agent/folder_host.rs` (`FolderHost`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `SharedFolder`, `Mounts`).
 - `exarch/src/folders.rs` (`Shares`, `judge`), `exarch/src/folders/brief.rs` (`brief`); `desktop/src/page/messages.rs` (`Withdrawal`, `FolderRequestId`).
-- `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).
+- `synod/src/grant.rs` (`vm_ceiling`).

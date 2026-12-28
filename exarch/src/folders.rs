@@ -126,7 +126,7 @@ impl HostShells {
             let edit = EditScheme::Hash;
             prompt::assemble_workspace(&[], &stack, &self.baseline, &cwd, &folders, true, edit)
         };
-        let system = (product.prompt)(Some(&cwd), &own)?;
+        let system = (product.prompt)(&own)?;
         Ok((stack, cwd, system))
     }
 }
@@ -183,7 +183,7 @@ impl FolderHost for Shares {
             brief: brief::brief(sharings, self.changes, restarts),
             folders: self.folders.iter().map(SharedFolder::recorded).collect(),
             outcome,
-            profile: (product.workspace.is_some() && product.takes_base).then_some(self.profile),
+            profile: (product.shells.is_app() && product.takes_base).then_some(self.profile),
         }
     }
 
