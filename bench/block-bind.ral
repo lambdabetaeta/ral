@@ -1,4 +1,4 @@
-# B6 -- a block with 200 consecutive lets, run 1000 times: bind allocation.
+# a block with 200 consecutive lets, run 1000 times: bind allocation.
 
 let f = { |x0|
     let x1 = $[$x0 + 1]

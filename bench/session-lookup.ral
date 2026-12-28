@@ -1,4 +1,4 @@
-# B7 -- after B5's setup (2000 bindings, closure, 1000 top-level lets), a loop reading one variable 3000 times: lookup cost after a long session.
+# after session-define's setup (2000 bindings, closure, 1000 top-level lets), a loop reading one variable 3000 times: lookup cost after a long session.
 #
 # The plan's §6.3 spec is 10^5; scaled to 3000 (~33x) so `just bench`'s
 # whole suite finishes in well under 120s — the per-lookup cost this

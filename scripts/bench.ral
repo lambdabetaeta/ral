@@ -8,7 +8,10 @@ let repo_root = resolve-path "$here/.."
 
 cargo build --release -p ral
 
-let benches = [B1, B2, B3, B4, B5, B6, B7, B8]
+let benches = [
+    non-tail-calls, tail-calls, prelude-map, pipeline-launch,
+    session-define, block-bind, session-lookup, literal-residency,
+]
 
 let run_one = { |id|
     with-temp-file { |out|
@@ -26,5 +29,5 @@ let run_one = { |id|
 
 let rows = map $run_one $benches
 
-echo #'bench   median ms   stdev ms'#
-for $rows { |r| echo "$r[id]      $r[median]   ± $r[stddev]" }
+echo #'median ms   stdev ms   bench'#
+for $rows { |r| echo "$r[median]   ± $r[stddev]   $r[id]" }

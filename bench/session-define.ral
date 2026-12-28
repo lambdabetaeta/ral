@@ -1,4 +1,4 @@
-# B5 -- a session with 2000 bindings and one closure over them, then 1000 top-level lets: Define on a shared session environment.
+# a session with 2000 bindings and one closure over them, then 1000 top-level lets: Define on a shared session environment.
 
 let v0 = $[0]
 let v1 = $[1]
