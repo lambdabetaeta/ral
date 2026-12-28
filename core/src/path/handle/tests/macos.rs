@@ -4,7 +4,7 @@
 use super::super::super::trace::{Kind, ObjectId, RealPath};
 use super::super::resolve::{LeafMode, walk_excluded, walk_lenient};
 use super::super::{Leaf, Located, OpenDirectory, Sharing, Streaming, Visibility, Writing, host};
-use super::unix::{id, located_with, name, root, root_user, spelled};
+use super::unix::{id, located_with, name, root_user, spelled};
 use super::{LOOKED, named};
 use crate::test_helper::eventually;
 use std::ffi::OsStr;
@@ -16,6 +16,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// The temp folder as the walk resolves it: `/var/folders/…` is a link to `/private/var/folders/…`.
+fn root(tmp: &tempfile::TempDir) -> PathBuf {
+    std::fs::canonicalize(tmp.path()).expect("the temp folder canonicalises")
+}
 
 fn open_directory(path: &Path) -> OpenDirectory {
     OpenDirectory {
