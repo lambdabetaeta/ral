@@ -232,7 +232,7 @@ impl Shell {
     }
 
     /// Register a top-level run's script, returning its file and the base
-    /// register spanning it, for [`crate::shell::run::run_framed`] to install.
+    /// register spanning it, for `run_framed` to install.
     pub(crate) fn register_root(&mut self, source: &Source) -> (FileId, Provenance) {
         let file = self.session.sources.register(source.clone());
         let len = u32::try_from(source.as_str().len()).unwrap_or(u32::MAX);

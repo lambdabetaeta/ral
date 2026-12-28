@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 4e64d7411ab17b63e947b94c2dd2862d7e526416
-generated_at_date: 2026-12-27
+generated_at_commit: 34bcf63c1
+generated_at_date: 2026-12-28
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
 

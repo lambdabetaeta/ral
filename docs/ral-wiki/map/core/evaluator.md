@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 9b6e395c9
-generated_at_date: 2026-12-20
+generated_at_commit: 34bcf63c1
+generated_at_date: 2026-12-28
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
 

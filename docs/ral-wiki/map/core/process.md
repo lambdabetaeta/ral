@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 1a05dbbd7
-generated_at_date: 2026-12-26
+generated_at_commit: 34bcf63c1
+generated_at_date: 2026-12-28
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
