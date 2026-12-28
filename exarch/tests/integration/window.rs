@@ -348,6 +348,36 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
 }
 
 #[test]
+fn a_window_keeps_a_replica_only_of_a_place_that_says_so() {
+    let Some(there) = Machines::new(|_, _| "SAY heard".into()) else {
+        return;
+    };
+    let run = there.start("");
+    let folder = there.lap.path().join(".local/state/exarch/windows");
+    let visit = |words: &str| {
+        let mut window = there.attach(&[]);
+        window.shows("scripted");
+        window.enter(words);
+        there.posted(words, 1);
+        window.shows("heard");
+        window.enter("/detach");
+        assert!(window.ended().0);
+    };
+    visit("marmalade");
+    assert!(!folder.exists());
+
+    let config = there.lap.path().join(".config/exarch/config.ral");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let source = source.replace("cwd: '/'", "cwd: '/', replica: true");
+    std::fs::write(config, source).unwrap();
+    for words in ["parsley", "sage"] {
+        visit(words);
+        let kept = std::fs::read_to_string(folder.join(format!("{run}.jsonl"))).unwrap();
+        assert!(kept.contains(words) && log_in(&there.ssh.home()).starts_with(&kept));
+    }
+}
+
+#[test]
 fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone() {
     let Some(there) = Machines::new(|_, _| "SAY heard".into()) else {
         return;

@@ -111,9 +111,9 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
         Machine::At { .. } => Err(ELSEWHERE.into()),
     };
     let run = machine.chosen(wanted)?;
-    let dial = || machine.dial(&run);
-    let window =
-        window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
+    let window = machine
+        .open(&run)
+        .map_err(|why| format!("could not attach to {run}: {why}"))?;
     let provider_source = provider_source.as_ref().map_err(String::as_str);
     let screen = || {
         // From here a terminal that closes ends the window, and not the process before it has

@@ -9,10 +9,10 @@ use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, T
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 16;
+pub(crate) const SHAPE: u32 = 17;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -23,8 +23,7 @@ pub(crate) enum ToRun {
     Hello {
         shape: u32,
         window: Token,
-        /// What it has of a run that greeted it before.
-        rejoin: Option<Rejoin>,
+        past: Option<Past>,
     },
     NumberedAction(NumberedAction),
     /// Certify the log up to this line.
@@ -37,12 +36,30 @@ pub(crate) enum ToRun {
     Quit {},
 }
 
+/// What a window already has of the log.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Past {
+    /// In a file, from an earlier window: to be sent only what follows, if it is the log's.
+    Prefix { bytes: u64, sum: [u8; 32] },
+    /// Read by this window, which this life of the run greeted before.
+    Rejoin(Rejoin),
+}
+
+/// The length and hash of all that `from` has.
+pub(super) fn measured(from: impl Read) -> io::Result<(u64, [u8; 32])> {
+    let mut hasher = blake3::Hasher::new();
+    let _ = hasher.update_reader(from)?;
+    Ok((hasher.count(), hasher.finalize().into()))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rejoin {
     /// The number of its last action: up to that, what has not been taken is void.
     pub(crate) sent: u64,
-    pub(crate) read_to: Cursor,
+    /// How many bytes of the log it has read.
+    pub(crate) read_to: u64,
     /// How many troubles it was told, or came too late for.
     pub(crate) troubles: usize,
 }
@@ -117,6 +134,8 @@ pub(crate) struct Greeting {
     pub(crate) open: BTreeSet<AgentId>,
     /// How many troubles were before this window's time.
     pub(crate) troubles: usize,
+    /// The window's [`Past::Prefix`] is the log's: what follows it is sent.
+    pub(crate) agreed: bool,
 }
 
 /// Facts fixed for the whole run.

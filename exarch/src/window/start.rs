@@ -100,7 +100,7 @@ pub fn begin(
     notify: impl Fn() + Send + 'static,
 ) -> io::Result<Opening> {
     let ends = start(flags, &store.lock_ignore_poison())?;
-    Opening::on(ends, notify)
+    Opening::on(ends, None, notify)
 }
 
 /// The first window on an exarchate started by `flags`. A signal ends the wait for its greeting.
@@ -108,7 +108,7 @@ pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Wind
     let (stop, _signals) = signals::stop();
     let _slow = boot::unless_soon("still waiting for the exarchate to begin".into());
     let ends = start(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
-    boot::unless_stopped(&stop, move || Window::on(ends, || {}))
+    boot::unless_stopped(&stop, move || Window::on(ends, None))
         .ok_or("stopped: the exarchate did not begin")?
         .map_err(|why| format!("the exarchate did not begin:\n{why}"))
 }
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn a_stream_that_ends_ungreeted_says_where_to_look() {
         let ends: Ends = (Box::new(io::empty()), Box::new(io::sink()));
-        let why = Window::on(ends, || {}).map(drop).unwrap_err();
+        let why = Window::on(ends, None).map(drop).unwrap_err();
         assert!(why.to_string().contains("exarch list"), "{why}");
     }
 
@@ -283,6 +283,7 @@ mod tests {
             certified: 0,
             open: std::collections::BTreeSet::new(),
             troubles: 0,
+            agreed: false,
         };
         let declined = ToWindow::Declined {
             action: 1,
@@ -292,7 +293,7 @@ mod tests {
             send(&mut to_window, &word).unwrap();
         }
         let ends: Ends = (Box::new(input), Box::new(out));
-        let mut window = Window::on(ends, || {}).unwrap();
+        let mut window = Window::on(ends, None).unwrap();
         let why = first_words(&mut window, "hi".into()).unwrap_err();
         for said in ["a-run", "it is closed", "has ended"] {
             assert!(why.contains(said), "{why}");

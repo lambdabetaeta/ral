@@ -3,6 +3,7 @@
 
 use super::away::Redial;
 use super::messages::{Greeting, ToWindow, send};
+use super::replica::Replica;
 use super::socket::SocketStream;
 use super::start::named;
 use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
@@ -104,6 +105,13 @@ impl Machine {
         })
     }
 
+    /// A window on `run`, which keeps the log if the place says so and no other window does.
+    pub(crate) fn open(&self, run: &str) -> io::Result<Window> {
+        let kept = matches!(self, Self::At { place, .. } if place.replica == Some(true));
+        let replica = || Replica::open(&EXARCH.windows().ok()?, run).ok();
+        Window::on(self.dial(run)?, kept.then(replica).flatten())
+    }
+
     fn runs(&self) -> Result<Vec<LiveRun>, String> {
         let runs = match self {
             Self::Here(app) => socket::survey(*app).map_err(|why| why.to_string())?,
@@ -183,7 +191,7 @@ pub(crate) fn living(app: App, run: &str) -> Result<Option<Window>, String> {
     let Ok(ends) = Machine::Here(app).dial(run) else {
         return Ok(None);
     };
-    Opening::on(ends, || {})
+    Opening::on(ends, None, || {})
         .and_then(|opening| opening.within(socket::PATIENCE))
         .map(Some)
         .or_else(|why| match socket::reach(app, run) {
@@ -208,7 +216,7 @@ pub fn reopen(
 ) -> Result<Opening, String> {
     let found = ManagedRun::named(run.as_ref())?;
     let opening = if let Ok(ends) = Machine::Here(found.app).dial(&named(run)) {
-        Opening::on(ends, notify)
+        Opening::on(ends, None, notify)
     } else {
         let mut flags = vec![format!("--resume={run}").into()];
         flags.extend(machine.then(|| "--vm".into()));

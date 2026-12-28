@@ -69,5 +69,5 @@ pub fn scripted(
         });
     })?;
     let ends: Ends = (Box::new(ChildOutput { stream, why }), Box::new(to_run));
-    Opening::on(ends, notify)
+    Opening::on(ends, None, notify)
 }

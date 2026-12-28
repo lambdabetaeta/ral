@@ -300,11 +300,19 @@ meanwhile. If your ssh shares connections (`ControlMaster`), it needs
 `ServerAliveInterval`, or a new dial joins the dead one, and `ControlPersist`, or
 the first window takes the others with it.
 
+A window fetches the whole log each time it is opened, unless the place says
+`replica: true` in `config.ral`. It then keeps a file of the log on the laptop, and
+later windows fetch only what is new, though a second one at the same time fetches
+everything. The file holds all that the agents read, pictures and closed helpers too,
+and it goes into your backups. It stays for at least 30 days after it was last written,
+also once the exarchate is dissolved.
+
 `box` is a place that the laptop's `config.ral` declares, as above; without `--at`
 all of these mean this machine. Both ends need exarch, whose versions must agree.
 `--detach` takes the flags of a launch (`--resume`, `--base`, `--at`), with
 `--prompt` or `--file` as the first message, and needs `--model` where none is
-saved for the folder. One to which nothing was said leaves no record once it ends.
+saved for the folder. One to which nothing was said leaves no record there once it
+ends.
 Where no socket can be made (a very long `XDG_STATE_HOME`, say), `--detach`
 and `/detach` are refused, and a plain `exarch` works with its own window alone.
 

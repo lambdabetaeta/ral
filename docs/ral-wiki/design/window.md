@@ -2,7 +2,7 @@
 
 **A window is a fold of the run's log and a sender of actions, and an accepted action is a line of that log, so a window needs nothing that only the run's process has.**
 
-- **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run nothing and keeps no second copy.
+- **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run nothing and holds no other account of these.
 - **What no line says is a state, not a history:** the unfinished text of an answer, what an agent is doing, whether it is gone. A window that fell behind is told what is, so one that does not read costs nothing that grows.
 - **What is unfinished is what no line holds**, and it is the line that ends it: the run says both in one, so a window sees no text twice, and none is missing. An answer's thoughts and prose are both unfinished until its one line comes ([[internals/session-record|session record]]).
 - **No action is sent twice.** A window numbers its actions, and the line an action causes bears the number, so the answer to "was it done?" is in the log, also after a cut link.
@@ -43,6 +43,17 @@
 - **Each connection has a reading thread of its own, which the window starts.** The error is the last thing that a thread hands on, so by then the window knows itself how far it has read. Its wait before a dial ends with the window, and it hands on the writing end before it reads; so whoever drops the window ends the thread.
 - `/quit` needs a link, for a run that was not told goes on; and after it nothing is dialled again.
 
+## A window keeps a replica
+
+**A window on another machine may keep the bytes of the log that it was sent in a file, which is so a beginning of the log. Opened again, it is sent only what follows.** It is `RUN.jsonl` in the folder of the sockets, kept only for a place that says `replica: true` ([[design/places|places]]). It may go at any time, and nothing is lost but the time to fetch it. It saves the link alone: the window folds all of it, and holds no less.
+
+- **The log is the truth.** Nothing of the file is drawn before the exarchate has agreed to it. The hello says its length and hash (`Past::Prefix`), and the greeting says `agreed` if the log has so many bytes, a line ends there and the hashes are one. So far the log never changes, so it is hashed without a lock.
+- **No fault is mended.** A bad disk, a torn write, a log that lost its last lines and another exarchate all fail that one comparison, and the file is emptied and filled again.
+- **It has one writer,** the window that holds its lock. A second window goes without.
+- **There is one position,** how far the window has folded. What was agreed is folded before the first line of the stream, and each line of the stream is appended once folded. A window that dials again neither reads the file nor empties it, but writes on.
+- **Without it a window is as good, but for time.** A refused folder or a taken lock leave none; a full disk empties it, and the window goes on. A file that cannot be read whole is emptied and counts as a lost link, since to go on with the stream would leave a gap; as nothing is drawn yet, that ends the window, and the next one is sent everything.
+- **It holds all that an agent read there,** pictures and closed helpers too. The file is the user's alone, in a folder that nobody else enters, nor an agent whose exarchate confines files; one begun with `dangerous`, or a helper of it, can. It goes into backups, and stays when its exarchate ends, for a resume goes on with the same log. Opening one removes those that nobody holds and nobody has written for 30 days.
+
 ## When an exarchate dissolves itself
 
 **Once it has had no window and nothing to do for `exarchate-idle` (7 days; Synod 5 minutes), or never.** Something to do is an agent's job, a message that an agent would take up, a booked wakeup, or a command in the background of a shell.
@@ -77,7 +88,7 @@
 - **An agent is never without a model.** Where none is known, or the last one cannot be had, there is a window without an exarchate first: `/model`, `/login`, `/providers` and `/resume` work in it, and a message waits. A pick leaves it; the exarchate starts with the pick, which is then told to it as `/model` would, since no flag says all of a tuning; and the message is back in the box, never sent by itself. What `--file` says never comes into the box, where it could be a command: it is said to the first agent there is.
 - **`/resume` leaves this one for another**: Enter attaches to one that lives, and restores one that has ended, with the sandbox that it had and not this window's. That one is opened, or found fit to be restored, while the menu is up, which writes nothing; so a refusal is told there and costs nothing. Then this window is left as by `/detach`. A window of `exarch attach` takes up no other.
 - `--resume`, with a window or without, means the one named, or the one used last that is fit; one that is just ending is waited for, and one that is held, damaged or not to be read is named and refused, never passed over in silence for an older. It attaches to one that lives, and refuses the flags that say how to start one: its original settings stand, and a sandbox that was asked for and is not there must not be taken for granted.
-- **An exarchate to which nothing was said leaves nothing.** Its folder, its scratch and an empty project go with it, however it is left, and so does the project's choice of model where no other exarchate is left in it; one that failed to start leaves that choice. The folder of one that was killed goes with the next launch in that project, and its socket with it. A log with no words to any agent counts as nothing said, and is neither listed once dead nor resumed; one that cannot be read to its end, or whose lock is held, is kept. What every exarch shares stays: the locks, the prompt history, the models' list, the windows' `stderr.log`.
+- **An exarchate to which nothing was said leaves nothing.** Its folder, its scratch and an empty project go with it, however it is left, and so does the project's choice of model where no other exarchate is left in it; one that failed to start leaves that choice. The folder of one that was killed goes with the next launch in that project, and its socket with it. A log with no words to any agent counts as nothing said, and is neither listed once dead nor resumed; one that cannot be read to its end, or whose lock is held, is kept. What every exarch shares stays: the locks, the prompt history, the models' list, the windows' `stderr.log`. So does the replica that a window elsewhere kept.
 - Without a terminal there is nobody to ask, so such a launch names its model or is refused.
 
 ## Who may speak

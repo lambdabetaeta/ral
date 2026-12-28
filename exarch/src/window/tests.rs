@@ -32,6 +32,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 mod rejoin;
+mod replica;
 
 /// [`Window::wait`], for no longer than a test may take.
 fn next(window: &mut Window) -> WindowEvent {
@@ -448,7 +449,7 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
     let input = std::io::Cursor::new(said)
         .chain(until_then)
         .chain(std::io::Cursor::new(rest));
-    let mut window = Window::on((Box::new(input), Box::new(std::io::sink())), || {}).unwrap();
+    let mut window = Window::on((Box::new(input), Box::new(std::io::sink())), None).unwrap();
 
     let mut events = until(&mut window, |window, _| {
         window.log().written().commit == read && window.events.is_empty()
@@ -697,6 +698,7 @@ fn said_greeting() -> Greeting {
         certified: 0,
         open: BTreeSet::new(),
         troubles: 0,
+        agreed: false,
     }
 }
 
@@ -705,7 +707,7 @@ fn a_wait_ends_in_time_whatever_else_is_heard() {
     let (input, mut to_window) = std::io::pipe().unwrap();
     send(&mut to_window, &ToWindow::Greeting(said_greeting())).unwrap();
     let ends: super::Ends = (Box::new(input), Box::new(std::io::sink()));
-    let mut window = Window::on(ends, || {}).unwrap();
+    let mut window = Window::on(ends, None).unwrap();
     let (stop, stopped) = mpsc::channel::<()>();
     let talking = std::thread::spawn(move || {
         while stopped.recv_timeout(Duration::from_millis(20)).is_err() {

@@ -2,7 +2,8 @@
 //! kind, held against what is written today.
 
 use super::{
-    Greeting, NumberedAction, Rejoin, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send,
+    Greeting, NumberedAction, Past, Rejoin, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
+    send,
 };
 use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate, TextUpdate, Vitals};
 use crate::card::{Card, Mark};
@@ -132,22 +133,30 @@ fn to_run() -> Vec<ToRun> {
     let actions = actions.into_iter().chain(reads).chain(rewrites);
     let actions: Vec<_> = actions.chain(changes).collect();
     all_sampled(&actions, |action| ("asking", asking(action)));
-    let mut to_run = vec![
-        ToRun::Hello {
-            shape: SHAPE,
-            window: token(),
-            rejoin: Some(Rejoin {
-                sent: 1,
-                read_to: Cursor { commit: 1, end: 2 },
-                troubles: 1,
-            }),
+    let past = [
+        Past::Prefix {
+            bytes: 2,
+            sum: [1; 32],
         },
+        Past::Rejoin(Rejoin {
+            sent: 1,
+            read_to: 2,
+            troubles: 1,
+        }),
+    ];
+    let hello = |past| ToRun::Hello {
+        shape: SHAPE,
+        window: token(),
+        past: Some(past),
+    };
+    let mut to_run: Vec<_> = past.into_iter().map(hello).collect();
+    to_run.extend([
         ToRun::Sync(4),
         ToRun::Accounts {
             gone: Some("openai".into()),
         },
         ToRun::Quit {},
-    ];
+    ]);
     to_run.extend(actions.into_iter().map(|action| {
         ToRun::NumberedAction(NumberedAction {
             number: 1,
@@ -180,6 +189,7 @@ fn to_window() -> Vec<ToWindow> {
             certified: 1,
             open: BTreeSet::from([AgentId::new(0)]),
             troubles: 1,
+            agreed: true,
         }),
         ToWindow::Refused("why".into()),
         ToWindow::LiveUpdate(LiveUpdate {

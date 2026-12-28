@@ -5,6 +5,8 @@ pub(crate) mod attach;
 pub use attach::{dissolve, reopen};
 mod away;
 use away::{Away, Redial};
+mod replica;
+use replica::Replica;
 #[cfg(any(test, feature = "test-util"))]
 mod scripted;
 pub(crate) mod start;
@@ -22,7 +24,7 @@ use crate::failure::one_line;
 pub use crate::provider::PickByName;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
 use messages::{
-    Greeting, LOG_LINE, Rejoin, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
+    Greeting, LOG_LINE, Past, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
@@ -101,11 +103,11 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
     }
 }
 
-fn hello(out: &mut impl Write, window: Token, rejoin: Option<Rejoin>) {
+fn hello(out: &mut impl Write, window: Token, past: Option<Past>) {
     let hello = ToRun::Hello {
         shape: SHAPE,
         window,
-        rejoin,
+        past,
     };
     // A stream that is already gone says why when it is read.
     let _ = send(out, &hello).and_then(|()| out.flush());
@@ -178,6 +180,8 @@ pub struct Window {
     /// Without it, a window ends with its stream.
     redial: Option<Redial>,
     away: Option<Away>,
+    /// What was agreed of it is folded before the stream is taken.
+    replica: Option<Replica>,
 }
 
 enum Stream {
@@ -219,9 +223,13 @@ impl Opening {
     ///
     /// # Errors
     /// The system gives no thread or no random name.
-    pub fn on((input, mut out): Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
+    fn on(
+        (input, mut out): Ends,
+        past: Option<Past>,
+        notify: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         let window = Token::mint()?;
-        hello(&mut out, window.clone(), None);
+        hello(&mut out, window.clone(), past);
         let (sender, incoming) = mpsc::sync_channel(16);
         let input = BufReader::new(input);
         // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
@@ -267,13 +275,17 @@ impl Window {
     ///
     /// # Errors
     /// The run cannot be reached, or is of another shape.
+    #[cfg(test)]
     pub(crate) fn open(dial: &Dial<'_>) -> io::Result<Self> {
-        Self::on(dial()?, || {})
+        Self::on(dial()?, None)
     }
 
     /// Say hello on `ends` and wait for the greeting; for the rest as [`Opening::on`].
-    pub(crate) fn on(ends: Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
-        Opening::on(ends, notify)?.within(Duration::MAX)
+    pub(crate) fn on(ends: Ends, replica: Option<(Replica, Past)>) -> io::Result<Self> {
+        let (replica, past) = replica.unzip();
+        let mut window = Opening::on(ends, past, || {})?.within(Duration::MAX)?;
+        window.replica = replica.and_then(|replica| replica.greeted(window.greeting.agreed));
+        Ok(window)
     }
 
     /// A window before there is a run: it has seen nothing and hears nothing.
@@ -290,6 +302,7 @@ impl Window {
             certified: 0,
             open: BTreeSet::new(),
             troubles: 0,
+            agreed: false,
         };
         let actions = ActionSender::new(Token::mint()?, None);
         Ok(Self::new(greeting, actions, Stream::None))
@@ -308,6 +321,7 @@ impl Window {
             stream,
             redial: None,
             away: None,
+            replica: None,
         }
     }
 
@@ -351,6 +365,15 @@ impl Window {
             if let Some(event) = self.events.pop_front() {
                 return Some(event);
             }
+            let folded = self.log.written().end;
+            if let Some(line) = (self.replica.as_mut()).and_then(|replica| replica.next(folded)) {
+                if let Err(why) = line.and_then(|line| self.line(&line)) {
+                    // To go on with the stream would leave a gap.
+                    self.replica = None;
+                    self.lose(&why);
+                }
+                continue;
+            }
             let next = match &self.stream {
                 Stream::None => return None,
                 Stream::Open(incoming) => incoming.recv_timeout(
@@ -380,7 +403,7 @@ impl Window {
         let Some(redial) = redial.filter(|_| why.kind() != io::ErrorKind::InvalidData) else {
             return;
         };
-        let rejoin = (self.actions).rejoin(self.log.written(), self.greeting.troubles);
+        let rejoin = (self.actions).rejoin(self.log.written().end, self.greeting.troubles);
         match Away::begin(&redial, before, why, rejoin) {
             Ok((away, incoming)) => {
                 self.stream = Stream::Open(incoming);
@@ -572,7 +595,12 @@ impl Window {
 
     fn apply(&mut self, incoming: Incoming) -> io::Result<()> {
         let word = match incoming {
-            Incoming::Line(line) => return self.line(&line),
+            Incoming::Line(line) => {
+                self.line(&line)?;
+                self.replica
+                    .take_if(|replica| replica.append(&line).is_err());
+                return Ok(());
+            }
             Incoming::Out(out) => {
                 self.actions.speak_on(out);
                 return Ok(());

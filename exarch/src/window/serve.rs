@@ -3,14 +3,13 @@
 //! window that does not read delays only itself.
 
 use super::messages::{
-    Greeting, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, send, shape_of,
+    Greeting, NumberedAction, Past, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, measured,
+    send, shape_of,
 };
 use super::socket::{Socket, SocketStream, UnixListener};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
-use crate::agent_directory::{
-    ActionId, AgentDirectory, Command, LogCursors, SentStates, UserAction,
-};
+use crate::agent_directory::{ActionId, AgentDirectory, Command, SentStates, UserAction};
 use crate::app::now_unix_ms;
 use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
@@ -57,7 +56,9 @@ struct State {
 /// How far one window has been told.
 #[derive(Default)]
 struct WindowProgress {
-    reach: LogCursors,
+    /// Bytes of the log that it has.
+    has: u64,
+    certified: u64,
     sent_states: SentStates,
     troubles: usize,
 }
@@ -216,12 +217,12 @@ impl Hub {
         let mut input = BufReader::new(input);
         let mut output = BufWriter::new(output);
         let hello = next_line(&mut input)?.unwrap_or_default();
-        let (window, rejoin) = match serde_json::from_slice(&hello) {
+        let (window, past) = match serde_json::from_slice(&hello) {
             Ok(ToRun::Hello {
                 shape: SHAPE,
                 window,
-                rejoin,
-            }) => (window, rejoin),
+                past,
+            }) => (window, past),
             // The greeting bears this run's number, and the window says both.
             _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => {
                 let Ok(greeting) = self.greeting(0) else {
@@ -233,7 +234,10 @@ impl Hub {
             _ => return Err(broken("a window must say hello before anything else")),
         };
         // Before the greeting, whose position then has all that was ever taken of what it had sent.
-        let sent = rejoin.as_ref().map(|rejoin| rejoin.sent);
+        let sent = match &past {
+            Some(Past::Rejoin(rejoin)) => Some(rejoin.sent),
+            _ => None,
+        };
         let Ok(visit) = self.directory.visit(starter, &window, sent) else {
             return Ok(());
         };
@@ -245,17 +249,25 @@ impl Hub {
             Err(why) => return refuse(output, format!("the run's log cannot be read: {why}")),
         };
         let mut told = WindowProgress::default();
-        if let Some(rejoin) = &rejoin {
-            (told.reach.written, told.troubles) = (rejoin.read_to, rejoin.troubles);
+        if let Some(Past::Rejoin(rejoin)) = &past {
+            (told.has, told.troubles) = (rejoin.read_to, rejoin.troubles);
         } else if self.has_greeted() {
             told.troubles = (self.directory.live()).look(|live| live.troubles.len());
         }
-        let Ok(greeting) = self.greeting(told.troubles) else {
+        let Ok(mut greeting) = self.greeting(told.troubles) else {
             return Ok(());
         };
-        if told.reach.written > greeting.written {
+        if told.has > greeting.written.end {
             return Err(broken("the window has read more than there is"));
         }
+        if let Some(Past::Prefix { bytes, sum }) = past
+            && (1..=greeting.written.end).contains(&bytes)
+            && begins(&log, bytes, sum)?
+        {
+            (greeting.agreed, told.has) = (true, bytes);
+        }
+        // The hashing may have taken long.
+        greeting.now = now_unix_ms();
         send(&mut output, &ToWindow::Greeting(greeting))?;
         output.flush()?;
         let mut state = self.state();
@@ -302,6 +314,7 @@ impl Hub {
             certified: reach.certified.commit,
             open,
             troubles,
+            agreed: false,
         })
     }
 
@@ -410,7 +423,7 @@ impl Hub {
         mut log: File,
         mut out: impl Write,
     ) -> io::Result<()> {
-        let _ = log.seek(SeekFrom::Start(told.reach.written.end))?;
+        let _ = log.seek(SeekFrom::Start(told.has))?;
         while let Some((due, words)) = self.round(number, &mut told, BEAT) {
             if io::copy(&mut (&mut log).take(due), &mut out)? != due {
                 return Err(io::Error::new(
@@ -451,7 +464,7 @@ impl Hub {
                 .collect();
             // Certification before the states: an agent has one only once its birth is certified,
             // so its tab is open by then, and before its creator's is closed.
-            if live.reach.certified != told.reach.certified {
+            if live.reach.certified.commit != told.certified {
                 words.push(ToWindow::Certified(live.reach.certified.commit));
             }
             let updates = live.agents.changed(&mut told.sent_states);
@@ -461,12 +474,24 @@ impl Hub {
             if ended {
                 words.push(ToWindow::Ended {});
             }
-            let due = live.reach.written.end - told.reach.written.end;
-            (told.reach, told.troubles) = (live.reach, live.troubles.len());
+            let due = live.reach.written.end - told.has;
+            (told.has, told.certified) = (live.reach.written.end, live.reach.certified.commit);
+            told.troubles = live.troubles.len();
             (due > 0 || !words.is_empty()).then_some(Some((due, words)))
         });
         found.unwrap_or_else(|| Some((0, vec![ToWindow::Beat {}])))
     }
+}
+
+/// Whether the first `bytes` of `log`, which change no more, are whole lines with this `sum`.
+fn begins(mut log: &File, bytes: u64, sum: [u8; 32]) -> io::Result<bool> {
+    if measured(log.take(bytes))? != (bytes, sum) {
+        return Ok(false);
+    }
+    let mut end = [0];
+    let _ = log.seek(SeekFrom::Current(-1))?;
+    log.read_exact(&mut end)?;
+    Ok(end == *b"\n")
 }
 
 /// Say `why` instead of a greeting.
@@ -615,7 +640,7 @@ mod tests {
                 ToRun::Hello {
                     shape: SHAPE,
                     window: Token::mint().unwrap(),
-                    rejoin: None,
+                    past: None,
                 },
                 ToRun::Accounts {
                     gone: Some("openrouter".into()),
@@ -663,7 +688,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(update.expect("it is told").answer.add, "");
-        assert_eq!(told.reach.written, directory.reach().written);
+        assert_eq!(told.has, directory.reach().written.end);
         let next = hub.round(1, &mut told, Duration::ZERO);
         assert!(matches!(next, Some((0, words)) if matches!(words[..], [ToWindow::Beat {}])));
     }

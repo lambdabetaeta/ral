@@ -41,6 +41,10 @@
 # `exarch --at NAME` runs the agent's shell on.  Each has
 #   run       the command that starts exarch there, a list of words
 #   cwd       the directory there in which the agent begins
+#   replica   optional. With `true`, a window on an exarchate that lives there keeps
+#             a copy of its log on this machine, and later windows fetch only what is
+#             new. The file holds all that its agents read, pictures and closed
+#             helpers too, and it goes into your backups.
 #
 # It is source code, not a static file, so you may compute values:
 
@@ -73,6 +77,6 @@ return [
     jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work'],
     # A Linux machine that ssh reaches without asking for a password. If ssh is to share
     # connections (ControlMaster), set ServerAliveInterval and ControlPersist too.
-    box: [run: [ssh, box, exarch], cwd: '/home/me/work'],
+    box: [run: [ssh, box, exarch], cwd: '/home/me/work', replica: true],
   ],
 ]

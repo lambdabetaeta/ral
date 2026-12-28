@@ -18,7 +18,7 @@ const WHOLE: [usize; 2] = [usize::MAX; 2];
 
 /// A link to `hub` that is cut once it has carried `up` bytes to it or `down` to the window. What
 /// it had not delivered by then it delivers once `late` has no sender.
-fn link(
+pub(super) fn link(
     hub: &Arc<Hub>,
     [mut up, mut down]: [usize; 2],
     late: mpsc::Receiver<()>,
@@ -58,7 +58,10 @@ fn link(
 }
 
 /// From now on `window` finds its exarchate by `dial`.
-fn heal(window: &mut Window, dial: impl Fn() -> io::Result<Ends> + Send + Sync + 'static) {
+pub(super) fn heal(
+    window: &mut Window,
+    dial: impl Fn() -> io::Result<Ends> + Send + Sync + 'static,
+) {
     window.heal(Some(Redial {
         place: "box".into(),
         dial: Arc::new(dial),
@@ -77,7 +80,7 @@ impl Window {
 /// with it delivers what the first held back.
 fn cut_once(hub: &Arc<Hub>, first: [usize; 2]) -> (Window, mpsc::Sender<()>) {
     let (release, late) = mpsc::channel();
-    let mut window = Window::on(link(hub, first, late).unwrap(), || {}).unwrap();
+    let mut window = Window::on(link(hub, first, late).unwrap(), None).unwrap();
     let hub = Arc::clone(hub);
     heal(&mut window, move || link(&hub, WHOLE, mpsc::channel().1));
     (window, release)
@@ -93,7 +96,7 @@ fn hello() -> usize {
     length(&ToRun::Hello {
         shape: SHAPE,
         window: Token::mint().unwrap(),
-        rejoin: None,
+        past: None,
     })
 }
 
@@ -218,7 +221,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     let late = Arc::new(Mutex::new(Vec::new()));
     let steady = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    let mut window = Window::on(link(&hub, WHOLE, mpsc::channel().1).unwrap(), || {}).unwrap();
+    let mut window = Window::on(link(&hub, WHOLE, mpsc::channel().1).unwrap(), None).unwrap();
     let main = born(&mut window);
     let side = open_session(&mut window, main, "side");
     let dials = AtomicU64::new(0);

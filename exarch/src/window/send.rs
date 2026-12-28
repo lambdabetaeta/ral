@@ -5,8 +5,7 @@ use super::WindowEvent;
 use super::messages::{NumberedAction, Rejoin, SentAction, ToRun, send};
 use crate::agent_directory::ContextRewrite;
 use crate::record::{
-    AgentId, Commit, Control, Cursor, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped,
-    joined,
+    AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -103,7 +102,7 @@ impl ActionSender {
 
     /// What it says of itself when it comes back, having hung up. The run then takes nothing
     /// more of what was sent until now.
-    pub(super) fn rejoin(&self, read_to: Cursor, troubles: usize) -> (Token, Rejoin) {
+    pub(super) fn rejoin(&self, read_to: u64, troubles: usize) -> (Token, Rejoin) {
         let rejoin = Rejoin {
             sent: self.last,
             read_to,

@@ -109,7 +109,8 @@ pub(crate) fn place(name: &str) -> Result<Place, String> {
 
 const PLACE_ENTRY: &str = "\
 A place looks like `places: [jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work']]`: \
-`run` starts exarch there, and `cwd` is where the agent begins.";
+`run` starts exarch there, and `cwd` is where the agent begins. With `replica: true`, a window on an \
+exarchate there keeps its log on this machine, all that its agents read, which goes into backups.";
 
 /// The declarations in `file`, an absent file being none.
 ///
@@ -488,6 +489,7 @@ mod tests {
                 .map(String::from)
                 .into(),
             cwd: "/work".into(),
+            replica: Some(true),
         };
         let written = || Declared {
             services: services.clone(),
@@ -513,6 +515,10 @@ mod tests {
             (
                 "[jail: [run: [podman], cwd: work]]",
                 "must be an absolute path there",
+            ),
+            (
+                "[jail: [run: [podman], cwd: '/w', replica: 'yes']]",
+                "replica",
             ),
         ] {
             let error = read(&format!("return [places: {places}]")).unwrap_err();

@@ -79,6 +79,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
         let place = Place {
             run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
             cwd: "/".into(),
+            replica: None,
         };
         retire(
             "box",
@@ -111,6 +112,7 @@ fn refused(script: &str) -> PlaceFailure {
     let place = Place {
         run: ["/bin/sh", "-c", script, "sh"].map(String::from).into(),
         cwd: "/".into(),
+        replica: None,
     };
     match dialler(
         "box",
@@ -188,6 +190,7 @@ fn a_runs_engines_are_all_on_one_machine() {
     let place = Place {
         run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
         cwd: "/".into(),
+        replica: None,
     };
     let factory = dialler(
         "box",
@@ -232,6 +235,7 @@ fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
     let place = Place {
         run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
         cwd: "/".into(),
+        replica: None,
     };
     drop(
         dialler(

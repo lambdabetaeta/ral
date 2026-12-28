@@ -1,7 +1,7 @@
 //! The time that a window is without its exarchate, which is on another machine and is dialled
 //! again and again.
 
-use super::messages::Rejoin;
+use super::messages::{Past, Rejoin};
 use super::{Dial, Ends, Incoming, hello, read};
 use crate::failure::one_line;
 use crate::record::{Cursor, Token};
@@ -90,7 +90,7 @@ fn dial_again(
     }
     match dial() {
         Ok((input, mut out)) => {
-            hello(&mut out, window, Some(rejoin));
+            hello(&mut out, window, Some(Past::Rejoin(rejoin)));
             // Handed on at once, so that dropping the window always ends the reading.
             if incoming.send(Ok(Incoming::Out(out))).is_ok() {
                 read(BufReader::new(input), incoming, || {});

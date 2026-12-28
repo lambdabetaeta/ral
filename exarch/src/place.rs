@@ -37,12 +37,14 @@ pub(crate) const LIVENESS: Liveness = Liveness {
     patience: Duration::from_secs(40),
 };
 
-/// A place as `config.ral` declares it: the argv that runs exarch there, and the directory
-/// its agents start in.
+/// A place as `config.ral` declares it: the argv that runs exarch there, the directory
+/// its agents start in, and whether a window keeps on this disk the log of an exarchate there.
 #[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub struct Place {
     pub run: Vec<String>,
     pub cwd: String,
+    #[datum(optional)]
+    pub replica: Option<bool>,
 }
 
 /// Copy until either side ends. `std::io::copy` may splice, which held frames back for seconds.

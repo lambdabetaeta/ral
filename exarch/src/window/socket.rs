@@ -255,7 +255,7 @@ pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     let hello = ToRun::Hello {
         shape: 0,
         window: Token::mint()?,
-        rejoin: None,
+        past: None,
     };
     send(&mut stream, &hello)?;
     let mut line = String::new();
