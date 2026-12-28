@@ -18,6 +18,7 @@ use crate::record::Token;
 use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek as _, SeekFrom, Write};
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, Sender};
@@ -234,8 +235,11 @@ impl Hub {
             return Ok(());
         };
         let Some(_visit) = visit else {
-            send(&mut output, &ToWindow::Refused(BEGUN_AGAIN.into()))?;
-            return output.flush();
+            return refuse(output, BEGUN_AGAIN.into());
+        };
+        let log = match self.directory.record() {
+            Ok(log) => log,
+            Err(why) => return refuse(output, format!("the run's log cannot be read: {why}")),
         };
         let mut told = WindowProgress::default();
         if let Some(rejoin) = &rejoin {
@@ -274,7 +278,7 @@ impl Hub {
                     drop(self.directory.certify(line));
                 }
             });
-            self.tell(number, gone, told, output)?;
+            self.tell(number, gone, told, log, output)?;
             reader.join().unwrap_or_else(|panic| resume_unwind(panic))
         })
     }
@@ -403,15 +407,9 @@ impl Hub {
         number: u64,
         gone: Vec<LiveUpdate>,
         mut told: WindowProgress,
+        mut log: File,
         mut out: impl Write,
     ) -> io::Result<()> {
-        let mut log = match self.directory.record() {
-            Ok(log) => log,
-            Err(why) => {
-                let trouble = format!("the run's log cannot be read: {why}");
-                return send(&mut out, &ToWindow::Trouble(trouble)).and_then(|()| out.flush());
-            }
-        };
         let _ = log.seek(SeekFrom::Start(told.reach.written.end))?;
         // Before any birth: no line says that a root was cut.
         for update in gone {
@@ -474,6 +472,12 @@ impl Hub {
         });
         found.unwrap_or_else(|| Some((0, vec![ToWindow::Beat {}])))
     }
+}
+
+/// Say `why` instead of a greeting.
+fn refuse(mut out: impl Write, why: String) -> io::Result<()> {
+    send(&mut out, &ToWindow::Refused(why))?;
+    out.flush()
 }
 
 /// The window's next word, or `None` once it has no more.

@@ -85,7 +85,7 @@ impl fmt::Display for SentAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ToWindow {
     Greeting(Greeting),
-    /// Instead of a greeting: why there is no run here for this window.
+    /// Instead of a greeting: why this window cannot have the run.
     Refused(String),
     LiveUpdate(LiveUpdate),
     /// The log is certified through this line.
