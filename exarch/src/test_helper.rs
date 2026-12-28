@@ -4,6 +4,7 @@ use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
 use crate::record::RemoteEngine;
 use crate::record::ShellLocation;
+use guest_abi::layout::ENGINE_FD;
 use ral_core::carrier::{Disconnect, SocketTransport};
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
@@ -210,15 +211,18 @@ pub fn spawn_engine_on(guest: &UnixStream) -> std::process::Child {
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::null());
     // SAFETY: runs between fork and exec, calling only async-signal-safe
-    // `dup2`/`close`, with no allocation and no locking.
+    // `dup2`/`fcntl`, with no allocation and no locking.
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(move || {
-            if libc::dup2(guest_fd, 3) < 0 {
+            // `dup2` onto itself would leave CLOEXEC set.
+            let handed = if guest_fd == ENGINE_FD {
+                libc::fcntl(guest_fd, libc::F_SETFD, 0)
+            } else {
+                libc::dup2(guest_fd, ENGINE_FD)
+            };
+            if handed < 0 {
                 return Err(std::io::Error::last_os_error());
-            }
-            if guest_fd != 3 {
-                libc::close(guest_fd);
             }
             Ok(())
         });
