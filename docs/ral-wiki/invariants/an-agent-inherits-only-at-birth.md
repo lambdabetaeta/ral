@@ -11,7 +11,7 @@
 ## Where
 
 - `Context::born` (`exarch/src/record/context.rs`) is the only function that takes another agent's context; `Birth::inherits_from` (`exarch/src/record/decision.rs`) names the actor. `LocusReader::record` (`exarch/src/record/log.rs`) checks the source agent of each record that is read back.
-- Tests: `a_fork_drops_partial_batches_and_keeps_complete_results_in_order`, `a_birth_line_does_not_grow_with_the_parents_turns` (`exarch/src/bus/session/tests/fork.rs`), `scan_agrees_with_the_writer_after_every_line_of_every_decision` (`exarch/src/bus/session/tests/acceptance.rs`), `locus_reading_checks_the_global_slot_agent_kind_and_both_seals` (`exarch/src/record/log/tests.rs`), `branch_is_an_independent_root_whose_inherited_context_survives_resume` (`exarch/src/agent/build/tests.rs`).
+- Tests: `a_fork_drops_partial_batches_and_keeps_complete_results_in_order`, `a_birth_line_does_not_grow_with_the_parents_turns` (`exarch/src/bus/agent_log/tests/fork.rs`), `scan_agrees_with_the_writer_after_every_line_of_every_decision` (`exarch/src/bus/agent_log/tests/acceptance.rs`), `locus_reading_checks_the_global_slot_agent_kind_and_both_seals` (`exarch/src/record/log/tests.rs`), `branch_is_an_independent_root_whose_inherited_context_survives_resume` (`exarch/src/agent/build/tests.rs`).
 
 ## See also
 

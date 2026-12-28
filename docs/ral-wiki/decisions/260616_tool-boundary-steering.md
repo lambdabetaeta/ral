@@ -31,5 +31,5 @@ A human types while the agent works. The provider protocol requires every tool c
 
 - `exarch/src/bus/mailbox/next.rs`: `AgentMailbox::drain` offers context reads and deliveries in typed order and stops at a context rewrite; `AgentMailbox::next` is the exchange boundary. `exarch/src/bus/mailbox/offered.rs`: `OfferedItems::take_steering`.
 - `exarch/src/agent/deliberate.rs`: `Agent::answer` runs the batch, returns on loss, cancellation or reply, then walks the drained arrivals in order, running a read and taking a delivery as steering.
-- `exarch/src/bus/session.rs`: `AgentLog::extend_turn` carries exarch's own notices. No row is admitted while tool results are outstanding.
+- `exarch/src/bus/agent_log.rs`: `AgentLog::extend_turn` carries exarch's own notices. No row is admitted while tool results are outstanding.
 - Tests: `steering_context_and_open_take_in_order_between_requests` (`exarch/src/agent/deliberate/tests.rs`); `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`).

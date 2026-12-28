@@ -8,6 +8,7 @@
 //! module judges window actions under that lock.
 
 mod action;
+mod agent_log;
 mod channel;
 mod emitter;
 mod lease;
@@ -17,10 +18,10 @@ mod name;
 mod post;
 mod publisher;
 mod run;
-mod session;
 mod signal;
 mod sink;
 
+pub use agent_log::{AgentLog, Uncommitted};
 pub use channel::BusReceiver;
 #[cfg(test)]
 pub use channel::channel;
@@ -28,7 +29,6 @@ pub use emitter::Emitter;
 pub use mailbox::{AgentAddress, Command, Idle, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{ContextRead, ContextRewrite};
-pub use session::{AgentLog, Uncommitted};
 pub use signal::{Reach, Signal};
 pub use sink::Sink;
 
