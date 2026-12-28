@@ -7,12 +7,10 @@ mod meters;
 
 use crate::clock::{self, hms};
 use crate::provider::credential::Credential;
-use crate::provider::identity::{Account, AccountId, Meter, label};
-use crate::provider::listing::Fetches;
+use crate::provider::identity::{Account, Meter, label};
 use crate::provider::{Admission, Pool};
 use jiff::Timestamp;
 use ral_core::text::plural;
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// One allowance, in the scope and period the provider reports.
@@ -195,15 +193,6 @@ fn dollars(cents: u64) -> String {
     format!("${}.{:02}", cents / 100, cents % 100)
 }
 
-/// One account's reading of its own service: the allowances it disclosed, an
-/// explicit statement that the service publishes nothing to ration, or why
-/// the reading failed.
-pub enum Reading {
-    Allowances(Vec<Allowance>),
-    Unmetered,
-    Failed(String),
-}
-
 /// Read `meter` under `credential`. `Ok(vec![])` means the service meters nothing.
 ///
 /// # Errors
@@ -221,64 +210,39 @@ pub(crate) fn read(
     }
 }
 
-/// Every available account's ration, fetched concurrently.
+/// Each account's label, with its allowances or why they could not be read.
+pub type Readings = Vec<(String, Result<Vec<Allowance>, String>)>;
+
+/// Run `read` on each of `accounts` concurrently, and block until all have
+/// reported. The readings are in the accounts' order.
 ///
-/// There is no cache and no TTL for the card: a reading is an instantaneous
-/// fact about a rolling window, and a TTL would hand the user a stale number
-/// in exactly the situation where they typed `/limits` because they suspected
-/// one. Each reading is landed on its credential as well, where it goes on
-/// being useful.
-pub struct AllowanceFetches {
-    fetches: Fetches<AccountId, Vec<Allowance>>,
-    /// Computed at [`Self::open`], on the caller's thread, from the full
-    /// account set — [`label`] needs the set, and the set must not
-    /// cross to a background thread piecemeal.
-    labels: Vec<(AccountId, String)>,
-}
-
-impl AllowanceFetches {
-    /// Start `read` on each of `accounts`, each on its own thread.
-    pub fn open(
-        accounts: &[Account],
-        read: impl Fn(&Account, &Credential) -> Result<Vec<Allowance>, String> + Clone + Send + 'static,
-    ) -> Self {
-        let labels = accounts
+/// No cache: a TTL would hand `/limits` a stale number just when it is doubted.
+pub fn survey(
+    accounts: &[Account],
+    read: impl Fn(&Account, &Credential) -> Result<Vec<Allowance>, String> + Sync,
+) -> Readings {
+    let fetch = |account: &Account| {
+        let credential = account.credential().ok_or("no resolved credential")?;
+        let reading = read(account, &credential)?;
+        credential.answer(reading.clone());
+        Ok(reading)
+    };
+    std::thread::scope(|scope| {
+        // Collected, so that all are running before any is joined.
+        let fetches: Vec<_> = accounts
             .iter()
-            .map(|account| (account.id.clone(), label(account, accounts)))
+            .map(|account| scope.spawn(|| fetch(account)))
             .collect();
-        let fetches = Fetches::new();
-        for account in accounts {
-            let (read, account) = (read.clone(), account.clone());
-            fetches.spawn(account.id.clone(), move || {
-                let credential = account.credential().ok_or("no resolved credential")?;
-                let reading = read(&account, &credential)?;
-                credential.answer(reading.clone());
-                Ok(reading)
-            });
-        }
-        Self { fetches, labels }
-    }
-
-    /// Block until every fetch has reported, then hand back the readings in
-    /// the accounts' order. Called on the survey thread, never the UI thread.
-    pub fn settle(self) -> Vec<(String, Reading)> {
-        let mut results: BTreeMap<AccountId, Result<Vec<Allowance>, String>> =
-            self.fetches.settle().into_iter().collect();
-        // Sorted back into the accounts' order — the fetches' arrival order is
-        // not a fact anyone should read anything into.
-        self.labels
-            .into_iter()
-            .map(|(id, label)| {
-                let reading = match results.remove(&id) {
-                    Some(Ok(allowances)) if allowances.is_empty() => Reading::Unmetered,
-                    Some(Ok(allowances)) => Reading::Allowances(allowances),
-                    Some(Err(reason)) => Reading::Failed(reason),
-                    None => Reading::Failed("no reading arrived".to_string()),
-                };
-                (label, reading)
+        accounts
+            .iter()
+            .zip(fetches)
+            .map(|(account, fetched)| {
+                let reading = fetched.join();
+                let reading = reading.unwrap_or_else(|_| Err("no reading arrived".into()));
+                (label(account, accounts), reading)
             })
             .collect()
-    }
+    })
 }
 
 #[cfg(test)]
@@ -350,7 +314,7 @@ mod tests {
         let spent = Refusal::for_test(Limit::Allowance, Some(Duration::from_hours(1)));
         loaded.settle("m", &ProviderError::Refused(spent));
         assert!(loaded.check("loaded", "m").is_err());
-        let readings = AllowanceFetches::open(&accounts, by_name).settle();
+        let readings = survey(&accounts, by_name);
         let expected = vec![windowed(Consumption::Fraction(0.5), None)];
         assert_eq!(loaded.reading(), expected);
         assert!(loaded.check("loaded", "m").is_ok());
@@ -362,8 +326,8 @@ mod tests {
         let [(_, loaded), (_, unmetered), (_, failing)] = &readings[..] else {
             panic!("one reading for each account")
         };
-        assert!(matches!(loaded, Reading::Allowances(rows) if *rows == expected));
-        assert!(matches!(unmetered, Reading::Unmetered));
-        assert!(matches!(failing, Reading::Failed(why) if why == "network is down"));
+        assert_eq!(*loaded, Ok(expected));
+        assert_eq!(*unmetered, Ok(vec![]));
+        assert_eq!(*failing, Err("network is down".into()));
     }
 }

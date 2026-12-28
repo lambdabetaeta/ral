@@ -11,7 +11,7 @@ use super::scripted::Script;
 
 use ral_core::sync::LockExt;
 
-use super::allowance::{self, AllowanceFetches};
+use super::allowance::{self, Readings};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, built_in_services, scripted_service};
 use super::models::{ListedModel, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
@@ -390,19 +390,18 @@ impl ProviderSource {
         }
     }
 
-    /// Start fetching allowances for available accounts. `None` for a scripted source.
-    pub fn survey_allowances(&self) -> Option<AllowanceFetches> {
+    /// The survey of the available accounts' allowances, to run off the UI thread. `None` for a scripted source.
+    pub fn survey_allowances(&self) -> Option<impl FnOnce() -> Readings + Send + use<>> {
         let Self::Live(stores) = self else {
             return None;
         };
         let accounts = stores.store.lock_ignore_poison().available();
         let engine = Arc::clone(&stores.engine);
-        Some(AllowanceFetches::open(
-            &accounts,
-            move |account, credential| {
+        Some(move || {
+            allowance::survey(&accounts, |account, credential| {
                 allowance::read(&engine, account.service.meter, credential, &unrecorded())
-            },
-        ))
+            })
+        })
     }
 }
 

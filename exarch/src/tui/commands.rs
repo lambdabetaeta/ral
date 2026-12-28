@@ -18,7 +18,7 @@ use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::launcher::NO_MODEL;
 use crate::product::EXARCH_PRODUCT;
 use crate::provider::ProviderSource;
-use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
+use crate::provider::allowance::{Allowance, Consumption, Readings, Scope};
 use crate::record::Memory;
 use crate::window::{ContextRead, ContextRewrite};
 use jiff::Timestamp;
@@ -428,7 +428,7 @@ fn cmd_limits(app: &mut App, provider_source: &ProviderSource) {
         Some(survey) => {
             let jobs = app.jobs.clone();
             std::thread::spawn(move || {
-                let card = limits_card(&survey.settle());
+                let card = limits_card(&survey());
                 let _ = jobs.send(Box::new(move |app, _| {
                     if !app.tabs.lingering(id) {
                         app.push_chrome(id, Chrome::Framed(card));
@@ -443,11 +443,11 @@ fn cmd_limits(app: &mut App, provider_source: &ProviderSource) {
 ///
 /// Unmetered accounts draw no section; when every account is one, the card
 /// names them in a sentence rather than reading as a claim of no limit.
-fn limits_card(readings: &[(String, Reading)]) -> Card {
+fn limits_card(readings: &Readings) -> Card {
     let now = Timestamp::now();
     if readings
         .iter()
-        .all(|(_, r)| matches!(r, Reading::Unmetered))
+        .all(|(_, r)| matches!(r, Ok(rows) if rows.is_empty()))
     {
         let names = readings
             .iter()
@@ -471,7 +471,8 @@ fn limits_card(readings: &[(String, Reading)]) -> Card {
     let mut marks = vec![Mark::heading("limits")];
     for (label, reading) in readings {
         let mark = match reading {
-            Reading::Allowances(allowances) => {
+            Ok(allowances) if allowances.is_empty() => continue,
+            Ok(allowances) => {
                 let mut sorted: Vec<&Allowance> = allowances.iter().collect();
                 sorted.sort_by_key(|a| match a.scope {
                     Scope::Window(window) => (window.is_none(), window),
@@ -481,8 +482,7 @@ fn limits_card(readings: &[(String, Reading)]) -> Card {
                     rows: sorted.iter().map(|a| allowance_field(a, now)).collect(),
                 }
             }
-            Reading::Unmetered => continue,
-            Reading::Failed(reason) => Mark::Text {
+            Err(reason) => Mark::Text {
                 spans: vec![Span::plain(reason)],
             },
         };

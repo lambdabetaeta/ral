@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b565a95b5
+generated_at_commit: 9ed1b365c
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---
@@ -34,7 +34,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 
 ## Allowances and cost
 
-- `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `AllowanceFetches`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
+- `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `survey` (every account's reading, read concurrently); `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
 - `account_reading.rs`: `AccountReading`, what a service has said to one credential, its listing included, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
 - `pricing.rs`: the OpenRouter catalog, kept in the app's state directory (which no confined agent may write) and asked for again only when a day old, the kept one serving however old where it cannot be; a process reads it once, asking in the background until it has one (a start waits for the first ask alone, at most 10 s), `price`, `ModelPricing::dollars`, `ModelCaps` (whose `sees` reads the input modalities), and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `searched`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
