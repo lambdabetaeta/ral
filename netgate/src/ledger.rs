@@ -350,7 +350,8 @@ mod tests {
             // SAFETY: ignoring a signal installs no handler.
             unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
             limit(whole.len() as libc::rlim_t + 10);
-            record("b.example").expect_err("the second is cut");
+            // macOS counts from the descriptor's offset, not the file's end: a line longer than the limit.
+            record(&"b".repeat(4096)).expect_err("the second is cut");
             limit(libc::RLIM_INFINITY);
             assert_eq!(state.read(LEDGER).expect("ledger readable"), whole);
         });
