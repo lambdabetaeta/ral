@@ -140,9 +140,9 @@ Outside quotes, `$dir/file` is not concatenation.
 
 Single quotes are literal. Double quotes interpolate:
 
-    'literal: $name \n !{date}'
-    "hello $name"
-    "host !{hostname}, sum $[2 + 3]"
+    echo 'literal: $name \n !{date}'
+    echo "hello $name"
+    echo "host !{hostname}, sum $[2 + 3]"
 
 Inside double quotes, `$name` inserts a binding, `$record[field]` inserts a
 field, `!{command}` runs a command, and `$[…]` computes an expression. The

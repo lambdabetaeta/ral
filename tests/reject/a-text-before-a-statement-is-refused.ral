@@ -1,0 +1,5 @@
+# codes: E0009
+# at: 5:3
+# contains: this text is dropped
+# contains: `^` before a text runs the program it names
+{ './my tools/run'; echo done }

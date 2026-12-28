@@ -1,0 +1,7 @@
+# A text that ends a script, a block or a branch is its value; other values
+# before a statement are dropped.
+let block = { echo one; 'block' }
+let branch = if true { echo two; "br$[1]" } else { 'no' }
+3; [a, b]; $block; return 'dropped'
+echo !$block $branch
+#'last'#

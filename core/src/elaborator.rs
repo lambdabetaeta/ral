@@ -261,6 +261,7 @@ pub fn elaborate<E>(
     loader: Loader<'_, E>,
 ) -> Result<Unchecked, Refusal<E>> {
     let mut elaborator = Elaborator::new_with_bindings(bindings, script, loader);
+    elaborator.refuse_dropped_texts(ast);
     let mut phrases = Vec::new();
     let parts = group::parts(ast);
     for (k, part) in parts.iter().enumerate() {

@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, Comp, CompKind, Def, Elaborator, GroupNode, Name, Pattern, Phrase, Span, Spanned,
-    Stmt, StretchGraph, Val, WithSpan, group, wrap_binds,
+    Arc, Ast, Comp, CompKind, Def, ElaborateErrorKind, Elaborator, GroupNode, Idle, Name, Pattern,
+    Phrase, Span, Spanned, Stmt, StretchGraph, Val, WithSpan, group, wrap_binds,
 };
 
 impl<'s, E> Elaborator<'_, E> {
@@ -10,6 +10,16 @@ impl<'s, E> Elaborator<'_, E> {
         let mut binds = Vec::new();
         let comp = self.elab_expr(ast, &mut binds);
         wrap_binds(self.current_span, binds, comp)
+    }
+
+    /// Refuse a written text that is not the last of `stmts`: it was likely
+    /// meant to run.  Other values are dropped in silence.
+    pub(super) fn refuse_dropped_texts(&mut self, stmts: &[Stmt<'s>]) {
+        for stmt in stmts.iter().rev().skip(1) {
+            if matches!(stmt.item, Ast::Literal(_) | Ast::Interpolation(_)) {
+                self.refuse(stmt.span, ElaborateErrorKind::IdleValue(Idle::Dropped));
+            }
+        }
     }
 
     /// Elaborate a `let` RHS at its own span, before the pattern enters scope.
@@ -114,6 +124,7 @@ impl<'s, E> Elaborator<'_, E> {
 
     /// Right-nest statements into `Bind` and `Seq`; a trailing `let` returns `Unit`.
     pub(super) fn stmts_nested(&mut self, stmts: &[Stmt<'s>]) -> Comp {
+        self.refuse_dropped_texts(stmts);
         let mut units = Vec::new();
         let parts = group::parts(stmts);
         for (k, part) in parts.iter().enumerate() {

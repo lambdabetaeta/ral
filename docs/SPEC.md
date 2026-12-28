@@ -562,7 +562,7 @@ echo $outside                 # outer
 
 A block is not a boundary for the state of the shell: a `cd`, a `use` or another change that no `within` or `grant` brackets stays after it (§10.1).
 
-The value of a block is that of its last statement, and earlier values are discarded. An empty block, or one that ends in `let`, returns `()`. A value written alone is a statement that returns itself, so `{ 'ready' }` and `{ [host: 'db', port: 5432] }` return their values.
+The value of a block is that of its last statement, and earlier values are discarded. An empty block, or one that ends in `let`, returns `()`. A value written alone is a statement that returns itself, so `{ 'ready' }` and `{ [host: 'db', port: 5432] }` return their values. A quoted string written before another statement, with or without splices, is refused (`E0009`), since it was likely meant to run: `^` before a text runs the program it names. So `'./my tools/run'; echo done` is refused.
 
 `return value` returns `value`, and bare `return` returns `()`. It takes at most one value. It is not an early exit: it does not skip later statements in a block, function or file.
 
@@ -3171,7 +3171,7 @@ cat f | return !{from-lines}         # runs: the force is the stage's
 | `E0006` | `...` in a call that is applied |
 | `E0007` | a field written twice in a record literal |
 | `E0008` | a key written twice in a map literal |
-| `E0009` | a redirect or a `\|` on a value (§17.4) |
+| `E0009` | a redirect or a `\|` on a value (§17.4); a quoted string before another statement (§5.1) |
 
 ## 18. Types
 

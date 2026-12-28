@@ -25,7 +25,7 @@ pub enum ElaborateErrorKind {
     DuplicateField { label: Name, first: Option<Span> },
     /// A map literal's key written again.
     DuplicateKey { key: Name, first: Option<Span> },
-    /// A redirect or a `|` on a value.
+    /// A redirect or a `|` on a value, or a written text that is dropped.
     IdleValue(Idle),
 }
 
@@ -45,6 +45,8 @@ pub enum Idle {
     Piped,
     /// A written text, which may name a program.
     Text,
+    /// A written text before another statement.
+    Dropped,
     Data,
 }
 
@@ -108,6 +110,9 @@ impl ElaborateErrorKind {
             Self::IdleValue(Idle::Forced) => "a value reads and writes nothing, so this redirect \
                  covers nothing: what is forced to make the value runs before it"
                 .into(),
+            Self::IdleValue(Idle::Dropped) => "a value reads and writes nothing, so this text \
+                 is dropped: only the value of a last statement is kept"
+                .into(),
             Self::IdleValue(_) => {
                 "a value reads and writes nothing, so a redirect or a `|` cannot act on it".into()
             }
@@ -170,7 +175,9 @@ impl ElaborateErrorKind {
                     "to drop what is piped in and return a value, write \
                      `cmd > /dev/null; return 5`"
                 }
-                Idle::Text => "`^` before a text runs the program it names; `echo` writes it",
+                Idle::Text | Idle::Dropped => {
+                    "`^` before a text runs the program it names; `echo` writes it"
+                }
                 Idle::Data => "`echo`, or an encoder such as `to-json`, writes it",
             }
             .into(),

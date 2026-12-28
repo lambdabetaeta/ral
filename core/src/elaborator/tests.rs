@@ -589,6 +589,22 @@ fn a_redirect_or_a_pipe_on_a_value_is_refused() {
     }
 }
 
+#[test]
+fn a_written_text_before_a_statement_is_refused() {
+    for (src, at) in [
+        ("'./x'; echo done", "'./x'"),
+        ("#'./x'#\nlet a = 1", "#'./x'#"),
+        ("let f = { |x| \"$x\"\n $x }", "\"$x\""),
+    ] {
+        assert_eq!(
+            refused(src, None),
+            (at, ElaborateErrorKind::IdleValue(Idle::Dropped)),
+            "{src:?}"
+        );
+    }
+    elaborated("3; [a]; return 'x'; { 'y' }; 'z'", None).expect("accepted");
+}
+
 // ── Modules ─────────────────────────────────────────────────────────
 
 fn linked_module() -> Arc<Module> {
