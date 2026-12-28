@@ -668,6 +668,14 @@ impl Run {
         Ok(self.dir.open(RECORD)?)
     }
 
+    /// How far the log is written and certified, and who may still be written to there.
+    pub(crate) fn standing(&self) -> Result<(LogCursors, BTreeSet<AgentId>), Unavailable> {
+        let guard = self.lock()?;
+        let ids = guard.log.forest().iter().map(|(id, _)| id);
+        let open = ids.filter(|&id| guard.writable(id)).collect();
+        Ok((guard.reach(), open))
+    }
+
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {
         let guard = self.lock()?;
         self.health()?;

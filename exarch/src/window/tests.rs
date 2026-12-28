@@ -4,10 +4,10 @@ use super::messages::{Greeting, RunInfo, SHAPE, ToWindow, send, shape_of};
 use super::serve::Hub;
 use super::socket::Socket;
 use super::window_log::tests::{WAIT, config, folded, held};
-use super::{Dial, Window, WindowEvent, next_line, transcript};
+use super::{Dial, Window, WindowEvent, WindowLog, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, SavedModel};
-use crate::agent_directory::{LiveStates, LiveUpdate, TextUpdate, Vitals};
+use crate::agent_directory::{LiveStates, LiveUpdate, SentStates, TextUpdate, Vitals};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
 use crate::provider::roles::Roles;
@@ -26,7 +26,7 @@ use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -399,6 +399,93 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
     });
 }
 
+#[test]
+fn a_late_window_hands_out_the_past_as_it_reads_it() {
+    use std::io::Write as _;
+
+    let run = OwnDir::for_test("window-past").unwrap();
+    let host = start(&run, Script::new(), Vec::new());
+    let ([main, shut, kept, later], reach, open) = hub(&host).host(|dial| {
+        let mut window = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        let shut = open_session(&mut window, main, "shut");
+        let kept = open_session(&mut window, main, "kept");
+        window.rewrite(shut, ContextRewrite::Close);
+        let _ = until(
+            &mut window,
+            |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
+        );
+        let directory = host.directory();
+        let last = directory.reach().written.commit;
+        directory.certify(last).unwrap();
+        let (reach, open) = directory.standing().unwrap();
+        let later = open_session(&mut window, main, "later");
+        ([main, shut, kept, later], reach, open)
+    });
+    assert!(open.iter().copied().eq([main, kept]), "{open:?}");
+
+    let record = run.read(RECORD).unwrap();
+    let lines: Vec<_> = record.split_inclusive(|&byte| byte == b'\n').collect();
+    let half = usize::try_from(reach.written.commit / 2).unwrap();
+    let mut log = WindowLog::new();
+    let main_early: Vec<_> = (lines[..half].iter())
+        .flat_map(|line| log.read(line, |_, _| {}).unwrap())
+        .filter(|commit| commit.agent() == main)
+        .map(|commit| commit.number())
+        .collect();
+    let [first, rest] = [&lines[..half], &lines[half..]].map(<[_]>::concat);
+
+    let (input, mut to_window) = std::io::pipe().unwrap();
+    let greeting = Greeting {
+        written: reach.written,
+        certified: reach.certified.commit,
+        open,
+        ..said_greeting()
+    };
+    send(&mut to_window, &ToWindow::Greeting(greeting)).unwrap();
+    let feeding = std::thread::spawn(move || {
+        to_window.write_all(&first).unwrap();
+        to_window
+    });
+    let ends: super::Ends = (Box::new(input), Box::new(std::io::sink()));
+    let mut window = Window::on(ends, || {}).unwrap();
+    let mut heard = Vec::new();
+    let mut events = until(&mut window, |_, event| {
+        heard.extend(
+            slices(std::slice::from_ref(event))
+                .filter(|slice| slice.agent() == main)
+                .map(Commit::number),
+        );
+        heard.len() == main_early.len()
+    });
+    assert_eq!(heard, main_early);
+    assert!(matches!(events[0], WindowEvent::Born(agent) if agent == main));
+
+    let mut to_window = feeding.join().unwrap();
+    let feeding = std::thread::spawn(move || {
+        to_window.write_all(&rest).unwrap();
+        send(&mut to_window, &ToWindow::Trouble("all lines".into())).unwrap();
+        to_window
+    });
+    events.extend(until(&mut window, |_, event| {
+        matches!(event, WindowEvent::Trouble(_))
+    }));
+    let births = |events: &[WindowEvent]| -> Vec<AgentId> {
+        (events.iter())
+            .filter_map(|event| match event {
+                WindowEvent::Born(agent) => Some(*agent),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(births(&events), [main, kept]);
+    assert!(slices(&events).all(|slice| slice.agent() != shut));
+    let mut to_window = feeding.join().unwrap();
+    let last = u64::try_from(lines.len()).unwrap();
+    send(&mut to_window, &ToWindow::Certified(last)).unwrap();
+    assert_eq!(born(&mut window), later);
+}
+
 /// No line says that a root was cut.
 #[test]
 fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
@@ -612,21 +699,23 @@ fn a_last_sync_that_fails_is_told_before_the_end() {
 }
 
 /// A greeting, as a run says it.
-fn said_greeting() -> ToWindow {
-    ToWindow::Greeting(Greeting {
+fn said_greeting() -> Greeting {
+    Greeting {
         shape: SHAPE,
         now: 1,
         run_info: RunInfo::for_test(BTreeMap::new()),
         session: None,
         written: Cursor::start(),
+        certified: 0,
+        open: BTreeSet::new(),
         troubles: 0,
-    })
+    }
 }
 
 #[test]
 fn a_wait_ends_in_time_whatever_else_is_heard() {
     let (input, mut to_window) = std::io::pipe().unwrap();
-    send(&mut to_window, &said_greeting()).unwrap();
+    send(&mut to_window, &ToWindow::Greeting(said_greeting())).unwrap();
     let ends: super::Ends = (Box::new(input), Box::new(std::io::sink()));
     let mut window = Window::on(ends, || {}).unwrap();
     let (stop, stopped) = mpsc::channel::<()>();
@@ -681,7 +770,7 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
                     let mut hello = String::new();
                     BufReader::new(&stream).read_line(&mut hello).unwrap();
                     if shape_of(hello.as_bytes()) == Some(0) {
-                        send(&mut stream, &said_greeting()).unwrap();
+                        send(&mut stream, &ToWindow::Greeting(said_greeting())).unwrap();
                     }
                     Some(stream)
                 })
@@ -831,7 +920,7 @@ fn a_helpers_failed_teardown_is_news_and_its_panic_alone_is_not() {
     live_states.hear(root, died(Vec::new()), 0);
     live_states.hear(quiet, died(Vec::new()), 0);
     live_states.hear(failed, died(vec!["not certified ended".into()]), 0);
-    let gone: Vec<_> = (live_states.gone().into_iter())
+    let gone: Vec<_> = (live_states.changed(&mut SentStates::default()).into_iter())
         .map(|state| (state.agent, state.vitals.gone.unwrap()))
         .collect();
     assert_eq!(

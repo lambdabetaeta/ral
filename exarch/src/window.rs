@@ -41,6 +41,10 @@ pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
 type Input = BufReader<Box<dyn io::Read + Send>>;
 
 /// What the stream brings: a line of the log, or another message.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a word is handed on whole without an extra allocation"
+)]
 enum Incoming {
     /// Of a stream dialled again, and before all else: where to speak.
     Out(Box<dyn Write + Send>),
@@ -285,6 +289,8 @@ impl Window {
             run_info,
             session: None,
             written: Cursor::start(),
+            certified: 0,
+            open: BTreeSet::new(),
             troubles: 0,
         };
         let actions = ActionSender::new(Token::mint()?, None);
@@ -295,9 +301,9 @@ impl Window {
         Self {
             log: WindowLog::new(),
             actions,
+            certified: greeting.certified,
             greeting,
             greeted: Instant::now(),
-            certified: 0,
             born: BTreeSet::new(),
             held: BTreeMap::new(),
             live: BTreeMap::new(),
@@ -592,6 +598,7 @@ impl Window {
                 away.written = Some(greeting.written);
                 // Its own clock stood still while the machine slept.
                 (self.greeting.now, self.greeted) = (greeting.now, Instant::now());
+                self.certified = greeting.certified;
             }
             ToWindow::Greeting(_) | ToWindow::Refused(_) => {
                 return Err(broken("the exarchate greeted twice"));
@@ -616,60 +623,43 @@ impl Window {
             }
             if self.born.contains(&commit.agent()) {
                 self.events.push_back(WindowEvent::Slice(commit));
-            } else {
+            } else if commit.number() > self.greeting.written.commit
+                || self.greeting.open.contains(&commit.agent())
+            {
+                // History opens no tab for a closed session or a cut root.
                 self.held.entry(commit.agent()).or_default().push(commit);
             }
         }
-        // History opens no tab for a closed session.
-        if self.log.written() <= self.greeting.written {
-            let log = &self.log;
-            self.held.retain(|&agent, _| log.is_open(agent));
-        }
+        self.announce_births();
+        let end = self.log.written().end;
+        let resumed = self.greeting.run_info.resumed.iter();
+        let here =
+            resumed.filter(|&(agent, resumed)| resumed.bytes == end && self.born.contains(agent));
+        self.events
+            .extend(here.map(|(&agent, &resumed)| WindowEvent::Resumed(agent, resumed)));
         Ok(())
     }
 
     fn certify_to(&mut self, line: u64) {
         self.certified = line;
-        if self.log.written() >= self.greeting.written {
-            let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= line);
-            for (agent, slices) in due.collect::<Vec<_>>() {
-                self.announce_birth(agent, slices);
-            }
-        }
+        self.announce_births();
         self.events.extend(self.actions.certified(line));
         self.events.push_back(WindowEvent::Certified);
     }
 
-    /// Hand out `agent`'s birth and all that was held of it.
-    fn announce_birth(&mut self, agent: AgentId, mut slices: Vec<Commit>) {
-        let gone = self
-            .live
-            .get(&agent)
-            .and_then(|live| live.vitals.gone.clone());
-        // A root cut in memory before the window came.
-        if gone.is_some()
-            && slices[0].number() <= self.greeting.written.commit
-            && self.log.is_open(agent)
-        {
-            return;
-        }
-        let _ = self.born.insert(agent);
-        self.events.push_back(WindowEvent::Born(agent));
-        let resumed = self.greeting.run_info.resumed.get(&agent).copied();
-        let since = resumed.map_or_else(Vec::new, |resumed| {
-            let before = slices.partition_point(|slice| slice.bytes().end <= resumed.bytes);
-            slices.split_off(before)
-        });
-        self.events
-            .extend(slices.into_iter().map(WindowEvent::Slice));
-        if let Some(resumed) = resumed {
-            self.events.push_back(WindowEvent::Resumed(agent, resumed));
+    /// Hand out the birth of each held agent whose first line is certified, and all held of it.
+    fn announce_births(&mut self) {
+        let certified = self.certified;
+        let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= certified);
+        for (agent, slices) in due.collect::<Vec<_>>() {
+            let _ = self.born.insert(agent);
+            self.events.push_back(WindowEvent::Born(agent));
             self.events
-                .extend(since.into_iter().map(WindowEvent::Slice));
-        }
-        if let Some(live) = self.live.get(&agent) {
-            let fault = live.vitals.fault.clone();
-            self.announce(agent, fault, gone);
+                .extend(slices.into_iter().map(WindowEvent::Slice));
+            if let Some(live) = self.live.get(&agent) {
+                let (fault, gone) = (live.vitals.fault.clone(), live.vitals.gone.clone());
+                self.announce(agent, fault, gone);
+            }
         }
     }
 

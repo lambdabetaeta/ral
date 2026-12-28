@@ -10,6 +10,7 @@ use crate::bus::{Live, Run, Visit};
 use crate::provider::{ModelSelection, Usage};
 use crate::record::{AgentId, Token, Unavailable};
 use ral_core::process::RootCause;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
@@ -51,6 +52,11 @@ impl AgentDirectory {
     /// How far the run log is written and certified.
     pub(crate) fn reach(&self) -> LogCursors {
         self.live().look(|state| state.reach)
+    }
+
+    /// As [`Run::standing`].
+    pub(crate) fn standing(&self) -> Result<(LogCursors, BTreeSet<AgentId>), Unavailable> {
+        self.run.standing()
     }
 
     /// The run log, open for reading.

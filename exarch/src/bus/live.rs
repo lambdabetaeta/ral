@@ -264,20 +264,6 @@ impl LiveStates {
         roots.peek().is_some() && roots.all(|live| live.death.is_some())
     }
 
-    /// Who has gone, and nothing unfinished: all that a window may be told
-    /// before it has the history, a line of which might else hide it.
-    pub(crate) fn gone(&self) -> Vec<LiveUpdate> {
-        (self.0.iter())
-            .filter(|(_, live)| live.death.is_some())
-            .map(|(&agent, live)| LiveUpdate {
-                agent,
-                answer: TextUpdate::default(),
-                thought: TextUpdate::default(),
-                vitals: live.vitals.clone(),
-            })
-            .collect()
-    }
-
     /// Why `agent`'s life ended, if it has, and what went wrong in that.
     pub(crate) fn death(&self, agent: AgentId) -> Option<(Cause, Vec<String>)> {
         let live = self.0.get(&agent)?;

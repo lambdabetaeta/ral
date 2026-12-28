@@ -870,7 +870,6 @@ impl Log {
         self.ledger.spoken()
     }
 
-    #[cfg(test)]
     pub(crate) fn forest(&self) -> &Forest {
         self.ledger.forest()
     }

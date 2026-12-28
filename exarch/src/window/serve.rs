@@ -9,12 +9,12 @@ use super::socket::{Socket, SocketStream, UnixListener};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
 use crate::agent_directory::{
-    ActionId, AgentDirectory, Command, LiveUpdate, LogCursors, SentStates, UserAction,
+    ActionId, AgentDirectory, Command, LogCursors, SentStates, UserAction,
 };
 use crate::app::now_unix_ms;
 use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
-use crate::record::Token;
+use crate::record::{Token, Unavailable};
 use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -224,7 +224,10 @@ impl Hub {
             }) => (window, rejoin),
             // The greeting bears this run's number, and the window says both.
             _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => {
-                send(&mut output, &ToWindow::Greeting(self.greeting(0)))?;
+                let Ok(greeting) = self.greeting(0) else {
+                    return Ok(());
+                };
+                send(&mut output, &ToWindow::Greeting(greeting))?;
                 return output.flush();
             }
             _ => return Err(broken("a window must say hello before anything else")),
@@ -247,7 +250,9 @@ impl Hub {
         } else if self.has_greeted() {
             told.troubles = (self.directory.live()).look(|live| live.troubles.len());
         }
-        let greeting = self.greeting(told.troubles);
+        let Ok(greeting) = self.greeting(told.troubles) else {
+            return Ok(());
+        };
         if told.reach.written > greeting.written {
             return Err(broken("the window has read more than there is"));
         }
@@ -258,12 +263,6 @@ impl Hub {
         let number = state.served;
         let _ = state.declined.insert(number, Vec::new());
         drop(state);
-        // Before this window can act, and so end an agent. One that comes back may have their tabs,
-        // and hears it after their last lines.
-        let gone = match rejoin {
-            Some(_) => Vec::new(),
-            None => (self.directory.live()).look(|live| live.agents.gone()),
-        };
         let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
         let (lines, certify) = mpsc::channel();
@@ -278,14 +277,14 @@ impl Hub {
                     drop(self.directory.certify(line));
                 }
             });
-            self.tell(number, gone, told, log, output)?;
+            self.tell(number, told, log, output)?;
             reader.join().unwrap_or_else(|panic| resume_unwind(panic))
         })
     }
 
-    fn greeting(&self, troubles: usize) -> Greeting {
-        let (written, foremost) =
-            (self.directory.live()).look(|live| (live.reach.written, live.agents.foremost()));
+    fn greeting(&self, troubles: usize) -> Result<Greeting, Unavailable> {
+        let (reach, open) = self.directory.standing()?;
+        let foremost = (self.directory.live()).look(|live| live.agents.foremost());
         let session = foremost.and_then(|(agent, state, since)| {
             let model = self.directory.selected(agent)?.model;
             Some(Session {
@@ -294,14 +293,16 @@ impl Hub {
                 since,
             })
         });
-        Greeting {
+        Ok(Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
             run_info: self.run_info.clone(),
             session,
-            written,
+            written: reach.written,
+            certified: reach.certified.commit,
+            open,
             troubles,
-        }
+        })
     }
 
     /// Do what window `number` asks until it has no more to say.
@@ -400,21 +401,16 @@ impl Hub {
             .map_err(|why| why.to_string())
     }
 
-    /// Write window `number` who had `gone` as it came, and then what there is to tell, until it has gone or has
+    /// Write window `number` what there is to tell, until it has gone or has
     /// heard [`ToWindow::Ended`].
     fn tell(
         &self,
         number: u64,
-        gone: Vec<LiveUpdate>,
         mut told: WindowProgress,
         mut log: File,
         mut out: impl Write,
     ) -> io::Result<()> {
         let _ = log.seek(SeekFrom::Start(told.reach.written.end))?;
-        // Before any birth: no line says that a root was cut.
-        for update in gone {
-            send(&mut out, &ToWindow::LiveUpdate(update))?;
-        }
         while let Some((due, words)) = self.round(number, &mut told, BEAT) {
             if io::copy(&mut (&mut log).take(due), &mut out)? != due {
                 return Err(io::Error::new(

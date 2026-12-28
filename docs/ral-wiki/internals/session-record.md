@@ -64,7 +64,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 ## Readers and views
 
 - A window folds the log's own lines, in order, into one `Ledger`, and draws each agent's slices of them; there is one source, so there is no gap to mend. `Live` says how far the log has come and what no line says: each agent's unfinished text, what it is doing, whether it is gone. A `Commit` is one agent's slice of a line.
-- A session gets its tab once its birth is certified, and a session closed before the window came gets none. The slices from before a resume are told before its marker.
+- A session gets its tab once its birth is certified, and one closed, or under a root cut in memory, when the window came gets none ([[design/window|window]]). A resumed session's marker is told as the window passes the log's length at the resume, so its slices from before precede it.
 - `Blocks` groups observations into the foreground call until its verdict; deferred observations stand apart. A `SessionClosed` can settle a resident unverdicted call as failed for display, without inventing a result. The view window bounds memory, not the exportable transcript ([[design/transcript-graphic|transcript graphic]]).
 - A live export takes a second stream of the log, from its start to the certified line, and writes the file where the window is. Standalone export takes no lock: it validates the record up to its last whole line, whether or not the run lives, selects an agent, and syncs the source and its held directories before creating output. Both render the selected agent's projection.
 

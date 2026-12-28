@@ -280,6 +280,8 @@ mod tests {
             run_info: RunInfo::for_test(BTreeMap::new()),
             session: None,
             written: Cursor::start(),
+            certified: 0,
+            open: std::collections::BTreeSet::new(),
             troubles: 0,
         };
         let declined = ToWindow::Declined {

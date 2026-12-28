@@ -177,6 +177,8 @@ fn to_window() -> Vec<ToWindow> {
                 since: 1,
             }),
             written: Cursor { commit: 1, end: 2 },
+            certified: 1,
+            open: BTreeSet::from([AgentId::new(0)]),
             troubles: 1,
         }),
         ToWindow::Refused("why".into()),

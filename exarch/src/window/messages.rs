@@ -7,7 +7,7 @@ use crate::card::Card;
 use crate::provider::PickByName;
 use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Write};
 
@@ -111,6 +111,10 @@ pub(crate) struct Greeting {
     /// Its first session at work, or else the first that is open.
     pub(crate) session: Option<Session>,
     pub(crate) written: Cursor,
+    /// The log is certified through this line.
+    pub(crate) certified: u64,
+    /// Who may still be written to at `written`: no line says that a root was cut.
+    pub(crate) open: BTreeSet<AgentId>,
     /// How many troubles were before this window's time.
     pub(crate) troubles: usize,
 }
