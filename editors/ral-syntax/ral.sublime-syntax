@@ -308,7 +308,7 @@ contexts:
       scope: keyword.operator.force.ral
 
   bypass:
-    - match: '(\^)([^ \t\n|{}\[\]$<>"'',();]+)'
+    - match: '(\^)(?:((?!#+'')[^ \t\n|{}\[\]$!<>"'',();]+)|(?=\S))'
       captures:
         1: keyword.operator.bypass.ral
         2: entity.name.command.bypass.ral

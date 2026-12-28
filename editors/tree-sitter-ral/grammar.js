@@ -287,7 +287,7 @@ module.exports = grammar({
     arith_not: $ => prec(6, seq('not', SPACE, $._arith)),
     arith_group: $ => seq('(', optional(NL), $._arith, ')'),
 
-    bypass: $ => seq('^', alias(token.immediate(choice(IDENT, words('top'))), $.word)),
+    bypass: $ => seq('^', value($, 'top', true)),
     escape_sequence: $ => token.immediate(seq('\\',
       choice(/[nrte\\"$!]/, /u\{[0-9a-fA-F]{1,6}\}/))),
     interp_arith: $ => seq(token.immediate('$['), optional(NL), $._arith, ']', repeat($.index)),

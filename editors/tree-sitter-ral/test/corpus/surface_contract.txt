@@ -1359,3 +1359,36 @@ a fixed form does not permit touching atoms
 ================================================================================
 if true{}
 --------------------------------------------------------------------------------
+
+================================================================================
+a caret stands before any atom
+================================================================================
+^'a b' x
+^"$d/x"
+^$t
+--------------------------------------------------------------------------------
+
+(source_file
+  (statement
+    (chain
+      (pipeline
+        (cmd
+          (application
+            (bypass
+              (string_single))
+            (identifier))))))
+  (statement
+    (chain
+      (pipeline
+        (cmd
+          (application
+            (bypass
+              (string_double
+                (interp_deref))))))))
+  (statement
+    (chain
+      (pipeline
+        (cmd
+          (application
+            (bypass
+              (deref))))))))

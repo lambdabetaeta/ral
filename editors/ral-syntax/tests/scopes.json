@@ -81,6 +81,15 @@
     }
   },
   {
+    "name": "a caret stands before any atom",
+    "source": "^git ^'a b' ^\"$d/x\" ^$t ^#'c d'# ^!{e}\n",
+    "scopes": {
+      "keyword.operator.bypass.ral": ["^", "^", "^", "^", "^", "^"],
+      "entity.name.command.bypass.ral": ["git"],
+      "string.quoted.single.ral": ["'a b'", "#'c d'#"]
+    }
+  },
+  {
     "name": "unterminated fences retain the body scope to EOF",
     "source": "#####'body\n'#### still body",
     "scopes": {

@@ -141,7 +141,7 @@ guard-extra $body
         (cmd
           (application
             (bypass
-              (word)))))))
+              (identifier)))))))
   (statement
     (chain
       (pipeline

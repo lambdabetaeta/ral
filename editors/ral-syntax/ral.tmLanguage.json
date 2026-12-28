@@ -349,7 +349,7 @@
     },
 
     "bypass": {
-      "match": "(\\^)([^ \\t\\n|{}\\[\\]$<>\"',();]+)",
+      "match": "(\\^)(?:((?!#+')[^ \\t\\n|{}\\[\\]$!<>\"',();]+)|(?=\\S))",
       "captures": {
         "1": { "name": "keyword.operator.bypass.ral" },
         "2": { "name": "entity.name.command.bypass.ral" }
