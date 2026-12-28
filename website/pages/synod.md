@@ -1,26 +1,28 @@
 # synod
 
-Office work, done in the folders that you share with it.
+A desktop app that does office work in the folders that you share with it.
 
 ## What it is
 
-It is a desktop app for people who do not program. You share a folder, and say in plain words what you need: a spreadsheet from forty invoices, a letter to each name in a list, the text of a scanned form. It writes the documents, and tells you what it wrote and where.
+synod is meant for people who do not program. You share a folder and say what you need in plain words, such as a spreadsheet made from forty invoices, a letter to each person on a list, or the text of a scanned form. It writes the documents, and tells you which files it wrote and where.
 
-Beneath it is [exarch](../exarch/index.html), and beneath that [ral](../index.html). You need to know neither.
+synod is built on [exarch](../exarch/index.html), whose shell is [ral](../index.html). You need not know either.
 
 ## Where things are
 
 | On your computer | In a virtual machine on it |
 | --- | --- |
-| the conversation, and its record | the shell, and every program that it runs |
-| your sign-in | a disk of its own, thrown away when the machine stops |
-| your folders, where they always were | the folders that you share, at most eight at once, each for reading alone if you wish |
+| the conversation and its record | the shell, and every program that it runs |
+| your sign-in | a disk of its own, discarded when the machine stops |
+| your folders | the folders that you share, at most eight at once, each read-only if you choose |
 
-The machine has a kernel of its own and no network card. Its one way out is a gate in the app, which opens a connection only to the public addresses of hosts on a list, by exact name, and writes each one down.
+The machine has its own Linux kernel and no network adapter. Its only way out is a proxy in synod, which connects only to port 443 at the public addresses of hosts named exactly on a list, and records each connection.
 
-## What happens beneath
+Where the computer cannot run the machine, as on Windows without the Windows Hypervisor Platform, synod works on the computer itself, and its window says so and why. Its programs then run under a grant: they may read and write only the shared folders and a scratch folder, may run only a fixed set of programs, and have no network.
 
-You ask for a letter to everybody on a list. What does the work is a program of this kind, which you can ignore, and which a machine has checked before it touched a file.
+## A program that it writes
+
+Asked for a letter to each member on a list, the agent writes a ral program such as this one, which ral type-checks before it touches a file. You need never read it.
 
 ```ral letters.ral
 let table = from-csv < members.csv
@@ -50,12 +52,16 @@ Your subscription of £40 is due on 1 March.
 
 ## What you should know first
 
-- **The folders are the real ones.** A file is saved to your disk at the moment that it is written, and there is no way to take it back. synod is told to keep your originals and write beside them, but that is an instruction and not a wall. For a wall, share the folder for reading only.
-- **The model reads what it works on.** The machine keeps programs away from the rest of your files. It does not keep the documents that you share from the company that runs the model.
-- **A list of hosts is not a filter.** A host that is on the list receives whatever is sent to it.
+A shared folder is mounted as it is, so what synod writes there is on your disk at once, and synod cannot undo it. Its instructions tell it never to overwrite or delete an original and to write new files beside it, but nothing enforces them. To be sure that a folder is not changed, share it read-only.
+
+What the agent reads of your documents is sent to the company that runs the model. The machine keeps programs away from your other files; it does not keep the shared documents from the model.
+
+A host on the list receives whatever is sent to it: synod checks where a connection goes, and does not inspect what it carries.
+
+Without the machine, the grant is enforced as [ral's page](../index.html#restricting-a-command) describes, with the same limits; on Windows nothing restricts which programs a permitted program starts in turn.
 
 ## What it needs
 
-An Apple silicon Mac, or 64-bit Windows with the Windows Hypervisor Platform, and a ChatGPT account to sign in with. Where there is no virtual machine, synod does not start; it has no weaker mode.
+A Mac with Apple silicon, or Windows on x86-64, and a ChatGPT account to sign in with. On Windows the machine needs the Windows Hypervisor Platform, an optional feature of Windows.
 
 [Install synod](../install.html#synod)

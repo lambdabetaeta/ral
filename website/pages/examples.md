@@ -1,5 +1,5 @@
 # Programs written twice
 
-Each program here is a job that people do in shell. It is written in ral, and then in bash, with the way in which the bash goes quietly wrong: most of the scripts say nothing, exit with 0, and have not done what they say.
+Each example is a common shell job, written in ral and in bash, with a note on how the bash goes wrong. Many of the bash scripts exit with 0 having done something other than what they were written to do.
 
-What is {red} runs. In the bash that is only what can be seen to run: there, a piece of data can turn out to be a command, and no printer could know beforehand.
+As elsewhere on this site, {red} marks what runs. In bash the marking can be incomplete, since data can become a command while the script runs, and no highlighter can see that beforehand.

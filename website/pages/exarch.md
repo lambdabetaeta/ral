@@ -13,25 +13,21 @@ return [deny: [
 exarch --restrict careful.ral
 ```
 
-This one cannot change your tests, or reach the network.
+So started, its commands cannot write in `tests` or reach the network.
 
-The shell is [ral](../index.html). There is no tool to read a file, none to edit one, none to search. The agent writes a ral program, and gets back what it returned and what it printed.
+The shell is [ral](../index.html), and it is the agent's only tool: to read, search and edit files, its programs call commands that exarch adds to the shell, such as `view-text` and `edit-replace`. For each program it gets back the value of its last expression and what its commands wrote.
 
-## Everything it does is a program
+## Each step is a program
 
-A program can be checked, bounded and recorded, and ral does all three.
+Each program that the model sends is type-checked whole before its first line runs, so a slip comes back as an error before anything has happened. It then runs under a grant that exarch installs and the model cannot widen. What was said and what was run are written to one file, `record.jsonl`, on your disk.
 
-- **Checked.** Each program that the model sends is typed whole before its first line runs. A slip comes back as an error, and nothing has happened yet.
-- **Bounded.** It runs beneath a grant, which the host puts there and the model cannot widen.
-- **Recorded.** What was said and what was run goes into one file, `record.jsonl`, on your disk.
+A name that the model binds in one program is still bound in the next, so it can bind a large output once and then read it in pieces.
 
-What the model binds with `let` in one call is there in the next, so it reads a large output once and then looks at small pieces of it.
+## Profiles
 
-## The boundary is a value that you can read
+A profile is a ral file whose value is the options of a `grant`. Six are built in, and `reasonable`, for everyday work, is the default; `read-only` cannot write the project, and `confined` has no network. [The profiles](profiles.html) say what each admits, and what it does not protect.
 
-A profile is a ral file that returns a grant. Six come with exarch: `reasonable`, for everyday work, is the default; `read-only` cannot change the project; `confined` has no network. [The profiles](profiles.html) say what each allows, and what it does not protect.
-
-To take more away, write a file of your own, such as `careful.ral` above. You need no agent to see what it does, since ral takes the same file.
+`--restrict` narrows the profile by a file of your own, such as `careful.ral` above. ral takes the same file with `--capabilities`, so you can try it without an agent.
 
 ```console
 $ ral --capabilities careful.ral -c 'rm tests/plan.txt'
@@ -41,9 +37,9 @@ $ cat tests/plan.txt
 the plan
 ```
 
-## An exarchate goes on without you
+## Agents and exarchates
 
-The agent that you talk to can start others. Each has a shell of its own, begun as a copy of its parent's, and answers with a value and not with prose to be guessed at. Together they are an exarchate, and it does not need a window.
+The agent that you talk to can start others. Each has a shell of its own, which begins with its parent's bindings, working directory and environment, and a grant no wider than the one that exarch was started with. It replies with a ral value, for its parent to compute with. The agents together form an exarchate, which goes on running when no window is open on it; one with no window and nothing to do ends after seven days.
 
 ```ral
 exarch                       # a window on a new exarchate
@@ -57,18 +53,20 @@ exarch --at box              # with its shell on another machine
 exarch dissolve NAME         # end it
 ```
 
-With `--at` the shell runs in a container, or on a machine that you reach by ssh. The conversation and your keys stay here.
+With `--at` the agents' shells run in a container, or on another Linux machine reached by a command such as `ssh`. The record and your keys stay on this computer.
 
-The model is yours to choose: Anthropic, OpenAI, Gemini, DeepSeek, xAI, Qwen, OpenRouter and others, by an API key; ChatGPT, Codex and Grok by signing in; or an endpoint of your own.
+The model may come from Anthropic, OpenAI, Gemini, DeepSeek, xAI, Qwen, Meta, OpenRouter or OpenCode with an API key, from ChatGPT, Codex or Grok by signing in, or from an endpoint that you declare.
 
-## What it does not promise
+## Limits
 
-- exarch is a development tool, not a hardened jail. [The sandbox's limits](../wiki/design/sandbox-limits.html) are written down in one place.
-- `reasonable` reads much of your configuration. It is a boundary for work, not for secrets.
-- What the agent leaves in your project, such as a git hook or a `Makefile`, runs with your authority when you run it. Read the diff.
+The sandbox has known gaps, and [its limits](../wiki/design/sandbox-limits.html) are listed in one place. exarch's own process is not confined, since it must reach the model.
+
+`reasonable` reads your configuration, data and state directories, apart from a few known places that hold credentials. Anything else kept there can be read by the agent, and so sent to the model's provider; start from `minimal` if it must not be.
+
+A grant bounds the commands that run under it. A file that they leave in the project, such as a git hook or a `Makefile`, runs with your full authority when you later run it, so read the diff.
 
 ## The name
 
-In Byzantium an exarch was a viceroy, who acted for a distant sovereign inside a bounded province. Here the sovereign is the model, and the province is the grant.
+An exarch was a Byzantine viceroy, who governed a province on behalf of a distant emperor. Here the emperor is the model, and the province is the grant.
 
 [Install exarch](../install.html#exarch), or read [the manual](https://github.com/lambdabetaeta/ral/blob/main/exarch/README.md).

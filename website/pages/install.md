@@ -8,20 +8,20 @@ On Linux, or a Mac with Apple silicon:
 curl -fsSL https://lambdabetaeta.github.io/ral/scripts/install.sh | sh
 ```
 
-You may wish to read [the script](scripts/install.sh) first. It takes the latest release; for another, end the line with `sh -s ral v0.10.0`. With Homebrew:
+[The script](scripts/install.sh) installs the latest release; for another, replace the final `sh` with `sh -s ral v0.10.0`. Homebrew installs ral and exarch together:
 
 ```text
 brew tap lambdabetaeta/ral https://github.com/lambdabetaeta/ral
 brew install ral exarch
 ```
 
-On Windows, run the installer from the table.
+On Windows, run the installer in the table below.
 
-To make ral your login shell, give `chsh` the name `ral-sh`: you get ral when you type, and programs that ask for a POSIX shell, such as `scp`, still get `/bin/sh`.
+To make ral your login shell, give `chsh` the name `ral-sh`. An interactive session then gets ral, and a program that hands the login shell a command, such as `scp`, still gets `/bin/sh`.
 
 <!-- ral -->
 
-The files marked `allutils` have the usual small tools, such as `ls`, `diff` and `rg`, built in.
+The `allutils` archives, and the Windows installer, also have coreutils, diffutils and ripgrep built in, so `ls`, `diff` and `rg` work with nothing else installed.
 
 ## exarch
 
@@ -37,19 +37,19 @@ On Windows, in PowerShell ([the script](scripts/exarch-install.ps1)):
 irm https://lambdabetaeta.github.io/ral/scripts/exarch-install.ps1 | iex
 ```
 
-exarch looks for the key of a provider in the environment, as in `ANTHROPIC_API_KEY`. You can also start it without one, and type `/providers` or `/login`.
+exarch reads a provider's key from its usual environment variable, such as `ANTHROPIC_API_KEY`. Without one, start it anyway, and type `/providers` to save a key or `/login` to sign in.
 
 <!-- exarch -->
 
 ## synod
 
-synod needs an Apple silicon Mac, or 64-bit Windows with the Windows Hypervisor Platform.
+synod runs on a Mac with Apple silicon, and on Windows on x86-64, where its virtual machine needs the Windows Hypervisor Platform.
 
 <!-- synod -->
 
 ## From source
 
-You need Rust and [just](https://just.systems). This builds ral and exarch, and puts them where cargo puts its programs.
+You need Rust and [just](https://just.systems). `just install` builds ral and exarch, installs them in cargo's `bin` directory, and links `ral-sh` to `ral` there.
 
 ```text
 git clone https://github.com/lambdabetaeta/ral

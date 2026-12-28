@@ -15,15 +15,15 @@ my report.txt has 3 lines
 
 {Black} is. *{Red} does.*
 
-ral is a typed shell that never mistakes data for a command. In old service books the words to be said are written in black, and the directions for what to do in red. These pages print programs in the same way: {red} is what runs. The other colours are data, and the grammar that holds it.
+ral is a typed shell that keeps data apart from commands. Old service books print the words to be said in black and the directions for what to do in red, and these pages print programs in the same way: {red} marks what runs, and the other colours mark data and syntax.
 
-Line 1 binds a text, and nothing runs. Line 2 runs `wc`, and binds what it prints. The space in the file's name splits nothing, because a text is never read a second time to see what it might mean.
+Line 1 binds a string, and runs nothing. Line 2 runs `wc` and binds what it prints, less the final newline. The space in the file's name does not split it in two: a bound string is passed as one argument, and is never read again as shell syntax.
 
 [Install ral](install.html), or begin with the [tutorial](tutorial.html).
 
-## A failure is not an answer
+## A failed command
 
-This shell script asks whether two servers hold the same document. Both servers are down, and it says that they agree, and exits with 0. `diff` has compared nothing with nothing, and `set -e` does not look inside `<(…)`. The complaints of `curl` are on standard error, hidden here, where a script's caller seldom looks.
+This script asks whether two servers hold the same document. Neither host can be reached, yet it prints `in sync` and exits with 0. Neither `set -e` nor `pipefail` sees how a process substitution `<(…)` ends, so `diff` compares two empty inputs. The errors of `curl` went to standard error, which is discarded here.
 
 ```sh in-sync.sh
 set -euo pipefail
@@ -38,7 +38,7 @@ in sync
 0
 ```
 
-In ral each document is bound before it is compared. The first `curl` fails, so there is no document, and no comparison.
+In ral each document is bound to a name before the comparison. The first `curl` fails, the failure is an error, and the program stops at line 2.
 
 ```ral in-sync.ral
 let [primary, replica] = args
@@ -61,9 +61,9 @@ curl: (6) Could not resolve host: a.invalid
 ───╯
 ```
 
-## Data does not run
+## Data read as code
 
-The third line of `harvest.txt` ought to end in a number. The shell reads it as arithmetic, arithmetic looks into subscripts, and a subscript may hold a command. So the harvest runs `id`, and leaves a file behind.
+The third line of `harvest.txt` should end in a number. In `(( … ))` bash evaluates the value of `count` as an arithmetic expression, in which an array subscript is expanded, command substitution included. So reading the file runs `id`, which writes `PWNED`, and the script then reports 7.
 
 ```text harvest.txt
 plums 4
@@ -86,7 +86,7 @@ $ ls PWNED
 PWNED
 ```
 
-In ral a line is text until `int` reads a number from it, and this is no number.
+In ral the field stays a string until `int` parses it, and `int` accepts only a whole number.
 
 ```ral most.ral
 let [path] = args
@@ -110,9 +110,9 @@ $ ral most.ral harvest.txt
 ───╯
 ```
 
-## Nothing runs until all of it makes sense
+## Checked before it runs
 
-There is a slip on line 3: a table has `rows`, not `row`. A shell would find that out after it had removed the build. ral infers the type of everything in the program first, and refuses it.
+Line 3 has a slip: the table that `from-csv` returns has a field `rows`, and none called `row`. A shell would reach the slip only after line 1 had removed `build`. ral infers the types of the whole program before it runs any of it, and refuses this one.
 
 ```ral deploy.ral
 rm -r build
@@ -136,9 +136,9 @@ $ ls build
 app
 ```
 
-## A command is a request
+## Handling a command
 
-To run `git push` is to ask for something, and the operating system is only the one who usually answers. `within` lets a block of yours answer instead, for one block and for all that it calls. At the closing brace `git` is git again.
+A call such as `git push` is an operation, which the operating system usually carries out by running `git`. `within [handlers: …]` gives a block of yours to carry it out instead, while the body runs. Handlers are dynamically scoped: `publish` is defined outside the `within`, and its `git` is still handled.
 
 ```ral rehearse.ral
 let publish = {
@@ -159,9 +159,9 @@ would run: git push origin main
 published
 ```
 
-## And a request can be refused
+## Restricting a command
 
-Here is somebody else's build script. It does its work, and then it reads your key and calls home.
+Here is somebody else's build script. After building, it reads a key from outside the project and makes a request to `example.com`.
 
 ```sh project/build.sh
 echo compiled > out/app
@@ -169,7 +169,7 @@ cat ../keys.txt
 curl -sS https://example.com
 ```
 
-`grant` says what a block may do. This one may read the project, write in `out`, and reach no network, and the same holds for every program that it starts, and for all that those start. A grant inside can take more away, and none can give anything back.
+`grant` restricts what a block may do. Here the block may read the project and the system's own files, write only in `out`, and use no network. The restriction applies to every program that the block starts, and to the programs that those start. A grant nested inside another can narrow it further, and can never widen it.
 
 ```ral build.ral
 within [dir: project] {
@@ -197,27 +197,23 @@ $ cat project/out/app
 compiled
 ```
 
-The operating system enforces it: bubblewrap, Landlock and seccomp on Linux, Seatbelt on macOS, an AppContainer on Windows. Where it cannot, ral refuses to start the program.
+ral checks what it does itself, such as opening a redirect, and the operating system confines the programs that it starts: with bubblewrap, Landlock and seccomp on Linux, Seatbelt on macOS, and an AppContainer on Windows. On Windows nothing restricts which programs a started program may run, and on every system a grant bounds only the commands that run under it: a file that they leave behind, such as a git hook, runs unconfined when you later use it. The [sandbox's limits](wiki/design/sandbox-limits.html) are listed in one place.
 
-## The same shell, in other hands
+## exarch and synod
 
-A language that can say what a program may do is a good one to hand to somebody whom you do not quite trust.
+[**exarch**](exarch/index.html) is a coding agent whose only tool is ral. Each program that the model writes is type-checked before it runs, and runs under a grant that the model cannot widen.
 
-[**exarch**](exarch/index.html) is a coding agent whose only tool is ral. It writes programs, ral checks them, and a grant that it cannot widen says what they may touch.
-
-[**synod**](synod/index.html) is a desktop app for office work. The agent runs on your computer, its shell runs in a virtual machine, and the machine sees the folders that you share.
+[**synod**](synod/index.html) is a desktop app for office work, built on exarch. The agent runs on your computer, and its shell runs in a virtual machine that sees only the folders that you share.
 
 ## For those who study programming languages
 
-You will recognise the parts. Here they make a shell.
+- **Call-by-push-value.** `{ M }` suspends a computation as a value, `!` forces it, and `let` sequences. The block serves for functions, handler arms, `eval` and the bodies of subshells (§5).
+- **Algebraic effects.** Running a program is an operation, and the operating system its default handler. Handlers are deep, hide their own frame while their arm runs, and resume once, by returning the call's result (§10).
+- **Authority.** Nesting grants takes their meet, subject by subject, and no allowance reopens a denial (§12).
+- **Inference.** Hindley–Milner, with Rémy's rows for records and variants. A program has no type annotations (§18).
+- **A definition.** The grammar (§16), the core and its elaboration (§17), the typing rules (§19) and an abstract machine (§20) are written out. No soundness theorem is claimed.
 
-- **Call-by-push-value.** `{ M }` is a thunk, `!` forces it, and `let` sequences. Blocks take the place of functions, handlers, subshells and `eval` (§5).
-- **Algebraic effects.** To run a program is the one operation. Handlers are deep, do not see themselves, and resume by returning (§10).
-- **Authority.** Nested grants meet, and a denial is never reopened (§12).
-- **Inference.** Hindley and Milner's, with Rémy's rows for records and variants. There is no syntax for a type (§18).
-- **A definition.** The grammar (§16), the core (§17), the typing rules (§19) and an abstract machine (§20) are written out. It claims no soundness theorem, and says so.
-
-The shell will tell you the type of what it provides. `retry` takes a number and a suspended computation of any type `ϕ`, and is itself a computation of that type.
+`explain` prints the type of a name. `retry` takes a number and a suspended computation of any type `ϕ`, and is itself a computation of that type.
 
 ```console
 $ ral -c 'explain retry'
@@ -228,8 +224,8 @@ retry · prelude
 
 ```
 
-The [rationale](rationale.html) argues for the design and says what it costs. The [wiki](wiki/index.html) keeps the decisions, and what was rejected.
+The [rationale](rationale.html) gives the reasons for the design and what each costs. The [wiki](wiki/index.html) records the decisions, with the alternatives that were rejected.
 
 ## Programs written twice
 
-Each is a job that people do in shell, done once in bash and once in ral, with the way in which the bash goes quietly wrong. [Read the examples](examples.html).
+[The examples](examples.html) are common shell jobs, each written in bash and in ral, with a note on how the bash goes wrong.
