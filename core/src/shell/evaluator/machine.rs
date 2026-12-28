@@ -851,7 +851,7 @@ impl<'m> Stack<'m> {
             }) => {
                 let name = exec.head.name().written();
                 // A stand-in takes what the command it stands for takes.
-                match shell.session.runtime.builtins.argv(&name) {
+                match shell.session.runtime.builtins.argv_builtin(&name) {
                     Some(base) => check_base_argv(&base.decl, &argv)?,
                     None => drop(check_argv(&name, &argv)?),
                 }

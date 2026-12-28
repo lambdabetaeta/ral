@@ -484,7 +484,7 @@ impl Generator {
     }
 }
 
-/// How one of `redirects`, of which there is one, is written.
+/// How the first of `redirects`, standard input's before the others, is written.
 fn first_written<T>(redirects: &Redirects<T>) -> &'static str {
     match (&redirects.stdin, &redirects.stdout, &redirects.stderr) {
         (Some(StdinSource::File(_)), ..) => "<",

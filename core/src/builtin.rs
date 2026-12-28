@@ -238,7 +238,7 @@ impl BuiltinTable {
     }
 
     /// The argv builtin `name`, such as `echo`, whatever handlers stand over it.
-    pub(crate) fn argv(&self, name: &str) -> Option<&BuiltinEntry> {
+    pub(crate) fn argv_builtin(&self, name: &str) -> Option<&BuiltinEntry> {
         self.rows().find(|entry| {
             entry.decl.name == name && matches!(entry.decl.convention, Convention::Argv(_))
         })

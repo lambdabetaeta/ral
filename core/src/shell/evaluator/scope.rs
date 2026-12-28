@@ -67,12 +67,12 @@ impl WithinScope {
             saved
         });
         let saved_cwd = cwd.map(|dir| shell.enter_cwd(dir));
-        let handled = handlers.is_some();
+        let pushed_handlers = handlers.is_some();
         shell.dynamic_env.handlers.extend(handlers);
         WithinUndo {
             saved_env,
             saved_cwd,
-            handled,
+            pushed_handlers,
         }
     }
 }
@@ -104,13 +104,13 @@ pub(crate) struct WithinUndo {
     saved_cwd: Option<CwdPath>,
     /// A handler frame was pushed. It is the innermost again: inner scopes and
     /// arms have unwound, and persistent edits are forbidden during evaluation.
-    handled: bool,
+    pushed_handlers: bool,
 }
 
 impl WithinUndo {
     /// Undo in the reverse of install order: handlers, then cwd, then env.
     pub(crate) fn apply(self, shell: &mut Shell) {
-        if self.handled {
+        if self.pushed_handlers {
             let frame = shell.dynamic_env.handlers.pop();
             debug_assert!(matches!(frame, Some(HandlerFrame::Within { .. })));
         }

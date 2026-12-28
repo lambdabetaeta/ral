@@ -559,7 +559,7 @@ mod lookup {
             .session
             .runtime
             .builtins
-            .argv("echo")
+            .argv_builtin("echo")
             .expect("echo")
             .decl;
         check_base_argv(echo, &[Value::list(vec![])]).expect("a list renders");

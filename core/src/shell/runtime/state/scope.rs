@@ -111,7 +111,7 @@ impl Shell {
     /// Search innermost first, trying each frame's named arm before its
     /// catch-all, then the argv builtins. A catch-all skips an argv builtin.
     pub(crate) fn lookup_handler(&self, name: &str) -> Option<HandlerLookup> {
-        let builtin = self.session.runtime.builtins.argv(name);
+        let builtin = self.session.runtime.builtins.argv_builtin(name);
         let frames = self.dynamic_env.handlers.iter().rev();
         let arm = frames.enumerate().find_map(|(hidden, frame)| {
             let named = frame.arms().iter().find(|(bound, _)| bound == name);

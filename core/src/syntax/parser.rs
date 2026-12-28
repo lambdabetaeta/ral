@@ -635,7 +635,7 @@ impl<'s, 't> Parser<'s, 't> {
     fn parse_control_op(&mut self, name: &str) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume the head name
         let op = match name {
-            "try" => self.form(Form::new("try", "body, handler", 2), |p, form| {
+            "try" => self.parse_form(Form::new("try", "body, handler", 2), |p, form| {
                 Ok(ScopeAst::Try {
                     codes: None,
                     body: p.operand(form)?,
@@ -644,7 +644,7 @@ impl<'s, 't> Parser<'s, 't> {
             }),
             "exits" => {
                 let form = Form::new("exits", "statuses, body, handler", 3);
-                self.form(form, |p, form| {
+                self.parse_form(form, |p, form| {
                     Ok(ScopeAst::Try {
                         codes: Some(p.operand(form)?),
                         body: p.operand(form)?,
@@ -654,7 +654,7 @@ impl<'s, 't> Parser<'s, 't> {
             }
             "guard" => {
                 let form = Form::new("guard", "acquire, body, release", 3);
-                self.form(form, |p, form| {
+                self.parse_form(form, |p, form| {
                     Ok(ScopeAst::Guard {
                         acquire: p.operand(form)?,
                         body: p.operand(form)?,
@@ -662,25 +662,25 @@ impl<'s, 't> Parser<'s, 't> {
                     })
                 })
             }
-            "within" => self.form(Form::new("within", "options, body", 2), |p, form| {
+            "within" => self.parse_form(Form::new("within", "options, body", 2), |p, form| {
                 Ok(ScopeAst::Within {
                     opts: p.parse_options(form, "dir: $d")?,
                     body: p.operand(form)?,
                 })
             }),
-            "grant" => self.form(Form::new("grant", "capabilities, body", 2), |p, form| {
+            "grant" => self.parse_form(Form::new("grant", "capabilities, body", 2), |p, form| {
                 Ok(ScopeAst::Grant {
                     caps: p.parse_options(form, "allow: [read: $r]")?,
                     body: p.operand(form)?,
                 })
             }),
-            "audit" => self.form(Form::new("audit", "body", 1), |p, form| {
+            "audit" => self.parse_form(Form::new("audit", "body", 1), |p, form| {
                 let body = p.operand(form)?;
                 Ok(ScopeAst::Audit { body })
             }),
             "spawn" => {
                 let form = Form::elastic("spawn", "a body, or a title and the body", 1, 2);
-                self.form(form, |p, form| {
+                self.parse_form(form, |p, form| {
                     let first = p.operand(form)?;
                     let (title, body) = if p.at_cmd_end() || p.at_redirect() {
                         (None, first)
@@ -690,11 +690,11 @@ impl<'s, 't> Parser<'s, 't> {
                     Ok(ScopeAst::Spawn { title, body })
                 })
             }
-            "gather" => self.form(Form::new("gather", "body", 1), |p, form| {
+            "gather" => self.parse_form(Form::new("gather", "body", 1), |p, form| {
                 let body = p.operand(form)?;
                 Ok(ScopeAst::Gather { body })
             }),
-            "use" => self.form(Form::new("use", "a written path", 1), |p, form| {
+            "use" => self.parse_form(Form::new("use", "a written path", 1), |p, form| {
                 p.operand_slot(form)?;
                 if matches!(p.peek(), Token::Expr(_)) {
                     return Err(p.error(crate::syntax::USE_WRITTEN_PATH));
@@ -709,7 +709,7 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     /// The operands of `form`, which `read` takes, and no more.
-    fn form<T>(
+    fn parse_form<T>(
         &mut self,
         mut form: Form,
         read: impl FnOnce(&mut Self, &mut Form) -> Result<T, ParseError>,

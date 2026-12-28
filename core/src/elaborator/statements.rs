@@ -99,7 +99,7 @@ impl<'s, E> Elaborator<'_, E> {
     /// One top-level phrase (depth 0): a `let` becomes a `Define`,
     /// anything else a `Run`.
     pub(super) fn toplevel_phrase(&mut self, stmt: &Stmt<'s>) -> Spanned<Phrase<()>> {
-        let (pattern, comp) = self.statement(stmt);
+        let (pattern, comp) = self.pattern_and_comp(stmt);
         let comp = Arc::new(comp);
         let phrase = match pattern {
             Some(pattern) => Phrase::Define {
@@ -119,7 +119,7 @@ impl<'s, E> Elaborator<'_, E> {
         for (k, part) in parts.iter().enumerate() {
             match part {
                 group::Part::Stmt(stmt) => {
-                    let (pattern, comp) = self.statement(stmt);
+                    let (pattern, comp) = self.pattern_and_comp(stmt);
                     units.push((stmt.span, pattern, comp));
                 }
                 group::Part::Stretch(defs) => {
@@ -152,7 +152,7 @@ impl<'s, E> Elaborator<'_, E> {
 
     /// One statement: its computation, and what binds the result if it is a
     /// `let`. The pattern's names enter scope only after the RHS is elaborated.
-    fn statement(&mut self, stmt: &Stmt<'s>) -> (Option<Pattern>, Comp) {
+    fn pattern_and_comp(&mut self, stmt: &Stmt<'s>) -> (Option<Pattern>, Comp) {
         self.with_span(stmt.span, |this| match &stmt.item {
             Ast::Let { pattern, value } => {
                 let rhs = this.elab_let_rhs(value);

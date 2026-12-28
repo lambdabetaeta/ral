@@ -458,7 +458,7 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     let found_argv_builtin = matches!(stacked, Some(Where::ArgvBuiltin));
     sites.extend(stacked);
     // Include argv builtins shadowed by a handler.
-    if !found_argv_builtin && shell.session.runtime.builtins.argv(name).is_some() {
+    if !found_argv_builtin && shell.session.runtime.builtins.argv_builtin(name).is_some() {
         sites.push(Where::Builtin);
     }
     match Command::find(&CommandName::of(name), &shell.dynamic_env, shell.baseline()).state() {

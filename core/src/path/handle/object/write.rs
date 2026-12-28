@@ -380,7 +380,7 @@ impl Located<Writing> {
         let rollback = DirectoryRollback(self);
         #[cfg(test)]
         super::tests::after_scoped_mkdir();
-        let directory = rollback.0.enter_made(Sharing::Leaf)?;
+        let directory = rollback.0.open_made_dir(Sharing::Leaf)?;
         host::validate_scoped_directory(&directory.node.directory.file)?;
         Ok(ScopedDir {
             directory,
@@ -397,11 +397,11 @@ impl Located<Writing> {
     pub(crate) fn create_dir(self, visibility: Visibility) -> io::Result<Dir> {
         let (dir, name) = self.create_target()?;
         host::mkdir(&dir.directory.file, name, visibility)?;
-        self.enter_made(Sharing::Directory)
+        self.open_made_dir(Sharing::Directory)
     }
 
     /// The directory just made at this target, by one step onto its name.
-    fn enter_made(&self, sharing: Sharing) -> io::Result<Dir> {
+    fn open_made_dir(&self, sharing: Sharing) -> io::Result<Dir> {
         let (dir, name) = self.create_target()?;
         let (directory, step, stat) = step_into(&dir.directory, name, sharing)?.into_open()?;
         if step.kind != Kind::Dir {
