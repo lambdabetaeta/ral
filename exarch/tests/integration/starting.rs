@@ -157,7 +157,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":13,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":14,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
@@ -187,6 +187,7 @@ impl Stream {
             input
                 .lines()
                 .map_while(Result::ok)
+                .filter(|said| said != r#"{"beat":{}}"#)
                 .try_for_each(|said| line.send(said))
         });
         let mut stream = Self {

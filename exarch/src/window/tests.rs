@@ -4,7 +4,7 @@ use super::live::LiveStates;
 use super::serve::Hub;
 use super::window_log::tests::{WAIT, config, folded, held};
 use super::words::RunInfo;
-use super::{Dial, Window, WindowEvent, transcript};
+use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
@@ -844,4 +844,11 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         assert_eq!(asked(&mut windows, &[rewound]), [[false], [true]]);
         windows[0].quit();
     });
+}
+
+#[test]
+fn a_line_cut_short_is_the_end_of_the_stream() {
+    let mut said = &b"{\"sync\":1}\n{\"quit\":{}}"[..];
+    assert!(next_line(&mut said).unwrap().is_some());
+    assert!(next_line(&mut said).unwrap().is_none());
 }

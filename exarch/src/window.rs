@@ -49,8 +49,8 @@ fn broken(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())
 }
 
-/// The next line of the stream, its end included, or `None` at the stream's end. A line cut short
-/// of its end is not one.
+/// The next line of the stream, its end included, or `None` where there is none: a line cut short
+/// is the stream's end.
 fn next_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     input.read_until(b'\n', &mut line)?;
@@ -71,22 +71,9 @@ fn parse_incoming(line: Vec<u8>) -> io::Result<Incoming> {
         })
 }
 
-/// The next of the stream but for beats, or `None` at its end.
+/// The next of the stream, or `None` at its end.
 fn hear(input: &mut impl BufRead) -> io::Result<Option<Incoming>> {
-    loop {
-        match next_line(input)?.map(parse_incoming).transpose()? {
-            Some(Incoming::Word(ToWindow::Beat {})) => {}
-            next => return Ok(next),
-        }
-    }
-}
-
-/// Why a window is without its exarchate. A damaged line is no fault of the link.
-fn lost(why: &io::Error) -> String {
-    match why.kind() {
-        io::ErrorKind::InvalidData => why.to_string(),
-        _ => format!("the link to the exarchate was lost: {why}"),
-    }
+    next_line(input)?.map(parse_incoming).transpose()
 }
 
 /// The greeting in the first line that a run says.
@@ -194,7 +181,9 @@ enum Stream {
 fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: impl Fn()) {
     let greeting =
         greeting(&mut input).map(|greeting| Incoming::Word(ToWindow::Greeting(greeting)));
-    let rest = std::iter::from_fn(|| hear(&mut input).transpose());
+    // Handed on, a beat would start every bounded wait anew.
+    let rest = std::iter::from_fn(|| hear(&mut input).transpose())
+        .filter(|next| !matches!(next, Ok(Incoming::Word(ToWindow::Beat {}))));
     for next in std::iter::once(greeting).chain(rest) {
         let failed = next.is_err();
         if incoming.send(next).is_err() || failed {
@@ -337,13 +326,12 @@ impl Window {
             let incoming = match next {
                 Ok(incoming) => incoming,
                 Err(RecvTimeoutError::Timeout) => return None,
-                Err(RecvTimeoutError::Disconnected) => Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "the stream ended before the exarchate was over",
+                Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(
+                    "the connection ended before the exarchate said that it was over",
                 )),
             };
             if let Err(why) = incoming.and_then(|incoming| self.apply(incoming)) {
-                self.end(Stream::Lost(lost(&why)));
+                self.end(Stream::Lost(why.to_string()));
             }
         }
     }

@@ -161,29 +161,22 @@ pub(super) fn survey(app: App) -> io::Result<Vec<(String, Option<String>)>> {
 #[derive(Clone)]
 pub(super) struct Half {
     stream: Arc<UnixStream>,
-    /// Link to a remote run.
-    link: Option<Arc<Link>>,
+    /// Link to a remote run, and how long it may be silent.
+    link: Option<Arc<(Link, Duration)>>,
 }
 
 impl Half {
-    pub(super) fn new(stream: UnixStream, link: Option<Link>) -> Self {
+    pub(super) fn new(stream: UnixStream, link: Option<(Link, Duration)>) -> Self {
         Self {
             stream: Arc::new(stream),
             link: link.map(Arc::new),
         }
     }
-
-    /// Have a read or a write, of this half or its clones, fail once it has waited `limit`.
-    pub(super) fn with_deadline(self, limit: Duration) -> io::Result<Self> {
-        self.stream.set_read_timeout(Some(limit))?;
-        self.stream.set_write_timeout(Some(limit))?;
-        Ok(self)
-    }
 }
 
 impl Drop for Half {
     fn drop(&mut self) {
-        if let Some(link) = &self.link {
+        if let Some((link, _)) = self.link.as_deref() {
             link.kill();
         }
         let _ = self.stream.shutdown(Shutdown::Both);
@@ -193,20 +186,27 @@ impl Drop for Half {
 impl Read for Half {
     /// The end of a link that had something to say is an error, in its words.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = match (&*self.stream).read(buffer) {
+        let link = self.link.as_deref();
+        let read = match ((&*self.stream).read(buffer), link) {
             // The far end left before it had read all that was said to it.
-            Err(why) if why.kind() == ErrorKind::ConnectionReset => 0,
-            // Only a deadline ends a wait so; it is `TimedOut` on Windows.
-            Err(why) if matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                let limit = self.stream.read_timeout()?.unwrap_or_default().as_secs();
-                let why = format!("nothing came from it for {limit} s");
-                return Err(io::Error::new(ErrorKind::TimedOut, why));
+            (Err(why), _) if why.kind() == ErrorKind::ConnectionReset => 0,
+            (Err(why), Some((_, limit))) if why.kind() == ErrorKind::WouldBlock => {
+                let limit = limit.as_secs();
+                let why = format!("nothing came over the link for {limit} s, so it was given up");
+                return Err(io::Error::other(why));
             }
-            read => read?,
+            (read, _) => read?,
         };
-        match &self.link {
-            Some(link) if read == 0 => ended(&one_line(&link.last_words())),
-            _ => Ok(read),
+        match link {
+            Some((link, _)) if read == 0 => ended(&one_line(&link.last_words())),
+            Some((_, limit)) => {
+                // Not before it has spoken, since ssh may ask for a password. A Mac refuses this
+                // once the far end has closed, and then no read waits.
+                let _ = self.stream.set_read_timeout(Some(*limit));
+                let _ = self.stream.set_write_timeout(Some(*limit));
+                Ok(read)
+            }
+            None => Ok(read),
         }
     }
 }
@@ -327,10 +327,26 @@ mod tests {
             "ssh",
         ];
         let (near, link) = Link::open(&ssh.map(str::to_owned), &["window"]).unwrap();
-        let mut half = Half::new(near, Some(link));
+        let mut half = Half::new(near, Some((link, Duration::MAX)));
         half.write_all(b"hello\n").unwrap();
         let why = half.read_to_end(&mut Vec::new()).unwrap_err().to_string();
         assert_eq!(why, "no route to box");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_may_be_slow_to_speak_but_is_given_up_once_it_falls_silent() {
+        let beats = "sleep 1.1; for i in 1 2 3 4; do echo; sleep 0.3; done; sleep 60";
+        let ssh = ["sh", "-c", beats, "ssh"].map(str::to_owned);
+        let (near, link) = Link::open(&ssh, &["window"]).unwrap();
+        let mut half = Half::new(near, Some((link, Duration::from_secs(1))));
+        let mut heard = Vec::new();
+        let why = half.read_to_end(&mut heard).unwrap_err().to_string();
+        assert_eq!(heard, b"\n\n\n\n");
+        assert_eq!(
+            why,
+            "nothing came over the link for 1 s, so it was given up"
+        );
     }
 
     #[test]

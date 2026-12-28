@@ -492,7 +492,7 @@ impl Hub {
         for update in gone {
             send(&mut out, &ToWindow::LiveUpdate(update))?;
         }
-        while let Some((due, words)) = self.round(number, &mut told) {
+        while let Some((due, words)) = self.round(number, &mut told, BEAT) {
             if io::copy(&mut (&mut log).take(due), &mut out)? != due {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -511,11 +511,10 @@ impl Hub {
     }
 
     /// Wait until there is something to tell, and take it: how many more bytes of
-    /// the log, and the words after them; after [`BEAT`] of nothing, a beat. `None` once the
-    /// window has gone.
-    fn round(&self, number: u64, told: &mut Told) -> Option<(u64, Vec<ToWindow>)> {
+    /// the log, and the words after them, or a beat after `quiet`. `None` once the window has gone.
+    fn round(&self, number: u64, told: &mut Told, quiet: Duration) -> Option<(u64, Vec<ToWindow>)> {
         let mut state = self.state();
-        let beat = Instant::now() + BEAT;
+        let beat = Instant::now() + quiet;
         loop {
             // A refusal comes first: certifying a later action settles all earlier ones.
             let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
@@ -539,11 +538,10 @@ impl Hub {
             if due > 0 || !words.is_empty() {
                 return Some((due, words));
             }
-            let quiet = beat.saturating_duration_since(Instant::now());
-            if quiet.is_zero() {
+            let Some(left) = beat.checked_duration_since(Instant::now()) else {
                 return Some((0, vec![ToWindow::Beat {}]));
-            }
-            state = self.changed.wait_timeout_ignore_poison(state, quiet).0;
+            };
+            state = self.changed.wait_timeout_ignore_poison(state, left).0;
         }
     }
 }
@@ -688,42 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn a_word_cut_before_its_newline_is_not_obeyed() {
-        let host = testkit::host(testkit::trunk(false));
-        let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = RunInfo::for_test(BTreeMap::new());
-        let none = Err("none".into());
-        let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
-        let mut said = Vec::new();
-        let hello = ToRun::Hello {
-            shape: SHAPE,
-            window: Token::mint().unwrap(),
-        };
-        send(&mut said, &hello).unwrap();
-        send(&mut said, &ToRun::Quit {}).unwrap();
-        said.pop();
-        hub.serve(&said[..], io::sink()).unwrap();
-        assert!(hub.directory.visit().is_ok(), "the run was told to end");
-    }
-
-    #[test]
-    fn a_window_with_nothing_to_hear_is_sent_a_beat() {
-        let host = testkit::host(testkit::trunk(false));
-        let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = RunInfo::for_test(BTreeMap::new());
-        let none = Err("none".into());
-        let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
-        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
-        let mut told = untold();
-        let began = Instant::now();
-        let beat = std::iter::from_fn(|| hub.round(1, &mut told))
-            .find(|(_, words)| matches!(words[..], [ToWindow::Beat {}]));
-        assert_eq!(beat.map(|(due, _)| due), Some(0));
-        assert!(began.elapsed() >= BEAT);
-    }
-
-    #[test]
-    fn a_delta_and_its_line_in_one_round_leave_nothing_unfinished() {
+    fn a_delta_and_its_line_in_one_round_leave_nothing_but_a_beat_to_tell() {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(BTreeMap::new());
@@ -736,13 +699,16 @@ mod tests {
         let rows = NonEmpty::one(Record::from(testkit::answer_row("Hi")));
         let commit = Commit::placeholder(id, 9, rows);
         hub.hear(Signal::Commit(NonEmpty::one(commit)));
-        let (_, words) = hub.round(1, &mut untold()).expect("the window is there");
+        let mut told = untold();
+        let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let update = words.iter().find_map(|word| match word {
             ToWindow::LiveUpdate(update) => Some(update),
             _ => None,
         });
         assert_eq!(update.expect("it is told").answer.add, "");
         assert_eq!(hub.state().reach.written.commit, 9);
+        let next = hub.round(1, &mut told, Duration::ZERO);
+        assert!(matches!(next, Some((0, words)) if matches!(words[..], [ToWindow::Beat {}])));
     }
 
     #[test]
@@ -760,7 +726,7 @@ mod tests {
         let declined = vec![(1, "no".into())];
         let _ = hub.change(|state| state.declined.insert(1, declined));
         let mut told = untold();
-        let (_, words) = hub.round(1, &mut told).expect("the window is there");
+        let (_, words) = (hub.round(1, &mut told, BEAT)).expect("the window is there");
         let at = |wanted: fn(&ToWindow) -> bool| words.iter().position(wanted).expect("it is told");
         let refused = at(|word| matches!(word, ToWindow::Declined { .. }));
         assert!(refused < at(|word| matches!(word, ToWindow::Certified(_))));

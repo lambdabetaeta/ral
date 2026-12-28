@@ -81,7 +81,7 @@ pub(crate) enum ToWindow {
         why: String,
     },
     Trouble(String),
-    /// Only that the link lives, to a window that has been told nothing for a while.
+    /// The link lives, though there is nothing to tell.
     Beat {},
     /// The last message from the run.
     Ended {},

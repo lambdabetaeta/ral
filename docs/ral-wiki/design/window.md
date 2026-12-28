@@ -29,7 +29,7 @@
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **On a Mac an update cuts a living exarchate off from its confined commands**: its shells run ral anew by path, find that the file there is no longer theirs, and refuse the launch ([[internals/confined-launch|confined-launch]]).
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
-- **A dead link is noticed, though nothing closes it.** The run sends a beat to a window that it has told nothing for 5 s, and a window gives a read or a write of a link to a place 20 s. A read's time counts only while the window reads, so one busy in an editor cuts nothing; a window on the run's own machine has no deadline. The thread that reads swallows the beat, so that no bounded wait starts anew. A beat that cannot be written also ends the serving of a window that has gone.
+- **A dead link is noticed, though nothing closes it.** The run sends a beat to a window that it has told nothing for 5 s, and a read or a write of a link to a place that waits 20 s ends the link. That holds only once the far end has spoken, since ssh may first ask for a password, and a read's time counts only while the window reads, so one busy in an editor cuts nothing. A window on the run's own machine has no deadline. A beat that cannot be written also ends the serving of a window that has gone.
 
 ## When an exarchate dissolves itself
 
