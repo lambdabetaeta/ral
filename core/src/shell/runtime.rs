@@ -28,7 +28,7 @@ pub use crate::typecheck::builtins::Convention;
 pub use crate::data::Bytes;
 
 mod error;
-pub use crate::error::{Error, FrameName, Place, Provenance, Unwound};
+pub use crate::error::{Error, FrameName, Provenance, Unwound};
 pub use error::exit_case;
 
 mod exit_hints;

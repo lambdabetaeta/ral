@@ -120,8 +120,8 @@ impl<R, L> Sample<R, L> {
 pub struct CompletedHandle {
     pub written: Streams<Retained>,
     pub(crate) end: End,
-    /// `end` as data, rendered against the worker's own sources: a lister's
-    /// registry need not hold the files a failure names.
+    /// `end` as data. A failure that no frame claimed stands where the worker
+    /// was born, not where it is listed.
     pub(crate) done: Done,
 }
 

@@ -19,8 +19,7 @@ use crate::source::SourceDb;
 use std::sync::Arc;
 
 impl Shell {
-    /// The session's durable source registry, read after a run returns to
-    /// render its errors against the right source text.
+    /// The texts that the session's spans name.
     pub fn sources(&self) -> &SourceDb {
         &self.session.sources
     }

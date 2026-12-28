@@ -310,8 +310,8 @@ pub(crate) fn load_module(
             limit: MAX_SOURCE_DEPTH,
         });
     }
-    let text = read_source(&located, path.as_path())?;
-    let text = Arc::new(Source::from_text(origin.clone(), &text));
+    let text = Source::from_text(origin.clone(), &read_source(&located, path.as_path())?);
+    let text = Arc::new(text);
     drop(located);
     let file = shell.session.sources.register(Arc::clone(&text));
     let schemes = shell.schemes_over(&Env::new());
