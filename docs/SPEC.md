@@ -2858,7 +2858,7 @@ A host may install more names before user code is typechecked, and they then app
 
 # Part II. The formal definition
 
-This part rules the grammar, the types and the steps of each form (§1.2). It claims no soundness, completeness, progress or preservation.
+This part governs the grammar, the types and the steps of each form (§1.2). It claims no soundness, completeness, progress or preservation.
 
 The letters below mean the same throughout this part, with or without a prime or an index.
 
@@ -2900,7 +2900,7 @@ The letters below mean the same throughout this part, with or without a prime or
 
 ### 16.1 Tokens
 
-The lexer supplies words, quoted strings, the segments of an interpolated string, tags, variables, expression blocks, redirect operators, separators and punctuation. In the grammar, a `word` is a bare word (§3.6), an `identifier` is a name as §3.7 spells it, a `quoted-string` is single-quoted and an `interpolated-string` double-quoted (§4.4). The latter is a `constant-string` if it holds no splice, a leading `~` or `xdg:NAME` counting as one, and a `spliced-string` otherwise. A run of newlines and `;` is one separator. What ends a word depends on the innermost open delimiter:
+The lexer supplies words, quoted strings, the segments of an interpolated string, tags, variables, expression blocks, redirect operators, separators and punctuation. In the grammar, a `word` is a bare word (§3.6), an `identifier` is a name as §3.7 spells it, a `quoted-string` is single-quoted and an `interpolated-string` double-quoted (§4.4). An interpolated string is a `constant-string` if it holds no splice and a `spliced-string` otherwise; a leading `~` or `xdg:NAME` counts as a splice. A run of newlines and `;` is one separator. What ends a word depends on the innermost open delimiter:
 
 | Innermost delimiter | Newlines | `,` | Extra word ends |
 | --- | --- | --- | --- |
@@ -2910,7 +2910,7 @@ The lexer supplies words, quoted strings, the segments of an interpolated string
 
 Everywhere a word ends at blank space, a control character, or one of `|` `{` `}` `[` `]` `$` `^` `!` `<` `>` `"` `'` `` ` `` `(` `)` `;`. It also ends at a `:` that is followed by blank space, the end of input, or one of `]` `}` `)` `,`. Inside `$[…]` the operator spellings `==` `!=` `<=` `>=` `&&` `||` `<` `>` `+` `-` `*` `/` `%` are tokens of their own; a numeral is read whole; a lone `=` or `&` is refused.
 
-A word is a *numeral* if it has the shape that §4.3 gives. `true` and `false` are literals, and so is a numeral in *number mode*, which `$[` begins, `{` leaves until its `}`, and `[`, `(` and a tag keep. Every other plain word is text. A word with a path separator, or headed by `~` or `xdg:NAME`, is a path (§3.6).
+A word is a *numeral* if it has the shape that §4.3 gives. `true` and `false` are literals, and so is a numeral in *number mode*. `$[` begins number mode; `{` leaves it until the matching `}`; `[`, `(` and a tag keep it. Every other plain word is text. A word with a path separator, or headed by `~` or `xdg:NAME`, is a path (§3.6).
 
 ### 16.2 Programs and stages
 
@@ -3007,9 +3007,15 @@ list-pattern ::= "[" "]"
 record-pattern ::= "[" static-key ":" pattern ("," static-key ":" pattern)* ","? "]"
 ```
 
-`[]` is the empty list and `[:]` the empty map. `[:, …]` is a map on written keys. Otherwise the entries decide: a computed key makes a map; written keys alone, with at most one leading spread, make a record; no keyed entry makes a list. A form in the third alternative of `map` has at least one computed key.
+`[]` is the empty list and `[:]` the empty map. `[:, …]` is a map on written keys. Otherwise the entries decide:
 
-No entry of a `[…]` begins where the `,` before it ends (§3.6). An entry is one value.
+- a computed key makes a map;
+- written keys alone, with at most one leading spread, make a record;
+- no keyed entry makes a list.
+
+A form in the third alternative of `map` has at least one computed key.
+
+No entry of a `[…]` may touch the `,` before it (§3.6). An entry is one value.
 
 ### 16.5 Expressions
 
@@ -3083,7 +3089,15 @@ P ::= · | let q = M ; P | M ; P
 
 ### 17.2 Elaboration
 
-Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bound by `to` to a fresh name before its parent, and the parent takes the name. A form's operands are hoisted in written order, all of them before anything of the form itself: a call's are its head, if a value or after `^`, its arguments, spreads and redirect operands; those of `$x[…][…]` are `$x` and the computed keys; those of a string its splices. Core terms thus have values for operands, and the order is that of the `to`s. Hoisted binds stay within their statement, stage or alternative of `?`; those of the right operand of `&&` or `||` stay in that operand, and those of an `elsif` condition inside the `else` that reaches it. One bind leaves its stage: what a `^` head hoists, if it forces nothing, goes before the whole pipeline (§9.2).
+Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bound by `to` to a fresh name before its parent, and the parent takes the name. A form's operands are hoisted in written order, all of them before anything of the form itself:
+
+- those of a call are its head, if a value or after `^`, its arguments, spreads and redirect operands;
+- those of `$x[…][…]` are `$x` and the computed keys;
+- those of a string are its splices.
+
+Core terms thus have values for operands, and the order is that of the `to`s.
+
+Hoisted binds stay within their statement, stage or alternative of `?`. Those of the right operand of `&&` or `||` stay in that operand, and those of an `elsif` condition stay inside the `else` that reaches it. One bind leaves its stage: what a `^` head hoists, if it forces nothing, goes before the whole pipeline (§9.2).
 
 | Written | Core |
 | --- | --- |
@@ -3126,7 +3140,7 @@ A bound name is one that an enclosing pattern, an earlier `let`, the session or 
 
 ### 17.3 Recursion
 
-A *stretch* is a run of adjacent `let`s of simple names whose right-hand sides are written blocks, with no name twice. Its names are in scope in all of its right-hand sides. Each largest set of its definitions that refer to one another, directly or through others, and each definition that refers to itself, is one group:
+A *stretch* is a run of adjacent `let`s of simple names whose right-hand sides are written blocks, with no name twice. Its names are in scope in all of its right-hand sides. Definitions of a stretch that refer to one another, directly or through others, form a group, each such set taken as large as possible. A definition that refers to itself and lies in no such set is a group of one. Each group elaborates as:
 
 ```text
 let xi = return (thunk (letrec {x1 = M1, ..., xn = Mn} in xi))          (each i of the group)
@@ -3176,7 +3190,7 @@ C, D ::= F_ε A | A -> C | χ
 ε    ::= p | w | ν
 ```
 
-`Map A` is a string-keyed map of one value type. `Record ρ` is a row-typed record and `Variant ρ` a tagged sum over the same rows. `U C` classifies a suspended computation; `Handle_ε A` a running one (§11.3). `F_ε A` is a computation that yields a value of type `A` at grade `ε`: `p` yields a value, `w` writes output and its value is `()`. A *command* is `F_w Unit`.
+`Map A` is a string-keyed map of one value type. `Record ρ` is a row-typed record and `Variant ρ` a tagged sum over the same rows. `U C` classifies a suspended computation; `Handle_ε A` a running one (§11.3). `F_ε A`, a *returner*, is a computation that yields a value of type `A` at grade `ε`: `p` yields a value, `w` writes output and its value is `()`. A *command* is `F_w Unit`.
 
 `F_ε A` and `Handle_ε A` are types only if the grade admits the value type:
 
@@ -3186,7 +3200,7 @@ C, D ::= F_ε A | A -> C | χ
 p ⊳ A     w ⊳ Unit     ν ⊳ A           F_ε A type      Handle_ε A type
 ```
 
-So `F_w Int` is no type. A variable admits any `A`, and a scheme's instances, `σ ⊑ A`, are the substitutions that respect each variable's kind and yield types.
+So `F_w Int` is no type. A grade variable admits any `A`, and a scheme's instances, `σ ⊑ A`, are the substitutions that respect each variable's kind and yield types.
 
 ### 18.2 Rows
 
@@ -3211,7 +3225,7 @@ number ⊂ numeric ⊂ scalar ⊂ nonunit ⊂ data ⊂ any
 
 Two variables unite at the smaller of their kinds. Every kind admits at least two heads, so no kind forces a type. Binding a kinded variable to a structure requires the structure's head to be admitted. A *deep* kind imposes `data` on every component: a list's or map's element, a record's fields, a variant's payloads, and, through the tail's deep mark, every field added later. A kinded variable still free at the end of a unit needs no default.
 
-`nonunit` says two things. Of a type that a use has decided, that it isn't `()`, so no use reads a boundary at `()`. Of a value whose type no use has decided, only what `data` says.
+`nonunit` means two things. For a type that a use has decided, it means that the type isn't `()`, so no use reads a boundary at `()`. For a value whose type no use has decided, it means only what `data` means.
 
 ### 18.4 Grades
 
@@ -3224,7 +3238,7 @@ Only commands, boundaries and value demands fix a grade:
 - A boundary's result is `p`, and so is a parameter that demands a value, as the predicate of `filter` and the step of `fold-lines` do.
 - `return`, the primitives, `abbrev`, `capture`, `spawn`, `audit`, ordinary builtin results and a redirected standard output have fresh grades.
 
-A free producer of `()` can stand as a command; once a `let` has fixed it to `p`, it cannot.
+A *free* producer of `()`, one whose grade is still undecided, can stand as a command; once a `let` has fixed it to `p`, it cannot.
 
 ### 18.5 Schemes and generalisation
 
@@ -3250,13 +3264,17 @@ A *boundary* is a place where a value of a shape that the program didn't decide 
 let d = from-json < f ; let n = $[$d + 1] ; upper $d        # refused
 ```
 
-When a unit checks cleanly, each boundary's type is sealed on its call, and the value is admitted against it when it arrives: each position's head and each variable's kind.
+When a unit checks cleanly, each boundary's type is sealed on its call, and the value is admitted against it when it arrives. Admission checks each position's head and each variable's kind.
 
 A session binding that holds a weak variable is admitted once per unit, before the unit's first phrase, at the type that unit solved, and every use in the unit shares it. A refusal runs no phrase. A module or host file that is loaded is a unit too, and is checked against the environment given to it.
 
-**A stored name is refused in a later unit if its scheme reaches a weak variable beneath a `U` or a `Handle`**, among them a function's argument and result, and a handle's payload, whatever that unit would decide. Define and use a decoder helper in one unit, or return text and decode it where its shape is used. A record with a decided function beside undecided data is admitted.
+**A stored name is refused in a later unit if its scheme reaches a weak variable beneath a `U` or a `Handle`**, whatever that unit would decide. A function's argument and result, and a handle's payload, all count. Define and use a decoder helper in one unit, or return text and decode it where its shape is used. A record with a decided function beside undecided data is admitted.
 
-A file that leaves a public definition open is refused as follows: a script or a command line never; a module, for any weak variable it reaches; a file that a host loads (the rc, a plugin file, a profile, a library), for one beneath a `U` or a `Handle`.
+Whether a file is refused for leaving a public definition (§19.10) open depends on what the file is:
+
+- a script or a command line is never refused;
+- a module is refused for any weak variable that the definition reaches;
+- a file that a host loads (the rc, a plugin file, a profile, a library) is refused for a weak variable beneath a `U` or a `Handle`.
 
 ### 18.8 Two spellings
 
@@ -3338,7 +3356,7 @@ op : ∀α⃗ : K⃗. ∀r⃗. A1 -> ... -> An -> B    (A⃗', B') an instance  
 | `list` | arguments `α` and `...List α` give `List α` |
 | `map` | entries `String : α` and `...Map α` give `Map α` |
 
-`Prim` types every operation but `list` and `map`. Those two take any number of operands, typed as their rows say, and are `F_ν` of the result.
+`Prim` types every operation but `list` and `map`. Those two take any number of operands, typed as their entries in the table say, and are `F_ν` of the result.
 
 A written label reads a record, a written position a list, and a computed key a map: these are `proj`, `index` and `lookup`. No constraint on a read is deferred. A read of a literal scalar is refused. `update` changes only fields that its record already has.
 
@@ -3385,7 +3403,7 @@ An `n`-argument call takes its arguments from left to right. What is known of th
 
 A head whose scheme ends in `U (A1 -> ... -> An -> F_ε α)`, with `α` quantified and in no `Ai`, yields no block, and takes no argument past the `n`th. `App-U` inserts the counit `F (U C) -> C`; arguments are values, so it moves no effect. A redirect on the call encloses all of it.
 
-Among the arguments that one function takes, those that are not written blocks are checked before those that are, so that the former can decide a block's parameters. Arguments are checked before the later ones only where the next step depends on them: at a producer, or at a head of unknown type that occurs in their types.
+Among the arguments that one function takes, those that are not written blocks are checked before those that are, so that the former can decide a block's parameters. The arguments taken so far are checked before later ones only where the next step depends on them: at a producer, or at a head of unknown type that occurs in their types.
 
 A parameter applied to an argument is a function unless something before said that it returns a block:
 
@@ -3441,7 +3459,7 @@ susp(N)                = return (thunk N)                     (any other N)
 Γ ⊢c capture M : F_ν Bytes
 ```
 
-A function tail is thus suspended where the binding is, while the prefix of the spine, the hoisted forces among it, runs once, at the binding. A tail that is an `if`, `case`, `try`, application, forced block or command is suspended whole, so its head is resolved and its effects run at each application.
+The *spine* of a computation is the path that `susp` follows: the rest of each `to` and `;`, and the inside of a block forced in place. The computation at its end is the *tail*. A function tail is thus suspended where the binding is, while the prefix of the spine, the hoisted forces among it, runs once, at the binding. A tail that is an `if`, `case`, `try`, application, forced variable or command is suspended whole, so its head is resolved and its effects run at each application.
 
 ```ral
 let add = { |a b| return $[$a + $b] }
@@ -3457,7 +3475,7 @@ let t = try { echo ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[
 Γ ⊢c letrec {xi = Mi} in xj : Cj
 ```
 
-The arrows and producers that a member's text shows, through its parameters, `let`s, sequences, `if` and `case` arms and the blocks it returns, are told to every member before any is checked, so a call among them splits where the callee's text does. Members are generalised together after all are checked.
+A member's text shows arrows and producers through its parameters, `let`s, sequences, `if` and `case` arms and the blocks it returns. Every member is told them all before any member is checked. A call among members therefore splits between `App` and `App-U` where the callee's text does. Members are generalised together after all are checked.
 
 ### 19.7 Branching
 
@@ -3539,7 +3557,11 @@ Report A   = Record(outcome : Variant(`ok : A, `err : Error, ·), trail : List O
 
 A handler's type depends neither on its name nor on what `Σ` says of it. It is never captured, and installing it trusts it (§10.4). The rc's `handlers:` is checked in the same way, and a manifest's `` `handlers `` entry as a whole map (§24.2, §25.2).
 
-`audit` absorbs its body: `audit { grep -c ERROR app.log }` has type `F_ν` of a report whose value type is `Unit`, not `F_w Unit`. What the body writes goes on to standard output and is noted in the trail. The handle keeps the body's grade, and `await` and `race` give it back, so `let x = await $h` binds what a command wrote. `watch` returns a `Handle_p A`. The prelude's `each` runs a body of either grade and drops its value; the callbacks of `map`, `fold`, `filter`, `sort-list-by`, `cross`, `par` and the step of `fold-lines` require `p`.
+`audit` doesn't take on its body's grade: `audit { grep -c ERROR app.log }` has type `F_ν` of a report whose value type is `Unit`, not `F_w Unit`. What the body writes goes on to standard output and is noted in the trail.
+
+The handle of `spawn` keeps the body's grade, and `await` and `race` give it back, so `let x = await $h` binds what a command wrote. `watch` returns a `Handle_p A`.
+
+The prelude's `each` runs a body of either grade and drops its value; the callbacks of `map`, `fold`, `filter`, `sort-list-by`, `cross`, `par` and the step of `fold-lines` require `p`.
 
 `Γ ⊢o O : grant` holds if each option has its type. `allow` and `deny` are written tables, each field optional: `read` and `write` are lists of places (§12.2), `run` of targets (§12.3), and `net`, `gpu`, `editor` and `shell` of tags (§12.5, §12.6). The elements of these lists are values of closed variants, each with `` `any `` among its tags.
 
@@ -3577,9 +3599,19 @@ A row's arguments are positional and take no spread. A boundary row is saturated
 Γ ⊢a V : g                                      Γ ⊢a ...V : g
 ```
 
-The gate `word` admits the heads of the kind `scalar`, and `word?` every head but `Unit`. `echo` has the gate `word?`; a guest's `apt` and `apt-get` have `word`. A handler over a name changes neither. The gate of a single argument is judged when the whole unit has been checked, on its final type. It constrains no variable: an argument whose type is still one, such as a function's parameter, is judged as the call runs, and so are the elements of a spread, of which an empty one has none.
+The gate `word` admits the heads of the kind `scalar`, and `word?` every head but `Unit`. `echo` has the gate `word?`; a guest's `apt` and `apt-get` have `word`. A handler over a name changes neither.
 
-Rows end as their declared types say: the encoders, `help`, `explain`, `clear` and `reset` in `F_w Unit`, once applied to all their arguments; `await` and `race` at the grade of the handle; boundaries in `F_p`; `warn` and the other rows in a returner with a fresh grade; `fail`, `raise` and `exit` at every grade. As a handler or a host sees it, every base command and every program is `List String -> F_w Unit`.
+The gate of a single argument is judged when the whole unit has been checked, on its final type. It constrains no variable: an argument whose type is still a variable, such as a function's parameter, is judged as the call runs. The elements of a spread are also judged as the call runs; an empty spread has none.
+
+Rows end as their declared types say:
+
+- the encoders, `help`, `explain`, `clear` and `reset` in `F_w Unit`, once applied to all their arguments;
+- `await` and `race` at the grade of the handle;
+- boundaries in `F_p`;
+- `fail`, `raise` and `exit` at every grade;
+- `warn` and the other rows in a returner with a fresh grade.
+
+As a handler or a host sees it, every base command and every program is `List String -> F_w Unit`.
 
 ### 19.10 Redirects, pipelines, abbreviations and modules
 
@@ -3661,7 +3693,7 @@ A configuration is `⟨M, γ | κ ; S⟩`, a computation closed by its environme
 
 Each thread has its own `S`. Files and processes are the world's, which all threads share, and stand in no rule. Only `Thunk` carries an environment, restricted to what its computation mentions; lists, maps and variants hold evaluated values. Records and maps are one carrier. `Builtin(c)` is a native entry and carries no arguments. `⟦V⟧γ` is the value of a term: a literal denotes itself, a variable is looked up in `γ` and then in `Σ`, `thunk M` is `Thunk(M, γ)`, and a collection evaluates its parts.
 
-Evaluation starts from a checked unit. No frame checks a returned value against a type, and the checks that remain are for facts that are dynamic: a missing key, a bound, an option's value, a failure of the system, a stop, an exit status. A `case` is not among them. A tail call still takes its caller's remaining arguments, and a host that applies a value supplies all of them. A builtin is, to a program, a block like any other.
+Evaluation starts from a checked unit. No frame checks a returned value against a type, and the checks that remain are for facts that are dynamic: a missing key, a bound, an option's value, a failure of the system, a stop, an exit status. A `case` needs no such check. A tail call still takes its caller's remaining arguments, and a host that applies a value supplies all of them. A builtin is, to a program, a block like any other.
 
 A stop also names the scope it struck, or none if the run's own output lost its reader; the rules leave that out, and only `verdict` reads it (§20.8).
 
@@ -3676,7 +3708,7 @@ A stop also names the scope it struck, or none if the run's own output lost its 
 ⟨• ; S⟩ ⊳ o                                 final
 ```
 
-Every computation but a `lambda` polls once before its rule; a builtin polls again as it runs, and what waits or writes polls as it does. A run, a worker and a stage poll once more as they end: a stop found then takes the place of a value, and of an error or a stop that doesn't outrank it (§20.8), but not of an `exit`. External children are torn down and reaped before a stopped computation returns. An error that breaks through a `to` or `seq` whose remainder is written in the program is marked as having abandoned a tail (§7.7).
+Every computation but a `lambda` polls once before its rule; a builtin polls again as it runs, and what waits or writes polls as it does. A run, a worker and a stage poll once more as they end. A stop found then takes the place of a value. It also takes the place of an error, or of a stop, that doesn't outrank it (§20.8). It never takes the place of an `exit`. External children are torn down and reaped before a stopped computation returns. An error that breaks through a `to` or `seq` whose remainder is written in the program is marked as having abandoned a tail (§7.7).
 
 The stack is bounded, by 100 000 frames unless the run says otherwise (§21.2): a rule that finds no room for its frame fails with an error before it does what the frame would undo. `guard` asks for three frames at once, and the arguments written at a builtin's own call take none. Machines nest, for `use` and for builtins that call a block back, at most 24 deep in one thread. A panic runs no rule: each frame's state is put back, and no `guard` releases.
 
@@ -3741,7 +3773,7 @@ match([l1: q1, ..., ln: qn], Map({..., li ↦ vi, ...})) = match(q1, v1), ..., m
 | `list` | the parts and spreads, in order | none |
 | `map` | the entries in order; a later spread or entry replaces an earlier one | two *written* entries, computed keys equal |
 
-`place(root, env)` is the directory that `~` or `xdg:NAME` names in `env` over the host's variables; the two parts are joined by one `/`.
+`place(root, env)` is the directory that `~` or `xdg:NAME` names in `env` over the host's variables. `Abbrev` joins that directory and `s` by one `/`.
 
 ### 20.4 Calls
 
@@ -3822,9 +3854,9 @@ With a trail open, a program that the grant didn't refuse is recorded with its e
 
 `ints(v)` is the list of integers that the elements of `v` are or, being text, spell (§7.2); it is undefined if one spells none.
 
-The handler runs over `κ`, so its own failure isn't caught by its `try`. Standard output and error stay live in a `try`; neither captures. A handler is applied to `u'` by the same rules as any block; with no `v`, `u'` is the error record, and with an empty `v` nothing is caught.
+The handler runs over `κ`, so its own failure isn't caught by its `try`. Standard output and error stay live in a `try`, which captures neither. A handler is applied to `u'` by the same rules as any block; with no `v`, `u'` is the error record, and with an empty `v` nothing is caught.
 
-`shield(sc)` is the scope `sc`, which a stop strikes only when the cleanup grace has passed since it landed, and an abort of the root at once (§7.6).
+`shield(sc)` is the scope `sc`, shielded (§7.6): a stop strikes it only when the cleanup grace has passed since the stop landed, but an abort of the root strikes it at once.
 
 ```text
 ⟨guard V1 V2 V3, γ | κ ; S⟩ ⟶ ⟨⟦V1⟧γ | (acquire ⟦V2⟧γ ⟦V3⟧γ sc) :: κ ; S[scope ↦ shield(sc)]⟩   sc = S.scope   (Guard)
@@ -3873,7 +3905,7 @@ A gather `G` keeps its children in the order of their birth; each has a scope of
 ⟨(gather G ω) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X          every child not yet claimed is stopped        (Halt)
 ```
 
-In all three, `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped to end. `S'` is `S[group ↦ ω]` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written, or of a stream that the child's buffer cut, is a break as well.
+In (Join), (Join-break) and (Halt), `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped children to end. `S'` is `S[group ↦ ω]` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written is a break as well, and so is the replay of a stream from which the child's buffer dropped bytes.
 
 ```text
 ⟨spawn V0? V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Handle(t)                                                  (Spawn)
@@ -3908,7 +3940,7 @@ Stages are launched in order, with a poll before each. A stage that exits, or en
 reader gone, dealt by a pipeline  <  error  <  exit  <  stop: reader gone < interrupted < cancelled < timed out < terminated < aborted
 ```
 
-The second `reader gone` is that of the run's own output (§7.5). A stop that this pipeline itself dealt is not counted: to a stage that writes after its reader has ended, or in tearing down for another's exit or stop. If nothing counts, the verdict is the stop for which the pipeline was torn down, or else the value `on`. Of `Si` only the output and the trail come back: a stage's `cd` is its own.
+The second `reader gone` is that of the run's own output (§7.5). A stop that this pipeline itself dealt is not counted. The pipeline deals one to a stage that writes after its reader has ended, and in tearing down for another stage's exit or stop. If nothing counts, the verdict is the stop for which the pipeline was torn down, or else the value `on`. Of `Si` only the output and the trail come back: a stage's `cd` is its own.
 
 ### 20.9 Units and modules
 
