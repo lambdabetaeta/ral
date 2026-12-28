@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 485189254
+generated_at_commit: c574e5272
 generated_at_date: 2026-12-28
 covers_paths: [core/src/ty.rs, core/src/ty/]
 ---

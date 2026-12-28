@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e2b0f3572
+generated_at_commit: b72e36463
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/picture.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---

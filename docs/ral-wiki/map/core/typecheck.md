@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 485189254
+generated_at_commit: f892375ea
 generated_at_date: 2026-12-28
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---

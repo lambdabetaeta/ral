@@ -123,7 +123,7 @@ reproduces code. Frontmatter:
 
 ```yaml
 ---
-generated_at_commit: 88e94f0
+generated_at_commit: e3f210e01
 generated_at_date: 2026-05-30
 covers_paths: [exarch/]
 ---

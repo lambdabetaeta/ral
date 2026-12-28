@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 5f6cba842
+generated_at_commit: fa8a9ae85
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/action/, exarch/src/bus/emitter.rs, exarch/src/bus/emitter/, exarch/src/bus/live.rs, exarch/src/bus/live/, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/agent_log.rs, exarch/src/bus/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e9c1e6196
+generated_at_commit: e3f210e01
 generated_at_date: 2026-12-28
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---

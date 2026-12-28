@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9ed1b365c
+generated_at_commit: fa8a9ae85
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---

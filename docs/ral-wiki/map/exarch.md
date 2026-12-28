@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 5f6cba842
+generated_at_commit: fa8a9ae85
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/lib.rs, exarch/src/launch.rs, exarch/src/launch/, exarch/src/redirect.rs, exarch/src/redirect/, exarch/src/runs.rs, exarch/src/runs/, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/launcher.rs, exarch/src/folders.rs, exarch/src/folders/, exarch/src/product.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/child_stderr.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/place.rs, exarch/src/place/, exarch/src/agent_directory.rs, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/src/window.rs, exarch/src/window/, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/place.ral, exarch/data/skills/, exarch-gui/]
 ---
