@@ -46,8 +46,8 @@ mod lookup {
     }
 
     /// The subdirectories `names` of a new directory.
-    fn dirs<const N: usize>(names: [&str; N]) -> (tempfile::TempDir, [PathBuf; N]) {
-        let tmp = tempfile::tempdir().unwrap();
+    fn dirs<const N: usize>(names: [&str; N]) -> (crate::own::TestDir, [PathBuf; N]) {
+        let tmp = crate::own::OwnDir::for_test("dirs").unwrap();
         let dirs = names.map(|name| tmp.path().join(name));
         for dir in &dirs {
             std::fs::create_dir(dir).unwrap();

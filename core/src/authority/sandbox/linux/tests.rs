@@ -43,8 +43,8 @@ const WHOLE: SandboxFeatures = SandboxFeatures {
 };
 
 /// A tempdir and the real path of its root.
-fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().expect("a temp dir");
+fn tmp() -> (crate::own::TestDir, std::path::PathBuf) {
+    let tmp = crate::own::OwnDir::for_test("sandbox").expect("a temp dir");
     let root = crate::test_helper::real(tmp.path()).as_path().to_path_buf();
     (tmp, root)
 }

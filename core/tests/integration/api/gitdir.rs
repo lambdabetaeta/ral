@@ -7,6 +7,7 @@
 use ral_core::authority::grant::freeze::{GrantResolver, PathBase};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
+use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::CwdPath;
 use std::path::{Path, PathBuf};
 
@@ -18,14 +19,14 @@ fn resolve_gitdir(cwd: &Path) -> Result<String, Error> {
 }
 
 /// A fresh tree, removed on drop, and its canonical path.
-fn root() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+fn root() -> (TestDir, PathBuf) {
+    let tmp = OwnDir::for_test("gitdir").unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     (tmp, root)
 }
 
 /// [`root`] holding `files`, `{r}` in a text naming it.
-fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+fn tree(files: &[(&str, &str)]) -> (TestDir, PathBuf) {
     let (tmp, root) = root();
     for (path, text) in files {
         let path = root.join(path);

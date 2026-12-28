@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn a_candidate_is_what_its_own_walk_finds() {
         use std::os::unix::fs::symlink;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::own::OwnDir::for_test("which").unwrap();
         let at = |name: &str| tmp.path().join(name);
         for dir in ["bin", "bin/tool-dir", "locked"] {
             std::fs::create_dir(at(dir)).unwrap();

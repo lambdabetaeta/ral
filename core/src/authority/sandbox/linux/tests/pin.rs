@@ -2,7 +2,7 @@ use super::*;
 
 /// A grant that reads and writes `G` and denies `G/p/secret`, which holds
 /// the secret's bytes, with `G/q` off the deny's spine: `G` and its policy.
-fn spine() -> (tempfile::TempDir, std::path::PathBuf, SandboxProjection) {
+fn spine() -> (crate::own::TestDir, std::path::PathBuf, SandboxProjection) {
     let (outer, dir) = tmp();
     let g = dir.join("g");
     let secret = g.join("p/secret");

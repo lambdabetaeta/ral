@@ -6,6 +6,7 @@
 use ral_core::Value;
 #[cfg(unix)]
 use ral_core::View;
+use ral_core::own::{OwnDir, TestDir};
 #[cfg(target_os = "linux")]
 use ral_core::path::CwdPath;
 use ral_core::protocol::Run;
@@ -35,8 +36,8 @@ fn shown(dir: &Path, body: &str) -> String {
 }
 
 /// A tempdir as the walk resolves it, holding `file` and `deep/dir`.
-fn fixture() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+fn fixture() -> (TestDir, PathBuf) {
+    let tmp = OwnDir::for_test("paths").unwrap();
     let dir = std::fs::canonicalize(tmp.path()).unwrap();
     std::fs::create_dir_all(dir.join("deep/dir")).unwrap();
     std::fs::write(dir.join("file"), "original").unwrap();

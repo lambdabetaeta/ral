@@ -10,6 +10,8 @@ use super::writing;
 use crate::authority::grant::value::{Grant, Side, listed};
 use crate::authority::policy::{Baseline, GrantStack, Refused};
 use crate::fact::PinnedBinary;
+#[cfg(unix)]
+use crate::own::OwnDir;
 use crate::test_helper::{absolute, located};
 
 fn held(path: &Path) -> Located<Writing> {
@@ -114,7 +116,7 @@ fn remove_all_names_the_entry_it_failed_at() {
 #[test]
 fn remove_all_enters_the_directories_that_keep_their_owner_out() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = OwnDir::for_test("remove").unwrap();
     let (tree, elsewhere) = (tmp.path().join("tree"), tmp.path().join("elsewhere"));
     let shut = |dir: &Path, mode| {
         std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
@@ -171,7 +173,7 @@ fn remove_all_goes_on_past_a_failure() {
 #[test]
 fn remove_all_leaves_its_mode_to_a_directory_that_stays() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = OwnDir::for_test("remove").unwrap();
     let stuck = tmp.path().join("tree");
     std::fs::create_dir(&stuck).unwrap();
     std::fs::write(stuck.join("listed"), b"").unwrap();

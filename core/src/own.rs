@@ -995,7 +995,14 @@ struct Removal {
 #[cfg(any(test, feature = "test-util"))]
 impl Drop for Removal {
     fn drop(&mut self) {
-        let _ = self.parent.remove_entry(&self.name);
+        let removed = self.parent.remove_entry(&self.name);
+        // Unix alone: Windows refuses to remove what something still holds.
+        if cfg!(unix)
+            && !std::thread::panicking()
+            && let Err(e) = removed
+        {
+            panic!("a test directory is left behind: {e}");
+        }
     }
 }
 

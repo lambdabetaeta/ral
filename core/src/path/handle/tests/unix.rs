@@ -12,6 +12,7 @@ use super::super::{Access, Dir, Leaf, Located, Streaming, Visibility, Writing, h
 use super::{remove_tree, writable, writing};
 use crate::data::datum::Datum;
 use crate::environ::EnvVars;
+use crate::own::{OwnDir, TestDir};
 use crate::path::{CwdPath, LexicalPath, Resolver};
 use LeafMode::{Follow, NoFollow};
 use std::ffi::OsStr;
@@ -35,12 +36,6 @@ fn entered(path: &Path) -> io::Result<Dir<Writing>> {
     walk_dir(&spelled(path)).map(writable)
 }
 
-/// The temp root as the walk resolves it: macOS hands out `/var/folders/…`,
-/// a link to `/private/var/folders/…`, and following one is the point.
-pub(super) fn root(tmp: &tempfile::TempDir) -> PathBuf {
-    std::fs::canonicalize(tmp.path()).expect("the temp root canonicalises")
-}
-
 /// The identity of the object at `path`, which is a directory or a file.
 pub(super) fn id(path: &Path) -> ObjectId {
     ObjectId::of(&File::open(path).expect("the object is there")).expect("it has an identity")
@@ -60,18 +55,15 @@ pub(super) fn name(raw: &str) -> EntryName {
 
 /// A private temp directory at its real path.
 pub(super) struct Laid {
-    _tmp: tempfile::TempDir,
+    _tmp: TestDir,
     dir: PathBuf,
 }
 
 /// A temp directory holding `entries`, their parents made: `d/` is a
 /// directory, `l -> t` a link and `f=text` a file.
 pub(super) fn laid(entries: &[&str]) -> Laid {
-    let tmp = tempfile::Builder::new()
-        .permissions(PermissionsExt::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    let dir = root(&tmp);
+    let tmp = OwnDir::for_test("laid").unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
     let place = |rel: &str| {
         let at = dir.join(rel);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();

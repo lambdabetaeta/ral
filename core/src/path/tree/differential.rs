@@ -87,7 +87,7 @@ impl Corpus {
         format!("{mark}{}{end}", lines.join(end))
     }
 
-    fn generate(seed: u64) -> (tempfile::TempDir, Self) {
+    fn generate(seed: u64) -> (crate::own::TestDir, Self) {
         let (guard, root) = tmp();
         let mut corpus = Self {
             rng: fastrand::Rng::with_seed(seed),

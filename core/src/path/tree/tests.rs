@@ -9,8 +9,8 @@ use crate::test_helper::{absolute, layer, stack};
 use std::path::PathBuf;
 
 /// A tempdir and its real path, which is what the walk names.
-pub(super) fn tmp() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+pub(super) fn tmp() -> (crate::own::TestDir, PathBuf) {
+    let dir = crate::own::OwnDir::for_test("tree").unwrap();
     let real = crate::test_helper::real(dir.path());
     let root = real.as_path().to_path_buf();
     (dir, root)

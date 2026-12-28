@@ -119,8 +119,8 @@ mod tests {
 
     /// A tempdir, the real path of its root, and `value` decoded there.
     #[cfg(unix)]
-    fn tree() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
+    fn tree() -> (crate::own::TestDir, PathBuf) {
+        let tmp = crate::own::OwnDir::for_test("decode").unwrap();
         let root = crate::test_helper::real(tmp.path()).as_path().to_path_buf();
         (tmp, root)
     }

@@ -1160,7 +1160,7 @@ mod tests {
     #[test]
     fn an_unlistable_folder_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("temp workshop");
+        let dir = ral_core::own::OwnDir::for_test("unlistable").expect("temp workshop");
         let locked = dir.path().join("Admissions");
         std::fs::create_dir(&locked).expect("fixture folder");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o311))

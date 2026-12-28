@@ -10,6 +10,7 @@ use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::Read;
+use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::shown;
 use ral_core::process::SessionScope;
 use ral_core::protocol::Report;
@@ -111,8 +112,8 @@ fn bound(engine: &IdentityTransport, name: &str) -> bool {
 }
 
 /// `files` in a directory of this test's own, deleted when the guard falls.
-fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().expect("scratch dir");
+fn tree(files: &[(&str, &str)]) -> (TestDir, PathBuf) {
+    let dir = OwnDir::for_test("shell-tree").expect("scratch dir");
     let root = dir.path().canonicalize().expect("canonical scratch dir");
     for (file, body) in files {
         let path = root.join(file);
@@ -122,7 +123,7 @@ fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn file(body: &str) -> (tempfile::TempDir, PathBuf, String) {
+fn file(body: &str) -> (TestDir, PathBuf, String) {
     let (dir, root) = tree(&[("file.txt", body)]);
     let path = root.join("file.txt");
     let spelt = shown(&path);

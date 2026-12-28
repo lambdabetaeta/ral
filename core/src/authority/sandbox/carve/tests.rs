@@ -3,8 +3,8 @@ use crate::path::{Dir, Excluded, LexicalPath, RealPath, Walked, shown};
 use crate::test_helper::{Tree, real, trace};
 
 /// Two links beside a directory excluded and one kept, and a file.
-fn laid() -> (tempfile::TempDir, Tree) {
-    let tmp = tempfile::tempdir().unwrap();
+fn laid() -> (crate::own::TestDir, Tree) {
+    let tmp = crate::own::OwnDir::for_test("carve").unwrap();
     let tree = Tree::lay(
         tmp.path(),
         [

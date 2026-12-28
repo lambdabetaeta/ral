@@ -437,7 +437,7 @@ fn an_unreadable_directory_leaves_its_parent_unproven() {
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::own::OwnDir::for_test("unreadable").unwrap();
     let d = real(tmp.path());
     let d = d.as_path();
     let unreadable = d.join("unreadable");
