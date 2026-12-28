@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="78 78 356 356">
+<path class="line" d="M256 256H406M256 256L362 362M256 256V406M256 256L150 362M256 256H106M256 256L150 150M256 256V106M256 256L362 150"/>
+<g class="runs"><circle cx="406" cy="256" r="26"/><circle cx="362" cy="362" r="26"/><circle cx="256" cy="406" r="26"/><circle cx="150" cy="362" r="26"/><circle cx="106" cy="256" r="26"/><circle cx="150" cy="150" r="26"/><circle cx="256" cy="106" r="26"/><circle cx="362" cy="150" r="26"/></g>
+<rect x="198" y="198" width="116" height="116" rx="30"/>
+</svg>

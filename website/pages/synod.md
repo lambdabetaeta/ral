@@ -1,4 +1,8 @@
-# synod does office work in the folders that you share with it.
+# synod
+
+Office work, done in the folders that you share with it.
+
+## What it is
 
 It is a desktop app for people who do not program. You share a folder, and say in plain words what you need: a spreadsheet from forty invoices, a letter to each name in a list, the text of a scanned form. It writes the documents, and tells you what it wrote and where.
 

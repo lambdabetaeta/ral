@@ -7,7 +7,7 @@
 "if"    @keyword.control.conditional
 "elsif" @keyword.control.conditional
 "else"  @keyword.control.conditional
-"case"  @keyword.control
+"case"  @keyword.control.conditional
 (guard_stmt "guard" @keyword.control)
 
 ; ── Operators ────────────────────────────────────────────────────────────────
@@ -28,9 +28,9 @@
 
 "^"    @operator  ; bypass sigil
 
-; Forced variable indices belong to the operand, not the force result.
-(force_brace) @operator
-(force_bang)  @operator
+; The sign that runs a block, not the block it runs.
+"!{" @operator.force
+(force_bang "!" @operator.force)
 
 ; Arithmetic operators
 (arith_binary op: _ @operator)
@@ -130,11 +130,16 @@
 (map_entry
   key: (string_single) @property)
 
+; A written key reads a field.
+(index (identifier) @property)
+
 ; ── Function calls ───────────────────────────────────────────────────────────
 
-; The first identifier in an application is the head — a builtin or function.
+; The first name in an application is the head — a builtin, function or program.
 (application
-  . (identifier) @function.call)
+  . [(identifier) (word) (tilde)] @function.call)
+(application
+  . (bypass (word) @function.call))
 
 ; ── Control flow (control-operator keywords, plus library functions treated
 ;    as keywords for the eye) ─────────────────────────────────────────────────
@@ -161,6 +166,7 @@
 "{"  @punctuation.bracket
 "}"  @punctuation.bracket
 "["  @punctuation.bracket
+"$[" @punctuation.bracket
 "]"  @punctuation.bracket
 "("  @punctuation.bracket
 ")"  @punctuation.bracket

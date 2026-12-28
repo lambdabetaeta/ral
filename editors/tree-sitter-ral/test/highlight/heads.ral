@@ -1,0 +1,20 @@
+./run-tests -q
+# <- function.call
+
+^git status
+# <- operator
+#^ function.call
+
+let n = !{wc -l < $file}
+#       ^ operator.force
+#         ^ function.call
+
+let f = !$clock
+#       ^ operator.force
+#        ^ variable
+
+$x[size]
+#  ^ property
+
+case $x [`ok: { |_| () }]
+# <- keyword.control.conditional

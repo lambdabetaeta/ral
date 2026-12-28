@@ -1,4 +1,6 @@
-# ral is a shell that never mistakes data for a command.
+# ral
+
+Running a program is an *operation*. The operating system is only its default interpretation.
 
 ```ral report.ral
 let file  = 'my report.txt'
@@ -13,11 +15,9 @@ my report.txt has 3 lines
 
 {Black} is. *{Red} does.*
 
-In old service books the words to be said are written in black, and the directions for what to do in red. These pages print programs in the same way. A {red} word is what runs, when its turn comes. All the rest is data, or the grammar that holds it.
+ral is a typed shell that never mistakes data for a command. In old service books the words to be said are written in black, and the directions for what to do in red. These pages print programs in the same way: {red} is what runs. The other colours are data, and the grammar that holds it.
 
 Line 1 binds a text, and nothing runs. Line 2 runs `wc`, and binds what it prints. The space in the file's name splits nothing, because a text is never read a second time to see what it might mean.
-
-That is the whole idea. A value *is*, a command *does*, and only a sign that you can see turns one into the other. ral is a shell for daily use, with pipes, redirects and your own programs; it is also typed, and the types need no writing.
 
 [Install ral](install.html), or begin with the [tutorial](tutorial.html).
 
@@ -33,7 +33,7 @@ fi
 ```
 
 ```console
-$ bash in-sync.sh http://a.invalid http://b.invalid 2> /dev/null; echo $?
+$ bash in-sync.sh a.invalid b.invalid 2> /dev/null; echo $?
 in sync
 0
 ```
@@ -48,7 +48,7 @@ if $[$a == $b] { echo 'in sync' }
 ```
 
 ```console
-$ ral in-sync.ral http://a.invalid http://b.invalid
+$ ral in-sync.ral a.invalid b.invalid
 curl: (6) Could not resolve host: a.invalid
 [R0001] Error: curl: exited with status 6
    ╭─[ /tmp/ral/in-sync.ral:2:9 ]

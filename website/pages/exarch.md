@@ -1,4 +1,6 @@
-# exarch is a coding agent whose only tool is a shell.
+# exarch
+
+A coding agent whose only tool is a shell.
 
 ```ral careful.ral
 return [deny: [

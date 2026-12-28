@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["markdown-it-py==4.0.0", "tree-sitter==0.25.2"]
+# dependencies = ["markdown-it-py==4.0.0", "tree-sitter==0.25.2", "tree-sitter-bash==0.25.1"]
 # ///
 """Build the website into site/.  With --replay, run the transcripts in pages/ instead,
 and write down what they print."""
@@ -16,11 +16,13 @@ from collections.abc import Iterator
 from html import escape
 from itertools import groupby
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
+import tree_sitter_bash
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Language, Parser, Query, QueryCursor
 
 HERE = Path(__file__).parent
 ROOT = HERE.parent
@@ -81,54 +83,71 @@ EXAMPLES = {
 }
 
 
-# ── ral in two inks ──────────────────────────────────────────────────────────
+# ── Inks ─────────────────────────────────────────────────────────────────────
 
-def ral_parser() -> Parser:
+# The ink of each capture, by the longest prefix of its name.  Red, `runs`, is for what runs alone.
+INKS = {
+    "function.call": "runs", "keyword.control": "runs", "keyword.import": "runs", "operator.force": "runs",
+    "keyword": "word", "keyword.control.conditional": "word",
+    "string": "string", "number": "number", "boolean": "number", "constant": "number",
+    "variable": "name", "variable.declaration": "bound", "variable.parameter": "bound",
+    "constructor": "tag", "property": "field", "comment": "aside",
+    "operator": "mark", "punctuation": "mark", "embedded": "",
+}
+
+
+class Grammar(NamedTuple):
+    parser: Parser
+    captures: Query
+
+
+def grammar(language: Language, query: str) -> Grammar:
+    return Grammar(Parser(language), Query(language, query))
+
+
+def ral() -> Grammar:
+    home = ROOT / "editors/tree-sitter-ral"
     with tempfile.TemporaryDirectory() as scratch:
-        grammar = Path(scratch)
-        shutil.copy(ROOT / "editors/tree-sitter-ral/grammar.js", grammar)
-        shutil.copy(ROOT / "editors/tree-sitter-ral/tree-sitter.json", grammar)
+        shutil.copy(home / "grammar.js", scratch)
+        shutil.copy(home / "tree-sitter.json", scratch)
         for command in (["generate"], ["build", "--output", "ral.so"]):
-            subprocess.run(["tree-sitter", *command], cwd=grammar, check=True)
-        table = ctypes.CDLL(str(grammar / "ral.so")).tree_sitter_ral
+            subprocess.run(["tree-sitter", *command], cwd=scratch, check=True)
+        table = ctypes.CDLL(f"{scratch}/ral.so").tree_sitter_ral
     capsule = ctypes.pythonapi.PyCapsule_New
     table.restype, capsule.restype = ctypes.c_void_p, ctypes.py_object
     capsule.argtypes = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p
-    return Parser(Language(capsule(table(), b"tree_sitter.Language", None)))
+    return grammar(Language(capsule(table(), b"tree_sitter.Language", None)),
+                   (home / "queries/highlights.scm").read_text())
 
 
-RAL = ral_parser()
+RAL = ral()
+BASH = grammar(Language(tree_sitter_bash.language()), (HERE / "bash.scm").read_text())
 
 
-def runs(node: Node) -> list[Node]:
-    """The parts of a node that make something run."""
-    match node.type:
-        case "application" if node.children[0].type in ("identifier", "word", "bypass", "tilde"):
-            return node.children[:1]
-        case "guard_stmt" | "force_bang":
-            return node.children[:1]
-        case "force_brace" | "interp_force":
-            return [child for child in node.children if child.type in ("!{", "}")]
-    return []
+def ink_of(capture: str) -> str:
+    while capture not in INKS:
+        capture = capture.rpartition(".")[0]
+    return INKS[capture]
 
 
-def ink(source: str) -> str:
+def ink(source: str, language: Grammar) -> str:
+    """The source in HTML: a smaller node is painted over a larger, a later pattern over an earlier."""
     text = source.encode()
-    spans = []
-
-    def visit(node: Node) -> None:
-        if node.type == "comment":
-            spans.append((node.start_byte, node.end_byte, "i"))
-        spans.extend((n.start_byte, n.end_byte, "b") for n in runs(node))
-        for child in node.children:
-            visit(child)
-
-    visit(RAL.parse(text).root_node)
-    out, at = [], 0
-    for start, end, tag in sorted(spans):
-        out += [escape(text[at:start].decode()), f"<{tag}>{escape(text[start:end].decode())}</{tag}>"]
-        at = end
-    return "".join(out) + escape(text[at:].decode())
+    painted = [""] * len(text)
+    matches = QueryCursor(language.captures).matches(language.parser.parse(text).root_node)
+    strokes = [(node, pattern, name) for pattern, captures in matches
+               for name, nodes in captures.items() for node in nodes]
+    for node, _, name in sorted(strokes, key=lambda s: (s[0].start_byte - s[0].end_byte, s[1])):
+        start, end = node.byte_range
+        painted[start:end] = [ink_of(name)] * (end - start)
+        if name == "operator.force":  # of `!{` and `$(` the first character is the sign
+            painted[start + 1:end] = [INKS["punctuation"]] * (end - start - 1)
+    html = ""
+    for shade, run in groupby(range(len(text)), key=painted.__getitem__):
+        at = list(run)
+        words = escape(text[at[0]:at[-1] + 1].decode())
+        html += f'<span class="{shade}">{words}</span>' if shade else words
+    return html
 
 
 # ── Markdown ─────────────────────────────────────────────────────────────────
@@ -139,14 +158,20 @@ SECTION = re.compile(r"§(\d+(?:\.\d+)?)")
 SIGNATURES = re.compile(r"(?:[a-z][\w-]* +: .*\n)+")
 
 
-def program(html: str, kind: str) -> str:
-    return f'<pre class="{kind}"><code>{html}</code></pre>\n'
+# In an error that ral prints: its frame, and in it the fault, the marked span and what is said of it.
+FAULT = re.compile(r"(?P<mark>^─+╯$|^ *╭─.*$|^ *\d* *│)|"
+                   r"(?P<fault>^\[[A-Z]\d+\] Error: .*$|[─┬]{2,}$|╰─.*$)")
 
 
 def transcript(text: str) -> str:
-    return "".join(
-        f"<kbd>{ink(line[2:])}</kbd>\n" if line.startswith("$ ") else f"{escape(line)}\n"
-        for line in text.splitlines())
+    """What was typed, inked as bash, and what was printed."""
+    html = ""
+    for line in text.splitlines():
+        if line.startswith("$ "):
+            html += f"<kbd>{ink(line[2:], BASH)}</kbd>\n"
+        else:
+            html += FAULT.sub(lambda m: f'<span class="{m.lastgroup}">{m[0]}</span>', escape(line)) + "\n"
+    return html
 
 
 class Document:
@@ -177,23 +202,33 @@ class Document:
             opening.attrs["id"] = slug
             self.headings[slug] = level, title
 
+    def title(self) -> str:
+        return next(iter(self.headings.values()))[1].content
+
     def render(self, tokens: list[Token], up: str) -> str:
         """HTML of the tokens, on a page from which `up` leads to the site's root."""
         return self.markdown.renderer.render(tokens, self.markdown.options, {"up": up})
 
     def fence(self, tokens, i, options, env):
+        """A program in a box; a transcript that follows it is the lower part of the same box."""
         kind, _, name = tokens[i].info.strip().partition(" ")
         body = tokens[i].content
         match kind:
-            case "ral": html = ink(body)
+            case "ral": html = ink(body, RAL)
+            case "sh": html = ink(body, BASH)
             case "console": html = transcript(body)
             case _ if SIGNATURES.fullmatch(body): html = self.signatures(body)
             case _: html = escape(body)
         caption = f"<figcaption>{escape(name)}</figcaption>" if name else ""
-        return f"<figure>{caption}{program(html, kind)}</figure>\n"
+        opening = f'<figure class="box {kind}">{caption}'
+        fences = [0 <= j < len(tokens) and tokens[j].type == "fence" for j in (i - 1, i + 1)]
+        if kind == "console" and fences[0]:
+            opening = ""
+        closing = "" if fences[1] and tokens[i + 1].info == "console" else "</figure>\n"
+        return f'{opening}<pre class="{kind}"><code>{html}</code></pre>{closing}'
 
     def code_block(self, tokens, i, options, env):
-        return program(ink(tokens[i].content), "ral")
+        return f'<figure class="box ral"><pre><code>{ink(tokens[i].content, RAL)}</code></pre></figure>\n'
 
     def signatures(self, body: str) -> str:
         """Lines of `name : type`, with an anchor at the first statement of each name."""
@@ -228,6 +263,36 @@ SECTIONS = {number[1]: slug for slug, (_, title) in SPEC.headings.items()
             if (number := re.match(r"(\d+(?:\.\d+)?)\.? ", title.content))}
 
 
+# ── Signs ────────────────────────────────────────────────────────────────────
+
+# Each block character of the eagle as a path, in a cell one wide and two high.
+CELLS = {
+    "█": "h1v2h-1z", "▐": "m.5 0h.5v2h-.5z", "▌": "h.5v2h-.5z", "▝": "m.5 0h.5v1h-.5z", "▘": "h.5v1h-.5z",
+    "▆": "m0 .5h1v1.5h-1z", "▔": "h1v.25h-1z", "◢": "m0 2 1-2v2z", "◣": "l1 2h-1z", "╳": "l1 2m0-2-1 2",
+}
+
+
+def eagle() -> str:
+    """The eagle that exarch prints when it starts."""
+    rows = dedent((ROOT / "exarch/data/eagle.txt").read_text()).splitlines()
+    cells = [(cell, f"M{x} {2 * y}{CELLS[cell]}") for y, row in enumerate(rows)
+             for x, cell in enumerate(row) if cell != " "]
+    body = "".join(path for cell, path in cells if cell != "╳")
+    heart = "".join(path for cell, path in cells if cell == "╳")
+    return (f'<svg viewBox="0 0 {max(map(len, rows))} {2 * len(rows)}">'
+            f'<path class="runs" d="{body}"/><path class="line" d="{heart}"/></svg>')
+
+
+def sign(name: str) -> str:
+    """The sign that stands over a program's name."""
+    match name:
+        case "ral": label, drawing = "Run this block", '<span class="runs">!</span>{}'
+        case "exarch": label, drawing = "An eagle with two heads", eagle()
+        case "synod": label, drawing = "Eight seats round a table", (HERE / "synod.svg").read_text()
+        case _: sys.exit(f"{name} has no sign")
+    return f'<div class="sign {name}" role="img" aria-label="{label}">{drawing}</div>\n'
+
+
 # ── Pages ────────────────────────────────────────────────────────────────────
 
 def blocks(tokens: list[Token]) -> Iterator[list[Token]]:
@@ -254,7 +319,7 @@ def facing(document: Document, up: str) -> str:
             body = document.render([token for block in run for token in block], up)
             html += f'<div class="{"shown" if shown else "said"}">\n{body}</div>\n'
         html += "</section>\n"
-    return f'<main id="main">\n{html}</main>'
+    return f'<main id="main">\n{sign(document.title())}{html}</main>'
 
 
 def outline(headings: list[tuple[str, int, str]]) -> str:
@@ -317,8 +382,11 @@ def page(address: str, up: str, main: str) -> str:
 </header>
 {main}
 <footer>
-<p>ral, exarch and synod are free software, under the MIT or the Apache 2.0 licence, <a href="{SOURCE}/blob/main/NOTICE">but for some parts</a> that are under Apache 2.0 alone. The work is funded by the Advanced Research and Invention Agency (ARIA).</p>
-<p>The text is set in <a href="{up}fonts/OFL-GFS-Neohellenic.txt">GFS Neohellenic</a>, by the Greek Font Society, and the programs in <a href="{up}fonts/OFL-JuliaMono.txt">JuliaMono</a>, by cormullion.</p>
+<figure class="funder">
+{(HERE / "aria.svg").read_text()}<figcaption>Funded by the Advanced Research + Invention Agency (ARIA).</figcaption>
+</figure>
+<p>ral, exarch and synod are free software, under the MIT or the Apache 2.0 licence, <a href="{SOURCE}/blob/main/NOTICE">but for some parts</a> that are under Apache 2.0 alone.</p>
+<p>The text is set in <a href="{up}fonts/OFL-GFS-Neohellenic.txt">GFS Neohellenic</a>, by the Greek Font Society, and the programs in <a href="{up}fonts/OFL-Iosevka.txt">Iosevka</a>, by Renzhi Li.</p>
 </footer>
 </body>
 </html>
@@ -384,7 +452,8 @@ def build() -> None:
         target.write_text(page(address, up, lay_out(document, up)))
     for name in ("style.css", "contents.js", "icon.svg"):
         shutil.copy(HERE / name, SITE)
-    shutil.copytree(HERE / "fonts", SITE / "fonts", dirs_exist_ok=True)
+    shutil.copytree(HERE / "fonts", SITE / "fonts", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("*.py"))
 
 
 # ── Transcripts ──────────────────────────────────────────────────────────────
