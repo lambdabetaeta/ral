@@ -487,7 +487,7 @@ mod lookup {
             .set_env_var("PATH", format!("{};", elsewhere.path().to_string_lossy()))
             .unwrap();
 
-        let e = refused(name, &mut shell);
+        let e = refused(&name, &mut shell);
         assert_eq!(e.failure_code().get(), 127);
         assert!(
             !format!("{e:?}").contains("permission denied"),
