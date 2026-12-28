@@ -399,6 +399,16 @@ impl AgentAddress {
         self.inspect(|view| view.live).unwrap_or(false)
     }
 
+    /// Whether it is over, or [`AgentMailbox::expire`] would end it.
+    #[cfg(test)]
+    pub(crate) fn rests(&self) -> bool {
+        let rests = self.run().lock().and_then(|guard| {
+            let living = guard.living(self.id())?;
+            Ok(living.is_none_or(|live| !guard.is_busy(live)))
+        });
+        rests.expect("the run goes on")
+    }
+
     #[cfg(test)]
     pub(crate) fn queued_posts(&self) -> Vec<crate::record::PostId> {
         self.run().lock().map_or_else(

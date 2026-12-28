@@ -65,13 +65,7 @@ impl Agent {
 
 /// What `agent` has done, once it rests.
 fn rested(agent: &AgentAddress) -> Vec<Record> {
-    until(|| {
-        let rests = |view: &View<'_>| {
-            view.mail().pending().next().is_none() && !view.working() && !view.active()
-        };
-        let rests = agent.inspect(rests);
-        rests.unwrap().then_some(())
-    });
+    until(|| agent.rests().then_some(()));
     let commits = until_lines(agent.run(), Cursor::default(), |_, _| true);
     rows(
         (commits.into_iter())
