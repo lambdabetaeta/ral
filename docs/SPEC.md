@@ -116,7 +116,7 @@ A run of `#` followed at once by `'` starts a raw string (§4.4). ral has no blo
 
 ### 3.4 Newlines and continuation
 
-A newline continues a statement only in the cases of this section. A semicolon never does.
+Outside brackets (§3.5), a newline continues a statement only in the cases of this section. A semicolon never does.
 
 `|` and `?` may come before or after a newline, and blank lines and comment lines may stand at that point.
 
@@ -876,7 +876,7 @@ A program's name with no path separator is searched for on the `PATH` in force, 
 
 Where the build supplies a **bundled command** of the requested name, it wins over a file of that name on `PATH`. It runs as a child, with the same pipes, failure, audit and sandbox behaviour as an external program. To run a particular system binary instead, name it by a path.
 
-A program that cannot be found or started fails with status 127 or 126 (§7.4), and the message says why. Under a grant, a path is reported as not found or not runnable only where the grant admits running it, and is refused elsewhere (§12.3).
+A program that cannot be found or started fails with status 127 or 126 (§7.4), and the message says why. Under a grant this is said only of a command that the grant admits running; any other is refused (§12.3).
 
 A path typed without `^` and without arguments may have been meant as text. The error's hints then offer it as text, `#'…'#`, if it names a directory or a file that is not executable, or if a grant refuses it.
 
@@ -1316,7 +1316,7 @@ An `exit` in a stage, or a stop reaching a stage from outside the pipeline, ends
 
 Before any stage starts, ral looks up the program of every stage that is a call to a program, as things then stand, and the grant judges it. If one is missing or refused, no stage runs and no argument is computed. The one exception is a `^` head with a `!{…}` in it: it is computed in its stage, and its program is looked up there.
 
-A stage that fails to start for another reason ends the pipeline at once in the same way, and which other stages have run by then is not promised. Its failure ranks as if its stage came first, since a plain failure of another stage may only be that stage's answer to the teardown.
+A stage that fails to start for another reason ends the pipeline at once, as an `exit` in a stage does, and which other stages have run by then is not promised. Its failure ranks as if its stage came first, since a plain failure of another stage may only be that stage's answer to the teardown.
 
 **The departed reader.** A reader often stops before its producer has finished:
 
@@ -1578,7 +1578,7 @@ The maps `env:` and `handlers:` are ordinary values whose keys are data, not nam
 
 All values are evaluated and checked before the body runs, against the incoming context. In particular, `dir` is resolved before a new `env` overlay takes effect, so a `HOME` override beside it does not change how `dir` is read. The environment is then installed outermost, then the directory, then the handlers.
 
-The scopes cover everything the body runs, including functions defined elsewhere, nested blocks and tail calls. Handler dispatch may mask handlers (§10.6), but never the directory or the environment. A worker spawned in the body inherits the context in force at its birth.
+The scopes cover the body, including functions defined elsewhere, nested blocks and tail calls. Handler dispatch may mask handlers (§10.6), but never the directory or the environment. A worker spawned in the body inherits the context in force at its birth.
 
 When the body ends, `within` restores exactly what it scoped: the directory (under `dir`), the overlay and the handlers. Any other shell state persists, such as a `cd` in a body without `dir`.
 
@@ -2205,11 +2205,13 @@ There is no specificity: a target is permitted when some allowance covers it and
 
 `allow: [run: …]` refuses what it does not admit: `allow: [run: []]` admits no program, ral's own binary included. `deny: [run: …]` alone is every program less those; a layer that restricts nothing activates no launch hardening (§28.1). On Linux a program created during a launch on the spine of a denied path does not run until the next launch, and where files are restricted the sandbox's private `/tmp` runs nothing (§29.3).
 
-**Running reads.** Whatever a grant lets run, by path, directory or name, and whatever it lets be written, may be read. A layer reads its own `read` and `write` places and the programs that its `allow: [run: …]`, and that of the grants around it, names. A nested grant never makes anything readable by naming it in `run`.
+**Running reads.** Whatever a grant lets run, by path, directory or name, and whatever it lets be written, may be read. A layer reads its own `read` and `write` places and the programs that its `allow: [run: …]`, and that of the grants around it, names. So a grant that names files alone does not hide the tools that an enclosing grant runs; to hide them, deny reading them. A nested grant never makes anything readable by naming it in `run`.
 
-A `deny: [run: …]` takes away running, not reading. So a grant that names files alone does not hide the tools that an enclosing grant runs; to hide them, deny reading them. A `deny: [read: …]` over a run place also refuses running it.
+A `deny: [run: …]` takes away running there, not reading. A `deny: [read: …]` over a run place also refuses running it.
 
-A program that runs only because `run` is `` `any `` must still be readable: `'/opt/x/foo' may run, but it is not readable under the active grant`. A trusted interpreter may lie outside the reads and the floor (§12.4): it still starts its scripts, under a restriction that speaks of files alone, as under a restricted `run`.
+A program that runs only because `run` is `` `any `` must still be readable: `'/opt/x/foo' may run, but it is not readable under the active grant`.
+
+On Linux and macOS, the interpreter that a script's `#!` names must itself be readable and, where `run` is restricted, admitted to run. A script of the system's is excepted, i.e. one where the user who runs ral can change neither the script, nor its interpreter, nor any folder or link on the way to either. Such a script starts though neither a list nor the floor (§12.4) admits its interpreter, but a denial of the interpreter still holds (§12). On Linux a file or folder counts as changeable if it belongs to the user, or if its group or others may write it, unless it is mounted read-only. A link counts as changeable if it belongs to the user.
 
 **ral's own binary** is an ordinary file: ral runs exactly where a grant admits it, by path, directory or name, in ral's own check and the kernel alike.
 
@@ -4255,7 +4257,7 @@ The full editor completes variables, names in command position, and paths.
 - At the head, a path that needs quoting is written after `^`, as `^'./my tools/'`. After `^`, only programs are offered: those on `PATH` and the bundled commands.
 - Relative paths are read against ral's working directory.
 
-A candidate matches by prefix, ignoring case unless the typed text has a capital. Candidates that extend the typed text are listed alphabetically. Only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
+A candidate matches by prefix, ignoring case unless the typed text has a capital. Candidates that extend the typed text are listed alphabetically. Only when no candidate in the whole request does so is matching fuzzy, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
 
 Tab inserts the only candidate, or the longest common start of all when that is longer than what was typed. Otherwise it lists the candidates above the prompt, in columns, one screenful at most, and says how many it left out. It asks no question and does not page, so signals and workers' output are not held up while a line is edited.
 
@@ -4624,7 +4626,7 @@ In exarch:
 - a binding of 1 MiB or more draws a notice;
 - each call has a wall-clock limit, after which it is a `timed out` stop;
 - each call runs with `NO_COLOR`, and its observations keep no captured bytes;
-- Ctrl-C or Escape is an interrupt while a request is active; while it is idle a key may close its interface instead.
+- Ctrl-C or Escape is an interrupt while a request is active; while exarch is idle a key may close its interface instead.
 
 The `watch` builtin is missing where a host captures each run's output and discards the sink with the run, since a worker cannot safely write to it (§11.7).
 
@@ -4655,7 +4657,7 @@ There are two enforcers. ral's own check judges what ral does itself, redirects,
 
 `editor` and `shell` govern ral's own verbs; a program's own `chdir` and its own forks are not theirs. ral builds for Linux, macOS and Windows only.
 
-In a guest, a grant's files hold against a program only through execution: a projected command and its descendants may *execute* only what both `run` and the read region admit. Nothing else holds what a grant says of files against a program. The guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
+In a guest, a grant's files hold against a program in two ways only. A projected command and its descendants may *execute* only what both `run` and the read region admit. From Landlock ABI 9 they reach a pathname Unix socket bound outside the command only by the rule of §12.4 (§30.1). Nothing else holds what a grant says of files against a program. The guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
 
 A withheld GPU in a guest is enforced by nobody: the jail adds nothing for it, and the machine ral builds has no GPU device. On Windows an AppContainer reaches the GPU through Direct3D and has no capability to withhold, so the launch goes on with the GPU in reach, and the grant exarch shows its agent says so.
 
@@ -4738,7 +4740,7 @@ Every confined child is isolated as follows, whatever the grants say of files:
 - where the host can mount a fresh procfs, its own pid namespace with its own `/proc`, so it sees and can signal no host process. A container runtime that masks `/proc` prevents the pid namespace;
 - where the kernel can, a cgroup namespace, so `/sys/fs/cgroup` is ral's cgroup and a runtime reads its real limits; where it cannot, the child sees the host's tree.
 
-Each other isolation the host cannot build is likewise absent, and the launch still runs.
+Where the host cannot build the pid or the cgroup namespace, the launch still runs without it. The ipc and uts namespaces are not optional, and neither is the network namespace of a command whose network is withheld: where the host cannot build one of these, the confined command does not start.
 
 When a confined command that ral waits for ends, what it left running is killed. Without the pid namespace this reaches only the command's own process group: a process that moved to another group lives on, without a terminal (§29.4).
 
@@ -4775,7 +4777,7 @@ Below ABI 9 every pathname socket the envelope shows stays reachable, even with 
 Because Landlock can only allow, the limits are these:
 
 - A directory in which an excluded path lies, or through which one leads, is listed: it admits its entries as they stand at launch, so a program added later is refused until the next launch. An entry, or a file admitted by name, that is an excluded object is refused under whatever name.
-- Any other directory is admitted whole, but only if a complete read of its subtree found no vetoed file. A library folder that `` `system `` alone admits is not read (§12): it is admitted whole, or listed where a folder inside it is admitted by its own name. A vetoed name added later to such a directory runs until the next launch.
+- Any other directory is admitted whole, but only if a complete read of its subtree found no vetoed file. A library folder that `` `system `` alone admits is not read (§12.3): it is admitted whole, or listed where a folder inside it is admitted by its own name. A vetoed name added later to such a directory runs until the next launch.
 - Under every program less exclusions, a program created during a launch on the path of an excluded one waits for the next launch, and the private `/tmp` runs nothing.
 - A bare-name deny, beyond the files that the `PATH` found for it, is held by ral's own check alone beneath a directory the child can write, or can make writable as its owning user, and beneath a table that admits every program.
 - A program denied from running but not from reading runs if another program moves it, once the command has started, into a directory admitted whole. An excluded path that is a hard link to an admitted file runs only when the admitted name lies beneath a directory admitted whole, since Landlock admits inodes; for the same reason a file inside an excluded directory runs there too where a listed directory admits another name of it.
@@ -4854,7 +4856,7 @@ A worker's programs lead their own sessions, and its pipelines a group the termi
 
 ral does not suspend (§11.6): a child stopped by `SIGTSTP`, `SIGTTIN`, `SIGTTOU` or `kill -STOP` is resumed at once by whoever waits on it, so Ctrl-Z in `vim` does nothing visible.
 
-**What a teardown reaches.** When ral ends a command (§7.5, §9.2), it signals and then kills the process group that the command runs in and the programs that it started itself. That includes a program that moved to a group of its own, together with that group; so `timeout 60 make` ends as `make` does.
+**What a teardown reaches.** When ral ends a command (§7.5, §9.2), it signals and then kills the process group that the command runs in. It reaches a program that ral itself started and that moved to a group of its own too, together with that group; so `timeout 60 make` ends as `make` does.
 
 A process that such a program sent to another group or session lives on, unless a pid namespace (§29.2) or a guest (§30.2) holds it, and ral does not wait for it.
 
