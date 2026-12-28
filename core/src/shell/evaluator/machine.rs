@@ -1310,11 +1310,9 @@ mod tests {
                     hints.iter().filter(|hint| ***hint == *offer).count()
                 };
                 assert_eq!(offered(&path), 1, "{path}, granted={granted}");
-                assert_eq!(
-                    offered(&format!("{path} x")),
-                    0,
-                    "{path}, granted={granted}"
-                );
+                for source in [format!("{path} x"), format!("^{path}")] {
+                    assert_eq!(offered(&source), 0, "{source}, granted={granted}");
+                }
             }
         }
     }

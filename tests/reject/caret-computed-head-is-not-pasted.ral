@@ -1,0 +1,5 @@
+# codes: T0057
+# at: 5:15
+# contains: as an argument to `^…`
+let xs = $[[1]]
+^"!{home}/xy" $xs

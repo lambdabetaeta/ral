@@ -621,7 +621,7 @@ pub(crate) enum CommandWord {
     /// handlers alike.
     Program {
         text: Spanned<Val>,
-        /// The head as typed: a word bare, anything else with its `^`.
+        /// The head as typed, or `^…` for a computed one.
         written: Name,
     },
 }

@@ -240,21 +240,21 @@ fn a_head_is_a_name_a_path_or_a_value() {
 #[test]
 fn what_follows_a_caret_is_any_atom() {
     for (src, typed) in [
-        ("^git", "git"),
-        ("^true", "true"),
-        ("^7", "7"),
-        ("^./x", "./x"),
+        ("^git", "^git"),
+        ("^true", "^true"),
+        ("^7", "^7"),
+        ("^./x", "^./x"),
         ("./x", "./x"),
-        ("^~/x", "~/x"),
+        ("^~/x", "^~/x"),
         ("^'./a b'", "^'./a b'"),
-        ("^\"$d/x\"", "^\"$d/x\""),
+        ("^\"$d/x\"", "^…"),
         ("^$tool", "^$tool"),
-        ("^$t[0]", "^$t[0]"),
-        ("^!{which x}", "^!{which x}"),
-        ("^[a, b]", "^[a, b]"),
-        ("^{ x }", "^{ x }"),
-        ("^()", "^()"),
-        ("^$[7]", "^$[7]"),
+        ("^$t[0]", "^…"),
+        ("^!{which x}", "^…"),
+        ("^[a, b]", "^…"),
+        ("^{ x }", "^…"),
+        ("^()", "^…"),
+        ("^$[7]", "^…"),
     ] {
         let ast = parse(src).expect(src);
         let Ast::Call { head, .. } = &ast[0].item else {

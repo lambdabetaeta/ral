@@ -1683,12 +1683,7 @@ impl<'s, 't> Parser<'s, 't> {
                 }
                 _ => self.head_atom(true)?,
             };
-            let typed = if matches!(atom, Ast::Word(_)) {
-                span
-            } else {
-                caret.join(span)
-            };
-            return Ok(self.program(typed, span, atom));
+            return Ok(self.program(caret.join(span), span, atom));
         }
         // `$[…]` is a value wherever it stands, whatever it unboxes to.
         if matches!(self.peek(), Token::Expr(_)) {
@@ -1725,9 +1720,13 @@ impl<'s, 't> Parser<'s, 't> {
 
     /// The head running the program `atom` names, typed as `typed`.
     fn program(&self, typed: Span, span: Span, atom: Ast<'s>) -> Head<'s> {
+        let written = match atom {
+            Ast::Word(_) | Ast::Literal(_) | Ast::Variable(_) => &self.source[typed.range()],
+            _ => "^…",
+        };
         Head::Program {
             text: Box::new(Spanned::new(span, atom)),
-            written: &self.source[typed.range()],
+            written,
         }
     }
 
