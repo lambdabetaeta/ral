@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6d83f59bcc5a75f5bc4d57bf22a3eed13698f85b
-generated_at_date: 2026-12-27
+generated_at_commit: b565a95b5
+generated_at_date: 2026-12-28
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---
 
@@ -21,7 +21,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, which holds a key and its address, with an owner-only `credentials/keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `checked_key`, `find`.
 - `../account_store.rs`: `AccountStore` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keep_open` reads and writes `exarchate-idle` in the same declarations file, which an app offers as a choice.
-- `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
+- `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `Revocation`, `RefreshError`); `store.rs` (the accounts on disk: `TOKEN_FILE`, `LOCK_FILE`, the flat store schema); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection
 

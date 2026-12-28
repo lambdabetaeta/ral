@@ -141,7 +141,7 @@ const CREDENTIALS: &str = "credentials";
 /// Credential files and their locks.
 const KEPT: [(&str, &str); 2] = [
     (keychain::FALLBACK_FILE, keychain::LOCK_FILE),
-    (oauth::TOKEN_FILE, oauth::LOCK_FILE),
+    (oauth::store::TOKEN_FILE, oauth::store::LOCK_FILE),
 ];
 
 /// Every path on this computer that lets its reader act as the user, as

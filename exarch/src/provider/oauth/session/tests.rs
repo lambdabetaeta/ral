@@ -2,7 +2,8 @@ use super::*;
 use crate::provider::credential::CredentialStore;
 use crate::provider::fixture::{self, Peer};
 use crate::provider::identity::Login;
-use crate::provider::oauth::{self, TOKEN_FILE, grok};
+use crate::provider::oauth::store::TOKEN_FILE;
+use crate::provider::oauth::{self, grok};
 use crate::provider::unrecorded;
 use ral_core::own::TestDir;
 use tokio::task::JoinHandle;
@@ -404,7 +405,7 @@ fn process_lock() {
     if std::env::var_os("RAL_OAUTH_TEST_LOCK").is_none() {
         return;
     }
-    let store = oauth::state().unwrap();
+    let store = oauth::store::state().unwrap();
     let file = store.open_write("oauth.lock").unwrap();
     file.try_lock().unwrap();
     drop(store.open_write("held").unwrap());
@@ -439,7 +440,7 @@ fn process_refresh() {
     let Some(url) = std::env::var_os("RAL_OAUTH_TEST_ISSUER") else {
         return;
     };
-    let store = oauth::state().unwrap();
+    let store = oauth::store::state().unwrap();
     let mut owners = transaction(&store, StoreLease::credentials).unwrap();
     let owner = owners.remove(0);
     let refreshed = refresh_from(&owner, url.into_string().unwrap());

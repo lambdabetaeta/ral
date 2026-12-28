@@ -4,7 +4,8 @@
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 
-use super::{OAuthToken, RefreshError, account_id, read_at, refresh, write_all_at};
+use super::store::{LOCK_FILE, TOKEN_FILE, read_at, write_all_at};
+use super::{OAuthToken, RefreshError, account_id, refresh};
 use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
     RecordingFailure, RefreshFailure, RefreshOutcome,
@@ -464,7 +465,7 @@ impl StoreLease {
         let removed = tokens.remove(pos);
         if tokens.is_empty() {
             self.store
-                .remove(super::TOKEN_FILE)
+                .remove(TOKEN_FILE)
                 .map_err(|error| error.to_string())?;
         } else {
             write_all_at(&self.store, host.as_deref(), &tokens)
@@ -477,7 +478,7 @@ impl StoreLease {
     pub(super) fn clear(&self) -> Result<Vec<OAuthToken>, String> {
         let (_, tokens) = read_at(&self.store).map_err(|error| error.to_string())?;
         self.store
-            .remove(super::TOKEN_FILE)
+            .remove(TOKEN_FILE)
             .map_err(|error| error.to_string())?;
         for token in &tokens {
             self.retire(token);
@@ -491,7 +492,7 @@ async fn lease(store: &OwnDir, deadline: Instant) -> Result<StoreLease, Credenti
         let gate = GATE.lock().await;
         loop {
             // Never replace or unlink this rendezvous file.
-            let file = store.open_write(super::LOCK_FILE).map_err(|error| {
+            let file = store.open_write(LOCK_FILE).map_err(|error| {
                 store_cause(CredentialStoreOperation::OpenLease, (&error).into())
             })?;
             match FileLock::attempt(file) {
