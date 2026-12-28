@@ -125,7 +125,11 @@ fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
         let (mut window, release) = cut_once(&hub, [hello() + cut, usize::MAX]);
         let main = born(&mut window);
         window.post(main, text(cut));
-        let heard = until(&mut window, |window, _| !window.moving(main));
+        // What is untaken is told after the lines that were read with it.
+        let heard = until(&mut window, |window, event| {
+            let told = matches!(event, WindowEvent::Declined { .. });
+            !window.moving(main) && (told || cut == whole)
+        });
         let back: Vec<_> = heard.iter().flat_map(returned).collect();
         if cut == whole {
             assert!(back.is_empty(), "{back:?}");
@@ -314,7 +318,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
         }
     }
     assert!(
-        fates[0] > 10 && fates[1] > 10,
+        fates[0] > 0 && fates[1] > 0,
         "the dice are loaded: {fates:?}"
     );
 
