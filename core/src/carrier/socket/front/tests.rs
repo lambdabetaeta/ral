@@ -430,10 +430,15 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
 fn a_hangup_records_the_disconnect() {
     let (transport, peer) = quiet();
     drop(peer);
-    assert_eq!(
-        closing_cause(&transport),
-        closed(ConnectionClosed::Eof(ProtocolPeer::Engine))
-    );
+    let (front, back) = UnixStream::pair().unwrap();
+    drop(back);
+    let late = SocketTransport::adopt(front, Liveness::default()).unwrap();
+    for transport in [transport, late] {
+        assert_eq!(
+            closing_cause(&transport),
+            closed(ConnectionClosed::Eof(ProtocolPeer::Engine))
+        );
+    }
 }
 
 /// A failed control write disconnects, though the read half stays open.

@@ -98,6 +98,22 @@ impl Drop for RecordEnd<'_> {
     }
 }
 
+/// What it means that the system refused a write deadline.
+fn no_deadline(error: &io::Error) -> ConnectionClosed {
+    // Darwin says EINVAL of any option once the peer has gone.
+    let gone = cfg!(target_vendor = "apple")
+        && error.raw_os_error().is_some()
+        && error.kind() == io::ErrorKind::InvalidInput;
+    if gone {
+        ConnectionClosed::Eof(ProtocolPeer::Engine)
+    } else {
+        ConnectionClosed::Io {
+            operation: ConnectionOperation::SetWriteDeadline,
+            cause: crate::io::failure(error),
+        }
+    }
+}
+
 fn unencodable(operation: ProtocolOperation, cause: crate::fact::FrameTooLarge) -> Reason {
     ProtocolFailure::Unencodable { operation, cause }.into()
 }
@@ -125,14 +141,8 @@ impl SocketTransport {
         ));
         let control = ControlSender::new(ControlRoute::Socket(Arc::downgrade(&line)));
         let endpoint = ClientEndpoint::new(control, disconnected);
-        // Darwin can report a disconnected peer when setting the socket option.
         if let Err(e) = deadline {
-            line.disconnect(Disconnect::Lost(ConnectionFailure::Closed(
-                ConnectionClosed::Io {
-                    operation: ConnectionOperation::SetWriteDeadline,
-                    cause: crate::io::failure(&e),
-                },
-            )));
+            line.disconnect(Disconnect::Lost(ConnectionFailure::Closed(no_deadline(&e))));
         }
         let (reading, deferred) = (Arc::clone(&line), Arc::clone(&endpoint.deferred_sink));
         std::thread::spawn(move || {
