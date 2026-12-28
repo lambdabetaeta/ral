@@ -17,7 +17,9 @@ use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
     DurationFailure, ScheduleFailure,
 };
-use crate::record::{Schedule, ScheduleOrigin, SideRow, Unavailable, wakeup_text};
+use crate::record::{
+    Listening, Schedule, ScheduleOrigin, SideRow, Unavailable, escape_line_breaks, wakeup_text,
+};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
@@ -263,6 +265,8 @@ pub enum Trigger {
     After(Duration),
     /// One-shot at a wall-clock instant: armed by the harness, never asked for.
     At(Timestamp),
+    /// As events come: asked for as `` `listen ``, and rung by no timer.
+    Event(Box<Listening>),
 }
 
 /// A trigger the model may ask for over `exarch-schedules`: [`Trigger`]
@@ -296,6 +300,7 @@ impl Trigger {
             ),
             Self::After(d) => now.checked_add(*d).ok(),
             Self::At(t) => Some(*t),
+            Self::Event(_) => now.checked_add(Duration::from_mins(1)).ok(),
         }
     }
 
@@ -303,7 +308,7 @@ impl Trigger {
     pub fn cron(&self) -> Option<&str> {
         match self {
             Self::Cron { expr, .. } => Some(expr),
-            Self::After(_) | Self::At(_) => None,
+            Self::After(_) | Self::At(_) | Self::Event(_) => None,
         }
     }
 
@@ -313,6 +318,9 @@ impl Trigger {
             Self::Cron { expr, .. } => expr.clone(),
             Self::After(d) => format!("after {}", fmt_duration(*d)),
             Self::At(t) => format!("at {}", clock::local(*t)),
+            Self::Event(on) => {
+                format!("event '{}' at {}", escape_line_breaks(&on.event), on.server)
+            }
         }
     }
 }
@@ -455,7 +463,8 @@ impl ScheduleRegistry {
         }
     }
 
-    /// Commit the booking before arming its timer. A provider reset can replace another.
+    /// Commit the booking, and return it, before arming its timer. A provider reset can replace
+    /// another.
     ///
     /// # Errors
     /// No next occurrence, an incompatible live booking, or a recording failure.
@@ -467,12 +476,16 @@ impl ScheduleRegistry {
         label: String,
         origin: ScheduleOrigin,
         tail: Vec<SideRow>,
-    ) -> Result<(), ScheduleFailure> {
+    ) -> Result<u64, ScheduleFailure> {
         let described = trigger.describe();
         let next = trigger
             .next_after(Timestamp::now())
             .ok_or_else(|| ScheduleFailure::NoFutureOccurrence(described.clone()))?;
         let next_unix_ms = unix_ms(next);
+        let event = match &trigger {
+            Trigger::Event(event) => Some(event.clone()),
+            Trigger::Cron { .. } | Trigger::After(_) | Trigger::At(_) => None,
+        };
         let schedule = Schedule {
             prompt,
             trigger: described.clone(),
@@ -480,6 +493,7 @@ impl ScheduleRegistry {
             next_unix_ms,
             fires: 0,
             origin,
+            event,
         };
         let booking = owner
             .schedule(&label, schedule, tail)
@@ -494,9 +508,10 @@ impl ScheduleRegistry {
         let cron = match trigger {
             Trigger::Cron { schedule, .. } => Some(schedule),
             Trigger::After(_) | Trigger::At(_) => None,
+            Trigger::Event(_) => return Ok(booking),
         };
         self.arm(owner.address(), label, booking, cron, next_unix_ms);
-        Ok(())
+        Ok(booking)
     }
 
     /// An absent label is a successful no-op; dropping its timer disarms it.
@@ -515,6 +530,7 @@ impl ScheduleRegistry {
         let bookings = address.inspect(|view| {
             view.schedules()
                 .bookings()
+                .filter(|(_, _, schedule)| schedule.event.is_none())
                 .map(|(label, booking, schedule)| {
                     (
                         label.to_owned(),
@@ -572,10 +588,8 @@ impl ScheduleRegistry {
             };
             let booking = timer.booking;
             let schedule = address.inspect(|view| {
-                view.schedules()
-                    .get(&label)
-                    .filter(|_| view.schedules().booked(&label) == Some(booking))
-                    .cloned()
+                let schedules = view.schedules();
+                schedules.booking(&label, booking).cloned()
             })?;
             let Some(schedule) = schedule else {
                 drop(self.by_label.remove(&label));
@@ -590,7 +604,7 @@ impl ScheduleRegistry {
                     .and_then(|cron| cron.next_after(&now.to_zoned(TimeZone::system())))
                     .map(|next| unix_ms(next.timestamp()));
                 let text = wakeup_text(&label, &schedule.trigger, &schedule.prompt);
-                if !owner.fire_schedule(&label, booking, stamp, next, text)? {
+                if !owner.fire_schedule(&label, booking, stamp, next, Some(text))? {
                     drop(self.by_label.remove(&label));
                     continue;
                 }
@@ -700,7 +714,7 @@ mod tests {
         mailbox: &AgentMailbox,
         trigger: Trigger,
         label: &str,
-    ) -> Result<(), ScheduleFailure> {
+    ) -> Result<u64, ScheduleFailure> {
         registry.schedule(
             mailbox,
             trigger,

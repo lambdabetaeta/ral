@@ -134,7 +134,8 @@ impl Agent {
                     }
                 }
                 Work::Fire => {
-                    if self.fire_schedules().is_err() {
+                    let home = self.address().home().clone();
+                    if self.fire_schedules(&home).is_err() {
                         break;
                     }
                 }
@@ -369,7 +370,7 @@ impl Agent {
             vec![note.into()],
         );
         match scheduled {
-            Ok(()) => self.emitter().certify(),
+            Ok(_) => self.emitter().certify(),
             Err(ScheduleFailure::Recording { .. }) => Err(self
                 .emitter()
                 .fault()
@@ -385,10 +386,12 @@ impl Agent {
         }
     }
 
-    pub(crate) fn fire_schedules(&mut self) -> Result<(), Unavailable> {
-        self.body
-            .schedules
-            .fire(&self.mailbox, jiff::Timestamp::now())
+    /// Fire what is due; `within` stops a wait for a woken agent's engine.
+    pub(crate) fn fire_schedules(&mut self, within: &Scope) -> Result<(), Unavailable> {
+        (self.body.schedules).fire(&self.mailbox, jiff::Timestamp::now())?;
+        // One at a time, so that whoever writes to it meanwhile goes first.
+        (self.mailbox.take_heard()?)
+            .map_or(Ok(()), |(label, heard)| self.wake(&label, &heard, within))
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {

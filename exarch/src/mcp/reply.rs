@@ -8,25 +8,32 @@ use ral_core::data::Bytes;
 use ral_core::data::datum::Datum;
 use ral_core::ty::Typed;
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
-use serde::{Deserialize, Deserializer};
+use reqwest::header::{CONTENT_TYPE, HeaderValue, RETRY_AFTER};
+use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::value::RawValue;
 
-/// What a server offers, and what of it cannot be called.
-#[derive(Debug, Datum, Typed)]
+/// What a server offers, and what of it cannot be used.
+#[derive(Debug, Default, Datum, Typed)]
 pub(crate) struct Listing {
-    pub tools: Vec<Tool>,
+    pub tools: Vec<Offer>,
+    pub events: Vec<Offer>,
     pub refused: Vec<Refused>,
 }
 
-/// A tool; its schemas are JSON text as the server wrote it.
+/// A tool, or a type of event, whose `output` is its payload; schemas are JSON text as the
+/// server wrote it.
 #[derive(Debug, Deserialize, Datum, Typed)]
-pub(crate) struct Tool {
+pub(crate) struct Offer {
     pub name: String,
     pub description: Option<String>,
     #[serde(rename = "inputSchema", deserialize_with = "written")]
     pub input: String,
-    #[serde(rename = "outputSchema", default, deserialize_with = "written")]
+    #[serde(
+        rename = "outputSchema",
+        alias = "payloadSchema",
+        default,
+        deserialize_with = "written"
+    )]
     pub output: Option<String>,
 }
 
@@ -116,6 +123,8 @@ impl Server<'_> {
             sent => sent.map_err(cut)?,
         };
         let status = response.status();
+        let limited = status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::FORBIDDEN && response.headers().contains_key(RETRY_AFTER);
         let kind = (response.headers().get(CONTENT_TYPE)).map(HeaderValue::as_bytes);
         let kind = kind.unwrap_or_default().to_ascii_lowercase();
         let streamed = kind.starts_with(b"text/event-stream");
@@ -138,7 +147,7 @@ impl Server<'_> {
                         message.extend_from_slice(data);
                         message.push(byte);
                     }
-                    [] if ends(&message) => return self.judge(status, &message),
+                    [] if ends(&message) => return self.judge(status, limited, &message),
                     [] => message.clear(),
                     _ => {}
                 }
@@ -148,11 +157,12 @@ impl Server<'_> {
         if streamed && status.is_success() {
             return Err(lost("the stream ended before it"));
         }
-        self.judge(status, &message)
+        self.judge(status, limited, &message)
     }
 
-    /// The `result` in a reply, as written, or what the reply says instead.
-    fn judge(&self, status: StatusCode, reply: &[u8]) -> Result<String, McpFailure> {
+    /// The `result` in a reply, as written, or what the reply says instead. What is `limited`
+    /// may be asked for again.
+    fn judge(&self, status: StatusCode, limited: bool, reply: &[u8]) -> Result<String, McpFailure> {
         // Struck before it is parsed or quoted.
         let secrets: Vec<_> = self.token.iter().collect();
         let text = redacted(&String::from_utf8_lossy(reply), &secrets);
@@ -167,6 +177,7 @@ impl Server<'_> {
         let said = said(&fault.map_or_else(|| text.clone(), Fault::told));
         let address = self.address;
         let advice = match (status.as_u16(), code) {
+            _ if limited => "it limits how often it is asked".into(),
             (401 | 403, _) if address.is_here() => "exarch sends no token over http".into(),
             (401 | 403, _) => format!("a person saves a token with `exarch login {address}`"),
             (300..=399, _) => "exarch follows no redirect: name the address it leads to".into(),
@@ -174,16 +185,23 @@ impl Server<'_> {
             _ => format!("exarch speaks MCP revision {REVISION} alone: does this address?"),
         };
         let why = format!("the server answered HTTP {status}: {said} ({advice})");
-        // Whether the server refused the request itself. A tool's own fault has another code.
-        let refused = match code {
-            Some(-32700 | -32602..=-32600 | -32022..=-32020) => true,
-            Some(_) => matches!(status.as_u16(), 401 | 403 | 404),
-            None => status.is_client_error(),
+        // A tool's own fault has none of these codes.
+        let failed = match (code, status.as_u16()) {
+            // It may pass: a listing that is out of date, or a quota.
+            (Some(-32020 | -32025), _) => McpFailure::Unrun,
+            (Some(-32700 | -32602..=-32600 | -32024..=-32021 | -32026), _)
+            | (Some(_), 401 | 403 | 404)
+            | (None, 401 | 403) => {
+                if limited {
+                    McpFailure::Unrun
+                } else {
+                    McpFailure::Refused
+                }
+            }
+            (None, 400..=499) => McpFailure::Unrun,
+            _ => McpFailure::Unsure,
         };
-        if refused {
-            return Err(McpFailure::Unrun(why));
-        }
-        Err(McpFailure::Unsure(why))
+        Err(failed(why))
     }
 }
 
@@ -211,12 +229,64 @@ fn ends(message: &[u8]) -> bool {
         .is_ok_and(|message| message.result.is_some() || message.error.is_some())
 }
 
-/// One page of `tools/list`.
+/// One page of `tools/list` or `events/list`.
 #[derive(Deserialize)]
 pub(super) struct Page {
-    pub tools: Vec<Tool>,
+    #[serde(alias = "events")]
+    pub tools: Vec<Offer>,
     #[serde(rename = "nextCursor")]
     pub next_cursor: Option<String>,
+}
+
+/// The most events that a look brings.
+pub(super) const MOST_EVENTS: usize = 10;
+
+/// What a look for events brought.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Polled {
+    /// Each as the server wrote it, on one line; one over 4 KiB is cut and says so.
+    #[serde(deserialize_with = "lines")]
+    pub events: Vec<String>,
+    pub cursor: String,
+    /// The server may have skipped some before these.
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default, deserialize_with = "millis")]
+    pub next_poll_ms: u64,
+}
+
+/// No event is parsed, so none can spoil the reply. They are counted before any is copied.
+fn lines<'de, D: Deserializer<'de>>(json: D) -> Result<Vec<String>, D::Error> {
+    let events = Vec::<&RawValue>::deserialize(json)?;
+    if events.len() > MOST_EVENTS {
+        return Err(D::Error::custom("more than ten events"));
+    }
+    Ok(events.into_iter().map(line).collect())
+}
+
+/// A number, however it is spelled; anything else, or one below zero, is no wish for a wait.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the cast stops at both ends"
+)]
+fn millis<'de, D: Deserializer<'de>>(json: D) -> Result<u64, D::Error> {
+    <&RawValue>::deserialize(json).map(|json| json.get().parse().unwrap_or(0.0_f64) as u64)
+}
+
+/// `event` with nothing that any reader takes for a line break. In JSON such a character is a
+/// blank or stands in a string.
+fn line(event: &RawValue) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let mut line = event.get().replace(breaks, " ");
+    if line.len() > 4 << 10 {
+        line.truncate(line.floor_char_boundary(4 << 10));
+        line.push_str(" [cut: exarch keeps 4 KiB of an event]");
+    }
+    line
 }
 
 #[derive(Deserialize)]

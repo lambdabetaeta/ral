@@ -94,6 +94,8 @@ struct Turn {
     /// The agent that recorded it.
     agent: AgentId,
     kind: Kind,
+    /// Whether a person or an agent speaks in it.
+    asked: bool,
     /// Its first and last record's times, in Unix milliseconds.
     ran: (u64, u64),
     /// A prompt, clipped to [`COPIED_BYTES`]; else the reply's opening line.
@@ -228,6 +230,14 @@ impl Context {
     /// the turn a steering line or a continuation extends.
     pub fn current_turn(&self) -> Option<u64> {
         self.tree.newest().map(|turn| turn.id)
+    }
+
+    /// How many answers the agent has given since a person or an agent last spoke to it.
+    pub(crate) fn unasked(&self) -> usize {
+        (self.tree.turns().rev())
+            .take_while(|turn| !turn.asked)
+            .filter(|turn| turn.kind == Kind::Own)
+            .count()
     }
 
     /// The pictures of the newest turn, which every request carries.

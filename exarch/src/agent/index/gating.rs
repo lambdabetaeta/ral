@@ -76,6 +76,12 @@ fn each_section_gates_on_its_own_grant_and_the_return_contract_comes_last() {
     assert_eq!(taught_under([true, false, false], &none), ["Spawned"]);
     // A leaf agent with no fuel left still holds the return contract.
     assert_eq!(taught_under([false, true, false], &none), ["Reply"]);
+    // One whose answer nobody waits for is not told that a question is answered.
+    let asks = |held| {
+        let prompt = index.apply("", &grants(held, &none), "x");
+        prompt.contains("reply with the question")
+    };
+    assert!(asks([true, true, false]) && !asks([false, true, false]));
     assert_eq!(
         taught_under([true; 3], &some),
         TAUGHT,

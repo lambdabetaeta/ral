@@ -3,7 +3,7 @@
 use super::{LocalControl, Schedule};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Schedules(BTreeMap<String, (u64, Schedule)>);
 
 impl Schedules {
@@ -12,6 +12,11 @@ impl Schedules {
     }
     pub fn get(&self, label: &str) -> Option<&Schedule> {
         self.0.get(label).map(|(_, schedule)| schedule)
+    }
+    /// What `booking` of `label` stands at, while it is the current one.
+    pub fn booking(&self, label: &str, booking: u64) -> Option<&Schedule> {
+        let current = self.0.get(label).filter(|(booked, _)| *booked == booking);
+        current.map(|(_, schedule)| schedule)
     }
     /// The commit that opened the current booking under `label`.
     pub fn booked(&self, label: &str) -> Option<u64> {
@@ -91,6 +96,16 @@ impl Schedules {
             drop(self.0.remove(label));
         }
         Ok(())
+    }
+
+    /// Fire `label`'s booking at `now`, which has heard all events before `cursor`.
+    pub(super) fn heard(&mut self, label: &str, cursor: &str, now: u64) -> Result<(), String> {
+        let booked = self.0.get_mut(label);
+        let event = booked.and_then(|(_, schedule)| schedule.event.as_mut());
+        let event = event.ok_or_else(|| format!("no schedule {label:?} listens"))?;
+        event.cursor = cursor.into();
+        let next = now.saturating_add(event.every_ms);
+        self.fire(label, Some(next))
     }
 
     pub(super) fn clear(&mut self) {

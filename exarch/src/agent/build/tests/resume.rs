@@ -5,7 +5,10 @@ use crate::provider::{ProviderSource, ProviderStores};
 use crate::record::recover::{
     Outcome, ResumeEvidence, ResumeOptions, ValidatedTree, admit, plan, scan,
 };
-use crate::record::{ModelSelection, Schedule, ScheduleOrigin, Status, Transcript};
+use crate::record::tests::listening_schedule;
+use crate::record::{
+    BirthKind, ModelSelection, Schedule, ScheduleOrigin, Started, Status, Transcript, Waking,
+};
 use genai::chat::ChatRole;
 use std::collections::BTreeMap;
 
@@ -120,6 +123,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         next_unix_ms: crate::app::now_unix_ms() + 3_600_000,
         fires: 0,
         origin: ScheduleOrigin::Agent,
+        event: None,
     };
     let booked = helpers[2].mailbox.schedule("broken", booking, vec![]);
     let _ = booked.unwrap();
@@ -393,4 +397,46 @@ fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
     )
     .unwrap();
     assert_eq!(prepared.probe_grants(id), recorded);
+}
+
+#[test]
+fn a_resume_misses_no_look_and_reopens_a_woken_agent_as_woken() {
+    let dir = tmp("woken");
+    let parent = started(&dir, "woken");
+    let booking = parent
+        .mailbox
+        .schedule("watch", listening_schedule("a", 0), vec![])
+        .unwrap();
+    let run = &parent.fleet.log;
+    let name = run.reserve(Some("watch")).unwrap().unwrap();
+    let child = name.id();
+    let above = parent.mailbox.address().who();
+    let called = Arc::clone(name.as_arc());
+    let who = parent.fleet.launch.helper(above, child, called, true);
+    let born = Started {
+        name: "watch".into(),
+        selected: ModelSelection::for_test("old-model"),
+        grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
+        began: None,
+    };
+    let kind = BirthKind::Woken(Waking {
+        task: "look".into(),
+        booking,
+        cursor: "b".into(),
+    });
+    let (mailbox, commit) = parent
+        .mailbox
+        .birth((name, who), born, kind, "system".into(), vec![])
+        .unwrap();
+    run.certify(commit.number()).unwrap();
+    drop((mailbox, parent));
+
+    let (tree, admitted, _) = planned(&dir);
+    let (outcomes, assembled) = recover("woken", resume_config(&dir), tree, admitted);
+    assert!(matches!(
+        &outcomes[&AgentId::new(0)],
+        Outcome::Ready { due, .. } if due.is_empty()
+    ));
+    let who = assembled.agent(child).address().who();
+    assert!(who.woken() && who.fuel == 0);
 }

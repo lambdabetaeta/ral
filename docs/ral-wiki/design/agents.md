@@ -33,7 +33,7 @@
 ## Harness acts are builtins
 
 - **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, messaging, scheduling, pinning and replying are ral builtins that enquire of the host.
-- `exarch-agents` offers `list`, `start`, `message`, `stop`, `dismiss`, `reply` and `read`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows the agents descended from the reader's root, the agent started by the human.
+- `exarch-agents` offers `list`, `start`, `listen`, `message`, `stop`, `dismiss`, `reply` and `read`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows the agents descended from the reader's root, the agent started by the human.
 - `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]). `mcp-list` and `mcp-call` enquire of the host too, but act on the world ([[design/mcp|mcp]]).
 
 ## Names
@@ -53,6 +53,7 @@
 
 - **A wakeup schedules the agent, not a worker: a timer posts a prompt to the mailbox, and the agent takes it at a turn boundary.** A spawned worker yields a value the runtime observes; a wakeup yields a prompt the model acts on.
 - A trigger is a five-field cron expression in the host's timezone, naming the instants whose local reading matches (a repeated hour fires twice, a skipped one not at all), recurring, or `after <n><s|m|h|d>`, one-shot. Cron because a resident agent's schedules are calendar-anchored and models write cron fluently. The harness also books a one-shot at an instant, to resume a root after a provider reset; the model cannot spell it.
+- A booking may listen to an MCP server instead of a clock. It then posts nothing to the one who booked it: events start an agent of the booking's name below it, afresh and with fewer powers ([[design/mcp|mcp]]).
 - A label is required and unique among live schedules. A booking keeps its identity across re-arms but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. Every agent with tools may schedule its own wakeups.
 - A conversing agent's schedules may open a later job. A returning agent's armed schedules can hold its job open; a helper's payment, a close or `/clear` retires them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
 

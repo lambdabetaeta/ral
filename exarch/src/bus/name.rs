@@ -53,6 +53,12 @@ impl Guard<'_> {
             .is_none_or(|holder| holder.gone && self.releasable(holder.id))
     }
 
+    /// Why no new agent can have `name` now, if none can.
+    fn allows(&self, name: &str) -> Result<(), AgentFailure> {
+        check_name(name).map_err(AgentFailure::NameMalformed)?;
+        (self.free(name).then_some(())).ok_or_else(|| AgentFailure::NameTaken(name.to_owned()))
+    }
+
     /// Whether `id` was never born, or its close is certified, in a healthy run.
     fn releasable(&self, id: AgentId) -> bool {
         self.health().is_ok()
@@ -63,6 +69,11 @@ impl Guard<'_> {
 }
 
 impl Run {
+    /// Whether [`Self::reserve`] would give `name` now; it holds nothing.
+    pub(crate) fn allows(&self, name: &str) -> Result<Result<(), AgentFailure>, Unavailable> {
+        Ok(self.lock()?.allows(name))
+    }
+
     /// A new agent's ID and name, `wanted` or else the first free `agent-N`.
     /// A refused name spends no ID.
     pub(crate) fn reserve(
@@ -73,11 +84,8 @@ impl Run {
         guard.check_running()?;
         let name: Arc<str> = match wanted {
             Some(wanted) => {
-                if let Err(malformed) = check_name(wanted) {
-                    return Ok(Err(AgentFailure::NameMalformed(malformed)));
-                }
-                if !guard.free(wanted) {
-                    return Ok(Err(AgentFailure::NameTaken(wanted.to_owned())));
+                if let Err(why) = guard.allows(wanted) {
+                    return Ok(Err(why));
                 }
                 wanted.into()
             }

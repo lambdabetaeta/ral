@@ -106,7 +106,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
             Step::Ended
         };
     }
-    if fired {
+    if fired || !live.heard.is_empty() && !state.barred() {
         return Step::Fired;
     }
     // Nothing is queued behind a bar, and no helper is owed.

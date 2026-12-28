@@ -38,6 +38,9 @@ enum Turn {
     Retry,
 }
 
+/// The most answers that a woken agent gives before somebody speaks to it.
+const WOKEN_ANSWERS: usize = 25;
+
 impl Agent {
     /// Drive a committed prompt to quiescence, reading the client at each request.
     ///
@@ -67,6 +70,12 @@ impl Agent {
                 return self.halted(String::new());
             }
             if self.body.nudges.rest == IdleQuestion::Asking(0) {
+                return Ok(Outcome::Complete);
+            }
+            // Over its life: each worker that ends opens another exchange.
+            if self.address().who().woken() && self.body.log.context().unasked() >= WOKEN_ANSWERS {
+                let most = format!("events woke it, and it has given its {WOKEN_ANSWERS} answers");
+                self.note(format!("{most}: a word to it lets it go on"));
                 return Ok(Outcome::Complete);
             }
             self.fold_on_changed_tools()?;
@@ -325,7 +334,7 @@ impl Agent {
         } else if !self.body.nudges.spend("no call could run", &self.body.log) {
             return Ok(ControlFlow::Break(Outcome::Unrun));
         }
-        self.fire_schedules()?;
+        self.fire_schedules(exchange)?;
         self.steer(exchange)?;
         if exchange.is_cancelled() {
             return self.halted(String::new()).map(ControlFlow::Break);

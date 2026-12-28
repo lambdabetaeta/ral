@@ -9,9 +9,9 @@ use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate, TextUpdate
 use crate::card::{Card, Mark};
 use crate::provider::{PickByName, Tuning, UpstreamList};
 use crate::record::{
-    AgentId, AgentState, Authored, Cursor, Decision, FolderChange, Forensic, JobId, Line,
-    LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token, ViewEvent,
-    commit_line, sample_lines,
+    AgentId, AgentState, Authored, BirthKind, Cursor, Decision, FolderChange, Forensic, JobId,
+    Line, LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token,
+    ViewEvent, commit_line, sample_lines,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +29,7 @@ macro_rules! kinds {
 }
 
 kinds! {
+    born: BirthKind { Helper, Woken, New, Branch }
     decision: Decision {
         Start, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
     }
@@ -81,16 +82,26 @@ fn all_sampled<T>(samples: &[T], kind: impl Fn(&T) -> Kind) {
     }
 }
 
-/// The first sample of each kind of line.
+/// The kind of a birth, since each has its own shape.
+fn birth_kind(line: &Line) -> Option<Kind> {
+    match line {
+        Line::Decision(Decision::Birth(birth)) => Some(("birth", born(&birth.kind))),
+        Line::Decision(_) | Line::Local { .. } => None,
+    }
+}
+
+/// The first sample of each kind of line, and of each kind of birth.
 fn lines() -> Vec<Line> {
     let samples = sample_lines();
     all_sampled(&samples, line_kind);
+    let births: Vec<_> = samples.iter().filter_map(birth_kind).collect();
+    all_sampled(&births, |&kind| kind);
     let mut seen = BTreeSet::new();
     samples
         .into_iter()
         .filter(|line| {
             let (ty, (name, _)) = line_kind(line);
-            seen.insert((ty, name))
+            seen.insert((ty, name, birth_kind(line).map(|(_, (kind, _))| kind)))
         })
         .collect()
 }

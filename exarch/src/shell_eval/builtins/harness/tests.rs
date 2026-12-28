@@ -414,7 +414,7 @@ mod typed_boundaries {
 
     #[test]
     fn agents_model_failures_keep_their_path_after_inherit_and_restrict_grants() {
-        let shell = shell();
+        let mut shell = shell();
         for grant in [
             tag("inherit", None),
             tag(
@@ -448,7 +448,7 @@ mod typed_boundaries {
                 ),
             ] {
                 let word = start_word(grant.clone(), model);
-                let error = error(agents(&[word], &Mooring::adrift(), &shell));
+                let error = error(agents(&[word], &Mooring::adrift(), &mut shell));
                 assert_eq!(
                     error.reason,
                     decode_error(
@@ -538,16 +538,16 @@ mod typed_boundaries {
 
     #[test]
     fn an_unhandled_enquiry_is_refused_before_marshalling() {
-        let shell = shell();
+        let mut shell = shell();
         let word = start_word(tag("inherit", None), tag("inherit", None));
-        let error = error(agents(&[word], &Mooring::adrift(), &shell));
+        let error = error(agents(&[word], &Mooring::adrift(), &mut shell));
         assert_eq!(error.reason, no_enquiry_handler().reason);
         assert_eq!(error.hints(), no_enquiry_handler().hints());
     }
 
     #[test]
     fn spawn_grant_decode_errors_attach_verbatim_hints_only_for_agents_requests() {
-        let shell = shell();
+        let mut shell = shell();
         let inherit_hint =
             "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
         let restrict_hint = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, gpu, editor, shell";
@@ -563,7 +563,7 @@ mod typed_boundaries {
             ),
         ] {
             let word = start_word(grant, tag("inherit", None));
-            let error = error(agents(&[word], &Mooring::adrift(), &shell));
+            let error = error(agents(&[word], &Mooring::adrift(), &mut shell));
             let want: Vec<Box<str>> = expected_hint.into_iter().map(Box::<str>::from).collect();
             assert_eq!(error.hints(), want.as_slice());
             assert_eq!(error.reason.advice(), Vec::<String>::new());

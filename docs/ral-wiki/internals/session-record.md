@@ -17,6 +17,8 @@ A *line* is one of two things:
 
 Its *projection* is a function of the line alone: the rows each agent's readers see, in physical order. `Seq` names the line and a slot in that projection; a `Locus` adds the line's byte range and sum. Rows the folds can derive are not spelled out: a close, clear or opening writes no job settlement, unscheduling or descendant status.
 
+A birth on events (`BirthKind::Woken`) is one line with the fire of the booking that heard them, and with its new cursor: so the events are seen again after a crash exactly where no agent was born on them.
+
 The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value.
 
 A local batch may carry `LocalControl::Asked`, the number of a window's action, by which that window learns that it was taken. The row moves no agent's state and no view shows it, so a line of it alone is legal.

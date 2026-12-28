@@ -41,7 +41,7 @@ impl Dispatch<'_> {
         let live = self.body.log.emitter().admit();
         live.map_err(|why| recording(&why))?;
         server.send(request).map(Datum::encode).map_err(|why| {
-            if matches!(why, McpFailure::Unrun(_)) {
+            if matches!(why, McpFailure::Unrun(_) | McpFailure::Refused(_)) {
                 // The audit is not to say of it that it may have run.
                 self.acts.pop();
             }

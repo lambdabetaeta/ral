@@ -39,7 +39,7 @@ pub struct Emitter {
 }
 
 impl Emitter {
-    pub(super) fn new(run: Arc<Run>, agent: AgentId) -> Self {
+    pub(crate) fn new(run: Arc<Run>, agent: AgentId) -> Self {
         Self { run, agent }
     }
 

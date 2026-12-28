@@ -225,7 +225,7 @@ fn a_job_opened_by_a_wakeup_is_told() {
     });
     let (booking, at) = booked.unwrap();
     let owner = address.as_owner();
-    let fired = owner.fire_schedule("soon", booking, at, None, "wake".into());
+    let fired = owner.fire_schedule("soon", booking, at, None, Some("wake".into()));
     assert!(fired.unwrap());
     run_script(&mut session, Script::new().then(Reply::text("ok")));
     let exchange = session.take_exchange().expect("the wakeup is taken up");

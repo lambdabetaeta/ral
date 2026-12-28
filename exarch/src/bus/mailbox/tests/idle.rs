@@ -82,6 +82,7 @@ fn a_booked_wakeup_holds_it() {
         next_unix_ms: u64::MAX,
         fires: 0,
         origin: ScheduleOrigin::Agent,
+        event: None,
     };
     root.schedule("look", tomorrow, Vec::new()).unwrap();
     assert!(!dissolves(&root));

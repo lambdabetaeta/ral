@@ -243,6 +243,30 @@ keys are. It is sent to that address and no other, and reaches no shell.
   address with a saved token may be called, and none where the exarchate's
   profile is offline.
 
+The agent can also **listen**: ask it, say, to watch an issue and tell you what
+changes. exarch then asks the server for new events, and starts a fresh agent on
+those that come. Strangers may have written them, so what bounds that agent is
+its grant, which the one that listens gives it and which is never wider than its
+own. It can call the server's tools, but not start, message or schedule anything.
+Its answer interrupts nobody: the agent that listens reads the newest one when
+you ask for it.
+
+**Its grant does not cover everything.** Whatever the grant says, the agent can
+read the environment that exarch was started in, less the providers' keys, and
+each `AGENTS.md`, the folder's and your own, for they are in its prompt. It can
+send them wherever its grant lets it, if only to one server. So a token there is
+within a stranger's reach: keep it out.
+
+- **What it costs.** At most one waking in the interval that was given (`every`,
+  a minute or longer) and at most 25 answers of the model for each, whatever the
+  events are: `'1h'` is at most 24 wakings a day. With a short prompt
+  each adds 50 to 150 kB to the exarchate's record, before what the agent does.
+- **When it stops.** With `/quit`, until the exarchate is resumed; for good when
+  the agent that listens removes it or is cleared, or the server refuses it.
+- **What a server must offer.** The events extension of the protocol, which is
+  in beta, by polling. A server that has skipped events, as it may after a long
+  rest, is said to have.
+
 No real server has been tried: exarch has been run against a stand-in only.
 
 ## A shell elsewhere

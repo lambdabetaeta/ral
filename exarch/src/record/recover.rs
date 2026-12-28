@@ -667,7 +667,7 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
         let prompt = wakeup_text(label, missed, &schedule.prompt);
         let fire = draft
             .pre()
-            .fire(id, label, *next, prompt)
+            .fire(id, label, *next, Some(prompt))
             .map_err(invalid)?;
         let _ = push(draft, Line::Decision(fire))?;
     }

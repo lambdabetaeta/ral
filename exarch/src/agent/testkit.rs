@@ -164,7 +164,9 @@ pub(crate) fn test_agent(
     let (id, called) = (reserved.id(), Arc::clone(reserved.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
-        Some(parent) => fleet.launch.helper(parent.address().who(), id, called),
+        Some(parent) => fleet
+            .launch
+            .helper(parent.address().who(), id, called, false),
     };
     let started = Started {
         name: name.into(),
@@ -727,7 +729,7 @@ fn prepare_fixture(
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
-        Some(parent) => fleet.launch.helper(parent.who(), id, called),
+        Some(parent) => fleet.launch.helper(parent.who(), id, called, false),
     };
     let prepared = PreparedAgent::new(&fleet.launch, who, engine, provider, grants, None)
         .map_err(|why| why.plain())?;

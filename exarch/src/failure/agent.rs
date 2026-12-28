@@ -31,6 +31,8 @@ pub(crate) enum AgentFailure {
     },
     NoReturnRecipient,
     AtRest,
+    /// Asked by an agent that events woke.
+    Woken,
     ReplyPending(String),
     ReplyAbsent(String),
     ReplyStopped(String),
@@ -196,6 +198,7 @@ impl AgentFailure {
             ),
             Self::NoReturnRecipient => "you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn".into(),
             Self::AtRest => "until the next message only `exarch-context` is answered".into(),
+            Self::Woken => "events woke you, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-agents `reply: keep what you found in your reply".into(),
             Self::ReplyPending(name) => format!(
                 "agent '{}' has not replied yet; it is still working",
                 name.escape_debug()
@@ -266,6 +269,7 @@ impl AgentFailure {
             | Self::Resting { .. }
             | Self::NoReturnRecipient
             | Self::AtRest
+            | Self::Woken
             | Self::ReplyAbsent(_) => Vec::new(),
         }
     }

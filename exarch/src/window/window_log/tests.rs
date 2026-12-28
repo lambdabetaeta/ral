@@ -394,6 +394,7 @@ fn a_booked_helper_is_not_at_rest() {
             next_unix_ms: 1,
             fires: 0,
             origin: ScheduleOrigin::Agent,
+            event: None,
         },
     });
     let mut log = WindowLog::new();

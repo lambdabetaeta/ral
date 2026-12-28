@@ -14,7 +14,7 @@ use ral_core::fact::{
     ActualValue, DecodeCause, DecodeFailure, Expected, RegexCause, RegexFailure, ValueShape,
 };
 use ral_core::memoized_ty;
-use ral_core::protocol::Marshalled;
+use ral_core::protocol::{Marshalled, RecordedGrants};
 use ral_core::ty::{Ty, Typed, closed_record};
 use regex::Regex;
 
@@ -41,8 +41,8 @@ impl Request {
         match self {
             Self::Agents(AgentsRequest::List) => is::<Vec<AgentInfo>>,
             Self::Agents(AgentsRequest::Read(_)) => is::<Deposit>,
+            Self::Agents(AgentsRequest::Listen(_)) | Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Agents(_) => is::<Summary>,
-            Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Pins(PinsRequest::Read(_)) => is::<Option<Card>>,
             Self::Pins(_) => is::<Vec<String>>,
             Self::Context(ContextRequest::List | ContextRequest::Open(_)) => is::<Vec<Entry>>,
@@ -66,6 +66,8 @@ fn is<T: Datum>(v: &FOValue) -> Result<(), DecodeFailure> {
 pub(crate) enum AgentsRequest {
     List,
     Start(Start),
+    /// With what its grant comes to.
+    Listen((Watch, RecordedGrants)),
     Message(Message),
     Stop(String),
     Dismiss(String),
@@ -74,6 +76,7 @@ pub(crate) enum AgentsRequest {
 }
 
 const START: &str = "start";
+const LISTEN: &str = "listen";
 
 impl Family for AgentsRequest {
     const CLASS: &'static str = "agents";
@@ -83,10 +86,12 @@ impl Family for AgentsRequest {
     }
 }
 
-/// A model's `exarch-agents` argument. The builtin marshals the parent for `start`.
+/// A model's `exarch-agents` argument. The builtin marshals the parent for `start`, and works out
+/// the grant for `listen`.
 pub(crate) enum Word {
     Ask(AgentsRequest),
-    Spawn(Launch),
+    Spawn(Launch<Spec>),
+    Listen(Launch<Watch>),
 }
 
 impl Word {
@@ -95,6 +100,7 @@ impl Word {
     pub(crate) fn decode(word: &FOValue) -> Result<Self, DecodeFailure> {
         match untag(word) {
             Some((START, payload)) => datum::payload(START, payload).map(Self::Spawn),
+            Some((LISTEN, payload)) => datum::payload(LISTEN, payload).map(Self::Listen),
             _ => AgentsRequest::decode(word).map(Self::Ask),
         }
     }
@@ -107,13 +113,25 @@ pub(crate) struct Start {
     pub(crate) parent: Marshalled,
 }
 
-/// The model's own spawn record: a flat record read as its grant and the rest.
-pub(crate) struct Launch {
-    pub(crate) grant: Grant,
-    pub(crate) spec: Spec,
+/// What `` `listen `` asks for, beside its grant.
+#[derive(Datum)]
+pub(crate) struct Watch {
+    pub(crate) server: Address,
+    pub(crate) event: String,
+    pub(crate) arguments: FOValue,
+    pub(crate) every: String,
+    pub(crate) name: Name,
+    pub(crate) model: Selection,
+    pub(crate) prompt: String,
 }
 
-impl Datum for Launch {
+/// The model's own record of a birth: a flat record read as its grant and the rest.
+pub(crate) struct Launch<T> {
+    pub(crate) grant: Grant,
+    pub(crate) spec: T,
+}
+
+impl<T: Datum> Datum for Launch<T> {
     fn encode(self) -> FOValue {
         let FOValue::Map { entries } = self.spec.encode() else {
             unreachable!("a spec encodes to a record")
@@ -136,7 +154,7 @@ impl Datum for Launch {
         let rest = entries.iter().filter(|(k, _)| k != "grant").cloned();
         Ok(Self {
             grant: field(v, "grant")?,
-            spec: Spec::decode(&FOValue::Map {
+            spec: T::decode(&FOValue::Map {
                 entries: rest.collect(),
             })?,
         })
@@ -597,7 +615,7 @@ mod tests {
     use ral_core::data::datum::record_map;
     use ral_core::environ::EnvVars;
 
-    fn launch(memory: Memory, model: Selection) -> Launch {
+    fn launch(memory: Memory, model: Selection) -> Launch<Spec> {
         Launch {
             grant: Grant(SpawnGrant::Inherit),
             spec: Spec {

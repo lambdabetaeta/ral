@@ -319,6 +319,20 @@ impl AgentMailbox {
         Ok(true)
     }
 
+    /// Whether `helper` has ended: at rest with nothing to do, it ends now.
+    pub(crate) fn expire(&self, helper: &AgentAddress) -> Result<bool, Unavailable> {
+        let (line, homes) = {
+            let mut guard = self.run().lock()?;
+            match guard.living(helper.id())? {
+                None => return Ok(true),
+                Some(live) if guard.is_busy(live) => return Ok(false),
+                Some(_) => guard.write_close(helper, Cause::Ended, None)?,
+            }
+        };
+        helper.finish_close(line, &homes, CancelCause::TimedOut)?;
+        Ok(true)
+    }
+
     /// Take the `/clear` command and start afresh: the new generation, or
     /// `None` where the clear is refused.
     pub(crate) fn clear(

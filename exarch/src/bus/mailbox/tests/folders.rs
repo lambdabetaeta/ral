@@ -86,6 +86,31 @@ fn a_change_in_hand_bars_everybody_until_its_owner_asks_for_more() {
 }
 
 #[test]
+fn events_start_nobody_during_a_change_and_hold_the_next_until_they_have() {
+    let (_dir, mut root) = mailbox();
+    let address = root.address().clone();
+    let mut helper = helper_of(&root, "task", WAIT);
+    drop(take_with(&mut helper, FollowUp::Job));
+    settled(&mut helper, false);
+    ask(&address);
+    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    let found = Ok(serde_json::from_str(r#"{"events":[1],"cursor":"c"}"#).unwrap());
+    let heard = crate::bus::Heard {
+        booking: 1,
+        fires: 0,
+        found,
+    };
+    helper.address().hear("watch", heard);
+    assert!(helper.take_heard().unwrap().is_none());
+    let waiting = parked(helper, |helper| matches!(helper.next(), Next::Fired));
+    address.say("after").unwrap();
+    drop(take(&mut root));
+    let (helper, fired) = waiting.join().unwrap();
+    assert!(fired && helper.take_heard().unwrap().is_some());
+    assert!(address.run().lock().unwrap().others_work(address.id()));
+}
+
+#[test]
 fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
     let (_dir, journal, mut root) = journaled("seal-barred-park");
     let address = root.address().clone();

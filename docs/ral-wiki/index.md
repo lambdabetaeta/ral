@@ -81,7 +81,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/window|window]] — A window folds the run's log into a `WindowLog` and sends actions; an accepted action is recorded in the log.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
-- [[design/mcp|mcp]] — exarch is a client of MCP servers that keeps nothing: a server is an address, a call lists and then asks once, and every failure says whether the tool may have run.
+- [[design/mcp|mcp]] — exarch is a client of MCP servers that keeps nothing: a server is an address, a call lists and then asks once, and every failure says whether the tool may have run; an agent may listen, and events then start another.
 - [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.
 - [[design/hash-addressed-editing|hash-addressed-editing]] — An agent edits a line by a stateless witness, the digest of the smallest window of neighbours that makes the line unique, or of the whole file; a batch commits only if all resolve.
 - [[design/pins|pins]] — A pin is agent-owned state in a keyed slot, overwritten rather than appended, and read back only as the canonical card it renders.
@@ -315,6 +315,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]] — `edit-hash` resolves every witness against one read before writing, and writes nothing unless each names exactly one line and no two name the same.
 - [[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]] — Replacement, `/clear` and rebind install an engine only after the location certifies its predecessor and its supervised processes stopped.
 - [[invariants/an-exchange-ends-ready|an-exchange-ends-ready]] — An exchange ends with a new turn admissible or with the session latched unavailable; only outstanding tool calls block a prompt.
+- [[invariants/a-strangers-event-wakes-only-a-new-agent|a-strangers-event-wakes-only-a-new-agent]] — What an MCP server's events say is read only by an agent born for them, which reaches no other agent, and whose grant is never wider than that of the one that listens.
 - [[invariants/an-exchange-nobody-asked-for-has-no-powers|an-exchange-nobody-asked-for-has-no-powers]] — While exarch asks an agent at rest for gists, its commands compute and enquire of `exarch-context`, and can do nothing else.
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates `config.ral` in a throwaway shell under a deny-all grant, so it can compute a value but perform no effect.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.

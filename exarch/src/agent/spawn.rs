@@ -3,6 +3,7 @@
 use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent, unstarted};
 use super::engine::{Engine, failure};
 use super::fleet::{Fleet, PreparedFleet};
+use super::listen::listen;
 use super::nursery::ChildThread;
 use super::{Agent, Body, EngineState};
 use crate::bus::{
@@ -15,6 +16,7 @@ use crate::provider::Provider;
 use crate::record::{
     AgentId, BirthKind, Cause, Forensic, Memory, SideRow, Transient, Unavailable, ViewEvent,
 };
+use ral_core::authority::grant::value::Server;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::process::Scope;
@@ -71,7 +73,19 @@ impl PendingAgent {
 
     pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
         let address = self.agent.address().clone();
-        self.agent.body.schedules.restore(&address)
+        self.agent.body.schedules.restore(&address)?;
+        let schedules = address.inspect(|view| view.schedules().clone())?;
+        for (label, booking, schedule) in schedules.bookings() {
+            if let Some(event) = &schedule.event {
+                // A resume may have narrowed them.
+                let grants = (self.engine.read(None, |t| t.grants()))
+                    .map_err(|why| unstarted(&why.into_disconnect(), self.agent.run_dir()))?;
+                let allowed = grants.reaches(Server::Mcp(event.server.to_string()));
+                let token = Arc::clone(&self.agent.fleet.launch.policy.mcp_token);
+                listen(&address, label.into(), booking, token, allowed);
+            }
+        }
+        Ok(())
     }
 
     /// Tell of the agent's birth, and name its engine in the log, before any owner starts.
@@ -176,10 +190,19 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     failures
 }
 
-/// `E` is why a birth wrote nothing.
-pub(crate) enum BirthError<E = Error> {
-    Refused(E),
-    Committed { id: AgentId, cause: Unavailable },
+pub(crate) enum BirthError {
+    /// Nothing was written.
+    Refused(Error),
+    Committed {
+        id: AgentId,
+        cause: Unavailable,
+    },
+}
+
+impl From<Error> for BirthError {
+    fn from(why: Error) -> Self {
+        Self::Refused(why)
+    }
 }
 
 fn agent_failure(cause: AgentFailure) -> Error {
@@ -203,6 +226,8 @@ fn prepare(
         Origin::Child(_) => EngineStep::Attach,
         Origin::Fresh(_) => EngineStep::Starting,
     };
+    // Any other helper is a child of its parent's shell.
+    let woken = matches!(origin, Origin::Fresh(_));
     let engine =
         (fleet.launch.factory.make(origin, within)).map_err(|why| failure(attaching, why))?;
     let grants = (engine.read(within, |t| t.recorded_grants()))
@@ -210,9 +235,21 @@ fn prepare(
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
-        Some(parent) => fleet.launch.helper(parent.who(), id, called),
+        Some(parent) => fleet.launch.helper(parent.who(), id, called, woken),
     };
     PreparedAgent::new(&fleet.launch, who, engine, provider, grants, within)
+}
+
+/// The model that `body`'s agent chose for another.
+pub(crate) fn chosen(
+    fleet: &Fleet,
+    body: &Body,
+    model: &Selection,
+) -> Result<Arc<Provider>, Error> {
+    match model {
+        Selection::Inherit => Ok(body.client.clone()),
+        Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure),
+    }
 }
 
 /// Child construction runs on the actor's thread, in its `exchange`, without borrowing its engine.
@@ -224,33 +261,34 @@ pub(crate) fn helper(
     exchange: &Scope,
     row: SideRow,
 ) -> Result<AgentAddress, BirthError> {
-    let (name, child) = (|| {
-        if actor.address().who().fuel == 0 {
-            return Err(agent_failure(AgentFailure::NoFuel));
-        }
-        let name = fleet
-            .log
-            .reserve(Some(&spec.name.0))
-            .map_err(|why| unavailable(&why))?
-            .map_err(agent_failure)?;
-        let provider = match &spec.model {
-            Selection::Inherit => body.client.clone(),
-            Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure)?,
-        };
-        let origin = Origin::Child(parent);
-        let parent = Some(actor.address());
-        let child = prepare(fleet, parent, &name, provider, origin, Some(exchange))?;
-        Ok((name, child))
-    })()
-    .map_err(BirthError::Refused)?;
+    if actor.address().who().fuel == 0 {
+        return Err(agent_failure(AgentFailure::NoFuel).into());
+    }
+    let provider = chosen(fleet, body, &spec.model)?;
+    let born = (spec.name.0.as_str(), provider, Origin::Child(parent));
     let kind = BirthKind::Helper {
         task: spec.prompt,
         memory: spec.memory,
     };
-    birth(fleet, actor, body, (name, child), kind, vec![row]).map_err(|why| match why {
-        BirthError::Refused(why) => BirthError::Refused(unavailable(&why)),
-        BirthError::Committed { id, cause } => BirthError::Committed { id, cause },
-    })
+    child(fleet, actor, body, born, exchange, kind, row)
+}
+
+/// Start an agent below `actor`, of this name, on this model and shell.
+pub(super) fn child(
+    fleet: &Arc<Fleet>,
+    actor: &AgentMailbox,
+    body: &mut Body,
+    (name, provider, origin): (&str, Arc<Provider>, Origin),
+    within: &Scope,
+    kind: BirthKind,
+    row: SideRow,
+) -> Result<AgentAddress, BirthError> {
+    let name = (fleet.log.reserve(Some(name)))
+        .map_err(|why| unavailable(&why))?
+        .map_err(agent_failure)?;
+    let parent = Some(actor.address());
+    let child = prepare(fleet, parent, &name, provider, origin, Some(within))?;
+    birth(fleet, actor, body, (name, child), kind, vec![row])
 }
 
 pub(super) fn human_child(
@@ -291,7 +329,7 @@ pub(super) fn human_child(
             match born {
                 Ok(_) => return Ok(()),
                 Err(BirthError::Committed { cause, .. }) => return Err(cause),
-                Err(BirthError::Refused(why)) => unavailable(&why),
+                Err(BirthError::Refused(why)) => why,
             }
         }
         Err(why) => why,
@@ -310,7 +348,7 @@ fn birth(
     (name, child): (NameReservation, PreparedAgent),
     kind: BirthKind,
     rows: Vec<SideRow>,
-) -> Result<AgentAddress, BirthError<Unavailable>> {
+) -> Result<AgentAddress, BirthError> {
     let id = child.who.id;
     let helper = child.who.parent().is_some();
     let memory = kind.memory();
@@ -322,7 +360,7 @@ fn birth(
             child.system.clone(),
             rows,
         )
-        .map_err(BirthError::Refused)?;
+        .map_err(|why| unavailable(&why))?;
     let log = AgentLog::born(
         mailbox.emitter(),
         fleet.launch.run_dir(),

@@ -1,7 +1,7 @@
 use super::*;
 use ral_core::carrier::Disconnect;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolFailure, Reason};
-use ral_core::protocol::Fault;
+use ral_core::protocol::{Fault, RecordedGrants};
 
 /// The pending post of `state` whose sender `wanted` accepts.
 pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> bool) -> PostId {
@@ -54,4 +54,26 @@ fn a_lost_or_refusing_engine_names_its_cause_and_a_reply_drops_its_value() {
         Cause::Connection(dropped)
     );
     assert_eq!(Status::Replied(5).as_ref().map(drop), Status::Replied(()));
+}
+
+/// A booking that listens, due at `next_unix_ms`.
+pub(crate) fn listening_schedule(cursor: &str, next_unix_ms: u64) -> Schedule {
+    let listening = Listening {
+        server: "https://mcp.example.com/mcp".parse().unwrap(),
+        event: "issues.changed".into(),
+        arguments: ral_core::data::datum::record_map(Vec::new()),
+        cursor: cursor.into(),
+        every_ms: 60_000,
+        grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
+        selected: ModelSelection::for_test("m"),
+    };
+    Schedule {
+        prompt: "say what changed".into(),
+        trigger: "every 1m".into(),
+        cron: None,
+        next_unix_ms,
+        fires: 0,
+        origin: ScheduleOrigin::Agent,
+        event: Some(Box::new(listening)),
+    }
 }

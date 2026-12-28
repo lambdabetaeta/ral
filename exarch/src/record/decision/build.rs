@@ -82,7 +82,7 @@ impl PreState<'_> {
         })
     }
 
-    /// A fire of `label`'s current booking, posting `text` unless a wakeup is pending.
+    /// A fire of `label`'s current booking, posting any `text` unless a wakeup is pending.
     ///
     /// # Errors
     /// The agent holds no booking under `label`.
@@ -91,7 +91,7 @@ impl PreState<'_> {
         agent: AgentId,
         label: &str,
         next_unix_ms: Option<u64>,
-        text: String,
+        text: Option<String>,
     ) -> Result<Decision, Refusal> {
         let (state, booking, schedule) = self.booking(agent, label)?;
         Ok(Decision::Fire {
@@ -99,7 +99,8 @@ impl PreState<'_> {
             label: label.into(),
             booking,
             next_unix_ms,
-            wakeup: (!wakeup_pending(state, booking)).then_some((schedule.origin, text)),
+            wakeup: (text.filter(|_| !wakeup_pending(state, booking)))
+                .map(|text| (schedule.origin, text)),
         })
     }
 

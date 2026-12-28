@@ -1,7 +1,7 @@
 //! Record shapes returned by [`crate::fact::Probe`].
 
-use crate::authority::grant::value::Grant;
-use crate::authority::policy::{GrantStack, Layer};
+use crate::authority::grant::value::{Grant, Server};
+use crate::authority::policy::{Flag, GrantStack, Layer, Privilege};
 use crate::authority::sandbox;
 use crate::data::datum::Datum;
 
@@ -36,6 +36,13 @@ impl Grants {
             gpu_unheld: stack.gpu_withheld() && !sandbox::WITHHOLDS_GPU,
             exec_spawn_only: !stack.exec_is_top() && !sandbox::EXEC_ENFORCED,
         }
+    }
+
+    /// Whether every layer lets `server` be called.
+    pub fn reaches(&self, server: Server) -> bool {
+        let power = Privilege::Verb(Flag::Server(server));
+        let permits = |layer: &Grant| layer.filled().powers().evidence(&power).permits();
+        self.layers.iter().all(permits)
     }
 }
 

@@ -24,6 +24,7 @@ pub use live::{LogCursors, Vitals};
 pub use mailbox::{AgentAddress, Command, IdleLimit, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{ContextRead, ContextRewrite};
+pub(crate) use post::{Heard, Refusal};
 
 pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]

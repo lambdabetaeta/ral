@@ -10,7 +10,7 @@ use crate::failure::{
 };
 use crate::policy::Profile;
 use crate::provider::{Limit, ProviderError, Refusal, Tuning, UpstreamList, Usage};
-use crate::record::tests::{DEEP, on_a_tiny_stack};
+use crate::record::tests::{DEEP, listening_schedule, on_a_tiny_stack};
 use crate::record::*;
 use genai::ModelIden;
 use genai::adapter::AdapterKind;
@@ -271,7 +271,7 @@ fn local_rows() -> Vec<LocalRow> {
             })
         }),
     );
-    let scheduled = |origin| LocalControl::Scheduled {
+    let scheduled = |origin, event| LocalControl::Scheduled {
         label: "wake".into(),
         schedule: Schedule {
             prompt: "prompt".into(),
@@ -280,6 +280,7 @@ fn local_rows() -> Vec<LocalRow> {
             next_unix_ms: 0,
             fires: u64::MAX,
             origin,
+            event,
         },
     };
     add(
@@ -296,8 +297,8 @@ fn local_rows() -> Vec<LocalRow> {
             LocalControl::Withdrawn {
                 posts: NonEmpty::one(PostId(2)),
             },
-            scheduled(ScheduleOrigin::Agent),
-            scheduled(ScheduleOrigin::ProviderReset),
+            scheduled(ScheduleOrigin::Agent, listening_schedule("c", 0).event),
+            scheduled(ScheduleOrigin::ProviderReset, None),
             LocalControl::Unscheduled {
                 label: "wake".into(),
             },
@@ -722,6 +723,11 @@ fn decisions() -> Vec<Decision> {
             task: "task".into(),
             memory: Memory::Mnemon,
         }),
+        birth(BirthKind::Woken(Waking {
+            task: "task".into(),
+            booking: 1,
+            cursor: "c".into(),
+        })),
         birth(BirthKind::New { command: PostId(2) }),
         birth(BirthKind::Branch { command: PostId(2) }),
         Decision::Message {

@@ -53,6 +53,15 @@ Dismiss one of your own helpers when its life is no longer needed. This ends and
 
     exarch-agents `dismiss #'plan-review'#
 
+Have an agent started whenever an MCP server tells of an event, such as a comment on an issue. It begins afresh on what strangers wrote, so give it the least grant that does; its reply wakes nobody, and you read it by name:
+
+    exarch-agents `listen [
+      server: 'https://mcp.example.com/mcp', event: 'issues.changed', arguments: [repo: 'o/r'],
+      every: '1h', name: 'issues', model: `inherit,
+      grant: `restrict [allow: [read: [], write: [], run: [], net: []]],
+      prompt: 'Say what changed, and whether somebody waits for an answer.'
+    ]
+
 Reply and Stop preserve your helpers. A human may resume a resting helper quietly: you see its published status, but receive no model notice for that work.
 
 For permissions, fan-out, and result schemas, consult the command guide:

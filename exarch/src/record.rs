@@ -46,7 +46,7 @@ pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
-pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation};
+pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation, Waking};
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
@@ -302,6 +302,7 @@ pub struct Started {
 pub enum Lineage {
     Start,
     Helper { parent: AgentId },
+    Woken { parent: AgentId },
     New { actor: AgentId },
     Branch { actor: AgentId },
 }
@@ -309,9 +310,13 @@ pub enum Lineage {
 impl Lineage {
     pub fn parent(self) -> Option<AgentId> {
         match self {
-            Self::Helper { parent } => Some(parent),
+            Self::Helper { parent } | Self::Woken { parent } => Some(parent),
             Self::Start { .. } | Self::New { .. } | Self::Branch { .. } => None,
         }
+    }
+
+    pub(crate) fn woken(self) -> bool {
+        matches!(self, Self::Woken { .. })
     }
 }
 
@@ -427,7 +432,7 @@ pub enum Survivors {
     Stop,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub prompt: String,
@@ -437,6 +442,24 @@ pub struct Schedule {
     pub next_unix_ms: u64,
     pub fires: u64,
     pub origin: ScheduleOrigin,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<Box<Listening>>,
+}
+
+/// What a booking looks for at an MCP server, and how whoever its events wake is started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listening {
+    #[serde(with = "ral_core::data::datum::as_datum")]
+    pub(crate) server: crate::mcp::Address,
+    pub event: String,
+    #[serde(with = "ral_core::data::datum::as_datum")]
+    pub arguments: ral_core::data::FOValue,
+    pub cursor: String,
+    pub every_ms: u64,
+    #[serde(with = "ral_core::data::datum::as_datum")]
+    pub grants: ral_core::protocol::RecordedGrants,
+    pub selected: ModelSelection,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

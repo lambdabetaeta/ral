@@ -93,7 +93,9 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
                     })
             })
             .transpose()?;
-        if schedule.next_unix_ms > options.now
+        // A look is never missed.
+        if schedule.event.is_some()
+            || schedule.next_unix_ms > options.now
             || (schedule.origin == ScheduleOrigin::ProviderReset && !options.resume_on_reset)
         {
             continue;
@@ -184,7 +186,7 @@ pub(crate) fn preflight(
                 let called = started.name.as_str().into();
                 let who = match &above {
                     None => fleet.launch.root(id, called, &fleet.scope),
-                    Some(above) => fleet.launch.helper(above, id, called),
+                    Some(above) => (fleet.launch).helper(above, id, called, node.lineage.woken()),
                 };
                 let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants, None)
                     .map_err(|why| why.plain())?;
@@ -352,9 +354,8 @@ impl PreparedRun {
             if let Some((address, thread)) = threads.remove(&id) {
                 parent.body.nursery.adopt(address, thread);
             } else {
-                let who = fleet
-                    .launch
-                    .helper(parent.address().who(), id, Arc::clone(&names[&id]));
+                let name = Arc::clone(&names[&id]);
+                let who = (fleet.launch).helper(parent.address().who(), id, name, false);
                 let address = AgentAddress::new(who, Arc::clone(&fleet.log));
                 parent.body.nursery.retain(address);
             }

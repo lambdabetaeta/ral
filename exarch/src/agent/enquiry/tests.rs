@@ -277,7 +277,10 @@ fn run_start<R>(
 #[test]
 fn an_unknown_tag_is_refused_at_its_place_offering_the_written_ones() {
     for (class, offered) in [
-        ("agents", "list start message stop dismiss reply read"),
+        (
+            "agents",
+            "list start listen message stop dismiss reply read",
+        ),
         ("schedules", "list add remove"),
         ("pins", "set clear read list"),
     ] {

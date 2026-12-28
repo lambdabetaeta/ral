@@ -2,7 +2,7 @@
 
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::super::{ScheduleId, surface_notice};
+use super::super::{Heard, ScheduleId, surface_notice};
 use super::{AgentAddress, AgentMailbox, Command, PostDetail};
 use crate::card::Card;
 use crate::record::{
@@ -187,6 +187,20 @@ impl AgentAddress {
         }
     }
 
+    /// Leave with the owner what a look brought. What was heard first since the last waking
+    /// stands: the cursor has not moved, so the next look brings the rest.
+    pub(crate) fn hear(&self, label: &str, heard: Heard) {
+        if let Ok(mut guard) = self.run().lock()
+            && let Ok(live) = guard.live_agent_mut(self.id())
+            && live
+                .heard
+                .get(label)
+                .is_none_or(|old| old.waking() < heard.waking())
+        {
+            drop(live.heard.insert(label.into(), heard));
+        }
+    }
+
     /// Tell the owner a helper's thread has ended.
     pub(crate) fn queue_join(&self, helper: crate::record::AgentId) {
         let Ok(mut guard) = self.run().lock() else {
@@ -211,6 +225,20 @@ impl AgentAddress {
 }
 
 impl AgentMailbox {
+    /// What was heard for one booking: from here on the agent works, for it may start another.
+    pub(crate) fn take_heard(&self) -> Result<Option<(String, Heard)>, Unavailable> {
+        let mut guard = self.run().lock()?;
+        let live = guard.live_agents.get(&self.id());
+        if live.is_none_or(|live| live.heard.is_empty()) || guard.barred() {
+            return Ok(None);
+        }
+        let live = guard.live_agents.get_mut(&self.id()).expect("read above");
+        live.active = true;
+        let heard = live.heard.pop_first();
+        drop(guard);
+        Ok(heard)
+    }
+
     pub(crate) fn take_fired(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
         let mut guard = self.run().lock()?;
         if guard
@@ -351,24 +379,19 @@ impl AgentMailbox {
         Ok(())
     }
 
-    /// Fire the due `booking` of `label` at `now`, to recur at `next`; `false`
-    /// if the booking is no longer current or not yet due.
+    /// Fire `booking` of `label` at `now`, to recur at `next`; `false` if it is no longer the
+    /// current one. The agent is woken with any `text`.
     pub(crate) fn fire_schedule(
         &self,
         label: &str,
         booking: u64,
         now: u64,
         next: Option<u64>,
-        text: String,
+        text: Option<String>,
     ) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
         let _ = guard.live_agent(self.id())?;
-        let schedules = guard.view(&self.who)?.schedules();
-        if schedules.booked(label) != Some(booking)
-            || schedules
-                .get(label)
-                .is_none_or(|schedule| schedule.next_unix_ms > now)
-        {
+        if guard.view(&self.who)?.schedules().booked(label) != Some(booking) {
             return Ok(false);
         }
         let agent = self.id();

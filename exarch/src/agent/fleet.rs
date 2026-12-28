@@ -71,12 +71,15 @@ impl Launch {
         parent: &Arc<AgentIdentity>,
         id: AgentId,
         name: Arc<str>,
+        woken: bool,
     ) -> Arc<AgentIdentity> {
         let reports_to = ReportsTo::Parent {
             parent: Arc::clone(parent),
             idle: self.policy.agent_idle,
+            woken,
         };
-        let fuel = parent.fuel.saturating_sub(1);
+        // What strangers wrote starts nobody.
+        let fuel = parent.fuel.saturating_sub(1) * u32::from(!woken);
         AgentIdentity::new(id, name, fuel, parent.home(), reports_to)
     }
 
@@ -97,7 +100,8 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    spawned: who.parent().is_some(),
+                    // A woken agent's shell is no snapshot.
+                    spawned: who.parent().is_some() && !who.woken(),
                     returns: who.returns(),
                     spawns: who.fuel > 0,
                     roles: &self.policy.roles,

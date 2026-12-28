@@ -22,6 +22,11 @@ fn reply(peer: &Peer, result: &str) {
     peer.reply(200, &format!(r#"{{"id":1,"result":{result}}}"#));
 }
 
+/// What `mcp-list` asks first.
+fn discover(peer: &Peer) {
+    reply(peer, r#"{"capabilities":{"tools":{}}}"#);
+}
+
 fn offer(peer: &Peer) {
     reply(peer, r#"{"tools":[{"name":"search","inputSchema":{}}]}"#);
 }
@@ -56,6 +61,7 @@ fn example(verb: &str, address: &str) -> String {
 #[test]
 fn the_helps_examples_run_and_a_call_is_in_the_log_before_it_is_sent() {
     let (mut agent, mut peer, address) = standing();
+    discover(&peer);
     offer(&peer);
     let listed = run(&mut agent, &example("mcp-list", &address), 60);
     assert!(listed.contains("search"), "{listed}");
@@ -67,7 +73,7 @@ fn the_helps_examples_run_and_a_call_is_in_the_log_before_it_is_sent() {
     let log = agent.fleet.launch.run_dir().clone();
     let text = std::thread::scope(|threads| {
         let ran = threads.spawn(|| run(&mut agent, &source, 60));
-        for _ in 0..3 {
+        for _ in 0..4 {
             EXECUTOR.block_on(peer.request());
         }
         let written = log.read(crate::record::RECORD).unwrap();
@@ -99,6 +105,7 @@ fn a_grant_or_a_spawn_that_withholds_the_server_refuses_both_verbs_and_nothing_i
         }
     }
     assert_eq!(peer.waiting(), 0);
+    discover(&peer);
     offer(&peer);
     let source = format!("grant [allow: [net: [`mcp '{address}']]] {{ mcp-list '{address}' }}");
     let text = run(&mut agent, &source, 60);
@@ -153,4 +160,63 @@ fn the_token_is_in_no_line_value_or_failure() {
         );
     }
     assert!(!record(&agent).contains("0123456789"));
+}
+
+const HAS_EVENTS: &str = r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}"#;
+
+fn listen(address: &str, grant: &str) -> String {
+    listen_as("watch", address, grant)
+}
+
+fn listen_as(name: &str, address: &str, grant: &str) -> String {
+    format!(
+        "exarch-agents `listen [server: '{address}', event: 'changed', arguments: [repo: 'o/r'], \
+         every: '5s', name: '{name}', model: `inherit, grant: {grant}, prompt: 'What changed?']"
+    )
+}
+
+#[test]
+fn listening_is_booked_with_a_cursor_and_a_grant_and_what_is_refused_books_nothing() {
+    let (mut agent, peer, address) = standing();
+    let withheld = format!(
+        "grant [deny: [net: [`any]]] {{ {} }}",
+        listen(&address, "`inherit")
+    );
+    assert!(run(&mut agent, &withheld, 60).contains("denied"));
+    assert_eq!(peer.waiting(), 0);
+    let grant = "`restrict [allow: [read: [], write: [], run: [], net: []]]";
+    for (offered, booked) in [("other", false), ("changed", true)] {
+        reply(&peer, HAS_EVENTS);
+        reply(
+            &peer,
+            &format!(r#"{{"events":[{{"name":"{offered}","inputSchema":{{}}}}]}}"#),
+        );
+        if booked {
+            reply(&peer, r#"{"events":[],"cursor":"c0"}"#);
+        }
+        let told = run(&mut agent, &listen(&address, grant), 60);
+        assert_eq!(told.contains("event 'changed' at "), booked, "{told}");
+    }
+    let event = agent.address().inspect(|view| {
+        let watch = view.schedules().get("watch").unwrap();
+        watch.event.clone().unwrap()
+    });
+    let event = event.unwrap();
+    assert_eq!((&*event.cursor, event.every_ms), ("c0", 60_000));
+    assert_ne!(event.grants, ral_core::protocol::RecordedGrants::default());
+    assert!(!record(&agent).contains(TOKEN));
+}
+
+#[test]
+fn a_name_that_no_birth_could_take_is_refused_before_the_server_is_asked() {
+    let (mut agent, peer, address) = standing();
+    let own = agent.address().name().to_owned();
+    let told = run(&mut agent, &listen_as(&own, &address, "`inherit"), 5);
+    assert!(told.contains("already bears the name"), "{told}");
+    assert_eq!(peer.waiting(), 0);
+    assert!(
+        (agent.address())
+            .inspect(|view| view.schedules().is_empty())
+            .unwrap()
+    );
 }

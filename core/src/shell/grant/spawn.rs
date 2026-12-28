@@ -5,6 +5,7 @@ use crate::authority::grant::value::Grant;
 use crate::authority::policy::Layer;
 use crate::data::datum::Datum;
 use crate::error::Error;
+use crate::protocol::RecordedGrants;
 use crate::shell::runtime::Shell;
 
 /// Resolve a named host profile in the receiving shell's environment.
@@ -48,6 +49,21 @@ impl SpawnGrant {
     ) -> Result<(), Error> {
         let layer = self.resolve(resolve_profile, &shell.grant_resolver())?;
         shell.narrow(layer)
+    }
+}
+
+impl Shell {
+    /// What a child born here under `grant` would be given.
+    ///
+    /// # Errors
+    /// As [`SpawnGrant::resolve`].
+    pub fn grants_under(
+        &mut self,
+        grant: &SpawnGrant,
+        resolve_profile: ProfileResolver,
+    ) -> Result<RecordedGrants, Error> {
+        let layer = grant.resolve(resolve_profile, &self.grant_resolver())?;
+        Ok(self.with_layer(layer, |shell| RecordedGrants::seal(shell.recorded_grants())))
     }
 }
 

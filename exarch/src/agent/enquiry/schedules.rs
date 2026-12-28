@@ -1,15 +1,22 @@
 //! The schedules family of the enquiries.
 
-use crate::enquiry::Add;
-use crate::failure::{ExarchFailure, ScheduleFailure};
-use crate::record::{ScheduleOrigin, Schedules, Unavailable};
-use crate::schedule::{RESUME_LABEL, ScheduleInfo, Trigger};
+use crate::agent::listen::listen;
+use crate::agent::spawn;
+use crate::enquiry::{Add, Watch};
+use crate::failure::{AgentFailure, DecodeRefusal, ExarchFailure, ScheduleFailure};
+use crate::mcp::Server;
+use crate::record::{Listening, ScheduleOrigin, Schedules, Unavailable};
+use crate::schedule::{RESUME_LABEL, ScheduleInfo, Trigger, parse_duration};
 use jiff::Timestamp;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
+use ral_core::fact::Reason;
+use ral_core::protocol::RecordedGrants;
+use std::sync::Arc;
+use std::time::Duration;
 
-use super::{Dispatch, EnquiryAction, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, recording, refuse, sync_answer};
 
 impl Dispatch<'_> {
     /// `` `add `` — arm a self-wakeup through
@@ -24,25 +31,72 @@ impl Dispatch<'_> {
             prompt,
         }: Add,
     ) -> Result<FOValue, Error> {
+        self.book(Ok(trigger.into()), prompt, &label)
+    }
+
+    /// What `` `listen `` books. The server gives the cursor, so what it refuses is told at once;
+    /// so is a name that no birth could take now.
+    pub(super) fn watch(&self, on: &Watch, grants: RecordedGrants) -> Result<Trigger, Error> {
+        if self.owner.address().who().fuel == 0 {
+            let why = ExarchFailure::Agent(AgentFailure::NoFuel);
+            return Err(super::failure(&why));
+        }
+        let last = self.body.nursery.named(&on.name.0);
+        // An agent that events woke gives way at the next waking.
+        if !last.is_some_and(|last| last.who().woken() && last.is_live()) {
+            (self.fleet.log.allows(&on.name.0))
+                .map_err(|why| recording(&why))?
+                .map_err(|why| super::failure(&ExarchFailure::Agent(why)))?;
+        }
+        let every = parse_duration(&on.every)
+            .map_err(|why| Error::new(Reason::host(&DecodeRefusal::Duration(why))))?
+            .clamp(Duration::from_mins(1), Duration::from_hours(365 * 24));
+        let selected = spawn::chosen(self.fleet, self.body, &on.model)?;
+        let token = &self.fleet.launch.policy.mcp_token;
+        let polled = Server::at(&on.server, token, self.exchange, self.until)
+            .and_then(|server| server.poll(&on.event, &on.arguments, None))
+            .map_err(|why| super::failure(&ExarchFailure::Mcp(why)))?;
+        Ok(Trigger::Event(Box::new(Listening {
+            server: on.server.clone(),
+            event: on.event.clone(),
+            arguments: on.arguments.clone(),
+            cursor: polled.cursor,
+            every_ms: u64::try_from(every.as_millis()).unwrap_or(u64::MAX),
+            grants,
+            selected: selected.selected().clone(),
+        })))
+    }
+
+    /// Book `trigger` under `label`, and answer with the table it now appears in.
+    pub(super) fn book(
+        &mut self,
+        trigger: Result<Trigger, Error>,
+        prompt: String,
+        label: &str,
+    ) -> Result<FOValue, Error> {
         let act = EnquiryAction::Schedule;
-        let subject = Some(label.as_str());
+        let subject = Some(label);
+        let trigger = trigger.map_err(|why| refuse(&mut self.body.log, act, subject, why))?;
         if label == RESUME_LABEL {
-            let error = failure(ScheduleFailure::Reserved(label.clone()));
+            let error = failure(ScheduleFailure::Reserved(label.into()));
             return Err(refuse(&mut self.body.log, act, subject, error));
         }
-        let trigger = Trigger::from(trigger);
-        let described = trigger.describe();
-        let row = Self::row(act, subject, Ok(described));
+        let row = Self::row(act, subject, Ok(trigger.describe()));
+        let listens = matches!(trigger, Trigger::Event(_));
         let result = self.body.schedules.schedule(
             self.owner,
             trigger,
             prompt,
-            label.clone(),
+            label.into(),
             ScheduleOrigin::Agent,
             vec![row],
         );
         match result {
-            Ok(()) => {
+            Ok(booking) => {
+                if listens {
+                    let token = Arc::clone(&self.fleet.launch.policy.mcp_token);
+                    listen(self.owner.address(), label.into(), booking, token, true);
+                }
                 self.stood(act, subject, None);
                 sync_answer(&self.body.log)?;
                 self.schedule_table()

@@ -2,7 +2,7 @@
 
 use super::Lease;
 use super::mailbox::{AgentIdentity, PostDetail, waiting};
-use super::post::{ScheduleId, Source};
+use super::post::{Heard, ScheduleId, Source};
 use crate::provider::ModelSelection;
 use crate::record::{
     AgentId, Brief, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Sender, Status,
@@ -34,6 +34,8 @@ pub(super) struct LiveAgent {
     /// That exchange is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
     pub(super) fired: BTreeMap<String, ScheduleId>,
+    /// The newest events for each booking that listens.
+    pub(super) heard: BTreeMap<String, Heard>,
     pub(super) generation: u64,
     /// Held from taking up an item until the owner asks for the next.
     pub(super) active: bool,
@@ -62,6 +64,7 @@ impl LiveAgent {
             exchange: None,
             yields: false,
             fired: BTreeMap::new(),
+            heard: BTreeMap::new(),
             generation: 0,
             active: false,
             bars: false,

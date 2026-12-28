@@ -98,6 +98,7 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(idle),
+        woken: false,
     };
     let who = identity(id, "helper", parent.home().child(), reports_to);
     let kind = BirthKind::Helper {

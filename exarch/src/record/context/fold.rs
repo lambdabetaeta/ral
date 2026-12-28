@@ -9,7 +9,7 @@ use crate::failure::{ContextFailure, ContextOperation, GistFault};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     Authored, BlockId, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record, Recorded,
-    Refusal, Seq, ToolResult, Transcript, Verdict, ViewEvent,
+    Refusal, Seq, ToolResult, Transcript, Verdict, ViewEvent, Voice,
 };
 use genai::chat::{ChatMessage, MessageContent};
 
@@ -142,6 +142,7 @@ impl Context {
                 id,
                 agent: self.agent,
                 kind,
+                asked: false,
                 opening,
                 ran: (at, at),
                 bytes: 0,
@@ -157,6 +158,11 @@ impl Context {
             .expect("a checked record lands on a turn that grows");
         turn.bytes = turn.bytes.saturating_add(bytes);
         turn.ran.1 = turn.ran.1.max(at);
+        turn.asked |= matches!(
+            protocol,
+            Transcript::UserPrompt { voice, .. } | Transcript::Steering { voice, .. }
+                if matches!(voice, Voice::Human | Voice::Peer)
+        );
         match &mut turn.body {
             Body::Here { records } => records.push(record),
             Body::Gone { .. } => unreachable!("a turn under no gist is here"),

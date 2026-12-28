@@ -78,14 +78,25 @@ pub(crate) struct Birth {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum BirthKind {
     Helper { task: String, memory: Memory },
+    Woken(Waking),
     New { command: PostId },
     Branch { command: PostId },
+}
+
+/// Events start a helper on `task`; the actor's `booking` of the same name fires, and has heard
+/// all before `cursor`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Waking {
+    pub(crate) task: String,
+    pub(crate) booking: u64,
+    pub(crate) cursor: String,
 }
 
 impl BirthKind {
     pub(crate) fn act(&self) -> EnquiryAction {
         match self {
-            Self::Helper { .. } => EnquiryAction::Spawn,
+            Self::Helper { .. } | Self::Woken(_) => EnquiryAction::Spawn,
             Self::New { .. } => EnquiryAction::New,
             Self::Branch { .. } => EnquiryAction::Branch,
         }
@@ -96,7 +107,7 @@ impl BirthKind {
         match self {
             Self::Helper { memory, .. } => *memory,
             Self::Branch { .. } => Memory::Mnemon,
-            Self::New { .. } => Memory::Amnemon,
+            Self::Woken(_) | Self::New { .. } => Memory::Amnemon,
         }
     }
 }
@@ -106,15 +117,28 @@ impl Birth {
         let actor = self.actor;
         match self.kind {
             BirthKind::Helper { .. } => Lineage::Helper { parent: actor },
+            BirthKind::Woken(_) => Lineage::Woken { parent: actor },
             BirthKind::New { .. } => Lineage::New { actor },
             BirthKind::Branch { .. } => Lineage::Branch { actor },
+        }
+    }
+
+    /// What the child is born to do, and who asks: a waking is owed no reply.
+    fn task(&self) -> Option<(Sender, &str)> {
+        match &self.kind {
+            BirthKind::Helper { task, .. } => Some((Sender::Agent { from: self.actor }, task)),
+            BirthKind::Woken(Waking { task, booking, .. }) => {
+                let (booking, origin) = (*booking, ScheduleOrigin::Agent);
+                Some((Sender::Wakeup { booking, origin }, task))
+            }
+            BirthKind::New { .. } | BirthKind::Branch { .. } => None,
         }
     }
 
     pub(crate) fn command(&self) -> Option<PostId> {
         match self.kind {
             BirthKind::New { command } | BirthKind::Branch { command } => Some(command),
-            BirthKind::Helper { .. } => None,
+            BirthKind::Helper { .. } | BirthKind::Woken(_) => None,
         }
     }
 
@@ -341,17 +365,14 @@ impl Decision {
                     child,
                     actor,
                     started,
-                    kind,
+                    kind: _,
                     system,
                     rows,
                 } = birth;
                 let (child, actor) = (*child, *actor);
-                let task = match kind {
-                    BirthKind::Helper { task, .. } => {
-                        Some((child, posted(Sender::Agent { from: actor }, task.clone())))
-                    }
-                    BirthKind::New { .. } | BirthKind::Branch { .. } => None,
-                };
+                let task = birth
+                    .task()
+                    .map(|(from, task)| (child, posted(from, task.into())));
                 birth
                     .command()
                     .map(|command| (actor, taken(command)))
@@ -795,9 +816,16 @@ impl LineEffect {
         let root = birth.lineage().parent().map_or(child, |_| root);
         self.newborn(pre, child, birth.lineage(), started, root)?;
         match kind {
-            BirthKind::Helper { task, .. } => {
+            BirthKind::Helper { .. } => {
                 let _ = self.touch(pre, actor)?;
-                self.post(pre, child, Sender::Agent { from: actor }, task.clone())
+            }
+            BirthKind::Woken(on) => {
+                let (_, booking, _) = pre.booking(actor, &started.name)?;
+                pre.expect("birth", "booking", &on.booking, &booking)?;
+                let (_, state) = self.touch(pre, actor)?;
+                (state.schedules)
+                    .heard(&started.name, &on.cursor, pre.stamp)
+                    .map_err(|why| pre.refuse(format!("agent {actor}: {why}")))?;
             }
             BirthKind::New { command } | BirthKind::Branch { command } => {
                 let pending = pre
@@ -822,9 +850,12 @@ impl LineEffect {
                 state
                     .mail
                     .take_one(*command, parent)
-                    .map_err(|why| pre.refuse(format!("agent {actor}: {why}")))
+                    .map_err(|why| pre.refuse(format!("agent {actor}: {why}")))?;
             }
         }
+        birth.task().map_or(Ok(()), |(from, task)| {
+            self.post(pre, child, from, task.into())
+        })
     }
 
     /// Rows with no control among them leave the agent's state untouched, so
@@ -1012,7 +1043,7 @@ impl LineEffect {
                 let _ = pre.node(*agent)?;
                 let (_, current, schedule) = pre.booking(*agent, label)?;
                 pre.expect("fire", "booking", booking, &current)?;
-                if next_unix_ms.is_some() && schedule.cron.is_none() {
+                if next_unix_ms.is_some() && schedule.cron.is_none() && schedule.event.is_none() {
                     return Err(pre.refuse(
                         "fire: field `next_unix_ms` is set, but only a recurring booking has a successor; a one-shot booking, or a cron with no later time, is consumed",
                     ));

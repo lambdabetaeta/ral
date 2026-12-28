@@ -54,7 +54,7 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
     else {
         return None;
     };
-    if start != "start" || grant != "grant" {
+    if !matches!(start.as_str(), "start" | "listen") || grant != "grant" {
         return None;
     }
     match (rest, cause.cause.as_ref()) {
@@ -139,7 +139,7 @@ fn builtin_agents(
     site.admitted(AGENTS, answer, shell)
 }
 
-fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
+fn agents(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     match Word::decode(&first_order(AGENTS, &args[0])?)
         .map_err(|cause| decode_error(AGENTS, ProtocolData::Request, cause))?
     {
@@ -155,6 +155,13 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
                 mooring,
                 shell,
             )
+        }
+        Word::Listen(Launch { grant, spec: watch }) => {
+            let server = Server::Mcp(watch.server.to_string());
+            shell.check(Flag::Server(server), "exarch-agents `listen")?;
+            let grants = shell.grants_under(&grant.0, crate::policy::resolve_profile)?;
+            let request = Request::Agents(AgentsRequest::Listen((watch, grants)));
+            ask(AGENTS, request, mooring, shell)
         }
     }
 }
@@ -199,7 +206,7 @@ fn argument_row(binders: &mut Binders) -> RowVar {
     binders.row(true)
 }
 
-/// `exarch-agents :: ∀β:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
+/// `exarch-agents :: ∀β:data γ:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | listen [server: Str, event: Str, arguments: γ, every: Str, name: Str, model: Variant ρ3, grant: Variant ρ2, prompt: Str] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
 ///
 /// Open variant rows leave unknown-label diagnostics to the decoder.
 /// [`Request::owed`] checks the answer shape selected by the request.
@@ -209,6 +216,7 @@ fn scheme_agents(binders: &mut Binders) -> Ty {
     let model_row = argument_row(binders);
     let tag_row = argument_row(binders);
     let reply_ty = binders.ty(Kind::Data);
+    let arguments_ty = binders.ty(Kind::Data);
     let answer_ty = binders.ty(Kind::Nonunit);
     thunk(fun(
         open_variant(
@@ -222,6 +230,19 @@ fn scheme_agents(binders: &mut Binders) -> Ty {
                         ("type", Ty::variant(Row::var(type_row))),
                         ("grant", Ty::variant(Row::var(grant_row))),
                         ("model", Ty::variant(Row::var(model_row))),
+                    ]),
+                ),
+                (
+                    "listen",
+                    closed_record(&[
+                        ("server", Ty::string()),
+                        ("event", Ty::string()),
+                        ("arguments", Ty::var(arguments_ty)),
+                        ("every", Ty::string()),
+                        ("name", Ty::string()),
+                        ("model", Ty::variant(Row::var(model_row))),
+                        ("grant", Ty::variant(Row::var(grant_row))),
+                        ("prompt", Ty::string()),
                     ]),
                 ),
                 (
@@ -403,6 +424,35 @@ A helper rests for five hours by default (--agent-idle sets the limit), then
 ends if there is nothing it may take up. A follow-up resumes it; reading does
 not extend its rest limit.
 
+Listen for the events of an MCP server
+
+    let server = 'https://mcp.example.com/mcp'
+    exarch-agents `listen [
+      server: $server, event: 'issues.changed', arguments: [repo: 'o/r'],
+      every: '1h', name: 'issues', model: `inherit,
+      grant: `restrict [allow: [read: [], write: [], run: [], net: [`mcp $server]]],
+      prompt: 'Say in two sentences what changed, and whether somebody waits for an answer.'
+    ]
+
+mcp-list gives the events of a server with the schemas of their arguments. All
+eight fields are required, and what the server refuses is told at once. From now
+on exarch asks the server for new events, and each time that some have come it
+starts an agent called name on them: once in every at most, a minute or longer,
+with ten events at most.
+
+That agent begins afresh, without your bindings or conversation, on a model and
+under a grant settled now. Strangers may have written what it reads: give it no
+more than it needs. It may look, list, call and reply, but not start, message or
+schedule, and it gives 25 answers until you or the human speak to it. Its reply
+wakes nobody: read it by name. Only the newest agent of a name is kept, and an
+event may come twice.
+
+    exarch-schedules `list              # shows it, and how often it has fired
+    exarch-schedules `remove 'issues'   # listens no more
+
+Listening lasts until it is removed, you /clear, or the server refuses it, which
+you are told. A helper's ends with its reply.
+
 Reply to your caller
 
     exarch-agents `reply [verdict: `ok, issues: []]
@@ -581,7 +631,7 @@ whether a person spoke there.",
     BuiltinEntry::new(
         Cow::Borrowed("mcp-list"),
         scheme_mcp_list,
-        r"mcp-list <address>  — the tools of the MCP server at ADDRESS: [tools: [[name: String, description: <some String | none>, input: String, output: <some String | none>]], refused: [[name: String, why: String]]]. input and output are a tool's JSON schemas, as text; what is refused cannot be called, and why says why.
+        r"mcp-list <address>  — the tools of the MCP server at ADDRESS, and the events that it tells of: [tools: OFFERS, events: OFFERS, refused: [[name: String, why: String]]], where OFFERS is [[name: String, description: <some String | none>, input: String, output: <some String | none>]]. input and output are JSON schemas, as text: of a tool's arguments and result, or an event's arguments and what it says. What is refused cannot be used, and why says why. `explain exarch-agents` says how to listen for events.
 
     let offers = mcp-list 'https://mcp.example.com/mcp'
     map { |t| $t[name] } $offers[tools]

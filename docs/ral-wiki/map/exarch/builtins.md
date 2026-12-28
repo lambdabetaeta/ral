@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8e0c82e09
+generated_at_commit: 28f917eed
 generated_at_date: 2026-12-28
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/picture.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
@@ -19,7 +19,7 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
 - `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
 - `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::boot_engine`; `agent_library_docs` gives `help` their entries.
 - `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `mcp-list`, `mcp-call`. An MCP verb parses the address, has the shell judge the grant for it (`Shell::check` of `Flag::Server`) and then enquires. Each other verb decodes the model's argument as a `Request`, enquires through the handler borrowed by `Mooring<'_>`, and admits the answer only in the shape `Request::owed` names. `exarch-agents` and `exarch-pins` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
-- `enquiry.rs`: shared `Datum` codecs for `Request`, its command families, `Look` and `McpCall`; `Word` decodes `exarch-agents` input before the builtin marshals the parent for `start`; `AgentInfo` is its roster row.
+- `enquiry.rs`: shared `Datum` codecs for `Request`, its command families, `Look` and `McpCall`; `Word` decodes `exarch-agents` input before the builtin marshals the parent for `start`, or works out the grant for `listen`; `AgentInfo` is its roster row.
 - The handler that answers the verbs is on [[map/exarch/tools|tools]]. The behaviour behind them: [[design/agents|agents]], [[design/pins|pins]], [[design/context|context]], [[internals/context-fold|context-fold]].
 - `picture.rs`: `Picture`, the PNG or JPEG file that `exarch-look` records, `Picture::of`, which refuses what some service would, its message and its weight. The handler is `agent/enquiry/look.rs`.
 - `workers` is core's ([[map/core/builtins|core builtins]]); of exarch's builtins, `mcp-list` and `mcp-call` alone reach the network, and from the host ([[design/mcp|mcp]]).

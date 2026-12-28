@@ -137,6 +137,8 @@ pub(crate) enum ReportsTo {
     Parent {
         parent: Arc<AgentIdentity>,
         idle: IdleLimit,
+        /// Events started it.
+        woken: bool,
     },
 }
 
@@ -178,6 +180,10 @@ impl AgentIdentity {
             ReportsTo::Human { returns } => returns,
             ReportsTo::Parent { .. } => true,
         }
+    }
+
+    pub(crate) fn woken(&self) -> bool {
+        matches!(self.reports_to, ReportsTo::Parent { woken: true, .. })
     }
 
     pub(crate) fn root(&self) -> &Self {
@@ -261,6 +267,7 @@ impl Run {
                 ReportsTo::Parent {
                     parent: root(parent, "parent"),
                     idle: IdleLimit::Never,
+                    woken: false,
                 },
             ),
         };
