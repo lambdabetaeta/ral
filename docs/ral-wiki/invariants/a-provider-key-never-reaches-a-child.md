@@ -8,7 +8,7 @@
 - A tool call is evaluated in exarch's own process, so `< /proc/self/environ` would name exarch itself; the sweep also scrubs a malformed key, which is still a live secret. Where the declarations cannot be read, so that the names are not known, it takes every `NAME_API_KEY`.
 - A service may be declared while agents work, and a process of many threads cannot unset its variable. So each reading of the declarations has the shells see it no more (`ral_core::host::withhold`), which `EnvVars` honours in a lookup, in `env` and for a child. Until it is declared it is a variable like any other, and an agent may have read it.
 - The resolved keys live in exarch's heap, so on Linux `PR_SET_DUMPABLE` is cleared first, which hands `/proc/<pid>/{environ,mem,maps}` to root and refuses same-uid readers.
-- Declared limits: the seal is Linux-only, root inside a user namespace still reads the heap, and a key saved in the vault is reachable by an unconfined session.
+- Declared limits: the seal is Linux-only, root inside a user namespace still reads the heap, a key saved in the vault is reachable by an unconfined session, and on Windows a key saved with `setx` is read from the registry by any command ([[design/sandbox-limits|sandbox-limits]]).
 
 ## Where
 

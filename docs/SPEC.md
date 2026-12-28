@@ -4992,6 +4992,7 @@ ral confines a program in an AppContainer with a capability token of its own, fi
 - Network and UNC paths in grants are unsupported.
 - The read floor is `%SystemRoot%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, which an AppContainer already reads.
 - A host's ambient `ALL APPLICATION PACKAGES` grants may reach beyond the floor: the kernel is then wider than ral's own check, never narrower, and only a less-privileged AppContainer could close it.
+- Whatever the grant and the environment that ral gives it, a confined program can read the variables that the user has saved with `setx` or in the system's settings, since Windows shows every sandbox the registry key that holds them: keep no secret there.
 - Capability entries are attached to NTFS objects, so a same-volume rename or hard link may carry or lose authority where a path-based rule would not.
 
 **Refused regions.** A launch whose filesystem region holds every path, as under any grant that only denies files, for reading or for writing (exarch's `dangerous` with such a denial from `--extend` or `--restrict`), is refused before anything is stamped, since an AppContainer reaches only stamped folders and ral will not stamp every drive. ral's own check still judges.
