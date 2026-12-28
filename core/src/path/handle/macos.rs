@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 pub(super) use super::unix::{
-    DirInfo, Lister, admit_user, copy_mode, create, create_sibling, discard, list, may_write,
-    mkdir, names, open_discard, remove, remove_empty_dir, rename, rename_staged, sync_dir,
+    DirInfo, Lister, copy_mode, create, create_sibling, discard, list, may_write, mkdir, names,
+    open_discard, opened_to_owner, remove, remove_empty_dir, rename, rename_staged, sync_dir,
     validate_scoped_directory, validate_scoped_parent,
 };
 

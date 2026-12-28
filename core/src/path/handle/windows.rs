@@ -957,6 +957,11 @@ pub(super) fn remove_empty_dir(dir: &File, name: &EntryName) -> io::Result<()> {
     remove(dir, Some(&file), name, Kind::Dir)
 }
 
+/// `f`: here a directory's mode keeps nobody out.
+pub(super) fn opened_to_owner<T>(_dir: &File, _stat: &Stat, f: impl FnOnce() -> T) -> T {
+    f()
+}
+
 /// Mark the staged `sibling` for deletion by its own handle: it was created
 /// with `DELETE` access, and its name goes when the handle closes.  No name
 /// is resolved.

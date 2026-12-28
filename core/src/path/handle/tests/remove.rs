@@ -166,3 +166,22 @@ fn remove_all_goes_on_past_a_failure() {
     assert_eq!(at, *located(&stuck).real());
     assert!(!tree.join("b").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn remove_all_leaves_its_mode_to_a_directory_that_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let stuck = tmp.path().join("tree");
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(stuck.join("listed"), b"").unwrap();
+    std::fs::set_permissions(&stuck, PermissionsExt::from_mode(0o555)).unwrap();
+
+    let Ok(removed) = held(&stuck).remove_all(|child| {
+        std::fs::write(stuck.join("unlisted"), b"").unwrap();
+        Ok::<_, Infallible>(writing(child))
+    });
+    let _ = removed.unwrap_err();
+    let mode = std::fs::metadata(&stuck).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o555);
+}

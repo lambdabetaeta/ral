@@ -110,6 +110,31 @@ impl<A: Authority> Dir<A> {
     }
 }
 
+impl Dir<Writing> {
+    /// Remove everything in this directory, as [`Located::remove_all`] does.
+    fn remove_entries<E>(
+        &self,
+        judge: &mut impl FnMut(Located) -> Result<Located<Writing>, E>,
+    ) -> Result<Result<(), (RealPath, io::Error)>, E> {
+        let names = match host::names(&self.node.directory.file) {
+            Ok(names) => names,
+            Err(e) => return Ok(Err((self.real().clone(), e))),
+        };
+        let mut emptied = Ok(());
+        for name in names {
+            let removed = match self.locate(&name, LeafMode::NoFollow) {
+                Ok(child) => judge(child)?.remove_all_with(judge)?,
+                Err(e) => Err((self.real().child(&name), e)),
+            };
+            let gone = matches!(&removed, Err((_, e)) if e.kind() == io::ErrorKind::NotFound);
+            if !gone {
+                emptied = emptied.and(removed);
+            }
+        }
+        Ok(emptied)
+    }
+}
+
 impl Streamed {
     pub(crate) fn file(&mut self) -> &mut File {
         &mut self.file
@@ -281,19 +306,20 @@ impl Located<Writing> {
     /// `NotFound` for an absent leaf, or one gone before it was removed;
     /// `InvalidInput` for a root; the removal's, including `DirectoryNotEmpty`
     /// for a non-empty directory.
-    pub fn remove(self) -> io::Result<()> {
+    pub fn remove(&self) -> io::Result<()> {
         let (kind, name) = self.present()?;
         host::remove(self.dir(), self.handle(), name, kind)
     }
 
     /// Remove this entry and, if it is a directory, everything beneath it:
     /// each descendant is located without following links and judged by
-    /// `judge` before entering or removing it.  A directory of the user's own
-    /// that keeps him out, as each of Go's module cache does, is opened to him
-    /// first; on macOS only if he may read it.  An entry gone before its turn is skipped, and one that cannot be
-    /// removed stays alone with its ancestors.  Where the host removes by handle (Windows), this entry
-    /// must have been located as a leaf, as for [`remove`](Self::remove); its
-    /// descendants are.
+    /// `judge` before entering or removing it.  What is mounted beneath is not
+    /// entered.  A directory that keeps its owner out, as each of Go's module
+    /// cache does, is opened to him while it is emptied; on macOS only if he
+    /// may read it.  An entry gone before its turn is skipped, and one that
+    /// cannot be removed stays alone with its ancestors.  Where the host
+    /// removes by handle (Windows), this entry must have been located as a
+    /// leaf, as for [`remove`](Self::remove); its descendants are.
     ///
     /// # Errors
     /// `Err(e)` when `judge` refuses a descendant, leaving it and its
@@ -316,36 +342,22 @@ impl Located<Writing> {
         self,
         judge: &mut impl FnMut(Located) -> Result<Self, E>,
     ) -> Result<Result<(), (RealPath, io::Error)>, E> {
-        let entry = match self.into_dir() {
-            Ok(dir) => {
-                // A refusal here shows again in what follows.
-                #[cfg(unix)]
-                let _ = host::admit_user(&dir.node.directory.file, &dir.stat);
-                let names = match host::names(&dir.node.directory.file) {
-                    Ok(names) => names,
-                    Err(e) => return Ok(Err((dir.real().clone(), e))),
-                };
-                let mut failed = None;
-                for name in names {
-                    let removed = match dir.locate(&name, LeafMode::NoFollow) {
-                        Ok(child) => judge(child)?.remove_all_with(judge)?,
-                        Err(e) => Err((dir.real().child(&name), e)),
-                    };
-                    if let Err((at, e)) = removed
-                        && e.kind() != io::ErrorKind::NotFound
-                    {
-                        let _ = failed.get_or_insert((at, e));
-                    }
-                }
-                if let Some(failed) = failed {
-                    return Ok(Err(failed));
-                }
-                dir.into_located()
-            }
-            Err(leaf) => leaf,
+        // Before it is entered: a mount point is busy, whatever is in it.
+        let full = match self.remove() {
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => e,
+            done => return Ok(done.map_err(|e| (self.real().clone(), e))),
         };
-        let at = entry.real().clone();
-        Ok(entry.remove().map_err(|e| (at, e)))
+        let dir = match self.into_dir() {
+            Ok(dir) => dir,
+            Err(leaf) => return Ok(Err((leaf.real().clone(), full))),
+        };
+        let emptied = host::opened_to_owner(&dir.node.directory.file, &dir.stat, || {
+            dir.remove_entries(judge)
+        })?;
+        Ok(emptied.and_then(|()| {
+            let dir = dir.into_located();
+            dir.remove().map_err(|e| (dir.real().clone(), e))
+        }))
     }
 
     /// Renames the leaf to `to` in its own directory, replacing an existing

@@ -324,19 +324,24 @@ pub(super) fn copy_mode(file: &File, stat: &Stat) -> io::Result<()> {
     Ok(rustix::fs::fchmod(file, Mode::from_bits_truncate(bits))?)
 }
 
-/// Let the owner of the directory `dir`, which `stat` describes, list and change it.
-pub(super) fn admit_user(dir: &File, stat: &Stat) -> io::Result<()> {
+/// `f`, while the owner of the directory `dir`, which `stat` describes, may list and change it.
+pub(super) fn opened_to_owner<T>(dir: &File, stat: &Stat, f: impl FnOnce() -> T) -> T {
     if stat.mode & 0o700 == 0o700 {
-        return Ok(());
+        return f();
     }
-    let bits = RawMode::try_from(stat.mode & 0o7777 | 0o700).unwrap_or(0o700);
-    let mode = Mode::from_bits_truncate(bits);
-    // An `O_PATH` descriptor takes no `fchmod`.
-    #[cfg(target_os = "linux")]
-    let admitted = rustix::fs::chmod(crate::path::proc_fd_path(dir.as_raw_fd()), mode);
-    #[cfg(target_os = "macos")]
-    let admitted = rustix::fs::fchmod(dir, mode);
-    Ok(admitted?)
+    // A refusal shows again in what `f` does.
+    let set_mode = |mode| {
+        let mode = Mode::from_bits_truncate(RawMode::try_from(mode).unwrap_or(0o700));
+        // An `O_PATH` descriptor takes no `fchmod`.
+        #[cfg(target_os = "linux")]
+        let _ = rustix::fs::chmod(crate::path::proc_fd_path(dir.as_raw_fd()), mode);
+        #[cfg(target_os = "macos")]
+        let _ = rustix::fs::fchmod(dir, mode);
+    };
+    set_mode(stat.mode | 0o700);
+    let done = f();
+    set_mode(stat.mode);
+    done
 }
 
 /// The discard device, by its fixed name.

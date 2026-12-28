@@ -1107,7 +1107,7 @@ impl UserFile {
             // Remove an incomplete seed on write failure.
             let _ = (dir.locate(&name, LeafMode::NoFollow))
                 .map(writing)
-                .and_then(Located::remove);
+                .and_then(|leaf| leaf.remove());
             return Err(io_at(OwnAct::Write, &self.path, e));
         }
         Ok(true)
