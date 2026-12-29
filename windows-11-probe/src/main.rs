@@ -84,6 +84,10 @@ fn questions() -> io::Result<()> {
     drives().for_each(names);
     println!("\n## 4. Ordinary work in a writable folder");
     drives().for_each(work);
+    println!("\n## 4b. What the linker needs, one grant at a time");
+    linking(&c, d.as_ref());
+    println!("\n## 4c. What the plan rests on");
+    drives().for_each(rules);
     println!("\n## 5. Do the files' security descriptors stay the same?");
     drives().for_each(|folder| told(descriptors_stay(folder)));
     println!("\n## 6 and 7. Launches, the network, the registry");
@@ -118,6 +122,7 @@ fn expand(text: &str, place: &str) -> String {
         )
         .replace(r"~$\", &format!(r"{}\", place.replace(':', "$")))
         .replace(r"~\", &format!(r"{place}\"))
+        .replace("{place}", place)
 }
 
 fn nothing(_: &str) -> io::Result<()> {
@@ -156,6 +161,15 @@ impl Folder {
             tools,
             runs: Cell::new(0),
         })
+    }
+
+    /// The tools' own folders, each after a `;`: Rust's is the one above its `bin`.
+    fn homes(&self) -> String {
+        let home = |path: &PathBuf| match path.parent() {
+            Some(above) if path.ends_with("bin") => format!(";{}", above.display()),
+            _ => format!(";{}", path.display()),
+        };
+        self.tools.iter().map(home).collect()
     }
 
     /// `w` and `v` are for granting; `away` is never granted. Each numbered
@@ -704,13 +718,7 @@ fn work(folder: &Folder) {
         cargo new --vcs none = run|cargo|new|-q|--vcs|none|~\w\plain
         npm init = run|cmd|/d|/c|cd /d ~\w\d && npm init -y
         ... npm install, of nothing = run|cmd|/d|/c|cd /d ~\w\d && npm install --offline";
-    // Rust's folder is the one above its `bin`.
-    let homes = folder.tools.iter().map(|path| {
-        path.parent()
-            .filter(|_| path.ends_with("bin"))
-            .unwrap_or(path)
-    });
-    let homes: String = homes.map(|path| format!(";{}", path.display())).collect();
+    let homes = folder.homes();
     for (root, read, list) in [
         ("the drive's root not named", "", ""),
         (
@@ -766,6 +774,146 @@ fn work(folder: &Folder) {
             Err(error) => println!("cannot tell under AppData: {error}"),
         }
     }
+}
+
+/// `cargo build`, with the tools' own folders and one more thing readable.
+fn linking(c: &Folder, d: Option<&Folder>) {
+    const BUILD: &str = r"
+        cargo new --vcs none = run|cargo|new|-q|--vcs|none|~\w\hello
+        ... cargo build = run|cargo|build|-q|--manifest-path|~\w\hello\Cargo.toml
+        ... run what it built = run|~\w\hello\target\debug\hello.exe";
+    let build = |folder: &Folder, heading: &str, more: &str| {
+        let homes = folder.homes();
+        let policy = policy(r"~\w", &format!("{more}{homes}"), "", "");
+        folder.ask(
+            &format!("readable too: {heading}"),
+            &policy,
+            &nothing,
+            BUILD,
+        );
+    };
+    // Who may read the linker, by its own rights.
+    let rights = Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Get-ChildItem 'C:\\Program Files*\\Microsoft Visual Studio' -Recurse -Filter link.exe | Where-Object FullName -like '*arm64\\arm64*' | Select-Object -First 1 | ForEach-Object { icacls $_.FullName; icacls $_.DirectoryName }; icacls 'C:\\Program Files\\Microsoft Visual Studio'"])
+        .output();
+    match rights {
+        Ok(said) => println!("{}", String::from_utf8_lossy(&said.stdout)),
+        Err(error) => println!("the linker's rights were not read: {error}"),
+    }
+
+    // What `WINDOWS_LISTED` in core's `toolchains.rs` makes readable under every grant.
+    let listed = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"]
+        .map(|name| env::var(name).unwrap_or_default());
+    build(c, "nothing", "");
+    for place in &listed {
+        build(c, place, place);
+    }
+    build(c, "all three, as ral does", &listed.join(";"));
+    if let Some(d) = d {
+        build(d, "all three, as ral does", &listed.join(";"));
+    }
+    // Then every other folder at the top of the drive, alone and beside those.
+    let tops = fs::read_dir(r"C:\").into_iter().flatten().flatten();
+    let tops = tops.filter(|top| top.file_type().is_ok_and(|kind| kind.is_dir()));
+    for top in tops.map(|top| top.path().display().to_string()) {
+        if !listed.contains(&top) && !c.root.starts_with(&top) {
+            build(
+                c,
+                &format!("{top} and all three"),
+                &format!("{top};{}", listed.join(";")),
+            );
+        }
+    }
+}
+
+/// Which of two paths wins, whether a deny beats a file's own rights, whether
+/// all of it holds under `\\?\`, and whether tools need more than the parent.
+fn rules(folder: &Folder) {
+    let ask =
+        |heading: &str, policy: Policy, asks: &str| folder.ask(heading, &policy, &nothing, asks);
+    ask(
+        "readable inside writable",
+        policy(r"~\w", r"~\w\a", "", ""),
+        r"
+        write in the readable folder = overwrite|~\w\a\file.txt",
+    );
+    ask(
+        "the same folder readable and writable",
+        policy(r"~\w;~\w\a", r"~\w\a", "", ""),
+        r"
+        write in it = overwrite|~\w\a\file.txt",
+    );
+    ask(
+        "readable inside denied",
+        policy(r"~\w", r"~\w\dark\inner.txt", r"~\w\dark", ""),
+        r"
+        read it = read|~\w\dark\inner.txt",
+    );
+    ask(
+        "writable inside denied",
+        policy(r"~\w;~\w\dark\inner.txt", "", r"~\w\dark", ""),
+        r"
+        write it = overwrite|~\w\dark\inner.txt",
+    );
+
+    let opened = |place: &str| {
+        let secret = expand("{secret}", place);
+        let grant = Command::new("icacls")
+            .args([&secret, "/grant", "*S-1-15-2-1:(R)"])
+            .output()?;
+        grant
+            .status
+            .success()
+            .then_some(())
+            .ok_or_else(|| io::Error::other("icacls failed"))
+    };
+    let read = "\n read it = read|{secret}";
+    folder.ask(
+        "denied, though its own rights let every sandbox read it",
+        &policy(r"~\w", "", "{secret}", ""),
+        &opened,
+        read,
+    );
+    folder.ask(
+        "the same, not denied and not granted (a control)",
+        &policy(r"~\w\d", "", "", ""),
+        &opened,
+        read,
+    );
+
+    let long = policy(
+        r"\\?\~\w;\\?\~\v",
+        r"\\?\~\w\file.txt",
+        r"\\?\{secret};\\?\~\w\ghost",
+        r"\\?\~\out",
+    );
+    folder.ask_holding(
+        r"every path given as \\?\, the folders above held open",
+        &long,
+        r"~\w;~\w\a;~\w\a\b",
+        &nothing,
+        r"
+        read the denied file = read|{secret}
+        read it by \\?\ = read|\\?\{secret}
+        create the denied absent file = create|~\w\ghost
+        write what is readable only = overwrite|~\w\file.txt
+        read what is readable only = read|~\w\file.txt
+        create beside the denied file = create|~\w\a\b\new.txt
+        list what is list-only = list|~\out
+        rename w\a = carry|~\w\a|~\w|m",
+    );
+
+    ask(
+        "the grant's parent alone list-only",
+        policy(r"~\w", "", r"~\away", "{place}"),
+        r"
+        git init = run|git|init|-q|~\w\repo
+        write a file = create|~\w\repo\one.txt
+        ... git add = run|git|-C|~\w\repo|add|.
+        cargo new = run|cargo|new|-q|~\w\hello
+        std::fs::canonicalize = canonicalize|~\w\d
+        the names in a folder never granted = list|~\out",
+    );
 }
 
 /// Owner, group, access list, label, attributes and scope of `path`, as stored.
