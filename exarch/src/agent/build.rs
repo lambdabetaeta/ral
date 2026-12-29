@@ -12,10 +12,10 @@ use crate::agent::{Agent, Body, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::IdleLimit;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
-use crate::mcp::{Address, McpToken};
+use crate::mcp::{McpServers, McpToken};
 use crate::policy::Ceiling;
 use crate::provider::{ModelSelection, Provider, Toolset};
-use crate::record::{AgentId, Resumed, Sandbox, Started};
+use crate::record::{AgentId, ConfigFile, Proposal, Resumed, Sandbox, Started};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{Disconnect, WaitError};
 use ral_core::data::datum::Datum;
@@ -29,7 +29,6 @@ use ral_core::path::{CwdPath, EnginePath, RemotePath};
 use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{FreshSession, RecordedGrants};
 use std::{
-    collections::BTreeSet,
     io,
     sync::{Arc, Mutex, mpsc::SyncSender},
 };
@@ -48,6 +47,11 @@ pub struct SavedModel {
     pub line: u64,
 }
 
+/// What a yes to a text for a config file would do, for the reason that the model named gives; or
+/// why nobody is asked.
+pub(crate) type Propose =
+    Arc<dyn Fn(ConfigFile, String, String, String) -> Result<Proposal, String> + Send + Sync>;
+
 pub struct LaunchConfig {
     /// Stops the launch until there is a log.
     pub stop: Scope,
@@ -55,6 +59,8 @@ pub struct LaunchConfig {
     pub returns: bool,
     /// `None` where the folders cannot be changed.
     pub folder_host: Option<Mutex<Box<dyn FolderHost>>>,
+    /// `None` where no agent may ask for a change of the config.
+    pub(crate) propose: Option<Propose>,
     /// The sandbox description to record, if any.
     pub sandbox: Option<Sandbox>,
     pub agent_idle: IdleLimit,
@@ -66,7 +72,7 @@ pub struct LaunchConfig {
     pub search: bool,
     pub(crate) mcp_token: McpToken,
     /// The MCP servers that the prompt names.
-    pub(crate) mcp_servers: BTreeSet<Address>,
+    pub(crate) mcp_servers: McpServers,
     pub provider_source: Arc<crate::provider::ProviderSource>,
     pub roles: crate::provider::roles::Roles,
     pub saved_model: Mutex<SavedModel>,
@@ -82,6 +88,7 @@ impl LaunchConfig {
             run_dir: run_dir.clone(),
             returns: false,
             folder_host: None,
+            propose: None,
             sandbox: None,
             agent_idle: IdleLimit::After(crate::agent::fleet::AGENT_IDLE),
             tools: Toolset::default(),
@@ -95,7 +102,7 @@ impl LaunchConfig {
                     "a test run calls no MCP server".into(),
                 ))
             }),
-            mcp_servers: BTreeSet::new(),
+            mcp_servers: Arc::new(std::collections::BTreeSet::new),
             provider_source: Arc::new(crate::provider::ProviderSource::scripted([])),
             roles: crate::provider::roles::Roles::default(),
             saved_model: Mutex::new(SavedModel {

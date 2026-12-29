@@ -24,7 +24,9 @@ use crate::agent_directory::{LiveUpdate, TextUpdate};
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
-use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
+use crate::record::{
+    AgentId, Commit, Cursor, FolderChange, Ledger, Proposal, Resumed, Token, Verb,
+};
 use messages::{
     Greeting, LOG_LINE, Past, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
 };
@@ -491,6 +493,21 @@ impl Window {
     /// [`Control::Briefed`](crate::record::Control::Briefed) says what came of it.
     pub fn folder(&mut self, agent: AgentId, change: FolderChange) {
         self.send(agent, SentAction::Folder(change));
+    }
+
+    /// The change of a config file that `agent` asks for, and the line that made it; none once this
+    /// window has answered it.
+    #[must_use]
+    pub fn proposal(&self, agent: AgentId) -> Option<(u64, &Proposal)> {
+        let answered = |at| {
+            (self.actions.unborne(agent))
+                .any(|sent| matches!(sent, SentAction::Answer { line, .. } if *line == at))
+        };
+        (self.log.proposal(agent)).filter(|(line, _)| self.lives(agent) && !answered(*line))
+    }
+
+    pub fn answer(&mut self, agent: AgentId, line: u64, yes: bool) {
+        self.send(agent, SentAction::Answer { line, yes });
     }
 
     /// Whether `commit` takes up what this window asked.

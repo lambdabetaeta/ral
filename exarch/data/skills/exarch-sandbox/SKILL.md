@@ -8,9 +8,11 @@ description: How to write a personal exarch sandbox rule (in `config.ral` or an 
 Your authority is a grant the user chose: the default (`reasonable`) with what the
 two `config.ral` files allow and deny, met with any `--base`, optionally widened by
 `--extend FILE` and narrowed by `--restrict` files. Widening it is the user's
-decision, never yours. Explain the denial, propose the smallest rule that fixes
-it, say where it goes, and let the user add it. Never route around a denial
-meanwhile.
+decision, never yours. Explain the denial, and propose the smallest rule that fixes
+it: with `exarch-config`, which asks the user and, at a yes, holds from your next
+command; where that is refused (a helper, no window, shells at a place or in a
+machine), say where the rule goes, and let the user add it. Never route around a
+denial meanwhile.
 
 ## What is in force
 
@@ -140,10 +142,12 @@ do not reach for `dangerous` to fix one denial.
 
 - **A rule for every project** goes under `allow` or `deny` in
   `$XDG_CONFIG_HOME/exarch/config.ral`, else `~/.config/exarch/config.ral`
-  (`~` is `%USERPROFILE%` on Windows). You cannot write that folder.
-- **A rule for this project** goes in `.exarch/config.ral`. You may write it if
-  the user asks you to; it holds only once they say yes to it at their next
-  start in a terminal, so tell them that, and that nothing has changed yet.
+  (`~` is `%USERPROFILE%` on Windows). You cannot write that folder:
+  ``exarch-config [file: `global, …]`` proposes it.
+- **A rule for this project** goes in `.exarch/config.ral`, by
+  ``exarch-config [file: `project, …]``. If you write the file yourself, it holds
+  only once the user says yes to it at their next start in a terminal: tell them
+  that, and that nothing has changed yet.
 - **A rule for one launch** goes in a file such as `personal.exarch.ral` in the
   config directory, named as `exarch --extend FILE`. Not in a project tree:
   exarch hides an `--extend` file from the agent it is used for, and what it

@@ -47,7 +47,7 @@ pub fn for_invocation(
     sandbox: &Sandbox,
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
-    let resolver = resolver(&sandbox.cwd, scratch)?;
+    let resolver = resolver(&sandbox.cwd, scratch, &sandbox.config)?;
     compose(
         &resolver,
         sandbox,
@@ -113,11 +113,22 @@ pub(crate) fn offline(ceiling: &Ceiling) -> bool {
 }
 
 /// What a session's grants resolve against. An agent of an earlier launch may have written `cwd`,
-/// where this one only reads it.
-fn resolver(cwd: &CwdPath, scratch: &str) -> Result<GrantResolver, Error> {
-    GrantResolver::at(EnvVars::new(), cwd.clone())
+/// and where the `config` files let one write before, where this one only reads it.
+fn resolver(
+    cwd: &CwdPath,
+    scratch: &str,
+    config: &[CapabilityFile],
+) -> Result<GrantResolver, Error> {
+    let mut resolver = GrantResolver::at(EnvVars::new(), cwd.clone())
         .with_scratch(Some(scratch))
-        .with_cwd_rewritable()
+        .with_cwd_rewritable()?;
+    for place in config.iter().flat_map(|read| &read.before) {
+        // What cannot be walked now leads no grant either, and must not end each start.
+        if let Ok(more) = resolver.clone().with_folder_rewritable(place) {
+            resolver = more;
+        }
+    }
+    Ok(resolver)
 }
 
 /// [`for_invocation`] against `resolver`, carving out `credentials`.
@@ -196,7 +207,7 @@ pub(crate) fn house(
     if restrict_files.is_empty() {
         return Ok(stack);
     }
-    let resolver = resolver(cwd, scratch)?;
+    let resolver = resolver(cwd, scratch, &[])?;
     let files = CapabilityFile::all(restrict_files, "--restrict", cwd)?;
     push_restricts(&mut stack, &files, &resolver)?;
     Ok(secure_host_stack(stack, &hidden(&files), &resolver)?)
@@ -308,7 +319,7 @@ pub fn for_workspace(
     if profile == Profile::Dangerous {
         return Ok((GrantStack::root(), cwd));
     }
-    let mut resolver = resolver(&cwd, scratch.spelling())?;
+    let mut resolver = resolver(&cwd, scratch.spelling(), config)?;
     // As with the `cwd`.
     for (folder, _) in folders {
         resolver = resolver.with_folder_rewritable(folder)?;
@@ -966,6 +977,7 @@ mod tests {
             path,
             uses: vec![],
             grant,
+            before: Vec::new(),
         }
     }
 

@@ -111,6 +111,7 @@ fn events_wake_one_agent_that_reaches_nobody_else() {
         "exarch-schedules `list",
         "exarch-pins `list",
         "exarch-context `list",
+        "exarch-config [file: `project, text: '', rationale: 'why']",
         "exarch-agents `reply 'seen'",
     ];
     let calls = calls.iter().enumerate();
@@ -133,7 +134,7 @@ fn events_wake_one_agent_that_reaches_nobody_else() {
     let refused = |result: &String| result.contains("events woke you");
     assert_eq!(
         results.iter().map(refused).collect::<Vec<_>>(),
-        [true, true, true, true, false, false]
+        [true, true, true, true, false, true, false]
     );
     let told = asked(&woken);
     assert!(

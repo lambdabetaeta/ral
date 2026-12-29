@@ -542,6 +542,11 @@ impl GrantStack {
         self.0.iter().map(Vec::as_slice)
     }
 
+    /// Whether its oldest depths are those of `other`.
+    pub(crate) fn starts_with(&self, other: &Self) -> bool {
+        (self.0.iter().flatten().take(other.len())).eq(other.0.iter().flatten())
+    }
+
     /// The peers from `offset` on, chain by chain, less those that are all the
     /// ambient [`Layer::root`].
     #[must_use]

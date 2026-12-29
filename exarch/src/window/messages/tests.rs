@@ -41,7 +41,7 @@ kinds! {
     }
     control: LocalControl {
         JobOpened, JobSettled, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,
-        Pinned, Briefed, WindowNarrowed, EngineMade, Sandboxed, Asked,
+        Pinned, Proposed, Briefed, WindowNarrowed, EngineMade, Sandboxed, Asked,
     }
     transcript: LocalTranscript {
         System, UserPrompt, Steering, Notice, Briefed, AssistantMessage, ToolDispatched, ToolResult,
@@ -57,7 +57,7 @@ kinds! {
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: AccountQuestion { Models, Upstreams, Limits }
-    asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
+    asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop, Answer }
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
@@ -136,6 +136,7 @@ fn to_run() -> Vec<ToRun> {
         SentAction::Recall,
         SentAction::Stop(Some(JobId::from(2))),
         SentAction::Stop(None),
+        SentAction::Answer { line: 4, yes: true },
     ];
     let reads = [ContextRead::Context, ContextRead::Resources].map(SentAction::ContextRead);
     let rewrites = [ContextRewrite::Clear, ContextRewrite::Close].map(SentAction::ContextRewrite);

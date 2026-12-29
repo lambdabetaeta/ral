@@ -28,6 +28,10 @@ pub(super) fn windowed(
     let folder = super::works_in(&launch, &cwd);
     let resume = launch.resume.take();
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
+    let reread = || {
+        let now = product::EXARCH_PRODUCT.accounts(Some(&folder), None);
+        account_store.restate(now.and_then(|now| now.stated()));
+    };
     let stores = ProviderStores::new(account_store.prepare()?, app::EXARCH);
     let opened = prepare_provider(
         app::EXARCH,
@@ -78,7 +82,7 @@ pub(super) fn windowed(
             &here,
             Some(&launcher),
             window,
-            (&account_store, provider_source),
+            (&account_store, &reread, provider_source),
             vi,
             tui::enter,
             begin,
@@ -133,9 +137,22 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
         window.heal(machine.redial(&run, Arc::new(|| {})));
         Vec::new()
     };
-    let accounts = (&account_store, provider_source);
+    let reread = || {
+        if let Machine::Here(app) = &machine {
+            let now = product.account_store_of(app.project_of_run(&run));
+            account_store.restate(now.stated());
+        }
+    };
+    let accounts = (&account_store, &reread as _, provider_source);
     watch(&machine, None, window, accounts, vi, screen, begin).map(drop)
 }
+
+/// What [`tui::CommandCtx`] says of the accounts.
+type Accounts<'a> = (
+    &'a AccountStore,
+    &'a dyn Fn(),
+    Result<&'a ProviderSource, &'a str>,
+);
 
 /// Show `window` until he leaves it or the exarchate is over, and say what becomes of that; for
 /// the rest as [`tui::run`].
@@ -143,7 +160,7 @@ fn watch(
     machine: &window::attach::Machine,
     launcher: Option<&Launcher>,
     window: window::Window,
-    (account_store, provider_source): (&AccountStore, Result<&ProviderSource, &str>),
+    (account_store, reread, provider_source): Accounts<'_>,
     vi: bool,
     screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
     begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
@@ -160,6 +177,7 @@ fn watch(
     let ctx = tui::CommandCtx {
         provider_source,
         account_store,
+        reread,
         cwd: &cwd,
         dial: &dial,
         launcher,

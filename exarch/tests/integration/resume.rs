@@ -544,3 +544,45 @@ fn a_chat_is_resumed_as_a_chat_by_its_flag_and_from_the_menu_of_another() {
     quit(window);
     assert_eq!(here.home.folders().len(), 1);
 }
+
+#[test]
+fn what_an_agent_asks_for_and_he_allows_holds_from_its_next_command() {
+    let here = ScriptedHome::new();
+    let work = here.home.path().join("work");
+    let mut exarch = here.exarch(&FAKE);
+    let window = Pane::open(exarch.env("EXARCH_GIVEN", "marmalade"));
+    window.shows("agents");
+    let named = "\"!{env}[EXARCH_GIVEN]\"";
+    here.plants(&window, named);
+    assert!(!work.join("marmalade").exists());
+
+    let text = "return [allow: [env: [EXARCH_GIVEN]]]";
+    let ask = "exarch-config [file: `project, rationale: 'to name it', text:";
+    here.plants(&window, &format!("asked; {ask} '{text}']"));
+    window.shows("scripted wants to change");
+    window.press("\u{f}");
+    window.shows("What this does:");
+    window.press("\u{1b}[F");
+    window.shows("y yes");
+    window.press("y");
+    let file = work.join(".exarch/config.ral");
+    soon("the file", || {
+        std::fs::read_to_string(&file)
+            .is_ok_and(|has| has == text)
+            .then_some(())
+    });
+    // The answer wakes the agent, and the last that it reads is its new grant.
+    let woken = || {
+        (here
+            .model
+            .heard()
+            .contains("The person changed a config file"))
+        .then_some(())
+    };
+    soon("word of it", woken);
+    here.plants(&window, named);
+    soon("the variable", || {
+        work.join("marmalade").exists().then_some(())
+    });
+    quit(window);
+}

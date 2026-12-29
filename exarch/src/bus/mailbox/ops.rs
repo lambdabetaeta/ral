@@ -4,7 +4,6 @@ use super::super::emitter::rows_of;
 use super::super::run::Guard;
 use super::super::{Heard, ScheduleId, surface_notice};
 use super::{AgentAddress, AgentMailbox, Command, PostDetail};
-use crate::card::Card;
 use crate::record::{
     AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
     PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
@@ -293,12 +292,8 @@ impl AgentMailbox {
 
     /// Certify that the agent's shell is now `engine`.
     pub(crate) fn engine_made(&self, engine: RemoteEngine) -> Result<(), Unavailable> {
-        let mut guard = self.run().lock()?;
-        let _ = guard.live_agent(self.id())?;
-        let made = line(LocalControl::EngineMade(engine), Vec::new());
-        let commit = guard.local(self.id(), made, None, None)?;
-        drop(guard);
-        self.run().certify(commit.number())
+        let made = self.control(LocalControl::EngineMade(engine), Vec::new())?;
+        self.run().certify(made)
     }
 
     /// Record the provider's smaller window for `model`, where it is smaller.
@@ -365,22 +360,17 @@ impl AgentMailbox {
         Ok(true)
     }
 
-    /// Set the slot `key` to `card`, or empty it.
-    pub(crate) fn pin(
+    /// Write `control` and `tail` as one line: its number.
+    pub(crate) fn control(
         &self,
-        key: &str,
-        card: Option<Card>,
+        control: LocalControl,
         tail: Vec<SideRow>,
-    ) -> Result<(), Unavailable> {
+    ) -> Result<u64, Unavailable> {
         let mut guard = self.run().lock()?;
         let _ = guard.live_agent(self.id())?;
-        let pinned = LocalControl::Pinned {
-            key: key.to_string(),
-            card,
-        };
-        let _ = guard.local(self.id(), line(pinned, tail), None, None)?;
+        let commit = guard.local(self.id(), line(control, tail), None, None)?;
         drop(guard);
-        Ok(())
+        Ok(commit.number())
     }
 
     /// Fire `booking` of `label` at `now`, to recur at `next`; `false` if it is no longer the

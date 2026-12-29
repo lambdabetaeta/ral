@@ -132,7 +132,15 @@ changes nothing but the next question. In `exarch-gui` and with `--folder`, the
 hold wherever the shells start. A machine that could not hold a denial of these
 files does not start ([profiles](PROFILES.md#a-base-beside-the-default)).
 
-Your own file is not asked about, and agents cannot write its folder, except under
+**An agent may ask for a change,** of the project's file or of yours. A line above the
+prompt says so, and Ctrl-O opens the question: the lines that change, what that does in
+exarch's words, and the agent's reason. `y` writes the file, and it holds from the next
+command of every agent in that exarchate; other exarchates have it from their next start
+or resume. `n` tells the agent; `d` leaves the question standing while you talk about
+it. Only an agent that answers to you can ask, with its shells on this computer and a
+window to show it in.
+
+Your own file is not asked about at a start, and agents cannot write its folder, except under
 `dangerous`. Each file is run with no authority, and what it prints is thrown away.
 A key never goes in either.
 

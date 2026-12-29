@@ -9,8 +9,10 @@ use super::gesture::{Effect, GestureState, Toast};
 use super::login::{self, LoginOverlay};
 use super::matrix::{self, Matrix, Nav};
 use super::model_picker;
+use super::paste_burst::text_char;
 use super::picker::Picker;
 use super::prompt::{PromptDrag, PromptState};
+use super::proposal::{self, ProposalOverlay};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::{ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
@@ -43,8 +45,10 @@ const SCROLL_STEP: isize = 3;
 pub(crate) struct CommandCtx<'a> {
     /// This computer's accounts, to be changed, or why the window changes none.
     pub(crate) provider_source: Result<&'a ProviderSource, &'a str>,
-    /// Over the config files as they were read when this window was made.
+    /// Over the config files as `reread` last had them, first when this window was made.
     pub(crate) account_store: &'a AccountStore,
+    /// Has `account_store` be over the config files as they are now.
+    pub(crate) reread: &'a dyn Fn(),
     /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
@@ -92,7 +96,8 @@ pub(super) enum Input {
     Paste(String),
 }
 
-/// Ctrl-C, Ctrl-D, Esc → `Cancel`; Ctrl-S → `Save`; anything else its code.
+/// Ctrl-C, Ctrl-D, Esc → `Cancel`; Ctrl-S → `Save`; any other chorded character
+/// nothing; anything else its code.
 pub(super) fn input_of(k: &KeyEvent) -> Input {
     if ctrl_key(k, 'c') || ctrl_key(k, 'd') || k.code == KeyCode::Esc {
         return Input::Cancel;
@@ -100,7 +105,10 @@ pub(super) fn input_of(k: &KeyEvent) -> Input {
     if ctrl_key(k, 's') {
         return Input::Save;
     }
-    Input::Key(k.code)
+    match k.code {
+        KeyCode::Char(_) if text_char(*k).is_none() => Input::Key(KeyCode::Null),
+        code => Input::Key(code),
+    }
 }
 
 /// Whether `k` is `c` pressed with the Control modifier.
@@ -172,6 +180,7 @@ pub(super) enum Overlay {
     Rewind(RewindOverlay),
     Providers(ProvidersOverlay),
     Runs(RunsOverlay),
+    Proposal(ProposalOverlay),
 }
 
 /// Who a left press hands the gesture to, until release.
@@ -396,6 +405,7 @@ impl App {
                     true
                 }
             },
+            Overlay::Proposal(p) => proposal::input(p, input, self),
         };
         if keep {
             self.overlay = Some(overlay);
@@ -673,6 +683,10 @@ impl App {
         }
         if self.may_only_leave() && ctrl_key(&k, 'd') {
             return Some(Handoff::Detach);
+        }
+        if ctrl_key(&k, 'o') && !self.matrix_navigating() {
+            proposal::open(self);
+            return None;
         }
         if copy_key(&k) && self.copy_prompt_selection() {
             return None;

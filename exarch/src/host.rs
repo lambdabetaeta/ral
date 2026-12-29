@@ -148,7 +148,6 @@ impl Host {
             .project = Ok(project);
     }
 
-    #[cfg(test)]
     pub(crate) fn fleet(&self) -> &Arc<Fleet> {
         &self.fleet
     }

@@ -26,7 +26,7 @@ use ral_core::path::{Visibility, XdgKind, shown};
 use ral_core::sync::LockExt;
 use std::collections::BTreeSet;
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Why any of the stores did not say what it holds.
@@ -47,8 +47,9 @@ const KEPT: &str = "kept.json";
 pub struct AccountStore {
     app: App,
     pub(crate) keychain: Keychain,
-    /// The config files as they were read when this process, or launch, began.
-    stated: Result<Vec<Stated>, String>,
+    /// The config files as they were read when this process, or launch, began, or as
+    /// [`Self::restate`] has them since: in an exarchate at a yes, in a window at `/providers`.
+    stated: Arc<Mutex<Result<Vec<Stated>, String>>>,
 }
 
 /// The stores while [`AccountStore::change`] has them written.
@@ -75,7 +76,7 @@ impl AccountStore {
         Self {
             app,
             keychain: Keychain::for_app(app),
-            stated,
+            stated: Arc::new(Mutex::new(stated)),
         }
     }
 
@@ -83,8 +84,13 @@ impl AccountStore {
     ///
     /// # Errors
     /// One could not be read.
-    pub(crate) fn stated(&self) -> Result<&[Stated], String> {
-        self.stated.as_deref().map_err(Clone::clone)
+    pub(crate) fn stated(&self) -> Result<Vec<Stated>, String> {
+        self.stated.lock_ignore_poison().clone()
+    }
+
+    /// Have this store, and each copy of it, be over `stated`.
+    pub(crate) fn restate(&self, stated: Result<Vec<Stated>, String>) {
+        *self.stated.lock_ignore_poison() = stated;
     }
 
     /// The place `name`, as [`Settings::place`].
@@ -92,7 +98,7 @@ impl AccountStore {
     /// # Errors
     /// As that, and [`Self::settings`].
     pub(crate) fn place(&self, name: &str) -> Result<Place, String> {
-        self.settings()?.place(name, self.stated()?)
+        self.settings()?.place(name, &self.stated()?)
     }
 
     fn kept(&self) -> Result<Kept, String> {

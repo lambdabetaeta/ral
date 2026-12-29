@@ -10,7 +10,7 @@ use crate::path::CwdPath;
 use crate::process::{CancelCause, RootCause, Scope, ScopeNode, SessionScope};
 use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, Report,
+    Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, RecordedGrants, Report,
 };
 use crate::shell::grant::ProfileResolver;
 use crate::shell::run::RunRequest;
@@ -73,6 +73,20 @@ fn resolve_definition<'a>(
         .ok_or_else(|| Error::new(ProtocolFailure::UnknownDefinition(tag.to_owned())))
 }
 
+impl Shell {
+    /// Push the session's `ceiling`, and above it what narrowed the session before.
+    fn lay(&mut self, mut ceiling: GrantStack, recorded: &RecordedGrants) -> Result<(), Error> {
+        // Filesystem holds do not cross the protocol.
+        ceiling.rehold();
+        self.push_session_stack(ceiling);
+        self.session.ceiling_len = self.dynamic_env.grants.len();
+        if !recorded.is_empty() {
+            self.narrow_again(recorded.open()?)?;
+        }
+        Ok(())
+    }
+}
+
 impl Engine {
     /// Attach under `house`, the ceiling of the engine's own machine: it holds whatever
     /// the attach asks for.
@@ -128,15 +142,33 @@ impl Engine {
         shell.dynamic_env.overlay_env(&session.env);
         let host_ceiling = (definition.boot)(&session, &mut shell)?;
         shell.push_session_stack(GrantStack::of_chain(vec![host_ceiling]));
-        // Filesystem holds do not cross the protocol.
-        let mut ceiling = session.ceiling;
-        ceiling.rehold();
-        shell.push_session_stack(ceiling);
-        shell.session.ceiling_len = shell.dynamic_env.grants.len();
-        if !session.recorded.is_empty() {
-            shell.narrow_again(session.recorded.open()?)?;
-        }
+        shell.lay(session.ceiling, &session.recorded)?;
         Ok(Self::new(shell))
+    }
+
+    /// Have the shell of a session without a host's ceiling lie on `ceiling`, and under `recorded`
+    /// above it, as a fresh one would. Whether it lay on another.
+    ///
+    /// # Errors
+    /// Malformed `recorded`; the shell stays as it was.
+    pub(crate) fn lay(
+        &mut self,
+        ceiling: &GrantStack,
+        recorded: &RecordedGrants,
+    ) -> Result<bool, Error> {
+        let mut laid = GrantStack::root();
+        laid.push_stack(ceiling.clone());
+        let (shell, len) = (&mut self.shell, laid.len());
+        if len == shell.session.ceiling_len && shell.dynamic_env.grants.starts_with(&laid) {
+            return Ok(false);
+        }
+        let had = std::mem::replace(&mut shell.dynamic_env.grants, GrantStack::root());
+        let depth = shell.session.ceiling_len;
+        shell.lay(ceiling.clone(), recorded).inspect_err(|_| {
+            shell.dynamic_env.grants = had;
+            shell.session.ceiling_len = depth;
+        })?;
+        Ok(true)
     }
 
     fn new(shell: Shell) -> Self {
@@ -381,6 +413,49 @@ mod tests {
             .unwrap()
             .shell;
         assert_eq!(child.recorded_grants().layers().next(), Some(&narrowing));
+    }
+
+    #[test]
+    fn a_shell_laid_on_another_ceiling_is_as_one_booted_fresh_on_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let denies = |name: &str| {
+            stack([layer(Grant {
+                deny: Side {
+                    read: crate::authority::grant::value::listed([crate::test_helper::absolute(
+                        tmp.path().join(name),
+                    )]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            })])
+        };
+        let (a, b) = (denies("a"), denies("b"));
+        let boot = |ceiling: &GrantStack, recorded: &RecordedGrants| {
+            let attach = fresh(|session| {
+                session.ceiling = ceiling.clone();
+                session.recorded = recorded.clone();
+            });
+            Engine::boot(&BARE, &GrantStack::default(), attach).unwrap()
+        };
+        let grants = |engine: &Engine| {
+            let shell = &engine.shell;
+            (shell.dynamic_env.grants.clone(), shell.recorded_grants())
+        };
+        for recorded in [
+            RecordedGrants::default(),
+            RecordedGrants::seal(denies("narrowed")),
+        ] {
+            let mut laid = boot(&a, &recorded);
+            assert!(!laid.lay(&a, &recorded).unwrap());
+            for ceiling in [&b, &a] {
+                assert!(laid.lay(ceiling, &recorded).unwrap());
+                assert_eq!(grants(&laid), grants(&boot(ceiling, &recorded)));
+            }
+        }
+        let mut laid = boot(&a, &RecordedGrants::default());
+        let had = grants(&laid);
+        assert!(laid.lay(&b, &RecordedGrants(FOValue::Unit)).is_err());
+        assert_eq!(grants(&laid), had);
     }
 
     /// An image says what its front-end wrote, so it is no evidence of the machine's own ceiling.

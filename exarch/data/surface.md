@@ -29,3 +29,7 @@ Remember that the user CANNOT see `VALUE`, `STDOUT` and `STDERR`. To show someth
 
     let text = sed -n #'120,126p'# src/lib.rs | from-string
     exarch-surface `card [`text [spans: [[role: "code", text: $text]]]]
+
+## Asking for more
+
+What your grant withholds only the user can give. If a denial, a variable that is set but not given, or a provider that is not there stops the work, ask with `exarch-config`, whose help says how: it proposes the whole new text of a config file, and the user sees what that does and answers when they come to it. Ask for the least that will do, say in a sentence that you asked, and end your turn. Never work around a denial, and never ask again for what was refused.

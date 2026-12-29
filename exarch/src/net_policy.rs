@@ -48,6 +48,7 @@ pub fn load() -> Result<NetPolicy, String> {
     });
     decode(
         &crate::config::evaluate_trusted(
+            crate::config::Run::Starting,
             &source,
             &origin,
             LABEL,
@@ -119,6 +120,7 @@ mod tests {
         let origin = SourceOrigin::named("<test:net-policy>");
         decode(
             &crate::config::evaluate_trusted(
+                crate::config::Run::Starting,
                 source,
                 &origin,
                 LABEL,

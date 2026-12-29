@@ -268,6 +268,8 @@ pub enum Control {
         key: String,
         card: Option<Card>,
     },
+    /// The change of a config file that the agent asks for now, or none any more.
+    Proposed(Option<Box<Proposal>>),
     /// A replacement folder brief for the agent.
     Briefed(Brief),
     /// `model` is the model in force.
@@ -564,6 +566,7 @@ pub enum EnquiryAction {
     Gist,
     Look,
     McpCall,
+    Config,
 }
 
 impl EnquiryAction {
@@ -584,6 +587,7 @@ impl EnquiryAction {
             Self::Gist => "gist",
             Self::Look => "look",
             Self::McpCall => "mcp-call",
+            Self::Config => "config",
         }
     }
 }
@@ -847,6 +851,41 @@ pub struct Brief {
     pub profile: Option<Profile>,
 }
 
+/// One of the two config files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum, ral_core::ty::Typed)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigFile {
+    Project,
+    Global,
+}
+
+/// A change of a config file that an agent asks for, as every window shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    /// The model that asks.
+    pub model: String,
+    pub of: ConfigFile,
+    /// Where that file is.
+    pub file: String,
+    /// The text that it had, and the one that a yes writes.
+    pub was: String,
+    pub text: String,
+    /// What that does, in exarch's words.
+    pub does: Vec<String>,
+    /// Why, in the agent's.
+    pub rationale: String,
+}
+
+impl fmt::Display for ConfigFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Project => "this project's config.ral",
+            Self::Global => "your global config.ral",
+        })
+    }
+}
+
 /// The control rows one agent writes alone; see [`Control`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -860,6 +899,7 @@ pub enum LocalControl {
     Unscheduled { label: String },
     ModelChanged { selected: ModelSelection },
     Pinned { key: String, card: Option<Card> },
+    Proposed(Option<Box<Proposal>>),
     Briefed(Brief),
     WindowNarrowed { model: String, context_window: u64 },
     EngineMade(RemoteEngine),
@@ -977,6 +1017,7 @@ impl From<LocalControl> for Control {
             LocalControl::Unscheduled { label } => Self::Unscheduled { label },
             LocalControl::ModelChanged { selected } => Self::ModelChanged { selected },
             LocalControl::Pinned { key, card } => Self::Pinned { key, card },
+            LocalControl::Proposed(proposal) => Self::Proposed(proposal),
             LocalControl::Briefed(brief) => Self::Briefed(brief),
             LocalControl::WindowNarrowed {
                 model,

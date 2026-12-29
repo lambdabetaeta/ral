@@ -13,7 +13,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 22;
+pub(crate) const SHAPE: u32 = 23;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -87,6 +87,11 @@ pub(crate) enum SentAction {
     Folder(FolderChange),
     Recall,
     Stop(Option<JobId>),
+    /// To the change of a config file that the agent asked for in `line`.
+    Answer {
+        line: u64,
+        yes: bool,
+    },
 }
 
 impl fmt::Display for SentAction {
@@ -99,6 +104,8 @@ impl fmt::Display for SentAction {
             Self::Folder(change) => change.fmt(f),
             Self::Recall => f.write_str("taking queued prompts back"),
             Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
+            Self::Answer { yes: true, .. } => f.write_str("your yes to a change of the config"),
+            Self::Answer { yes: false, .. } => f.write_str("your no to a change of the config"),
         }
     }
 }

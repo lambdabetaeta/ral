@@ -1,8 +1,8 @@
 //! Harness builtin type schemes and request/answer validation.
 
 use crate::enquiry::{
-    AgentsRequest, ContextRequest, Family, GrepScope, Launch, McpCall, PinsRequest, Request,
-    SchedulesRequest, Start, Word,
+    AgentsRequest, ConfigRequest, ContextRequest, Family, GrepScope, Launch, McpCall, PinsRequest,
+    Request, SchedulesRequest, Start, Word,
 };
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::mcp::{self, Address};
@@ -28,6 +28,19 @@ use ral_core::{Shell, Value};
 use std::borrow::Cow;
 
 const AGENTS: &str = "exarch-agents";
+
+const CONFIG_DOC: &str = "\
+exarch-config [file: `project | `global, text: <Str>, rationale: <Str>]  \
+— ask the person to change a config.ral: this project's, or their own for every project.
+
+`text` is the whole new file, so read the old one first (.exarch/config.ral here, \
+~/.config/exarch/config.ral) and keep what is in it. The person is shown the lines that change, \
+what exarch says that they do, and your rationale: one or two sentences on what you lack and what \
+for. The global file holds no command, no `~` and no `xdg:`.
+
+It returns at once. Say in a sentence what you asked for, and end your turn: the answer comes as a \
+message, and a yes holds from your next command. One question waits at a time; another takes its \
+place. Ask for the least that will do, and never again for what was refused.";
 
 /// The model's argument as first-order data, the only kind that crosses.
 pub(super) fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
@@ -309,6 +322,11 @@ fn scheme_schedules(binders: &mut Binders) -> Ty {
     ))
 }
 
+/// `exarch-config :: ∀ρ^d. [file: Variant ρ, text: Str, rationale: Str] → F Unit`
+fn scheme_config(_: &mut Binders) -> Ty {
+    thunk(fun(ConfigRequest::ty(), pure(Ty::unit())))
+}
+
 /// `exarch-pins :: ∀α:nonunit ρ1^d ρ2^d. <set [key: Str, body: <| ρ1>] | clear Str | read Str | list | ρ2> → F α`
 fn scheme_pins(binders: &mut Binders) -> Ty {
     let card_row = argument_row(binders);
@@ -358,7 +376,7 @@ fn scheme_context(binders: &mut Binders) -> Ty {
 
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
-static HARNESS_BUILTINS_ARR: [BuiltinEntry; 6] = [
+static HARNESS_BUILTINS_ARR: [BuiltinEntry; 7] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-agents"),
         scheme_agents,
@@ -558,6 +576,12 @@ only the binding changes. After both completion notices, collect the replies:
         scheme_pins,
         "exarch-pins <tag>  — your session-owned register: named slots of pinned state that outlive an exchange and a restart, and are emptied by /clear. Foreground only: inside spawn { … } every tag errors. `set, `clear and `list return the occupied keys, as [String].\n\nexarch-pins `set [key: <Str>, body: <card>]  — overwrite slot `key` with `body`, a `card [...] or one bare mark, e.g. `text [...].\nexarch-pins `clear <key>  — empty a slot; a no-op when it is already empty.\nexarch-pins `read <key>  — `some the card in slot `key`, or `none when it is empty.\nexarch-pins `list  — change nothing.",
         boundary_family::<PinsRequest>,
+    ),
+    BuiltinEntry::new(
+        Cow::Borrowed("exarch-config"),
+        scheme_config,
+        CONFIG_DOC,
+        BuiltinBody::Static(builtin_family::<ConfigRequest>),
     ),
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-context"),

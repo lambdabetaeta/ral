@@ -2,8 +2,8 @@
 
 use crate::provider::Usage;
 use crate::record::{
-    AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId, Record, Sender,
-    Transcript, Verb, listed,
+    AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId, Proposal,
+    Record, Sender, Transcript, Verb, listed,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -118,6 +118,11 @@ impl WindowLog {
 
     pub(crate) fn pins(&self, agent: AgentId) -> Option<&Pins> {
         Some(self.ledger.control(agent)?.pins())
+    }
+
+    pub(crate) fn proposal(&self, agent: AgentId) -> Option<(u64, &Proposal)> {
+        let (line, asked) = self.ledger.control(agent)?.proposal()?;
+        Some((line, asked))
     }
 
     pub fn selected(&self, agent: AgentId) -> Option<&ModelSelection> {

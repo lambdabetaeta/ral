@@ -3,7 +3,9 @@
 use crate::card::{Card, encode_card, text_for_number, value_to_card};
 use crate::failure::{CardFailure, DecodeRefusal, check_name};
 use crate::mcp::{self, Address};
-use crate::record::{Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn};
+use crate::record::{
+    ConfigFile, Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn,
+};
 use crate::schedule::{CronSchedule, RequestedTrigger, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
 use ral_core::data::datum::{
@@ -27,6 +29,7 @@ pub(crate) enum Request {
     Look(Look),
     McpList(Address),
     McpCall(McpCall),
+    Config(ConfigRequest),
 }
 
 /// The argument codec for `exarch-<class>`.
@@ -49,7 +52,7 @@ impl Request {
             Self::Context(ContextRequest::Read(_)) => is::<Vec<TranscriptTurn>>,
             Self::Context(ContextRequest::Grep(_)) => is::<GrepHits>,
             Self::Context(ContextRequest::Gist(_)) => is::<String>,
-            Self::Look(_) => is::<()>,
+            Self::Look(_) | Self::Config(_) => is::<()>,
             Self::McpList(_) => is::<mcp::Listing>,
             Self::McpCall(_) => is::<mcp::Answer>,
         }
@@ -398,6 +401,24 @@ impl Datum for Card {
             return Err(refused(CardFailure::Empty));
         }
         Ok(card)
+    }
+}
+
+// ── `exarch-config` ──────────────────────────────────────────────────────
+
+/// The whole new text of a config file.
+#[derive(Datum, Typed)]
+pub(crate) struct ConfigRequest {
+    pub(crate) file: ConfigFile,
+    pub(crate) text: String,
+    pub(crate) rationale: String,
+}
+
+impl Family for ConfigRequest {
+    const CLASS: &'static str = "config";
+
+    fn request(self) -> Request {
+        Request::Config(self)
     }
 }
 

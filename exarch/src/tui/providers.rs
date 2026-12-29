@@ -679,10 +679,12 @@ fn note_if_running(app: &mut App, id: &str, text: &str) {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::config::{Config, Endpoint, Stated};
     use crate::provider::ProviderStores;
     use crate::provider::credential::CredentialStore;
     use crate::provider::keychain::Keychain;
     use crate::tui::app::tests::{app_for_host, ctx};
+    use crate::tui::commands::route_submit;
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
     #[test]
@@ -721,5 +723,51 @@ mod tests {
             press(&mut app, KeyCode::Esc);
             assert!(app.overlay.is_none());
         });
+    }
+
+    #[test]
+    fn a_provider_that_a_yes_added_is_there_when_the_overlay_opens() {
+        ral_core::isolated!(
+            a_provider_that_a_yes_added_is_there_when_the_overlay_opens,
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+                    // SAFETY: the isolated test has one thread.
+                    unsafe { std::env::set_var(base, dir.path()) };
+                }
+                let host = crate::agent::testkit::host(crate::agent::testkit::trunk(false));
+                let (mut app, _served) = app_for_host(&host);
+                let (jobs, inbox) = std::sync::mpsc::channel();
+                app.jobs = jobs;
+                let provider_source = ProviderSource::Live(ProviderStores::offline_for_test(
+                    CredentialStore::default(),
+                ));
+                let account_store = AccountStore::of(crate::app::EXARCH, Ok(Vec::new()));
+                let endpoint = Endpoint {
+                    endpoint: "https://work.example/v1/".into(),
+                    protocol: "responses".into(),
+                };
+                let mut says = Config::default();
+                says.settings.providers.insert("work".into(), endpoint);
+                let stated = Stated {
+                    path: "config.ral".into(),
+                    says,
+                    before: Vec::new(),
+                };
+                let ctx = CommandCtx {
+                    provider_source: Ok(&provider_source),
+                    account_store: &account_store,
+                    reread: &|| account_store.restate(Ok(vec![stated.clone()])),
+                    ..ctx()
+                };
+                let _ = route_submit("/providers".into(), &mut app, &ctx);
+                let opened = inbox.recv_timeout(crate::tui::app::tests::WAIT).unwrap();
+                opened(&mut app, &ctx);
+                let Some(Overlay::Providers(o)) = &app.overlay else {
+                    panic!("it opened")
+                };
+                assert!(o.entries.iter().any(|row| row.id == "work"));
+            }
+        );
     }
 }

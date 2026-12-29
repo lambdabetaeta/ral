@@ -24,7 +24,9 @@ use super::block::queued_prompt_rows;
 use super::gesture::{FrameGeom, Toast};
 use super::line;
 use super::matrix::strip;
+use super::overlay::HOT;
 use super::palette::{LIME_HOT, PROMPT_FRAME, READ_W, RED_HOT, SLATE};
+use super::proposal;
 use super::row::Row;
 use super::scrollback::{RowPos, Scrollback};
 use super::select::highlight_range;
@@ -213,6 +215,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         prompt_state,
         gesture,
         overlay,
+        window,
         ..
     } = &mut *app;
 
@@ -306,6 +309,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             Some(Overlay::Rewind(r)) => r.render(f, area),
             Some(Overlay::Providers(p)) => p.render(f, area),
             Some(Overlay::Runs(r)) => r.render(f, area),
+            Some(Overlay::Proposal(p)) => p.render(window, f, area),
             None => {}
         }
     });
@@ -358,23 +362,29 @@ fn matrix_height(app: &App, area: Rect, queued_h: usize, row_count: usize) -> u1
     }
 }
 
-/// Draw queued prompts and commands in input order, like committed prompts.
-/// Use at most a third of the frame.
-fn queued_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
+/// Draw queued prompts and commands in input order, like committed prompts,
+/// at most a third of the frame; then the line for a proposal that waits.
+pub(super) fn queued_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     let focused = app.tabs.focused();
     let queued = if app.window.lives(focused) {
         app.window.log().queued(focused)
     } else {
         Vec::new()
     };
-    if queued.is_empty() {
-        return Vec::new();
-    }
     let w = area.width.saturating_sub(LEFT_MARGIN).min(READ_W);
-    queued_prompt_rows(&queued, w, usize::from((area.height / 3).max(1)))
+    let mut lines: Vec<_> = queued_prompt_rows(&queued, w, usize::from((area.height / 3).max(1)))
         .into_iter()
         .map(Row::into_line)
-        .collect()
+        .collect();
+    if app.overlay.is_none()
+        && let Some((_, asked)) = app.window.proposal(focused)
+    {
+        lines.push(Line::styled(
+            format!("{} · Ctrl-O", proposal::asks(asked)),
+            HOT,
+        ));
+    }
+    lines
 }
 
 /// Set the terminal tab title: a spinner until the focused agent yields to the

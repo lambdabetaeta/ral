@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::fact::Probe;
 use crate::process::Scope;
 use crate::protocol::channel::WriteError;
-use crate::protocol::{Attach, DispatchId, Event, Fault, Origin, Report, Run};
+use crate::protocol::{Attach, DispatchId, Event, Fault, Origin, RecordedGrants, Report, Run};
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
@@ -76,6 +76,16 @@ impl IdentityTransport {
         let workers = &self.engine.lock_ignore_poison().shell.session.workers;
         workers.cancel_all();
         NonZeroUsize::new(workers.live_workers()).map_or(Ok(()), Err)
+    }
+
+    /// Have the shell lie on `ceiling`, and under `recorded` above it, as a fresh one would, whether
+    /// or not it was made so. Whether it lay on another.
+    ///
+    /// # Errors
+    /// Malformed `recorded`; the shell stays as it was.
+    pub fn lay(&self, ceiling: &GrantStack, recorded: &RecordedGrants) -> Result<bool, Error> {
+        forbid_reentry(self);
+        self.engine.lock_ignore_poison().lay(ceiling, recorded)
     }
 
     /// Read the engine's shell under the session lock.

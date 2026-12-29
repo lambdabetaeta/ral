@@ -19,6 +19,7 @@ use reply::{MOST_EVENTS, Offer, Page, Refused, read, said};
 use reqwest::Request;
 use reqwest::header::{ACCEPT, HeaderMap};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -33,6 +34,9 @@ static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 /// the person.
 pub(crate) type McpToken =
     Arc<dyn Fn(&Address) -> Result<Option<Secret>, McpFailure> + Send + Sync>;
+
+/// The servers that the agents are told of now.
+pub(crate) type McpServers = Arc<dyn Fn() -> BTreeSet<Address> + Send + Sync>;
 
 /// A server, what it is asked with, and the scope of the asking.
 pub(crate) struct Server<'a> {

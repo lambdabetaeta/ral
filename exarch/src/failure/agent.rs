@@ -36,6 +36,8 @@ pub(crate) enum AgentFailure {
     Woken,
     /// What is wrong with the grant of a `` `listen ``.
     Booking(String),
+    /// Why the person is not asked for a change of the config.
+    Unproposed(String),
     /// The work that asked for it was over first.
     NotStarted(CancelCause),
     ReplyPending(String),
@@ -203,6 +205,7 @@ impl AgentFailure {
             ),
             Self::NoReturnRecipient => "you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn".into(),
             Self::Booking(fault) => format!("`listen is refused: {fault}"),
+            Self::Unproposed(why) => format!("the person was not asked: {why}"),
             Self::AtRest => "until the next message only `exarch-context` is answered".into(),
             Self::Woken => "events woke you, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-agents `reply: keep what you found in your reply".into(),
             Self::NotStarted(cause) => {
@@ -283,6 +286,7 @@ impl AgentFailure {
             | Self::AtRest
             | Self::Woken
             | Self::NotStarted(_)
+            | Self::Unproposed(_)
             | Self::ReplyAbsent(_) => Vec::new(),
         }
     }

@@ -18,16 +18,19 @@ use ral_core::authority::policy::Layer;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::fact::{DecodeCause, DecodeFailure, Projection};
+use ral_core::io::terminal::TerminalState;
 use ral_core::own::UserFile;
 use ral_core::path::{CwdPath, RemotePath, XdgKind, shown};
+use ral_core::process::{RootCause, arm_callback};
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::syntax::{in_sentence, printable};
-use ral_core::{Value, View};
+use ral_core::{Runtime, Shell, Value, View};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub(crate) mod change;
 
@@ -78,16 +81,19 @@ pub struct Endpoint {
 pub struct Stated {
     pub path: PathBuf,
     pub says: Config,
+    /// As [`CapabilityFile::before`].
+    pub before: Vec<PathBuf>,
 }
 
 impl Stated {
-    /// Its grant, unless it gives none.
+    /// Its grant, unless it gives none and never did.
     pub(crate) fn granted(&self) -> Option<CapabilityFile> {
-        let grant = self.says.grant.clone();
-        (grant != Grant::default()).then(|| CapabilityFile {
+        let (grant, before) = (self.says.grant.clone(), self.before.clone());
+        (grant != Grant::default() || !before.is_empty()).then(|| CapabilityFile {
             path: self.path.clone(),
             uses: vec![],
             grant,
+            before,
         })
     }
 }
@@ -209,19 +215,38 @@ pub(crate) fn global(app: App, label: &str) -> Result<Option<Stated>, String> {
     };
     let path = file.path().to_owned();
     let origin = SourceOrigin::File(SourceFile::new(&path).map_err(|e| format!("{label} {e}"))?);
-    let says = read(&source, &origin, label, &here(label)?)?;
-    Ok(Some(Stated { path, says }))
+    let says = read(Run::Starting, &source, &origin, label, &here(label)?)?;
+    Ok(Some(Stated {
+        path,
+        says,
+        before: Vec::new(),
+    }))
 }
+
+/// How a text is run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// For as long as it takes: a limit needs a thread, and at a start there may be none before the
+    /// keys are out of the environment.
+    Starting,
+    /// An agent proposed it, so it is given [`PATIENCE`].
+    Proposed,
+    /// As that, without a single builtin, not even `env`.
+    Bare,
+}
+
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 /// What `source`, run in `cwd`, says. A key may be written anywhere in it by
 /// mistake, so a refusal quotes entry and field names, and no other text of it.
 pub(crate) fn read(
+    run: Run,
     source: &str,
     origin: &SourceOrigin,
     label: &str,
     cwd: &CwdPath,
 ) -> Result<Config, String> {
-    let value = evaluate_trusted(source, origin, label, cwd, |why| {
+    let value = evaluate_trusted(run, source, origin, label, cwd, |why| {
         format!("{}\n{UNQUOTED}", why.unquoted())
     })?;
     decode(&value, &format!("{label} {origin}"))
@@ -243,21 +268,28 @@ pub(crate) fn read_optional_file(file: &UserFile, label: &str) -> Result<Option<
 /// binding to leak. `words` says what went wrong. Shared with
 /// [`crate::net_policy::load`].
 pub(crate) fn evaluate_trusted(
+    run: Run,
     source: &str,
     origin: &SourceOrigin,
     label: &str,
     cwd: &CwdPath,
     words: impl FnOnce(&LoadError) -> String,
 ) -> Result<Value, String> {
-    let mut shell = ral_core::Builtins::default()
-        .shell(
-            ral_core::io::terminal::TerminalState::default(),
-            cwd.clone(),
-        )
+    let terminal = TerminalState::default();
+    let runtime = match run {
+        Run::Starting | Run::Proposed => ral_core::Builtins::default().runtime(terminal),
+        Run::Bare => Runtime::bare(terminal),
+    };
+    let mut shell = runtime
+        .map(|runtime| Shell::fresh(runtime.into(), cwd.clone(), true))
         .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
     // An agent may have written the text: nothing of it reaches the terminal.
     ral_core::shell::load::discard_output(&mut shell)
         .map_err(|e| format!("{label} cannot load: {e}"))?;
+    let over = shell.cancel_handle();
+    let late = over.clone();
+    let _armed = (run != Run::Starting)
+        .then(|| arm_callback(PATIENCE, move || late.cancel(RootCause::Terminated)));
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     shell
@@ -265,6 +297,7 @@ pub(crate) fn evaluate_trusted(
             ral_core::shell::load::evaluate_closed(&mooring, sh, source, origin, None)
         })
         .map_err(|e| match e {
+            _ if over.is_cancelled() => format!("{label} {origin}: it is not read in {PATIENCE:?}"),
             LoadError::Run(Break::Escape(Escape::Exit(code))) => format!(
                 "{label} {origin}: the config called exit {code}, but a config file is \
                  read for its declarations, not run to completion: is that really what it \
@@ -451,7 +484,7 @@ mod tests {
 
     fn read(source: &str) -> Result<Config, String> {
         let origin = SourceOrigin::named("<test:config>");
-        super::read(source, &origin, LABEL, &here(LABEL)?)
+        super::read(Run::Starting, source, &origin, LABEL, &here(LABEL)?)
     }
 
     fn drawn(rng: &mut fastrand::Rng) -> Settings {
@@ -473,6 +506,21 @@ mod tests {
             agent_idle: idle(rng),
             exarchate_idle: idle(rng),
         }
+    }
+
+    #[test]
+    fn a_text_that_recurses_without_end_is_refused_in_time() {
+        let origin = SourceOrigin::named("<test:config>");
+        let endless = "let f = { |x| f $x }\nf 1\nreturn [:]";
+        let why = super::read(
+            Run::Proposed,
+            endless,
+            &origin,
+            LABEL,
+            &here(LABEL).unwrap(),
+        );
+        let why = why.unwrap_err();
+        assert!(why.contains("is not read in"), "{why}");
     }
 
     #[test]

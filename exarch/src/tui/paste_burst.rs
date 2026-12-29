@@ -129,7 +129,7 @@ impl PasteBurst {
     }
 }
 
-fn text_char(key: KeyEvent) -> Option<char> {
+pub(super) fn text_char(key: KeyEvent) -> Option<char> {
     let KeyCode::Char(c) = key.code else {
         return None;
     };

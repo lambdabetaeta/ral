@@ -25,6 +25,7 @@ use crate::record::{
     Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender, Started, Survivors,
     Transcript, Transient, Voice,
 };
+use crate::record::{LocalControl, Proposal};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -294,8 +295,11 @@ pub(crate) fn seen(run: &Run, agent: AgentId) -> Option<(u64, Vitals)> {
 /// Pin a card under `key`.
 pub(crate) fn pin(agent: &Agent, key: &str) -> Card {
     let card = Card(vec![Mark::heading(key)]);
-    let pinned = agent.mailbox.pin(key, Some(card.clone()), Vec::new());
-    pinned.unwrap();
+    let pinned = LocalControl::Pinned {
+        key: key.to_string(),
+        card: Some(card.clone()),
+    };
+    agent.mailbox.control(pinned, Vec::new()).unwrap();
     card
 }
 
@@ -615,6 +619,21 @@ pub(crate) fn withdraw(root: &AgentAddress, survivors: Survivors) -> Result<Post
         survivors,
     };
     root.act(UserAction::Command(Command::Folder(change)))
+}
+
+/// Proposes what it is given.
+pub(crate) fn test_propose() -> crate::agent::Propose {
+    Arc::new(|of, text, rationale, model| {
+        Ok(Proposal {
+            model,
+            of,
+            file: "config.ral".into(),
+            was: String::new(),
+            text,
+            does: Vec::new(),
+            rationale,
+        })
+    })
 }
 
 /// The toolless, conversing `--chat` root.

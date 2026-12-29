@@ -16,6 +16,7 @@ mod folder_host;
 pub(crate) mod gauge;
 pub(crate) mod index;
 mod listen;
+mod living_grant;
 mod main_loop;
 pub mod nudge;
 pub(crate) mod nursery;
@@ -34,6 +35,7 @@ pub(crate) mod tools;
 pub use crate::failure::{LocationError, ReapRefusal};
 #[cfg(test)]
 pub(crate) use arrival::Prompt;
+pub(crate) use build::Propose;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
 pub use build::{LaunchConfig, LaunchEngine, SavedModel};

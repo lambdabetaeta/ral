@@ -99,8 +99,15 @@ impl Agent {
         }
     }
 
-    /// Add the host's brief to the turn, unless the request would carry it already.
+    /// Add the host's brief to the turn, or the grant that the person has given since, unless the
+    /// request would carry it already.
     fn brief(&mut self) -> Result<(), Fault> {
+        // Else the next command says why.
+        if self.take_grant().is_ok()
+            && let Some(row) = self.new_grant()
+        {
+            self.body.log.extend_turn(NonEmpty::one(row))?;
+        }
         let brief = self.address().inspect(|view| view.brief().cloned())?;
         let told = self.body.log.context().briefed();
         // A helper that was never told needs no word that nothing is shared.

@@ -118,6 +118,7 @@ impl Mail {
             | LocalControl::Unscheduled { .. }
             | LocalControl::ModelChanged { .. }
             | LocalControl::Pinned { .. }
+            | LocalControl::Proposed(_)
             | LocalControl::Briefed(_)
             | LocalControl::WindowNarrowed { .. }
             | LocalControl::EngineMade(_)

@@ -2,7 +2,7 @@
 
 use super::{
     AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
-    ModelSelection, PostId, RecordedFolder, ScheduleOrigin, Schedules, Verb,
+    ModelSelection, PostId, Proposal, RecordedFolder, ScheduleOrigin, Schedules, Verb,
 };
 use crate::card::Card;
 use std::collections::BTreeMap;
@@ -16,6 +16,8 @@ pub(crate) struct ControlState {
     pub(super) mail: Mail,
     pub(super) schedules: Schedules,
     pub(super) pins: Pins,
+    /// By the line that made it.
+    pub(super) proposal: Option<(u64, Arc<Proposal>)>,
     brief: Option<Arc<Brief>>,
     /// The places in it of folders asked back, by the asking.
     asked_back: BTreeMap<PostId, usize>,
@@ -28,6 +30,7 @@ impl ControlState {
             mail: Mail::new(),
             schedules: Schedules::new(),
             pins: Pins::new(),
+            proposal: None,
             brief: None,
             asked_back: BTreeMap::new(),
             model: Model::new(selected),
@@ -50,6 +53,9 @@ impl ControlState {
                 Some(card) => drop(self.pins.insert(key.clone(), Arc::new(card.clone()))),
                 None => drop(self.pins.remove(key)),
             }
+        }
+        if let LocalControl::Proposed(proposal) = control {
+            self.proposal = (proposal.as_deref().cloned()).map(|asked| (line, Arc::new(asked)));
         }
         self.mail.step_local(line, parent, control)?;
         if let LocalControl::Briefed(told) = control {
@@ -81,6 +87,11 @@ impl ControlState {
 
     pub(crate) fn pins(&self) -> &Pins {
         &self.pins
+    }
+
+    /// The change of a config file that waits for the person, and the line that made it.
+    pub(crate) fn proposal(&self) -> Option<(u64, &Arc<Proposal>)> {
+        (self.proposal.as_ref()).map(|(line, proposal)| (*line, proposal))
     }
 
     pub(crate) fn brief(&self) -> Option<&Arc<Brief>> {

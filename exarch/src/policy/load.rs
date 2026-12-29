@@ -47,6 +47,9 @@ pub struct CapabilityFile {
     /// The files that it `use`s.
     pub uses: Vec<PathBuf>,
     pub grant: Grant,
+    /// Where it let an agent write earlier, as far as that is known: a link there may be the
+    /// agent's.
+    pub before: Vec<PathBuf>,
 }
 
 impl CapabilityFile {
@@ -77,7 +80,12 @@ impl CapabilityFile {
             // The file itself is registered before what it uses.
             let uses = shell.sources().files().skip(1).map(Path::to_path_buf);
             let uses = uses.collect();
-            Ok(Self { path, uses, grant })
+            Ok(Self {
+                path,
+                uses,
+                grant,
+                before: Vec::new(),
+            })
         };
         files.iter().map(read).collect()
     }

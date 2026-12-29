@@ -92,6 +92,7 @@ fn sandbox() -> Sandbox {
         path: file.into(),
         uses: vec!["/used.ral".into()],
         grant,
+        before: Vec::new(),
     };
     let bed = Grant {
         allow: Side {
@@ -314,6 +315,15 @@ fn local_rows() -> Vec<LocalRow> {
                 key: "tasks".into(),
                 card: None,
             },
+            LocalControl::Proposed(Some(Box::new(crate::record::Proposal {
+                model: "m".into(),
+                of: crate::record::ConfigFile::Global,
+                file: "config.ral".into(),
+                was: "was".into(),
+                text: "text".into(),
+                does: vec!["does".into()],
+                rationale: "why".into(),
+            }))),
             LocalControl::WindowNarrowed {
                 model: "m".into(),
                 context_window: u64::MAX,
@@ -893,7 +903,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "briefed", "window_narrowed", "engine_made", "sandboxed", "asked""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "proposed", "briefed", "window_narrowed", "engine_made", "sandboxed", "asked""#,
         ),
         (
             transcript(r#"{"resumed":{}}"#),

@@ -31,10 +31,30 @@
 - **There is no fence around `.exarch`.** Inside a writable working folder it adds nothing, and it does harm: on Windows programs could make no new file at the top of the project, on newer Linux not move a new folder into an old one, and an agent's `git switch` or skill-writing would fail.
 - Evaluation is without authority ([[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]).
 
+## An agent asks for a change
+
+**An agent proposes the whole new text of one of the two files (`exarch-config`), exarch says what differs, and the person's yes writes exactly the text that he saw.**
+
+- **exarch's words come from the values**, never from the agent: what was approved of the file against what would be, and beside that what this exarchate has if it is older. The agent's words stand apart, as its rationale. In the global file a `cwd` is told as the folder of whatever project one starts in.
+- **What is on the screen is what is written.** The lines shown are those that differ from the approved text, not from the file, which an agent may write: a file that holds a third text refuses the proposal, since that text would go unseen. The proposal is one row of the log (`Proposed`), one for each agent, a later one in place of the last. At the yes it is weighed anew under the lock that a start takes to keep an answer, and must come out the same, or nothing is written: so a change of that file, of its approved copy or of what this exarchate has of it voids it. The words tell what that file allows and forbids, and not what the other file or the base leaves of it. A text that does not show whole on a screen is refused when it is proposed, as is one that contradicts what else holds.
+- **A yes is one step:** the new grant is made, so that nothing is written that cannot hold; the file is written, then the approved copy; the recipe gets the grant; one line ends the proposal, records the new sandbox (`Sandboxed`) and tells the agent. The yes itself is not certified before the write, since a crash between them loses nothing that a resume does not read from the files.
+- **No link is written through in a project,** since an agent could have laid one there (`OwnDir`). His own global file may be a link, and is written through it.
+- **The global file is not asked about again,** so a proposed text for it runs without a single command, `env` and `cwd` too, and holds no `~` and no `xdg:`: it cannot say one thing here and another elsewhere.
+- **Who may ask:** one that answers to the person, may read the file itself, since the log shows its text, and has its shells on this computer, in an exarchate that a window can come to. A helper tells its parent; so events never bring a question ([[design/mcp|mcp]]).
+
+## A living grant
+
+**ral judges and confines each command as it starts, by its shell's grant stack, so a new grant needs no new shell.**
+
+- `IdentityTransport::lay` puts the new ceiling below a shell and its recorded narrowings above it, as a fresh one is made: a living agent and a resumed one have the same grant, for one function lays both. It is asked before each request and each command; a shell that lies on that ceiling already is left alone, which the stacks themselves say, so there is no number to keep. If it fails, the command is refused.
+- A `deny` holds as soon as an allowance does. What is under way goes on as it began: a call with all its commands, a worker until it ends.
+- An agent is told of its grant where that is news to its prompt, or to what it was told last; so once, and again where a rewind took that away. The provider's search and the MCP servers follow the same yes, and with them each booking that listens, which asks at every look; the idle times wait for the next start.
+- **Where an agent could write before, a link may be its own.** An approved copy keeps where the ones before it let an agent write (`CapabilityFile::before`), and a grant that is reached through a link there is refused, at a yes and at a start alike. Of the global file only this exarchate's own changes are known.
+
 ## What exarch keeps
 
 - What is typed into `/providers`, the apps' idle setting and the MCP servers that have a token lie in the state, and join the files as a third set of statements. So exarch writes no config file, and computed values and comments stay as written.
-- The files are read when a process begins; an edit counts from the next start.
+- The files are read when a process begins; an edit counts from the next start. A window alone reads them again, whenever it opens `/login` or `/providers`, so that a provider that a yes has added can be given its key there. A proposed text is read for five seconds at most; at a start nothing but the person's own interrupt stops one that has no end, since a timer is a thread, and there may be none before the keys are out of the environment. Its memory has no bound.
 
 ## The trust model
 

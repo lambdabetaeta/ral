@@ -23,11 +23,37 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct AgentDirectory {
     run: Arc<Run>,
+    /// What answers a change of the config; it does not hold the launch either.
+    answer: Option<Arc<Answering>>,
 }
+
+/// As [`AgentDirectory::answer`].
+type Answering = dyn Fn(ActionId, AgentId, u64, bool) -> Result<Option<u64>, String> + Send + Sync;
 
 impl AgentDirectory {
     pub(crate) fn new(run: Arc<Run>) -> Self {
-        Self { run }
+        Self { run, answer: None }
+    }
+
+    /// This directory, where `answer` can change the config.
+    pub(crate) fn answering(self, answer: Arc<Answering>) -> Self {
+        let answer = Some(answer);
+        Self { answer, ..self }
+    }
+
+    /// Answer the change of a config file that `agent` asked for in `line`, and do it at a yes. The
+    /// line that this became, as [`Self::act`] gives it.
+    ///
+    /// # Errors
+    /// Why nothing, or not all of it, is done.
+    pub(crate) fn answer(
+        &self,
+        id: ActionId,
+        agent: AgentId,
+        line: u64,
+        yes: bool,
+    ) -> Result<Option<u64>, String> {
+        (self.answer.as_ref()).ok_or("no config is changed here")?(id, agent, line, yes)
     }
 
     /// Carry out a window's action on `agent`: the line it became, or `None` if it

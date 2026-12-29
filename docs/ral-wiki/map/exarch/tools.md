@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 28f917eed
-generated_at_date: 2026-12-28
+generated_at_commit: a167361fe
+generated_at_date: 2026-12-29
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---
 
@@ -16,6 +16,6 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 ## Enquiry handling
 
 - `agent/enquiry.rs`: `Dispatch<'a>` implements `carrier::Host`, delegating surface events to `SurfaceApplier`. `row` makes an act's row; `finish` returns committed-act audit text and worker births.
-- `agent/enquiry/agents.rs`: helper `launch`, `message`, `agent_stop`, `agent_dismiss`, `agent_reply` and `agent_read` (the certified status read); `context.rs`, `look.rs`, `mcp.rs`, `pins.rs` and `schedules.rs` answer their respective enquiry families; `` `listen `` is booked by `schedules.rs`. `mcp.rs` reads the token through `LaunchConfig::mcp_token`, waiting no longer than the exchange or the run's time, and writes and certifies a call's row before it lets the request go ([[design/mcp|mcp]]).
+- `agent/enquiry/agents.rs`: helper `launch`, `message`, `agent_stop`, `agent_dismiss`, `agent_reply` and `agent_read` (the certified status read); `config.rs`, `context.rs`, `look.rs`, `mcp.rs`, `pins.rs` and `schedules.rs` answer their respective enquiry families; `` `listen `` is booked by `schedules.rs`. `mcp.rs` reads the token through `LaunchConfig::mcp_token`, waiting no longer than the exchange or the run's time, and writes and certifies a call's row before it lets the request go ([[design/mcp|mcp]]).
 
 See [[internals/session-record|session-record]] for the act rows and [[design/transcript-graphic|transcript-graphic]] for their rendering.

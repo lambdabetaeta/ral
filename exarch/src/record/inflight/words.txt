@@ -13,6 +13,7 @@ cleared pin 'plan'
 given gists over '4–18'
 looked at '/tmp/seen.png'
 called 'search' at https://mcp.example.com/mcp, which may have run
+asked the person to change 'your global config.ral'
 
 ## act_line, restarted
 started agent 'hunter' (agent 23)
@@ -29,6 +30,7 @@ cleared pin 'plan'
 given gists over '4–18'
 looked at '/tmp/seen.png'
 called 'search' at https://mcp.example.com/mcp, which may have run
+asked the person to change 'your global config.ral'
 
 ## evidence
 [EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]
@@ -190,3 +192,4 @@ hint: the message was queued and may already have been read; do not automaticall
 hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
 exarch: agent: `listen is refused: `allow` is silent about env
 hint: write for example: grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]]
+exarch: agent: the person was not asked: it says that already

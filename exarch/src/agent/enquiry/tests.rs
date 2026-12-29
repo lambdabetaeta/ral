@@ -372,6 +372,7 @@ fn reply_req(value: FOValue) -> Request {
 }
 
 mod agents;
+mod config;
 mod context;
 mod mcp;
 mod pins;

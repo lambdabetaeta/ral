@@ -148,7 +148,12 @@ fn act_lines(restarted: bool) -> String {
             A::Unpin => (Some("plan"), None, Some(A::Gist)),
             A::Gist => (Some("4–18"), None, Some(A::Look)),
             A::Look => (Some("/tmp/seen.png"), None, Some(A::McpCall)),
-            A::McpCall => (Some("'search' at https://mcp.example.com/mcp"), None, None),
+            A::McpCall => (
+                Some("'search' at https://mcp.example.com/mcp"),
+                None,
+                Some(A::Config),
+            ),
+            A::Config => (Some("your global config.ral"), None, None),
         };
         writeln!(told, "{}", act_line(act, subject, born, restarted)).unwrap();
     }
@@ -352,7 +357,8 @@ fn refusals() -> String {
                 cause: lost(),
             },
             F::QueuedUnsynced { .. } => F::Booking("`allow` is silent about env".into()),
-            F::Booking(_) => return None,
+            F::Booking(_) => F::Unproposed("it says that already".into()),
+            F::Unproposed(_) => return None,
         })
     };
     successors(Some(F::NoFuel), after)

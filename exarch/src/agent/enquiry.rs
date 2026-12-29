@@ -180,11 +180,13 @@ impl Host for Dispatch<'_> {
             Request::Look(look) => self.look(look),
             Request::McpList(address) => self.mcp_list(&address),
             Request::McpCall(call) => self.mcp_call(&call),
+            Request::Config(asked) => self.propose(asked),
         }
     }
 }
 
 mod agents;
+mod config;
 mod context;
 mod look;
 mod mcp;

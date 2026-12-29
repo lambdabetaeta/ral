@@ -37,6 +37,9 @@ impl Agent {
     pub(crate) fn ral(&mut self, exchange: &Scope, cmd: &str, timeout_secs: u64) -> Evaluated {
         // Recorded before its results, so this is the turn this result closes.
         let turn = self.body.log.context().current_turn();
+        if let Err(why) = self.take_grant() {
+            return finish_evaluated(why, true, turn);
+        }
         let engine = match self.state.live(self.run_dir()) {
             Ok(engine) => engine,
             Err(ended) => return finish_evaluated(ended, true, turn),

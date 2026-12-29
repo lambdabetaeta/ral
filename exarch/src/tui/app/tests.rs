@@ -58,7 +58,7 @@ pub(in crate::tui) fn serve(
 }
 
 /// A window on `served`'s run, on its first tab and caught up.
-fn open(served: &Served) -> App {
+pub(in crate::tui) fn open(served: &Served) -> App {
     let mut window = Window::open(&*served.0).expect("the hub greets");
     let first = loop {
         match window.within(WAIT).expect("a first agent is born") {
@@ -176,6 +176,7 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
     CommandCtx {
         provider_source: Ok(&PROVIDER_SOURCE),
         account_store: &ACCOUNT_STORE,
+        reread: &|| {},
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
         launcher: None,

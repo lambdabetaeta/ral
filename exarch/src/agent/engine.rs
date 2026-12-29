@@ -5,6 +5,7 @@ use crate::bus::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
 use crate::record::{RemoteEngine, Transient};
 use crate::shell_eval::surface;
+use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{
     Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
 };
@@ -12,6 +13,7 @@ use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason, WorkerRow};
 use ral_core::process::{CancelCause, Scope, SessionScope};
+use ral_core::protocol::RecordedGrants;
 use ral_core::protocol::probe::Grants;
 use ral_core::shell::runtime::DeferredSink;
 use std::sync::Arc;
@@ -77,8 +79,8 @@ fn read<T>(
 }
 
 impl Engine {
-    /// Asks the session's grants once, before any run: only a `grant` block changes them, and
-    /// only for its own extent.
+    /// Asks the session's grants once, before any run: only [`Self::lay`] changes them, and a
+    /// `grant` block for its own extent.
     ///
     /// # Errors
     /// The engine did not answer, or `within` stopped the wait.
@@ -89,6 +91,24 @@ impl Engine {
 
     pub(crate) fn grants(&self) -> &Grants {
         &self.grants
+    }
+
+    /// Have a shell in this process lie on `ceiling`, and under `recorded` above it.
+    ///
+    /// # Errors
+    /// Why it can run nothing now.
+    pub(crate) fn lay(
+        &mut self,
+        ceiling: &GrantStack,
+        recorded: &RecordedGrants,
+    ) -> Result<(), String> {
+        if let Link::Identity(shell) = &self.link
+            && shell.lay(ceiling, recorded).map_err(|why| why.plain())?
+        {
+            let grants = self.read(&SessionScope::default(), |t| t.grants());
+            self.grants = grants.map_err(|why| why.to_string())?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]

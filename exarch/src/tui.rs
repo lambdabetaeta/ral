@@ -31,6 +31,7 @@ mod palette;
 mod paste_burst;
 mod picker;
 mod prompt;
+mod proposal;
 mod providers;
 mod rail;
 mod render;

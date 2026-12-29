@@ -1,16 +1,18 @@
 //! The flow of a launch, from the parsed command line until the run is over.
 
+mod configs;
 mod watch;
 
 use crate::SessionInfo;
 use crate::account_store::AccountStore;
+use crate::agent_directory::AgentDirectory;
 use crate::bus::IdleLimit;
 use crate::cli::{self, Frontend};
 use crate::config::Stated;
 use crate::failure::McpFailure;
 use crate::host::{Host, Stage};
 use crate::launcher::{resume_options, resumes_on_reset};
-use crate::mcp::{Address, McpToken};
+use crate::mcp::{Address, McpServers, McpToken};
 use crate::product::{self, Product, Shells};
 use crate::provider::credential::CredentialStore;
 use crate::provider::identity::Login;
@@ -299,7 +301,7 @@ fn launch(
     if location != ShellLocation::Machine {
         boot::face_process_signals(&terminal);
     }
-    let config = granted(product, account_store.stated()?)?;
+    let config = granted(product, &account_store.stated()?)?;
     let process = Process::take(product, mode, swept, account_store)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
@@ -363,54 +365,67 @@ fn sandbox(
 }
 
 /// The MCP servers that a launch's agents are told of, and what gives the token of one.
-type Reach = (BTreeSet<Address>, McpToken);
+type Reach = (McpServers, McpToken);
 
-/// Which MCP servers a launch's shells may call: those that `config` and `--extend` name, and any
-/// under `dangerous`. Shells `away`, in a machine or at a place, are not believed about their grants,
-/// so there `offline` is asked too.
+/// Which MCP servers shells may call: those that the config files as they now hold, what was
+/// `approved` of the folders given, and `--extend` name; and any under `dangerous`, of which those
+/// `saved` are told. None `offline`. Shells `away`, in a machine or at a place, call only those that
+/// have a token.
 fn reach(
     process: &Process,
     sandbox: &policy::Sandbox,
-    config: &[policy::CapabilityFile],
+    approved: &[policy::CapabilityFile],
     away: bool,
     offline: bool,
 ) -> Reach {
     let (product, account_store) = (process.product, process.account_store.clone());
-    let offline = away && offline;
-    let named: Option<BTreeSet<Address>> = (sandbox.base != "dangerous").then(|| {
-        (config.iter().chain(sandbox.extend.as_deref()))
-            .flat_map(|read| read.grant.allow.net.iter().flatten())
+    let (now, dangerous) = (account_store.clone(), sandbox.base == "dangerous");
+    let saved = process.mcp_servers.clone();
+    let typed = approved.iter().chain(sandbox.extend.as_deref());
+    let typed: Vec<_> = typed.map(|read| read.grant.clone()).collect();
+    // `None` offline, and `Some(None)` where any may be called.
+    let named = move || {
+        if offline || dangerous {
+            return (!offline).then_some(None);
+        }
+        let held = now.stated().unwrap_or_default();
+        let held = held.iter().map(|held| &held.says.grant);
+        // What else denies it, the shell's own grant says.
+        if held
+            .clone()
+            .any(|grant| grant.deny.net.iter().flatten().next().is_some())
+        {
+            return None;
+        }
+        let allowed = (held.chain(&typed))
+            .flat_map(|grant| grant.allow.net.iter().flatten())
             .filter_map(|item| match item {
                 Item::One(Server::Mcp(address)) => address.parse().ok(),
                 Item::Any => None,
-            })
-            .collect()
-    });
-    let listed = if offline {
-        BTreeSet::new()
-    } else {
-        named.clone().unwrap_or_else(|| process.mcp_servers.clone())
+            });
+        Some(Some(allowed.collect::<BTreeSet<Address>>()))
     };
+    let named = Arc::new(named);
+    let listed = Arc::new({
+        let named = Arc::clone(&named);
+        move || named().map_or_default(|named| named.unwrap_or_else(|| saved.clone()))
+    });
     let refused = |why| Err(McpFailure::Refused(why));
     let token = move |address: &Address| {
         if matches!(product.shells, Shells::MachineOnly) {
             return refused(no_servers(product));
         }
-        if offline {
-            return refused(
-                "this exarchate is offline, so its shells in a machine or at a place call no MCP \
-                 server"
-                    .into(),
-            );
-        }
-        let saved = if named.as_ref().is_none_or(|named| named.contains(address)) {
+        let Some(named) = named() else {
+            return refused("this exarchate is offline, so its shells call no MCP server".into());
+        };
+        let saved = if named.is_none_or(|named| named.contains(address)) {
             account_store
                 .mcp_token(address)
                 .map_err(McpFailure::Unrun)?
         } else if (account_store.mcp_servers().map_err(McpFailure::Unrun)?).contains(address) {
             return refused(format!(
-                "{address} has a saved token, and no config file that this exarchate began with \
-                 allows the server, so nothing was sent: a person adds {}",
+                "{address} has a saved token, and no config file that this exarchate has allows the \
+                 server, so nothing was sent: a person adds {}",
                 to_allow(address)
             ));
         } else {
@@ -508,8 +523,9 @@ fn run_local(
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
         .map_err(|e| e.with_hints(kept).plain())?;
-    let search = !stack.offline() && net_policy::load()?.search;
-    let reach = reach(process, sandbox, &sandbox.config, false, false);
+    // Asked where offline too, since a yes may give the network.
+    let search = net_policy::load()?.search;
+    let reach = reach(process, sandbox, &[], false, false);
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -527,6 +543,17 @@ fn run_local(
     };
     let engine = agent::LaunchEngine::home(Arc::clone(&scratch), cwd.clone(), stack, terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
+    // Only an agent of a window can ask.
+    let configs = (!mode.is_headless() && !c.chat).then(|| {
+        Arc::new(Mutex::new(configs::Configs {
+            product,
+            sandbox: sandbox.clone(),
+            scratch: scratch.spelling().to_owned(),
+            baseline: boot_floor.baseline().clone(),
+            account_store: process.account_store.clone(),
+            stores: process.stores.clone(),
+        }))
+    });
     let launching = PendingLaunch {
         info: session_info(product, c, sandbox, cwd.as_path(), &system),
         c,
@@ -536,6 +563,7 @@ fn run_local(
         disk_warn_bytes,
         search,
         reach,
+        configs,
         uncleared,
         process,
     };
@@ -596,6 +624,7 @@ fn run_given(
         disk_warn_bytes,
         search,
         reach,
+        configs: None,
         uncleared,
         process,
     };
@@ -683,6 +712,8 @@ struct PendingLaunch<'a> {
     disk_warn_bytes: Option<u64>,
     search: bool,
     reach: Reach,
+    /// `None` where no agent may ask for a change of the config.
+    configs: Option<Arc<Mutex<configs::Configs>>>,
     /// As [`app::Scratch::uncleared`].
     uncleared: Option<String>,
     process: &'a Process,
@@ -851,7 +882,8 @@ impl PendingLaunch<'_> {
                 let account_store = self.process.account_store.clone();
                 let reread = Arc::new(move |store: &_| account_store.refresh(store));
                 let source = Arc::clone(provider_source);
-                let hub = window::serve::Hub::new(at.directory(), source, run_info, reread);
+                let directory = self.answering(at);
+                let hub = window::serve::Hub::new(directory, source, run_info, reread);
                 if let Some(why) = &self.uncleared {
                     host(&living).directory().live().trouble(why.clone());
                 }
@@ -895,6 +927,18 @@ impl PendingLaunch<'_> {
         }
     }
 
+    /// The directory of `host`, where a window may answer for the config.
+    fn answering(&self, host: &Host) -> AgentDirectory {
+        let (directory, fleet) = (host.directory(), Arc::downgrade(host.fleet()));
+        let Some(configs) = self.configs.clone() else {
+            return directory;
+        };
+        directory.answering(Arc::new(move |id, agent, line, yes| {
+            let fleet = fleet.upgrade().ok_or("the exarchate has ended")?;
+            (configs.lock_ignore_poison()).answer(&fleet, id, (agent, line), yes)
+        }))
+    }
+
     /// The launch's configuration under the parsed command line, which `stop` stops.
     fn config(&self, stop: &Scope) -> agent::LaunchConfig {
         let (c, headless) = (self.c, self.mode.is_headless());
@@ -904,6 +948,11 @@ impl PendingLaunch<'_> {
             run_dir: self.run.clone(),
             returns: headless,
             folder_host: None,
+            propose: self.configs.clone().map(|configs| -> agent::Propose {
+                Arc::new(move |of, text, why, model| {
+                    configs.lock_ignore_poison().propose(of, text, why, model)
+                })
+            }),
             sandbox: (!self.process.product.shells.is_app()).then(|| self.info.sandbox.clone()),
             agent_idle: c
                 .agent_idle
@@ -1073,7 +1122,8 @@ fn run_at(
         opened,
         disk_warn_bytes,
         search,
-        reach: reach(process, sandbox, &sandbox.config, true, offline),
+        reach: reach(process, sandbox, &[], true, offline),
+        configs: None,
         uncleared: None,
         process,
     };
@@ -1155,6 +1205,7 @@ fn run_vm(
         disk_warn_bytes,
         search: net_policy.search,
         reach: reach(process, sandbox, &config, true, offline),
+        configs: None,
         uncleared: None,
         process,
     };
@@ -1291,7 +1342,11 @@ mod tests {
             ..Default::default()
         };
         let path = "providers.ral".into();
-        let files = [crate::config::Stated { path, says }];
+        let files = [crate::config::Stated {
+            path,
+            says,
+            before: Vec::new(),
+        }];
         let synod = crate::product::Product {
             shells: crate::product::Shells::MachineOnly,
             ..crate::product::EXARCH_PRODUCT
@@ -1340,6 +1395,7 @@ mod tests {
                 }
                 let extend = crate::policy::CapabilityFile {
                     path: "x.ral".into(),
+                    before: Vec::new(),
                     uses: vec![],
                     grant: Grant {
                         allow: Side {
@@ -1361,10 +1417,32 @@ mod tests {
                     let refusal = sent(&reach, &unnamed).unwrap_err();
                     assert!(refusal.contains("allow: [net: [`mcp"), "{refusal}");
                     assert_eq!(sent(&reach, &none).is_ok(), !away);
-                    assert_eq!(reach.0, [named.clone()].into());
+                    assert_eq!((reach.0)(), [named.clone()].into());
                 }
                 let offline = reach(&process, &sandbox, &[], true, true);
-                assert!(sent(&offline, &named).is_err() && offline.0.is_empty());
+                assert!(sent(&offline, &named).is_err() && (offline.0)().is_empty());
+                // A yes that denies the network, as `Configs` restates it.
+                let denies = Side {
+                    net: Some(vec![Item::Any]),
+                    ..Side::default()
+                };
+                let says = crate::config::Config {
+                    grant: Grant {
+                        deny: denies,
+                        ..Grant::default()
+                    },
+                    ..Default::default()
+                };
+                let listening = reach(&process, &sandbox, &[], false, false);
+                process
+                    .account_store
+                    .restate(Ok(vec![crate::config::Stated {
+                        path: "config.ral".into(),
+                        says,
+                        before: Vec::new(),
+                    }]));
+                assert!(sent(&listening, &named).is_err() && (listening.0)().is_empty());
+                process.account_store.restate(Ok(Vec::new()));
                 sandbox.base = "dangerous".into();
                 let any = reach(&process, &sandbox, &[], false, false);
                 assert_eq!(sent(&any, &unnamed), Ok(true));
@@ -1377,6 +1455,7 @@ mod tests {
         let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
         let file = |path: &str| crate::policy::CapabilityFile {
             path: path.into(),
+            before: Vec::new(),
             uses: vec![],
             grant: Grant::default(),
         };
@@ -1395,6 +1474,7 @@ mod tests {
     fn a_projects_denial_of_the_network_withholds_search_and_mcp_at_a_place() {
         let denial = crate::policy::CapabilityFile {
             path: "config.ral".into(),
+            before: Vec::new(),
             uses: vec![],
             grant: Grant {
                 deny: Side {
@@ -1469,6 +1549,7 @@ mod tests {
                 disk_warn_bytes: None,
                 search: false,
                 reach: reach(&process, &sandbox, &[], false, false),
+                configs: None,
                 uncleared: None,
                 process: &process,
             }

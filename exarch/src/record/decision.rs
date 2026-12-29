@@ -751,6 +751,7 @@ impl LineEffect {
         state.mail.close(pre.number, why);
         state.schedules.clear();
         state.pins.clear();
+        state.proposal = None;
         node.end = End::Closed(pre.number);
         node.epoch = pre.number;
         Ok(())
@@ -1012,6 +1013,7 @@ impl LineEffect {
                 node.epoch = pre.number;
                 state.schedules.clear();
                 state.pins.clear();
+                state.proposal = None;
                 state.mail.clear_epoch(*command, withdrawn).map_err(|why| {
                     pre.refuse(format!("clear: field `withdrawn`: agent {owner}: {why}"))
                 })

@@ -338,10 +338,16 @@ impl Hub {
                 ToRun::Hello { .. } => return Err(broken("the window said hello twice")),
                 ToRun::NumberedAction(action) => {
                     let asked = action.number;
-                    self.act(window.clone(), action).unwrap_or_else(|why| {
+                    let agrees = matches!(action.action, SentAction::Answer { yes: true, .. });
+                    let line = self.act(window.clone(), action).unwrap_or_else(|why| {
                         self.reply(number, ToWindow::Declined { action: asked, why });
                         None
-                    })
+                    });
+                    if agrees {
+                        // A provider may have come or gone.
+                        self.read_accounts(None);
+                    }
+                    line
                 }
                 ToRun::Sync(line) => Some(line),
                 ToRun::Accounts { gone } => {
@@ -416,7 +422,14 @@ impl Hub {
             agent,
             action,
         } = action;
+        let id = ActionId {
+            window,
+            action: number,
+        };
         let action = match action {
+            SentAction::Answer { line, yes } => {
+                return self.directory.answer(id, agent, line, yes);
+            }
             SentAction::Post(text) => UserAction::Post(text),
             SentAction::ContextRead(read) => UserAction::Command(Command::ContextRead(read)),
             SentAction::ContextRewrite(rewrite) => {
@@ -430,14 +443,7 @@ impl Hub {
             SentAction::Stop(job) => UserAction::Stop(job),
         };
         self.directory
-            .act(
-                ActionId {
-                    window,
-                    action: number,
-                },
-                agent,
-                action,
-            )
+            .act(id, agent, action)
             .map_err(|why| why.to_string())
     }
 

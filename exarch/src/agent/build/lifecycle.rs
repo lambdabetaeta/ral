@@ -1,7 +1,6 @@
 //! In-place engine replacement, grant rebind, `/clear`, and terminal loss.
 
 use crate::agent::engine::{Engine, failure};
-use crate::agent::fleet::Recipe;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindOutcome,
     Successor, gauge,
@@ -262,8 +261,8 @@ impl Agent {
         }
         let fleet = Arc::clone(&self.fleet);
         let launch = &fleet.launch;
-        let mut session = launch.recipe().engine;
-        if let EnginePath::Remote(_) = session.cwd {
+        let mut recipe = launch.recipe();
+        if let EnginePath::Remote(_) = recipe.engine.cwd {
             return RebindOutcome::Failed(
                 "this root's engine is on another machine, where grants that were resolved on this one mean nothing"
                     .into(),
@@ -274,12 +273,9 @@ impl Agent {
             self.lose(Loss::Uncertified);
             return self.ended();
         }
-        session.ceiling = grants;
-        session.cwd = EnginePath::Host(cwd.into_inner());
-        let recipe = Recipe {
-            template: Arc::from(template),
-            engine: session,
-        };
+        recipe.engine.ceiling = grants;
+        recipe.engine.cwd = EnginePath::Host(cwd.into_inner());
+        recipe.template = Arc::from(template);
         let fresh = match launch.factory.make(
             recipe.fresh(self.body.log.grants().clone(), self.owns_console()),
             within,

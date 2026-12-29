@@ -1,7 +1,7 @@
 //! The pins family of the enquiries.
 
 use crate::card::{Card, encode_card};
-use crate::record::Pins;
+use crate::record::{LocalControl, Pins};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -17,9 +17,11 @@ impl Dispatch<'_> {
             EnquiryAction::Unpin
         };
         let row = Self::row(act, Some(key), Ok(String::new()));
-        self.owner
-            .pin(key, card, vec![row])
-            .map_err(|why| recording(&why))?;
+        let pinned = LocalControl::Pinned {
+            key: key.to_string(),
+            card,
+        };
+        (self.owner.control(pinned, vec![row])).map_err(|why| recording(&why))?;
         self.stood(act, Some(key), None);
         self.pin_list()
     }

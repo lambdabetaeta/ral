@@ -6,11 +6,13 @@ use super::run::Run;
 #[cfg(test)]
 use super::{AgentAddress, mailbox::waiting};
 use crate::record::{
-    AgentId, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, Token, Unavailable,
+    AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
+    Proposal, Sandbox, Token, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{PostId, listed};
 use std::fmt;
+use std::sync::Arc;
 
 /// A window and its action number identify a request.
 pub(crate) struct ActionId {
@@ -26,6 +28,13 @@ pub(crate) enum UserAction {
     /// Stop the job the window saw, or, where it saw none, the command or waking in
     /// hand; and take them back.
     Stop(Option<JobId>),
+    /// The answer to the change of a config file that the agent asked for in `line`: what it is
+    /// told, and the `sandbox` that the exarchate has since.
+    Answer {
+        line: u64,
+        sandbox: Option<Sandbox>,
+        told: String,
+    },
 }
 
 /// The reason the action was refused.
@@ -54,6 +63,15 @@ impl fmt::Display for Declined {
 }
 
 impl Run {
+    /// The change of a config file that `agent` asks for, and the line that made it.
+    pub(crate) fn proposal(&self, agent: AgentId) -> Option<(u64, Arc<Proposal>)> {
+        let guard = self.lock().ok()?;
+        let (line, asked) = guard.log.control(agent)?.proposal()?;
+        let asked = Arc::clone(asked);
+        drop(guard);
+        Some((line, asked))
+    }
+
     /// See [`crate::agent_directory::AgentDirectory::act`].
     pub(crate) fn judge(
         &self,
@@ -70,30 +88,50 @@ impl Run {
             window,
             action: number,
         } = id;
-        if guard.void.get(&window).is_some_and(|&void| number <= void) {
+        // What it answers is done by now.
+        let done = matches!(action, UserAction::Answer { .. });
+        if !done && guard.void.get(&window).is_some_and(|&void| number <= void) {
             return Ok(None);
         }
         let _ = guard.live_agent(agent).map_err(declined)?;
+        let one = |control| (vec![control], None);
         let (does, extra) = match action {
             UserAction::Post(text) => {
                 let sender = LocalSender::Human;
                 let post = LocalPost { sender, text };
-                (Some(LocalControl::Posted(post)), None)
+                one(LocalControl::Posted(post))
             }
             UserAction::Command(command) => {
                 let (post, extra) = command.post();
-                (Some(LocalControl::Posted(post)), Some(extra))
+                (vec![LocalControl::Posted(post)], Some(extra))
             }
             UserAction::Recall => {
                 let withdrawn = guard.withdrawal(agent).ok_or(Declined::Nothing)?;
-                (Some(withdrawn), None)
+                one(withdrawn)
             }
             UserAction::Stop(seen) => {
                 if guard.job(agent) != seen || !guard.stoppable(agent) {
                     return Err(Declined::JobEnded);
                 }
                 guard.interrupt(agent);
-                (guard.withdrawal(agent), None)
+                (guard.withdrawal(agent).into_iter().collect(), None)
+            }
+            UserAction::Answer {
+                line,
+                sandbox,
+                told,
+            } => {
+                let asked = guard.log.control(agent).and_then(ControlState::proposal);
+                // None after a clear, whose new conversation knows nothing of it.
+                let (over, told) = (asked.is_some_and(|(at, _)| at == line), asked.map(|_| told));
+                let post = |told| LocalPost {
+                    sender: LocalSender::Surface,
+                    text: format!("[EXARCH // {told}]"),
+                };
+                let rows = (over.then_some(LocalControl::Proposed(None)).into_iter())
+                    .chain(sandbox.map(LocalControl::Sandboxed))
+                    .chain(told.map(|told| LocalControl::Posted(post(told))));
+                (rows.collect(), None)
             }
         };
         let rows = NonEmpty {
@@ -101,7 +139,7 @@ impl Run {
                 window,
                 action: number,
             },
-            rest: does.into_iter().collect(),
+            rest: does,
         };
         let commit = guard
             .local(agent, rows.map(LocalRow::Control), None, extra)

@@ -168,7 +168,9 @@ impl Event {
             (EnquiryAction::Look, Err(why)) => looked(Sign::Fault, &format!("refused: {why}")),
             (_, Err(why)) => Self::new(Sign::Fault, verb, subject, &format!("refused: {why}")),
             (EnquiryAction::Look, Ok(shape)) => looked(Sign::Out, shape),
-            (EnquiryAction::Spawn | EnquiryAction::Message, Ok(said)) => bare().under(None, said),
+            (EnquiryAction::Spawn | EnquiryAction::Message | EnquiryAction::Config, Ok(said)) => {
+                bare().under(None, said)
+            }
             (EnquiryAction::Reply, Ok(value)) => bare().under(Some(Role::Code), value),
             (
                 EnquiryAction::New

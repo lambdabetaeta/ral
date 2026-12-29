@@ -226,6 +226,8 @@ fn change_accounts(
     let Some(stores) = provider_source.stores().cloned() else {
         return open(app, provider_source, ctx.account_store);
     };
+    // A yes in this window may have added a provider.
+    (ctx.reread)();
     let account_store = ctx.account_store.clone();
     let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
     // The exarchate's own reading waits for none of this window's.

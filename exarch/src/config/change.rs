@@ -1,20 +1,21 @@
 //! A project's config file asks; the copy that was approved holds. That copy lies in the
 //! project's folder of exarch's state, where no agent writes.
 
-use super::{Config, Settings, Stated};
+use super::{Config, Run, Settings, Stated};
 use crate::app::{App, BINDING, CONFIG_FILE, EXARCH};
 use crate::bus::IdleLimit;
 use crate::card::{Diff, Tag};
 use crate::provider::ServiceName;
 use crate::provider::identity::key_var;
 use crate::provider::keychain::Keychain;
+use crate::record::ConfigFile;
 use ral_core::authority::grant::freeze::{GrantResolver, PathBase, WrittenPath};
 use ral_core::authority::grant::value::{AnyWord, Grant, Item, Server, Side, Target};
 use ral_core::data::datum::Datum;
 use ral_core::data::json::{from_datum_slice, to_datum_vec};
 use ral_core::environ::EnvVars;
-use ral_core::own::{OwnDir, read_laid};
-use ral_core::path::{CwdPath, Visibility, XdgKind, shown, utf8};
+use ral_core::own::{OwnDir, UserFile, read_laid};
+use ral_core::path::{CwdPath, Visibility, XdgKind, shown, utf8, whereabouts};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::syntax::{in_sentence, printable};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,24 @@ pub(crate) struct Answer {
     /// The text that was shown when that was approved.
     text: String,
     refused: Option<Config>,
+    /// As [`crate::policy::CapabilityFile::before`].
+    before: Vec<PathBuf>,
+}
+
+/// `before`, and where `then` let an agent write in the project of `folder` and beyond.
+fn once_written(before: &[PathBuf], then: &Config, folder: &CwdPath) -> Vec<PathBuf> {
+    let there = GrantResolver::at(EnvVars::new(), folder.clone());
+    let mut once = before.to_vec();
+    // `any` tells of no place that is worse than another, and what cannot be found was not written.
+    for item in then.grant.allow.write.iter().flatten() {
+        if let Item::One(place) = item
+            && let Ok(Some(at)) = there.resolve_path(place)
+            && !once.iter().any(|had| had.as_os_str() == at.as_str())
+        {
+            once.push(at.as_str().into());
+        }
+    }
+    once
 }
 
 fn file_in(folder: &Path) -> PathBuf {
@@ -60,12 +79,14 @@ fn answer(project: Option<&OwnDir>) -> Result<Answer, String> {
 /// # Errors
 /// It cannot be read.
 pub(crate) fn approved(project: Option<&OwnDir>) -> Result<Option<Stated>, String> {
-    let Answer { file, approved, .. } = answer(project)?;
-    let stated = Stated {
-        path: file,
-        says: approved,
-    };
-    Ok((stated.says != Config::default()).then_some(stated))
+    let answer = answer(project)?;
+    let stated =
+        (answer.approved != Config::default() || !answer.before.is_empty()).then_some(Stated {
+            path: answer.file,
+            says: answer.approved,
+            before: answer.before,
+        });
+    Ok(stated)
 }
 
 /// The text of the project's file, empty where there is none.
@@ -89,24 +110,17 @@ pub(crate) fn differs(app: App, folder: &Path) -> Option<String> {
     })
 }
 
-/// What `text` of `file`, run in `folder`, says, if that `fits` what else holds.
-fn says(
-    file: &Path,
-    text: &str,
-    folder: &CwdPath,
-    fits: impl FnOnce(Stated) -> Result<(), String>,
-) -> Result<Config, String> {
+fn read(run: Run, label: &str, file: &Path, text: &str, cwd: &CwdPath) -> Result<Config, String> {
+    let origin = SourceFile::new(file).map_err(|why| format!("{label} {why}"))?;
+    super::read(run, text, &SourceOrigin::File(origin), label, cwd)
+}
+
+/// As [`read`]: nothing where `text` is empty.
+fn says(run: Run, label: &str, file: &Path, text: &str, cwd: &CwdPath) -> Result<Config, String> {
     if text.is_empty() {
         return Ok(Config::default());
     }
-    let origin = SourceFile::new(file).map_err(|why| format!("{LABEL} {why}"))?;
-    let says = super::read(text, &SourceOrigin::File(origin), LABEL, folder)?;
-    let path = file.to_owned();
-    fits(Stated {
-        path,
-        says: says.clone(),
-    })?;
-    Ok(says)
+    read(run, label, file, text, cwd)
 }
 
 /// Ask about the file of the project in `folder` where its value is new, or `again` where it was
@@ -125,7 +139,17 @@ pub(crate) fn ask(
     let file = file_in(folder.as_path());
     let was = || answer(app.existing_project(folder.as_path())?.as_ref());
     let before = was()?;
-    let read = written(&file).and_then(|text| Ok((says(&file, &text, folder, fits)?, text)));
+    let read = written(&file).and_then(|text| {
+        let now = says(Run::Starting, LABEL, &file, &text, folder)?;
+        if !text.is_empty() {
+            fits(Stated {
+                path: file.clone(),
+                says: now.clone(),
+                before: Vec::new(),
+            })?;
+        }
+        Ok((now, text))
+    });
     let shown = printable(&shown(&file));
     let failed = |why: io::Error| format!("about {shown}: {why}");
     let (now, text) = match read {
@@ -138,6 +162,7 @@ pub(crate) fn ask(
     };
     let next = Answer {
         file,
+        before: once_written(&before.before, &before.approved, folder),
         approved: now,
         text,
         refused: None,
@@ -171,8 +196,12 @@ fn asked(
     out: &mut impl Write,
 ) -> io::Result<Answer> {
     if next.approved == was.approved {
-        let refused = was.refused.clone();
-        return Ok(Answer { refused, ..next });
+        let (refused, before) = (was.refused.clone(), was.before.clone());
+        return Ok(Answer {
+            refused,
+            before,
+            ..next
+        });
     }
     if was.refused.as_ref() == Some(&next.approved) {
         return Ok(was.clone());
@@ -199,7 +228,7 @@ fn asked(
     if diff.cut() > 0 {
         writeln!(out, "  and {} more changed lines", diff.cut())?;
     }
-    let mut told = told(&was.approved, &next.approved, folder);
+    let mut told = told(ConfigFile::Project, &was.approved, &next.approved, folder);
     if told.is_empty() {
         told.push("nothing: it is the same in other words.".into());
     }
@@ -226,24 +255,195 @@ fn asked(
     }
 }
 
-/// The place that `written` names in a file of the project in `folder`: itself where `..` may lead
-/// out of what the words would say.
-fn path(written: &WrittenPath, folder: &CwdPath) -> String {
+/// What a yes to a text for one of the files writes and does.
+pub(crate) struct Weighed {
+    /// The text that the person approved: of the global file, the one that it has.
+    pub(crate) was: String,
+    /// The file as it would hold.
+    pub(crate) now: Stated,
+    /// In plain words.
+    pub(crate) does: Vec<String>,
+}
+
+/// Where the file `of` is, for the project in `folder`.
+pub(crate) fn place(app: App, of: ConfigFile, folder: &CwdPath) -> Result<PathBuf, String> {
+    Ok(match of {
+        ConfigFile::Project => file_in(folder.as_path()),
+        ConfigFile::Global => global_file(app)?.path().to_owned(),
+    })
+}
+
+/// Weigh `text` for the file `of`, of which the exarchate has `held`, under `base`.
+///
+/// # Errors
+/// Either cannot be read, or both say the same; a person would not see all of `text`, or not see
+/// what else is lost with the file.
+pub(crate) fn weigh(
+    app: App,
+    of: ConfigFile,
+    folder: &CwdPath,
+    text: &str,
+    held: Option<&Stated>,
+    base: &str,
+) -> Result<Weighed, String> {
+    let plain = text.replace('\t', "    ");
+    if plain.lines().any(|line| printable(line) != line) {
+        return Err("it holds what does not show on a screen".into());
+    }
+    if text.len() as u64 > MOST {
+        return Err(format!("it is longer than {MOST} bytes"));
+    }
+    let path = place(app, of, folder)?;
+    let (was, had, says, before) = match of {
+        ConfigFile::Project => {
+            let was = answer(app.existing_project(folder.as_path())?.as_ref())?;
+            let there = written(&path)?;
+            if there != was.text && there != text {
+                return Err(format!(
+                    "{} has another text, which nobody approved and which would be lost: propose \
+                     that text, or let the person look at it first",
+                    shown(&path)
+                ));
+            }
+            let says = says(Run::Proposed, LABEL, &path, text, folder)?;
+            (was.text, was.approved, says, was.before)
+        }
+        ConfigFile::Global => {
+            let was = global_file(app)?.read()?.unwrap_or_default();
+            let had = says(Run::Proposed, super::LABEL, &path, &was, folder)?;
+            // Nobody is asked about it again, so it must say the same everywhere.
+            if text.contains('~') || text.contains("xdg:") {
+                return Err(
+                    "a text for the global file holds no `~` and no `xdg:`: write `home or \
+                            `xdg-config"
+                        .into(),
+                );
+            }
+            let says = read(Run::Bare, super::LABEL, &path, text, folder)
+                .map_err(|why| format!("{why}\nA text for the global file runs no command."))?;
+            let before = held.map_or_default(|held| held.before.clone());
+            (was, had, says, before)
+        }
+    };
+    if Diff::between(&was, text).cut() > 0 {
+        return Err("it changes more lines than are shown".into());
+    }
+    let nothing = Config::default();
+    let held = held.map_or(&nothing, |held| &held.says);
+    if says == had {
+        let here = if held == &had {
+            ""
+        } else {
+            ", and this exarchate has it from its next start"
+        };
+        return Err(format!("it says that already{here}"));
+    }
+    let does = effect(of, (&had, &says, held), folder, base);
+    let before = once_written(&before, &had, folder);
+    let now = Stated { path, says, before };
+    Ok(Weighed { was, now, does })
+}
+
+pub(crate) fn global_file(app: App) -> Result<UserFile, String> {
+    Ok(UserFile::xdg(app.name(), XdgKind::Config, app.config_file)?)
+}
+
+/// Write `text` as the file `of`, and that the person approved what it says `now`. No link is
+/// followed in a project, where an agent may have laid it to have exarch write elsewhere.
+///
+/// # Errors
+/// What could not be written.
+pub(crate) fn write(
+    app: App,
+    of: ConfigFile,
+    folder: &CwdPath,
+    text: &str,
+    now: &Stated,
+) -> Result<(), String> {
+    if of == ConfigFile::Global {
+        return Ok(global_file(app)?.replace(text)?);
+    }
+    let at = whereabouts(folder.as_path()).map_err(|why| why.to_string())?;
+    let laid = OwnDir::at_real(at.real())?.make_dir(".exarch")?;
+    laid.replace(CONFIG_FILE, text.as_bytes(), Visibility::Public)?;
+    let answer = Answer {
+        file: now.path.clone(),
+        approved: now.says.clone(),
+        text: text.to_owned(),
+        refused: None,
+        before: now.before.clone(),
+    };
+    let kept = app
+        .project(folder.as_path())
+        .and_then(|project| project.replace(ANSWER, &to_datum_vec(answer), Visibility::Private));
+    kept.map_err(|why| format!("the file has the new text, but your yes could not be kept: {why}"))
+}
+
+/// What changes where the file `of` says `now` in place of what it `had`, and what of that for this
+/// exarchate, which has `held` of it, under `base`.
+fn effect(
+    of: ConfigFile,
+    (had, now, held): (&Config, &Config, &Config),
+    folder: &CwdPath,
+    base: &str,
+) -> Vec<String> {
+    let mut does = told(of, had, now, folder);
+    if held != had {
+        let here = told(of, held, now, folder);
+        let here = if here.is_empty() {
+            "nothing changes.".into()
+        } else {
+            here.join(" ")
+        };
+        does.push(format!(
+            "This exarchate has an older copy, so for it: {here}"
+        ));
+    }
+    does.push(match base {
+        "dangerous" => {
+            "This exarchate is under `--base dangerous`, where no config file's `allow` \
+                        or `deny` holds: they count from another start."
+                .into()
+        }
+        _ => "It holds from each agent's next command; what runs now goes on as it began.".into(),
+    });
+    let idle = |of: &Config| (of.settings.agent_idle, of.settings.exarchate_idle);
+    if idle(had) != idle(now) {
+        does.push("The idle times count from the next start.".into());
+    }
+    if had.settings.providers != now.settings.providers {
+        does.push("A provider's key in the environment counts from the next start.".into());
+    }
+    does
+}
+
+/// The file that is told of, and the project's folder.
+type At<'a> = (ConfigFile, &'a CwdPath);
+
+/// The place that `written` names: itself where `..` may lead out of what the words would say.
+fn path(written: &WrittenPath, (of, folder): At<'_>) -> String {
     let payload = in_sentence(&written.payload);
     let tagged = || format!("`{} {payload}", written.base.tag());
-    if written.payload.split(['/', '\\']).any(|part| part == "..") {
-        // Every run's scratch lies there.
-        let scratch = (EXARCH.xdg_dir(XdgKind::Cache))
-            .and_then(|cache| Some(utf8(&cache.join(BINDING).join("run")).ok()?.to_owned()));
-        let at = GrantResolver::at(EnvVars::new(), folder.clone()).with_scratch(scratch);
-        return (at.resolve_path(written).ok().flatten())
-            .map_or_else(tagged, |at| in_sentence(&shown(at.as_str())));
-    }
+    let up = written.payload.split(['/', '\\']).any(|part| part == "..");
+    let start = match of {
+        ConfigFile::Project => "this project's folder",
+        ConfigFile::Global => "the folder of whatever project you start in",
+    };
     match (written.base, &*written.payload) {
+        (PathBase::Cwd, "" | ".") => start.into(),
+        (PathBase::Cwd, _) if of == ConfigFile::Global && up => format!("{payload} from {start}"),
+        (PathBase::Gitdir, _) if of == ConfigFile::Global => tagged(),
+        _ if up => {
+            // Every run's scratch lies there.
+            let scratch = (EXARCH.xdg_dir(XdgKind::Cache))
+                .and_then(|cache| Some(utf8(&cache.join(BINDING).join("run")).ok()?.to_owned()));
+            let at = GrantResolver::at(EnvVars::new(), folder.clone()).with_scratch(scratch);
+            (at.resolve_path(written).ok().flatten())
+                .map_or_else(tagged, |at| in_sentence(&shown(at.as_str())))
+        }
+        (PathBase::Cwd, _) => format!("{payload} in {start}"),
         (PathBase::Home, "" | ".") => "~".into(),
         (PathBase::Home, _) => format!("~/{payload}"),
-        (PathBase::Cwd, "" | ".") => "this project's folder".into(),
-        (PathBase::Cwd, _) => format!("{payload} in this project's folder"),
         (PathBase::Absolute, _) => payload,
         _ => tagged(),
     }
@@ -253,13 +453,13 @@ fn path(written: &WrittenPath, folder: &CwdPath) -> String {
 type Act = (&'static str, String, &'static str);
 
 /// Running reads too.
-fn run(target: &Target, folder: &CwdPath) -> Act {
+fn run(target: &Target, at: At<'_>) -> Act {
     let (what, brings) = match target {
         Target::Name(name) => (in_sentence(name), ", and read that program."),
         Target::Bundled => ("the tools that ral brings".into(), "."),
-        Target::File(file) => (path(file, folder), ", and read it."),
+        Target::File(file) => (path(file, at), ", and read it."),
         Target::Dir(dir) => (
-            format!("every program in {}", path(dir, folder)),
+            format!("every program in {}", path(dir, at)),
             ", and read everything there.",
         ),
         Target::Select(selector) => (
@@ -292,7 +492,7 @@ const DENIED: Words = [
 ];
 
 /// What the entries of a side are about, each in words of its own.
-fn acts(side: &Side, [reads, writes, knows]: Words, folder: &CwdPath) -> BTreeSet<Act> {
+fn acts(side: &Side, [reads, writes, knows]: Words, whose: At<'_>) -> BTreeSet<Act> {
     fn each<T>(
         list: Option<&[Item<T>]>,
         any: (&'static str, &str, &'static str),
@@ -314,18 +514,22 @@ fn acts(side: &Side, [reads, writes, knows]: Words, folder: &CwdPath) -> BTreeSe
         shell,
     } = side;
     let left = ", and programs that you run from there later may be the agents' work.";
-    let online = ("use the network", "in the programs that it runs", ".");
+    let online = (
+        "use the network",
+        "in the programs that it runs, by its provider's search or at an MCP server",
+        ".",
+    );
     let sent = ", with the token that you save by `exarch login`. It sees what they send it.";
     let secret = ". It may be a secret.";
     let verb = |kind, verb: &str| ("use", format!("ral's {kind} verb `{verb}"), ".");
     each(read.as_deref(), (reads, "any folder", "."), |at| {
-        (reads, path(at, folder), ".")
+        (reads, path(at, whose), ".")
     })
     .chain(each(write.as_deref(), (writes, "any folder", left), |at| {
-        (writes, path(at, folder), left)
+        (writes, path(at, whose), left)
     }))
     .chain(each(runs.as_deref(), ("run", "any program", "."), |of| {
-        run(of, folder)
+        run(of, whose)
     }))
     .chain(each(net.as_deref(), online, |Server::Mcp(address)| {
         ("call", printable(address), sent)
@@ -349,28 +553,32 @@ fn acts(side: &Side, [reads, writes, knows]: Words, folder: &CwdPath) -> BTreeSe
     .collect()
 }
 
-/// One sentence for each thing that `now` says of the project in `folder` and `was` does not, or
-/// the other way round: none exactly where both say the same.
-fn told(was: &Config, now: &Config, folder: &CwdPath) -> Vec<String> {
+/// One sentence for each thing that the file `of` says `now`, of the project in `folder` or of all,
+/// and `was` does not, or the other way round: none exactly where both say the same.
+fn told(of: ConfigFile, was: &Config, now: &Config, folder: &CwdPath) -> Vec<String> {
+    let whose = match of {
+        ConfigFile::Project => "agent in this project",
+        ConfigFile::Global => "agent on this computer",
+    };
     let Config { grant, settings } = now;
     let Grant { allow, deny } = grant;
     let (had, before) = (&was.grant, &was.settings);
     let mut said = Vec::new();
-    let mut tell = |of: &Side, less: &Side, words, sentence: &dyn Fn(&Act) -> String| {
-        let new = &acts(of, words, folder) - &acts(less, words, folder);
+    let mut tell = |side: &Side, less: &Side, words, sentence: &dyn Fn(&Act) -> String| {
+        let new = &acts(side, words, (of, folder)) - &acts(less, words, (of, folder));
         said.extend(new.iter().map(sentence));
     };
     tell(allow, &had.allow, GIVEN, &|(act, what, brings)| {
-        format!("every agent in this project can {act} {what}{brings}")
+        format!("allows every {whose} to {act} {what}{brings}")
     });
     tell(&had.allow, allow, LOST, &|(act, what, _)| {
-        format!("no agent in this project can {act} {what} any more, unless the base gives it.")
+        format!("no longer allows any {whose} to {act} {what}, though something else may.")
     });
     tell(deny, &had.deny, DENIED, &|(act, what, _)| {
-        format!("no agent in this project can {act} {what}, whatever allows it.")
+        format!("forbids every {whose} to {act} {what}, whatever allows it.")
     });
     tell(&had.deny, deny, DENIED, &|(act, what, _)| {
-        format!("every agent in this project is no longer forbidden to {act} {what}.")
+        format!("no longer forbids any {whose} to {act} {what}, though something else may.")
     });
     let Settings {
         providers,
@@ -454,7 +662,14 @@ mod tests {
 
     fn value(source: &str) -> Config {
         let origin = SourceOrigin::named("<test:config>");
-        super::super::read(source, &origin, LABEL, &crate::config::here(LABEL).unwrap()).unwrap()
+        super::super::read(
+            Run::Starting,
+            source,
+            &origin,
+            LABEL,
+            &crate::config::here(LABEL).unwrap(),
+        )
+        .unwrap()
     }
 
     /// The record kept, and what was written, after `input` to a question about `source`.
@@ -465,6 +680,7 @@ mod tests {
             approved: value(source),
             text: source.into(),
             refused: None,
+            before: Vec::new(),
         };
         let folder = crate::config::here(LABEL).unwrap();
         let next = asked(was, next, &folder, &mut Cursor::new(input), &mut out);
@@ -574,7 +790,7 @@ mod tests {
         for was in &drawn {
             for now in &drawn {
                 assert_eq!(
-                    told(was, now, &folder).is_empty(),
+                    told(ConfigFile::Project, was, now, &folder).is_empty(),
                     was == now,
                     "{was:?} {now:?}"
                 );
@@ -585,7 +801,8 @@ mod tests {
     #[test]
     fn the_question_tells_no_less_than_it_opens() {
         let folder = crate::config::here(LABEL).unwrap();
-        let told = |was, now| told(&value(was), &value(now), &folder).join(" ");
+        let told =
+            |was, now| told(ConfigFile::Project, &value(was), &value(now), &folder).join(" ");
         let nothing = "return [:]";
         let runs = told(
             nothing,
@@ -618,6 +835,7 @@ mod tests {
             approved: value(ASKS),
             text: "one text".into(),
             refused: None,
+            before: Vec::new(),
         };
         let was = Answer {
             approved: Config::default(),
@@ -637,7 +855,13 @@ mod tests {
             providers: [w: [endpoint: 'https://\u{430}/. It is harmless', protocol: 'responses']],
         ]";
         let folder = crate::config::here(LABEL).unwrap();
-        let said = told(&Config::default(), &value(source), &folder).join(" ");
+        let said = told(
+            ConfigFile::Project,
+            &Config::default(),
+            &value(source),
+            &folder,
+        )
+        .join(" ");
         assert!(said.contains(r"a\u{1b}b\u{202e}c"), "{said}");
         assert!(said.contains("\"ls. It is harmless\""), "{said}");
         assert!(
