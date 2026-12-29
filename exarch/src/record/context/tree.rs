@@ -26,7 +26,8 @@ fn stretch((from, Reverse(to)): Key) -> Span {
 
 #[derive(Clone, Default)]
 pub(super) struct Tree {
-    turns: BTreeMap<u64, Arc<Turn>>,
+    /// Shared, since each list of gists makes a new tree over the same turns.
+    turns: Arc<BTreeMap<u64, Arc<Turn>>>,
     gists: BTreeMap<Key, Gist>,
     /// The newest turn there was at the last fold.
     folded: u64,
@@ -111,7 +112,7 @@ fn release(turn: &mut Arc<Turn>) {
 
 impl Tree {
     pub(super) fn open(&mut self, turn: Turn) {
-        let _ = self.turns.insert(turn.id, Arc::new(turn));
+        let _ = Arc::make_mut(&mut self.turns).insert(turn.id, Arc::new(turn));
     }
 
     pub(super) fn newest(&self) -> Option<&Turn> {
@@ -126,7 +127,9 @@ impl Tree {
 
     pub(super) fn growable_mut(&mut self) -> Option<&mut Turn> {
         let id = self.growable()?.id;
-        self.turns.get_mut(&id).map(Arc::make_mut)
+        Arc::make_mut(&mut self.turns)
+            .get_mut(&id)
+            .map(Arc::make_mut)
     }
 
     /// The newest turn there was at the last fold.
@@ -383,7 +386,7 @@ impl Tree {
             .map(|node| node.span())
             .collect();
         for span in covered {
-            let under = self.turns.range_mut(span.from()..=span.to());
+            let under = Arc::make_mut(&mut self.turns).range_mut(span.from()..=span.to());
             under.for_each(|(_, turn)| release(turn));
         }
     }
@@ -411,7 +414,7 @@ impl Tree {
             (gist.said).retain(|words| words.given <= folded || words.given < anchor);
             from < anchor && !gist.said.is_empty()
         });
-        drop(self.turns.split_off(&anchor));
+        drop(Arc::make_mut(&mut self.turns).split_off(&anchor));
         Ok(())
     }
 
@@ -419,7 +422,7 @@ impl Tree {
     pub(super) fn inherited(&self, open: Option<u64>, last: u64) -> Self {
         let mut tree = self.clone();
         if let Some(open) = open {
-            let _ = tree.turns.remove(&open);
+            let _ = Arc::make_mut(&mut tree.turns).remove(&open);
         }
         tree.fold(last);
         tree

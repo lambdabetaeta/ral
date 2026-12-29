@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 115e5ed78
-verified_at_date: 2026-12-27
+verified_at_commit: 99206dd03
+verified_at_date: 2026-12-29
 anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, judge, Context::outline, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
 ---
 
@@ -29,7 +29,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 ## 3. The tree
 
-- `Tree` holds the turns by id, each behind an `Arc` that a trial copy and a child share, and the gists by stretch, the wider first where two begin at one turn. Nothing holds anything else, so nothing recurses: a list decides how deep gists lie.
+- `Tree` holds the turns by id, each behind an `Arc` that a trial copy and a child share, and all together behind another, so that a list of gists costs no copy of the turns. It holds the gists by stretch, the wider first where two begin at one turn. Nothing holds anything else, so nothing recurses: a list decides how deep gists lie.
 - One walk answers what a gist opens into, what is outermost and what is shown: over a stretch from the left, the widest wanted gist that begins at a turn stands for its turns, else the turn for itself.
 - `folded` is the newest turn there was at the last fold. A gist keeps every wording given since, each with the turn it was given in. The context shows the newest wording given up to `folded`; a gist without one *waits* and is seen through.
 - `Tree::gisted` takes a list on a copy, narrowest stretch first, and names every fault: a stretch listed twice, an end that is no turn or the turn being written, a gist cut, more than 20 things to open into with stretches that would divide them. `Context` runs it for the writer and for replay alike, so the record holds no list that a live session could not have given.
