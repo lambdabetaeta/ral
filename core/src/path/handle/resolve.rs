@@ -73,11 +73,14 @@ impl From<LeafMode> for Mode {
 /// and fold the names left onto it lexically, resuming the walk where they
 /// fold it away ([`Walker::stopped`]), or make it a directory and step onto
 /// it ([`Walker::open`]).  A name a link's target spliced in is never made.
+/// `Seen` is `Stop`, but refuses at a folder that may not be searched, since
+/// what is in it cannot be told.
 /// `Make` is for [`Mode::Enter`] alone: every name it takes is a directory.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::path::handle) enum OnMissing {
     Fail,
     Stop,
+    Seen,
     Pin,
     Make,
     MakeSynced,
@@ -649,15 +652,27 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
     /// before it.  Under [`OnMissing::Stop`], one that takes `name` itself has
     /// folded the stop away, and the walk resumes from the cursor with the
     /// names after it, as though those folded had never been spelled:
-    /// `Continue`.  Under [`OnMissing::Pin`], `name` itself is pinned as the
-    /// failed access and is never folded away. Strict walks fail except at
-    /// an absent last name, which is a create target.
+    /// `Continue`.  [`OnMissing::Seen`] does so too, but for `PermissionDenied`,
+    /// which it refuses, naming the folder.  Under [`OnMissing::Pin`], `name`
+    /// itself is pinned as the failed access and is never folded away. Strict
+    /// walks fail except at an absent last name, which is a create target.
     fn stopped(&mut self, name: EntryName, error: io::Error) -> io::Result<ControlFlow<Ended>> {
         use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
         let last = self.names.is_empty();
         let tail = match (self.missing, error.kind()) {
+            (OnMissing::Seen, PermissionDenied) => {
+                // Linux enters a closed folder and fails within; elsewhere entering fails.
+                let entering = !last || self.mode == Mode::Enter;
+                let mut folder = self.cursor.position();
+                if entering && cfg!(not(target_os = "linux")) {
+                    folder = folder.child(&name);
+                }
+                let folder = quote_native(folder.as_path().as_os_str());
+                let leaf = crate::fact::PathIoLeaf::Untraversable(folder);
+                return Err(io::Error::new(PermissionDenied, leaf));
+            }
             (
-                missing @ (OnMissing::Stop | OnMissing::Pin),
+                missing @ (OnMissing::Stop | OnMissing::Seen | OnMissing::Pin),
                 NotFound | NotADirectory | PermissionDenied,
             ) => {
                 let mut tail = vec![name];
@@ -667,7 +682,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                         Name::Parent if tail.len() > 1 => {
                             tail.pop();
                         }
-                        Name::Parent if missing == OnMissing::Stop => {
+                        Name::Parent if missing != OnMissing::Pin => {
                             return Ok(ControlFlow::Continue(()));
                         }
                         Name::Parent => {
@@ -901,12 +916,13 @@ pub(in crate::path::handle) fn walk_dir_failed(rp: &LexicalPath) -> io::Result<(
 /// read, so what the link named is what the held link names.
 ///
 /// # Errors
-/// What ends no steps, as [`walk_lenient`]'s.
+/// What ends no steps, as [`walk_lenient`]'s, and `PermissionDenied` at a
+/// folder that may not be searched.
 pub(crate) fn walk_excluded(rp: &LexicalPath) -> io::Result<Excluded> {
     let mut walker = start(
         rp.as_path(),
         Mode::NoFollow,
-        OnMissing::Stop,
+        OnMissing::Seen,
         Links::Splice,
         |_| true,
     )?;

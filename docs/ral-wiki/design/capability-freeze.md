@@ -40,7 +40,7 @@ Each refusal names the spelling and why.
 - **A linked worktree's git directory that is not `worktrees/NAME` in a repository's**: the shared directory is found by where this one lies, no link between them. Its `commondir` file says the same, but whoever may write the directory writes that too, so it is not read. The shared directory must hold `HEAD`, `objects` and `refs` and no `.git`, since people also keep working trees in a folder called `worktrees`.
 - **An anchored place that freezes relative or has no anchor**: a relative `HOME` or `TMPDIR` (`TMP` or `TEMP` on Windows), `home` or `xdg-*` with no `HOME`, `scratch` where the host made none.
 - **A `~` or `xdg:NAME` payload under any tag**: those prefixes abbreviate written words, never a grant's string, which would name a relative path.
-- **A spelling whose walk fails** other than at an absent or unenterable tail.
+- **A spelling whose walk fails** other than at an absent tail or, in `allow`, at a folder closed to the user.
 - **A `` `dir `path `` over a `PATH` with no absolute entry.**
 - **A path that was reached by way of what the grant lets be written**, where the rest of the grant does not say as much (below).
 

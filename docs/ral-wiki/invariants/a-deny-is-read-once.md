@@ -3,7 +3,7 @@
 **On Linux each fs deny is read from disk once, when the launch is planned, and bwrap and Landlock both take that one reading.**
 
 - The reading fixes the deny's mask (a directory, a device node, a symlink's target, or nothing for an absent name) and the position the name led to; the kinds are in [[internals/holding-a-deny|holding-a-deny]].
-- The reading tells what is absent from what cannot be seen. A folder on the way that this user may not search refuses the launch, naming the folder, if a program of the grant could open it: the folder is the user's own, the grant writes there, and no denial masks it. If none could, what is in it needs no mask and no pin. Any other failure to look refuses too.
+- The reading tells what is absent from what cannot be seen. A folder on the way that this user may not search refuses the launch, naming the folder, if a program of the grant could open it: the folder is the user's own, the grant writes there, and no denial masks it. If none could, what is in it needs no mask and no pin. Any other failure to look refuses too. The folder was closed after the grant was made, as one closed before refuses the grant ([[internals/path-judgment|path-judgment]]).
 - Nothing after planning asks the disk what stands at a denied name.
 - Under an unrestricted fs there is no deny to read.
 

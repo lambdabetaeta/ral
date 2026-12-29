@@ -1,7 +1,7 @@
 //! Portable invalid failure facts.
 
 use super::decode::{DecodeCause, DecodeFailure, JsonShape};
-use super::io::IoCause;
+use super::io::{IoCause, IoLeaf, PathIoLeaf};
 use super::shared::{
     ActualValue, Count, CountRule, Expected, IntOrFloat, JsonSyntaxFailure, Located, NumberFault,
     Projection, RegexFailure, Utf8Failure, ValueShape, counted, quoted, write_path,
@@ -1036,9 +1036,12 @@ impl GrantFailure {
             Self::ProgramIsDirectory(Target::File(path)) => vec![format!(
                 "did you mean {}?", code(&Target::Dir(path.clone()).to_string())
             )],
-            Self::Unwalkable { .. } => vec![
-                "A grant is resolved when it loads, so every name it passes through must be one ral can follow: is a link in a loop, or a path component not a directory?".into()
-            ],
+            Self::Unwalkable { cause, .. } => vec![match cause.leaf.as_ref() {
+                IoLeaf::Path(PathIoLeaf::Untraversable(folder)) => format!(
+                    "A denial takes a link's target with it, so ral must see what it denies.  Deny the whole folder {folder} instead, or open it to yourself."
+                ),
+                _ => "A grant is resolved when it loads, so every name it passes through must be one ral can follow: is a link in a loop, or a path component not a directory?".into(),
+            }],
             Self::GitPointer { cause, .. } => vec![match cause {
                 GitPointerFailure::Unclaimed(_) => format!(
                     "A linked worktree's git directory is `worktrees/NAME` in its repository's and holds a `gitdir` file naming this tree's .git file; any other that lies apart from its tree holds `core.worktree` in its config.  Neither is so here.  Was the worktree moved?  `git worktree repair` rewrites both ends.  If this is the tree's own repository, as `git init --separate-git-dir` makes one, run `git config core.worktree <this tree>`.  Otherwise name the git directory explicitly in the policy instead of {}.", code("`gitdir")

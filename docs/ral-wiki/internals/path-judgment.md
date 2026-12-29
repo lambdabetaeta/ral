@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 5eeb5c91c
-verified_at_date: 2026-12-24
+verified_at_commit: 99206dd03
+verified_at_date: 2026-12-29
 anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, ExclusionEvidence, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
 ---
 
@@ -69,7 +69,7 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 
 - `Grant::resolve` walks each `GrantSpelling`. An allowance keeps the position its walk reached (`Extent`). For an exclusion, `walk_excluded` records `ExclusionEvidence` for the named object. If it is a symlink, the walk reads the target from the open link and records separate evidence for the target walk. Later retargeting changes neither record.
 - A bare `` `name `` exec key is resolved on the `PATH` of the decoding environment; a name not found keeps its veto.
-- A walk that fails for any reason other than an absent or unenterable tail refuses the layer, naming the spelling.
+- A walk that fails for any reason other than an absent tail refuses the layer, naming the spelling. An allowance's walk may end at a folder closed to the user too; an exclusion's may not (`OnMissing::Seen`), since a link in that folder would be denied without its target.
 - A stack crosses a process boundary as traces; at a child read the receiver calls `GrantStack::rehold`, which walks each exclusion again at its position and holds it where the object there is the one recorded; otherwise its position and old identities still refuse, but stand unheld. Nothing is refused by reholding ([[internals/holding-a-deny|holding-a-deny]]).
 
 ## What stays by name

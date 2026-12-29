@@ -495,11 +495,11 @@ mod tests {
         }
     }
 
-    /// A deny through a directory the user cannot enter is resolved at its
-    /// position, and holds what lies beneath it.
+    /// A deny that leads into a directory the user cannot search is refused,
+    /// naming it; one of the directory holds what lies beneath it.
     #[cfg(unix)]
     #[test]
-    fn a_deny_through_an_unreadable_directory_resolves_positionally_and_holds_beneath() {
+    fn a_deny_within_an_unreadable_directory_is_refused_and_one_of_it_holds_beneath() {
         use std::os::unix::fs::PermissionsExt;
         if rustix::process::geteuid().is_root() {
             eprintln!("skip: root enters every directory");
@@ -509,14 +509,22 @@ mod tests {
         let locked = root.join("locked");
         let secret = locked.join("secret");
         std::fs::create_dir(&locked).unwrap();
+        std::os::unix::fs::symlink("locked/secret", root.join("into")).unwrap();
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o000)).unwrap();
-        let lists = rec([
-            ("allow", rec([("read", list([absolute(&root)]))])),
-            ("deny", rec([("read", list([absolute(&secret)]))])),
-        ]);
-        let decoded = decode_in(&root, &lists);
+        let lists = |denied: &Path| {
+            rec([
+                ("allow", rec([("read", list([absolute(&root)]))])),
+                ("deny", rec([("read", list([absolute(denied)]))])),
+            ])
+        };
+        let within = [&secret, &root.join("into")].map(|at| decode_in(&root, &lists(at)));
+        let decoded = decode_in(&root, &lists(&locked));
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o700)).unwrap();
-        let grants = stack([decoded.expect("an unenterable directory is no refusal")]);
+        for refused in within {
+            let said = refused.expect_err("what is denied is unseen").describe();
+            assert!(said.contains(&format!("{locked:?} was denied")), "{said}");
+        }
+        let grants = stack([decoded.expect("the directory itself is seen")]);
         let baseline = Baseline::default();
         for held in [secret.clone(), secret.join("f")] {
             let read = grants.read(&baseline, &trace(&held));

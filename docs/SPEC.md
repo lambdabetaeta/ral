@@ -2128,7 +2128,8 @@ ral refuses:
 - an unset home that `` `home `` or an `xdg-*` tag needs;
 - an XDG place that does not resolve beneath the effective home, and an XDG override that would escape the home;
 - a `.git` pointer file or link that no Git directory claims, that a linked worktree's claims without lying in a repository's, or that claims the tree by a path through a link;
-- a grant whose real path is not valid Unicode.
+- a grant whose real path is not valid Unicode;
+- in `deny`, a path that leads through a folder closed to the user (`chmod 000`): a link in it could not be seen, nor what it leads to denied. Deny the whole folder instead.
 
 Where `.git` is a file or link naming the Git directory, `` `gitdir `` follows it only if that directory names the working tree back, since that entry lies inside the tree the grant confines. It must do so by a path that no link is on, as `git worktree` writes it: a link there could have been put by a program that may write a folder on the way. A relative path in the file or in such a record starts from where the directory holding it really lies. In a linked worktree the directory named is `X/worktrees/NAME`, and `` `gitdir `` is `X`, the repository's own Git directory, which holds the objects, refs, configuration and hooks: usually the main checkout's `.git`. `X` is found by where that directory lies, with no link beneath `X`, not by its `commondir` file, and must be a Git directory itself, holding `HEAD`, `objects` and `refs` and no `.git`. Inside another grant ral reads `.git` and what it names only as that grant allows, and where it may not, a `` `gitdir `` in `allow` allows nothing and one in `deny` is refused. From within the session's scratch directory, only a Git directory that itself lies there counts.
 
@@ -4773,7 +4774,7 @@ With the GPU withheld, the device nodes (DRM render nodes, never the `card` node
 
 **What a denial holds.** A denied file is held as it stands at the launch. A file put in its place by rename, which is how many programs save, is neither masked nor read-only to a command that already runs, on Linux alone; the next launch holds it, and ral's own check does throughout. A denied folder holds whatever is put into it, so deny the folder of a file that is replaced.
 
-**A denial that cannot be seen** refuses the launch: where a folder on the way to it is closed to the user (`chmod 000`) and a program of the grant could open it again, ral names the folder and starts nothing until it is open. Make the grant anew then: a denied link takes its target with it only if it could be seen when the grant was made.
+**A denial that cannot be seen** refuses the launch: where a folder on the way to it is closed to the user (`chmod 000`) and a program of the grant could open it again, ral names the folder and starts nothing until it is open. That is a folder closed since the grant was read, as one closed before refuses the grant (§12.2).
 
 **A denial of a path that does not exist** gets no mask or read-only bind, since making a mount point would touch the host. So there is a gap:
 
