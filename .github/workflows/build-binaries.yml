@@ -336,7 +336,10 @@ jobs:
           zip=cargo-tauri-${{ matrix.tauri }}.zip
           curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/$zip"
           echo "${{ matrix.sha256 }}  $zip" | sha256sum -c -
-          unzip -jo "$zip" 'cargo-tauri*' -d ~/.cargo/bin
+          # bsdtar reads zip; on Windows the PATH's own tar does not.
+          mkdir tauri-cli
+          "${SYSTEMROOT:+$SYSTEMROOT/System32/}tar" -xf "$zip" -C tauri-cli
+          echo "$RUNNER_TEMP/tauri-cli" >> "$GITHUB_PATH"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about@0.9.3
