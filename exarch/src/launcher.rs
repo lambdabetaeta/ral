@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// A window without a model refuses actions that need an agent.
 pub(crate) const NO_MODEL: &str = "There is no agent without a model: /model picks one, /login \
@@ -89,13 +90,16 @@ impl Launcher {
     }
 
     /// The exarchate that `--resume` names, or the last used that is fit; attached to if it lives.
-    pub(crate) fn resumed(&self, target: Option<&Path>) -> Result<NextWindow, String> {
+    pub(crate) fn resumed(
+        &self,
+        target: Option<&Path>,
+        deadline: Instant,
+    ) -> Result<NextWindow, String> {
         let location = self.launch.location();
-        let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &location)?;
+        let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &location, deadline)?;
         let name = crate::run_name(&run);
         let Some(window) = attach::living(app::EXARCH, &name)? else {
-            // One that is just ending is waited for.
-            drop(app::RunLock::soon(&run));
+            runs::released(&run, deadline)?;
             return Ok(self.restored(&run, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "ask", "file", "vi"];
@@ -147,8 +151,8 @@ impl Launcher {
         };
         let options = resume_options(&EXARCH_PRODUCT, served, None);
         let (run, location) = (self.folder(name)?, self.launch.location());
-        drop(app::RunLock::soon(&run));
-        let claimed = runs::claim(app::EXARCH, run, options, &location)?;
+        let deadline = app::RunLock::deadline();
+        let claimed = runs::claim(app::EXARCH, run, options, &location, deadline)?;
         claimed.runnable(&self.provider_source)?;
         let _ = claimed.sandbox()?;
         let model = cli::model_flags();

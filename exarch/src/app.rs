@@ -15,7 +15,7 @@ use ral_core::path::{Kind, XdgKind, app_dir, file_name, shown, spelled_parent};
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RUN_LOCK: &str = "run.lock";
 /// The name of a config file, exarch's own and a project's.
@@ -51,15 +51,24 @@ impl RunLock {
         Self::acquire(run, run.open_write(RUN_LOCK)?)
     }
 
-    /// Lock an existing run without creating its lock file.
+    /// As [`Self::by`], but at once.
+    #[cfg(test)]
     pub(crate) fn try_existing(run: &OwnDir) -> io::Result<Self> {
         Self::acquire(run, run.open_update(RUN_LOCK)?)
     }
 
-    /// As [`Self::try_existing`], but an exarch that is just ending has a moment to let it go.
-    pub(crate) fn soon(run: &OwnDir) -> io::Result<Self> {
+    /// By when an exarch that is ending now has let its lock go. A command takes this once and
+    /// passes it on, so that however often it waits for locks, it waits one moment in all.
+    pub(crate) fn deadline() -> Instant {
+        Instant::now() + MOMENT
+    }
+
+    /// Lock an existing run without creating its lock file; its holder has until `deadline` to
+    /// let go.
+    pub(crate) fn by(run: &OwnDir, deadline: Instant) -> io::Result<Self> {
         let lock = run.open_update(RUN_LOCK)?;
-        Self::taken(run, FileLock::within(MOMENT, lock))
+        let left = deadline.saturating_duration_since(Instant::now());
+        Self::taken(run, FileLock::within(left, lock))
     }
 
     fn acquire(run: &OwnDir, lock: File) -> io::Result<Self> {

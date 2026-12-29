@@ -25,7 +25,8 @@ pub(super) fn windowed(
 ) -> Result<(), String> {
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let folder = super::works_in(&launch, &cwd);
+    let deadline = app::RunLock::deadline();
+    let folder = super::works_in(&launch, &cwd, deadline);
     let resume = launch.resume.take();
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
     let reread = || {
@@ -49,7 +50,7 @@ pub(super) fn windowed(
         tuning: opened.tuning,
     };
     let mut next_window = match resume {
-        Some(target) => launcher.resumed(target.as_deref())?,
+        Some(target) => launcher.resumed(target.as_deref(), deadline)?,
         None => launcher.start_new(opened.choice)?,
     };
     if !io::stdout().is_terminal() {

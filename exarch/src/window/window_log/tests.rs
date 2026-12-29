@@ -311,7 +311,9 @@ fn the_fold_says_what_the_live_run_says() {
     // The run ends, is resumed, and goes on.
     assert_eq!(host.end(), [] as [String; 0]);
     drop((live, scratch));
-    let (lock, mut tree) = crate::runs::locked_scan(&run).unwrap().unwrap();
+    let (lock, mut tree) = crate::runs::locked_scan(&run, std::time::Instant::now())
+        .unwrap()
+        .unwrap();
     let options = recover::ResumeOptions {
         now: now_unix_ms(),
         headless: false,

@@ -1,4 +1,4 @@
-use super::{RunDeclined, claim, clear_unbegun, list, select, sweep_unbegun};
+use super::{RunDeclined, claim, clear_unbegun, folder_of, list, released, select, sweep_unbegun};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::product::{EXARCH_PRODUCT, Product, Shells};
@@ -15,7 +15,7 @@ use ral_core::path::{Visibility, XdgKind};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 fn options(c: &crate::cli::Cli, stage: Option<&Stage>) -> recover::ResumeOptions {
     crate::launcher::resume_options(
@@ -112,7 +112,13 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
 
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             let select = |target: Option<&Path>, location: &ShellLocation| {
-                select(cwd, target, options(&c, None), location)
+                select(
+                    cwd,
+                    target,
+                    options(&c, None),
+                    location,
+                    app::RunLock::deadline(),
+                )
             };
             for (run, message) in [
                 (&closed, "every agent in it was closed"),
@@ -181,6 +187,34 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
     );
 }
 
+/// Each step of one resume is given the same deadline.
+#[test]
+fn a_held_run_is_waited_for_once_in_all() {
+    with_xdg_home("runs::tests::a_held_run_is_waited_for_once_in_all", |cwd| {
+        let run = nth(&app::EXARCH.project(cwd).unwrap(), 0);
+        start(&run);
+        said(&run, "hi");
+        let _held = app::RunLock::try_existing(&run).unwrap();
+        let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+        let here = &ShellLocation::Here;
+
+        let began = Instant::now();
+        let deadline = app::RunLock::deadline();
+        let moment = deadline - began;
+        folder_of(cwd, None, here, deadline);
+        let refused = released(&run, deadline).unwrap_err();
+        let claimed = select(cwd, None, options(&c, None), here, deadline);
+        let waited = began.elapsed();
+
+        assert!(waited >= moment && waited < 2 * moment, "{waited:?}");
+        assert_eq!(claimed.err(), Some(refused.clone()));
+        assert!(
+            refused.contains(&name(&run)) && refused.contains("exarch attach"),
+            "{refused}"
+        );
+    });
+}
+
 #[test]
 fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
     with_xdg_home(
@@ -242,9 +276,15 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
             let c = crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             for target in [None, Some(run.path())] {
-                let reason = select(cwd, target, options(&c, None), &ShellLocation::Here)
-                    .err()
-                    .unwrap();
+                let reason = select(
+                    cwd,
+                    target,
+                    options(&c, None),
+                    &ShellLocation::Here,
+                    app::RunLock::deadline(),
+                )
+                .err()
+                .unwrap();
                 assert!(
                     reason.contains(
                         "headless resume requires --prompt, --file, or an eligible --continue"
@@ -291,6 +331,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 None,
                 options(&c, Some(&Stage::Continue)),
                 &ShellLocation::Here,
+                app::RunLock::deadline(),
             )
             .unwrap();
             // Its log says nothing of a sandbox, and none is made up.
@@ -335,9 +376,15 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
             let bytes = run.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             for target in [None, Some(run.path())] {
-                let reason = select(cwd, target, options(&c, None), &ShellLocation::Here)
-                    .err()
-                    .unwrap();
+                let reason = select(
+                    cwd,
+                    target,
+                    options(&c, None),
+                    &ShellLocation::Here,
+                    app::RunLock::deadline(),
+                )
+                .err()
+                .unwrap();
                 assert!(
                     reason.contains("without an account, service or model"),
                     "{reason}"
@@ -359,7 +406,7 @@ fn a_run_whose_first_post_was_torn_has_nothing_to_resume() {
         .write_all(b"{\"sum\":")
         .unwrap();
     assert!(matches!(
-        super::resumable(&run, &ShellLocation::Here),
+        super::resumable(&run, &ShellLocation::Here, app::RunLock::deadline()),
         Ok(Err(RunDeclined::Unbegun))
     ));
 }
@@ -514,6 +561,7 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
                     run.clone(),
                     options(&c, None),
                     &ShellLocation::Here,
+                    app::RunLock::deadline(),
                 )
             };
             let [good, unbound] = [0, 1].map(|second| {
@@ -555,9 +603,16 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             }
             let chosen = |args: &[&str], stage| {
                 let c = crate::cli::Cli::try_parse_from(args).unwrap();
-                select(cwd, None, options(&c, stage), &ShellLocation::Here)
-                    .unwrap()
-                    .run
+                let deadline = app::RunLock::deadline();
+                select(
+                    cwd,
+                    None,
+                    options(&c, stage),
+                    &ShellLocation::Here,
+                    deadline,
+                )
+                .unwrap()
+                .run
             };
             assert!(chosen(&["exarch", "--resume"], None).same_directory(&plain));
             let stage = Stage::Prompt("go".into());
@@ -670,7 +725,7 @@ fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
                 Some(here),
             );
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-            let chosen = select(cwd, None, options(&c, None), here);
+            let chosen = select(cwd, None, options(&c, None), here, app::RunLock::deadline());
             shut(0o700);
             let listed = listed.unwrap();
             assert_eq!(listed.len(), 2);

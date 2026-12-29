@@ -396,7 +396,9 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         })
         .unwrap();
     assert_eq!(signed_parts(canonical), pairs);
-    let (lock, mut tree) = crate::runs::locked_scan(&run_dir).unwrap().unwrap();
+    let (lock, mut tree) = crate::runs::locked_scan(&run_dir, std::time::Instant::now())
+        .unwrap()
+        .unwrap();
     let resumed = tree.replay.context(id).unwrap();
     let rendered = resumed.rendered();
     let stored = rendered

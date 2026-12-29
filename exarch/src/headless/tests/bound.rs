@@ -313,7 +313,9 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     assert_eq!(host.end(), [] as [String; 0]);
     drop(scratch);
 
-    let (lock, mut tree) = crate::runs::locked_scan(&run_dir).unwrap().unwrap();
+    let (lock, mut tree) = crate::runs::locked_scan(&run_dir, std::time::Instant::now())
+        .unwrap()
+        .unwrap();
     let options = recover::ResumeOptions {
         now: crate::app::now_unix_ms(),
         headless: true,

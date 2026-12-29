@@ -451,7 +451,7 @@ pub(crate) fn restored(log: &WindowLog) -> &'static str {
 pub(crate) fn dissolved(run: &str, log: &WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
     if log.said() {
-        let _ = ManagedRun::named(run.as_ref()).map(|it| RunLock::soon(&it.run));
+        let _ = ManagedRun::named(run.as_ref()).map(|it| RunLock::by(&it.run, RunLock::deadline()));
     }
     format!("The exarchate is dissolved{}.", restored(log))
 }

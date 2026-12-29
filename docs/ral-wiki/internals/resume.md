@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 6c80b6314
+verified_at_commit: 2d72bc5c5
 verified_at_date: 2026-12-29
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
 ---
@@ -44,6 +44,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 ## Select and admit
 
 - A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates, the last used first, skipping unpublished, all-closed and wordless runs and those of another setting; an interactive launch also skips headless runs and apps', which have a brief and no recorded sandbox. A lock that is not let go within 5 s, damage, I/O failure and admission refusal stop the search rather than selecting an older run.
+- **One resume waits for locks one moment in all** (5 s), however many it asks for: the command takes one deadline (`RunLock::deadline`) and passes it on, and the lock alone says whether a run is held (`RunLock::by`). A process that starts another to take the run waits for it itself (`runs::released`) and refuses then, so that the other does not wait anew. A run that lives and lets a window in is attached to without a wait.
 - With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the start line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
 - An admissible run is of the launch's setting, has an open human root and was said something. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 

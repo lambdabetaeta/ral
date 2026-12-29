@@ -14,7 +14,7 @@ use ral_core::syntax::quoted_any;
 use std::cmp::Reverse;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// One of them, as the beginning of its log tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ pub fn remove(run: &str) -> Result<(), String> {
     let found = app::ManagedRun::named(run.as_ref())?;
     let name = crate::run_name(&found.run);
     let gone = || {
-        let lock = app::RunLock::soon(&found.run)?;
+        let lock = app::RunLock::by(&found.run, app::RunLock::deadline())?;
         let swept = app::sweep_dead(found.app)?;
         // First, since without it the folder is no exarchate's.
         found.run.remove(record::RECORD)?;
@@ -189,8 +189,9 @@ pub(crate) fn claim(
     run: OwnDir,
     options: recover::ResumeOptions,
     launched: &ShellLocation,
+    deadline: Instant,
 ) -> Result<Resume, String> {
-    let (lock, mut tree) = resumable(&run, launched)?.map_err(|why| why.to_string())?;
+    let (lock, mut tree) = resumable(&run, launched, deadline)?.map_err(|why| why.to_string())?;
     let admitted = admit_resume(&mut tree, &options).map_err(|e| e.to_string())?;
     let scratch = matches!(launched, ShellLocation::Here | ShellLocation::Chat)
         .then(|| app::Scratch::check_resume(app, &run))
@@ -261,6 +262,7 @@ pub(crate) fn chosen(
     target: Option<&Path>,
     headless: bool,
     launched: &ShellLocation,
+    deadline: Instant,
 ) -> Result<(app::App, OwnDir), String> {
     if let Some(target) = target {
         let managed = app::ManagedRun::named(target)?;
@@ -284,8 +286,7 @@ pub(crate) fn chosen(
                 head.words.is_none() || declined(&head.location, launched).is_some()
             })
         } else {
-            drop(app::RunLock::soon(&run));
-            matches!(resumable(&run, launched), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
+            matches!(resumable(&run, launched, deadline), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
         };
         if !unfit {
             return Ok((app::EXARCH, run));
@@ -303,8 +304,9 @@ pub(crate) fn folder_of(
     cwd: &Path,
     target: Option<&Path>,
     launched: &ShellLocation,
+    deadline: Instant,
 ) -> Option<CwdPath> {
-    let (_, run) = chosen(cwd, target, false, launched).ok()?;
+    let (_, run) = chosen(cwd, target, false, launched, deadline).ok()?;
     recover::worked_in(&run).filter(|had| !gone(had.as_path()))
 }
 
@@ -314,11 +316,27 @@ pub(crate) fn select(
     target: Option<&Path>,
     options: recover::ResumeOptions,
     launched: &ShellLocation,
+    deadline: Instant,
 ) -> Result<Resume, String> {
-    let (app, run) = chosen(cwd, target, options.headless, launched)?;
+    let (app, run) = chosen(cwd, target, options.headless, launched, deadline)?;
     let shown = run.to_string();
-    drop(app::RunLock::soon(&run));
-    claim(app, run, options, launched).map_err(|why| format!("cannot resume {shown}: {why}"))
+    claim(app, run, options, launched, deadline).map_err(|why| cannot_resume(&shown, &why))
+}
+
+fn cannot_resume(run: &str, why: &dyn std::fmt::Display) -> String {
+    format!("cannot resume {run}: {why}")
+}
+
+/// Wait here for `run`'s lock, on behalf of a process about to be started to take it: that one
+/// would wait anew.
+pub(crate) fn released(run: &OwnDir, deadline: Instant) -> Result<(), String> {
+    match app::RunLock::by(run, deadline) {
+        Err(why) if why.kind() == io::ErrorKind::WouldBlock => {
+            Err(cannot_resume(&run.to_string(), &RunDeclined::Held))
+        }
+        // What else is wrong, the one that takes it says.
+        _ => Ok(()),
+    }
 }
 
 /// Admit `tree` for a resume: every open root must be reopenable.
@@ -384,14 +402,18 @@ fn gone(folder: &Path) -> bool {
 
 pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
 
-fn resumable(run: &OwnDir, launched: &ShellLocation) -> Result<ScanSelection, String> {
+fn resumable(
+    run: &OwnDir,
+    launched: &ShellLocation,
+    deadline: Instant,
+) -> Result<ScanSelection, String> {
     // Before the lock, which one that is not wanted may hold for long.
     if let Ok(head) = recover::launch_header(run)
         && let Some(why) = declined(&head.location, launched)
     {
         return Ok(Err(why));
     }
-    Ok(locked_scan(run)?.and_then(|scanned| {
+    Ok(locked_scan(run, deadline)?.and_then(|scanned| {
         let replay = &scanned.1.replay;
         if !replay.forest().answers() {
             Err(RunDeclined::NoOpenRoot)
@@ -404,12 +426,12 @@ fn resumable(run: &OwnDir, launched: &ShellLocation) -> Result<ScanSelection, St
     }))
 }
 
-pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
+pub(crate) fn locked_scan(run: &OwnDir, deadline: Instant) -> Result<ScanSelection, String> {
     // First, so that no scan takes the lock from a run being started.
     if run.try_stat(record::RECORD)?.is_none() {
         return Ok(Err(RunDeclined::Unpublished));
     }
-    let lock = match app::RunLock::try_existing(run) {
+    let lock = match app::RunLock::by(run, deadline) {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Ok(Err(RunDeclined::Held));

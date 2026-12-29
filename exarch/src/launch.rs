@@ -46,6 +46,7 @@ use std::{
     io::{self, IsTerminal, PipeReader},
     path::Path,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 pub(crate) fn dispatch(
@@ -145,7 +146,19 @@ pub(crate) fn dispatch(
     if c.detach && !c.serve {
         let words = cli::load_seed(c.prompt, c.launch.file.take())?;
         let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-        let folder = (!product.shells.is_app()).then(|| works_in(&c.launch, &here));
+        let deadline = app::RunLock::deadline();
+        let folder = (!product.shells.is_app()).then(|| works_in(&c.launch, &here, deadline));
+        if let Some(target) = &c.launch.resume {
+            let location = c.launch.location();
+            let (_, run) = runs::chosen(
+                here.as_path(),
+                target.as_deref(),
+                false,
+                &location,
+                deadline,
+            )?;
+            runs::released(&run, deadline)?;
+        }
         let store = product
             .accounts(folder.as_ref(), Some(&c.launch))?
             .swept()?;
@@ -164,10 +177,11 @@ pub(crate) fn dispatch(
 
 /// Where the shells of a launch from `here` are to work, as far as can be told before it begins:
 /// those of a run that it resumes where it had them.
-fn works_in(launch: &cli::Launch, here: &CwdPath) -> CwdPath {
-    let resumed = launch.resume.as_ref();
-    let had = resumed
-        .and_then(|target| runs::folder_of(here.as_path(), target.as_deref(), &launch.location()));
+fn works_in(launch: &cli::Launch, here: &CwdPath, deadline: Instant) -> CwdPath {
+    let had = launch.resume.as_ref().and_then(|target| {
+        let location = launch.location();
+        runs::folder_of(here.as_path(), target.as_deref(), &location, deadline)
+    });
     had.unwrap_or_else(|| here.clone())
 }
 
@@ -266,7 +280,13 @@ fn launch(
             if location == ShellLocation::Chat {
                 options.shells = recover::OldShellStatus::None;
             }
-            runs::select(cwd.as_path(), target.as_deref(), options, &location)
+            runs::select(
+                cwd.as_path(),
+                target.as_deref(),
+                options,
+                &location,
+                app::RunLock::deadline(),
+            )
         })
         .transpose()?;
     // An app's is restored under the profile that it had, and never under a guessed one.
