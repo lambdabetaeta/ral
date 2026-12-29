@@ -147,10 +147,8 @@ pub(crate) fn seed_no_color(shell: &mut Shell) {
     shell.overlay_env(&no_color);
 }
 
-#[cfg(all(test, unix))]
-pub(crate) use testkit::test_session;
 #[cfg(test)]
-pub(crate) use testkit::{test_shell, test_transport, test_transport_under};
+pub(crate) use testkit::{test_session, test_shell, test_transport, test_transport_under};
 
 /// The engines and shells a test boots: over the temp directory, naming it as
 /// the scratch, so none holds a scratch directory of its own.

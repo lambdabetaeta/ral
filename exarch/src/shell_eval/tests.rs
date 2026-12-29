@@ -13,7 +13,7 @@ use ral_core::fact::Read;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::shown;
 use ral_core::process::SessionScope;
-use ral_core::protocol::Report;
+use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants, Report};
 use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
 use ral_core::test_helper::absolute;
 #[cfg(target_os = "linux")]
@@ -1180,24 +1180,37 @@ fn git_works_in_a_linked_worktree_as_the_base_lets_it() {
     }
 }
 
+/// An engine that has `scratch`.
+fn scratched(scratch: &Path, recorded: RecordedGrants) -> IdentityTransport {
+    let here = [(crate::app::SCRATCH_VAR, shown(scratch))];
+    let session = FreshSession {
+        env: ral_core::environ::EnvVars::from_pairs(here).unwrap(),
+        recorded,
+        ..crate::boot::test_session()
+    };
+    let attach = Attach::fresh(EngineSpec::new(builtins::ENGINE_TAG), session);
+    IdentityTransport::boot(&crate::ENGINE_DEFINITIONS, attach).unwrap()
+}
+
+#[test]
+fn a_long_output_is_read_back_by_the_name_its_result_gives() {
+    let scratch = tempfile::tempdir().unwrap();
+    let engine = scratched(scratch.path(), RecordedGrants::default());
+    let print = format!("echo '{}last'", "line\n".repeat(4000));
+    let shown = crate::agent::digest::render(&run_once(&engine, &print));
+    let (_, kept) = shown.split_once("is kept in ").expect("the rest is kept");
+    let (name, _) = kept.split_once(": read a part").unwrap();
+    assert!(ok(&engine, &format!("view-text {name} $[4001] $[4002]")).contains("last"));
+}
+
 /// Narrower grants bar reading earlier output through ral or programs, even after resume.
 #[cfg(target_os = "linux")]
 #[test]
 fn what_was_printed_is_not_for_one_that_reads_less() {
-    use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
     ral_core::require_landlock!(1);
     let _ = ral_core::require_confinement!();
     let scratch = tempfile::tempdir().unwrap();
-    let engine = |recorded| {
-        let here = [(crate::app::SCRATCH_VAR, shown(scratch.path()))];
-        let session = FreshSession {
-            env: ral_core::environ::EnvVars::from_pairs(here).unwrap(),
-            recorded,
-            ..crate::boot::test_session()
-        };
-        let attach = Attach::fresh(EngineSpec::new(builtins::ENGINE_TAG), session);
-        IdentityTransport::boot(&crate::ENGINE_DEFINITIONS, attach).unwrap()
-    };
+    let engine = |recorded| scratched(scratch.path(), recorded);
     let (_dir, root) = tree(&[("long", &"line\n".repeat(4000))]);
     let print = format!("/bin/cat '{}'", shown(root.join("long")));
     let owner = engine(RecordedGrants::default());
