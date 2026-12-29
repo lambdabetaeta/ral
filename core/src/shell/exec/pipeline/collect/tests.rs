@@ -123,7 +123,7 @@ fn breaks_join_by_rank_earlier_stage_breaking_ties() {
 #[cfg(unix)]
 fn owning_pipeline() -> (PipelineGroup, CollectState, Sender<Event>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
+    let (group, _) = PipelineGroup::prepare(tx.clone(), None, false).expect("anchor spawns");
     let scope = Scope::clone(&SessionScope::default().child());
     let terminal = TerminalGuard::default();
     let mut collect = CollectState::new(rx, &group, terminal, scope, &Mooring::adrift());

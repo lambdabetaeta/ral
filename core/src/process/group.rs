@@ -248,6 +248,10 @@ impl Placement {
             #[cfg(windows)]
             Self::Foreground(_) => Step::NewLeader,
             Self::NewSession => Step::NewSession,
+            #[cfg(unix)]
+            Self::Join(membership) if membership.terminal_withheld => {
+                Step::JoinWithheld(*membership.group())
+            }
             Self::Join(membership) => Step::Join(membership.group().to_owned()),
         }
     }
@@ -269,12 +273,22 @@ pub(super) enum Step {
     Foreground(Arc<crate::io::terminal::ControllingTerminal>),
     NewSession,
     Join(Joined),
+    /// Join, then give up the controlling terminal.
+    #[cfg(unix)]
+    JoinWithheld(Joined),
 }
 
 impl Step {
     /// Whether a failed birth must kill the child's whole fresh group.
     pub(super) const fn leads(&self) -> bool {
-        !matches!(self, Self::Inherit | Self::Join(_))
+        match self {
+            Self::Inherit | Self::Join(_) => false,
+            #[cfg(unix)]
+            Self::JoinWithheld(_) => false,
+            #[cfg(unix)]
+            Self::Foreground(_) => true,
+            Self::NewLeader | Self::NewSession => true,
+        }
     }
 }
 
@@ -287,6 +301,10 @@ pub(crate) struct Membership {
     /// The last stage's alone, and only where every stage is confined: a program
     /// in the group would lose its keys to it.
     loan_source: Option<LoanSource>,
+    /// No program of the group keeps the controlling terminal: unlent, it
+    /// would be stopped at its first read, resumed, and read again for ever.
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows stops no reader"))]
+    terminal_withheld: bool,
 }
 
 impl Membership {
@@ -295,6 +313,14 @@ impl Membership {
             group,
             stage,
             loan_source: None,
+            terminal_withheld: false,
+        }
+    }
+
+    pub(crate) fn with_terminal_withheld(self, terminal_withheld: bool) -> Self {
+        Self {
+            terminal_withheld,
+            ..self
         }
     }
 

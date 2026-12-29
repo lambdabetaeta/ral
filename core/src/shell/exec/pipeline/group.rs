@@ -30,9 +30,10 @@ impl PipelineGroup {
     pub(super) fn prepare(
         tx: Sender<Event>,
         snapshot: Option<TerminalSnapshot>,
+        terminal_withheld: bool,
     ) -> Settled<(Self, TerminalGuard)> {
         let key_watcher = snapshot.as_ref().map(TerminalSnapshot::key_watcher);
-        let anchor = AnchorProcess::spawn(tx, key_watcher)?;
+        let anchor = AnchorProcess::spawn(tx, key_watcher, terminal_withheld)?;
         let terminal = match snapshot {
             None => TerminalGuard::default(),
             Some(snapshot) => match snapshot.lend(anchor.child.leader_group()) {
@@ -55,7 +56,8 @@ impl PipelineGroup {
     /// Retain the owning pipeline's stage scope through nested membership.
     pub(super) fn membership(&self, stage: &Scope) -> Membership {
         match self {
-            Self::Owns(anchor) => Membership::new(anchor.joined(), stage.clone()),
+            Self::Owns(anchor) => Membership::new(anchor.joined(), stage.clone())
+                .with_terminal_withheld(anchor.terminal_withheld),
             Self::Joins(membership) => membership.clone(),
         }
     }
@@ -104,6 +106,8 @@ pub(super) struct AnchorProcess {
     child: crate::process::ChildHandle,
     /// Closing this pipe lets the anchor exit.
     release: Option<os_pipe::PipeWriter>,
+    /// Whether the group's stages are to give up the controlling terminal.
+    terminal_withheld: bool,
     /// Reads one signal byte at a time from the anchor's stdout.
     #[cfg(unix)]
     report_thread: Option<std::thread::JoinHandle<()>>,
@@ -129,7 +133,11 @@ fn discard(child: &mut crate::process::ChildHandle) {
 impl AnchorProcess {
     /// The report reader and reaper watch start before a stage can join the group.
     #[cfg_attr(windows, allow(clippy::needless_pass_by_value))]
-    fn spawn(tx: Sender<Event>, key_watcher: Option<KeyWatcher>) -> Settled<Self> {
+    fn spawn(
+        tx: Sender<Event>,
+        key_watcher: Option<KeyWatcher>,
+        terminal_withheld: bool,
+    ) -> Settled<Self> {
         #[cfg(windows)]
         let _ = (tx, key_watcher);
         let (reader, release) = crate::process::cloexec_pipe()
@@ -205,6 +213,7 @@ impl AnchorProcess {
         Ok(Self {
             child,
             release: Some(release),
+            terminal_withheld,
             #[cfg(unix)]
             report_thread: Some(report_thread),
         })
@@ -328,7 +337,7 @@ mod tests {
     use crate::process::{CancelCause, SessionScope};
 
     fn prepared() -> PipelineGroup {
-        PipelineGroup::prepare(std::sync::mpsc::channel().0, None)
+        PipelineGroup::prepare(std::sync::mpsc::channel().0, None, false)
             .expect("anchor spawns")
             .0
     }
@@ -362,7 +371,8 @@ mod tests {
                 tcsetattr(pty.slave(), OptionalActions::Now, &changed)
                     .expect("change modes while preparation holds them");
                 let (tx, rx) = std::sync::mpsc::channel();
-                let Err(Break::Error(refusal)) = PipelineGroup::prepare(tx, Some(snapshot)) else {
+                let Err(Break::Error(refusal)) = PipelineGroup::prepare(tx, Some(snapshot), false)
+                else {
                     panic!("a refused terminal handover must refuse the pipeline");
                 };
                 terminal::assert_handoff_refusal(&refusal);
@@ -450,7 +460,7 @@ mod tests {
                 let snapshot = permit.loan_source().capture();
                 let (tx, _rx) = std::sync::mpsc::channel();
                 let (mut group, terminal) =
-                    PipelineGroup::prepare(tx, Some(snapshot)).expect("anchor spawns");
+                    PipelineGroup::prepare(tx, Some(snapshot), false).expect("anchor spawns");
                 let handle = group.owned().expect("owning group");
                 handle.signal(crate::process::Signal::new(libc::SIGTERM));
                 for (key, cause) in [

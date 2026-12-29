@@ -588,10 +588,12 @@ fn an_external_of_a_script_reading_a_file_is_lent_the_terminal() {
 }
 
 /// Without a controlling terminal, or in its background, ral lends nothing,
-/// refuses to ask, and runs to its end.
+/// refuses to ask, and runs to its end.  A stage that reads the terminal by name
+/// is refused the open, not stopped and resumed for ever.
 #[test]
 fn a_ral_outside_the_foreground_lends_nothing() {
     const SCRIPT: &str = "sh -c #'true 3</dev/tty && echo reached || echo apart'#\n\
+        ^echo piped | sh -c #'cat; head -c1 /dev/tty 2>/dev/null || echo withheld'#\n\
         try { let a = !{ask \"name? \"}; echo $a } { |e| echo $e[message] }\n\
         echo done";
     const REFUSED: &str = "this run may not use the terminal";
@@ -600,7 +602,9 @@ fn a_ral_outside_the_foreground_lends_nothing() {
     let mut session = under_sh(dir.path(), r#"set -m; "$0" "$1" < "$2" & wait"#, SCRIPT);
     let done = session.wait_until(WAIT, |t| printed(t, "done"));
     let text = session.finish();
-    let refused = printed(&text, "apart") && printed(&text, REFUSED);
+    let refused = ["apart", "piped", "withheld", REFUSED]
+        .iter()
+        .all(|line| printed(&text, line));
     assert!(done && refused, "background: {text}");
 
     let mut alone = ral_command();
@@ -616,7 +620,10 @@ fn a_ral_outside_the_foreground_lends_nothing() {
     let out = output(&mut alone, "");
     assert_eq!(
         (out.status, out.stdout.as_str()),
-        (0, format!("apart\n{REFUSED}\ndone\n").as_str()),
+        (
+            0,
+            format!("apart\npiped\nwithheld\n{REFUSED}\ndone\n").as_str()
+        ),
         "no terminal: {out:?}"
     );
 }

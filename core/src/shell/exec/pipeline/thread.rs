@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn prepared_group() -> PipelineGroup {
-        PipelineGroup::prepare(std::sync::mpsc::channel().0, None)
+        PipelineGroup::prepare(std::sync::mpsc::channel().0, None, false)
             .expect("anchor spawns")
             .0
     }
