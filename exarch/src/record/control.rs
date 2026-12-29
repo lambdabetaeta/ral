@@ -1,7 +1,7 @@
 //! One agent's folds, stepped on copies when a line is applied.
 
 use super::{
-    AgentCommand, AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost,
+    AgentCommand, AgentId, Brief, FolderChange, FolderOutcome, Listening, LocalControl, LocalPost,
     LocalSender, Mail, Model, ModelSelection, PostId, Proposal, RecordedFolder, ScheduleOrigin,
     Schedules, Verb,
 };
@@ -19,6 +19,7 @@ pub(crate) struct ControlState {
     pub(super) pins: Pins,
     /// By the line that made it.
     pub(super) proposal: Option<(u64, Arc<Proposal>)>,
+    pub(super) listening: Option<Listening>,
     brief: Option<Arc<Brief>>,
     /// The places in it of folders asked back, by the asking.
     asked_back: BTreeMap<PostId, usize>,
@@ -32,6 +33,7 @@ impl ControlState {
             schedules: Schedules::new(),
             pins: Pins::new(),
             proposal: None,
+            listening: None,
             brief: None,
             asked_back: BTreeMap::new(),
             model: Model::new(selected),
@@ -57,6 +59,14 @@ impl ControlState {
         }
         if let LocalControl::Proposed(proposal) = control {
             self.proposal = (proposal.as_deref().cloned()).map(|asked| (line, Arc::new(asked)));
+        }
+        if let LocalControl::Posted(LocalPost {
+            sender: LocalSender::Server { cursor },
+            ..
+        }) = control
+        {
+            let heard = self.listening.take().ok_or("the agent does not listen")?;
+            self.listening = cursor.clone().map(|cursor| Listening { cursor, ..heard });
         }
         self.mail.step_local(line, parent, control)?;
         if let LocalControl::Briefed(told) = control {
@@ -97,6 +107,10 @@ impl ControlState {
     /// The change of a config file that waits for the person, and the line that made it.
     pub(crate) fn proposal(&self) -> Option<(u64, &Arc<Proposal>)> {
         (self.proposal.as_ref()).map(|(line, proposal)| (*line, proposal))
+    }
+
+    pub(crate) fn listening(&self) -> Option<&Listening> {
+        self.listening.as_ref()
     }
 
     pub(crate) fn brief(&self) -> Option<&Arc<Brief>> {

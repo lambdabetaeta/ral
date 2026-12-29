@@ -170,6 +170,12 @@ impl Mail {
         Ok(())
     }
 
+    /// The post from its server that a listener has not read; there is at most one.
+    pub(crate) fn heard(&self) -> Option<PostId> {
+        self.pending()
+            .find_map(|(id, post)| matches!(post.sender, Sender::Server).then_some(id))
+    }
+
     /// `line` names the post.
     pub(super) fn enqueue(&mut self, line: u64, post: Post) -> Result<(), String> {
         self.name(line)?;
@@ -330,6 +336,13 @@ pub(crate) fn read_message(text: &str) -> Option<(&str, &str)> {
         .split_once(" MESSAGE: ")?;
     let (name, rest) = rest.split_once("]\n")?;
     Some((name, rest.strip_suffix("\n[/EXARCH]")?))
+}
+
+/// The server, and the events a line each, of what a listener reads. No event holds a line break,
+/// so none can pose as the frame.
+pub(crate) fn read_events(text: &str) -> Option<(&str, &str)> {
+    let (frame, events) = text.strip_prefix("[EXARCH // From ")?.split_once("]\n")?;
+    Some((frame.split_once(". ")?.0, events))
 }
 
 /// A wakeup as its agent reads it, `when` being its trigger or the time it

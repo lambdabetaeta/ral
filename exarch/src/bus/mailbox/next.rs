@@ -26,8 +26,8 @@ pub(crate) enum Next<'a> {
         offered: OfferedItems<'a>,
         within: Lease,
     },
-    /// A timer rang or a look brought news: the scope to wake under.
-    Fired(Lease),
+    /// A timer rang.
+    Fired,
     /// The agent's wake deadline passed without new work.
     Rested,
     /// The exarchate asks what its shell still runs.
@@ -57,6 +57,11 @@ enum Step {
     Park(Option<Duration>),
 }
 
+/// Whether a blown fuse keeps `post` unread.
+pub(super) fn held(live: &LiveAgent, post: &Post) -> bool {
+    live.held && matches!(post.sender, Sender::Server | Sender::Wakeup { .. })
+}
+
 /// Whether `me` takes `post` up: a helper at rest hears only the human, its parent and its clock.
 fn admits(me: &AgentIdentity, mail: &Mail, post: &Post) -> bool {
     match (&me.reports_to, &post.sender) {
@@ -80,7 +85,8 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     let working = mail.job().is_some();
     let early = me.parent().is_none() && (working || state.others_work(me.id));
     let mut waits = false;
-    let posts = waiting(mail, live).skip_while(|(_, post)| !admits(me, mail, post));
+    let posts =
+        waiting(mail, live).skip_while(|(_, post)| held(live, post) || !admits(me, mail, post));
     let run = grouped(posts.filter(|(_, post)| {
         waits |= early
             && matches!(
@@ -101,7 +107,8 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         .map(OfferedItem::Join)
         .or_else(|| run.map(|run| live.unit(run)));
     let queued = front.is_some();
-    let fired = !live.fired.is_empty();
+    // Held rings stay unrecorded, so the log stands still.
+    let fired = !live.held && !live.fired.is_empty();
     if let Some(front) = front
         && (seed || !fired)
         && !state.barred()
@@ -112,7 +119,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
             Step::Ended
         };
     }
-    if fired || !live.heard.is_empty() && !state.barred() {
+    if fired {
         return Step::Fired;
     }
     // Nothing is queued behind a bar, and no helper is owed.
@@ -122,12 +129,13 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         && match me.reports_to {
             ReportsTo::Human { returns, .. } => returns && mail.answering(),
             ReportsTo::Parent { .. } => true,
+            ReportsTo::Listener(_) => false,
         };
     let mut timeout = None;
     let mut rested = false;
     match (mail.job(), &me.reports_to) {
         // An exchange of exarch's own needs what any job does to open.
-        (None, ReportsTo::Human { .. }) if idle && !waits && live.attached && !state.barred() => {
+        (None, _) if !me.returns() && idle && !waits && live.attached && !state.barred() => {
             timeout = (live.wake).map(|at| at.saturating_duration_since(Instant::now()));
             rested = timeout.is_some_and(|left| left.is_zero());
         }
@@ -167,7 +175,9 @@ impl State {
     /// Check for current work, a next step, or a booked wakeup.
     pub(in crate::bus) fn is_busy(&self, live: &LiveAgent) -> bool {
         let booked = (self.log.control(live.who.id)).is_some_and(|control| {
-            control.mail().job().is_some() || !control.schedules().is_empty()
+            control.mail().job().is_some()
+                || !control.schedules().is_empty()
+                || control.listening().is_some()
         });
         live.active || booked || !matches!(poll(self, &live.who, Some(live)), Step::Park(_))
     }
@@ -237,12 +247,7 @@ impl AgentMailbox {
                         }
                     };
                 }
-                Step::Fired => {
-                    let lease = Lease::under(&me.home);
-                    let live = guard.live_agents.get_mut(&me.id).expect("polled");
-                    live.aside = Some(lease.node());
-                    return Next::Fired(lease);
-                }
+                Step::Fired => return Next::Fired,
                 Step::Rested => return Next::Rested,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {

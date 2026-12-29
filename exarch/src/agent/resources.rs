@@ -197,7 +197,9 @@ fn resource_rows(
         let nearest = fleet
             .log
             .survey(|view| {
-                let rest = view.who().parent().and_then(|_| view.rest_since())?;
+                let who = view.who();
+                let ends = who.parent().is_some() && !who.listens();
+                let rest = view.rest_since().filter(|_| ends)?;
                 Some(idle.saturating_sub(rest.elapsed()))
             })
             .into_iter()

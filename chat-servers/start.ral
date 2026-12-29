@@ -1,0 +1,34 @@
+#!/usr/bin/env ral
+# Start chat servers, each shut in a grant of its own, until they are stopped:
+#
+#     ral start.ral SETTINGS zulip discord
+#
+# SETTINGS holds a folder for each service; README.md says what is in it.
+
+let [settings, ...services] = args
+let programs = resolve-path !{dirname $SCRIPT | from-line}
+let python = "$programs/.venv/bin/python3"
+
+let serve = { |service|
+    let own = resolve-path "$settings/$service"
+    grant [allow: [
+        read: [`absolute $programs, `absolute $own], write: [],
+        run: [`absolute $python, `dir `system],
+        net: [`any], gpu: [], editor: [], shell: [], env: [],
+    ]] {
+        within [env: [:,
+            CHAT_KEY_FILE: "$own/key", CHAT_TOKEN_FILE: "$own/token",
+            CHAT_CHANNELS: !{from-line < "$own/channels"}, CHAT_PORT: !{from-line < "$own/port"},
+        ]] {
+            # Not -I, which would keep this folder, and so chat.py, off Python's path.
+            ^$python -B -E -s "$programs/$(service)_chat.py"
+        }
+    }
+}
+
+let running = map { |service|
+    watch $service {
+        try { serve $service; return () } { |why| echo "stopped: $why[message]"; return () }
+    }
+} $services
+for $running { |server| await $server }

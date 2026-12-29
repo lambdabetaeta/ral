@@ -4,26 +4,80 @@ use crate::agent::arrival::join;
 use crate::agent::roster::summary;
 use crate::agent::spawn::{self, BirthError};
 use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
-use crate::enquiry::{Deposit, Message, Start};
+use crate::enquiry::{Deposit, Message, Start, Watch};
 use crate::failure::{AgentFailure, ExarchFailure, reason};
-use crate::record::{Cause, Status};
+use crate::mcp::Server;
+use crate::record::{BirthKind, Cause, Listening, Status};
 use crate::shell_eval;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
+use ral_core::protocol::RecordedGrants;
 
 use super::{Dispatch, EnquiryAction, recording, refuse};
 
 impl Dispatch<'_> {
     pub(super) fn launch(&mut self, start: Start) -> Result<FOValue, Error> {
         let name = start.spec.name.0.clone();
-        let act = EnquiryAction::Spawn;
-        let subject = Some(name.as_str());
-        let row = Self::row(act, subject, Ok(start.spec.prompt.clone()));
-        match spawn::helper(self.fleet, self.owner, self.body, start, &self.call, row) {
+        let row = Self::row(
+            EnquiryAction::Spawn,
+            Some(&name),
+            Ok(start.spec.prompt.clone()),
+        );
+        let born = spawn::helper(self.fleet, self.owner, self.body, start, &self.call, row);
+        self.born(born, &name, "exarch-agents `start")
+    }
+
+    /// Start the agent that listens. The server gives the cursor, so what it refuses is told at
+    /// once.
+    pub(super) fn listen(&mut self, on: Watch, grants: RecordedGrants) -> Result<FOValue, Error> {
+        let Watch {
+            server,
+            event,
+            arguments,
+            name,
+            model,
+            prompt,
+        } = on;
+        let born = spawn::admitted(self.fleet, self.owner, self.body, &name.0, &model)
+            .and_then(|admitted| {
+                let token = &self.fleet.launch.policy.mcp_token;
+                let polled = Server::at(&server, token, &self.call)
+                    .and_then(|server| server.poll(&event, &arguments, None))
+                    .map_err(|why| super::failure(&ExarchFailure::Mcp(why)))?;
+                Ok((admitted, polled.cursor))
+            })
+            .map_err(BirthError::from)
+            .and_then(|((reserved, provider), cursor)| {
+                let on = Listening {
+                    server,
+                    event,
+                    arguments,
+                    cursor,
+                    prompt,
+                };
+                let row = Self::row(EnquiryAction::Spawn, Some(&name.0), Ok(on.source()));
+                let shell = self.fleet.launch.recipe().fresh(grants, false);
+                let born = (reserved, provider, shell);
+                let kind = BirthKind::Listener(Box::new(on));
+                spawn::child(
+                    self.fleet, self.owner, self.body, born, &self.call, kind, row,
+                )
+            });
+        self.born(born, &name.0, "exarch-agents `listen")
+    }
+
+    fn born(
+        &mut self,
+        born: Result<AgentAddress, BirthError>,
+        name: &str,
+        asked: &str,
+    ) -> Result<FOValue, Error> {
+        let (act, subject) = (EnquiryAction::Spawn, Some(name));
+        match born {
             Ok(child) => self.stood(act, subject, Some(child.id())),
             Err(BirthError::Refused(why)) => {
-                let why = why.with_context("exarch-agents `start");
+                let why = why.with_context(asked);
                 return Err(refuse(&mut self.body.log, act, subject, why));
             }
             Err(BirthError::Committed { id, cause }) => {
@@ -111,6 +165,10 @@ impl Dispatch<'_> {
             let why = agent_failure(AgentFailure::NoLiveAgent(name.clone()));
             return Err(refuse(&mut self.body.log, act, subject, why));
         };
+        if to.who().listens() {
+            let why = agent_failure(AgentFailure::Listens(name.clone()));
+            return Err(refuse(&mut self.body.log, act, subject, why));
+        }
         let outcome = self.owner.message(&to, &text, |posted| {
             let posted = posted
                 .map(|()| text.clone())

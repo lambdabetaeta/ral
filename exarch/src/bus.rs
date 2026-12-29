@@ -23,7 +23,6 @@ pub use emitter::Emitter;
 pub use live::{LogCursors, Vitals};
 pub use mailbox::{AgentAddress, IdleLimit, Refused};
 pub use post::{AgentOutcome, ScheduleId};
-pub(crate) use post::{Heard, Refusal};
 
 pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]

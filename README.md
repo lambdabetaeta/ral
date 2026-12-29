@@ -121,6 +121,8 @@ copy [docs/plugins.example.ral](docs/plugins.example.ral) to
   shell ([how](exarch/README.md#mcp-servers)).
 - **[synod](https://lambdabetaeta.github.io/ral/synod/)** — exarch for office work: grant it a folder and it does the job
   there, inside a real VM.
+- **[chat-servers/](chat-servers/README.md)** — MCP servers that put exarch
+  agents in Zulip and Discord.
 - **[plugins/](plugins)** — autosuggestions, fzf pickers, zoxide, written in ral;
   [docs/PLUGINS.md](docs/PLUGINS.md) says how to write one.
 - **[editors/](editors)** — tree-sitter grammar and syntax files for most

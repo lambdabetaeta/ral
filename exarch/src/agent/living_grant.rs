@@ -2,15 +2,25 @@
 
 use crate::agent::fleet::Fleet;
 use crate::agent::{Agent, EngineState};
+use crate::mcp::Address;
 use crate::record::LocalTranscript;
 use ral_core::authority::grant::value::Server;
 use ral_core::authority::policy::GrantStack;
+use ral_core::environ::EnvVars;
+use ral_core::protocol::probe::Grants;
 use ral_core::sync::LockExt;
 
 impl Fleet {
     /// Have every shell lie on `ceiling` from its next command on.
     pub(crate) fn renew(&self, ceiling: GrantStack) {
         self.launch.recipe.lock_ignore_poison().engine.ceiling = ceiling;
+    }
+
+    /// Whether the grant that the exarchate now has lets `server` be called.
+    pub(crate) fn reaches(&self, server: &Address) -> bool {
+        let recipe = self.launch.recipe.lock_ignore_poison();
+        let server = Server::Mcp(server.to_string());
+        Grants::of(&recipe.engine.ceiling, &EnvVars::default()).reaches(server)
     }
 }
 

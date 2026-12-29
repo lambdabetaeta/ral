@@ -85,29 +85,36 @@ fn a_change_in_hand_bars_everybody_until_its_owner_asks_for_more() {
     assert!(matches!(sender, Sender::Agent { .. }));
 }
 
+// `View::has_input` as a path is not general over the view's borrow.
+#[allow(clippy::redundant_closure_for_method_calls)]
 #[test]
-fn events_start_nobody_during_a_change_and_hold_the_next_until_they_have() {
+fn a_listeners_event_is_input_that_waits_and_nothing_is_unread_once_it_is_cut() {
+    let (_dir, root) = mailbox();
+    let listener = listener_of(&root);
+    let ear = listener.address().clone();
+    ear.hear("event".into(), Some("c1".into())).unwrap();
+    assert!(ear.inspect(|view| view.has_input()).unwrap());
+    assert_eq!(ear.unread(), Some(true));
+    cut(&ear);
+    assert_eq!(ear.unread(), None);
+}
+
+#[test]
+fn a_listener_hears_during_a_change_takes_it_after_and_stays() {
     let (_dir, mut root) = mailbox();
     let address = root.address().clone();
-    let mut helper = helper_of(&root, "task", WAIT);
-    drop(take_with(&mut helper, FollowUp::Job));
-    settled(&mut helper, false);
+    let listener = listener_of(&root);
+    let ear = listener.address().clone();
     ask(&address);
     assert!(matches!(next_command(&mut root), AgentCommand::Folder(_)));
-    let found = Ok(serde_json::from_str(r#"{"events":[1],"cursor":"c"}"#).unwrap());
-    let heard = crate::bus::Heard {
-        booking: 1,
-        fires: 0,
-        found,
-    };
-    helper.address().hear("watch", heard);
-    assert!(helper.take_heard().unwrap().is_none());
-    let waiting = parked(helper, |helper| matches!(helper.next(), Next::Fired(_)));
+    ear.hear("event".into(), Some("c1".into())).unwrap();
+    let before = ear.run().waits();
+    let waiting = parked(listener, |listener| take(listener).0.0.sender);
+    assert!(ear.run().waits() > before && ear.queued_posts().len() == 1);
     address.say("after").unwrap();
     drop(take(&mut root));
-    let (helper, fired) = waiting.join().unwrap();
-    assert!(fired && helper.take_heard().unwrap().is_some());
-    assert!(address.run().lock().unwrap().others_work(address.id()));
+    let (_listener, sender) = waiting.join().unwrap();
+    assert!(matches!(sender, Sender::Server) && ear.is_live());
 }
 
 #[test]

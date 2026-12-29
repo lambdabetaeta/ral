@@ -93,6 +93,11 @@ pub(super) fn take_front(
             spawn::human_child(fleet, offered, body, kind, name.as_deref(), within)?;
         }
         AgentCommand::Branch { name } => {
+            if offered.address().who().listens() {
+                let why = "could not branch: what strangers wrote to this agent stays with it, and \
+                           a branch has the rights of the launch. /new starts one without it";
+                return refuse(offered, &mut body.log, why.into()).map(|()| None);
+            }
             let (kind, name) = (BirthKind::Branch { command: post }, name.clone());
             spawn::human_child(fleet, offered, body, kind, name.as_deref(), within)?;
         }

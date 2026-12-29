@@ -1,31 +1,9 @@
 //! Commands, outcomes and model notices.
 
-use crate::mcp::Polled;
 use crate::record::{AgentCommand, Cause, Sender, Verb};
 use genai::chat::StopReason;
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
-
-/// What a look for a booking brought: events, or why there is none again.
-pub(crate) struct Heard {
-    pub(crate) booking: u64,
-    /// How often that had fired when the look began.
-    pub(crate) fires: u64,
-    pub(crate) found: Result<Polled, Refusal>,
-}
-
-impl Heard {
-    /// The waking that it is for: a later one is greater.
-    pub(crate) fn waking(&self) -> (u64, u64) {
-        (self.booking, self.fires)
-    }
-}
-
-pub(crate) struct Refusal {
-    /// A stranger's words, for the person alone.
-    pub(crate) why: String,
-    pub(crate) told: String,
-}
 
 /// Monotonic and never reused, including across `/clear`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -81,7 +59,7 @@ impl Source {
     pub(crate) fn of(sender: &Sender) -> Self {
         match sender {
             Sender::Human | Sender::Seed(_) => Self::User,
-            Sender::Agent { .. } => Self::Message,
+            Sender::Agent { .. } | Sender::Server => Self::Message,
             Sender::Report { .. } => Self::Agent,
             Sender::Wakeup { .. } => Self::Schedule,
             Sender::Surface => Self::Surface,

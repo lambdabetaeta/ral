@@ -2,7 +2,7 @@
 
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::super::{Heard, ScheduleId, surface_notice};
+use super::super::{ScheduleId, surface_notice};
 use super::{AgentAddress, AgentMailbox, PostDetail};
 use crate::record::{
     AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
@@ -106,7 +106,7 @@ impl Guard<'_> {
         posts.map(|posts| LocalControl::Withdrawn { posts })
     }
 
-    /// Whether `agent` has a job that can be stopped, or a command or waking in hand.
+    /// Whether `agent` has a job that can be stopped, or a command in hand.
     pub(in crate::bus) fn stoppable(&self, agent: AgentId) -> bool {
         let live = self.live_agent(agent);
         live.is_ok_and(|live| live.aside.is_some() || self.job(agent).is_some())
@@ -177,18 +177,39 @@ impl AgentAddress {
         }
     }
 
-    /// Leave with the owner what a look brought. What was heard first since the last waking
-    /// stands: the cursor has not moved, so the next look brings the rest.
-    pub(crate) fn hear(&self, label: &str, heard: Heard) {
-        if let Ok(mut guard) = self.run().lock()
-            && let Ok(live) = guard.live_agent_mut(self.id())
-            && live
-                .heard
-                .get(label)
-                .is_none_or(|old| old.waking() < heard.waking())
-        {
-            drop(live.heard.insert(label.into(), heard));
+    /// Whether its server's last post is yet to be read; `None` once this agent does not listen.
+    pub(crate) fn unread(&self) -> Option<bool> {
+        self.inspect(|view| {
+            let _ = view.listening().filter(|_| view.is_live())?;
+            Some(view.mail().heard().is_some())
+        })
+        .ok()?
+    }
+
+    /// Give this agent `text`, moving its cursor in the same line; without one it listens no more.
+    pub(crate) fn hear(&self, text: String, cursor: Option<String>) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let _ = guard.live_agent(self.id())?;
+        let control = guard.log.control(self.id());
+        if control.is_none_or(|control| control.listening().is_none()) {
+            return Err(Unavailable::Ended);
         }
+        let sender = LocalSender::Server { cursor };
+        let posted = LocalControl::Posted(LocalPost {
+            sender,
+            text,
+            pictures: Vec::new(),
+        });
+        let rows = NonEmpty::one(LocalRow::Control(posted));
+        guard.local(self.id(), rows, None, None).map(drop)
+    }
+
+    /// Say whether this agent's fuse is blown; `true` as it blows.
+    pub(crate) fn hold(&self, held: bool) -> bool {
+        self.run().lock().is_ok_and(|mut guard| {
+            let live = guard.live_agent_mut(self.id());
+            live.is_ok_and(|live| !std::mem::replace(&mut live.held, held) && held)
+        })
     }
 
     /// Tell the owner a helper's thread has ended.
@@ -215,26 +236,12 @@ impl AgentAddress {
 }
 
 impl AgentMailbox {
-    /// What was heard for one booking: from here on the agent works, for it may start another.
-    pub(crate) fn take_heard(&self) -> Result<Option<(String, Heard)>, Unavailable> {
-        let mut guard = self.run().lock()?;
-        let live = guard.live_agents.get(&self.id());
-        if live.is_none_or(|live| live.heard.is_empty()) || guard.barred() {
-            return Ok(None);
-        }
-        let live = guard.live_agents.get_mut(&self.id()).expect("read above");
-        live.active = true;
-        let heard = live.heard.pop_first();
-        drop(guard);
-        Ok(heard)
-    }
-
     pub(crate) fn take_fired(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
         let mut guard = self.run().lock()?;
         if guard
             .live_agents
             .get(&self.id())
-            .is_none_or(|live| live.fired.is_empty())
+            .is_none_or(|live| live.held || live.fired.is_empty())
         {
             return Ok(BTreeMap::new());
         }
@@ -371,7 +378,7 @@ impl AgentMailbox {
         booking: u64,
         now: u64,
         next: Option<u64>,
-        text: Option<String>,
+        text: String,
     ) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
         let _ = guard.live_agent(self.id())?;

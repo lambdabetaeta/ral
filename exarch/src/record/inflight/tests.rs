@@ -340,8 +340,9 @@ fn refusals() -> String {
             },
             F::Resting { .. } => F::NoReturnRecipient,
             F::NoReturnRecipient => F::AtRest,
-            F::AtRest => F::Woken,
-            F::Woken => F::NotStarted(CancelCause::Interrupted),
+            F::AtRest => F::Listener,
+            F::Listener => F::Listens(name()),
+            F::Listens(_) => F::NotStarted(CancelCause::Interrupted),
             F::NotStarted(_) => F::ReplyPending(name()),
             F::ReplyPending(_) => F::ReplyAbsent(name()),
             F::ReplyAbsent(_) => F::ReplyStopped(name()),
@@ -357,8 +358,8 @@ fn refusals() -> String {
                 name: name(),
                 cause: lost(),
             },
-            F::QueuedUnsynced { .. } => F::Booking("`allow` is silent about env".into()),
-            F::Booking(_) => F::Unproposed("it says that already".into()),
+            F::QueuedUnsynced { .. } => F::ListenGrant("`allow` is silent about env".into()),
+            F::ListenGrant(_) => F::Unproposed("it says that already".into()),
             F::Unproposed(_) => return None,
         })
     };

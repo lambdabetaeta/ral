@@ -94,7 +94,6 @@ fn book(owner: &AgentMailbox, label: &str) -> u64 {
         next_unix_ms: 20,
         fires: 0,
         origin: ScheduleOrigin::Agent,
-        event: None,
     };
     owner
         .schedule(label, schedule, Vec::new(), &SessionScope::default())
@@ -107,7 +106,7 @@ fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     let address = root.address().clone();
     let booking = book(&root, "tick");
     assert!(
-        root.fire_schedule("tick", booking, 20, Some(30), Some("first".into()))
+        root.fire_schedule("tick", booking, 20, Some(30), "first".into())
             .unwrap()
     );
     let posts = address.queued_posts();
@@ -123,7 +122,7 @@ fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     assert!(
         offered
             .mailbox
-            .fire_schedule("tick", booking, 30, Some(40), Some("overlap".into()))
+            .fire_schedule("tick", booking, 30, Some(40), "overlap".into())
             .unwrap()
     );
     assert_eq!(address.queued_posts(), posts);
@@ -131,7 +130,7 @@ fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
         matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text, .. }, _) if text == "first")
     );
     assert!(
-        root.fire_schedule("tick", booking, 40, None, Some("last".into()))
+        root.fire_schedule("tick", booking, 40, None, "last".into())
             .unwrap()
     );
     assert!(
@@ -150,7 +149,7 @@ fn replacing_a_schedule_does_not_make_an_old_booking_current() {
     assert_ne!(old, new);
     assert!(
         !root
-            .fire_schedule("tick", old, 20, None, Some("old".into()))
+            .fire_schedule("tick", old, 20, None, "old".into())
             .unwrap()
     );
     assert_eq!(address.queued_posts(), []);
@@ -165,7 +164,7 @@ fn a_cut_mailbox_neither_rings_nor_fires() {
     address.ring("tick".into(), ScheduleId::new(8));
     assert!(root.take_fired().unwrap().is_empty());
     assert!(matches!(
-        root.fire_schedule("tick", booking, 20, None, Some("too late".into())),
+        root.fire_schedule("tick", booking, 20, None, "too late".into()),
         Err(Unavailable::Ended)
     ));
 }
@@ -190,7 +189,7 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
     assert!(wait_until(|| journal.is_synced()));
     let fired = address
         .as_owner()
-        .fire_schedule("tick", booking, 20, None, Some("tick".into()));
+        .fire_schedule("tick", booking, 20, None, "tick".into());
     assert!(fired.unwrap());
     waiting.join().unwrap()
 }
@@ -234,26 +233,4 @@ fn a_booking_holds_a_helpers_job_open() {
     let (_helper, text) = wait_out(helper, booking);
     assert_eq!(text, "tick");
     assert_eq!(job(), opened, "in the same job");
-}
-
-#[test]
-fn expiry_spares_a_helper_with_something_to_do_and_ends_one_at_rest() {
-    let (_dir, root) = mailbox();
-    let mut helper = helper_of(&root, "task", WAIT);
-    let address = helper.address().clone();
-    assert!(!root.expire(&address).unwrap(), "a post waits");
-    drop(take_with(&mut helper, FollowUp::Job));
-    assert!(!root.expire(&address).unwrap(), "it works");
-    helper
-        .deliver_report(Status::Replied(FOValue::Unit))
-        .unwrap();
-    settled(&mut helper, false);
-    // A worker's word is not taken up at rest, and holds nothing.
-    address.post_surface(0, None, Vec::new());
-    assert_eq!(address.queued_posts().len(), 1);
-    let parked = park(helper, |next| matches!(next, Next::Ended));
-    assert!(root.expire(&address).unwrap());
-    assert!(parked().1);
-    assert!(journal_of(&address).closed_at().is_some());
-    assert!(root.expire(&address).unwrap(), "it has ended");
 }

@@ -72,15 +72,20 @@ impl Launch {
         parent: &Arc<AgentIdentity>,
         id: AgentId,
         name: Arc<str>,
-        woken: bool,
+        listens: bool,
     ) -> Arc<AgentIdentity> {
-        let reports_to = ReportsTo::Parent {
-            parent: Arc::clone(parent),
-            idle: self.policy.agent_idle,
-            woken,
-        };
+        let above = Arc::clone(parent);
         // What strangers wrote starts nobody.
-        let fuel = parent.fuel.saturating_sub(1) * u32::from(!woken);
+        let (reports_to, fuel) = if listens {
+            (ReportsTo::Listener(above), 0)
+        } else {
+            let idle = self.policy.agent_idle;
+            let parent_of = ReportsTo::Parent {
+                parent: above,
+                idle,
+            };
+            (parent_of, parent.fuel.saturating_sub(1))
+        };
         AgentIdentity::new(id, name, fuel, parent.home(), reports_to)
     }
 
@@ -100,8 +105,8 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    // A woken agent's shell is no snapshot.
-                    spawned: who.parent().is_some() && !who.woken(),
+                    // A listener's shell is no snapshot.
+                    spawned: who.parent().is_some() && !who.listens(),
                     returns: who.returns(),
                     spawns: who.fuel > 0,
                     roles: &self.policy.roles,

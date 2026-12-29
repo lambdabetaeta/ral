@@ -17,7 +17,7 @@ A *line* is one of two things:
 
 Its *projection* is a function of the line alone: the rows each agent's readers see, in physical order. `Seq` names the line and a slot in that projection; a `Locus` adds the line's byte range and sum. Rows the folds can derive are not spelled out: a close, clear or opening writes no job settlement, unscheduling or descendant status.
 
-A birth on events (`BirthKind::Woken`) is one line with the fire of the booking that heard them, and with its new cursor: so the events are seen again after a crash exactly where no agent was born on them.
+A listener's birth (`BirthKind::Listener`) holds what it listens to. Each post of what its server says (`LocalSender::Server`) moves the cursor in its own line, so an event is in the mail exactly when the cursor has passed it; a post without a cursor ends the listening.
 
 The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value. Only a command's `Verb` is read through it: no run writes a deep one.
 
@@ -45,7 +45,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 
 ## The log and its lock
 
-- The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief and model), what was spent, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
+- The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief, model and what a listener listens to), what was spent, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
 - One lock holds the log, the live state of every living agent, and the volatile marks: cut roots, attachments, the certified cursor and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context (an opening's turn among them: it is the next), writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses. The builders hold the policy and `apply` only the laws the folds and readers rely on, so an older line stays readable after a choice changes ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
 - A window's action is judged under the same lock (`AgentDirectory::act`). What a window had sent before it came back over a new link is void, and dropped ([[design/window|window]]). An action that cannot be done (the agent has ended, the job to stop is over, or nothing is queued to take back) is refused and writes nothing. Otherwise one line bears `Asked` and the effect of the action, written before the lock is let go and certified by the caller, so a stop waits for no sync.

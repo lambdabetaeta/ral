@@ -3,7 +3,7 @@
 //! decides from the record. No text for the model is made from one.
 
 use super::fault::{self, Remedy};
-use super::mail::{read_message, read_wakeup};
+use super::mail::{read_events, read_message, read_wakeup};
 use super::{EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
 use crate::card::{self, DrawnObservation, Mark, Role, Span};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
@@ -141,7 +141,7 @@ impl Event {
     /// A message or a wakeup, read back; one that cannot be is shown whole.
     fn arrived(text: &str, voice: Voice) -> Option<Self> {
         let (verb, read) = match voice {
-            Voice::Peer => ("message", read_message(text)),
+            Voice::Peer => ("message", read_message(text).or_else(|| read_events(text))),
             Voice::Wakeup => ("wakeup", read_wakeup(text)),
             Voice::Human | Voice::Relay => return None,
         };

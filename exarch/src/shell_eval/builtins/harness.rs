@@ -13,12 +13,13 @@ use ral_core::authority::policy::Flag;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
-use ral_core::environ::VarName;
+use ral_core::environ::{EnvVars, VarName};
 use ral_core::error::Error;
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Projection, ProtocolData,
     ProtocolFailure, Reason,
 };
+use ral_core::protocol::probe::Grants;
 use ral_core::shell::grant::SpawnGrant;
 use ral_core::shell::runtime::{Mooring, Settled, no_enquiry_handler};
 use ral_core::ty::Site;
@@ -180,17 +181,22 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value
         }
         Word::Listen(Launch { grant, spec: watch }) => {
             let server = Server::Mcp(watch.server.to_string());
-            shell.check(Flag::Server(server), "exarch-agents `listen")?;
-            bookable(&grant.0, shell)?;
+            shell.check(Flag::Server(server.clone()), "exarch-agents `listen")?;
+            written_out(&grant.0, shell)?;
             let grants = shell.grants_under(&grant.0, crate::policy::resolve_profile)?;
+            if !Grants::of(&grants.open()?, &EnvVars::default()).reaches(server) {
+                let address = &watch.server;
+                let fault = format!("`net` withholds the server; list [`mcp '{address}']");
+                return Err(refused_grant(fault).into());
+            }
             let request = Request::Agents(AgentsRequest::Listen((watch, grants)));
             ask(AGENTS, request, mooring, shell)
         }
     }
 }
 
-/// Strangers write what a woken agent reads, so its grant leaves nothing for a later one to widen.
-fn bookable(grant: &SpawnGrant, shell: &Shell) -> Result<(), Error> {
+/// Strangers write what a listener reads, so its grant leaves nothing for a later one to widen.
+fn written_out(grant: &SpawnGrant, shell: &Shell) -> Result<(), Error> {
     let fault = match grant {
         SpawnGrant::Restrict(grant) => match &*grant.unsaid().join(", ") {
             "" => (grant.allow.env.iter().flatten()).find_map(|item| match item {
@@ -205,9 +211,12 @@ fn bookable(grant: &SpawnGrant, shell: &Shell) -> Result<(), Error> {
         },
         _ => Some("`inherit and a named profile are not written out".into()),
     };
-    let Some(fault) = fault else { return Ok(()) };
-    let refused = ExarchFailure::Agent(AgentFailure::Booking(fault));
-    Err(Error::new(Reason::host(&refused)))
+    fault.map_or(Ok(()), |fault| Err(refused_grant(fault)))
+}
+
+fn refused_grant(fault: String) -> Error {
+    let refused = ExarchFailure::Agent(AgentFailure::ListenGrant(fault));
+    Error::new(Reason::host(&refused))
 }
 
 /// The server that `verb` was given, where the grant lets this shell call it: judged here, since a
@@ -250,7 +259,7 @@ fn argument_row(binders: &mut Binders) -> RowVar {
     binders.row(true)
 }
 
-/// `exarch-agents :: ∀β:data γ:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | listen [server: Str, event: Str, arguments: γ, every: Str, name: Str, model: Variant ρ3, grant: Variant ρ2, prompt: Str] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
+/// `exarch-agents :: ∀β:data γ:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | listen [server: Str, event: Str, arguments: γ, name: Str, model: Variant ρ3, grant: Variant ρ2, prompt: Str] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
 ///
 /// Open variant rows leave unknown-label diagnostics to the decoder.
 /// [`Request::owed`] checks the answer shape selected by the request.
@@ -282,7 +291,6 @@ fn scheme_agents(binders: &mut Binders) -> Ty {
                         ("server", Ty::string()),
                         ("event", Ty::string()),
                         ("arguments", Ty::var(arguments_ty)),
-                        ("every", Ty::string()),
                         ("name", Ty::string()),
                         ("model", Ty::variant(Row::var(model_row))),
                         ("grant", Ty::variant(Row::var(grant_row))),
@@ -475,34 +483,37 @@ A helper rests for five hours by default (--agent-idle sets the limit), then
 ends if there is nothing it may take up. A follow-up resumes it; reading does
 not extend its rest limit.
 
-Listen for the events of an MCP server
+Stay in a chat, or listen for other events of an MCP server
 
-    let server = 'https://mcp.example.com/mcp'
+    let server = 'http://127.0.0.1:8931/mcp'
     exarch-agents `listen [
-      server: $server, event: 'issues.changed', arguments: [repo: 'o/r'],
-      every: '1h', name: 'issues', model: `inherit,
-      grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]],
-      prompt: 'Say in two sentences what changed, and whether somebody waits for an answer.'
+      server: $server, event: 'message', arguments: [channel: 'ral', topic: 'deploys'],
+      name: 'deploys', model: `inherit,
+      grant: `restrict [allow: [read: [`cwd .], write: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]],
+      prompt: 'Answer questions about ral. Say nothing when nobody asks you.'
     ]
 
 mcp-list gives the events of a server with the schemas of their arguments. All
-eight fields are required, and what the server refuses is told at once. From now
-on exarch asks the server for new events, and each time that some have come it
-starts an agent called name on them: once in every at most, a minute or longer,
-with ten events at most.
+seven fields and every subject of the grant are required, and what the server
+refuses is told at once. This starts an agent called name, at rest. What comes
+is its mail: it wakes for it, remembers what was said, and reads what comes
+while it works at its next step. A chat server tells of the messages that
+mention it; with every_message: true in arguments, of all of others.
 
-That agent begins afresh, without your bindings or conversation, on a model and
-under a grant settled now, whose allow names every subject, if only as []. Strangers may have written what it reads: give it no
-more than it needs. It may look, list, call and reply, but not start, message or
-schedule, and it gives 25 answers until you or the human speak to it. Its reply
-wakes nobody: read it by name. Only the newest agent of a name is kept, and an
-event may come twice.
+Nothing it writes reaches the chat by itself: it answers only with the server's
+send tool, and sees what else was written there with read.
 
-    exarch-schedules `list              # shows it, and how often it has fired
-    exarch-schedules `remove 'issues'   # listens no more
+It begins without your bindings or conversation, on a model and under a grant
+settled now, which must name the server in net. Strangers may write what it
+reads: give it no more than it needs. It may look, list and call, and set timers
+of its own (exarch-schedules), but no agent hears from it or may write to it.
+What it hears in one place it may repeat in another: start one for each. After
+50,000 answers in a day, counted from the first of them, it stops until a person
+writes to it; nothing else bounds what it spends.
 
-Listening lasts until it is removed, you /clear, or the server refuses it, which
-you are told. A helper's ends with its reply.
+It listens until it is dismissed or closed, you /clear or end, or the server
+refuses it. A /clear of its own forgets what was said and ends its timers, but
+it goes on listening.
 
 Reply to your caller
 

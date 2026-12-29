@@ -56,7 +56,6 @@ pub(super) enum Action {
     Withdraw,
     RootCut,
     Timer,
-    Waking,
 }
 
 pub(super) struct Fixture {
@@ -256,7 +255,6 @@ pub(super) fn scripted_child() {
         Action::DressedBatch => (dressed_batch(&run), None),
         Action::Tree => (tree(&run), None),
         Action::Timer => (timer(&run), None),
-        Action::Waking => (waking(&run), None),
         _ => (released(start(&run, action)), None),
     };
     match action {
@@ -320,7 +318,6 @@ pub(super) fn scripted_child() {
                 })
             )
         }),
-        Action::Waking => await_control(&host, |_| false),
         Action::Fresh | Action::Rest | Action::Resume | Action::Tree => {}
     }
     assert_eq!(host.end(), Vec::<String>::new());
@@ -502,27 +499,6 @@ fn timer(run: &OwnDir) -> Host {
         .unwrap();
     // The child dies barred, so that nothing follows the fire.
     std::mem::forget(owner.address().run().bar(owner.id()));
-    testkit::host(owner)
-}
-
-/// Events are heard for a booking that listens, and an agent is born on them.
-fn waking(run: &OwnDir) -> Host {
-    let owner = dressed_owner(run);
-    let watch = crate::record::tests::listening_schedule("c0", 0);
-    let booking = owner
-        .mailbox
-        .schedule("watch", watch, Vec::new(), &SessionScope::default())
-        .unwrap();
-    owner.emitter().certify().unwrap();
-    let found = Ok(serde_json::from_str(r#"{"events":[1],"cursor":"c1"}"#).unwrap());
-    owner.address().hear(
-        "watch",
-        crate::bus::Heard {
-            booking,
-            fires: 0,
-            found,
-        },
-    );
     testkit::host(owner)
 }
 

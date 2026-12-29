@@ -22,8 +22,8 @@ use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
     AgentCommand, AgentId, BirthKind, Brief, Cause, Commit, Cursor, FolderChange, FolderOutcome,
-    Forensic, Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender, Started,
-    Survivors, Transcript, Transient, Voice,
+    Forensic, Listening, Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender,
+    Started, Survivors, Transcript, Transient, Voice,
 };
 use crate::record::{LocalControl, Proposal};
 use ral_core::Runtime;
@@ -699,7 +699,14 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     let (engine, memory) = host
         .child
         .unwrap_or_else(|| panic!("the run never marshalled a child: {report:?}"));
-    drive_birth(parent, reserved, engine, memory).expect("a marshalled fixture is born")
+    drive_birth(parent, reserved, engine, helper(memory)).expect("a marshalled fixture is born")
+}
+
+fn helper(memory: Memory) -> BirthKind {
+    BirthKind::Helper {
+        task: "task".into(),
+        memory,
+    }
 }
 
 /// An unlaunched child of the human, born by taking a real open command.
@@ -732,7 +739,8 @@ pub(crate) fn human_child(
         .map_err(|why| why.to_string())?;
     let mut offered = session.mailbox.drain();
     assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == post));
-    let owner = prepare_fixture(&fleet, name, engine, None, session.body.client.clone())?;
+    let provider = session.body.client.clone();
+    let owner = prepare_fixture(&fleet, name, engine, None, provider, false)?;
     offered
         .take_by(|actor, _| {
             let kind = match memory {
@@ -751,6 +759,7 @@ fn prepare_fixture(
     engine: super::engine::Engine,
     parent: Option<&AgentAddress>,
     provider: Arc<Provider>,
+    listens: bool,
 ) -> Result<(NameReservation, PreparedAgent), String> {
     let grants = engine
         .read(&SessionScope::default(), |transport| {
@@ -760,7 +769,7 @@ fn prepare_fixture(
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
-        Some(parent) => fleet.launch.helper(parent.who(), id, called, false),
+        Some(parent) => fleet.launch.helper(parent.who(), id, called, listens),
     };
     let prepared = PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
         .map_err(|why| why.plain())?;
@@ -771,7 +780,7 @@ fn drive_birth(
     parent: &Agent,
     name: NameReservation,
     engine: super::engine::Engine,
-    memory: Memory,
+    kind: BirthKind,
 ) -> Result<Agent, String> {
     let actor = &parent.mailbox;
     let child = prepare_fixture(
@@ -780,11 +789,8 @@ fn drive_birth(
         engine,
         Some(actor.address()),
         parent.body.client.clone(),
+        matches!(kind, BirthKind::Listener(_)),
     )?;
-    let kind = BirthKind::Helper {
-        task: "task".into(),
-        memory,
-    };
     let context = parent.body.log.context();
     bind_fixture(&parent.fleet, (actor, context), child, kind).map_err(|why| why.to_string())
 }
@@ -901,7 +907,7 @@ impl Agent {
 
     pub(crate) fn fresh_child(&self) -> Result<Self, String> {
         let name = self.fleet.log.unnamed();
-        self.fresh_named(name)
+        self.fresh_named(name, helper(Memory::Amnemon))
     }
 
     pub(crate) fn fresh_child_named(&self, name: &str) -> Result<Self, String> {
@@ -910,10 +916,21 @@ impl Agent {
             .log
             .name(name)
             .map_err(|why| format!("{why:?}"))?;
-        self.fresh_named(name)
+        self.fresh_named(name, helper(Memory::Amnemon))
     }
 
-    fn fresh_named(&self, name: NameReservation) -> Result<Self, String> {
+    /// An unlaunched child born to hear `on`, on a fresh shell.
+    pub(crate) fn listening_child(&self, name: &str, on: Listening) -> Result<Self, String> {
+        let name = (self.fleet.log.name(name)).map_err(|why| format!("{why:?}"))?;
+        self.fresh_named(name, BirthKind::Listener(Box::new(on)))
+    }
+
+    /// Hand this owner to a thread of its own.
+    pub(crate) fn launch(self) {
+        super::spawn::launch_test(self).expect("a test owner launches");
+    }
+
+    fn fresh_named(&self, name: NameReservation, kind: BirthKind) -> Result<Self, String> {
         let recipe = self.fleet.launch.recipe();
         let engine = self
             .fleet
@@ -924,7 +941,7 @@ impl Agent {
                 &SessionScope::default(),
             )
             .map_err(|why| failure(EngineStep::Starting, why).plain())?;
-        drive_birth(self, name, engine, Memory::Amnemon)
+        drive_birth(self, name, engine, kind)
     }
 
     pub(crate) fn clear(&mut self) -> Result<(), String> {

@@ -20,7 +20,7 @@ fn fire(
     at: u64,
 ) -> Commit {
     run.write_built(agent, None, at, |pre| {
-        pre.fire(agent, label, next, Some(text.into()))
+        pre.fire(agent, label, next, text.into())
     })
     .unwrap()
     .commits
@@ -38,7 +38,6 @@ fn book(log: &AgentLog, label: &str, cron: bool, origin: ScheduleOrigin) -> u64 
             next_unix_ms: 10,
             fires: 0,
             origin,
-            event: None,
         },
     };
     log.emitter()

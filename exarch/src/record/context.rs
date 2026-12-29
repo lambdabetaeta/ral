@@ -83,7 +83,15 @@ pub struct Context {
     /// Transcript records folded.
     len: usize,
     answered_at: Option<u64>,
+    /// The model's answers since a person spoke, in the day that began at `day`.
+    answers: u32,
+    day: u64,
+    fuse: u32,
 }
+
+/// The most answers of the model that a listener gives in a day, counted from the first of them.
+const FUSE: u32 = 50_000;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// One turn: a prompt (or a resume's opening), or the assistant message, the
 /// tool results it called for and any steering before the next request.
@@ -93,8 +101,6 @@ struct Turn {
     /// The agent that recorded it.
     agent: AgentId,
     kind: Kind,
-    /// Whether a person or an agent speaks in it.
-    asked: bool,
     /// Its first and last record's times, in Unix milliseconds.
     ran: (u64, u64),
     /// A prompt, clipped to [`COPIED_BYTES`]; else the reply's opening line.
@@ -180,6 +186,9 @@ impl Context {
             began: None,
             len: 0,
             answered_at: None,
+            answers: 0,
+            day: 0,
+            fuse: FUSE,
         }
     }
 
@@ -231,12 +240,26 @@ impl Context {
         self.tree.newest().map(|turn| turn.id)
     }
 
-    /// How many answers the agent has given since a person or an agent last spoke to it.
-    pub(crate) fn unasked(&self) -> usize {
-        (self.tree.turns().rev())
-            .take_while(|turn| !turn.asked)
-            .filter(|turn| turn.kind == Kind::Own)
-            .count()
+    /// Whether a listener has given all its answers: only a person's word or `/clear` undoes it.
+    pub(crate) fn blown(&self) -> bool {
+        self.answers >= self.fuse
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fresh_for_test(agent: AgentId) -> Self {
+        Self::new(agent, crate::record::fixture_dir())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fuse(&mut self, fuse: u32) {
+        self.fuse = fuse;
+    }
+
+    fn count_answer(&mut self, at: u64) {
+        if self.answers == 0 || !self.blown() && at.saturating_sub(self.day) >= DAY_MS {
+            (self.day, self.answers) = (at, 0);
+        }
+        self.answers = self.answers.saturating_add(1);
     }
 
     /// The pictures looked at in the newest turn, which every request carries.

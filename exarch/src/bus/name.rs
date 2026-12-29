@@ -69,11 +69,6 @@ impl Guard<'_> {
 }
 
 impl Run {
-    /// Whether [`Self::reserve`] would give `name` now; it holds nothing.
-    pub(crate) fn allows(&self, name: &str) -> Result<Result<(), AgentFailure>, Unavailable> {
-        Ok(self.lock()?.allows(name))
-    }
-
     /// A new agent's ID and name, `wanted` or else the first free `agent-N`.
     /// A refused name spends no ID.
     pub(crate) fn reserve(

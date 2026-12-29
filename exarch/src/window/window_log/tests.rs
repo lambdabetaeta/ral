@@ -12,8 +12,8 @@ use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Account, Choice, Pick, ProviderSource, Toolset, Tuning};
 use crate::record::{
     AgentCommand, AgentId, Birth, BirthKind, Commit, Control, Decision, Line, LocalControl,
-    LocalRow, Memory, ModelSelection, NonEmpty, PostId, RECORD, Record, Recorded, Schedule,
-    ScheduleOrigin, Started, Transcript, Verb, commit_line, recover,
+    LocalPost, LocalRow, LocalSender, Memory, ModelSelection, NonEmpty, PostId, RECORD, Record,
+    Recorded, Schedule, ScheduleOrigin, Started, Transcript, Verb, commit_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
@@ -392,7 +392,6 @@ fn a_booked_helper_is_not_at_rest() {
             next_unix_ms: 1,
             fires: 0,
             origin: ScheduleOrigin::Agent,
-            event: None,
         },
     });
     let mut log = WindowLog::new();
@@ -414,4 +413,61 @@ fn a_booked_helper_is_not_at_rest() {
     let _ = read(&mut log, &booked);
     assert!(!log.at_rest(child));
     assert_eq!(log.idle(child, 9), Duration::from_millis(9));
+}
+
+#[test]
+fn a_listener_with_a_timer_and_mail_it_keeps_is_at_rest() {
+    let (main, ear) = (AgentId::new(0), AgentId::new(1));
+    let started = |name: &str| Started {
+        name: name.into(),
+        selected: ModelSelection::for_test("test-model"),
+        grants: RecordedGrants::default(),
+        began: None,
+    };
+    let starting = Line::Decision(Decision::Start {
+        started: started("main"),
+        tools: false,
+        place: None,
+        returns: false,
+        machine: false,
+        system: "system".into(),
+    });
+    let birth = Line::Decision(Decision::Birth(Birth {
+        child: ear,
+        actor: main,
+        started: started("ear"),
+        kind: BirthKind::Listener(Box::new(crate::record::tests::listening("c0"))),
+        system: "system".into(),
+        rows: Vec::new(),
+    }));
+    let own = |control| Line::Local {
+        agent: ear,
+        rows: NonEmpty::one(LocalRow::Control(control)),
+    };
+    let booked = own(LocalControl::Scheduled {
+        label: "x".into(),
+        schedule: Schedule {
+            prompt: "y".into(),
+            trigger: "after '1h'".into(),
+            cron: None,
+            next_unix_ms: 1,
+            fires: 0,
+            origin: ScheduleOrigin::Agent,
+        },
+    });
+    let sender = LocalSender::Server {
+        cursor: Some("c1".into()),
+    };
+    let text = "event".into();
+    let heard = own(LocalControl::Posted(LocalPost {
+        sender,
+        text,
+        pictures: Vec::new(),
+    }));
+    let mut log = WindowLog::new();
+    for line in [starting, birth, booked, heard] {
+        log.read(&[commit_line(&line), b"\n".to_vec()].concat(), |_, _| {})
+            .unwrap();
+    }
+    assert!(log.at_rest(ear));
 }

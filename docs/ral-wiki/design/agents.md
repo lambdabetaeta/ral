@@ -6,7 +6,7 @@
 
 - A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's. All engines of a run live at one location; at a [[design/places|place]] a helper is born beside its parent.
 - An address admits messages and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory.
-- A human root answers to the human, not to another agent; a helper answers to the agent that launched it. Birth assigns a spawn budget and whether the agent returns.
+- A human root answers to the human, not to another agent; a helper answers to the agent that launched it; a listener has a parent too, but returns nothing and rests without limit, its events being its own mail ([[design/mcp|mcp]]). Birth assigns a spawn budget and whether the agent returns.
 - Lives nest: the fleet contains the human roots, a parent's life contains its helpers', and a life contains its exchanges.
 
 ## Enduring facts
@@ -53,7 +53,7 @@
 
 - **A wakeup schedules the agent, not a worker: a timer posts a prompt to the mailbox, and the agent takes it at a turn boundary.** A spawned worker yields a value the runtime observes; a wakeup yields a prompt the model acts on.
 - A trigger is a five-field cron expression in the host's timezone, naming the instants whose local reading matches (a repeated hour fires twice, a skipped one not at all), recurring, or `after <n><s|m|h|d>`, one-shot. Cron because a resident agent's schedules are calendar-anchored and models write cron fluently. The harness also books a one-shot at an instant, to resume a root after a provider reset; the model cannot spell it.
-- A booking may listen to an MCP server instead of a clock. It then posts nothing to the one who booked it: events start an agent of the booking's name below it, afresh and with fewer powers ([[design/mcp|mcp]]).
+- Events of an MCP server are no booking: they reach the agent born to listen to them ([[design/mcp|mcp]]).
 - A label is required and unique among live schedules. A booking keeps its identity across re-arms but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. Every agent with tools may schedule its own wakeups.
 - A conversing agent's schedules may open a later job. A returning agent's armed schedules can hold its job open; a helper's payment, a close or `/clear` retires them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
 

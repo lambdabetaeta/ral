@@ -52,14 +52,20 @@ pub(crate) enum AgentFailure {
     NoReturnRecipient,
     #[error("until the next message only `exarch-context` is answered")]
     AtRest,
-    /// Asked by an agent that events woke.
+    /// Asked by an agent that listens.
     #[error(
-        "events woke you, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-agents `reply: keep what you found in your reply"
+        "strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules"
     )]
-    Woken,
+    Listener,
+    /// Only a person speaks to one that listens to strangers.
+    #[error(
+        "'{}' listens to strangers, so no agent writes to it: a person may, and exarch-agents `dismiss ends it",
+        .0.escape_debug()
+    )]
+    Listens(String),
     /// What is wrong with the grant of a `` `listen ``.
     #[error("`listen is refused: {0}")]
-    Booking(String),
+    ListenGrant(String),
     /// Why the person is not asked for a change of the config.
     #[error("the person was not asked: {0}")]
     Unproposed(String),
@@ -207,7 +213,7 @@ fn no_role(name: &str, offered: &[String]) -> String {
 impl AgentFailure {
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
-            Self::Booking(_) => vec![
+            Self::ListenGrant(_) => vec![
                 "write for example: grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]]".into(),
             ],
             Self::NoFuel => vec![
@@ -250,7 +256,8 @@ impl AgentFailure {
             | Self::Resting { .. }
             | Self::NoReturnRecipient
             | Self::AtRest
-            | Self::Woken
+            | Self::Listener
+            | Self::Listens(_)
             | Self::NotStarted(_)
             | Self::Unproposed(_)
             | Self::ReplyAbsent(_) => Vec::new(),

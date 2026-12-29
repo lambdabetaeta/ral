@@ -112,6 +112,7 @@ impl Context {
                 let from = if let Transcript::Rewound { anchor } = protocol {
                     *anchor
                 } else {
+                    self.answers = 0;
                     0
                 };
                 self.tree
@@ -121,16 +122,22 @@ impl Context {
                 state = resting(self.tree.newest().map_or(&[], Turn::records));
                 self.answered_at = None;
             }
-            Transcript::UserPrompt { .. }
-            | Transcript::Steering { .. }
-            | Transcript::Notice { .. }
+            Transcript::UserPrompt { voice, .. } | Transcript::Steering { voice, .. } => {
+                if matches!(voice, Voice::Human) {
+                    self.answers = 0;
+                }
+            }
+            Transcript::Notice { .. }
             | Transcript::Briefed { .. }
             | Transcript::Resumed { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
             | Transcript::Looked { .. }
             | Transcript::Attached(_) => {}
-            Transcript::AssistantMessage { .. } => self.answered_at = Some(at),
+            Transcript::AssistantMessage { .. } => {
+                self.answered_at = Some(at);
+                self.count_answer(at);
+            }
         }
         self.len = index + 1;
         self.state = state;
@@ -143,7 +150,6 @@ impl Context {
                 id,
                 agent: self.agent,
                 kind,
-                asked: false,
                 opening,
                 ran: (at, at),
                 bytes: 0,
@@ -159,11 +165,6 @@ impl Context {
             .expect("a checked record lands on a turn that grows");
         turn.bytes = turn.bytes.saturating_add(bytes);
         turn.ran.1 = turn.ran.1.max(at);
-        turn.asked |= matches!(
-            protocol,
-            Transcript::UserPrompt { voice, .. } | Transcript::Steering { voice, .. }
-                if matches!(voice, Voice::Human | Voice::Peer)
-        );
         match &mut turn.body {
             Body::Here { records } => records.push(record),
             Body::Gone { .. } => unreachable!("a turn under no gist is here"),

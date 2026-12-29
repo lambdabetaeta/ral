@@ -452,7 +452,8 @@ pub(crate) fn plan(
         retire_resets(&mut draft, options, id)?;
         repair(&mut draft, evidence.remove(&id), id)?;
         fire_due(&mut draft, options.now, id, due)?;
-        let reserved = pending.get(&id).copied();
+        let unread = || draft.replay.control(id).mail().heard();
+        let reserved = pending.get(&id).copied().or_else(unread);
         if let Some(open) = opening(&draft, id, reserved, options)? {
             let _ = push(&mut draft, Line::Decision(open))?;
         }
@@ -685,7 +686,7 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
         let prompt = wakeup_text(label, missed, &schedule.prompt);
         let fire = draft
             .pre()
-            .fire(id, label, *next, Some(prompt))
+            .fire(id, label, *next, prompt)
             .map_err(invalid)?;
         let _ = push(draft, Line::Decision(fire))?;
     }
@@ -823,6 +824,7 @@ fn describe(post: &Post) -> String {
                 post.text.lines().next().unwrap_or_default()
             )
         }
+        Sender::Server => "events".into(),
         Sender::Surface => format!("surface: {}", post.text.lines().next().unwrap_or_default()),
         Sender::Seed(SeedKind::Continue) => "stale continuation".into(),
     }

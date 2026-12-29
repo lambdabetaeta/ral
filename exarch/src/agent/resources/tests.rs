@@ -4,6 +4,7 @@ use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
 use crate::record::AgentCommand;
+use crate::record::tests::listening;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
 
@@ -106,6 +107,8 @@ fn resource_rows_survey_the_agents_accumulators() {
     ral_core::test_helper::eventually(std::time::Duration::from_secs(10), reached)
         .expect("each worker reaches its state");
 
+    // It rests without limit, so it is not the next to end.
+    let _ear = session.listening_child("ear", listening("c0")).unwrap();
     let alone = probe_rows(&session);
     let before = row(&alone, "bindings.count").current;
     let idle = row(&alone, "agents.idle").current;

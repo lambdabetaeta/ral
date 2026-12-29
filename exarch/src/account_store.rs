@@ -214,13 +214,6 @@ impl AccountStore {
         address: &Address,
         ask: impl FnOnce() -> Result<String, String>,
     ) -> Result<(), String> {
-        if address.is_here() {
-            return Err(
-                "a token is kept for an https address alone: at an http address on this \
-                 computer any program may answer, an agent's own too"
-                    .into(),
-            );
-        }
         let id = address.to_string();
         let token = checked_key(&id, &ask()?)?;
         // `redacted` strikes nothing shorter.
@@ -586,16 +579,18 @@ mod tests {
             || alone(|account_store| {
                 let at = |address: &str| address.parse::<Address>().unwrap();
                 let own = at("https://mcp.example.com/mcp");
-                for (address, token) in [
-                    (&own, "1234567"),
-                    (&at("http://127.0.0.1:1/mcp"), "a-long-token"),
-                ] {
-                    let refusal = account_store
-                        .save_mcp_token(address, || Ok(token.into()))
-                        .unwrap_err();
-                    assert!(!refusal.contains(token), "{refusal}");
-                }
+                let refusal = account_store
+                    .save_mcp_token(&own, || Ok("1234567".into()))
+                    .unwrap_err();
+                assert!(!refusal.contains("1234567"), "{refusal}");
                 assert_eq!(account_store.mcp_servers(), Ok([].into()));
+                let here = at("http://127.0.0.1:1/mcp");
+                account_store
+                    .save_mcp_token(&here, || Ok("a-long-token".into()))
+                    .unwrap();
+                let kept_here = account_store.mcp_token(&here);
+                assert_eq!(kept_here, Ok(Some("a-long-token".into())));
+                account_store.forget_mcp_token(&here).unwrap();
                 account_store
                     .save_mcp_token(&own, || Ok(" the-token\n".into()))
                     .unwrap();

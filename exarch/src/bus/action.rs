@@ -27,7 +27,7 @@ pub(crate) enum UserAction {
     Model(Pick),
     /// Take back the queued human prompts.
     Recall,
-    /// Stop the job the window saw, or, where it saw none, the command or waking in
+    /// Stop the job the window saw, or, where it saw none, the command in
     /// hand; and take them back.
     Stop(Option<JobId>),
     /// The answer to the change of a config file that the agent asked for in `line`: what it is

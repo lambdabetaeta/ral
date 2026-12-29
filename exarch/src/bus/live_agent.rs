@@ -2,10 +2,11 @@
 
 use super::Lease;
 use super::mailbox::{AgentIdentity, PostDetail, waiting};
-use super::post::{Heard, ScheduleId, Source};
+use super::post::{ScheduleId, Source};
 use crate::provider::ModelSelection;
 use crate::record::{
-    AgentId, Brief, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Sender, Status,
+    AgentId, Brief, ControlState, Listening, Log, Mail, Model, Node, Pins, PostId, Schedules,
+    Sender, Status,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -31,13 +32,13 @@ pub(super) struct LiveAgent {
     pub(super) attached: bool,
     /// The exchange of an input in hand.
     pub(super) exchange: Option<ScopeNode>,
-    /// The scope of a command or a waking in hand, which is no exchange.
+    /// The scope of a command in hand, which is no exchange.
     pub(super) aside: Option<ScopeNode>,
     /// That exchange is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
     pub(super) fired: BTreeMap<String, ScheduleId>,
-    /// The newest events for each booking that listens.
-    pub(super) heard: BTreeMap<String, Heard>,
+    /// A blown fuse: it is given neither events nor rings.
+    pub(super) held: bool,
     pub(super) generation: u64,
     /// Held from taking up an item until the owner asks for the next.
     pub(super) active: bool,
@@ -67,7 +68,7 @@ impl LiveAgent {
             aside: None,
             yields: false,
             fired: BTreeMap::new(),
-            heard: BTreeMap::new(),
+            held: false,
             generation: 0,
             active: false,
             bars: false,
@@ -131,6 +132,9 @@ impl<'a> View<'a> {
     }
     pub(crate) fn schedules(&self) -> &'a Schedules {
         self.control.schedules()
+    }
+    pub(crate) fn listening(&self) -> Option<&'a Listening> {
+        self.control.listening()
     }
     pub(crate) fn pins(&self) -> &'a Pins {
         self.control.pins()

@@ -99,7 +99,6 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(idle),
-        woken: false,
     };
     let who = identity(id, "helper", parent.home().child(), reports_to);
     let kind = BirthKind::Helper {
@@ -122,6 +121,30 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     run.certify(commit.number()).unwrap();
     run.emitter(id).attach().unwrap();
     helper
+}
+
+/// A listener below `parent`, born to hear [`listening`] and attached.
+fn listener_of(parent: &AgentMailbox) -> AgentMailbox {
+    let run = parent.address().run();
+    let id = run.allocate().unwrap();
+    let above = ReportsTo::Listener(parent.address().who().clone());
+    let who = identity(id, "ear", parent.home().child(), above);
+    let kind = BirthKind::Listener(Box::new(crate::record::tests::listening("c0")));
+    let name = run.hold_name(id, &who.name);
+    let (listener, commit) = parent
+        .birth(
+            (name, who),
+            started("ear"),
+            kind,
+            "system".into(),
+            Vec::new(),
+            &SessionScope::default(),
+        )
+        .unwrap()
+        .expect("nothing stops the birth");
+    run.certify(commit.number()).unwrap();
+    run.emitter(id).attach().unwrap();
+    listener
 }
 
 /// Post `text` from a peer of `target`'s, which the caller keeps alive.

@@ -45,7 +45,7 @@ impl Request {
         match self {
             Self::Agents(AgentsRequest::List) => is::<Vec<AgentInfo>>,
             Self::Agents(AgentsRequest::Read(_)) => is::<Deposit>,
-            Self::Agents(AgentsRequest::Listen(_)) | Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
+            Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Agents(_) => is::<Summary>,
             Self::Pins(PinsRequest::Read(_)) => is::<Option<Card>>,
             Self::Pins(_) => is::<Vec<String>>,
@@ -123,7 +123,6 @@ pub(crate) struct Watch {
     pub(crate) server: Address,
     pub(crate) event: String,
     pub(crate) arguments: FOValue,
-    pub(crate) every: String,
     pub(crate) name: Name,
     pub(crate) model: Selection,
     pub(crate) prompt: String,

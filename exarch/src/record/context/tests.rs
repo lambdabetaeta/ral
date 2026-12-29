@@ -638,3 +638,45 @@ fn a_mnemon_inherits_a_picture_with_its_turn() {
     assert_eq!(pictures(&born(Some(&context)).rendered()), 1);
     assert_eq!(pictures(&born(None).rendered()), 0);
 }
+
+#[test]
+fn a_fuse_counts_the_answers_of_a_day_and_once_blown_waits_for_a_person_or_a_clear() {
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let at = |context: &mut Context, at: u64, record: Transcript| {
+        let locus = Locus::placeholder(Seq::new(context.len as u64 + 1, 0));
+        let record = Recorded::new(AgentId::new(0), locus, at, record);
+        context.step_transcript(record).unwrap();
+    };
+    let answered = |context: &mut Context, voice, when| {
+        let turn = context.next_id();
+        let text = "go".into();
+        at(context, when, Transcript::UserPrompt { turn, text, voice });
+        let turn = context.next_id();
+        let message = ChatMessage::assistant("done");
+        let (stop_reason, reply_author) = (None, None);
+        let answer = Transcript::AssistantMessage {
+            turn,
+            message,
+            stop_reason,
+            reply_author,
+        };
+        at(context, when, answer);
+        context.blown()
+    };
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    context.set_fuse(2);
+    assert!(!answered(&mut context, Voice::Relay, 1));
+    assert!(!answered(&mut context, Voice::Relay, DAY + 1), "a new day");
+    assert!(
+        answered(&mut context, Voice::Relay, 2 * DAY),
+        "the same day"
+    );
+    assert!(
+        answered(&mut context, Voice::Wakeup, 9 * DAY),
+        "no ring mends"
+    );
+    assert!(!answered(&mut context, Voice::Human, 9 * DAY));
+    assert!(answered(&mut context, Voice::Relay, 9 * DAY));
+    at(&mut context, 9 * DAY, Transcript::Cleared);
+    assert!(!context.blown());
+}

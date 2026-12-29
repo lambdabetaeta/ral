@@ -178,7 +178,6 @@ impl Server<'_> {
         let address = self.address;
         let advice = match (status.as_u16(), code) {
             _ if limited => "it limits how often it is asked".into(),
-            (401 | 403, _) if address.is_here() => "exarch sends no token over http".into(),
             (401 | 403, _) => format!("a person saves a token with `exarch login {address}`"),
             (300..=399, _) => "exarch follows no redirect: name the address it leads to".into(),
             (200..=299, Some(_)) => "the server's own error".into(),

@@ -38,9 +38,6 @@ enum Turn {
     Retry,
 }
 
-/// The most answers that a woken agent gives before somebody speaks to it.
-const WOKEN_ANSWERS: usize = 25;
-
 impl Agent {
     /// Drive a committed prompt to quiescence, reading the client at each request.
     ///
@@ -72,10 +69,7 @@ impl Agent {
             if self.body.nudges.rest == IdleQuestion::Asking(0) {
                 return Ok(Outcome::Complete);
             }
-            // Over its life: each worker that ends opens another exchange.
-            if self.address().who().woken() && self.body.log.context().unasked() >= WOKEN_ANSWERS {
-                let most = format!("events woke it, and it has given its {WOKEN_ANSWERS} answers");
-                self.note(format!("{most}: a word to it lets it go on"));
+            if self.fuse() {
                 return Ok(Outcome::Complete);
             }
             self.fold_on_changed_tools()?;
@@ -97,6 +91,19 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// Whether this is a listener whose fuse is blown, as its mailbox is then told.
+    pub(super) fn fuse(&self) -> bool {
+        let blown = self.address().who().listens() && self.body.log.context().blown();
+        if self.mailbox.hold(blown) {
+            self.note(
+                "it has given all its answers for a day and stops: what comes is kept, and a word \
+                 to it lets it go on"
+                    .into(),
+            );
+        }
+        blown
     }
 
     /// Add the host's brief to the turn, or the grant that the person has given since, unless the
@@ -294,6 +301,8 @@ impl Agent {
             Some(stop_reason.raw().to_string()),
             reply_author,
         )?;
+        // Before a ring or mail is taken up in this exchange.
+        self.fuse();
         let ends = match stop_reason {
             // The caller's `Forensic::ProviderError` is the cut's one record.
             StopReason::MaxTokens(stop_reason) => Err(ProviderError::Truncated { stop_reason }),
@@ -341,7 +350,7 @@ impl Agent {
         } else if !self.body.nudges.spend("no call could run", &self.body.log) {
             return Ok(ControlFlow::Break(Outcome::Unrun));
         }
-        self.fire_schedules(exchange)?;
+        self.fire_schedules()?;
         self.steer(exchange)?;
         if exchange.is_cancelled() {
             return self.halted(String::new()).map(ControlFlow::Break);

@@ -114,30 +114,35 @@ from its shell. `exarch login https://mcp.example.com/mcp` saves a token, and a
 grant bounds what a token does inside its server, so give it narrow rights. See
 [exarch-mcp](data/skills/exarch-mcp/SKILL.md).
 
-The agent can also **listen**: ask it, say, to watch an issue and tell you what
-changes. exarch then asks the server for new events, and starts a fresh agent on
-those that come. Strangers may have written them, so what bounds that agent is
-its grant, which the one that listens gives it and which is never wider than its
-own. It can call the server's tools, but not start, message or schedule anything.
-Its answer interrupts nobody: the agent that listens reads the newest one when
-you ask for it.
+The agent can also start an agent that **listens**, say to be in a chat or to
+watch an issue. That agent stays and remembers: what the server tells of is its
+mail, and it answers only with the server's own tools. Its tab shows what it
+hears, and you may type to it there. [Two chat servers](../chat-servers/README.md),
+for Zulip and Discord, come with exarch's source.
+
+Strangers may write what it reads, so what bounds it is its grant, written out
+when it starts and never wider than that of the agent that starts it. It can
+call tools and set timers of its own, but it starts no agent, no agent hears
+from it or writes to it, and it cannot be `/branch`ed. What one person talks it
+into stays for those who write after, until you `/clear` it.
 
 **Its grant does not cover everything.** Whatever the grant says, each
 `AGENTS.md`, the folder's and your own, is in the agent's prompt. It can send them
 wherever its grant lets it, if only to one server: keep secrets out of them.
 
-- **What it costs.** At most one waking in the interval that was given (`every`,
-  a minute or longer) and at most 25 answers of the model for each, whatever the
-  events are: `'1h'` is at most 24 wakings a day. With a short prompt
-  each adds 50 to 150 kB to the exarchate's record, before what the agent does.
-- **When it stops.** With `/quit`, until the exarchate is resumed; for good when
-  the agent that listens removes it or is cleared, the server refuses it, or it
-  is a server with a token that no config file names any more.
+- **What it costs.** After 50,000 answers of the model in a day, counted from the
+  first of them, it stops until you write to it or `/clear` it. Nothing else
+  bounds what it spends.
+- **When it stops listening.** With `/quit`, until the exarchate is resumed; for
+  good when it is closed or dismissed, when the agent that started it ends or is
+  cleared, when the server refuses it, or when no config file lets it call the
+  server any more.
 - **What a server must offer.** The events extension of the protocol, which is
   in beta, by polling. A server that has skipped events, as it may after a long
   rest, is said to have.
 
-No real server has been tried: exarch has been run against a stand-in only.
+No real account has been tried: exarch and the chat servers have been run
+against stand-ins only.
 
 ## A shell elsewhere
 

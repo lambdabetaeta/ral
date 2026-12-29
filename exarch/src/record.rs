@@ -46,7 +46,7 @@ pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
-pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation, Waking};
+pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation};
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
@@ -304,7 +304,7 @@ pub struct Started {
 pub enum Lineage {
     Start,
     Helper { parent: AgentId },
-    Woken { parent: AgentId },
+    Listener { parent: AgentId },
     New { actor: AgentId },
     Branch { actor: AgentId },
 }
@@ -312,13 +312,13 @@ pub enum Lineage {
 impl Lineage {
     pub fn parent(self) -> Option<AgentId> {
         match self {
-            Self::Helper { parent } | Self::Woken { parent } => Some(parent),
+            Self::Helper { parent } | Self::Listener { parent } => Some(parent),
             Self::Start { .. } | Self::New { .. } | Self::Branch { .. } => None,
         }
     }
 
-    pub(crate) fn woken(self) -> bool {
-        matches!(self, Self::Woken { .. })
+    pub(crate) fn listens(self) -> bool {
+        matches!(self, Self::Listener { .. })
     }
 }
 
@@ -377,6 +377,8 @@ pub enum Sender {
         booking: u64,
         origin: ScheduleOrigin,
     },
+    /// A server that the agent listens to.
+    Server,
     Command(Verb),
     Seed(SeedKind),
 }
@@ -464,7 +466,7 @@ pub enum Survivors {
     Stop,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub prompt: String,
@@ -474,11 +476,9 @@ pub struct Schedule {
     pub next_unix_ms: u64,
     pub fires: u64,
     pub origin: ScheduleOrigin,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub event: Option<Box<Listening>>,
 }
 
-/// What a booking looks for at an MCP server, and how whoever its events wake is started.
+/// What an agent was born to hear at an MCP server, all before `cursor` being in its mail.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listening {
@@ -488,10 +488,18 @@ pub struct Listening {
     #[serde(with = "ral_core::data::datum::as_datum")]
     pub arguments: ral_core::data::FOValue,
     pub cursor: String,
-    pub every_ms: u64,
-    #[serde(with = "ral_core::data::datum::as_datum")]
-    pub grants: ral_core::protocol::RecordedGrants,
-    pub selected: ModelSelection,
+    pub prompt: String,
+}
+
+impl Listening {
+    /// What is heard, and where.
+    pub(crate) fn source(&self) -> String {
+        format!(
+            "hears '{}' at {}",
+            escape_line_breaks(&self.event),
+            self.server
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -789,6 +797,10 @@ pub enum SideRow {
 pub enum LocalSender {
     Human,
     Surface,
+    /// What the agent's server says, moving its cursor; without one it listens no more.
+    Server {
+        cursor: Option<String>,
+    },
     Command(Verb),
 }
 
@@ -1005,6 +1017,7 @@ impl From<LocalSender> for Sender {
         match sender {
             LocalSender::Human => Self::Human,
             LocalSender::Surface => Self::Surface,
+            LocalSender::Server { .. } => Self::Server,
             LocalSender::Command(verb) => Self::Command(verb),
         }
     }

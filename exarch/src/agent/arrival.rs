@@ -74,7 +74,7 @@ fn admit(
     let voice = match sender {
         Sender::Human | Sender::Seed(SeedKind::Prompt) => Voice::Human,
         Sender::Seed(SeedKind::Continue) | Sender::Report { .. } | Sender::Surface => Voice::Relay,
-        Sender::Agent { .. } => Voice::Peer,
+        Sender::Agent { .. } | Sender::Server => Voice::Peer,
         Sender::Wakeup { .. } => Voice::Wakeup,
         Sender::Command(_) => return None,
     };

@@ -25,7 +25,7 @@ use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
 enum Work {
-    Fire(Lease),
+    Fire,
     /// Ask an agent at rest for gists.
     Ask,
     Settle {
@@ -89,7 +89,8 @@ impl Agent {
                 }));
             }
             let background = !self.is_workless();
-            self.mailbox.rest_with(self.asks_at(), background);
+            let wake = if self.fuse() { None } else { self.asks_at() };
+            self.mailbox.rest_with(wake, background);
             let work = match self.mailbox.next() {
                 Next::Ended => break,
                 Next::Take {
@@ -115,7 +116,7 @@ impl Agent {
                         Err(Unavailable::Failed(_)) => break,
                     }
                 }
-                Next::Fired(within) => Work::Fire(within),
+                Next::Fired => Work::Fire,
                 Next::Rested => Work::Ask,
                 // The top of the loop looks.
                 Next::Look => continue,
@@ -137,8 +138,8 @@ impl Agent {
                         break;
                     }
                 }
-                Work::Fire(within) => {
-                    if self.fire_schedules(&within).is_err() {
+                Work::Fire => {
+                    if self.fire_schedules().is_err() {
                         break;
                     }
                 }
@@ -397,12 +398,9 @@ impl Agent {
         }
     }
 
-    /// Fire what is due; `within` stops a wait for a woken agent's engine.
-    pub(crate) fn fire_schedules(&mut self, within: &Scope) -> Result<(), Unavailable> {
-        (self.body.schedules).fire(&self.mailbox, jiff::Timestamp::now())?;
-        // One at a time, so that whoever writes to it meanwhile goes first.
-        (self.mailbox.take_heard()?)
-            .map_or(Ok(()), |(label, heard)| self.wake(&label, &heard, within))
+    /// Fire what is due.
+    pub(crate) fn fire_schedules(&mut self) -> Result<(), Unavailable> {
+        (self.body.schedules).fire(&self.mailbox, jiff::Timestamp::now())
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {

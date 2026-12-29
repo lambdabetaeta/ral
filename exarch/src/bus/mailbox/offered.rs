@@ -4,6 +4,7 @@ use super::super::emitter::rows_of;
 use super::super::live_agent::LiveAgent;
 use super::super::post::Source;
 use super::super::run::Guard;
+use super::next::held;
 use super::queue::waiting;
 use super::{AgentAddress, AgentMailbox, PostDetail};
 use crate::provider::{ModelSelection, Pick};
@@ -67,7 +68,8 @@ impl Guard<'_> {
             return VecDeque::new();
         }
         let posts = waiting(control.mail(), live)
-            .take_while(|(_, post)| Source::of(&post.sender) != Source::ContextRewrite);
+            .take_while(|(_, post)| Source::of(&post.sender) != Source::ContextRewrite)
+            .filter(|(_, post)| !held(live, post));
         let offered: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
         let mut units: VecDeque<_> = live.joins.iter().copied().map(OfferedItem::Join).collect();
         if !offered.is_empty()

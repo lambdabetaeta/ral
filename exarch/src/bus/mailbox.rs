@@ -109,9 +109,9 @@ pub(crate) enum ReportsTo {
     Parent {
         parent: Arc<AgentIdentity>,
         idle: IdleLimit,
-        /// Events started it.
-        woken: bool,
     },
+    /// Born to listen: it rests without limit and returns nothing.
+    Listener(Arc<AgentIdentity>),
 }
 
 impl AgentIdentity {
@@ -139,7 +139,7 @@ impl AgentIdentity {
     pub(crate) fn parent(&self) -> Option<&Arc<Self>> {
         match &self.reports_to {
             ReportsTo::Human { .. } => None,
-            ReportsTo::Parent { parent, .. } => Some(parent),
+            ReportsTo::Parent { parent, .. } | ReportsTo::Listener(parent) => Some(parent),
         }
     }
 
@@ -151,11 +151,12 @@ impl AgentIdentity {
         match self.reports_to {
             ReportsTo::Human { returns } => returns,
             ReportsTo::Parent { .. } => true,
+            ReportsTo::Listener(_) => false,
         }
     }
 
-    pub(crate) fn woken(&self) -> bool {
-        matches!(self.reports_to, ReportsTo::Parent { woken: true, .. })
+    pub(crate) fn listens(&self) -> bool {
+        matches!(self.reports_to, ReportsTo::Listener(_))
     }
 
     pub(crate) fn root(&self) -> &Self {
@@ -239,7 +240,6 @@ impl Run {
                 ReportsTo::Parent {
                     parent: root(parent, "parent"),
                     idle: IdleLimit::Never,
-                    woken: false,
                 },
             ),
         };
@@ -369,16 +369,6 @@ impl AgentAddress {
 
     pub(crate) fn is_live(&self) -> bool {
         self.inspect(|view| view.live).unwrap_or(false)
-    }
-
-    /// Whether it is over, or [`AgentMailbox::expire`] would end it.
-    #[cfg(test)]
-    pub(crate) fn rests(&self) -> bool {
-        let rests = self.run().lock().and_then(|guard| {
-            let living = guard.living(self.id())?;
-            Ok(living.is_none_or(|live| !guard.is_busy(live)))
-        });
-        rests.expect("the run goes on")
     }
 
     #[cfg(test)]

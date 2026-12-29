@@ -605,28 +605,6 @@ fn epochs_and_fires_are_single_written_decisions_but_a_root_cut_is_not() {
 }
 
 #[test]
-fn events_come_again_after_a_cut_before_the_birth_and_not_after_it() {
-    let fixture = Fixture::new();
-    let after = fixture.make_run(FRESH);
-    cut(&fixture, FRESH, Action::Waking, Point::BirthCommitted, true);
-    let kept = usize::try_from(certified(&after).end).unwrap();
-    let before = &after.read(RECORD).unwrap()[..kept];
-    let before = copy_run(&fixture, "before", &after, before);
-    let cursor = |tree: &recover::ValidatedTree| {
-        let watch = tree.replay.control(ROOT).schedules().get("watch").unwrap();
-        watch.event.as_ref().unwrap().cursor.clone()
-    };
-    let agents = |tree: &recover::ValidatedTree| tree.replay.forest().iter().count();
-    for (name, run, stands) in [("before", before, ("c0", 1)), (FRESH, after, ("c1", 2))] {
-        let tree = scan(&run);
-        assert_eq!((&*cursor(&tree), agents(&tree)), stands);
-        finish(&fixture, name, Action::Rest);
-        let tree = scan(&run);
-        assert_eq!((&*cursor(&tree), agents(&tree)), stands, "{name}, resumed");
-    }
-}
-
-#[test]
 fn a_folder_asked_back_is_not_shared_after_any_cut() {
     let fixture = Fixture::new();
     for point in [

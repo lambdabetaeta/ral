@@ -412,7 +412,7 @@ mod tests {
                 401,
                 "<html>".into(),
                 "no tool ran",
-                "exarch sends no token over http",
+                "a person saves a token with `exarch login",
             ),
             (404, "gone".into(), "no tool ran", "2026-07-28"),
             (500, "oh".into(), "repeat it", "oh"),

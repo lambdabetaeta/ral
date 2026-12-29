@@ -12,6 +12,7 @@ use crate::bus::{
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
+use crate::mcp::Address;
 use crate::provider::Provider;
 use crate::record::{
     AgentId, BirthKind, Cause, Forensic, Memory, SideRow, Transient, Unavailable, ViewEvent,
@@ -73,20 +74,7 @@ impl PendingAgent {
 
     pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
         let address = self.agent.address().clone();
-        self.agent.body.schedules.restore(&address)?;
-        let schedules = address.inspect(|view| view.schedules().clone())?;
-        for (label, booking, schedule) in schedules.bookings() {
-            if let Some(event) = &schedule.event {
-                // A resume may have narrowed them.
-                let allowed = self
-                    .engine
-                    .grants()
-                    .reaches(Server::Mcp(event.server.to_string()));
-                let token = Arc::clone(&self.agent.fleet.launch.policy.mcp_token);
-                listen(&address, label.into(), booking, token, allowed);
-            }
-        }
-        Ok(())
+        self.agent.body.schedules.restore(&address)
     }
 
     /// Tell of the agent's birth, and name its engine in the log, before any owner starts.
@@ -100,8 +88,26 @@ impl PendingAgent {
         self.agent.emitter().admit()
     }
 
+    /// Begin what the agent was born to listen to.
+    fn listen(&self) {
+        let address = self.agent.address();
+        let Ok(Some(on)) = address.inspect(|view| view.listening().cloned()) else {
+            return;
+        };
+        // A resume may have narrowed its grants.
+        let server = Server::Mcp(on.server.to_string());
+        let allowed = self.engine.grants().reaches(server);
+        let fleet = Arc::downgrade(&self.agent.fleet);
+        let reached = move |server: &Address| {
+            allowed && fleet.upgrade().is_some_and(|fleet| fleet.reaches(server))
+        };
+        let token = Arc::clone(&self.agent.fleet.launch.policy.mcp_token);
+        listen(address, on, token, reached);
+    }
+
     /// Install the engine and hand the agent to its thread.
     pub(crate) fn activate(self) {
+        self.listen();
         let Self {
             mut agent,
             engine,
@@ -228,7 +234,7 @@ fn prepare(
         Origin::Fresh(_) => EngineStep::Starting,
     };
     // Any other helper is a child of its parent's shell.
-    let woken = matches!(origin, Origin::Fresh(_));
+    let listens = matches!(origin, Origin::Fresh(_));
     let engine =
         (fleet.launch.factory.make(origin, within)).map_err(|why| failure(attaching, why))?;
     let grants = (engine.read(within, |t| t.recorded_grants()))
@@ -236,21 +242,35 @@ fn prepare(
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
-        Some(parent) => fleet.launch.helper(parent.who(), id, called, woken),
+        Some(parent) => fleet.launch.helper(parent.who(), id, called, listens),
     };
     PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
 }
 
 /// The model that `body`'s agent chose for another.
-pub(crate) fn chosen(
-    fleet: &Fleet,
-    body: &Body,
-    model: &Selection,
-) -> Result<Arc<Provider>, Error> {
+fn chosen(fleet: &Fleet, body: &Body, model: &Selection) -> Result<Arc<Provider>, Error> {
     match model {
         Selection::Inherit => Ok(body.client.clone()),
         Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure),
     }
+}
+
+/// What a birth can be refused for before anything is made: its fuel, model and name.
+pub(crate) fn admitted(
+    fleet: &Fleet,
+    actor: &AgentMailbox,
+    body: &Body,
+    name: &str,
+    model: &Selection,
+) -> Result<(NameReservation, Arc<Provider>), Error> {
+    if actor.address().who().fuel == 0 {
+        return Err(agent_failure(AgentFailure::NoFuel));
+    }
+    let provider = chosen(fleet, body, model)?;
+    let name = (fleet.log.reserve(Some(name)))
+        .map_err(|why| unavailable(&why))?
+        .map_err(agent_failure)?;
+    Ok((name, provider))
 }
 
 /// Child construction runs on the actor's thread, under `within`, without borrowing its engine.
@@ -262,11 +282,8 @@ pub(crate) fn helper(
     within: &Scope,
     row: SideRow,
 ) -> Result<AgentAddress, BirthError> {
-    if actor.address().who().fuel == 0 {
-        return Err(agent_failure(AgentFailure::NoFuel).into());
-    }
-    let provider = chosen(fleet, body, &spec.model)?;
-    let born = (spec.name.0.as_str(), provider, Origin::Child(parent));
+    let (name, provider) = admitted(fleet, actor, body, &spec.name.0, &spec.model)?;
+    let born = (name, provider, Origin::Child(parent));
     let kind = BirthKind::Helper {
         task: spec.prompt,
         memory: spec.memory,
@@ -274,19 +291,16 @@ pub(crate) fn helper(
     child(fleet, actor, body, born, within, kind, row)
 }
 
-/// Start an agent below `actor`, of this name, on this model and shell.
-pub(super) fn child(
+/// Start the admitted agent below `actor`, on this shell.
+pub(crate) fn child(
     fleet: &Arc<Fleet>,
     actor: &AgentMailbox,
     body: &mut Body,
-    (name, provider, origin): (&str, Arc<Provider>, Origin),
+    (name, provider, origin): (NameReservation, Arc<Provider>, Origin),
     within: &Scope,
     kind: BirthKind,
     row: SideRow,
 ) -> Result<AgentAddress, BirthError> {
-    let name = (fleet.log.reserve(Some(name)))
-        .map_err(|why| unavailable(&why))?
-        .map_err(agent_failure)?;
     let parent = Some(actor.address());
     let child = prepare(fleet, parent, &name, provider, origin, within)?;
     birth(fleet, actor, body, (name, child), kind, vec![row], within)

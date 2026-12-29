@@ -137,29 +137,25 @@ impl Host for Dispatch<'_> {
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
         }
-        // What strangers wrote may look and call, and reply: nothing that reaches another agent.
-        if self.owner.address().who().woken()
+        // What strangers wrote reaches no other agent; a timer wakes only whoever set it.
+        if self.owner.address().who().listens()
             && !matches!(
                 request,
                 Request::McpList(_)
                     | Request::McpCall(_)
                     | Request::Look(_)
                     | Request::Context(_)
-                    | Request::Agents(AgentsRequest::Reply(_))
+                    | Request::Schedules(_)
             )
         {
-            return Err(failure(&ExarchFailure::Agent(AgentFailure::Woken)));
+            return Err(failure(&ExarchFailure::Agent(AgentFailure::Listener)));
         }
         match request {
             Request::Agents(AgentsRequest::List) => {
                 Ok(listing(self.owner.address(), self.fleet).encode())
             }
             Request::Agents(AgentsRequest::Start(start)) => self.launch(start),
-            Request::Agents(AgentsRequest::Listen((on, grants))) => {
-                let trigger = self.watch(&on, grants);
-                let trigger = trigger.map_err(|why| why.with_context("exarch-agents `listen"));
-                self.book(trigger, on.prompt, &on.name.0)
-            }
+            Request::Agents(AgentsRequest::Listen((on, grants))) => self.listen(on, grants),
             Request::Agents(AgentsRequest::Message(message)) => self.message(message),
             Request::Agents(AgentsRequest::Stop(name)) => self.agent_stop(&name),
             Request::Agents(AgentsRequest::Dismiss(name)) => self.agent_dismiss(&name),

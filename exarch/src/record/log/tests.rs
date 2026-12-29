@@ -4,7 +4,7 @@ use crate::record::Token;
 use crate::record::context::Row;
 use crate::record::decision::build::{opening_mail, opens};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
-use crate::record::tests::{DEEP, listening_schedule, on_a_tiny_stack};
+use crate::record::tests::{DEEP, listening, on_a_tiny_stack};
 use crate::record::{
     AgentCommand, Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome,
     Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript,
@@ -422,7 +422,6 @@ fn booking(agent: AgentId, label: &str, cron: Option<&str>, origin: ScheduleOrig
         next_unix_ms: 1,
         fires: 0,
         origin,
-        event: None,
     };
     let label = label.into();
     local(
@@ -572,9 +571,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let dismiss = pre.dismiss(ROOT, CHILD, Vec::new());
     let clear = pre.clear(ROOT, run.clear).unwrap();
     let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
-    let fire = pre
-        .fire(ROOT, "cron", Some(AT + 1), Some("wake".into()))
-        .unwrap();
+    let fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
     let open = pre
         .open(
             &run.context,
@@ -847,9 +844,7 @@ fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
 /// The root's cron fire as built today, its wakeup then changed by `edit`.
 fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)) -> Decision {
     let pre = run.log.pre(AT);
-    let mut fire = pre
-        .fire(ROOT, "cron", Some(AT + 1), Some("wake".into()))
-        .unwrap();
+    let mut fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
     let Decision::Fire { wakeup, .. } = &mut fire else {
         unreachable!("a fire was built")
     };
@@ -1111,7 +1106,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     }));
     let mut fire = |agent| {
         let pre = run.log.pre(AT);
-        let fire = pre.fire(agent, "cron", Some(AT + 1), Some("wake".into()));
+        let fire = pre.fire(agent, "cron", Some(AT + 1), "wake".into());
         let line = Line::Decision(fire.unwrap());
         PostId::of(&run.log.append(line, None, AT).unwrap().commits[0])
     };
@@ -1387,61 +1382,52 @@ fn a_ledger_alone_folds_what_the_run_folded() {
 }
 
 #[test]
-fn a_woken_birth_moves_the_booking_and_posts_its_task_in_one_line() {
+fn a_listeners_birth_gives_it_what_it_hears_and_each_post_moves_the_cursor() {
     let mut run = Seeded::new();
-    let watch = LocalControl::Scheduled {
-        label: "watch".into(),
-        schedule: listening_schedule("a", 1),
-    };
-    let watch = local(ROOT, LocalRow::Control(watch));
-    drop(run.log.append(watch, None, AT).unwrap());
-    let schedules = run.log.control(ROOT).unwrap().schedules();
-    let watch = schedules.booked("watch").unwrap();
-
     let child = AgentId::new(3);
-    let woken = |label: &str, booking| {
-        Line::Decision(Decision::Birth(Birth {
-            child,
-            actor: ROOT,
-            started: Started {
-                name: label.into(),
-                ..born()
-            },
-            kind: BirthKind::Woken(crate::record::Waking {
-                task: "look".into(),
-                booking,
-                cursor: "b".into(),
-            }),
-            system: "system".into(),
-            rows: Vec::new(),
-        }))
+    let born_to_hear = Line::Decision(Decision::Birth(Birth {
+        child,
+        actor: ROOT,
+        started: Started {
+            name: "ear".into(),
+            ..born()
+        },
+        kind: BirthKind::Listener(Box::new(listening("a"))),
+        system: "system".into(),
+        rows: Vec::new(),
+    }));
+    drop(
+        run.log
+            .append(born_to_hear, Some(&mut run.context), AT)
+            .unwrap(),
+    );
+    let heard = |cursor: Option<&str>| {
+        let sender = LocalSender::Server {
+            cursor: cursor.map(Into::into),
+        };
+        let text = "event".into();
+        let post = LocalControl::Posted(LocalPost {
+            sender,
+            text,
+            pictures: Vec::new(),
+        });
+        local(child, LocalRow::Control(post))
     };
-    run.assert_refused(woken("watch", watch + 1), "field `booking`");
-    run.assert_refused(woken("gone", watch), "no booking");
-    let line = woken("watch", watch);
-    drop(run.log.append(line, Some(&mut run.context), AT).unwrap());
+    let at = |log: &Log| log.control(child).unwrap().listening().cloned();
+    assert_eq!(at(&run.log), Some(listening("a")));
+    assert_eq!(run.log.control(child).unwrap().mail().pending().count(), 0);
+    drop(run.log.append(heard(Some("b")), None, AT).unwrap());
+    assert_eq!(at(&run.log), Some(listening("b")));
+    drop(run.log.append(heard(None), None, AT).unwrap());
+    assert_eq!(at(&run.log), None);
+    run.assert_refused(heard(Some("c")), "does not listen");
 
     let mut ledger = Ledger::new();
     let bytes = run.dir.read(RECORD).unwrap();
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
         drop(ledger.read(line, |_, _| {}).unwrap());
     }
-    for (root, newborn) in [
-        (run.log.control(ROOT), run.log.control(child)),
-        (ledger.control(ROOT), ledger.control(child)),
-    ] {
-        let schedules = root.unwrap().schedules();
-        let moved = Schedule {
-            fires: 1,
-            ..listening_schedule("b", AT + 60_000)
-        };
-        assert_eq!(schedules.get("watch"), Some(&moved));
-        assert_eq!(schedules.booked("watch"), Some(watch));
-        let mail = newborn.unwrap().mail();
-        let (_, post) = mail.pending().next().unwrap();
-        assert!(matches!(post.sender, Sender::Wakeup { booking, .. } if booking == watch));
-        assert!(!mail.owes(Some(ROOT)));
-    }
+    assert_eq!(ledger.control(child), run.log.control(child));
     let lineage = run.log.node(child).unwrap().lineage;
-    assert_eq!(lineage, Lineage::Woken { parent: ROOT });
+    assert_eq!(lineage, Lineage::Listener { parent: ROOT });
 }

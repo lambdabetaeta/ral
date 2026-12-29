@@ -161,20 +161,21 @@ impl WindowLog {
     }
 
     /// No open job, nothing pending but changes of folders, no reply awaited, and no helper's
-    /// booking.
+    /// booking. What a listener is yet to read or ring is no work of its own.
     #[must_use]
     pub fn at_rest(&self, agent: AgentId) -> bool {
+        let node = self.ledger.forest().get(agent);
+        let listens = node.is_some_and(|node| node.lineage.listens());
         self.ledger.control(agent).is_some_and(|control| {
             let mail = control.mail();
             mail.job().is_none()
-                && (mail.pending()).all(|(_, post)| {
-                    matches!(
-                        post.sender,
-                        Sender::Command(Verb::Other(AgentCommand::Folder(_)))
-                    )
+                && (mail.pending()).all(|(_, post)| match post.sender {
+                    Sender::Command(Verb::Other(AgentCommand::Folder(_))) => true,
+                    Sender::Server | Sender::Wakeup { .. } => listens,
+                    _ => false,
                 })
                 && !self.ledger.waits(agent)
-                && (self.parent(agent).is_none() || control.schedules().is_empty())
+                && (listens || self.parent(agent).is_none() || control.schedules().is_empty())
         })
     }
 

@@ -91,7 +91,7 @@ impl PreState<'_> {
         agent: AgentId,
         label: &str,
         next_unix_ms: Option<u64>,
-        text: Option<String>,
+        text: String,
     ) -> Result<Decision, Refusal> {
         let (state, booking, schedule) = self.booking(agent, label)?;
         Ok(Decision::Fire {
@@ -99,8 +99,7 @@ impl PreState<'_> {
             label: label.into(),
             booking,
             next_unix_ms,
-            wakeup: (text.filter(|_| !wakeup_pending(state, booking)))
-                .map(|text| (schedule.origin, text)),
+            wakeup: (!wakeup_pending(state, booking)).then_some((schedule.origin, text)),
         })
     }
 
@@ -168,7 +167,7 @@ impl PreState<'_> {
                 Sender::Report { .. } | Sender::Surface => true,
                 Sender::Wakeup { .. } => clearing,
                 Sender::Agent { from } => below(from),
-                Sender::Human | Sender::Command(_) | Sender::Seed(_) => false,
+                Sender::Human | Sender::Server | Sender::Command(_) | Sender::Seed(_) => false,
             })
             .map(|(id, _)| id)
             .collect())
@@ -207,6 +206,8 @@ pub(in crate::record) fn opening_mail(
                 imported.push(id);
             }
             Sender::Wakeup { .. } => imported.push(id),
+            // The caller reserves it: it is still to be read.
+            Sender::Server => {}
             Sender::Command(_) | Sender::Surface | Sender::Seed(SeedKind::Continue) => {
                 discarded.push(id);
             }

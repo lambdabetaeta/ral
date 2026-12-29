@@ -179,7 +179,8 @@ hint: start a new agent
 exarch: agent: agent 'hunter' has answered 'main' and rests; only 'main' can message it now; nothing was queued
 exarch: agent: you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn
 exarch: agent: until the next message only `exarch-context` is answered
-exarch: agent: events woke you, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-agents `reply: keep what you found in your reply
+exarch: agent: strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules
+exarch: agent: 'hunter' listens to strangers, so no agent writes to it: a person may, and exarch-agents `dismiss ends it
 exarch: agent: stopped before it had started (interrupted)
 exarch: agent: agent 'hunter' has not replied yet; it is still working
 hint: wait for its notice instead of polling

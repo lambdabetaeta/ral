@@ -11,7 +11,7 @@ use crate::failure::{
 };
 use crate::policy::Profile;
 use crate::provider::{Limit, ProviderError, Refusal, Tuning, UpstreamList, Usage};
-use crate::record::tests::{DEEP, listening_schedule, on_a_tiny_stack};
+use crate::record::tests::{DEEP, listening, on_a_tiny_stack};
 use crate::record::*;
 use genai::ModelIden;
 use genai::adapter::AdapterKind;
@@ -266,7 +266,10 @@ fn local_rows() -> Vec<LocalRow> {
             survivors: Survivors::Spare,
         })),
     ];
-    let senders = [LocalSender::Human, LocalSender::Surface]
+    let heard = LocalSender::Server {
+        cursor: Some("c".into()),
+    };
+    let senders = [LocalSender::Human, LocalSender::Surface, heard]
         .into_iter()
         .chain(verbs.map(LocalSender::Command));
     add(
@@ -275,7 +278,9 @@ fn local_rows() -> Vec<LocalRow> {
             // A person's alone brings pictures.
             let pictures = match sender {
                 LocalSender::Human => vec![picture()],
-                LocalSender::Surface | LocalSender::Command(_) => Vec::new(),
+                LocalSender::Surface | LocalSender::Server { .. } | LocalSender::Command(_) => {
+                    Vec::new()
+                }
             };
             LocalControl::Posted(LocalPost {
                 sender,
@@ -284,7 +289,7 @@ fn local_rows() -> Vec<LocalRow> {
             })
         }),
     );
-    let scheduled = |origin, event| LocalControl::Scheduled {
+    let scheduled = |origin| LocalControl::Scheduled {
         label: "wake".into(),
         schedule: Schedule {
             prompt: "prompt".into(),
@@ -293,7 +298,6 @@ fn local_rows() -> Vec<LocalRow> {
             next_unix_ms: 0,
             fires: u64::MAX,
             origin,
-            event,
         },
     };
     add(
@@ -310,8 +314,8 @@ fn local_rows() -> Vec<LocalRow> {
             LocalControl::Withdrawn {
                 posts: NonEmpty::one(PostId(2)),
             },
-            scheduled(ScheduleOrigin::Agent, listening_schedule("c", 0).event),
-            scheduled(ScheduleOrigin::ProviderReset, None),
+            scheduled(ScheduleOrigin::Agent),
+            scheduled(ScheduleOrigin::ProviderReset),
             LocalControl::Unscheduled {
                 label: "wake".into(),
             },
@@ -727,11 +731,7 @@ fn decisions() -> Vec<Decision> {
             task: "task".into(),
             memory: Memory::Mnemon,
         }),
-        birth(BirthKind::Woken(Waking {
-            task: "task".into(),
-            booking: 1,
-            cursor: "c".into(),
-        })),
+        birth(BirthKind::Listener(Box::new(listening("c")))),
         birth(BirthKind::New { command: PostId(2) }),
         birth(BirthKind::Branch { command: PostId(2) }),
         Decision::Message {
@@ -905,7 +905,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "command""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "server", "command""#,
         ),
         (
             control(r#"{"taken":{"posts":[]}}"#),

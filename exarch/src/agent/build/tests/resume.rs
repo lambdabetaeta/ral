@@ -5,10 +5,8 @@ use crate::provider::{ProviderSource, ProviderStores};
 use crate::record::recover::{
     Outcome, ResumeEvidence, ResumeOptions, ValidatedTree, admit, plan, scan,
 };
-use crate::record::tests::listening_schedule;
-use crate::record::{
-    BirthKind, ModelSelection, Schedule, ScheduleOrigin, Started, Status, Transcript, Waking,
-};
+use crate::record::tests::listening;
+use crate::record::{ModelSelection, Schedule, ScheduleOrigin, Sender, Status, Transcript};
 use genai::chat::ChatRole;
 use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
@@ -124,7 +122,6 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         next_unix_ms: crate::app::now_unix_ms() + 3_600_000,
         fires: 0,
         origin: ScheduleOrigin::Agent,
-        event: None,
     };
     let booked = helpers[2]
         .mailbox
@@ -402,57 +399,59 @@ fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
     assert_eq!(prepared.probe_grants(id), recorded);
 }
 
+/// The line that holds an event is in the log whole or not at all: a resume finds the event once,
+/// or the cursor before it, and so does the next.
 #[test]
-fn a_resume_misses_no_look_and_reopens_a_woken_agent_as_woken() {
-    let dir = tmp("woken");
-    let parent = started(&dir, "woken");
-    let booking = parent
-        .mailbox
-        .schedule(
-            "watch",
-            listening_schedule("a", 0),
-            vec![],
-            &SessionScope::default(),
-        )
-        .unwrap();
-    let run = &parent.fleet.log;
-    let name = run.reserve(Some("watch")).unwrap().unwrap();
-    let child = name.id();
-    let above = parent.mailbox.address().who();
-    let called = Arc::clone(name.as_arc());
-    let who = parent.fleet.launch.helper(above, child, called, true);
-    let born = Started {
-        name: "watch".into(),
-        selected: ModelSelection::for_test("old-model"),
-        grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
-        began: None,
-    };
-    let kind = BirthKind::Woken(Waking {
-        task: "look".into(),
-        booking,
-        cursor: "b".into(),
-    });
-    let (mailbox, commit) = parent
-        .mailbox
-        .birth(
-            (name, who),
-            born,
-            kind,
-            "system".into(),
-            vec![],
-            &SessionScope::default(),
-        )
-        .unwrap()
-        .expect("nothing stops the birth");
-    run.certify(commit.number()).unwrap();
-    drop((mailbox, parent));
+fn a_cut_neither_loses_nor_doubles_what_a_listener_heard() {
+    let before = (None, false, Some("c0"));
+    let after = (Some(Some("c1")), false, Some("c1"));
+    let refused = (Some(None), false, None);
+    for (n, (heard, rings, cursor)) in [before, after, refused]
+        .into_iter()
+        .flat_map(|cut| [cut, (cut.0, true, cut.2)])
+        .enumerate()
+    {
+        let dir = tmp("heard");
+        let tag = format!("heard-{n}");
+        let parent = started(&dir, &tag);
+        let ear = parent.listening_child("ear", listening("c0")).unwrap();
+        let child = ear.id();
+        if rings {
+            let due = Schedule {
+                prompt: "look".into(),
+                trigger: "after 1s".into(),
+                cron: None,
+                next_unix_ms: 0,
+                fires: 0,
+                origin: ScheduleOrigin::Agent,
+            };
+            let scope = SessionScope::default();
+            let _ = ear.mailbox.schedule("tick", due, vec![], &scope).unwrap();
+        }
+        if let Some(next) = heard {
+            let next = next.map(Into::into);
+            ear.address().hear("event".into(), next).unwrap();
+        }
+        ear.emitter().certify().unwrap();
+        drop((ear, parent));
 
-    let (tree, admitted, _) = planned(&dir);
-    let (outcomes, assembled) = recover("woken", resume_config(&dir), tree, admitted);
-    assert!(matches!(
-        &outcomes[&AgentId::new(0)],
-        Outcome::Ready { due, .. } if due.is_empty()
-    ));
-    let who = assembled.agent(child).address().who();
-    assert!(who.woken() && who.fuel == 0);
+        for _ in 0..2 {
+            let (tree, admitted, _) = planned(&dir);
+            let (_, assembled) = recover(&tag, resume_config(&dir), tree, admitted);
+            let ear = assembled.agent(child).address();
+            let found = ear.inspect(|view| {
+                let posts = view.mail().pending();
+                let heard = posts.filter(|(_, post)| matches!(post.sender, Sender::Server));
+                let on = view.listening().map(|on| on.cursor.clone());
+                (heard.count(), on, view.schedules().is_empty())
+            });
+            let events = usize::from(heard.is_some());
+            assert!(ear.who().listens() && ear.who().fuel == 0);
+            assert_eq!(
+                found.unwrap(),
+                (events, cursor.map(Into::into), true),
+                "cut {n}"
+            );
+        }
+    }
 }

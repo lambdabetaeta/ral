@@ -702,7 +702,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                 let fired =
                     recipient
                         .as_owner()
-                        .fire_schedule("follow-up", booking, at, None, Some(text));
+                        .fire_schedule("follow-up", booking, at, None, text);
                 assert!(fired.unwrap());
             }
             Source::Report => helper
@@ -854,8 +854,7 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     };
     assert!(result < fire && fire < steer);
     let before = commits(session.emitter()).len();
-    let home = session.address().home().clone();
-    session.fire_schedules(&home).unwrap();
+    session.fire_schedules().unwrap();
     assert_eq!(commits(session.emitter()).len(), before);
 }
 

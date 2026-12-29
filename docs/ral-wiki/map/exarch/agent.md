@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f658b022f
+generated_at_commit: 31b073c59
 generated_at_date: 2026-12-29
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/main_loop.rs, exarch/src/agent/main_loop/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/living_grant.rs, exarch/src/agent/living_grant/, exarch/src/agent/listen.rs, exarch/src/agent/listen/, exarch/src/agent/exchange.rs, exarch/src/agent/exchange/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/folder_host.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/live_agent.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -43,7 +43,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/nursery.rs`: `Nursery` tracks adopted and retained helpers; `ChildThread`, a thread that yields its teardown failures; `Nursery::join_all`.
 - `agent/build.rs`: `LaunchConfig`, `LaunchEngine::{home, remote}` (a factory, and the session each engine begins with), `Fleet::prepare` and `PreparedAgent::{new, into_owner}`.
 - `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`; `Successor` says whether a fresh engine is there, is still due after a stop, or will not come.
-- `agent/listen.rs`: `listen`, the thread that looks at an MCP server for as long as a booking stands, and `Agent::wake`, which starts an agent on what it heard ([[design/mcp|mcp]]).
+- `agent/listen.rs`: `listen`, the thread that brings a listener what its MCP server says, as mail ([[design/mcp|mcp]]).
 - `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble` and `Assembled::{restore_timers, activate, abort}` ([[internals/resume|resume]]).
 - `agent/spawn.rs` is on [[map/exarch/tools|tools]].
 

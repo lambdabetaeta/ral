@@ -164,61 +164,93 @@ fn the_token_is_in_no_line_value_or_failure() {
 
 const HAS_EVENTS: &str = r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}"#;
 
-const BOOKED: &str =
-    "`restrict [allow: [read: [], run: [], net: [], gpu: [], editor: [], shell: [], env: []]]";
-
-fn listen(address: &str, grant: &str) -> String {
-    listen_as("watch", address, grant)
-}
-
-fn listen_as(name: &str, address: &str, grant: &str) -> String {
+fn listen(name: &str, address: &str, grant: &str, model: &str) -> String {
     format!(
         "exarch-agents `listen [server: '{address}', event: 'changed', arguments: [repo: 'o/r'], \
-         every: '5s', name: '{name}', model: `inherit, grant: {grant}, prompt: 'What changed?']"
+         name: '{name}', model: {model}, grant: {grant}, prompt: 'What changed?']"
     )
 }
 
+/// A grant that names every subject, the network as given.
+fn granted(net: &str) -> String {
+    format!(
+        "`restrict [allow: [read: [], run: [], net: [{net}], gpu: [], editor: [], shell: [], \
+         env: []]]"
+    )
+}
+
+fn listeners(agent: &Agent) -> usize {
+    agent.body.nursery.children().count()
+}
+
 #[test]
-fn listening_is_booked_with_a_cursor_and_a_grant_and_what_is_refused_books_nothing() {
+fn what_can_be_refused_of_a_listener_is_before_its_server_is_asked() {
     let (mut agent, peer, address) = standing();
-    let withheld = format!(
-        "grant [deny: [net: [`any]]] {{ {} }}",
-        listen(&address, "`inherit")
-    );
-    assert!(run(&mut agent, &withheld, 60).contains("denied"));
-    assert_eq!(peer.waiting(), 0);
-    for (offered, booked) in [("other", false), ("changed", true)] {
+    let own = agent.address().name().to_owned();
+    let named = granted(&format!("`mcp '{address}'"));
+    let listen_to = |name: &str, grant: &str, model: &str| listen(name, &address, grant, model);
+    let withheld = listen_to("ear", &named, "`inherit");
+    for (source, says) in [
+        (
+            format!("grant [deny: [net: [`any]]] {{ {withheld} }}"),
+            "denied",
+        ),
+        (
+            listen_to("ear", &granted(""), "`inherit"),
+            "withholds the server",
+        ),
+        (listen_to("ear", "`inherit", "`inherit"), "not written out"),
+        (
+            listen_to("ear", &named.replace("gpu: [], ", ""), "`inherit"),
+            "`allow` is silent about gpu",
+        ),
+        (
+            format!(
+                "grant [allow: [env: []]] {{ {} }}",
+                listen_to(
+                    "ear",
+                    &named.replace("env: []", "env: ['SECRET']"),
+                    "`inherit"
+                )
+            ),
+            "SECRET, which the grants here do not give",
+        ),
+        (
+            listen_to(&own, &named, "`inherit"),
+            "already bears the name",
+        ),
+        (listen_to("ear", &named, "`role 'absent'"), "absent"),
+    ] {
+        let told = run(&mut agent, &source, 60);
+        assert!(told.contains(says), "{source}: {told}");
+    }
+    let mut spent = TestLaunch::new("system");
+    spent.policy.fuel = 0;
+    let mut spent = Agent::for_test_with(spent).unwrap();
+    let told = run(&mut spent, &listen_to("ear", &named, "`inherit"), 60);
+    assert!(told.contains("no spawn fuel"), "{told}");
+    assert_eq!((peer.waiting(), listeners(&agent)), (0, 0));
+}
+
+#[test]
+fn a_listener_is_born_at_the_cursor_its_server_gives_and_not_for_an_event_it_has_not() {
+    let (mut agent, peer, address) = standing();
+    let grant = granted(&format!("`mcp '{address}'"));
+    for (offered, born) in [("other", false), ("changed", true)] {
         reply(&peer, HAS_EVENTS);
         reply(
             &peer,
             &format!(r#"{{"events":[{{"name":"{offered}","inputSchema":{{}}}}]}}"#),
         );
-        if booked {
+        if born {
             reply(&peer, r#"{"events":[],"cursor":"c0"}"#);
         }
-        let told = run(&mut agent, &listen(&address, BOOKED), 60);
-        assert_eq!(told.contains("event 'changed' at "), booked, "{told}");
+        let told = run(&mut agent, &listen("ear", &address, &grant, "`inherit"), 60);
+        assert_eq!(listeners(&agent), usize::from(born), "{told}");
     }
-    let event = agent.address().inspect(|view| {
-        let watch = view.schedules().get("watch").unwrap();
-        watch.event.clone().unwrap()
-    });
-    let event = event.unwrap();
-    assert_eq!((&*event.cursor, event.every_ms), ("c0", 60_000));
-    assert_ne!(event.grants, ral_core::protocol::RecordedGrants::default());
+    let ear = agent.body.nursery.named("ear").unwrap();
+    let on = ear.inspect(|view| view.listening().cloned()).unwrap();
+    assert_eq!(on.unwrap().cursor, "c0");
+    assert!(ear.who().listens() && ear.who().fuel == 0);
     assert!(!record(&agent).contains(TOKEN));
-}
-
-#[test]
-fn a_name_that_no_birth_could_take_is_refused_before_the_server_is_asked() {
-    let (mut agent, peer, address) = standing();
-    let own = agent.address().name().to_owned();
-    let told = run(&mut agent, &listen_as(&own, &address, BOOKED), 5);
-    assert!(told.contains("already bears the name"), "{told}");
-    assert_eq!(peer.waiting(), 0);
-    assert!(
-        (agent.address())
-            .inspect(|view| view.schedules().is_empty())
-            .unwrap()
-    );
 }

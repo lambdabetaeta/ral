@@ -266,7 +266,6 @@ fn a_missed_booking_is_imported_once_and_interrupts_nothing() {
             next_unix_ms: 1,
             fires: 0,
             origin: ScheduleOrigin::Agent,
-            event: None,
         },
     };
     drop(control_line(&root, missed));
@@ -745,14 +744,13 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
             next_unix_ms: 1,
             fires: 0,
             origin: ScheduleOrigin::Agent,
-            event: None,
         },
     };
     live.local(root, booking);
     for next in [AT + 1, AT + 2] {
         live.decide_by(
             root,
-            |pre| pre.fire(root, "cron", Some(next), Some("tick".into())),
+            |pre| pre.fire(root, "cron", Some(next), "tick".into()),
             None,
         );
     }

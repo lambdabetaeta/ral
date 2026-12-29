@@ -28,13 +28,13 @@ Files are shared. Give concurrent editors non-overlapping write grants when star
 
 `` exarch-agents `stop NAME `` ends a descendant's current exchange and nothing else; `` exarch-agents `dismiss NAME `` ends one of your own helpers and all below it.
 
-Have an agent started whenever an MCP server tells of an event, such as a comment on an issue. It begins afresh on what strangers wrote, so give it the least grant that does; its reply wakes nobody, and you read it by name:
+To stay in a chat, or to hear other events of an MCP server, start an agent that listens. What comes is its mail, and it remembers; only the server's `send` answers anyone there. Strangers write what it reads, so give it the least grant that does:
 
     exarch-agents `listen [
-      server: 'https://mcp.example.com/mcp', event: 'issues.changed', arguments: [repo: 'o/r'],
-      every: '1h', name: 'issues', model: `inherit,
-      grant: `restrict [allow: [read: [], run: [], net: [], gpu: [], editor: [], shell: [], env: []]],
-      prompt: 'Say what changed, and whether somebody waits for an answer.'
+      server: 'http://127.0.0.1:8931/mcp', event: 'message', arguments: [channel: 'ral', topic: 'deploys'],
+      name: 'deploys', model: `inherit,
+      grant: `restrict [allow: [read: [], write: [], run: [], net: [`mcp 'http://127.0.0.1:8931/mcp'], gpu: [], editor: [], shell: [], env: []]],
+      prompt: 'Answer questions about ral.'
     ]
 
 A human may resume a resting helper quietly: you see its published status, but receive no model notice for that work.

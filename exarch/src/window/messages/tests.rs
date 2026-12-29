@@ -35,7 +35,7 @@ macro_rules! kinds {
 }
 
 kinds! {
-    born: BirthKind { Helper, Woken, New, Branch }
+    born: BirthKind { Helper, Listener, New, Branch }
     decision: Decision {
         Start, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
     }

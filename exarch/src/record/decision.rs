@@ -8,9 +8,9 @@ pub(super) mod build;
 
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow,
-    Mail, Memory, NonEmpty, Picture, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind,
-    Sender, Seq, SideRow, Started, Status, Transcript, Verb,
+    AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forensic, Forest, Lineage,
+    Listening, LocalRow, Mail, Memory, NonEmpty, Picture, Post, PostId, Record, Schedule,
+    ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started, Status, Transcript, Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -68,25 +68,15 @@ pub(crate) struct Birth {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum BirthKind {
     Helper { task: String, memory: Memory },
-    Woken(Waking),
+    Listener(Box<Listening>),
     New { command: PostId },
     Branch { command: PostId },
-}
-
-/// Events start a helper on `task`; the actor's `booking` of the same name fires, and has heard
-/// all before `cursor`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Waking {
-    pub(crate) task: String,
-    pub(crate) booking: u64,
-    pub(crate) cursor: String,
 }
 
 impl BirthKind {
     pub(crate) fn act(&self) -> EnquiryAction {
         match self {
-            Self::Helper { .. } | Self::Woken(_) => EnquiryAction::Spawn,
+            Self::Helper { .. } | Self::Listener(_) => EnquiryAction::Spawn,
             Self::New { .. } => EnquiryAction::New,
             Self::Branch { .. } => EnquiryAction::Branch,
         }
@@ -97,7 +87,7 @@ impl BirthKind {
         match self {
             Self::Helper { memory, .. } => *memory,
             Self::Branch { .. } => Memory::Mnemon,
-            Self::Woken(_) | Self::New { .. } => Memory::Amnemon,
+            Self::Listener(_) | Self::New { .. } => Memory::Amnemon,
         }
     }
 }
@@ -107,28 +97,33 @@ impl Birth {
         let actor = self.actor;
         match self.kind {
             BirthKind::Helper { .. } => Lineage::Helper { parent: actor },
-            BirthKind::Woken(_) => Lineage::Woken { parent: actor },
+            BirthKind::Listener(_) => Lineage::Listener { parent: actor },
             BirthKind::New { .. } => Lineage::New { actor },
             BirthKind::Branch { .. } => Lineage::Branch { actor },
         }
     }
 
-    /// What the child is born to do, and who asks: a waking is owed no reply.
+    /// The first line of a listener's tab, which its model does not read.
+    fn heard(&self) -> Option<Record> {
+        let BirthKind::Listener(on) = &self.kind else {
+            return None;
+        };
+        let text = on.source();
+        Some(SideRow::from(Forensic::SystemNote { text }).into())
+    }
+
+    /// What the child is born to do, and who asks.
     fn task(&self) -> Option<(Sender, &str)> {
         match &self.kind {
             BirthKind::Helper { task, .. } => Some((Sender::Agent { from: self.actor }, task)),
-            BirthKind::Woken(Waking { task, booking, .. }) => {
-                let (booking, origin) = (*booking, ScheduleOrigin::Agent);
-                Some((Sender::Wakeup { booking, origin }, task))
-            }
-            BirthKind::New { .. } | BirthKind::Branch { .. } => None,
+            BirthKind::Listener(_) | BirthKind::New { .. } | BirthKind::Branch { .. } => None,
         }
     }
 
     pub(crate) fn command(&self) -> Option<PostId> {
         match self.kind {
             BirthKind::New { command } | BirthKind::Branch { command } => Some(command),
-            BirthKind::Helper { .. } | BirthKind::Woken(_) => None,
+            BirthKind::Helper { .. } | BirthKind::Listener(_) => None,
         }
     }
 
@@ -372,6 +367,7 @@ impl Decision {
                     .into_iter()
                     .chain(part(actor, rows.iter().cloned()))
                     .chain([(child, started_row(birth.lineage(), started))])
+                    .chain(birth.heard().map(|row| (child, row)))
                     .chain(task)
                     .chain([(child, system_row(system))])
                     .collect()
@@ -756,6 +752,7 @@ impl LineEffect {
     ) -> Result<(), Refusal> {
         let (node, state) = self.touch(pre, agent)?;
         state.mail.close(pre.number, why);
+        state.listening = None;
         state.schedules.clear();
         state.pins.clear();
         state.proposal = None;
@@ -827,13 +824,10 @@ impl LineEffect {
             BirthKind::Helper { .. } => {
                 let _ = self.touch(pre, actor)?;
             }
-            BirthKind::Woken(on) => {
-                let (_, booking, _) = pre.booking(actor, &started.name)?;
-                pre.expect("birth", "booking", &on.booking, &booking)?;
-                let (_, state) = self.touch(pre, actor)?;
-                (state.schedules)
-                    .heard(&started.name, &on.cursor, pre.stamp)
-                    .map_err(|why| pre.refuse(format!("agent {actor}: {why}")))?;
+            BirthKind::Listener(on) => {
+                let _ = self.touch(pre, actor)?;
+                let born = self.touched.get_mut(&child).expect("just born");
+                born.listening = Some(Listening::clone(on));
             }
             BirthKind::New { command } | BirthKind::Branch { command } => {
                 let pending = pre
@@ -1057,7 +1051,7 @@ impl LineEffect {
                 let _ = pre.node(*agent)?;
                 let (_, current, schedule) = pre.booking(*agent, label)?;
                 pre.expect("fire", "booking", booking, &current)?;
-                if next_unix_ms.is_some() && schedule.cron.is_none() && schedule.event.is_none() {
+                if next_unix_ms.is_some() && schedule.cron.is_none() {
                     return Err(pre.refuse(
                         "fire: field `next_unix_ms` is set, but only a recurring booking has a successor; a one-shot booking, or a cron with no later time, is consumed",
                     ));
@@ -1109,12 +1103,13 @@ impl LineEffect {
                     !matches!(
                         mail.post(id),
                         Some(Post {
-                            sender: Sender::Seed(_),
+                            sender: Sender::Seed(_) | Sender::Server,
                             ..
                         })
                     )
                 }) {
-                    return Err(pre.refuse("opening: field `reserved` names no pending seed"));
+                    return Err(pre
+                        .refuse("opening: field `reserved` names no pending seed or server post"));
                 }
                 pre.accounts_for(
                     "opening",
