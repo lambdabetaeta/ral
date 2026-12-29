@@ -1646,18 +1646,18 @@ impl<'s, 't> Parser<'s, 't> {
         atom: fn(&mut Self) -> Result<Ast<'s>, ParseError>,
     ) -> Result<Operand<'s>, ParseError> {
         let start = self.span();
-        let operand = if self.eat(&Token::Spread) {
+        let elem = if self.eat(&Token::Spread) {
             if self.at_cmd_end() {
                 return Err(ParseError::new(Some(start), SPREAD_NEEDS_A_VALUE));
             }
             self.attached(SPREAD_ATTACHES)?;
-            Operand::Spread
+            Elem::Spread
         } else {
-            Operand::Arg
+            Elem::Single
         };
         let item = atom(self)?;
         let span = start.join(self.prev_byte_span());
-        Ok(operand(Spanned::new(span, item)))
+        Ok(Operand::Arg(elem(Spanned::new(span, item))))
     }
 
     fn parse_head(&mut self) -> Result<Head<'s>, ParseError> {
@@ -2340,60 +2340,47 @@ enum Literal<'s> {
 }
 
 impl<'s> Literal<'s> {
-    fn push(self, item: CollectionItem<'s>) -> Result<Self, ParseError> {
-        match (self, item) {
-            (Self::List(mut elems), CollectionItem::Elem(a)) => {
-                elems.push(Elem::Single(a));
-                Ok(Self::List(elems))
-            }
-            (Self::List(mut elems), CollectionItem::Spread(a)) => {
-                elems.push(Elem::Spread(a));
-                Ok(Self::List(elems))
-            }
+    fn push(mut self, item: CollectionItem<'s>) -> Result<Self, ParseError> {
+        match (&mut self, item) {
+            (Self::List(elems), CollectionItem::Elem(a)) => elems.push(Elem::Single(a)),
+            (Self::List(elems), CollectionItem::Spread(a)) => elems.push(Elem::Spread(a)),
             (Self::List(elems), entry @ CollectionItem::Entry { .. }) => {
-                let items = elems
+                let items = std::mem::take(elems)
                     .into_iter()
                     .map(|elem| match elem {
                         Elem::Spread(a) => Ok(Elem::Spread(a)),
                         Elem::Single(a) => Err(unkeyed_entry(a.span)),
                     })
                     .collect::<Result<_, _>>()?;
-                Self::Record(items).push(entry)
+                return Self::Record(items).push(entry);
             }
-            (Self::Record(mut items), CollectionItem::Spread(a)) => {
-                items.push(Elem::Spread(a));
-                Ok(Self::Record(items))
-            }
+            (Self::Record(items), CollectionItem::Spread(a)) => items.push(Elem::Spread(a)),
             (
-                Self::Record(mut items),
+                Self::Record(items),
                 CollectionItem::Entry {
                     key: MapKeyForm::Label(key),
                     value,
                 },
-            ) => {
-                items.push(Elem::Single((key, value)));
-                Ok(Self::Record(items))
-            }
+            ) => items.push(Elem::Single((key, value))),
             (Self::Record(items), entry @ CollectionItem::Entry { .. }) => {
-                let entries = items
+                let entries = std::mem::take(items)
                     .into_iter()
                     .map(|item| match item {
                         Elem::Spread(a) => Elem::Spread(a),
                         Elem::Single((key, value)) => Elem::Single((key.map(Ast::Literal), value)),
                     })
                     .collect();
-                Self::Map(entries).push(entry)
+                return Self::Map(entries).push(entry);
             }
-            (Self::Record(_) | Self::Map(_), CollectionItem::Elem(a)) => Err(unkeyed_entry(a.span)),
-            (Self::Map(mut entries), CollectionItem::Spread(a)) => {
-                entries.push(Elem::Spread(a));
-                Ok(Self::Map(entries))
+            (Self::Record(_) | Self::Map(_), CollectionItem::Elem(a)) => {
+                return Err(unkeyed_entry(a.span));
             }
-            (Self::Map(mut entries), CollectionItem::Entry { key, value }) => {
+            (Self::Map(entries), CollectionItem::Spread(a)) => entries.push(Elem::Spread(a)),
+            (Self::Map(entries), CollectionItem::Entry { key, value }) => {
                 entries.push(Elem::Single((key.into_ast(), value)));
-                Ok(Self::Map(entries))
             }
         }
+        Ok(self)
     }
 
     /// Read against the bracket's *final* classification, never while it is

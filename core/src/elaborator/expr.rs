@@ -267,27 +267,18 @@ impl<'s, E> Elaborator<'_, E> {
             }
 
             Ast::List(elems) => {
-                let plain: Option<Vec<_>> = elems.iter().map(Elem::single).collect();
-                match plain {
-                    Some(items) => comp!(
-                        self,
-                        CompKind::Return(Val::list(
-                            items
-                                .into_iter()
-                                .map(|a| self.spanned_val(a, binds))
-                                .collect::<Vec<_>>(),
-                        ))
-                    ),
-                    None => comp!(
-                        self,
-                        CompKind::Prim(Prim::List(
-                            elems
-                                .iter()
-                                .map(|e| e.map(|a| self.spanned_val(a, binds)))
-                                .collect(),
-                        ))
-                    ),
-                }
+                let kind = match elems.iter().map(Elem::single).collect::<Option<Vec<_>>>() {
+                    Some(items) => {
+                        let items = items.into_iter().map(|a| self.spanned_val(a, binds));
+                        CompKind::Return(Val::list(items))
+                    }
+                    None => CompKind::Prim(Prim::List(
+                        (elems.iter())
+                            .map(|e| e.map(|a| self.spanned_val(a, binds)))
+                            .collect(),
+                    )),
+                };
+                comp!(self, kind)
             }
 
             Ast::Record { base, fields } => {
@@ -295,69 +286,52 @@ impl<'s, E> Elaborator<'_, E> {
                     fields.iter().map(|(key, _)| (key.item.as_ref(), key.span)),
                     |label, first| ElaborateErrorKind::DuplicateField { label, first },
                 );
-                match base {
-                    None => {
-                        let items = fields.iter().map(|(key, value)| (key.item.as_ref(), value));
-                        let fields = self.fields(items, binds);
-                        comp!(self, CompKind::Return(Val::record(fields)))
-                    }
-                    Some(base) => {
-                        let base = self.spanned_val(base, binds);
-                        let fields = fields
-                            .iter()
-                            .map(|(key, value)| {
-                                (key.item.as_ref().into(), self.spanned_val(value, binds))
-                            })
-                            .collect();
-                        comp!(self, CompKind::Prim(Prim::Update { base, fields }))
-                    }
-                }
+                let base = base.as_ref().map(|base| self.spanned_val(base, binds));
+                let items = fields.iter().map(|(key, value)| (key.item.as_ref(), value));
+                let fields = self.fields(items, binds);
+                let kind = match base {
+                    None => CompKind::Return(Val::record(fields)),
+                    Some(base) => CompKind::Prim(Prim::Update {
+                        base,
+                        fields: fields.into(),
+                    }),
+                };
+                comp!(self, kind)
             }
 
             Ast::Map(entries) => {
-                self.refuse_repeats(
-                    entries
-                        .iter()
-                        .filter_map(Elem::single)
-                        .filter_map(|(key, _)| match &key.item {
-                            Ast::Literal(written) => Some((written.as_ref(), key.span)),
-                            _ => None,
-                        }),
-                    |key, first| ElaborateErrorKind::DuplicateKey { key, first },
-                );
-                let plain: Option<Vec<_>> = entries
+                let literals: Vec<_> = entries
                     .iter()
-                    .map(Elem::single)
                     .map(|e| {
-                        e.and_then(|(key, value)| match &key.item {
-                            Ast::Literal(key) => Some((key.as_ref(), value)),
+                        e.single().and_then(|(key, value)| match &key.item {
+                            Ast::Literal(written) => Some((written.as_ref(), key.span, value)),
                             _ => None,
                         })
                     })
                     .collect();
-                match plain {
+                self.refuse_repeats(
+                    literals.iter().flatten().map(|&(key, span, _)| (key, span)),
+                    |key, first| ElaborateErrorKind::DuplicateKey { key, first },
+                );
+                let kind = match literals.into_iter().collect::<Option<Vec<_>>>() {
                     Some(items) => {
-                        let fields = self.fields(items, binds);
-                        comp!(self, CompKind::Return(Val::map(fields)))
+                        let items = items.into_iter().map(|(key, _, value)| (key, value));
+                        CompKind::Return(Val::map(self.fields(items, binds)))
                     }
-                    None => comp!(
-                        self,
-                        CompKind::Prim(Prim::Map(
-                            entries
-                                .iter()
-                                .map(|e| match e {
-                                    Elem::Single((key, value)) => Elem::Single((
-                                        self.spanned_val(key, binds),
-                                        self.spanned_val(value, binds),
-                                    )),
-                                    Elem::Spread(a) => {
-                                        Elem::Spread(self.spanned_val(a, binds))
-                                    }
-                                })
-                                .collect(),
-                        ))
-                    ),
-                }
+                    None => CompKind::Prim(Prim::Map(
+                        entries
+                            .iter()
+                            .map(|e| match e {
+                                Elem::Single((key, value)) => Elem::Single((
+                                    self.spanned_val(key, binds),
+                                    self.spanned_val(value, binds),
+                                )),
+                                Elem::Spread(a) => Elem::Spread(self.spanned_val(a, binds)),
+                            })
+                            .collect(),
+                    )),
+                };
+                comp!(self, kind)
             }
 
             Ast::Tag { label, payload } => {

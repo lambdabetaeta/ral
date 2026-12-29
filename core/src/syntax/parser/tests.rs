@@ -28,8 +28,8 @@ fn word(word: &Word<'_>) -> String {
 
 fn operand(operand: &Operand<'_>) -> String {
     match operand {
-        Operand::Arg(a) => format!(" {}", shape(&a.item)),
-        Operand::Spread(a) => format!(" ...{}", shape(&a.item)),
+        Operand::Arg(Elem::Single(a)) => format!(" {}", shape(&a.item)),
+        Operand::Arg(Elem::Spread(a)) => format!(" ...{}", shape(&a.item)),
         Operand::Redirect(r) => redirect(r),
     }
 }

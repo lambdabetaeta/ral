@@ -1826,11 +1826,10 @@ fn written_record(first: Option<&str>, value: &str) -> String {
 }
 
 fn options_not_written_hint(table: &Table, found: &Unwritten) -> String {
-    let form = table.form;
-    let unit_ok = !table.total;
     let first = table.offered().first().copied();
     let record = written_record(first, "…");
     let returned = code(&format!("return {record}"));
+    let unless_total = |advice| if table.total { "" } else { advice };
     match found {
         Unwritten::Nothing => {
             format!("end the file in {returned}, or `return ()` to restrict nothing on purpose")
@@ -1839,37 +1838,27 @@ fn options_not_written_hint(table: &Table, found: &Unwritten) -> String {
             "write each key here and compute only the values: {returned}; {} cannot stand for the options",
             code(&format!("${name}"))
         ),
-        Unwritten::Spread | Unwritten::Computed => {
-            let computed = first.map_or_else(|| "[…]".into(), |key| format!("[{key}: $value, …]"));
-            format!(
-                "write each key here and compute only the values: {}",
-                code(&format!("return {computed}"))
-            )
-        }
+        Unwritten::Spread | Unwritten::Computed => format!(
+            "write each key here and compute only the values: {}",
+            code(&format!("return {}", written_record(first, "$value, …")))
+        ),
         Unwritten::Map => {
             let map = first.map_or_else(|| "[:, …]".into(), |key| format!("[:, {key}: …]"));
             format!(
-                "`{form}`'s keys are labels: write a record, {}, not a map, {}",
+                "`{}`'s keys are labels: write a record, {}, not a map, {}",
+                table.form,
                 code(&record),
                 code(&map)
             )
         }
-        Unwritten::List => {
-            let unit = if unit_ok {
-                "; a file with nothing to set ends in `return ()`"
-            } else {
-                ""
-            };
-            format!("`[]` is the empty list, not a record{unit}")
-        }
-        Unwritten::Let | Unwritten::Unit | Unwritten::Value => {
-            let unit = if unit_ok {
-                ", or `return ()` to set nothing"
-            } else {
-                ""
-            };
-            format!("end the file in {returned}{unit}")
-        }
+        Unwritten::List => format!(
+            "`[]` is the empty list, not a record{}",
+            unless_total("; a file with nothing to set ends in `return ()`")
+        ),
+        Unwritten::Let | Unwritten::Unit | Unwritten::Value => format!(
+            "end the file in {returned}{}",
+            unless_total(", or `return ()` to set nothing")
+        ),
         Unwritten::Block { .. } => format!("end the file in {returned}, not a block"),
     }
 }

@@ -389,25 +389,20 @@ impl Generator {
     ) -> Option<(Applied, Option<Boundary>)> {
         let arity = entry.fixed_arity();
         let (cty, tail) = self.builtin_type(entry);
-        let Some(args) = argv.iter().map(Elem::single).collect::<Option<Vec<_>>>() else {
+        if let Some(spread) = argv.iter().find(|e| e.single().is_none()) {
             self.infer_refused_args(argv.iter().map(Elem::slot));
             let list_last = (self.u.spine(cty).0.last())
                 .is_some_and(|&(_, ty)| self.u.inspect_ty_head(ty) == Some(Head::List));
-            let spread = argv.iter().find_map(|slot| match slot {
-                Elem::Spread(value) => Some(value.span),
-                Elem::Single(_) => None,
-            });
-            if let Some(span) = spread {
-                self.with_span(span, |this| {
-                    this.diagnose(TypeErrorKind::SpreadIntoApplication {
-                        name: name.into(),
-                        arity,
-                        list_last,
-                    });
+            self.with_span(spread.slot().span, |this| {
+                this.diagnose(TypeErrorKind::SpreadIntoApplication {
+                    name: name.into(),
+                    arity,
+                    list_last,
                 });
-            }
+            });
             return None;
-        };
+        }
+        let args: Vec<_> = argv.iter().map(Elem::slot).collect();
         if entry.diagnostic == BuiltinDiagnostic::Decoder && arity == 0 && !args.is_empty() {
             self.diagnose(TypeErrorKind::DecoderTakesNoArgument { name: name.into() });
             self.infer_refused_args(args.iter().copied());

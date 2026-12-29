@@ -81,12 +81,7 @@ impl<'s, E> Elaborator<'_, E> {
         let mut redirects = Redirects::default();
         for operand in operands {
             match operand {
-                Operand::Arg(arg) => {
-                    argv.push(Elem::Single(self.spanned_val(arg, binds)));
-                }
-                Operand::Spread(list) => {
-                    argv.push(Elem::Spread(self.spanned_val(list, binds)));
-                }
+                Operand::Arg(arg) => argv.push(arg.map(|a| self.spanned_val(a, binds))),
                 Operand::Redirect(redirect) => self.lower_redirect(redirect, &mut redirects, binds),
             }
         }

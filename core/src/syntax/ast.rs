@@ -230,10 +230,9 @@ pub enum Head<'a> {
 /// What stands after a call's head, in written order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operand<'a> {
-    Arg(Spanned<Ast<'a>>),
     /// `f ...x` splices the elements into argv; `f [...x]` passes one list
-    /// argument. The span covers the `...`.
-    Spread(Spanned<Ast<'a>>),
+    /// argument. A spread's span covers the `...`.
+    Arg(Elem<Spanned<Ast<'a>>>),
     Redirect(Redirect<Ast<'a>>),
 }
 
