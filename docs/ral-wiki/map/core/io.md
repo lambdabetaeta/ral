@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 46a3fa2af
-generated_at_date: 2026-12-27
+generated_at_commit: 2d72bc5c5
+generated_at_date: 2026-12-29
 covers_paths: [core/src/io/, core/src/io.rs]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/io/, core/src/io.rs]
 - `regime.rs` — `RunIo` and `RunStdin`, what a run asks of its streams.
 - `bounded.rs` — `read_bounded`, a read that refuses a stream over a limit.
 - `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed at start (isatty, colour, hyperlinks, mode) and installed by the frontend, plus `TerminalState::record` and `TerminalState::scheme` (`TERMINAL_FIELDS`) owning the `TERMINAL` host record, which says which standard streams are terminals and what a program may write to this one; `ControllingTerminal`, the terminal opened by name for the lease; `stdin_is_terminal`, the one stdin probe; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).
-- `ansi.rs` — escape constants, OSC builders (which strip payload controls), and scanners (`escape_seq_len`, `strip`, `visible`); `terminal` gates emission.
+- `ansi.rs` — escape constants, OSC builders (which strip hidden characters from a payload), and scanners (`escape_seq_len`, `strip`, `visible`); `terminal` gates emission.
 - `io.rs` — facade; `io::failure` classifies an `io::Error` into an `IoCause` directly (no `own` dependency).
 
 ## Caps

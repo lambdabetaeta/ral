@@ -1,5 +1,7 @@
 //! ANSI escape constants, OSC sequence builders, and escape scanning.
 
+use crate::syntax::is_hidden;
+
 // ── Constants ─────────────────────────────────────────────────────────────
 
 pub const RESET: &str = "\x1b[0m";
@@ -44,21 +46,24 @@ pub fn named_color(name: &str) -> Option<&'static str> {
 // ── OSC sequence builders ────────────────────────────────────────────────
 
 /// `payload` without control characters (C0, DEL, C1), any of which can end
-/// an OSC string early.
+/// an OSC string early, or characters that change the reading direction.
 fn osc_payload(payload: &str) -> String {
-    payload.chars().filter(|c| !c.is_control()).collect()
+    payload
+        .chars()
+        .filter(|&c| !c.is_control() && !is_hidden(c))
+        .collect()
 }
 
 /// OSC 0 — set the terminal's window and icon title.
 ///
-/// Drops control characters from `title` and terminates the sequence with BEL.
+/// Drops hidden characters from `title` and terminates the sequence with BEL.
 pub fn osc_set_title(title: &str) -> String {
     format!("\x1b]0;{}\x07", osc_payload(title))
 }
 
 /// OSC 8 — wrap `text` in a hyperlink to `uri`, closed by an empty-URI OSC 8.
 ///
-/// Control characters are dropped from `uri`; `text` is printed as given.
+/// Hidden characters are dropped from `uri`; `text` is printed as given.
 pub fn osc8_link(uri: &str, text: &str) -> String {
     format!("\x1b]8;;{}\x1b\\{text}\x1b]8;;\x1b\\", osc_payload(uri))
 }
@@ -189,6 +194,11 @@ mod tests {
             osc_set_title("a\x07\x1b]52;c;eA==\x07b\u{9c}"),
             "\x1b]0;a]52;c;eA==b\x07"
         );
+    }
+
+    #[test]
+    fn a_title_reads_in_the_order_it_is_written() {
+        assert_eq!(osc_set_title("a\u{202E}b שלום"), "\x1b]0;ab שלום\x07");
     }
 
     #[test]
