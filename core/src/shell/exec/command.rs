@@ -9,7 +9,7 @@ use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
 use crate::io::Source;
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandWord, Exec};
-use crate::path::{self, Candidate, Kind, WalkFailure};
+use crate::path::{self, Candidate, Kind, SearchPath, WalkFailure};
 #[cfg(seccomp)]
 use crate::process::jail::Identity;
 use crate::process::launch::nul_free;
@@ -26,7 +26,6 @@ use crate::typecheck::builtins::{ArgvAdmits, Convention, Decl};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 #[cfg(seccomp)]
@@ -198,11 +197,15 @@ fn lookup_bare(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Loo
         });
     }
     let path = dynamic_env.env_overrides().get_or_host("PATH");
-    path::search(name, path.as_deref(), Some(dynamic_env.cwd()), |file| {
-        try_file(file, Origin::Bare, name, grants, baseline)
-            .map_or_else(ControlFlow::Continue, ControlFlow::Break)
-    })
-    .map_err(search_error)
+    let path = SearchPath::of(path.unwrap_or_default(), Some(dynamic_env.cwd()));
+    let mut failures = Vec::new();
+    for file in path.candidates(name) {
+        match try_file(file, Origin::Bare, name, grants, baseline) {
+            Ok(admitted) => return Ok(admitted),
+            Err(failure) => failures.push(failure),
+        }
+    }
+    Err(search_error(failures))
 }
 
 /// Look up a path the user typed. On Windows, if it is missing, suggest an

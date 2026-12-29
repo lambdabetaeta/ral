@@ -84,9 +84,7 @@ pub(crate) use render::{Object, Rendered, pinned_dirs, render_excluded, render_o
 pub use resolver::{Resolver, spelled, whereabouts};
 pub use rules::PathRules;
 pub use show::{shown, to_text};
-#[cfg(target_os = "linux")]
-pub(crate) use which::locate_in;
 #[cfg(windows)]
 pub(crate) use which::with_exec_extensions;
-pub(crate) use which::{Candidate, ListedPath, WalkFailure, search};
+pub(crate) use which::{Candidate, SearchPath, WalkFailure};
 pub use which::{locate, path_dirs, path_entries};

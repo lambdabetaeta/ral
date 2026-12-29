@@ -14,7 +14,7 @@ use crate::environ::is_common;
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
-    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, ListedPath, PathRules, Trace,
+    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, PathRules, SearchPath, Trace,
     has_drive, names_a_path_for,
 };
 
@@ -122,7 +122,7 @@ impl Grant {
     fn programs(
         &self,
         resolver: &GrantResolver,
-        path: &ListedPath,
+        path: &SearchPath,
         rewritable: &Rewritable,
     ) -> Result<ExecRules, Error> {
         let any = Rule::Allow(ExecAllow::Any);
@@ -138,7 +138,7 @@ impl Grant {
     fn denied(
         &self,
         resolver: &GrantResolver,
-        path: &ListedPath,
+        path: &SearchPath,
         rewritable: &Rewritable,
     ) -> Result<ExecRules, Error> {
         let deny = entries(["deny", "run"], self.deny.run.as_deref(), None, |target| {
@@ -169,7 +169,7 @@ fn keep<T>(
 fn resolved(parts: &[Part], resolver: &GrantResolver) -> Result<Layer, Error> {
     let files = union(parts, |grant| grant.files(resolver))?;
     let rewritable = resolver.rewritable(&files);
-    let path = ListedPath::of(resolver.var("PATH").as_deref());
+    let path = SearchPath::of(resolver.var("PATH").unwrap_or_default(), None);
     let allowed = union(parts, |grant| grant.programs(resolver, &path, &rewritable))?;
     let denied = |rewritable: &_| union(parts, |grant| grant.denied(resolver, &path, rewritable));
     let mut layer = Layer {
@@ -245,7 +245,7 @@ impl Target {
     fn rules<W: Keyed>(
         &self,
         resolver: &GrantResolver,
-        path: &ListedPath,
+        path: &SearchPath,
         rewritable: &Rewritable,
     ) -> Result<Vec<Rule>, Error> {
         match self {
@@ -393,19 +393,16 @@ impl Keyed for Excluded {
 /// A found file that no grant can hold (not UTF-8) or whose walk fails, named.
 pub(crate) fn name_rules<W: Keyed>(
     name: &str,
-    path: &ListedPath,
+    path: &SearchPath,
     unix_available: bool,
     rewritable: &Rewritable,
 ) -> Result<Vec<Rule>, Error> {
     let mut found: Vec<LexicalPath> = Vec::new();
-    for candidate in path.candidates(name) {
-        let Some(at) = candidate.program() else {
-            continue;
-        };
-        let route = at.passed().iter().chain([at.real()]);
+    for (spelled, program) in path.programs(name) {
+        let route = (program.trace().passed().iter()).chain([program.real()]);
         let led = replaceable(route, &rewritable.by_any).is_some();
         if !led || W::EVERY_FOUND && found.is_empty() {
-            found.push(candidate.spelled);
+            found.push(spelled);
             if !W::EVERY_FOUND {
                 break;
             }

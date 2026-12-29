@@ -1,16 +1,16 @@
 //! `PATH` search: a bare command name's candidates, in directories each walked
-//! once.
+//! once for a name.
 //!
 //! `$PATH` is a list of directories tried in turn, so a candidate is an entry
 //! of one: the name (on Windows, with each `%PATHEXT%` suffix), reached from
 //! the directory as [`walk()`](crate::path::walk()) reaches any other spelling.
-//! Dispatch arrives via `shell::exec::command`.
+//! A command's lookup takes every candidate, for the grants judge a miss too; a
+//! grant, which seeks many names, takes the programs alone.
 
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -50,116 +50,88 @@ impl Candidate {
         Some(Self { spelled, walked })
     }
 
-    /// The walk to it, where it is a program.
-    pub(crate) fn program(&self) -> Option<&Trace> {
-        (self.walked.as_ref().ok())
-            .filter(|found| found.holds_program())
-            .map(Located::trace)
+    /// Its spelling and what is there, where that is a program.
+    pub(crate) fn program(self) -> Option<(LexicalPath, Located)> {
+        let found = self.walked.ok()?;
+        found.holds_program().then_some((self.spelled, found))
     }
 }
 
 /// The first program on `path_value` for the bare `name`: what a launch
 /// under no grant runs. Relative entries are read against `cwd`.
 pub fn locate(name: &str, path_value: Option<&str>, cwd: Option<&CwdPath>) -> Option<PathBuf> {
-    locate_in(name, path_dirs(path_value?, cwd))
+    let path = SearchPath::of(path_value?, cwd);
+    let (file, _) = path.candidates(name).find_map(Candidate::program)?;
+    Some(file.as_path().to_path_buf())
 }
 
-/// The first of bare `name`'s `PATH` candidates `judge` takes; else what
-/// `judge` made of each candidate, in `PATH` order. Each directory is walked
-/// once, and each candidate from there.
-pub(crate) fn search<T, C>(
-    name: &str,
-    path_value: Option<&str>,
-    cwd: Option<&CwdPath>,
-    mut judge: impl FnMut(Candidate) -> ControlFlow<T, C>,
-) -> Result<T, Vec<C>> {
-    let Some(path) = path_value else {
-        return Err(Vec::new());
-    };
-    let names = spellings(name);
-    let mut passed = Vec::new();
-    for dir in path_dirs(path, cwd) {
-        let Some(dir) = LexicalPath::absolute(&dir) else {
-            continue;
-        };
-        let held = walk_dir(&dir).map_err(|error| {
-            let trace = DirFailureTrace::of(&dir, &error).ok();
-            (Rc::new(error), trace)
-        });
-        for name in &names {
-            let spelled = LexicalPath::from_lexed(dir.as_path().join(name.as_os_str()));
-            let walked = match &held {
-                Ok(held) => (held.walk_on(name, LeafMode::Follow)).map_err(|error| WalkFailure {
-                    trace: held.failure_on(name, &error).ok(),
-                    error: Rc::new(error),
-                }),
-                Err((error, trace)) => Err(WalkFailure {
-                    error: Rc::clone(error),
-                    trace: trace.as_ref().map(|trace| trace.entry(name)),
-                }),
-            };
-            match judge(Candidate { spelled, walked }) {
-                ControlFlow::Break(taken) => return Ok(taken),
-                ControlFlow::Continue(verdict) => passed.push(verdict),
-            }
-        }
-    }
-    Err(passed)
-}
-
-/// A `PATH` in which many names are sought for programs alone. Each folder is listed once, when a
-/// search first comes to it, and asked only for names that it may hold: to ask each for all costs
-/// seconds on Windows, where a name has a dozen spellings.
-pub(crate) struct ListedPath(Vec<(LexicalPath, OnceCell<Holds>)>);
+/// The folders of a `PATH`, in order, each with what it holds once that is asked.
+pub(crate) struct SearchPath(Vec<(LexicalPath, OnceCell<Holds>)>);
 
 /// The [`EntryName::collision_key`]s of what a folder holds; `None` where it does not tell.
 type Holds = Option<HashSet<Vec<u8>>>;
 
-impl ListedPath {
-    /// Relative entries are dropped.
-    pub(crate) fn of(path_value: Option<&str>) -> Self {
-        let dirs = path_dirs(path_value.unwrap_or_default(), None);
+impl SearchPath {
+    /// Relative entries are read against `cwd`, or dropped without one.
+    pub(crate) fn of(path_value: impl AsRef<OsStr>, cwd: Option<&CwdPath>) -> Self {
+        let dirs = path_dirs(path_value, cwd);
         let folders = dirs.iter().filter_map(|dir| LexicalPath::absolute(dir));
         Self(folders.map(|dir| (dir, OnceCell::new())).collect())
     }
 
-    /// The candidates for the bare `name` in `PATH` order, as [`search`] has them, less those that
-    /// are not there.
+    /// The candidates for the bare `name` in `PATH` order, those that are not there too. Nothing
+    /// is remembered.
     pub(crate) fn candidates(&self, name: &str) -> impl Iterator<Item = Candidate> {
         let names = spellings(name);
+        (self.0.iter()).flat_map(move |(dir, _)| entries(dir, names.clone()))
+    }
+
+    /// The programs among the [`candidates`](Self::candidates). Each folder is listed once for all
+    /// names, and walked again only for one that it may hold: to ask each for all costs seconds on
+    /// Windows, where a name has a dozen spellings.
+    pub(crate) fn programs(&self, name: &str) -> impl Iterator<Item = (LexicalPath, Located)> {
+        let names = spellings(name);
         self.0.iter().flat_map(move |(dir, holds)| {
-            let holds = holds.get_or_init(|| Self::list(dir)).as_ref();
+            let holds = holds.get_or_init(|| list(dir)).as_ref();
             let may_hold = |name: &&EntryName| {
                 holds.is_none_or(|keys| keys.contains(name.collision_key().as_ref()))
             };
-            let found = names.iter().filter(may_hold);
-            let walked =
-                found.filter_map(|name| Candidate::walk(&dir.as_path().join(name.as_os_str())));
-            walked.collect::<Vec<_>>()
+            let names = names.iter().filter(may_hold).cloned().collect();
+            entries(dir, names).filter_map(Candidate::program)
         })
-    }
-
-    /// A folder that cannot be entered holds nothing.
-    fn list(dir: &LexicalPath) -> Holds {
-        let Ok(dir) = walk_dir(dir) else {
-            return Some(HashSet::new());
-        };
-        let names = dir.answers()?.into_iter();
-        Some(names.map(|name| name.collision_key().into()).collect())
     }
 }
 
-/// The first program named `name` in `dirs`. For ordering alone: no judgment
-/// has read what this finds.
-pub(crate) fn locate_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    let names = spellings(name);
-    dirs.into_iter().find_map(|dir| {
-        let held = walk_dir(&LexicalPath::absolute(&dir)?).ok()?;
-        let program = |name: &&EntryName| {
-            (held.walk_on(name, LeafMode::Follow)).is_ok_and(|found| found.holds_program())
+/// What `dir` holds; one that cannot be entered holds nothing.
+fn list(dir: &LexicalPath) -> Holds {
+    let Ok(dir) = walk_dir(dir) else {
+        return Some(HashSet::new());
+    };
+    let names = dir.answers()?.into_iter();
+    Some(names.map(|name| name.collision_key().into()).collect())
+}
+
+/// The entries `names` of `dir`, which is walked once, and not at all for no name.
+fn entries(dir: &LexicalPath, names: Vec<EntryName>) -> impl Iterator<Item = Candidate> {
+    let held = LazyCell::new(move || {
+        walk_dir(dir).map_err(|error| {
+            let trace = DirFailureTrace::of(dir, &error).ok();
+            Box::new((Rc::new(error), trace))
+        })
+    });
+    names.into_iter().map(move |name| {
+        let spelled = LexicalPath::from_lexed(dir.as_path().join(name.as_os_str()));
+        let walked = match &*held {
+            Ok(held) => (held.walk_on(&name, LeafMode::Follow)).map_err(|error| WalkFailure {
+                trace: held.failure_on(&name, &error).ok(),
+                error: Rc::new(error),
+            }),
+            Err(missed) => Err(WalkFailure {
+                error: Rc::clone(&missed.0),
+                trace: missed.1.as_ref().map(|trace| trace.entry(&name)),
+            }),
         };
-        let name = names.iter().find(program)?;
-        Some(dir.join(name.as_os_str()))
+        Candidate { spelled, walked }
     })
 }
 
@@ -370,14 +342,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn locate_in_takes_the_first_executable_file_in_the_given_order() {
-        let (_tmp, dirs) = shadowed_tool();
-        assert_eq!(locate_in("tool", dirs.clone()), Some(dirs[2].join("tool")));
-        assert_eq!(locate_in("tool", dirs[..2].to_vec()), None);
-    }
-
     /// From its directory, held or not, a candidate is what a walk of its whole
     /// spelling finds. A failed walk's steps are left out: a loop is met more
     /// often where the directory's links count apart.
@@ -420,19 +384,17 @@ mod tests {
             .iter()
             .flat_map(|dir| names.map(|name| (at(dir), name)))
         {
-            let searched = search(name, dir.to_str(), None, |candidate| {
-                ControlFlow::<(), _>::Continue(found(candidate))
-            });
+            let path = SearchPath::of(&dir, None);
+            let searched: Vec<_> = path.candidates(name).map(found).collect();
             let alone = Candidate::walk(&dir.join(name)).map(found);
-            assert_eq!(searched, Err(Vec::from_iter(alone)), "{name} in {dir:?}");
+            assert_eq!(searched, Vec::from_iter(alone), "{name} in {dir:?}");
         }
         std::fs::set_permissions(at("locked"), mode(0o755)).unwrap();
     }
 
-    /// What a listed `PATH` passes over is what a search finds nothing at, whether a folder can be
-    /// listed or not.
+    /// A folder's list hides no program, whether it can be listed or not.
     #[test]
-    fn a_listed_path_finds_what_a_search_finds() {
+    fn the_programs_are_those_among_the_candidates() {
         use std::os::unix::fs::symlink;
         let tmp = crate::own::OwnDir::for_test("listed").unwrap();
         let at = |name: &str| tmp.path().join(name);
@@ -451,18 +413,15 @@ mod tests {
 
         let dirs = ["absent", "empty", "plain", "full", "unlisted", "locked"].map(at);
         let path = std::env::join_paths(dirs).unwrap();
-        let listed = ListedPath::of(path.to_str());
-        let program = |file: Candidate| file.program().is_some().then_some(file.spelled);
-        let found = ["tool", "linked", "lost", "none"].map(|name| {
-            let found: Vec<_> = listed.candidates(name).filter_map(program).collect();
-            let searched = search(name, path.to_str(), None, |file| {
-                ControlFlow::<(), _>::Continue(program(file))
-            });
-            let searched = searched.unwrap_err().into_iter().flatten();
-            assert_eq!(found, Vec::from_iter(searched), "{name}");
-            found.len()
-        });
-        assert_eq!(found, [2, 1, 0, 0]);
+        let path = SearchPath::of(path, None);
+        let spelled = |(file, _)| file;
+        for name in ["tool", "linked", "lost", "none"] {
+            let programs: Vec<_> = path.programs(name).map(spelled).collect();
+            let candidates = path.candidates(name).filter_map(Candidate::program);
+            assert_eq!(programs, Vec::from_iter(candidates.map(spelled)), "{name}");
+            let there = matches!(name, "tool" | "linked");
+            assert_eq!(!programs.is_empty(), there, "{name}");
+        }
         std::fs::set_permissions(at("locked"), mode(0o755)).unwrap();
         std::fs::set_permissions(at("unlisted"), mode(0o755)).unwrap();
     }
@@ -470,33 +429,34 @@ mod tests {
     /// The links to the directory leave none for a walk of the whole spelling,
     /// which would lose the name that the grants must judge.
     #[test]
-    fn a_candidate_that_fails_behind_forty_links_is_still_judged() {
+    fn the_links_to_a_folder_count_apart_from_those_in_it() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().canonicalize().unwrap();
         std::fs::create_dir(real.join("0")).unwrap();
         symlink(real.join("gone/tool"), real.join("0/tool")).unwrap();
+        touch(&real.join("0/real"), 0o755);
+        symlink("real", real.join("0/linked")).unwrap();
         for hop in 1..=40 {
             symlink((hop - 1).to_string(), real.join(hop.to_string())).unwrap();
         }
-        let judged = search("tool", real.join("40").to_str(), None, |candidate| {
-            let trace = candidate.walked.err().and_then(|failed| failed.trace);
-            ControlFlow::<(), _>::Continue(trace.map(|trace| trace.real().as_path().to_path_buf()))
-        });
-        assert_eq!(judged, Err(vec![Some(real.join("gone/tool"))]));
+        let path = SearchPath::of(real.join("40"), None);
+        let failed = path.candidates("tool").next().unwrap().walked.err();
+        let trace = failed.unwrap().trace.unwrap();
+        assert_eq!(trace.real().as_path(), real.join("gone/tool"));
+        assert_eq!(path.programs("linked").count(), 1);
     }
 
-    /// A search hands its judge a file `locate` passes over as no program.
+    /// A file that `locate` passes over as no program is a candidate.
     #[test]
-    fn a_search_hands_the_judge_a_non_executable_file() {
+    fn a_non_executable_file_is_a_candidate() {
         let tmp = tempfile::tempdir().unwrap();
         touch(&tmp.path().join("noexec"), 0o644);
-        let path_value = tmp.path().to_str();
 
-        assert_eq!(locate("noexec", path_value, None), None);
-        let passed = search("noexec", path_value, None, |candidate| {
-            ControlFlow::<(), _>::Continue(candidate.spelled.as_path().to_path_buf())
-        });
-        assert_eq!(passed, Err(vec![tmp.path().join("noexec")]));
+        assert_eq!(locate("noexec", tmp.path().to_str(), None), None);
+        let path = SearchPath::of(tmp.path(), None);
+        let spelled = path.candidates("noexec").map(|file| file.spelled);
+        let spelled: Vec<_> = spelled.map(|at| at.as_path().to_path_buf()).collect();
+        assert_eq!(spelled, [tmp.path().join("noexec")]);
     }
 }

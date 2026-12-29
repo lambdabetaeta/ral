@@ -60,7 +60,7 @@ mod tests {
     };
     use crate::environ::EnvVars;
     use crate::fact::Reason;
-    use crate::path::{Excluded, ListedPath, Trace, utf8};
+    use crate::path::{Excluded, SearchPath, Trace, utf8};
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
     use crate::typecheck::table::{GRANT, KeyRule, Table};
@@ -313,7 +313,7 @@ mod tests {
     fn a_name_is_a_bundled_tool_a_found_file_or_no_allowance() {
         let tmp = tempfile::tempdir().unwrap();
         executable(tmp.path(), "zz-found");
-        let path = &ListedPath::of(Some(utf8(tmp.path()).unwrap()));
+        let path = &SearchPath::of(tmp.path(), None);
         let kind = |name: &str, unix_available| {
             let deny =
                 name_rules::<Excluded>(name, path, unix_available, &Rewritable::default()).unwrap();

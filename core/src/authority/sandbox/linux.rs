@@ -33,7 +33,7 @@ use crate::fact::{
     FilterFailure, LaunchFailure, ParcelRole, PinnedBinary, ProjectionFailure, UnavailableFailure,
     WarrantFailure,
 };
-use crate::path::{CwdPath, LexicalPath, RealPath};
+use crate::path::{Candidate, CwdPath, LexicalPath, RealPath, SearchPath};
 use crate::process::Ownership;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsFd;
@@ -52,9 +52,10 @@ static BWRAPS: OnceLock<Vec<Bwrap>> = OnceLock::new();
 /// Pin them at boot, using only absolute entries in the host's `PATH`.
 pub(super) fn pin_bwrap() {
     BWRAPS.get_or_init(|| {
-        let host_path = crate::host::var_os("PATH").unwrap_or_default();
-        let mut pins: Vec<Bwrap> = (crate::path::path_dirs(&host_path, None).into_iter())
-            .filter_map(|dir| Pinned::open(crate::path::locate_in(BWRAP, [dir])?))
+        let path = SearchPath::of(crate::host::var_os("PATH").unwrap_or_default(), None);
+        let found = path.candidates(BWRAP).filter_map(Candidate::program);
+        let mut pins: Vec<Bwrap> = found
+            .filter_map(|(file, _)| Pinned::open(file.as_path().to_path_buf()))
             .map(|pin| (pin, OnceLock::new()))
             .collect();
         let folder = crate::host::cwd()
