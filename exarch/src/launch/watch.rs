@@ -1,6 +1,7 @@
 //! The windows on an exarchate: plain `exarch`, and `exarch attach`.
 
 use super::prepare_provider;
+use crate::account_store::AccountStore;
 use crate::launcher::{Launcher, NextWindow};
 use crate::provider::{PickByName, ProviderSource, ProviderStores};
 use crate::record::{self, AgentId};
@@ -24,11 +25,10 @@ pub(super) fn windowed(
 ) -> Result<(), String> {
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let folder = super::works_in(&launch, &cwd);
     let resume = launch.resume.take();
-    let stores = ProviderStores::new(
-        product::EXARCH_PRODUCT.account_store()?.prepare()?,
-        app::EXARCH,
-    );
+    let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
+    let stores = ProviderStores::new(account_store.prepare()?, app::EXARCH);
     let opened = prepare_provider(
         app::EXARCH,
         &launch.on,
@@ -78,7 +78,7 @@ pub(super) fn windowed(
             &here,
             Some(&launcher),
             window,
-            provider_source,
+            (&account_store, provider_source),
             vi,
             tui::enter,
             begin,
@@ -104,15 +104,19 @@ pub(super) fn windowed(
 /// `exarch attach`: a window on a run, until he leaves it or the run is over.
 pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
     let machine = Machine::named(at)?;
-    let provider_source = match machine {
-        // Before any thread; a keychain is asked only once a command needs it.
-        Machine::Here(_) => (product::EXARCH_PRODUCT
-            .account_store()
-            .and_then(|account_store| account_store.swept()))
-        .map(|store| ProviderSource::Live(ProviderStores::new(store, app::EXARCH))),
-        Machine::At { .. } => Err(ELSEWHERE.into()),
-    };
+    // First, since the accounts are those of the project that it lies in; this starts no thread.
     let run = machine.chosen(wanted)?;
+    let product = &product::EXARCH_PRODUCT;
+    let (account_store, provider_source) = match machine {
+        // Before any thread; a keychain is asked only once a command needs it.
+        Machine::Here(app) => {
+            let account_store = product.account_store_of(app.project_of_run(&run));
+            let live = |store| ProviderSource::Live(ProviderStores::new(store, app));
+            let provider_source = account_store.swept().map(live);
+            (account_store, provider_source)
+        }
+        Machine::At { .. } => (product.account_store(), Err(ELSEWHERE.into())),
+    };
     let window = machine
         .open(&run)
         .map_err(|why| format!("could not attach to {run}: {why}"))?;
@@ -129,7 +133,8 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
         window.heal(machine.redial(&run, Arc::new(|| {})));
         Vec::new()
     };
-    watch(&machine, None, window, provider_source, vi, screen, begin).map(drop)
+    let accounts = (&account_store, provider_source);
+    watch(&machine, None, window, accounts, vi, screen, begin).map(drop)
 }
 
 /// Show `window` until he leaves it or the exarchate is over, and say what becomes of that; for
@@ -138,7 +143,7 @@ fn watch(
     machine: &window::attach::Machine,
     launcher: Option<&Launcher>,
     window: window::Window,
-    provider_source: Result<&ProviderSource, &str>,
+    (account_store, provider_source): (&AccountStore, Result<&ProviderSource, &str>),
     vi: bool,
     screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
     begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
@@ -154,6 +159,7 @@ fn watch(
     };
     let ctx = tui::CommandCtx {
         provider_source,
+        account_store,
         cwd: &cwd,
         dial: &dial,
         launcher,

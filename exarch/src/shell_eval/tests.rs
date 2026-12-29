@@ -972,6 +972,7 @@ mod self_layer {
         let cwd = ral_core::path::CwdPath::new(f.cwd.clone()).expect("fixture cwd");
         let sandbox = crate::policy::Sandbox {
             base: "reasonable".into(),
+            config: vec![],
             extend: (crate::policy::CapabilityFile::all(
                 std::slice::from_ref(&f.extend),
                 "--extend",

@@ -68,11 +68,11 @@ pub(crate) fn engine_at(
     fn boot_dressed(
         _: &ral_core::protocol::FreshSession,
         shell: &mut ral_core::Shell,
-    ) -> Result<Option<ral_core::authority::policy::Layer>, ral_core::error::Error> {
+    ) -> Result<Vec<ral_core::authority::policy::Layer>, ral_core::error::Error> {
         if let Some(dress) = DRESS.take() {
             dress(shell);
         }
-        Ok(None)
+        Ok(Vec::new())
     }
     static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
         tag: TEST_TAG,

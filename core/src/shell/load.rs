@@ -189,6 +189,17 @@ fn run_over_session(
     Ok(run_phrases(&top, env, Mode::Local, mooring, shell))
 }
 
+/// Throw away all that `shell` writes from here on, for a text that nobody has vouched for.
+///
+/// # Errors
+/// The discard device does not open.
+pub fn discard_output(shell: &mut Shell) -> std::io::Result<()> {
+    let sink = crate::io::Sink::File(Arc::new(crate::path::open_discard()?));
+    shell.io.stdout = sink.clone();
+    shell.io.stderr = sink;
+    Ok(())
+}
+
 /// Check `source` against Σ and run it under Σ; its value is its tail.
 ///
 /// Closed both ways: its definitions, `cd`s and workers end with it, and it

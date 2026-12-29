@@ -133,7 +133,10 @@ pub fn declare_endpoint(
     let adapter = identity::adapter_for_protocol(protocol, label)?;
     Service::declared(name, endpoint, adapter).ok_or_else(|| {
         let endpoint = endpoint.trim();
-        format!("'{endpoint}' does not look like an address: should it begin with https://?")
+        format!(
+            "'{endpoint}' does not look like an address: should it begin with https://, or hold no \
+             user name?"
+        )
     })
 }
 

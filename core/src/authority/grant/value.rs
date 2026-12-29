@@ -437,7 +437,7 @@ mod tests {
             assert_eq!(host.resolve(&layer.written()), layer, "{base:?}");
 
             let extended = base
-                .resolve_extended("test", Some(("test", &extension)), &host.resolver)
+                .resolve_extended("test", [("test", &extension)], &host.resolver)
                 .unwrap_or_else(|e| panic!("{base:?} extended by {extension:?}: {e}"));
             assert_eq!(
                 host.resolve(&extended.written()),

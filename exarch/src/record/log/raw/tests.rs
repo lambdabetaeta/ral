@@ -110,6 +110,7 @@ fn sandbox() -> Sandbox {
     Sandbox {
         cwd: CwdPath::new(if cfg!(windows) { "C:/w" } else { "/w" }.into()).unwrap(),
         base: "read-only".into(),
+        config: vec![read("/c.ral", Grant::default())],
         extend: Some(Box::new(read("/x.ral", bed))),
         restrict: vec![read("/r.ral", programs)],
     }

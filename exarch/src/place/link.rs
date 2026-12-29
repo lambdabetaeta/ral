@@ -6,9 +6,9 @@ use crate::agent::{Dialled, Engine, Factory, LaunchEngine, Reaper, undialled};
 use crate::app::Scratch;
 use crate::child_stderr::StderrCapture;
 use crate::failure::{LocationError, PlaceFailure, one_line};
+use crate::policy::Ceiling;
 use crate::record::{MachineBoot, RemoteEngine, ShellLocation, Token};
 use crate::site::{Silent, site};
-use ral_core::authority::grant::value::Grant;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum;
 use ral_core::own::OwnDir;
@@ -63,7 +63,7 @@ pub(crate) fn launch(
     name: &str,
     place: Place,
     run_dir: OwnDir,
-    ceiling: Grant,
+    ceiling: Ceiling,
     stop: &Scope,
 ) -> Result<LaunchEngine, LocationError> {
     let cwd = RemotePath::new(place.cwd.clone());

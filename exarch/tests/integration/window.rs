@@ -1,7 +1,7 @@
 //! `exarch --detach`, `attach` and `list` as they are used: a run on a machine behind an `sshd`, or
 //! here, and windows on it, each on a terminal of its own. The model is a script.
 
-use crate::model::{Model, declare, soon};
+use crate::model::{Model, declare, keep_endpoint, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
 use crate::starting::Home;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -436,10 +436,7 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     // An open picker asks anew once the link is back.
     cut.enter("/model");
     cut.shows("second");
-    let config = there.ssh.home().join(".config/exarch/config.ral");
-    let source = std::fs::read_to_string(&config).unwrap();
-    let source = source.replacen("  fake: ", "  newcomer: ", 1);
-    std::fs::write(config, source).unwrap();
+    keep_endpoint(&there.ssh.home(), "newcomer", &there.model);
     lose_link(&cut);
     cut.shows("newcomer");
     cut.press("\x1b");

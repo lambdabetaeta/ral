@@ -103,7 +103,7 @@ fn a_panicking_dispatch_reports_and_the_session_survives() {
             runtime.install_builtins(&crate::test_helper::BOOM);
             Ok(runtime)
         },
-        |_, _| Ok(None),
+        |_, _| Ok(Vec::new()),
     )];
     let transport = boot(&PANICKY);
     let report = eval(&transport, "echo before; boom");
@@ -185,7 +185,7 @@ fn granted() -> crate::authority::policy::Layer {
 #[test]
 fn grants_answers_the_sessions_written_layers() {
     static GRANTED: [EngineDefinition; 1] = [definition("granted", BARE[0].runtime, |_, _| {
-        Ok(Some(granted()))
+        Ok(vec![granted()])
     })];
     let shown = boot(&GRANTED).grants().unwrap();
     assert_eq!(shown.layers, [granted().written()]);

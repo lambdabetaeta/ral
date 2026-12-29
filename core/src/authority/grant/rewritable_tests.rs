@@ -381,7 +381,7 @@ fn an_extension_is_resolved_with_what_it_extends() {
     let writing = fs(vec![], project(), vec![]);
     let resolver = world.resolver(&[]);
     let naming =
-        |extension: &Grant| base.resolve_extended("test", Some(("test", extension)), &resolver);
+        |extension: &Grant| base.resolve_extended("test", [("test", extension)], &resolver);
     assert!(naming(&writing).is_err());
     let mut saying = writing;
     saying.allow.read = listed([absolute(world.tree.path("secret"))]);
@@ -548,7 +548,7 @@ fn that_every_program_runs_excuses_no_folder() {
     world.link("work/bin", "secret");
     let base = fs(vec![], project(), vec![]);
     let extension = running(Grant::default(), vec![Target::Dir(cwd("bin"))]);
-    let resolved = base.resolve_extended("test", Some(("test", &extension)), &world.resolver(&[]));
+    let resolved = base.resolve_extended("test", [("test", &extension)], &world.resolver(&[]));
     assert!(resolved.is_err());
 }
 

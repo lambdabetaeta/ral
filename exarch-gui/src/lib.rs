@@ -7,8 +7,9 @@ use exarch::provider::identity::Login;
 
 pub const DESKTOP_APP: DesktopApp = DesktopApp {
     product: Product {
-        shells: Shells::Folders(|profile, folders, scratch| {
-            exarch::policy::for_workspace(profile, folders, scratch).map_err(|e| e.to_string())
+        shells: Shells::Folders(|profile, folders, scratch, config| {
+            exarch::policy::for_workspace(profile, folders, scratch, config)
+                .map_err(|e| e.to_string())
         }),
         prompt: |own| own().map(naming_files),
         ..EXARCH_PRODUCT
@@ -64,7 +65,7 @@ mod tests {
                 panic!("it runs shells here");
             };
             let (grants, cwd) =
-                workspace(id, &[(repo.clone(), false)], &scratch).expect("workspace succeeds");
+                workspace(id, &[(repo.clone(), false)], &scratch, &[]).expect("workspace succeeds");
             assert_eq!(cwd.as_path(), repo);
             if id != Profile::Dangerous {
                 assert!(

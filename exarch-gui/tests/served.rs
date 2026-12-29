@@ -266,7 +266,8 @@ fn closing_the_apps_starter_before_the_greeting_cancels_startup() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let source = format!(
-        "return [fake: [endpoint: 'http://127.0.0.1:{port}/v1/', protocol: 'completions']]\n"
+        "return [providers: [fake: [endpoint: 'http://127.0.0.1:{port}/v1/', protocol: \
+         'completions']]]\n"
     );
     std::fs::write(home.dir(".config/exarch").join("config.ral"), source).unwrap();
     // Without `--provider` the model is looked for in the listings, which this one holds back.

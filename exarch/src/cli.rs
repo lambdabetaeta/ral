@@ -188,6 +188,10 @@ pub struct Launch {
     /// container, is the boundary. Where files are restricted the agent cannot reach exarch's
     /// credentials or the `--extend` and `--restrict` files, and where commands are it cannot run
     /// exarch. A resumed exarchate keeps its own unless you name one.
+    ///
+    /// The default is `reasonable` with what your `config.ral` and the project's approved
+    /// `.exarch/config.ral` allow and deny. Another base stands beside that, and only what both
+    /// allow is allowed. Under `dangerous` neither file's grant holds.
     #[arg(long = "base", value_name = "NAME", help_heading = MAY)]
     pub base: Option<String>,
     /// Add a ral file's allowances and exclusions to the base permissions.
@@ -202,6 +206,9 @@ pub struct Launch {
     /// that a file names under `run` becomes readable for that file alone.
     #[arg(long = "restrict", value_name = "FILE", help_heading = MAY)]
     pub restrict: Vec<std::path::PathBuf>,
+    /// Ask again about the project's `config.ral`, if you said no to what it says.
+    #[arg(long, help_heading = MAY)]
+    pub ask: bool,
 
     /// Run the agent's shell in an isolated Linux virtual machine.
     ///
@@ -223,7 +230,7 @@ pub struct Launch {
     )]
     pub folders: Vec<(std::path::PathBuf, bool)>,
 
-    /// Run the agent's shell at a place that `config.ral` declares.
+    /// Run the agent's shell at a place that a config file declares.
     ///
     /// A container or another Linux machine, declared under `places` with the command that runs
     /// exarch there, which must be this version. The agent starts in its `cwd` with its `--base`
@@ -243,8 +250,9 @@ pub struct Launch {
     /// Name another by its `record.jsonl`, or the folder that holds it. One that lives gets a
     /// window as it is, and other flags are refused. One that has ended is restored, at rest until
     /// `--continue`, `--prompt` or `--file` gives it work. It keeps its model, folders and
-    /// permissions, whatever its `--extend` and `--restrict` files now say, unless you name others;
-    /// a chat, a place or a machine needs `--chat`, `--at` or `--vm` again.
+    /// permissions, whatever its `--extend` and `--restrict` files now say, unless you name others,
+    /// but takes what the config files say as it now is. A chat, a place or a machine needs
+    /// `--chat`, `--at` or `--vm` again.
     #[arg(long, value_name = "EXARCHATE", num_args = 0..=1, help_heading = BACK)]
     #[allow(
         clippy::option_option,
@@ -264,7 +272,7 @@ pub struct Launch {
     pub carry_on: bool,
     /// How long an exarchate lasts with no window and nothing to do.
     ///
-    /// `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in `config.ral`, or else 7 days.
+    /// `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in a `config.ral`, or else 7 days.
     /// Work, a waiting message, a booked wakeup or a background command is something to do.
     #[arg(long, value_name = "DURATION", help_heading = BACK)]
     pub exarchate_idle: Option<IdleLimit>,
@@ -299,7 +307,7 @@ pub struct Launch {
     pub edit: EditScheme,
     /// How long an agent that another started may rest before it ends.
     ///
-    /// `5m`, `48h`, `7d` or `never`; by default `agent-idle` in `config.ral`, or else 5 hours.
+    /// `5m`, `48h`, `7d` or `never`; by default `agent-idle` in a `config.ral`, or else 5 hours.
     #[arg(long, value_name = "DURATION", help_heading = OTHER)]
     pub agent_idle: Option<IdleLimit>,
 
@@ -446,7 +454,8 @@ pub enum Command {
         /// where only one lives.
         #[arg(value_name = "NAME")]
         run: Option<String>,
-        /// The machine it lives on: a place that `config.ral` declares.
+        /// The machine it lives on: a place that your `config.ral`, or this project's approved
+        /// one, declares.
         ///
         /// Not the place of the agent's shell, which the exarchate knows itself.
         #[arg(long, value_name = "NAME")]
@@ -457,7 +466,8 @@ pub enum Command {
     },
     /// List the exarchates that live: name, folder, model, and whether each is at work.
     List {
-        /// The machine to ask: a place that `config.ral` declares.
+        /// The machine to ask: a place that your `config.ral`, or this project's approved one,
+        /// declares.
         #[arg(long, value_name = "NAME")]
         at: Option<String>,
     },

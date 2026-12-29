@@ -549,7 +549,11 @@ impl ProvidersOverlay {
     }
 }
 
-pub(super) fn providers(app: &mut App, provider_source: &ProviderSource) {
+pub(super) fn providers(
+    app: &mut App,
+    provider_source: &ProviderSource,
+    account_store: &AccountStore,
+) {
     let Some(stores) = provider_source.stores() else {
         let focused = app.tabs.focused();
         app.push_error(
@@ -559,16 +563,10 @@ pub(super) fn providers(app: &mut App, provider_source: &ProviderSource) {
         return;
     };
     let table = entries(&stores.store.lock_ignore_poison());
-    match crate::product::EXARCH_PRODUCT.account_store() {
-        Ok(account_store) => app.open(Overlay::Providers(ProvidersOverlay::new(
-            table,
-            account_store,
-        ))),
-        Err(e) => {
-            let focused = app.tabs.focused();
-            app.push_error(focused, &e);
-        }
-    }
+    app.open(Overlay::Providers(ProvidersOverlay::new(
+        table,
+        account_store.clone(),
+    )));
 }
 
 /// Apply one input and the [`Action`] it asks for; the overlay closes on its
@@ -683,6 +681,7 @@ mod tests {
     use super::*;
     use crate::provider::ProviderStores;
     use crate::provider::credential::CredentialStore;
+    use crate::provider::keychain::Keychain;
     use crate::tui::app::tests::{app_for_host, ctx};
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
@@ -702,14 +701,9 @@ mod tests {
                 provider_source: Ok(&provider_source),
                 ..ctx()
             };
-            providers(&mut app, &provider_source);
-            // Nobody writes to it, so that whoever reads it waits.
-            let config = dir.path().join("exarch");
-            std::fs::create_dir_all(&config).unwrap();
-            let made = std::process::Command::new("mkfifo")
-                .arg(config.join(crate::config::CONFIG_FILE))
-                .status();
-            assert!(made.unwrap().success());
+            providers(&mut app, &provider_source, ctx.account_store);
+            // Held, so that the change waits.
+            let _held = Keychain::for_app(crate::app::EXARCH).lock().unwrap();
             let Some(Overlay::Providers(o)) = &mut app.overlay else {
                 panic!("it opened")
             };

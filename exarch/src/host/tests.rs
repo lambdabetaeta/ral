@@ -407,12 +407,14 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         crate::policy::Profile::Reasonable,
         &[(dir_a.path().to_path_buf(), false)],
         &scratch,
+        &[],
     )
     .unwrap();
     let (grants_b, cwd_b) = crate::policy::for_workspace(
         crate::policy::Profile::Reasonable,
         &[(dir_b.path().to_path_buf(), false)],
         &scratch,
+        &[],
     )
     .unwrap();
 

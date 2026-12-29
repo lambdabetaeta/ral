@@ -68,6 +68,16 @@ pub fn quote_word(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// `s` within a sentence: bare where it is one plain word, else in double quotes with all that a
+/// terminal would not show as itself escaped, so that it cannot pass for the sentence.
+pub fn in_sentence(s: &str) -> String {
+    if is_bare_word(s) {
+        s.into()
+    } else {
+        format!("{s:?}")
+    }
+}
+
 /// Ral source for `s` as a record or map label: bare when an identifier,
 /// else [`quoted`] with at least `floor` hashes.
 pub(crate) fn quote_label(s: &str, floor: usize) -> Cow<'_, str> {
@@ -101,7 +111,9 @@ pub fn quoted_any(s: &str) -> String {
 
 /// A character a terminal acts on instead of showing.
 pub fn is_hidden(c: char) -> bool {
-    is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\t'))
+    is_bidi_control(c)
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || (c.is_control() && !matches!(c, '\n' | '\t'))
 }
 
 /// The escape that spells a hidden character.

@@ -65,7 +65,7 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 fn boot_repl(
     _: &FreshSession,
     shell: &mut ral_core::Shell,
-) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
+) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     shell.set_interactive(true);
     let terminal = ral_core::Value::from(shell.terminal().record());
@@ -76,7 +76,7 @@ fn boot_repl(
     );
     external_editor::register(shell)?;
     boot::register(shell)?;
-    Ok(None)
+    Ok(Vec::new())
 }
 
 /// The batch session's process half.
@@ -88,10 +88,10 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 fn boot_batch(
     _: &FreshSession,
     shell: &mut ral_core::Shell,
-) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
+) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     boot::register(shell)?;
-    Ok(None)
+    Ok(Vec::new())
 }
 
 /// The REPL makes no child engines — only exarch spawns agents, and only

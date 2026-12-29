@@ -49,6 +49,7 @@ fn compose(
     let own = Some(Path::new(&own));
     let sandbox = Sandbox {
         base: profile.into(),
+        config: vec![],
         extend: CapabilityFile::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?
             .pop()
             .map(Box::new),

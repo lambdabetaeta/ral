@@ -3,13 +3,16 @@
 mod watch;
 
 use crate::SessionInfo;
+use crate::account_store::AccountStore;
 use crate::bus::IdleLimit;
 use crate::cli::{self, Frontend};
+use crate::config::Stated;
+use crate::failure::McpFailure;
 use crate::host::{Host, Stage};
 use crate::launcher::resume_options;
-use crate::mcp::Address;
+use crate::mcp::{Address, McpToken};
 use crate::product::{self, Product, Shells};
-use crate::provider::credential::{CredentialStore, Secret};
+use crate::provider::credential::CredentialStore;
 use crate::provider::identity::Login;
 use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
@@ -24,12 +27,16 @@ use crate::{
 #[cfg(feature = "vm")]
 use crate::{folders, vm};
 use clap::ArgMatches;
+#[cfg(feature = "vm")]
+use guest_abi::egress::NetPolicy;
+use ral_core::authority::grant::value::{Item, Server};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
-use ral_core::path::{CwdPath, spelled};
+use ral_core::path::{CwdPath, XdgKind, shown, spelled};
 use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
+use ral_core::syntax::quoted_any;
 use std::{
     cell::Cell,
     collections::BTreeSet,
@@ -95,7 +102,7 @@ pub(crate) fn dispatch(
                 ..
             } if is_address(&address) => {
                 product
-                    .account_store()?
+                    .account_store()
                     .forget_mcp_token(&address.parse()?)?;
                 ral_core::errln!("No token is saved for {address} now.");
                 Ok(())
@@ -106,7 +113,7 @@ pub(crate) fn dispatch(
                 for account in &accounts {
                     ral_core::outln!("{}", provider::identity::label(account, &accounts));
                 }
-                let servers = product.account_store()?.mcp_servers()?;
+                let servers = product.account_store().mcp_servers()?;
                 for server in &servers {
                     ral_core::outln!("{server}");
                 }
@@ -134,8 +141,12 @@ pub(crate) fn dispatch(
         };
     }
     if c.detach && !c.serve {
-        let words = cli::load_seed(c.prompt, c.launch.file)?;
-        let store = product.account_store()?.swept()?;
+        let words = cli::load_seed(c.prompt, c.launch.file.take())?;
+        let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+        let folder = (!product.shells.is_app()).then(|| works_in(&c.launch, &here));
+        let store = product
+            .accounts(folder.as_ref(), Some(&c.launch))?
+            .swept()?;
         // One that waits for words is not to outlive a starter who goes before they are heard.
         let mut flags = cli::again(matches, &["prompt", "file"]);
         if words.is_some() {
@@ -149,6 +160,44 @@ pub(crate) fn dispatch(
     launch(product, c.launch, mode, c.prompt)
 }
 
+/// Where the shells of a launch from `here` are to work, as far as can be told before it begins:
+/// those of a run that it resumes where it had them.
+fn works_in(launch: &cli::Launch, here: &CwdPath) -> CwdPath {
+    let resumed = launch.resume.as_ref();
+    let had = resumed
+        .and_then(|target| runs::folder_of(here.as_path(), target.as_deref(), &launch.location()));
+    had.unwrap_or_else(|| here.clone())
+}
+
+/// The grants that the config files give the shells of `product`.
+///
+/// # Errors
+/// Synod's file says one, which would hold nothing.
+fn granted(product: &Product, files: &[Stated]) -> Result<Vec<policy::CapabilityFile>, String> {
+    let granted: Vec<_> = files.iter().filter_map(Stated::granted).collect();
+    match (product.shells, granted.first()) {
+        (Shells::MachineOnly, Some(file)) => Err(format!(
+            "{} says `allow` or `deny`, which {} does not take: its agents work in a machine of \
+             their own, over the folders that you share. Take it out.",
+            shown(&file.path),
+            product.name
+        )),
+        _ => Ok(granted),
+    }
+}
+
+/// The line that lets `address` be called, where it may stand, and from when it holds.
+fn to_allow(address: &Address) -> String {
+    let file = app::CONFIG_FILE;
+    let global = (app::EXARCH.xdg_dir(XdgKind::Config))
+        .map_or_else(|| file.to_owned(), |dir| shown(dir.join(file)));
+    format!(
+        "`allow: [net: [`mcp {}]]` in {global} or in the project's .exarch/{file}; it holds from the \
+         next start",
+        quoted_any(&address.to_string()),
+    )
+}
+
 /// Whether `name` is meant as an MCP server's address, which no service or account is.
 fn is_address(name: &str) -> bool {
     let scheme = name
@@ -157,9 +206,17 @@ fn is_address(name: &str) -> bool {
     matches!(scheme.as_deref(), Some("https" | "http"))
 }
 
+/// Its file takes no `allow`.
+fn no_servers(product: &Product) -> String {
+    format!("{} calls no MCP server", product.name)
+}
+
 /// Ask for the token of the server at `address`, having said where it will go, and keep it.
 fn save_token(product: &Product, address: &Address) -> Result<(), String> {
-    let account_store = product.account_store()?;
+    if matches!(product.shells, Shells::MachineOnly) {
+        return Err(no_servers(product));
+    }
+    let account_store = product.account_store();
     account_store.save_mcp_token(address, || {
         ral_core::errln!(
             "The token will be sent to {}, and is stored in {}.",
@@ -168,7 +225,10 @@ fn save_token(product: &Product, address: &Address) -> Result<(), String> {
         );
         cli::read_secret("Token: ")
     })?;
-    ral_core::errln!("Saved the token for {address}.");
+    ral_core::errln!(
+        "Saved the token for {address}. To have it used, a config file must allow the server: {}.",
+        to_allow(address)
+    );
     Ok(())
 }
 
@@ -194,7 +254,7 @@ fn launch(
     }
     #[cfg(not(unix))]
     if let ShellLocation::At(name) = &location {
-        return config::place(name).map(drop);
+        return product.account_store().place(name).map(drop);
     }
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     // Before the accounts are looked for, and without making anything.
@@ -222,23 +282,29 @@ fn launch(
         })?;
         c.base = Some(profile.to_string());
     }
-    let account_store = product.account_store()?;
+    // The log of an app's has none.
+    let had = (resume.as_ref().filter(|_| !product.shells.is_app())).map(Resume::sandbox);
+    let folder = (!product.shells.is_app()).then(|| {
+        let had = had.as_ref().and_then(|had| had.as_ref().ok());
+        had.map_or(&cwd, |had| &had.cwd).clone()
+    });
+    let asks = (!matches!(mode, Frontend::Served { .. })).then_some(&c);
+    let account_store = product.accounts(folder.as_ref(), asks)?;
     let swept = account_store.swept()?;
-    // Use saved idle limits where the command line does not set them.
-    let (agent_idle, exarchate_idle) = account_store.idles()?;
-    c.agent_idle = c.agent_idle.or(agent_idle);
-    c.exarchate_idle = c.exarchate_idle.or(exarchate_idle);
+    // Use declared idle limits where the command line does not set them.
+    let settings = account_store.settings()?;
+    c.agent_idle = c.agent_idle.or(settings.agent_idle);
+    c.exarchate_idle = c.exarchate_idle.or(settings.exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     if location != ShellLocation::Machine {
         boot::face_process_signals(&terminal);
     }
-    let process = Process::take(product, mode, swept)?;
+    let config = granted(product, account_store.stated()?)?;
+    let process = Process::take(product, mode, swept, account_store)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
-    // The log of an app's has none.
-    let had = resume.as_ref().filter(|_| !product.shells.is_app());
-    let sandbox = sandbox(&c, cwd, had)?;
+    let sandbox = sandbox(&c, cwd, had, config)?;
     match (product.shells, location) {
         #[cfg(feature = "vm")]
         (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
@@ -261,13 +327,13 @@ fn launch(
 }
 
 /// Reuse the recorded sandbox on resume unless `--base` overrides it.
-/// A resumed launch keeps the recorded working directory.
+/// A resumed launch keeps the recorded working directory, and takes `config` as it now is.
 fn sandbox(
     c: &cli::Launch,
     here: CwdPath,
-    resume: Option<&Resume>,
+    had: Option<Result<policy::Sandbox, String>>,
+    config: Vec<policy::CapabilityFile>,
 ) -> Result<policy::Sandbox, String> {
-    let had = resume.map(Resume::sandbox);
     if c.base.is_none()
         && let Some(had) = had
     {
@@ -278,7 +344,7 @@ fn sandbox(
                     .into(),
             )
         } else {
-            had
+            had.map(|had| policy::Sandbox { config, ..had })
         };
     }
     let base = c.base.clone().unwrap_or_else(|| "reasonable".into());
@@ -289,50 +355,85 @@ fn sandbox(
     };
     Ok(policy::Sandbox {
         base,
+        config,
         extend: read(c.extend.as_slice(), "--extend")?.pop().map(Box::new),
         restrict: read(&c.restrict, "--restrict")?,
         cwd: had.and_then(Result::ok).map_or(here, |had| had.cwd),
     })
 }
 
-/// The MCP servers that a launch's shells may call.
-#[derive(Clone, Copy)]
-enum Reach {
-    /// Any: these shells are on this computer, and could send the request themselves.
-    Any,
-    /// Those with a saved token: a shell that is away is not believed about its grant, and a
-    /// call leaves from this computer all the same.
-    Saved,
-    /// None: the shells are away, and the profile is offline.
-    Nothing,
-}
+/// The MCP servers that a launch's agents are told of, and what gives the token of one.
+type Reach = (BTreeSet<Address>, McpToken);
 
-impl Reach {
-    fn away(offline: bool) -> Self {
-        if offline { Self::Nothing } else { Self::Saved }
-    }
-
-    fn token(self, product: &Product, address: &Address) -> Result<Option<Secret>, String> {
-        let saved = || product.account_store()?.mcp_token(address);
-        match self {
-            Self::Any => saved(),
-            Self::Saved => saved()?.map(Some).ok_or_else(|| {
-                "a shell in a machine or at a place calls only https servers that a token is saved \
-                 for: a person saves one with `exarch login ADDRESS`"
-                    .into()
-            }),
-            Self::Nothing => Err(
-                "this exarchate's profile is offline, so its shells in a machine or at a place \
-                 call no MCP server"
-                    .into(),
-            ),
+/// Which MCP servers a launch's shells may call: those that `config` and `--extend` name, and any
+/// under `dangerous`. Shells `away`, in a machine or at a place, are not believed about their grants,
+/// so there `offline` is asked too.
+fn reach(
+    process: &Process,
+    sandbox: &policy::Sandbox,
+    config: &[policy::CapabilityFile],
+    away: bool,
+    offline: bool,
+) -> Reach {
+    let (product, account_store) = (process.product, process.account_store.clone());
+    let offline = away && offline;
+    let named: Option<BTreeSet<Address>> = (sandbox.base != "dangerous").then(|| {
+        (config.iter().chain(sandbox.extend.as_deref()))
+            .flat_map(|read| read.grant.allow.net.iter().flatten())
+            .filter_map(|item| match item {
+                Item::One(Server::Mcp(address)) => address.parse().ok(),
+                Item::Any => None,
+            })
+            .collect()
+    });
+    let listed = if offline {
+        BTreeSet::new()
+    } else {
+        named.clone().unwrap_or_else(|| process.mcp_servers.clone())
+    };
+    let refused = |why| Err(McpFailure::Refused(why));
+    let token = move |address: &Address| {
+        if matches!(product.shells, Shells::MachineOnly) {
+            return refused(no_servers(product));
         }
-    }
+        if offline {
+            return refused(
+                "this exarchate is offline, so its shells in a machine or at a place call no MCP \
+                 server"
+                    .into(),
+            );
+        }
+        let saved = if named.as_ref().is_none_or(|named| named.contains(address)) {
+            account_store
+                .mcp_token(address)
+                .map_err(McpFailure::Unrun)?
+        } else if (account_store.mcp_servers().map_err(McpFailure::Unrun)?).contains(address) {
+            return refused(format!(
+                "{address} has a saved token, and no config file that this exarchate began with \
+                 allows the server, so nothing was sent: a person adds {}",
+                to_allow(address)
+            ));
+        } else {
+            None
+        };
+        if away && saved.is_none() {
+            return refused(format!(
+                "a shell in a machine or at a place calls only https servers that a config file \
+                 allows and a token is saved for: a person saves one with `exarch login {address}` \
+                 and adds {}",
+                to_allow(address)
+            ));
+        }
+        Ok(saved)
+    };
+    (listed, Arc::new(token))
 }
 
 /// Process state acquired once per launch.
 struct Process {
     product: &'static Product,
+    /// Over the config files as they were read when this launch began.
+    account_store: AccountStore,
     mcp_servers: BTreeSet<Address>,
     stores: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
@@ -361,18 +462,20 @@ impl Process {
         product: &'static Product,
         mode: Frontend,
         swept: CredentialStore,
+        account_store: AccountStore,
     ) -> Result<Self, String> {
         let stop = signals::stop();
         let starter = matches!(mode, Frontend::Served { .. })
             .then(|| window::start::aside(stop.0.clone()))
             .transpose()
             .map_err(|why| format!("could not take the starting window's stream: {why}"))?;
-        let account_store = product.account_store()?;
         let mcp_servers = account_store.mcp_servers()?;
-        let store = boot::unless_stopped(&stop.0, move || account_store.read(swept))
+        let reading = account_store.clone();
+        let store = boot::unless_stopped(&stop.0, move || reading.read(swept))
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             product,
+            account_store,
             mcp_servers,
             stores: ProviderStores::new(store, product.app),
             stop,
@@ -406,6 +509,7 @@ fn run_local(
     let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
         .map_err(|e| e.with_hints(kept).plain())?;
     let search = !stack.offline() && net_policy::load()?.search;
+    let reach = reach(process, sandbox, &sandbox.config, false, false);
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -424,14 +528,14 @@ fn run_local(
     let engine = agent::LaunchEngine::home(Arc::clone(&scratch), cwd.clone(), stack, terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     let launching = PendingLaunch {
-        info: session_info(c, sandbox, cwd.as_path(), &system),
+        info: session_info(product, c, sandbox, cwd.as_path(), &system),
         c,
         mode,
         run: &run,
         opened,
         disk_warn_bytes,
         search,
-        reach: Reach::Any,
+        reach,
         uncleared,
         process,
     };
@@ -476,19 +580,22 @@ fn run_given(
         scratch: Arc::clone(&scratch),
         baseline: floor.baseline().clone(),
     };
-    let (stack, cwd, system) = here.grants_for(product, profile, &vm::shared_of(&folders))?;
+    let config = folders::config_over(&sandbox.config, &folders);
+    let (stack, cwd, system) = here.grants_for(product, profile, &config, &folders)?;
     let search = !stack.offline() && net_policy::load()?.search;
+    let reach = reach(process, sandbox, &config, false, false);
     let engine = agent::LaunchEngine::home(scratch, cwd, stack, terminal).map_err(|e| e.plain())?;
-    let shares = folders::Shares::new(product, profile, folders::ShellBackend::Here(here), folders);
+    let place = folders::ShellBackend::Here(here);
+    let shares = folders::Shares::new(product, profile, place, sandbox.config.clone(), folders);
     let launching = PendingLaunch {
-        info: session_info(c, sandbox, &project, &system),
+        info: session_info(product, c, sandbox, &project, &system),
         c,
         mode,
         run: &run,
         opened,
         disk_warn_bytes,
         search,
-        reach: Reach::Any,
+        reach,
         uncleared,
         process,
     };
@@ -695,7 +802,7 @@ impl PendingLaunch<'_> {
         let (run, info, provider_source) = (self.run, &self.info, &self.opened.provider_source);
         match entered {
             ReadyFrontend::Headless(format) => {
-                if let Some(why) = &self.uncleared {
+                for why in self.uncleared.iter().chain(&self.info.differs) {
                     ral_core::errln!("exarch: {why}");
                 }
                 let host = host(&living);
@@ -733,7 +840,18 @@ impl PendingLaunch<'_> {
                 };
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
-                let hub = hub(product, host(&living), info, run, provider_source, alone);
+                let at = host(&living);
+                let run_info = window::messages::RunInfo {
+                    folder: shown(info.folder),
+                    run: shown(run.path()),
+                    card: card::session::session_card(info, at.not_given()),
+                    resumed: at.resumed().clone(),
+                    alone,
+                };
+                let account_store = self.process.account_store.clone();
+                let reread = Arc::new(move |store: &_| account_store.refresh(store));
+                let source = Arc::clone(provider_source);
+                let hub = window::serve::Hub::new(at.directory(), source, run_info, reread);
                 if let Some(why) = &self.uncleared {
                     host(&living).directory().live().trouble(why.clone());
                 }
@@ -780,7 +898,7 @@ impl PendingLaunch<'_> {
     /// The launch's configuration under the parsed command line, which `stop` stops.
     fn config(&self, stop: &Scope) -> agent::LaunchConfig {
         let (c, headless) = (self.c, self.mode.is_headless());
-        let (reach, product) = (self.reach, self.process.product);
+        let (mcp_servers, mcp_token) = self.reach.clone();
         agent::LaunchConfig {
             stop: Some(stop.clone()),
             run_dir: self.run.clone(),
@@ -801,8 +919,8 @@ impl PendingLaunch<'_> {
             disk_warn_bytes: self.disk_warn_bytes,
             fuel: agent::SPAWN_FUEL,
             search: self.search,
-            mcp_token: Arc::new(move |address| reach.token(product, address)),
-            mcp_servers: self.process.mcp_servers.clone(),
+            mcp_token,
+            mcp_servers,
             provider_source: Arc::clone(&self.opened.provider_source),
             roles: self.opened.roles.clone(),
             saved_model: Mutex::new(agent::SavedModel {
@@ -892,6 +1010,7 @@ fn unchosen(why: &str, mode: Frontend) -> String {
 
 /// The launch details shown on the opening card.
 fn session_info<'a>(
+    product: &Product,
     c: &'a cli::Launch,
     sandbox: &'a policy::Sandbox,
     folder: &'a Path,
@@ -903,28 +1022,11 @@ fn session_info<'a>(
         sandbox,
         folder,
         at: c.at.as_deref(),
+        // Synod takes no project's file.
+        differs: (!matches!(product.shells, Shells::MachineOnly))
+            .then(|| config::change::differs(product.app, folder))
+            .flatten(),
     }
-}
-
-/// Start the window server for `host`'s run.
-fn hub(
-    product: &'static Product,
-    host: &Host,
-    info: &SessionInfo<'_>,
-    run: &OwnDir,
-    provider_source: &Arc<ProviderSource>,
-    alone: Option<String>,
-) -> Arc<window::serve::Hub> {
-    let run_info = window::messages::RunInfo {
-        folder: ral_core::path::shown(info.folder),
-        run: ral_core::path::shown(run.path()),
-        card: card::session::session_card(info, host.not_given()),
-        resumed: host.resumed().clone(),
-        alone,
-    };
-    let provider_source = Arc::clone(provider_source);
-    let reread = Arc::new(|store: &_| product.reread(store));
-    window::serve::Hub::new(host.directory(), provider_source, run_info, reread)
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
@@ -940,9 +1042,11 @@ fn run_at(
 ) -> Result<(), String> {
     let cwd = &sandbox.cwd;
     let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
-    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
-    let search = net_policy::for_profile(profile)?.search;
-    let place = config::place(name)?;
+    let ceiling = policy::ceiling(profile, &sandbox.config, sandbox.extend.as_deref())
+        .map_err(|e| e.plain())?;
+    let offline = policy::offline(&ceiling);
+    let search = !offline && net_policy::for_profile(profile)?.search;
+    let place = process.account_store.place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some())?;
     let system = prompt::assemble_remote(&c.system_files, !mode.is_headless(), c.edit)?;
@@ -963,14 +1067,14 @@ fn run_at(
         };
     }
     let launching = PendingLaunch {
-        info: session_info(c, sandbox, cwd.as_path(), &system),
+        info: session_info(process.product, c, sandbox, cwd.as_path(), &system),
         c,
         mode,
         run: &run,
         opened,
         disk_warn_bytes,
         search,
-        reach: Reach::away(profile.offline()),
+        reach: reach(process, sandbox, &sandbox.config, true, offline),
         uncleared: None,
         process,
     };
@@ -1013,8 +1117,23 @@ fn run_vm(
     } else {
         sandbox.cwd.as_path().to_owned()
     };
-    let ceiling = (product.vm_ceiling)(profile)?;
-    let net_policy = (product.net_policy)(profile)?;
+    // A machine has another `cwd` than the files mean.
+    let at = CwdPath::new(folder.clone()).unwrap_or_else(|_| sandbox.cwd.clone());
+    let global = (sandbox.config.iter())
+        .map(|read| read.clone().moored(&at))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|why| why.plain())?;
+    let config = folders::config_over(&global, &folders);
+    if profile != policy::Profile::Dangerous {
+        folders::holds_in_a_machine(&config, &folders)?;
+    }
+    let ceiling = policy::machine_ceiling(profile, (product.vm_ceiling)(profile)?, &config);
+    let offline = policy::offline(&ceiling);
+    let net_policy = if offline {
+        NetPolicy::offline()
+    } else {
+        (product.net_policy)(profile)?
+    };
     let opened = process.opened(&c.on, &folder, resume.is_some())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
@@ -1029,14 +1148,14 @@ fn run_vm(
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)
     })?;
     let launching = PendingLaunch {
-        info: session_info(c, sandbox, &folder, &system),
+        info: session_info(product, c, sandbox, &folder, &system),
         c,
         mode,
         run: &run,
         opened,
         disk_warn_bytes,
         search: net_policy.search,
-        reach: Reach::away(profile.offline()),
+        reach: reach(process, sandbox, &config, true, offline),
         uncleared: None,
         process,
     };
@@ -1050,7 +1169,7 @@ fn run_vm(
             &shared,
             |mounts, engine| {
                 let place = folders::ShellBackend::Machine(mounts);
-                let shares = folders::Shares::new(product, profile, place, folders);
+                let shares = folders::Shares::new(product, profile, place, global, folders);
                 config.folder_host = Some(Mutex::new(Box::new(shares)));
                 begin(config, system, engine)
             },
@@ -1076,18 +1195,6 @@ fn shares(
     resume: Option<&Resume>,
     machine: bool,
 ) -> Result<(Vec<vm::SharedFolder>, Vec<String>), String> {
-    let chosen: Vec<_> = match resume {
-        Some(resume) if chosen.is_empty() => {
-            let had = resume.tree.replay.shared();
-            return Ok(folders::share_again(product, had, profile, machine));
-        }
-        _ if chosen.is_empty() && !product.shells.is_app() => {
-            vec![(launched_in.as_path(), profile.holds(false, machine))]
-        }
-        _ => (chosen.iter())
-            .map(|(path, read_only)| (path.as_path(), profile.holds(*read_only, machine)))
-            .collect(),
-    };
     // An app's were chosen by the path that is shared, and exarch's as they were typed.
     let admit = |path: &Path| {
         if product.shells.is_app() {
@@ -1096,15 +1203,28 @@ fn shares(
             product.open(path, machine)
         }
     };
-    vm::opening_folders(chosen, admit)
-        .map(|folders| (folders, vec![]))
-        .map_err(|why| {
-            if product.shells.is_app() {
-                why
-            } else {
+    let (mut folders, left) = match resume {
+        Some(resume) if chosen.is_empty() => {
+            let had = resume.tree.replay.shared();
+            folders::share_again(product, had, profile, machine)
+        }
+        _ if chosen.is_empty() && !product.shells.is_app() => {
+            let here = [(launched_in.as_path(), profile.holds(false, machine))];
+            let opened = vm::opening_folders(here, admit).map_err(|why| {
                 format!("{why} (Without --folder, the launch directory is shared.)")
-            }
-        })
+            });
+            (opened?, vec![])
+        }
+        _ => {
+            let chosen = (chosen.iter())
+                .map(|(path, read_only)| (path.as_path(), profile.holds(*read_only, machine)));
+            (vm::opening_folders(chosen, admit)?, vec![])
+        }
+    };
+    for shared_folder in &mut folders {
+        shared_folder.approved = folders::approved_in(product, &shared_folder.folder)?;
+    }
+    Ok((folders, left))
 }
 
 fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(), String> {
@@ -1128,7 +1248,7 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{LaunchAccounts, PendingLaunch, Process, Reach, session_info};
+    use super::{LaunchAccounts, PendingLaunch, Process, Reach, reach, session_info};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::bus::IdleLimit;
@@ -1141,8 +1261,54 @@ mod tests {
     use crate::provider::scripted::Script;
     use crate::provider::{Provider, ProviderSource, Tuning};
     use clap::Parser;
+    use ral_core::authority::grant::value::{Grant, Item, Server, Side};
+    use ral_core::path::CwdPath;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::time::Duration;
+
+    fn process() -> Process {
+        Process {
+            product: &crate::product::EXARCH_PRODUCT,
+            stores: ProviderStores::offline_for_test(CredentialStore::default()),
+            stop: crate::signals::stop(),
+            starter: std::cell::Cell::default(),
+            mcp_servers: BTreeSet::new(),
+            account_store: crate::product::EXARCH_PRODUCT.account_store(),
+        }
+    }
+
+    #[test]
+    fn synods_file_takes_no_grant_in_silence() {
+        let grant = Grant {
+            deny: Side {
+                net: Some(vec![Item::Any]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        let says = crate::config::Config {
+            grant,
+            ..Default::default()
+        };
+        let path = "providers.ral".into();
+        let files = [crate::config::Stated { path, says }];
+        let synod = crate::product::Product {
+            shells: crate::product::Shells::MachineOnly,
+            ..crate::product::EXARCH_PRODUCT
+        };
+        assert!(
+            super::granted(&synod, &files)
+                .unwrap_err()
+                .contains("Take it out")
+        );
+        assert_eq!(
+            super::granted(&crate::product::EXARCH_PRODUCT, &files)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn an_address_is_known_by_its_scheme_in_any_case() {
@@ -1157,38 +1323,126 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_that_is_away_calls_only_a_server_with_a_saved_token() {
+    fn a_saved_token_goes_to_a_named_server_alone() {
         crate::tests::with_xdg_home(
-            "launch::tests::a_shell_that_is_away_calls_only_a_server_with_a_saved_token",
+            "launch::tests::a_saved_token_goes_to_a_named_server_alone",
             |_| {
                 let product = &crate::product::EXARCH_PRODUCT;
-                let [saved, unsaved] = ["https://a.example/mcp", "https://b.example/mcp"]
-                    .map(|address| address.parse::<Address>().unwrap());
-                let store = product.account_store().unwrap();
-                store
-                    .save_mcp_token(&saved, || Ok("the-token".into()))
-                    .unwrap();
-                for (reach, reaches) in [
-                    (Reach::Any, [true, true]),
-                    (Reach::away(false), [true, false]),
-                    (Reach::away(true), [false, false]),
-                ] {
-                    let found = [&saved, &unsaved].map(|at| reach.token(product, at).is_ok());
-                    assert_eq!(found, reaches);
+                let process = process();
+                let [named, unnamed, none] = ["a", "b", "c"].map(|host| {
+                    let address = format!("https://{host}.example/mcp");
+                    address.parse::<Address>().unwrap()
+                });
+                let store = product.account_store();
+                for address in [&named, &unnamed] {
+                    store
+                        .save_mcp_token(address, || Ok("the-token".into()))
+                        .unwrap();
                 }
+                let extend = crate::policy::CapabilityFile {
+                    path: "x.ral".into(),
+                    uses: vec![],
+                    grant: Grant {
+                        allow: Side {
+                            net: Some(vec![Item::One(Server::Mcp(named.to_string()))]),
+                            ..Side::default()
+                        },
+                        ..Grant::default()
+                    },
+                };
+                let mut sandbox = crate::policy::Sandbox::for_test("reasonable");
+                sandbox.extend = Some(Box::new(extend));
+                let sent = |(_, token): &Reach, at| {
+                    let sent = token(at).map(|token| token.is_some());
+                    sent.map_err(|why| why.to_string())
+                };
+                for away in [false, true] {
+                    let reach = reach(&process, &sandbox, &[], away, false);
+                    assert_eq!(sent(&reach, &named), Ok(true));
+                    let refusal = sent(&reach, &unnamed).unwrap_err();
+                    assert!(refusal.contains("allow: [net: [`mcp"), "{refusal}");
+                    assert_eq!(sent(&reach, &none).is_ok(), !away);
+                    assert_eq!(reach.0, [named.clone()].into());
+                }
+                let offline = reach(&process, &sandbox, &[], true, true);
+                assert!(sent(&offline, &named).is_err() && offline.0.is_empty());
+                sandbox.base = "dangerous".into();
+                let any = reach(&process, &sandbox, &[], false, false);
+                assert_eq!(sent(&any, &unnamed), Ok(true));
+            },
+        );
+    }
+
+    #[test]
+    fn a_resume_has_what_is_allowed_now_and_what_was_typed_then() {
+        let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+        let file = |path: &str| crate::policy::CapabilityFile {
+            path: path.into(),
+            uses: vec![],
+            grant: Grant::default(),
+        };
+        let mut had = crate::policy::Sandbox::for_test("read-only");
+        had.config = vec![file("then.ral")];
+        had.extend = Some(Box::new(file("typed.ral")));
+        let here = had.cwd.clone();
+        let typed = had.extend.clone();
+        let now = super::sandbox(&c.launch, here, Some(Ok(had)), vec![file("now.ral")]).unwrap();
+        assert_eq!(now.config, [file("now.ral")]);
+        assert_eq!((now.base.as_str(), now.extend), ("read-only", typed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_denial_of_the_network_withholds_search_and_mcp_at_a_place() {
+        let denial = crate::policy::CapabilityFile {
+            path: "config.ral".into(),
+            uses: vec![],
+            grant: Grant {
+                deny: Side {
+                    net: Some(vec![Item::Any]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            },
+        };
+        let mut sandbox = crate::policy::Sandbox::for_test("reasonable");
+        sandbox.config = vec![denial];
+        let profile = crate::policy::Profile::Reasonable;
+        let ceiling = crate::policy::ceiling(profile, &sandbox.config, None).unwrap();
+        let offline = crate::policy::offline(&ceiling);
+        assert!(offline, "so no search");
+        let (_, token) = reach(&process(), &sandbox, &sandbox.config, true, offline);
+        assert!(token(&"https://a.example/mcp".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn an_attach_finds_what_was_approved_for_a_project_by_the_runs_name() {
+        crate::tests::with_xdg_home(
+            "launch::tests::an_attach_finds_what_was_approved_for_a_project_by_the_runs_name",
+            |home| {
+                let product = &crate::product::EXARCH_PRODUCT;
+                let folder = CwdPath::new(home.join("shop")).unwrap();
+                let file = home.join("shop/.exarch/config.ral");
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                let source = "return [providers: [work: [endpoint: 'https://w.example/', \
+                              protocol: 'responses']]]";
+                std::fs::write(&file, source).unwrap();
+                let (mut yes, mut out) = (&b"y\n"[..], Vec::new());
+                let fits = |_| Ok(());
+                crate::config::change::ask(product.app, &folder, false, fits, &mut yes, &mut out)
+                    .unwrap();
+                let (run, _lock) = product.app.new_run(folder.as_path()).unwrap();
+                let project = product.app.project_of_run(&crate::run_name(&run));
+                let store = product.account_store_of(project);
+                let providers = store.settings().unwrap().providers;
+                assert_eq!(providers.keys().collect::<Vec<_>>(), ["work"]);
             },
         );
     }
 
     #[test]
     fn the_fleet_starts_with_the_parsed_agent_idle() {
-        let process = Process {
-            product: &crate::product::EXARCH_PRODUCT,
-            stores: ProviderStores::offline_for_test(CredentialStore::default()),
-            stop: crate::signals::stop(),
-            starter: std::cell::Cell::default(),
-            mcp_servers: std::collections::BTreeSet::new(),
-        };
+        let process = process();
         let start = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
             let c = crate::cli::Cli::try_parse_from(
@@ -1200,7 +1454,13 @@ mod tests {
                 c: &c.launch,
                 mode: Frontend::of(&c),
                 run: &scratch.test_sibling("run").unwrap(),
-                info: session_info(&c.launch, &sandbox, sandbox.cwd.as_path(), ""),
+                info: session_info(
+                    process.product,
+                    &c.launch,
+                    &sandbox,
+                    sandbox.cwd.as_path(),
+                    "",
+                ),
                 opened: LaunchAccounts {
                     provider_source: Arc::new(ProviderSource::scripted([])),
                     choice: Err(None),
@@ -1209,7 +1469,7 @@ mod tests {
                 },
                 disk_warn_bytes: None,
                 search: false,
-                reach: Reach::Any,
+                reach: reach(&process, &sandbox, &[], false, false),
                 uncleared: None,
                 process: &process,
             }

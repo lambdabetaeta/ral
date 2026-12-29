@@ -152,7 +152,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     static ENGINES: [EngineDefinition; 1] = [EngineDefinition {
         tag: "bare",
         runtime: |_| Builtins::default().runtime(TerminalState::default()),
-        boot: |_, _| Ok(None),
+        boot: |_, _| Ok(Vec::new()),
         resolve_profile: |_, _| {
             Err(ral_core::error::Error::new(
                 ral_core::fact::StateFailure::NoChildEngines,

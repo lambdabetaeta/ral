@@ -4,7 +4,7 @@
 pub(crate) mod accounts;
 pub use accounts::{AccountAnswer, AccountModels, AccountQuestion};
 pub(crate) mod attach;
-pub use attach::{LiveRun, dissolve, elsewhere, reach, reopen};
+pub use attach::{LiveRun, dissolve, elsewhere, places, reach, reopen};
 mod away;
 use away::{Away, Redial};
 mod replica;
@@ -22,7 +22,6 @@ mod window_log;
 pub use crate::agent_directory::{ContextRead, ContextRewrite, Vitals};
 use crate::agent_directory::{LiveUpdate, TextUpdate};
 use crate::app::now_unix_ms;
-pub use crate::config::places;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};

@@ -15,7 +15,8 @@ mod report;
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
 pub use quote::{
-    heads_command, is_abbrev_word, is_hidden, printable, quote_word, quoted, quoted_any,
+    heads_command, in_sentence, is_abbrev_word, is_hidden, printable, quote_word, quoted,
+    quoted_any,
 };
 pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 

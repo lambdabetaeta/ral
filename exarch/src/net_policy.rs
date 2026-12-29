@@ -6,7 +6,7 @@
 //! receives whatever the guest sends once the tunnel is open. On Unix, read
 //! from the fixed system path `/etc/exarch`, never a per-user one; Windows has
 //! no override and uses the embedded policy. Evaluated under the same
-//! no-authority grant as [`crate::config::load_declared`].
+//! no-authority grant as [`crate::config::global`].
 
 use crate::policy::Profile;
 use guest_abi::egress::{Host, NetPolicy};
@@ -47,7 +47,13 @@ pub fn load() -> Result<NetPolicy, String> {
         )
     });
     decode(
-        &crate::config::evaluate_trusted(&source, &origin, LABEL, LoadError::plain)?,
+        &crate::config::evaluate_trusted(
+            &source,
+            &origin,
+            LABEL,
+            &crate::config::here(LABEL)?,
+            LoadError::plain,
+        )?,
         &origin.to_string(),
     )
 }
@@ -112,7 +118,13 @@ mod tests {
     fn parse(source: &str) -> Result<NetPolicy, String> {
         let origin = SourceOrigin::named("<test:net-policy>");
         decode(
-            &crate::config::evaluate_trusted(source, &origin, LABEL, LoadError::plain)?,
+            &crate::config::evaluate_trusted(
+                source,
+                &origin,
+                LABEL,
+                &crate::config::here(LABEL)?,
+                LoadError::plain,
+            )?,
             "<test:net-policy>",
         )
     }

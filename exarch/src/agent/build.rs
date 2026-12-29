@@ -14,9 +14,9 @@ use crate::bus::IdleLimit;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::mcp::{Address, McpToken};
+use crate::policy::Ceiling;
 use crate::provider::{ModelSelection, Provider, Toolset};
 use crate::record::{AgentId, Resumed, Sandbox, Started};
-use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{Disconnect, WaitError};
 use ral_core::data::datum::Datum;
@@ -91,7 +91,11 @@ impl LaunchConfig {
             disk_warn_bytes: None,
             fuel: 0,
             search: false,
-            mcp_token: Arc::new(|_| Err("a test run calls no MCP server".into())),
+            mcp_token: Arc::new(|_| {
+                Err(crate::failure::McpFailure::Unrun(
+                    "a test run calls no MCP server".into(),
+                ))
+            }),
             mcp_servers: BTreeSet::new(),
             provider_source: Arc::new(crate::provider::ProviderSource::scripted([])),
             roles: crate::provider::roles::Roles::default(),
@@ -161,7 +165,7 @@ impl LaunchEngine {
         factory: Arc<dyn Factory>,
         cwd: RemotePath,
         env: EnvVars,
-        ceiling: Grant,
+        ceiling: Ceiling,
     ) -> Self {
         Self {
             factory,
@@ -169,7 +173,7 @@ impl LaunchEngine {
         }
     }
 
-    pub(crate) fn remote_session(cwd: RemotePath, env: EnvVars, ceiling: Grant) -> FreshSession {
+    pub(crate) fn remote_session(cwd: RemotePath, env: EnvVars, ceiling: Ceiling) -> FreshSession {
         FreshSession {
             env,
             host_config: ceiling.encode(),

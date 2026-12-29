@@ -339,13 +339,10 @@ fn a_saved_model_that_cannot_be_had_leaves_one_to_be_picked() {
     here.ran();
     let config = here.home.path().join(".config/exarch/config.ral");
     let source = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(
-        &config,
-        source
-            .replace("/v1/", "/v2/")
-            .replace("127.0.0.1:", "127.0.0.1:1"),
-    )
-    .unwrap();
+    // Nothing answers at port 1.
+    let (before, port) = source.split_once("127.0.0.1:").unwrap();
+    let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+    std::fs::write(&config, format!("{before}127.0.0.1:1{after}")).unwrap();
     let window = here.open(&[]);
     window.shows("list");
     window.enter("marmalade");

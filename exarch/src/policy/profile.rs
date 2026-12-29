@@ -11,9 +11,7 @@
 //! `read-only` and `edit-only` withhold the GPU.
 
 use crate::failure::{ExarchFailure, PolicyFailure};
-use ral_core::authority::grant::freeze::GrantResolver;
 use ral_core::authority::grant::value::{Grant, listed};
-use ral_core::authority::policy::Layer;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
@@ -169,23 +167,11 @@ pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
     Ok(grant)
 }
 
-/// Resolve `profile` and what extends it, `named` in errors, as one, every spelling walked
-/// against `resolver`.
-pub(super) fn resolve(
-    profile: Profile,
-    extension: Option<(&str, &Grant)>,
-    resolver: &GrantResolver,
-) -> Result<Layer, Error> {
-    let grant = profile_grant(profile)?;
-    let prefix = format!("capability file <built-in:{profile}>");
-    grant.resolve_extended(&prefix, extension, resolver)
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use ral_core::authority::grant::freeze::WrittenPath;
+    use ral_core::authority::grant::freeze::{GrantResolver, WrittenPath};
     use ral_core::authority::grant::value::{Item, Target};
     use ral_core::environ::EnvVars;
     use ral_core::path::GrantSpelling;
@@ -232,7 +218,9 @@ mod tests {
     }
 
     fn layer(profile: Profile, resolver: &GrantResolver) -> ral_core::authority::policy::Layer {
-        resolve(profile, None, resolver).unwrap_or_else(|e| panic!("{profile}: {e:?}"))
+        profile_grant(profile)
+            .and_then(|grant| grant.resolve(&format!("{profile}"), resolver))
+            .unwrap_or_else(|e| panic!("{profile}: {e:?}"))
     }
 
     fn exec_profiles() -> impl Iterator<Item = Profile> {

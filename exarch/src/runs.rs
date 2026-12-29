@@ -8,7 +8,7 @@ use crate::record::{self, RecordedFolder, Sandbox, ShellLocation, recover};
 use crate::window::socket;
 use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir};
-use ral_core::path::{XdgKind, file_name, shown, spelled, walk_dir};
+use ral_core::path::{CwdPath, XdgKind, file_name, shown, spelled, walk_dir};
 use ral_core::syntax::quoted_any;
 use std::cmp::Reverse;
 use std::io;
@@ -274,6 +274,17 @@ pub(crate) fn chosen(
         "exarch{} --resume found no exarchate under {project} that it can resume, with an open agent that answers to you",
         launched.flag()
     ))
+}
+
+/// Where the shells of the run that `--resume` means are to work, if its log says and the folder is
+/// there. What else is wrong with it, the resume says.
+pub(crate) fn folder_of(
+    cwd: &Path,
+    target: Option<&Path>,
+    launched: &ShellLocation,
+) -> Option<CwdPath> {
+    let (_, run) = chosen(cwd, target, false, launched).ok()?;
+    recover::worked_in(&run).filter(|had| !gone(had.as_path()))
 }
 
 /// Claim the run that `--resume` means.

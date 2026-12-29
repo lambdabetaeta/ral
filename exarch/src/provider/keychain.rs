@@ -4,9 +4,9 @@
 //! Secret Service, reached through a [`keyring`] entry named
 //! `(app, account-id)` — so synod's Anthropic key and exarch's are two
 //! entries, as their config directories are two directories ([`App`]).  A
-//! key-bearing service's account id *is* its service name, so `anthropic`,
-//! `deepseek` and every declared endpoint keep the entry name they have
-//! always had; a `ChatGPT` login holds no key and never reaches this store.
+//! built-in service's key is filed under its name, such as `anthropic`; a
+//! declared one's under its name and address, since two projects may give one
+//! name two of them. A `ChatGPT` login holds no key and never reaches this store.
 //! An MCP server's token has its address for id, which no service name can be,
 //! since [`ServiceName::declared`](super::identity::ServiceName) refuses a colon.
 //!

@@ -14,9 +14,9 @@ use super::prompt::editor::completion::Candidate;
 use super::providers;
 use super::rewind;
 use super::runs;
+use crate::account_store::AccountStore;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::launcher::NO_MODEL;
-use crate::product::EXARCH_PRODUCT;
 use crate::provider::ProviderSource;
 use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::record::Memory;
@@ -214,25 +214,30 @@ pub(super) enum Command {
 
 /// Once the stores are read anew, here and by the exarchate, open what changes the accounts, on the
 /// machine that keeps them.
-fn change_accounts(app: &mut App, ctx: &CommandCtx<'_>, open: fn(&mut App, &ProviderSource)) {
+fn change_accounts(
+    app: &mut App,
+    ctx: &CommandCtx<'_>,
+    open: fn(&mut App, &ProviderSource, &AccountStore),
+) {
     let provider_source = match ctx.provider_source {
         Ok(provider_source) => provider_source,
         Err(why) => return app.push_error(app.tabs.focused(), why),
     };
     let Some(stores) = provider_source.stores().cloned() else {
-        return open(app, provider_source);
+        return open(app, provider_source, ctx.account_store);
     };
+    let account_store = ctx.account_store.clone();
     let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
     // The exarchate's own reading waits for none of this window's.
     app.window.accounts(None);
     std::thread::spawn(move || {
-        let unread = EXARCH_PRODUCT.reread(&stores.store);
+        let unread = account_store.refresh(&stores.store);
         let _ = jobs.send(Box::new(move |app, ctx| {
             app.report_store_errors(unread);
             if let Ok(provider_source) = ctx.provider_source
                 && app.overlay_gen == opened
             {
-                open(app, provider_source);
+                open(app, provider_source, ctx.account_store);
             }
         }));
     });
@@ -421,9 +426,10 @@ pub(super) fn ask(app: &mut App, ctx: &CommandCtx<'_>, number: u64, question: Ac
         .launcher
         .expect("it opened a window without an exarchate");
     let (stores, jobs) = (launcher.stores.clone(), app.jobs.clone());
+    let account_store = ctx.account_store.clone();
     std::thread::spawn(move || {
         let reread = |store: &_| {
-            let unread = EXARCH_PRODUCT.reread(store);
+            let unread = account_store.refresh(store);
             let _ = jobs.send(Box::new(move |app, _| app.report_store_errors(unread)));
         };
         answer(&stores, question, reread, |answer| {
@@ -574,7 +580,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
             app.awaiting_limits.push(tab);
             ask(app, ctx, tab.get(), AccountQuestion::Limits);
         }
-        Command::Login => change_accounts(app, ctx, |app, _| login::login(app)),
+        Command::Login => change_accounts(app, ctx, |app, _, _| login::login(app)),
         Command::Providers => change_accounts(app, ctx, providers::providers),
         Command::Clear => app.post_rewrite(ContextRewrite::Clear),
         Command::Close => app.post_rewrite(ContextRewrite::Close),

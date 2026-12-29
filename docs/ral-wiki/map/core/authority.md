@@ -31,7 +31,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 - `value.rs` — the grant value as data: `Grant { allow, deny }`, each a `Side` (`read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`, all optional), `Item` (`` `any `` or one entry), `Server` (`Mcp`), `Target` (`Name`, `Bundled`, `File`, `Dir`, `Select`), `Grant::filled`, and the `Datum` of each ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - `freeze.rs` — path resolution: `GrantResolver`, `WrittenPath { base, payload }`, `PathBase`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world` ([[design/capability-freeze|capability-freeze]]).
 - `paths.rs` — `Polar`: an allowance keeps a position, an exclusion the objects its walk held.
-- `resolve.rs` — `Grant::{resolve, resolve_extension, resolve_extended}`, one resolver over the parts of a grant; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- `resolve.rs` — `Grant::{resolve, resolve_extension, resolve_extended}`, the last over a list of extensions, and `offline_extended`, one resolver over the parts of a grant; `Grant::moored` binds `cwd` and `gitdir` to another folder's; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `toolchains.rs` — `Toolchain`, `Location`, `LISTED`, `SYSTEM_READS`, `LIBRARIES`; `chosen`, `walked`, `expand_in`, `system_reads_in` ([[design/grant|grant]] §Selectors states the rules).
 - `host.rs` — `Baseline::of_env` / `of_home`: the system reads as prefixes.
 
@@ -44,7 +44,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ## `core/src/own.rs`, `own/`
 
-- `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `open_named`, `kind_named`, `create_named`; authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own`.
+- `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `read_laid` (a file that anybody may have laid there), `open_named`, `kind_named`, `create_named`; authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own`.
 - `OwnDir::{xdg_existing, xdg_fresh, position}` — uncached XDG lookup, with creation only in `xdg_fresh`, and the held directory's resolved position.
 - `OwnDir::{create_dir, try_stat, rename_vacant, publish}` — exclusive directory creation, absence-sensitive stat, and no-replace rename or publication. `publish` returns the installed read-write handle; Windows does not sync the directory namespace.
 - `own/site.rs` — `Silent::{Read, Write}` mark the authority mints; `Silent::ListEntryName` marks the Unicode check for listing entries.

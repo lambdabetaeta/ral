@@ -278,7 +278,6 @@ impl<W: Polar> Placed<W> {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn written(&self) -> GrantSpelling {
         match self {
             Self::Root => GrantSpelling::root(),
@@ -328,6 +327,15 @@ impl GrantResolver {
     pub fn with_cwd_rewritable(self) -> Result<Self, Error> {
         let cwd = position(self.cwd.as_path())?;
         Ok(self.with_rewritable(Some(cwd)))
+    }
+
+    /// This resolver, where an agent may have written `folder`.
+    ///
+    /// # Errors
+    /// A folder whose walk fails.
+    pub fn with_folder_rewritable(self, folder: &Path) -> Result<Self, Error> {
+        let folder = position(folder)?;
+        Ok(self.with_rewritable(Some(folder)))
     }
 
     /// Programs that this grant does not confine may have written `places`.
@@ -439,7 +447,6 @@ impl GrantResolver {
     ///
     /// # Errors
     /// As [`Self::walked`].
-    #[cfg(any(test, feature = "test-util"))]
     pub fn resolve_path(&self, path: &WrittenPath) -> Result<Option<GrantSpelling>, Error> {
         Ok(self.walked::<Trace>(path)?.map(|placed| placed.written()))
     }

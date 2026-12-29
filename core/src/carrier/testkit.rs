@@ -29,7 +29,7 @@ pub(crate) const fn definition(
 pub(crate) static BARE: [EngineDefinition; 1] = [definition(
     "bare",
     |_| crate::Builtins::default().runtime(TerminalState::default()),
-    |_, _| Ok(None),
+    |_, _| Ok(Vec::new()),
 )];
 
 /// Attach the first definition, in the temporary directory.

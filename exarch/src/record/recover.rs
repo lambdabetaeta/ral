@@ -18,6 +18,7 @@ use super::{
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
 use ral_core::own::OwnDir;
+use ral_core::path::CwdPath;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
@@ -158,6 +159,22 @@ pub(crate) fn launch_header(run_dir: &OwnDir) -> io::Result<LaunchHeader> {
         }
     }
     Ok(head)
+}
+
+/// Where the shells work of the sandbox that the log in `run_dir` names last, if it is read so far.
+pub(crate) fn worked_in(run_dir: &OwnDir) -> Option<CwdPath> {
+    let mut file = run_dir.open(RECORD).ok()?;
+    let len = file.metadata().ok()?.len();
+    let path = run_dir.path().join(RECORD);
+    let lines = read_lines(&mut file, &path, Cursor::start(), len).ok()?;
+    let cwd = |line: PhysicalLine| match line.line() {
+        Line::Local { rows, .. } => rows.iter().rev().find_map(|row| match row {
+            LocalRow::Control(LocalControl::Sandboxed(sandbox)) => Some(sandbox.cwd.clone()),
+            LocalRow::Control(_) | LocalRow::Authored(_) => None,
+        }),
+        Line::Decision(_) => None,
+    };
+    lines.map_while(Result::ok).filter_map(cwd).last()
 }
 
 /// The torn tail of a file of `len` bytes whose whole lines end at `scanned`.

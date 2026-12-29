@@ -97,7 +97,7 @@ impl Launcher {
             drop(app::RunLock::soon(&run));
             return Ok(self.restored(&run, &["resume", "file", "vi"]));
         };
-        let mut less = vec!["resume", "file", "vi"];
+        let mut less = vec!["resume", "ask", "file", "vi"];
         // Its agents work there.
         if recover::launch_header(&run).is_ok_and(|head| head.location == location) {
             less.extend(["at", "vm", "chat"]);

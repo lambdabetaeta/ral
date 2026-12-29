@@ -25,7 +25,7 @@ impl Heard {
 pub(crate) struct Refusal {
     /// A stranger's words, for the person alone.
     pub(crate) why: String,
-    pub(crate) told: &'static str,
+    pub(crate) told: String,
 }
 
 /// Monotonic and never reused, including across `/clear`.

@@ -24,6 +24,8 @@ use clap::Subcommand;
 use ral_core::data::datum::Datum;
 #[cfg(unix)]
 use ral_core::protocol::channel::Liveness;
+use ral_core::syntax::in_sentence;
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -45,6 +47,17 @@ pub struct Place {
     pub cwd: String,
     #[datum(optional)]
     pub replica: Option<bool>,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { run, cwd, replica } = self;
+        let run: Vec<_> = run.iter().map(|word| in_sentence(word)).collect();
+        let (run, cwd) = (run.join(" "), in_sentence(cwd));
+        write!(f, "`{run}` for agents in {cwd}")?;
+        let kept = replica.is_some_and(|kept| kept);
+        f.write_str(if kept { " whose log is kept here" } else { "" })
+    }
 }
 
 /// Copy until either side ends. `std::io::copy` may splice, which held frames back for seconds.

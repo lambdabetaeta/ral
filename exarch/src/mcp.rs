@@ -32,7 +32,8 @@ const LISTING: usize = 4 << 20;
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 /// The token for the server at an address, or why it is not to be called. It may stop to ask
 /// the person.
-pub(crate) type McpToken = Arc<dyn Fn(&Address) -> Result<Option<Secret>, String> + Send + Sync>;
+pub(crate) type McpToken =
+    Arc<dyn Fn(&Address) -> Result<Option<Secret>, McpFailure> + Send + Sync>;
 
 /// A server, what it is asked with, and until when.
 pub(crate) struct Server<'a> {
@@ -60,11 +61,7 @@ impl<'a> Server<'a> {
         };
         let (saved, address) = (Arc::clone(token), address.clone());
         let read = EXECUTOR.spawn_blocking(move || saved(&address));
-        let read = async {
-            read.await
-                .expect("the vault is read")
-                .map_err(McpFailure::Unrun)
-        };
+        let read = async { read.await.expect("the vault is read") };
         server.token = server.wait(read).map_err(McpFailure::unrun)?;
         Ok(server)
     }

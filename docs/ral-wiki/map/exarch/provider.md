@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 38cb312e9
-generated_at_date: 2026-12-28
+generated_at_commit: 6c80b6314
+generated_at_date: 2026-12-29
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---
 
@@ -20,7 +20,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 - `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `AccountCredentials`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `of`, `hand_on`), which only a reading changes: `begin` numbers it, `renew` takes on the declarations and sign-ins and `keep` one key, each only of the latest, and `suspend` drops an account until a reading finds it; `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, which holds a key or an MCP token and the address that it was saved for, with an owner-only `credentials/keys.json` fallback; `Keychain::vault` says where secrets land. Built for tests (`test-util`, which no release has), a program uses that file alone, so none that a test starts reads the keys of whoever runs it.
 - `accounts.rs`: the rows an accounts screen draws (`AccountRow`, `CredentialSource`), `declare_endpoint`, `checked_key`, `find`.
-- `../account_store.rs`: `AccountStore` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keep_open` reads and writes `exarchate-idle` in the same declarations file, which an app offers as a choice. `mcp_servers`, `mcp_token`, `save_mcp_token` and `forget_mcp_token` keep the tokens of MCP servers, which are in no `CredentialStore`.
+- `../account_store.rs`: `AccountStore` (`of`, over the config files as read; `settings`, their join with `Kept`, what exarch keeps in `kept.json`; `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keep_open` reads and writes `exarchate-idle` in `Kept`, which an app offers as a choice. `mcp_servers`, `mcp_token`, `save_mcp_token` and `forget_mcp_token` keep the tokens of MCP servers, which are in no `CredentialStore`.
 - `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `Revocation`, `RefreshError`); `store.rs` (the accounts on disk: `TOKEN_FILE`, `LOCK_FILE`, the flat store schema); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection

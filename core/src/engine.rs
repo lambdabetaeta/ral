@@ -20,8 +20,8 @@ use crate::sync::LockExt as _;
 pub(crate) mod probe;
 
 /// Boot a fresh session, whose environment `shell` already has, and return the
-/// host's optional ceiling layer.
-pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Option<Layer>, Error>;
+/// layers of the host's ceiling, side by side; none for no ceiling.
+pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Vec<Layer>, Error>;
 
 /// An engine definition compiled into its host binary and selected by tag.
 pub struct EngineDefinition {
@@ -29,7 +29,7 @@ pub struct EngineDefinition {
     /// Construct the runtime for a new engine process. In-process children
     /// share their parent's runtime.
     pub runtime: fn(&EngineSpec) -> Result<Runtime, Error>,
-    /// Initialize a fresh session and return any ceiling layer from `host_config`.
+    /// Initialize a fresh session and return the ceiling that `host_config` states.
     pub boot: Boot,
     /// Resolve a profile named by a child's spawn grant.
     pub resolve_profile: ProfileResolver,
@@ -127,9 +127,7 @@ impl Engine {
         crate::shell::boot::seed_host_env(&mut shell);
         shell.dynamic_env.overlay_env(&session.env);
         let host_ceiling = (definition.boot)(&session, &mut shell)?;
-        if let Some(layer) = host_ceiling {
-            shell.push_session_capabilities(layer);
-        }
+        shell.push_session_stack(GrantStack::of_chain(vec![host_ceiling]));
         // Filesystem holds do not cross the protocol.
         let mut ceiling = session.ceiling;
         ceiling.rehold();

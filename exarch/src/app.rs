@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RUN_LOCK: &str = "run.lock";
+/// The name of a config file, exarch's own and a project's.
+pub(crate) const CONFIG_FILE: &str = "config.ral";
 /// The folder of an app's sockets, in its state directory.
 pub(crate) const WINDOWS: &str = "windows";
 
@@ -73,30 +75,35 @@ impl RunLock {
 
 /// The application that owns an XDG tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct App(&'static str);
+pub struct App {
+    name: &'static str,
+    /// Its global config file, in its folder under the config home.
+    pub(crate) config_file: &'static str,
+}
 
 /// Exarch's own directories.
-pub const EXARCH: App = App::new("exarch");
+pub const EXARCH: App = App {
+    name: "exarch",
+    config_file: CONFIG_FILE,
+};
 /// Synod's directories.
-pub const SYNOD: App = App::new("synod");
+pub const SYNOD: App = App {
+    name: "synod",
+    config_file: "providers.ral",
+};
 /// Applications sharing the run format and requiring credential isolation.
 pub const APPS: &[App] = &[EXARCH, SYNOD];
 
 impl App {
     #[must_use]
-    pub const fn new(name: &'static str) -> Self {
-        Self(name)
-    }
-
-    #[must_use]
     pub const fn name(self) -> &'static str {
-        self.0
+        self.name
     }
 
     /// The configured name of the application's directory under an XDG base.
     #[must_use]
     pub fn xdg_dir(self, kind: XdgKind) -> Option<PathBuf> {
-        app_dir(kind, self.0)
+        app_dir(kind, self.name)
     }
 
     /// Hold the application's directory under an XDG base, creating it if absent.
@@ -104,7 +111,7 @@ impl App {
     /// # Errors
     /// [`OwnDir::xdg_synced`]'s.
     pub fn own(self, kind: XdgKind) -> Result<OwnDir, OwnError> {
-        OwnDir::xdg_synced(self.0, kind)
+        OwnDir::xdg_synced(self.name, kind)
     }
 
     /// Hold the project directory for `cwd`, creating it if absent.
@@ -123,7 +130,7 @@ impl App {
     /// # Errors
     /// The walk's.
     pub fn existing_project(self, cwd: &Path) -> Result<Option<OwnDir>, OwnError> {
-        let Some(state) = OwnDir::xdg_existing(self.0, XdgKind::State)? else {
+        let Some(state) = OwnDir::xdg_existing(self.name, XdgKind::State)? else {
             return Ok(None);
         };
         match state.dir(&project_slug(cwd)) {
@@ -131,6 +138,18 @@ impl App {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// The project folder of the state that holds the run `name`.
+    pub(crate) fn project_of_run(self, name: &str) -> Result<Option<OwnDir>, OwnError> {
+        let Some(state) = OwnDir::xdg_existing(self.name, XdgKind::State)? else {
+            return Ok(None);
+        };
+        let found = |entry: Entry| {
+            let project = state.dir(&entry.name).ok()?;
+            project.dir(name).is_ok().then_some(project)
+        };
+        Ok(state.list()?.into_iter().find_map(found))
     }
 
     /// Directory of the application's run sockets.

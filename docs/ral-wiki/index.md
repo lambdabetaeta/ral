@@ -80,7 +80,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/agents|agents]] — An agent owns a conversation and a shell on one joined thread; agents in a run share a record, not an execution.
 - [[design/window|window]] — A window folds the run's log into a `WindowLog` and sends actions; an accepted action is recorded in the log.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
-- [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
+- [[design/exarch-config-dir|exarch-config-dir]] — Two config files, global and project, are written in the same words and both hold; a project's only as far as the user approved its value.
 - [[design/mcp|mcp]] — exarch is a client of MCP servers that keeps nothing: a server is an address, a call lists and then asks once, and every failure says whether the tool may have run; an agent may listen, and events then start another.
 - [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.
 - [[design/hash-addressed-editing|hash-addressed-editing]] — An agent edits a line by a stateless witness, the digest of the smallest window of neighbours that makes the line unique, or of the whole file; a batch commits only if all resolve.
@@ -319,7 +319,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/an-exchange-ends-ready|an-exchange-ends-ready]] — An exchange ends with a new turn admissible or with the session latched unavailable; only outstanding tool calls block a prompt.
 - [[invariants/a-strangers-event-wakes-only-a-new-agent|a-strangers-event-wakes-only-a-new-agent]] — What an MCP server's events say is read only by an agent born for them, which reaches no other agent, and whose grant is never wider than that of the one that listens.
 - [[invariants/an-exchange-nobody-asked-for-has-no-powers|an-exchange-nobody-asked-for-has-no-powers]] — While exarch asks an agent at rest for gists, its commands compute and enquire of `exarch-context`, and can do nothing else.
-- [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates `config.ral` in a throwaway shell under a deny-all grant, so it can compute a value but perform no effect.
+- [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates each `config.ral` under a grant that allows nothing, its prints thrown away.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
 - [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — Every session-lived accumulator in exarch has a probe row naming its size, cap and pressure policy in the `/resources` fold.
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.

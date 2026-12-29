@@ -1224,6 +1224,28 @@ pub fn read_named(path: &Path) -> Result<String, OwnError> {
     site!(Silent::Read, read_named_source(path)).map(|(_, text)| text)
 }
 
+/// The text of a file that anybody may have laid at `path`, links followed; `None` where nothing is.
+///
+/// # Errors
+/// What is no regular file, or holds more than `most` bytes; else as [`read_named`].
+pub fn read_laid(path: &Path, most: u64) -> Result<Option<String>, OwnError> {
+    let file = UserFile {
+        path: path.to_owned(),
+    };
+    let Some(found) = file.reached(walk(&anchored(path)?, LeafMode::Follow))? else {
+        return Ok(None);
+    };
+    let failed = |e| io_at(OwnAct::Read, path, e);
+    let laid = reading(found).read_regular().map_err(failed)?;
+    let mut text = String::new();
+    (laid.take(most + 1).read_to_string(&mut text)).map_err(failed)?;
+    if text.len() as u64 > most {
+        let why = format!("it holds more than {most} bytes");
+        return Err(failed(io::Error::other(why)));
+    }
+    Ok(Some(text))
+}
+
 /// The user's source text and its real path, from the same held object.
 /// A relative `path` is read against the process's cwd, before any shell boot.
 ///

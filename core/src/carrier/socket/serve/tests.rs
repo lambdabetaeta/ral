@@ -199,7 +199,7 @@ impl Front {
                 runtime.install_builtins(crate::shell::builtins::SURFACE_BUILTIN);
                 Ok(runtime)
             },
-            |_, _| Ok(None),
+            |_, _| Ok(Vec::new()),
         )];
         let (front, engine) = session(&DEFINITIONS, write_stall);
         Self {
@@ -498,7 +498,7 @@ fn both_carriers_surface_before_they_ask_and_report_the_answer_or_refusal() {
             runtime.install_builtins(crate::shell::builtins::SURFACE_BUILTIN);
             Ok(runtime)
         },
-        |_, _| Ok(None),
+        |_, _| Ok(Vec::new()),
     )];
     let ask = |transport: &dyn Transport, answer| {
         let surfaced = false;
@@ -553,7 +553,7 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
             crate::shell::run::tests::install_act(&mut runtime, "panic-now", |_, _| panic!("boom"));
             Ok(runtime)
         },
-        |_, _| Ok(None),
+        |_, _| Ok(Vec::new()),
     )];
     let exercise = |transport: &dyn Transport| {
         let dir = tempfile::tempdir().unwrap();

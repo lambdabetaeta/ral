@@ -1,6 +1,6 @@
 //! What a window does to the accounts reaches the agents, though they are in another process.
 
-use crate::model::soon;
+use crate::model::{keep_endpoint, soon};
 use crate::scripted_home::{FAKE, ScriptedHome, quit};
 use crate::window::Pane;
 
@@ -28,6 +28,10 @@ fn remove(here: &ScriptedHome, window: &Pane) {
 fn an_endpoint_removed_in_any_window_is_used_no_more() {
     for attached in [false, true] {
         let here = ScriptedHome::new();
+        // One that a config file declares is removed there, and not from a window.
+        let config = here.home.path().join(".config/exarch/config.ral");
+        std::fs::write(config, "return [:]").unwrap();
+        keep_endpoint(here.home.path(), "fake", &here.model);
         let first = here.open(&FAKE);
         first.shows("agents");
         first.enter("marmalade");
@@ -56,9 +60,7 @@ fn a_broken_configuration_stops_no_window_from_attaching() {
     std::fs::write(config, "return [").unwrap();
     let mut other = Pane::open(&mut here.exarch(&["attach"]));
     other.shows("answer0");
-    other.enter("/model");
-    other.shows("MODEL");
-    other.press("\x1b");
+    other.enter("/providers");
     other.shows("config.ral");
     other.enter("quince");
     other.shows("answer1");
@@ -72,8 +74,8 @@ fn a_window_without_an_agent_says_what_it_could_not_read() {
     let here = ScriptedHome::new();
     let window = here.open(&FAKE);
     window.shows("agents");
-    let config = here.home.path().join(".config/exarch/config.ral");
-    std::fs::write(config, "return [").unwrap();
+    let kept = here.home.path().join(".local/state/exarch/kept.json");
+    std::fs::write(kept, "[").unwrap();
     window.enter("/model");
     window.shows("scripted");
     window.press("\x1b");

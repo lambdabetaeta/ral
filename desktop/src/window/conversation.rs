@@ -1,5 +1,6 @@
 //! A conversation publishes only while it has the window.
 
+use exarch::account_store::AccountStore;
 use ral_core::path::{shown, spelled, walk_dir};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -301,10 +302,10 @@ pub(crate) fn remove_conversation(run: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub(crate) fn keep_open(
     desktop: State<'_, &'static DesktopApp>,
+    account_store: State<'_, AccountStore>,
     idle: Option<String>,
 ) -> Result<String, String> {
-    let product = &desktop.product;
-    (product.account_store()?).keep_open(product.exarchate_idle, idle.as_deref())
+    account_store.keep_open(desktop.product.exarchate_idle, idle.as_deref())
 }
 
 #[tauri::command]

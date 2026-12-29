@@ -157,7 +157,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":20,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":21,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
@@ -332,7 +332,8 @@ fn closing_the_starter_before_the_greeting_cancels_startup() {
     let config = home.at(".config/exarch");
     std::fs::create_dir_all(&config).unwrap();
     let source = format!(
-        "return [fake: [endpoint: 'http://127.0.0.1:{port}/v1/', protocol: 'completions']]\n"
+        "return [\n  providers: [fake: [endpoint: 'http://127.0.0.1:{port}/v1/', protocol: \
+         'completions']],\n]\n"
     );
     std::fs::write(config.join("config.ral"), source).unwrap();
     // Without `--provider` the model is looked for in the listings, which this one holds back.

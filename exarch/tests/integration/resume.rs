@@ -173,8 +173,9 @@ fn an_agent_that_could_move_a_link_to_the_logs_does_not_start() {
         std::fs::write(home.join("e.ral"), source).unwrap();
         here.base(&["--base", "minimal", "--extend", "../e.ral"])
     };
+    // The default, which every base is met with, reads the logs' folder through the link.
     let (well, told) = start("`home .local").ended();
-    assert!(!well && told.contains("exarch hides"), "{told}");
+    assert!(!well && told.contains("could change"), "{told}");
     // Through no link that it writes, the folder is denied instead.
     let window = start("`home disk");
     window.shows("agents");
@@ -288,6 +289,17 @@ fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_g
     let _ = here.plants(&window, "thyme");
     assert!(moved.join("thyme").exists());
     quit(window);
+
+    // Asked about is the folder that it works in now.
+    let asks = moved.join(".exarch");
+    std::fs::create_dir(&asks).unwrap();
+    std::fs::write(asks.join("config.ral"), "return [allow: [env: [A]]]").unwrap();
+    let window = Pane::open(here.exarch(&resume).current_dir(here.home.path()));
+    window.shows("is new to exarch");
+    window.press("n\r");
+    window.shows("marmalade");
+    quit(window);
+    std::fs::remove_dir_all(&asks).unwrap();
 
     // The recorded `cwd` would resolve to home or to a missing path.
     std::fs::rename(&moved, &work).unwrap();

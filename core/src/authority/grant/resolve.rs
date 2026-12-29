@@ -1,12 +1,14 @@
 //! How a grant becomes the layer that it denotes.
 
-use super::freeze::{GrantResolver, Placed, Selector, WrittenPath, grant_error, root_program};
+use super::freeze::{
+    GrantResolver, PathBase, Placed, Selector, WrittenPath, grant_error, root_program,
+};
 use super::paths::Polar;
 use super::toolchains::{LIBRARIES, Toolchain};
 use super::value::{Grant, Item, Target};
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsAllow, FsLayer, GrantPath, Join, Layer,
-    Rewritable, Rule, Veto, refuse_led, replaceable,
+    Privilege, Rewritable, Rule, Veto, refuse_led, replaceable,
 };
 use crate::environ::is_common;
 use crate::error::Error;
@@ -47,21 +49,56 @@ impl Grant {
     }
 
     /// [`resolve`](Self::resolve) this grant with what extends it, as one: each
-    /// is held against what the two together let be written.
+    /// is held against what all together let be written.
     ///
     /// # Errors
     /// As [`Self::resolve`].
-    pub fn resolve_extended(
+    pub fn resolve_extended<'a>(
         &self,
         err_prefix: &str,
-        extension: Option<(&str, &Self)>,
+        extensions: impl IntoIterator<Item = (&'a str, &'a Self)>,
         resolver: &GrantResolver,
     ) -> Result<Layer, Error> {
         let base = self.filled();
-        let parts: Vec<_> = std::iter::once((err_prefix, &base))
-            .chain(extension)
-            .collect();
+        let mut parts = vec![(err_prefix, &base)];
+        for extension in extensions {
+            parts.push(extension);
+        }
         resolved(&parts, resolver)
+    }
+
+    /// This grant for shells that start elsewhere: what it says of `cwd` and `gitdir` it says of
+    /// those of `there`.
+    ///
+    /// # Errors
+    /// Such a place that will not resolve.
+    pub fn moored(mut self, there: &GrantResolver) -> Result<Self, Error> {
+        let moor = |place: &mut WrittenPath| {
+            let moves = matches!(place.base, PathBase::Cwd | PathBase::Gitdir);
+            let at = moves.then(|| there.resolve_path(place)).transpose()?;
+            if let Some(Some(at)) = &at {
+                *place = WrittenPath::from(at);
+            }
+            // A folder in no repository has no `gitdir`.
+            Ok(!matches!(at, Some(None)))
+        };
+        for side in [&mut self.allow, &mut self.deny] {
+            keep(&mut side.read, moor)?;
+            keep(&mut side.write, moor)?;
+            keep(&mut side.run, |target| match target {
+                Target::File(place) | Target::Dir(place) => moor(place),
+                Target::Name(_) | Target::Bundled | Target::Select(_) => Ok(true),
+            })?;
+        }
+        Ok(self)
+    }
+
+    /// Whether [`resolve_extended`](Self::resolve_extended) would withhold the network; no path is
+    /// resolved.
+    pub fn offline_extended<'a>(&self, extensions: impl IntoIterator<Item = &'a Self>) -> bool {
+        let extensions = extensions.into_iter().map(Self::powers);
+        let powers = extensions.fold(self.filled().powers(), Join::join);
+        powers.withheld(&Privilege::Net).is_some()
     }
 
     fn files(&self, resolver: &GrantResolver) -> Result<FsLayer, Error> {
@@ -108,6 +145,23 @@ impl Grant {
         })?;
         Ok(deny.into_iter().collect())
     }
+}
+
+/// Change each entry of `list`, and leave out those of which `change` says no.
+fn keep<T>(
+    list: &mut Option<Vec<Item<T>>>,
+    change: impl Fn(&mut T) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let Some(items) = list else { return Ok(()) };
+    for mut item in std::mem::take(items) {
+        if let Item::One(entry) = &mut item
+            && !change(entry)?
+        {
+            continue;
+        }
+        items.push(item);
+    }
+    Ok(())
 }
 
 /// The union of `parts` on every list.

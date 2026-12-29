@@ -18,7 +18,7 @@ use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
-use crate::account_store::StoreErrors;
+use crate::account_store::{AccountStore, StoreErrors};
 use crate::app::EXARCH;
 use crate::launcher::Launcher;
 use crate::provider::{PickByName, ProviderSource};
@@ -43,6 +43,8 @@ const SCROLL_STEP: isize = 3;
 pub(crate) struct CommandCtx<'a> {
     /// This computer's accounts, to be changed, or why the window changes none.
     pub(crate) provider_source: Result<&'a ProviderSource, &'a str>,
+    /// Over the config files as they were read when this window was made.
+    pub(crate) account_store: &'a AccountStore,
     /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.

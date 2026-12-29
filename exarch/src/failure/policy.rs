@@ -33,8 +33,8 @@ impl PolicyFailure {
         match self {
             Self::OwnBinaryUnpinned => "could not pin exarch's own binary at startup (is it missing or unreadable?), so cannot exclude it from exec".into(),
             Self::HiddenUnmade(why) => format!(
-                "could not keep from the agents the folders of your keys and of the sockets that \
-                 runs listen on: {why}"
+                "could not keep from the agents the folders of your keys, of your config files and \
+                 of the sockets that runs listen on: {why}"
             ),
             Self::HiddenThroughLink { link, target } => format!(
                 "exarch hides '{target}' from the agent, but reaches it through '{link}', which the \

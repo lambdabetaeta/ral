@@ -98,13 +98,43 @@ of these and waits for the staged task's certified reply. Programs left
 running by a crash are not stopped by resume; a process that reopens the
 scratch path may write into the fresh scratch directory. A resumed exarchate keeps
 its own model unless `--model` names another, and works in its own folder with
-the permissions that it had, unless `--base` names others.
+the permissions that it had, unless `--base` names others; what the two
+[config files](#config-files) say is taken as it now is.
 
 One that had a virtual machine is resumed with `--vm` again, in a new machine with
 the folders that it last shared, unless `--folder` names others. What was installed or
 saved outside them is gone, and you are told of a folder that could not be shared
 again. A chat is resumed with `--chat`. `/resume` offers those that match the flags of
 the window.
+
+## Config files
+
+`~/.config/exarch/config.ral` and a project's `.exarch/config.ral` are written in
+the same words, and an exarchate is under both. Neither is nearer than the other.
+[`examples/config.ral`](examples/config.ral) shows them all.
+
+| word | what it says | when both files speak |
+|------|--------------|-----------------------|
+| `allow`, `deny` | added to what the agents may do ([profiles](PROFILES.md)) | a `deny` in either beats an `allow` in either |
+| `providers`, `places` | your own endpoints; machines for `--at` | all hold; two different things of one name stop the launch |
+| `agent-idle`, `exarchate-idle` | how long to wait before ending | the shorter holds |
+
+**A project's file holds only once you say yes.** At a start in a terminal, exarch
+shows how the file differs from what you last approved, says in plain words what
+that does, and asks. A no leaves things as they were, and you are not asked about
+the same thing again until you start with `--ask`. A comment changes nothing;
+removing the file is asked about. To take back a yes, take the words out of the
+file, or remove it, and say yes to that. Without a terminal (a script,
+`exarch-gui`) and from `/resume`, nobody is asked: what you approved holds, and a
+line tells you that the file has another text. An agent may write the file, which
+changes nothing but the next question. In `exarch-gui` and with `--folder`, the
+`allow` and `deny` that you approved of each shared folder, when it was shared,
+hold wherever the shells start. A machine that could not hold a denial of these
+files does not start ([profiles](PROFILES.md#a-base-beside-the-default)).
+
+Your own file is not asked about, and agents cannot write its folder, except under
+`dangerous`. Each file is run with no authority, and what it prints is thrown away.
+A key never goes in either.
 
 ## Providers and models
 
@@ -139,10 +169,10 @@ stray control character (e.g. a pasted newline) is rejected as malformed, but
 still scrubbed.
 
 A **custom or self-hosted endpoint** exarch has no built-in knowledge of is
-declared in `$XDG_CONFIG_HOME/exarch/config.ral` with its base URL and
-protocol. The file never holds a key: an endpoint named `groq` reads
-`GROQ_API_KEY`, else its saved key, else it is asked without one. See
-[`examples/config.ral`](examples/config.ral) for the format. A protocol
+declared under `providers` in a [config file](#config-files), with its base URL
+and protocol. An endpoint named `groq` reads `GROQ_API_KEY`, else its saved key,
+else it is asked without one. A saved key is kept for that name at that address,
+so two projects may use one name for two addresses. A protocol
 declaration does not enable provider-hosted search.
 
 **Three login services** keep credentials outside the environment, with
@@ -185,8 +215,10 @@ issuer. Chatgpt/Grok attempt issuer revocation; even acceptance need not invalid
 existing access tokens immediately. Issuer-side app/session revocation is separate.
 
 Type `/providers` to save or clear an API key, add or remove a custom endpoint,
-or choose a login service; `/login` also manages sign-ins. Changes take effect
-at once, except that an environment key stays in force over a saved one.
+or choose a login service; `/login` also manages sign-ins. An endpoint added here
+is kept by exarch itself, not written into a config file, and only such a one can
+be removed here; for another, `/providers` names the file to edit. Changes take
+effect at once, except that an environment key stays in force over a saved one.
 Synod's window still offers only ChatGPT sign-in; its roster can contain other
 accounts added through exarch.
 
@@ -225,8 +257,14 @@ stdout is a command, and needs nothing from exarch.
 `exarch login https://mcp.example.com/mcp` saves a token for the server at that
 address: it is asked for without echo, or read from stdin, and is kept where the
 keys are. It is sent to that address and no other, and reaches no shell.
-`exarch accounts` lists the address, the agent is told of it, and
-`exarch logout ADDRESS` forgets it. A server that needs no token needs no login.
+`exarch accounts` lists the address, and `exarch logout ADDRESS` forgets it. A
+server that needs no token needs no login.
+
+A token is used only for a server that a [config file](#config-files) or
+`--extend` names, as in `` allow: [net: [`mcp 'https://mcp.example.com/mcp']] ``,
+and the agent is told which those are. A call to a server that has a token but is
+not named is refused before anything is sent. Under `dangerous` every saved token
+is used.
 
 - **Choose the narrowest address.** Some servers have one for part of their
   tools, or for reading alone.
@@ -237,11 +275,12 @@ keys are. It is sent to that address and no other, and reaches no shell.
   whatever program has the port would get it, one that the agent started too. So
   a server there is given its credentials as it is started, or is run on stdin
   and stdout.
-- **One server in a grant.** `` allow: [net: [`mcp ADDRESS]] `` lets the agent
-  call that server and use no other network; its programs stay offline.
-- **From a machine or a place,** whose calls leave from this computer, only an
-  address with a saved token may be called, and none where the exarchate's
-  profile is offline.
+- **One server in a grant.** In a `--restrict` file or a helper's grant,
+  `` allow: [net: [`mcp ADDRESS]] `` lets the agent call that server and use no
+  other network; its programs stay offline.
+- **From a machine or a place,** whose calls leave from this computer, only a
+  named address with a saved token may be called, and none where the exarchate is
+  offline.
 
 The agent can also **listen**: ask it, say, to watch an issue and tell you what
 changes. exarch then asks the server for new events, and starts a fresh agent on
@@ -262,7 +301,8 @@ within a stranger's reach: keep it out.
   events are: `'1h'` is at most 24 wakings a day. With a short prompt
   each adds 50 to 150 kB to the exarchate's record, before what the agent does.
 - **When it stops.** With `/quit`, until the exarchate is resumed; for good when
-  the agent that listens removes it or is cleared, or the server refuses it.
+  the agent that listens removes it or is cleared, the server refuses it, or it
+  is a server with a token that no config file names any more.
 - **What a server must offer.** The events extension of the protocol, which is
   in beta, by polling. A server that has skipped events, as it may after a long
   rest, is said to have.
@@ -273,8 +313,7 @@ No real server has been tried: exarch has been run against a stand-in only.
 
 `exarch --at NAME` keeps the exarchate's record and your keys here and runs the
 agent's shell in a container or on another Linux machine, a *place* that
-`$XDG_CONFIG_HOME/exarch/config.ral` declares by the command that starts exarch
-there:
+[config file](#config-files) declares by the command that starts exarch there:
 
 ```ral
 return [
@@ -325,7 +364,7 @@ meanwhile. If your ssh shares connections (`ControlMaster`), it needs
 the first window takes the others with it.
 
 A window fetches the whole log each time it is opened, unless the place says
-`replica: true` in `config.ral`. It then keeps a file of the log on the laptop, and
+`replica: true` in its entry. It then keeps a file of the log on the laptop, and
 later windows fetch only what is new, though a second one at the same time fetches
 everything. The file holds all that the agents read, pictures and closed helpers too,
 and it goes into your backups. It stays for at least 30 days after it was last written,
@@ -335,7 +374,7 @@ Exarch's desktop app lists what lives at each place below its own conversations,
 you open the place's heading, and opens one as any other. It shows the exarchate's first
 session, and its models, not its folders or accounts. "End" there is `/quit`.
 
-`box` is a place that the laptop's `config.ral` declares, as above; without `--at`
+`box` is a place that a config file on the laptop declares, as above; without `--at`
 all of these mean this machine. Both ends need exarch, whose versions must agree.
 `--detach` takes the flags of a launch (`--resume`, `--base`, `--at`), with
 `--prompt` or `--file` as the first message, and needs `--model` where none is
@@ -349,7 +388,7 @@ restores it. Work, a waiting message, a booked wakeup and a command in the
 background of a shell are something to do; `exarch list` does not restart the
 count. `--exarchate-idle 48h` (or `never`) changes it, and `--agent-idle` how
 long an agent that another started rests before it ends (5h). Both may be set in
-`config.ral` instead: `exarchate-idle: '48h'`, `agent-idle: 'never'`.
+a config file instead: `exarchate-idle: '48h'`, `agent-idle: 'never'`; a flag wins.
 
 `/detach`, a closed terminal or a lost connection leave the exarchate alone; `/quit`
 ends it, from any window, and so does `exarch dissolve NAME` on the exarchate's own

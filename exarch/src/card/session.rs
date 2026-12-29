@@ -52,6 +52,18 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
         },
     ));
 
+    // Under `dangerous` neither file's grant holds.
+    let held = (s.sandbox.base != "dangerous" && !s.sandbox.config.is_empty())
+        .then(|| join_paths(s.sandbox.config.iter().map(|read| &read.path)));
+    let config: Vec<_> = (held
+        .map(|paths| CardSpan::new(Role::Path, paths))
+        .into_iter())
+    .chain(s.differs.clone().map(CardSpan::plain))
+    .collect();
+    if !config.is_empty() {
+        rows.push(meta_field("config", config));
+    }
+
     #[allow(
         clippy::cast_precision_loss,
         reason = "byte count of system prompt; display only"

@@ -1,4 +1,5 @@
 use super::*;
+use crate::account_store::AccountStore;
 use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
@@ -168,10 +169,13 @@ fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
 pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
     static PROVIDER_SOURCE: ProviderSource =
         ProviderSource::Scripted(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    static ACCOUNT_STORE: std::sync::LazyLock<AccountStore> =
+        std::sync::LazyLock::new(|| AccountStore::of(crate::app::EXARCH, Ok(Vec::new())));
     static CWD: std::sync::LazyLock<ral_core::path::CwdPath> =
         std::sync::LazyLock::new(|| ral_core::host::cwd().expect("test process has a cwd"));
     CommandCtx {
         provider_source: Ok(&PROVIDER_SOURCE),
+        account_store: &ACCOUNT_STORE,
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
         launcher: None,

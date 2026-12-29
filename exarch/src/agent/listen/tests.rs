@@ -271,6 +271,22 @@ fn listening_ends_when_the_server_or_the_grant_refuses_and_no_word_of_the_server
     }
 }
 
+#[test]
+fn a_booking_ends_when_its_server_is_no_longer_named() {
+    let unnamed: McpToken = Arc::new(|_| {
+        Err(McpFailure::Refused(
+            "no config file allows the server".into(),
+        ))
+    });
+    let mut agent = listener([]);
+    let booking = book(&agent, "https://mcp.example.com/mcp");
+    listen(agent.address(), "watch".into(), booking, unnamed, true);
+    let (_, heard) = until(|| agent.mailbox.take_heard().unwrap());
+    assert!(agent.wakes(&heard).is_none() && !stands(&agent));
+    let told = mail(&agent).pop().unwrap();
+    assert!(told.contains("no config file"), "{told}");
+}
+
 fn stands(agent: &Agent) -> bool {
     let stands = |view: &View<'_>| view.schedules().get("watch").is_some();
     agent.address().inspect(stands).unwrap()
@@ -281,7 +297,7 @@ fn a_refusal_heard_before_a_waking_does_not_end_the_booking_after_it() {
     let mut agent = listener([Script::new()]);
     let booking = book(&agent, "https://mcp.example.com/mcp");
     assert!(agent.wakes(&heard(booking, 0, "c1")).is_some());
-    let (why, told) = (String::new(), "it refuses");
+    let (why, told) = (String::new(), "it refuses".into());
     let (fires, found) = (0, Err(Refusal { why, told }));
     let late = Heard {
         booking,
@@ -300,7 +316,7 @@ fn what_was_heard_first_since_the_last_waking_stands() {
         fires,
         found: Err(Refusal {
             why: String::new(),
-            told: "it refuses",
+            told: "it refuses".into(),
         }),
     };
     let hear = |heard| agent.address().hear("watch", heard);

@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How long a server is waited for.
+const PATIENCE: Duration = Duration::from_secs(20);
 /// In milliseconds, as the instants are.
 const MINUTE: u64 = 60_000;
 
@@ -55,13 +57,14 @@ pub(super) fn listen(
             let cursor = (quiet.as_ref()).map_or(&event.cursor, |(_, quiet)| &quiet.cursor);
             // The vault may wait for a person, so it is read before the time runs.
             let token = if allowed {
-                token(&event.server).map_err(McpFailure::Unrun)
+                token(&event.server)
             } else {
                 Err(McpFailure::Refused("its grant withholds the server".into()))
             };
             let Some((address, _)) = booked() else {
                 return;
             };
+            let unasked = token.as_ref().err().cloned();
             let looked = token.and_then(|token| look(event, cursor, token, address.home()));
             let note = |what: String| {
                 let text = format!("'{label}' {what}");
@@ -84,11 +87,12 @@ pub(super) fn listen(
                     }
                 }
                 Err(McpFailure::Refused(why)) => {
-                    let told = if allowed {
-                        "the server refuses it. If that is for its token, a person saves another \
-                         with `exarch login`."
-                    } else {
-                        "your grant withholds the server."
+                    let told = match unasked {
+                        _ if !allowed => "your grant withholds the server.".into(),
+                        Some(_) => why.clone(),
+                        None => "the server refuses it. If that is for its token, a person saves \
+                                 another with `exarch login`."
+                            .into(),
                     };
                     (MINUTE, Some(Err(Refusal { why, told })))
                 }
@@ -121,7 +125,7 @@ fn look(
     stop: &Scope,
 ) -> Result<Polled, McpFailure> {
     let token: McpToken = Arc::new(move |_| Ok(token.clone()));
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + PATIENCE;
     let server = Server::at(&event.server, &token, stop, until)?;
     server.poll(&event.event, &event.arguments, Some(cursor))
 }

@@ -4,17 +4,18 @@
 
 use crate::app::SCRATCH_VAR;
 use crate::failure::{EngineFailure, ExarchFailure};
+use crate::policy::{Ceiling, peers};
 use crate::shell_eval;
 use crate::shell_eval::builtins;
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
-use ral_core::fact::Reason;
+use ral_core::fact::{InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
 use ral_core::process::Scope;
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
-use ral_core::shell::grant::read_grant;
 use ral_core::{Runtime, Shell};
 use std::convert::Infallible;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -92,7 +93,7 @@ pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 pub fn boot_engine(
     session: &FreshSession,
     shell: &mut Shell,
-) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
+) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
     let Some(scratch) = session.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::RootMissingScratch,
@@ -102,14 +103,12 @@ pub fn boot_engine(
     shell.set_scratch(scratch)?;
     shell.set_written_before()?;
     let ceiling = if matches!(session.host_config, FOValue::Unit) {
-        None
+        Vec::new()
     } else {
-        let what = "the root's ceiling";
-        Some(
-            read_grant(&session.host_config, what)
-                .and_then(|grant| grant.resolve(what, &shell.grant_resolver()))
-                .map_err(|e| e.with_context("exarch engine"))?,
-        )
+        Ceiling::decode(&session.host_config)
+            .map_err(|why| Error::new(InvalidFailure::decoding("the root's ceiling".into(), why)))
+            .and_then(|ceiling| peers(&ceiling, &shell.grant_resolver()))
+            .map_err(|e| e.with_context("exarch engine"))?
     };
     crate::library::install_agent_library(&ral_core::shell::runtime::Mooring::adrift(), shell)
         .unwrap_or_else(|e| panic!("exarch: embedded agent library failed to load: {e:?}"));
@@ -128,17 +127,15 @@ pub fn boot_engine(
 pub(crate) fn boot_at_place(
     session: &FreshSession,
     shell: &mut Shell,
-) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
+) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
     let mut stack = ral_core::authority::policy::GrantStack::default();
-    if let Some(ceiling) = boot_engine(session, shell)? {
-        stack.push(ceiling);
-    }
+    stack.push_peers(boot_engine(session, shell)?);
     shell.push_session_stack(crate::policy::secure_host_stack(
         stack,
         &[],
         &shell.grant_resolver(),
     )?);
-    Ok(None)
+    Ok(Vec::new())
 }
 
 /// Suppress ANSI colour at the source.  A tool call's stdout is a pipe, never a
@@ -192,11 +189,10 @@ mod testkit {
         );
         ral_core::shell::boot::seed_host_env(&mut shell);
         shell.overlay_env(&session.env);
-        if let Some(layer) =
-            boot_engine(&session, &mut shell).expect("test_session names the scratch")
-        {
-            shell.push_session_capabilities(layer);
-        }
+        let mut ceiling = ral_core::authority::policy::GrantStack::default();
+        ceiling
+            .push_peers(boot_engine(&session, &mut shell).expect("test_session names the scratch"));
+        shell.push_session_stack(ceiling);
         shell
     }
 
@@ -277,6 +273,10 @@ mod tests {
         assert!(!resolved.as_str().contains("elsewhere"), "{resolved:?}");
     }
 
+    fn sole(grant: Grant) -> crate::policy::Ceiling {
+        vec![(("the test's ceiling".into(), grant), vec![])]
+    }
+
     /// A shell at `cwd`, as an engine roots one, and a session there naming the
     /// scratch and carrying `ceiling`.
     fn rooted(cwd: &std::path::Path, ceiling: Grant) -> (Shell, FreshSession) {
@@ -292,7 +292,7 @@ mod tests {
         let scratch = ral_core::path::utf8(cwd).expect("a test path is Unicode");
         let session = FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, scratch)]).unwrap(),
-            host_config: ceiling.encode(),
+            host_config: sole(ceiling).encode(),
             ..FreshSession::new(at)
         };
         (shell, session)
@@ -316,7 +316,7 @@ mod tests {
             ..Grant::default()
         };
         let (mut shell, session) = rooted(&cwd, here);
-        if let Some(layer) = boot_engine(&session, &mut shell).expect("the ceiling resolves") {
+        for layer in boot_engine(&session, &mut shell).expect("the ceiling resolves") {
             shell.push_session_capabilities(layer);
         }
         let reads = |path: &std::path::Path| {
@@ -380,7 +380,7 @@ mod tests {
         fn boot_checked(
             session: &FreshSession,
             shell: &mut Shell,
-        ) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
+        ) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
             let ral_core::path::EnginePath::Host(cwd) = &session.cwd else {
                 panic!("the fixture attaches on the host");
             };
@@ -389,7 +389,10 @@ mod tests {
             // home read prefix and the scratch write prefix, so this observes
             // the resolved exec allowance without launching a command. The
             // outward grant value deliberately preserves a `name` spelling.
-            let layer = ceiling.clone().expect("the fixture carries a ceiling");
+            let layer = ceiling
+                .first()
+                .expect("the fixture carries a ceiling")
+                .clone();
             shell.with_layer(layer, |shell| {
                 let program = cwd.join("../root-bin/root-ceiling-tool");
                 assert!(
@@ -438,7 +441,7 @@ mod tests {
                 ("PATH", tree.at("/root-bin")),
             ])
             .unwrap(),
-            host_config: ceiling.encode(),
+            host_config: sole(ceiling).encode(),
             ..FreshSession::new(at)
         };
         let transport = IdentityTransport::boot(
@@ -494,6 +497,22 @@ mod tests {
             "{why:?}"
         );
         assert_eq!(why.hints(), []);
+    }
+
+    #[test]
+    fn a_ceiling_crossed_to_an_engine_resolves_to_the_same_peers() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let ceiling = crate::policy::ceiling(crate::policy::Profile::ReadOnly, &[], None)
+            .expect("the profiles load");
+        let (mut shell, session) = rooted(dir.path(), Grant::default());
+        let session = FreshSession {
+            host_config: ceiling.clone().encode(),
+            ..session
+        };
+        let crossed = boot_engine(&session, &mut shell).expect("the ceiling resolves");
+        let resolver = shell.grant_resolver().with_cwd_rewritable().unwrap();
+        assert_eq!(crossed, crate::policy::peers(&ceiling, &resolver).unwrap());
+        assert_eq!(crossed.len(), 2);
     }
 
     #[test]

@@ -134,6 +134,8 @@ pub struct SessionInfo<'a> {
     pub folder: &'a Path,
     /// The place where the agent's shell runs, if not here.
     pub at: Option<&'a str>,
+    /// The line that says that the project's config file has another text than was approved.
+    pub differs: Option<String>,
 }
 
 /// Dispatch a re-executed role or serve `product` under [`SERVE`].

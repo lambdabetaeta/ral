@@ -14,7 +14,7 @@ pub(crate) struct Grants<'a> {
     pub returns: bool,
     pub spawns: bool,
     pub roles: &'a Roles,
-    /// The MCP servers that a token is saved for, whatever the grant says of them.
+    /// The MCP servers that the config files and `--extend` name.
     pub mcp: &'a BTreeSet<Address>,
 }
 
@@ -70,7 +70,8 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
 
 fn servers(mcp: &BTreeSet<Address>) -> String {
     let listed: Vec<_> = mcp.iter().map(|address| format!("\n- {address}")).collect();
-    let about = "A token is saved for these, which `mcp-list` and `mcp-call` take by address:\n";
+    let about = "You may call these MCP servers, which `mcp-list` and `mcp-call` take by address; \
+                 a saved token goes with each call:\n";
     format!("{about}{}", listed.concat())
 }
 

@@ -1,40 +1,35 @@
-//! The unusual-provider config (`$XDG_CONFIG_HOME/exarch/config.ral`), plus one
-//! environment knob the binary reads at boot.
+//! The words of a config file, how the statements of several hold together, and
+//! one environment knob the binary reads at boot.
 //!
-//! Built-in services need no declaration; a self-hosted or non-built-in
-//! endpoint is the one thing exarch cannot know, so it is declared here: where
-//! it lives and how it speaks. Never the key itself,
-//! which comes from the environment or the vault
-//! ([`crate::provider::credential`]). The file is source, not data: it runs
-//! through the same
-//! [`ral_core::shell::load::evaluate_closed`] core as any other closed unit,
-//! and its terminal map decodes into [`Service`]s.
-//!
-//! A redirected `endpoint` aims the agent's own traffic at an arbitrary server, so
-//! the file is an exfiltration channel to whoever can write it. Hence two defences:
-//! it lives at the XDG config home, never the working tree the sandboxed agent can
-//! write, and it evaluates under the default [`Layer`] — with `exec` denied
-//! there is no route to the network, so the in-process guard suffices.
+//! A file is source, not data: it runs as a closed unit under the default
+//! [`Layer`], with what it prints thrown away, since an agent may have written
+//! it. A key is never in it: one comes from the environment or the vault
+//! ([`crate::provider::credential`]).
 
+use crate::app::App;
 use crate::bus::IdleLimit;
 use crate::mcp::Address;
 use crate::place::Place;
-use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
+use crate::policy::CapabilityFile;
+use crate::provider::identity::adapter_for_protocol;
 use crate::provider::{Service, ServiceName, built_in};
+use ral_core::authority::grant::value::{Grant, Item, Server};
 use ral_core::authority::policy::Layer;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
-use ral_core::data::print::{PrintParams, pretty_print};
+use ral_core::fact::{DecodeCause, DecodeFailure, Projection};
 use ral_core::own::UserFile;
-use ral_core::path::RemotePath;
+use ral_core::path::{CwdPath, RemotePath, XdgKind, shown};
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
+use ral_core::syntax::{in_sentence, printable};
 use ral_core::{Value, View};
-use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
 
-pub(crate) const CONFIG_FILE: &str = "config.ral";
+pub(crate) mod change;
 
 /// Error-message prefix.
 pub(crate) const LABEL: &str = "exarch config";
@@ -55,233 +50,186 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
     }
 }
 
-/// What a config file declares.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Declared {
-    pub(crate) services: Vec<Service>,
-    pub(crate) places: Vec<(String, Place)>,
-    pub(crate) agent_idle: Option<IdleLimit>,
-    pub(crate) exarchate_idle: Option<IdleLimit>,
-    /// The MCP servers that a token was saved for, since a vault cannot be listed.
-    pub(crate) mcp: BTreeSet<Address>,
+/// What one config file says. Sets and maps, so that order and repeats never count.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
+pub struct Config {
+    pub grant: Grant,
+    pub settings: Settings,
 }
 
-const PLACES: &str = "places";
-const AGENT_IDLE: &str = "agent-idle";
-const EXARCHATE_IDLE: &str = "exarchate-idle";
-const MCP: &str = "mcp";
-/// The entries that are no services, so no service can have their names.
-const SETTINGS: [&str; 4] = [PLACES, AGENT_IDLE, EXARCHATE_IDLE, MCP];
-
-fn config_file() -> Result<UserFile, String> {
-    UserFile::xdg(
-        crate::app::EXARCH.name(),
-        ral_core::path::XdgKind::Config,
-        CONFIG_FILE,
-    )
-    .map_err(|e| format!("{LABEL}: {e}"))
+/// The statements beside the grant; those of several files hold together ([`Settings::join`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
+pub struct Settings {
+    pub providers: BTreeMap<String, Endpoint>,
+    pub places: BTreeMap<String, Place>,
+    pub agent_idle: Option<IdleLimit>,
+    pub exarchate_idle: Option<IdleLimit>,
 }
 
-/// The names of the places that can be reached from here.
-///
-/// # Errors
-/// [`load_declared`]'s.
-pub fn places() -> Result<Vec<String>, String> {
-    if cfg!(windows) {
-        return Ok(Vec::new());
+/// Where a declared service lives and how it speaks.
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
+pub struct Endpoint {
+    pub endpoint: String,
+    pub protocol: String,
+}
+
+/// A config file that holds, and what it says.
+#[derive(Clone)]
+pub struct Stated {
+    pub path: PathBuf,
+    pub says: Config,
+}
+
+impl Stated {
+    /// Its grant, unless it gives none.
+    pub(crate) fn granted(&self) -> Option<CapabilityFile> {
+        let grant = self.says.grant.clone();
+        (grant != Grant::default()).then(|| CapabilityFile {
+            path: self.path.clone(),
+            uses: vec![],
+            grant,
+        })
     }
-    let places = load_declared(&config_file()?, LABEL)?.places;
-    Ok(places.into_iter().map(|(name, _)| name).collect())
 }
 
-/// The place `name` of the user's own `config.ral`: it names a program to run, so no other
-/// file declares one.
-///
-/// # Errors
-/// [`load_declared`]'s, or a `name` that is not declared; on Windows, always.
-pub(crate) fn place(name: &str) -> Result<Place, String> {
-    if cfg!(windows) {
-        return Err(format!(
-            "--at {name} is unavailable: exarch reaches no place from Windows yet"
-        ));
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { endpoint, protocol } = self;
+        write!(f, "{}, by {}", in_sentence(endpoint), in_sentence(protocol))
     }
-    let file = config_file()?;
-    let places = load_declared(&file, LABEL)?.places;
-    let known: Vec<String> = places.iter().map(|(name, _)| format!("'{name}'")).collect();
-    (places.into_iter())
-        .find_map(|(known, place)| (known == name).then_some(place))
-        .ok_or_else(|| {
+}
+
+impl Settings {
+    /// What both say together.
+    ///
+    /// # Errors
+    /// A name of which they say two different things.
+    pub fn join(self, other: Self) -> Result<Self, String> {
+        // `Never` is the greatest, so the smaller limit is the minimum.
+        let smaller = |a: Option<IdleLimit>, b| a.into_iter().chain(b).min();
+        Ok(Self {
+            providers: union("provider", self.providers, other.providers)?,
+            places: union("place", self.places, other.places)?,
+            agent_idle: smaller(self.agent_idle, other.agent_idle),
+            exarchate_idle: smaller(self.exarchate_idle, other.exarchate_idle),
+        })
+    }
+
+    /// The place `name`, which only a config file declares: it names a program to run.
+    ///
+    /// # Errors
+    /// A `name` that is not declared, which names the files `read`; on Windows, always.
+    pub(crate) fn place(&self, name: &str, read: &[Stated]) -> Result<Place, String> {
+        if cfg!(windows) {
+            return Err(format!(
+                "--at {name} is unavailable: exarch reaches no place from Windows yet"
+            ));
+        }
+        self.places.get(name).cloned().ok_or_else(|| {
+            let known: Vec<_> = (self.places.keys())
+                .map(|known| format!("'{}'", printable(known)))
+                .collect();
             let known = if known.is_empty() {
-                "it declares none".to_owned()
+                "none is declared".to_owned()
             } else {
-                format!("it declares {}", known.join(", "))
+                format!("there are {}", known.join(", "))
+            };
+            let read: Vec<_> = read.iter().map(|file| shown(&file.path)).collect();
+            let read = if read.is_empty() {
+                "there is none".to_owned()
+            } else {
+                read.join(", ")
             };
             format!(
-                "--at '{name}': {} has no such place; {known}. {PLACE_ENTRY}",
-                ral_core::path::shown(file.path())
+                "--at '{name}': no config file has such a place ({read}); {known}. {PLACE_ENTRY}"
             )
         })
+    }
 }
+
+fn union<T: PartialEq + fmt::Display>(
+    kind: &str,
+    mut all: BTreeMap<String, T>,
+    more: BTreeMap<String, T>,
+) -> Result<BTreeMap<String, T>, String> {
+    for (name, said) in more {
+        if let Some(held) = all.get(&name).filter(|held| **held != said) {
+            let name = printable(&name);
+            return Err(format!("the {kind} '{name}' is both {held} and {said}"));
+        }
+        all.insert(name, said);
+    }
+    Ok(all)
+}
+
+/// The settings of all `files`, each with where it stands.
+///
+/// # Errors
+/// Two of them contradict each other.
+pub(crate) fn joined(files: &[(String, &Settings)]) -> Result<Settings, String> {
+    let all = (files.iter()).try_fold(Settings::default(), |all, (_, says)| {
+        all.join((*says).clone())
+    });
+    all.map_err(|what| {
+        let files: Vec<_> = files.iter().map(|(at, _)| at.as_str()).collect();
+        format!(
+            "{what}, as one says and another: {}. Change one.",
+            files.join(", ")
+        )
+    })
+}
+
+const PROVIDER_ENTRY: &str = "\
+A provider looks like `providers: [work: [endpoint: 'https://...', protocol: 'responses']]`. Leave \
+its key out: that is read from NAME_API_KEY, else from the saved keys.";
 
 const PLACE_ENTRY: &str = "\
 A place looks like `places: [jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work']]`: \
 `run` starts exarch there, and `cwd` is where the agent begins. With `replica: true`, a window on an \
 exarchate there keeps its log on this machine, all that its agents read, which goes into backups.";
 
-/// The declarations in `file`, an absent file being none.
-///
-/// `label` opens every complaint, so the file says what it is ("exarch
-/// config", "provider settings") before it says what is wrong.
-///
-/// # Errors
-/// A present file that is unreadable, whose path is not UTF-8, that raises,
-/// or that fails to decode is a hard error: a mistyped endpoint is a
-/// misdirected agent, not a recoverable default.
-pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Declared, String> {
-    let Some(source) = read_optional_file(file, label)? else {
-        return Ok(Declared::default());
-    };
-    let origin =
-        SourceOrigin::File(SourceFile::new(file.path()).map_err(|e| format!("{label} {e}"))?);
-    read_declared(&source, &origin, label)
+const WORDS: &str = "allow, deny, providers, places, agent-idle and exarchate-idle";
+
+/// The folder that the program runs in.
+pub(crate) fn here(label: &str) -> Result<CwdPath, String> {
+    ral_core::host::cwd()
+        .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))
 }
 
-/// What `source` declares. A key may be written anywhere in it by
+/// The global file of `app`, `None` where there is none.
+///
+/// # Errors
+/// A present file that cannot be read, raises, or does not say what a config says: a mistyped
+/// endpoint is a misdirected agent, not a recoverable default.
+pub(crate) fn global(app: App, label: &str) -> Result<Option<Stated>, String> {
+    let file = UserFile::xdg(app.name(), XdgKind::Config, app.config_file)
+        .map_err(|e| format!("{label}: {e}"))?;
+    let Some(source) = read_optional_file(&file, label)? else {
+        return Ok(None);
+    };
+    let path = file.path().to_owned();
+    let origin = SourceOrigin::File(SourceFile::new(&path).map_err(|e| format!("{label} {e}"))?);
+    let says = read(&source, &origin, label, &here(label)?)?;
+    Ok(Some(Stated { path, says }))
+}
+
+/// What `source`, run in `cwd`, says. A key may be written anywhere in it by
 /// mistake, so a refusal quotes entry and field names, and no other text of it.
-fn read_declared(source: &str, origin: &SourceOrigin, label: &str) -> Result<Declared, String> {
-    let value = evaluate_trusted(source, origin, label, |why| {
+pub(crate) fn read(
+    source: &str,
+    origin: &SourceOrigin,
+    label: &str,
+    cwd: &CwdPath,
+) -> Result<Config, String> {
+    let value = evaluate_trusted(source, origin, label, cwd, |why| {
         format!("{}\n{UNQUOTED}", why.unquoted())
     })?;
-    decode(&value, &origin.to_string(), label)
+    decode(&value, &format!("{label} {origin}"))
 }
 
 const UNQUOTED: &str = "\
 The line itself is not shown, in case it holds a key. \
-A key is read from NAME_API_KEY, else from the saved keys, and never from this file. \
-An entry looks like `name: [endpoint: 'https://...', protocol: 'completions']`.";
-
-/// Write `declared` back to `file` as the very source [`load_declared`]
-/// reads — a file a program wrote and a person can still edit.
-///
-/// This file carries no secret and needs no special permissions.  It is
-/// replaced whole,
-/// through any link a dotfiles manager keeps it by.
-///
-/// # Errors
-/// Returns a plain sentence if a name or endpoint could not be written as a
-/// quoted string without lying about its contents, or if the file could not
-/// be replaced.
-pub(crate) fn save_declared(
-    file: &UserFile,
-    declared: Declared,
-    label: &str,
-) -> Result<(), String> {
-    file.replace(&declarations_source(declared, label)?)
-        .map_err(|error| error.to_string())
-}
-
-/// `declared` as the source [`load_declared`] reads back.
-fn declarations_source(declared: Declared, label: &str) -> Result<String, String> {
-    let Declared {
-        services,
-        places,
-        agent_idle,
-        exarchate_idle,
-        mcp,
-    } = declared;
-    if let Some(service) = (services.iter()).find(|one| SETTINGS.contains(&one.name.as_str())) {
-        return Err(format!(
-            "A service cannot be called {}: {label} has a setting by that name. \
-             Is there another name for it?",
-            service.name
-        ));
-    }
-    let mut declarations: String = services
-        .iter()
-        .map(|service| -> Result<String, String> {
-            let name = quoted(service.name.as_str(), "name", label)?;
-            let endpoint = quoted(&service.endpoint, "address", label)?;
-            let protocol = service
-                .model_protocol
-                .declaration_protocol()
-                .ok_or_else(|| {
-                    format!(
-                        "{label}: '{}' speaks a protocol this file has no name for; \
-                     it can only hold one of {}.",
-                        service.name,
-                        protocols().join(", ")
-                    )
-                })?;
-            Ok(format!(
-                "  {name}: [endpoint: {endpoint}, protocol: '{protocol}'],\n"
-            ))
-        })
-        .collect::<Result<_, _>>()?;
-    if !places.is_empty() {
-        let places = places
-            .into_iter()
-            .map(|(name, place)| (name, place.encode()));
-        let whole = PrintParams {
-            max_width: 100,
-            max_string: 0,
-            max_depth: usize::MAX,
-            min_quote_hashes: 1,
-            quote_bytes: true,
-            max_bytes: usize::MAX,
-        };
-        let places = pretty_print(
-            &FOValue::Map {
-                entries: places.collect(),
-            },
-            &whole,
-        );
-        let _ = writeln!(declarations, "  {PLACES}: {places},");
-    }
-    for (name, idle) in [(AGENT_IDLE, agent_idle), (EXARCHATE_IDLE, exarchate_idle)] {
-        if let Some(idle) = idle {
-            let _ = writeln!(declarations, "  {name}: '{idle}',");
-        }
-    }
-    if !mcp.is_empty() {
-        let addresses = (mcp.iter()).map(|at| ral_core::syntax::quoted(&at.to_string(), 0));
-        let addresses: Vec<_> = addresses.collect();
-        let _ = writeln!(declarations, "  {MCP}: [{}],", addresses.join(", "));
-    }
-    if declarations.is_empty() {
-        // `[]` would be a list.
-        declarations.push(':');
-    }
-    Ok(format!("{PREAMBLE}return [\n{declarations}]\n"))
-}
-
-const PREAMBLE: &str = "\
-# Written by the accounts screen, and safe to edit by hand.
-# Each entry is one service to talk to: where it lives, and how it speaks.
-# Never a key: one is read from NAME_API_KEY, else the saved keys.
-# `places` holds the places that `exarch --at NAME` reaches.
-# `mcp` lists the MCP servers that `exarch login ADDRESS` saved a token for.
-";
-
-/// `text` as a single-quoted ral string — refused outright if it holds a
-/// quote, a backslash, or a control character.  Escaping them would be easy
-/// and wrong: these are names and addresses a person typed into a window, and
-/// a service whose name contains a quote is a typo to ask about, not a string
-/// to encode.
-fn quoted(text: &str, field: &str, label: &str) -> Result<String, String> {
-    if text.is_empty() {
-        return Err(format!("{label}: the {field} is empty; what should it be?"));
-    }
-    if text
-        .bytes()
-        .any(|b| b == b'\'' || b == b'\\' || b < 0x20 || b == 0x7f)
-    {
-        return Err(format!(
-            "{label}: the {field} '{text}' contains a quote, a backslash, or a control \
-             character: is that really part of it?"
-        ));
-    }
-    Ok(format!("'{text}'"))
-}
+A key is read from NAME_API_KEY, else from the saved keys, and never from this file.";
 
 /// Read a trusted `.ral` config or policy file, `Ok(None)` when it is absent. A
 /// present-but-unreadable file is an error, never silently treated as absent.
@@ -290,7 +238,7 @@ pub(crate) fn read_optional_file(file: &UserFile, label: &str) -> Result<Option<
     file.read().map_err(|e| format!("{label}: {e}"))
 }
 
-/// What a trusted `source` returns, evaluated under a the default [`Layer`] layer
+/// What a trusted `source` returns, evaluated in `cwd` under the default [`Layer`]
 /// in a throwaway shell: a value to compute, with no effect to reach and no
 /// binding to leak. `words` says what went wrong. Shared with
 /// [`crate::net_policy::load`].
@@ -298,13 +246,18 @@ pub(crate) fn evaluate_trusted(
     source: &str,
     origin: &SourceOrigin,
     label: &str,
+    cwd: &CwdPath,
     words: impl FnOnce(&LoadError) -> String,
 ) -> Result<Value, String> {
-    let cwd = ral_core::host::cwd()
-        .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))?;
     let mut shell = ral_core::Builtins::default()
-        .shell(ral_core::io::terminal::TerminalState::default(), cwd)
+        .shell(
+            ral_core::io::terminal::TerminalState::default(),
+            cwd.clone(),
+        )
         .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
+    // An agent may have written the text: nothing of it reaches the terminal.
+    ral_core::shell::load::discard_output(&mut shell)
+        .map_err(|e| format!("{label} cannot load: {e}"))?;
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     shell
@@ -341,130 +294,153 @@ pub(crate) fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, St
     T::decode(&data).map_err(|why| format!("{where_}: {why}"))
 }
 
-/// Decode the config's terminal map: `name → declaration` for each [`Service`], and the places.
-fn decode(value: &Value, display: &str, label: &str) -> Result<Declared, String> {
-    let View::Map(map) = value.view() else {
-        return Err(format!(
-            "{label} {display}: expected a map of provider declarations \
-             (`[name: [endpoint: ..., protocol: ...]]`), got {}",
-            value.type_name()
-        ));
-    };
-    let services = (map.iter())
-        .filter(|(name, _)| !SETTINGS.contains(&&**name))
-        .map(|(name, declaration)| decode_one(name, declaration, display, label))
-        .collect::<Result<_, _>>()?;
-    let places = match map.get(PLACES) {
-        Some(places) => decode_places(places, &format!("{label} {display}"))?,
-        None => Vec::new(),
-    };
-    let idle = |name: &str| {
-        let Some(value) = map.get(name) else {
-            return Ok(None);
-        };
-        let idle = match value.view() {
-            View::String(text) => text.parse().ok(),
-            _ => None,
-        };
-        // Its value is not shown: it may be a key.
-        idle.map(Some).ok_or_else(|| {
-            format!("{label} {display}: '{name}' must be a string such as '5m', '7d' or 'never'")
+/// `why` without any value of the file: where it stands, and which name is wrong.
+fn unquoted(why: &DecodeFailure) -> String {
+    let at: Vec<_> = (why.path.iter())
+        .map(|step| match step {
+            Projection::Field(name) | Projection::Payload(name) => printable(name),
+            Projection::Index(index) => format!("element {index}"),
         })
+        .collect();
+    let what = match &*why.cause {
+        DecodeCause::MissingField(name) => format!("'{name}' is missing"),
+        DecodeCause::UnknownField { field, offered } => format!(
+            "unknown field '{}'; there are {}",
+            printable(field),
+            offered.join(", ")
+        ),
+        DecodeCause::Shape { expected, .. } => format!("expected {expected}"),
+        DecodeCause::UnknownTag { offered, .. } => {
+            format!("unknown tag; there are {}", offered.join(", "))
+        }
+        _ => "what stands there cannot be read".into(),
     };
-    Ok(Declared {
-        services,
-        places,
-        agent_idle: idle(AGENT_IDLE)?,
-        exarchate_idle: idle(EXARCHATE_IDLE)?,
-        mcp: match map.get(MCP) {
-            // Nor is what is written here shown.
-            Some(servers) => decode_data(servers, "").map_err(|_| {
-                format!(
-                    "{label} {display}: '{MCP}' must be a list of servers' addresses, each as \
-                     `exarch login ADDRESS` takes it, such as ['https://mcp.example.com/mcp']"
-                )
-            })?,
-            None => BTreeSet::new(),
-        },
-    })
+    if at.is_empty() {
+        what
+    } else {
+        format!("{}: {what}", at.join("."))
+    }
 }
 
-fn decode_places(value: &Value, where_: &str) -> Result<Vec<(String, Place)>, String> {
-    let View::Map(map) = value.view() else {
+/// A grant's side with each list in one order and each entry once; an empty one says nothing.
+fn settled(side: FOValue) -> FOValue {
+    let FOValue::Map { entries } = side else {
+        return side;
+    };
+    let one = |(subject, list)| {
+        let FOValue::List { items } = list else {
+            return Some((subject, list));
+        };
+        let mut items = items.into_inner();
+        items.sort_by_cached_key(|item| format!("{item:?}"));
+        items.dedup();
+        let items = (!items.is_empty()).then(|| items.into())?;
+        Some((subject, FOValue::List { items }))
+    };
+    let entries = entries.into_iter().filter_map(one).collect();
+    FOValue::Map { entries }
+}
+
+/// What the file's terminal map says.
+fn decode(value: &Value, at: &str) -> Result<Config, String> {
+    let FOValue::Map { entries } = decode_data(value, at)? else {
         return Err(format!(
-            "{where_}: '{PLACES}' must be a map of places, got {}. {PLACE_ENTRY}",
+            "{at}: expected a map with the words {WORDS}, got {}",
             value.type_name()
         ));
     };
-    map.iter()
-        .map(|(name, declaration)| {
-            let where_ = format!("{where_}: place '{name}'");
-            let place: Place =
-                decode_data(declaration, &where_).map_err(|why| format!("{why}. {PLACE_ENTRY}"))?;
-            if name.contains(char::is_control) {
-                return Err(format!("{where_}: a name holds no control character"));
-            }
-            if place.run.is_empty() {
-                return Err(format!("{where_}: 'run' names no program. {PLACE_ENTRY}"));
-            }
-            if !RemotePath::new(place.cwd.clone()).is_absolute() {
+    let mut settings = Settings::default();
+    let mut grant = Vec::new();
+    for (word, said) in entries {
+        let idle = || {
+            // Its value is not shown: it may be a key.
+            IdleLimit::decode(&said).map(Some).map_err(|_| {
+                format!("{at}: '{word}' must be a string such as '5m', '7d' or 'never'")
+            })
+        };
+        match word.as_str() {
+            "allow" | "deny" => grant.push((word, settled(said))),
+            "agent-idle" => settings.agent_idle = idle()?,
+            "exarchate-idle" => settings.exarchate_idle = idle()?,
+            "providers" => settings.providers = named(said, at, "provider", provider)?,
+            "places" => settings.places = named(said, at, "place", place)?,
+            _ => {
                 return Err(format!(
-                    "{where_}: 'cwd' must be an absolute path there, got '{}'",
-                    place.cwd
+                    "{at}: unknown word '{}'; the words are {WORDS}. A provider goes under \
+                     `providers`, and an MCP server under `allow: [net: [`mcp ADDRESS]]`.",
+                    printable(&word)
                 ));
             }
-            Ok((name.to_string(), place))
-        })
-        .collect()
+        }
+    }
+    let grant = Grant::decode(&FOValue::Map {
+        entries: grant.into(),
+    })
+    .map_err(|why| format!("{at}: {}", unquoted(&why)))?;
+    let mut servers = grant.allow.net.iter().flatten();
+    if servers.any(
+        |item| matches!(item, Item::One(Server::Mcp(server)) if server.parse::<Address>().is_err()),
+    ) {
+        return Err(format!(
+            "{at}: allow.net names an MCP server by what is no address; write it as \
+             `exarch login ADDRESS` takes it, such as `mcp 'https://mcp.example.com/mcp'"
+        ));
+    }
+    Ok(Config { grant, settings })
 }
 
-fn decode_one(
-    name: &str,
-    declaration: &Value,
-    display: &str,
-    label: &str,
-) -> Result<Service, String> {
-    let where_ = format!("{label} {display}: provider '{name}'");
-    // Refused by type alone: what was written may be a key.
-    let View::Map(fields) = declaration.view() else {
-        return Err(format!(
-            "{where_}: expected a map [endpoint: ..., protocol: ...], got {}",
-            declaration.type_name()
-        ));
+/// The entries of a map by name, each read by `entry`.
+fn named<T>(
+    said: FOValue,
+    at: &str,
+    kind: &str,
+    entry: fn(&str, &FOValue) -> Result<T, String>,
+) -> Result<BTreeMap<String, T>, String> {
+    let FOValue::Map { entries } = said else {
+        return Err(format!("{at}: '{kind}s' must be a map of {kind}s by name"));
     };
-    let name = ServiceName::declared(name).map_err(|e| format!("{label} {display}: {e}"))?;
-    if built_in(&name).is_some() {
-        return Err(format!(
-            "{where_}: '{name}' is already a built-in service; a declared \
-             provider cannot reuse its name."
-        ));
-    }
-    // Fields are named, never their values: one may be a key.
-    if let Some((unknown, _)) =
-        (fields.iter()).find(|(field, _)| !["endpoint", "protocol"].contains(&&**field))
-    {
-        return Err(format!(
-            "{where_}: unknown field '{unknown}': leave it out. A provider has 'endpoint' and \
-             'protocol'; its key, if it needs one, is read from {}, else from the saved keys",
-            key_var(&name)
-        ));
-    }
-    let text = |field: &str| match fields.get(field).map(|value| (value.view(), value)) {
-        Some((View::String(text), _)) => Ok(text.to_string()),
-        Some((_, other)) => Err(format!(
-            "{where_}: '{field}' must be a string, got {}",
-            other.type_name()
-        )),
-        None => Err(format!("{where_}: missing required field '{field}'")),
+    let one = |(name, said): (String, _)| match entry(&name, &said) {
+        Ok(one) => Ok((name, one)),
+        Err(why) => Err(format!("{at}: {kind} '{}': {why}", printable(&name))),
     };
-    let endpoint = text("endpoint")?;
-    let adapter = adapter_for_protocol(&text("protocol")?, &where_)?;
-    Service::declared(name, &endpoint, adapter).ok_or_else(|| {
-        format!(
-            "{where_}: 'endpoint' must be an address that begins with http:// or https://. \
-             What was written is not shown, in case it is a key"
-        )
-    })
+    entries.into_iter().map(one).collect()
+}
+
+fn place(_: &str, said: &FOValue) -> Result<Place, String> {
+    let place = Place::decode(said).map_err(|why| unquoted(&why));
+    let fault = match &place {
+        Err(why) => why,
+        Ok(place) if place.run.is_empty() => "'run' names no program",
+        Ok(place) if !RemotePath::new(place.cwd.clone()).is_absolute() => {
+            "'cwd' must be an absolute path there"
+        }
+        Ok(_) => return place,
+    };
+    Err(format!("{fault}. {PLACE_ENTRY}"))
+}
+
+/// Its address is kept as [`Service::declared`] spells it, so that the same is the same.
+fn provider(name: &str, said: &FOValue) -> Result<Endpoint, String> {
+    let said =
+        Endpoint::decode(said).map_err(|why| format!("{}. {PROVIDER_ENTRY}", unquoted(&why)))?;
+    let endpoint = said.service(name)?.endpoint;
+    Ok(Endpoint { endpoint, ..said })
+}
+
+impl Endpoint {
+    /// The service `name` that this declares.
+    pub(crate) fn service(&self, name: &str) -> Result<Service, String> {
+        let name = ServiceName::declared(name).map_err(|why| printable(&why))?;
+        if built_in(&name).is_some() {
+            return Err("this is a built-in service, whose name no other can have".into());
+        }
+        let adapter = adapter_for_protocol(&self.protocol, "'protocol'")?;
+        Service::declared(name, &self.endpoint, adapter).ok_or_else(|| {
+            "'endpoint' must be an address that begins with http:// or https:// and holds no user \
+             name. What was written is not shown, in case it is a key"
+                .into()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -473,126 +449,112 @@ mod tests {
     use super::*;
     use genai::adapter::AdapterKind;
 
-    /// Evaluate and decode a config source the way [`load_declared`] does.
-    fn parse(source: &str) -> Result<Vec<Service>, String> {
-        read(source).map(|declared| declared.services)
+    fn read(source: &str) -> Result<Config, String> {
+        let origin = SourceOrigin::named("<test:config>");
+        super::read(source, &origin, LABEL, &here(LABEL)?)
     }
 
-    fn read(source: &str) -> Result<Declared, String> {
-        read_declared(source, &SourceOrigin::named("<test:config>"), LABEL)
+    fn drawn(rng: &mut fastrand::Rng) -> Settings {
+        let endpoint = |rng: &mut fastrand::Rng| Endpoint {
+            endpoint: format!("https://{}/", rng.u8(0..2)),
+            protocol: "responses".into(),
+        };
+        let idle = |rng: &mut fastrand::Rng| {
+            let secs = std::time::Duration::from_secs(rng.u64(1..4));
+            rng.choice([None, Some(IdleLimit::Never), Some(IdleLimit::After(secs))])
+                .unwrap()
+        };
+        let providers = (0..rng.usize(0..3))
+            .map(|_| (format!("p{}", rng.u8(0..3)), endpoint(rng)))
+            .collect();
+        Settings {
+            providers,
+            places: BTreeMap::new(),
+            agent_idle: idle(rng),
+            exarchate_idle: idle(rng),
+        }
     }
 
-    /// What a window writes, the decoder reads back — the same three fields,
-    /// the same protocol, and the places untouched.
     #[test]
-    fn declarations_round_trip_through_the_source() {
-        let services = vec![
-            Service::declared(
-                ServiceName::declared("house-llm").unwrap(),
-                "https://llm.house.example/v1/",
-                AdapterKind::OpenAIResp,
-            )
-            .unwrap(),
-            Service::declared(
-                ServiceName::declared("ollama").unwrap(),
-                "http://localhost:11434/v1/",
-                AdapterKind::OpenAI,
-            )
-            .unwrap(),
-        ];
-        let jail = Place {
-            run: ["podman", "exec", "-i", "it's a \\ jail", "007"]
-                .map(String::from)
-                .into(),
-            cwd: "/work".into(),
-            replica: Some(true),
+    fn settings_join_as_a_set_of_statements_that_all_hold() {
+        let mut rng = fastrand::Rng::with_seed(2);
+        let join = |a: &Settings, b: &Settings| a.clone().join(b.clone()).ok();
+        for _ in 0..500 {
+            let [a, b, c] = [(); 3].map(|()| drawn(&mut rng));
+            assert_eq!(join(&a, &b), join(&b, &a));
+            let left = join(&a, &b).and_then(|ab| join(&ab, &c));
+            let right = join(&b, &c).and_then(|bc| join(&a, &bc));
+            assert_eq!(left, right);
+            assert_eq!(join(&a, &a), Some(a.clone()));
+            assert_eq!(join(&a, &Settings::default()), Some(a));
+        }
+    }
+
+    #[test]
+    fn a_contradiction_names_each_file_and_what_it_says() {
+        let at = |end: &str| {
+            let source =
+                format!("return [providers: [w: [endpoint: '{end}', protocol: 'responses']]]");
+            read(&source).unwrap().settings
         };
-        let written = || Declared {
-            services: services.clone(),
-            places: vec![("a jail".to_owned(), jail.clone())],
-            mcp: ["https://mcp.example.com/o'brien", "http://localhost:8931/"]
-                .map(|address| address.parse().unwrap())
-                .into(),
-            ..Declared::default()
-        };
-        let source = declarations_source(written(), LABEL).expect("write");
-        assert_eq!(read(&source), Ok(written()));
-        let none = declarations_source(Declared::default(), LABEL).unwrap();
-        assert_eq!(read(&none), Ok(Declared::default()));
+        let (a, b) = (at("https://a/"), at("https://b/"));
+        let why = joined(&[("F".into(), &a), ("G".into(), &b)]).unwrap_err();
+        for part in ["'w'", "https://a/", "https://b/", "F, G", "Change one"] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_misspelt_word_is_told_by_name() {
+        let error = read("return [alow: [env: [A]]]").unwrap_err();
+        assert!(error.contains("'alow'") && error.contains(WORDS), "{error}");
     }
 
     #[test]
     fn a_place_that_cannot_be_reached_is_refused_with_an_example() {
         for (places, refusal) in [
-            ("jail", "must be a map of places, got String"),
+            ("jail", "must be a map of places"),
             ("[jail: podman]", "place 'jail'"),
             ("[jail: [run: [podman]]]", "cwd"),
             ("[jail: [run: [], cwd: '/work']]", "names no program"),
             (
-                "[jail: [run: [podman], cwd: work]]",
+                "[jail: [run: [podman], cwd: sk-secret]]",
                 "must be an absolute path there",
             ),
             (
-                "[jail: [run: [podman], cwd: '/w', replica: 'yes']]",
+                "[jail: [run: [podman], cwd: '/w', replica: 'sk-secret']]",
                 "replica",
             ),
         ] {
             let error = read(&format!("return [places: {places}]")).unwrap_err();
             assert!(error.contains(refusal), "{places}: {error}");
+            assert!(!error.contains("sk-secret"), "{error}");
         }
     }
 
     #[test]
-    fn what_is_no_address_is_refused_unrepeated() {
-        for servers in [
-            "'sk-secret'",
-            "['sk-secret']",
-            "['https://sk-secret@mcp.example.com/mcp']",
-            "[`sk-secret]",
+    fn what_is_no_grant_or_address_is_refused_unrepeated() {
+        for allow in [
+            "[net: [`mcp 'sk-secret']]",
+            "[net: [`mcp 'https://sk-secret@mcp.example.com/mcp']]",
+            "[net: 'sk-secret']",
+            "[read: ['sk-secret']]",
+            "[read: [`sk-secret]]",
         ] {
-            let error = read(&format!("return [mcp: {servers}]")).unwrap_err();
-            assert!(error.contains("'mcp'"), "{error}");
-            assert!(!error.to_lowercase().contains("sk-secret"), "{error}");
-        }
-    }
-
-    #[test]
-    fn a_service_the_file_cannot_spell_is_refused() {
-        let service = |name: &str| {
-            let name = ServiceName::declared(name).unwrap();
-            let endpoint = "https://x.example/v1/";
-            Service::declared(name, endpoint, AdapterKind::OpenAI).unwrap()
-        };
-        let unnamed = Service {
-            model_protocol: crate::provider::ModelProtocol::OpenAI,
-            ..service("house-llm")
-        };
-        for (service, refusal) in [
-            (service("places"), "cannot be called places"),
-            (unnamed, "protocol this file has no name for"),
-            (service("it's-llm"), "is that really part of it?"),
-        ] {
-            let error = declarations_source(
-                Declared {
-                    services: vec![service],
-                    ..Declared::default()
-                },
-                LABEL,
-            )
-            .unwrap_err();
-            assert!(error.contains(refusal), "{error}");
+            let error = read(&format!("return [allow: {allow}]")).unwrap_err();
+            assert!(!error.contains("sk-secret"), "{allow}: {error}");
         }
     }
 
     #[test]
     fn a_declaration_names_its_address_and_protocol() {
-        let services = parse(
+        let services = read(
             "let c = 'https://c.example/v1'
-             return [
+             return [providers: [
                a: [endpoint: 'https://a.example/', protocol: 'anthropic'],
                b: [endpoint: 'https://b.example/v1/', protocol: 'completions'],
                c: [endpoint: $c, protocol: 'responses'],
-             ]",
+             ]]",
         );
         let expected = [
             ("a", "https://a.example/", AdapterKind::Anthropic),
@@ -603,7 +565,10 @@ mod tests {
             let name = ServiceName::declared(name).unwrap();
             Service::declared(name, endpoint, adapter).unwrap()
         });
-        assert_eq!(services.unwrap(), expected);
+        let declared: Vec<_> = (services.unwrap().settings.providers.iter())
+            .map(|(name, one)| one.service(name).unwrap())
+            .collect();
+        assert_eq!(declared, expected);
     }
 
     /// What stands where a key would may be the key itself, so it is never
@@ -619,22 +584,23 @@ mod tests {
                 "x: [endpoint: 'https://x/', protocol: 'completions', model: 'm']",
                 "provider 'x': unknown field 'model'",
             ),
-            (
-                "x: [protocol: 'completions']",
-                "missing required field 'endpoint'",
-            ),
-            ("x: 'sk-secret'", "provider 'x': expected a map"),
+            ("x: [protocol: 'completions']", "'endpoint' is missing"),
+            ("x: 'sk-secret'", "provider 'x': "),
             (
                 "x: [endpoint: {|_| echo}, protocol: 'completions']",
-                "provider 'x': 'endpoint' must be a string, got",
+                "holds a block",
             ),
             (
                 "x: [endpoint: `sk-secret, protocol: 'completions']",
-                "provider 'x': 'endpoint' must be a string, got",
+                "provider 'x': endpoint: expected",
             ),
             (
                 "x: [endpoint: 'sk-secret', protocol: 'completions']",
                 "provider 'x': 'endpoint' must be an address",
+            ),
+            (
+                "x: [endpoint: 'https://api.example@sk-secret/', protocol: 'completions']",
+                "holds no user name",
             ),
             (
                 "x: [endpoint: 'https://x/', protocol: 'sk-secret']",
@@ -642,11 +608,11 @@ mod tests {
             ),
             (
                 "x: [endpoint: 'https://x/', key: 'sk-secret', protocol: 'completions']",
-                "unknown field 'key': leave it out",
+                "unknown field 'key'",
             ),
             (
                 "x: [endpoint: 'https://x/', key: `none, protocol: 'completions']",
-                "unknown field 'key': leave it out",
+                "unknown field 'key'",
             ),
             (
                 "'anthropic': [endpoint: 'https://x/', protocol: 'anthropic']",
@@ -657,7 +623,7 @@ mod tests {
                 "built-in",
             ),
         ] {
-            let error = parse(&format!("return [{declaration}]")).unwrap_err();
+            let error = read(&format!("return [providers: [{declaration}]]")).unwrap_err();
             assert!(error.contains(refusal), "{error}");
             assert!(!error.contains("sk-secret"), "{error}");
         }
@@ -713,7 +679,7 @@ mod tests {
             ("\nint 'sk-FAKE'", "line 2, column 1: [R0001]"),
             ("\nsk-FAKE", "line 2, column 1: [R0001]"),
         ] {
-            let err = parse(source).unwrap_err();
+            let err = read(source).unwrap_err();
             assert!(err.starts_with("exarch config <test:config>: "), "{err}");
             assert!(err.contains(place), "{source}: {err}");
             assert!(
@@ -734,7 +700,7 @@ mod tests {
             &own,
             &format!("{own} --ral-bundled-tool echo"),
         ] {
-            let error = parse(&format!("{call}\nreturn []")).unwrap_err();
+            let error = read(&format!("{call}\nreturn []")).unwrap_err();
             assert!(error.contains("denied by active grant"), "{call}: {error}");
         }
     }
@@ -746,7 +712,7 @@ mod tests {
             || {
                 // SAFETY: the only test of its process, before any engine starts.
                 unsafe { std::env::set_var("EXARCH_TEST_HELD", "hunter2") };
-                let error = parse("return [agent-idle: !{env}[EXARCH_TEST_HELD]]").unwrap_err();
+                let error = read("return [agent-idle: !{env}[EXARCH_TEST_HELD]]").unwrap_err();
                 assert!(
                     error.contains("'EXARCH_TEST_HELD' is set outside"),
                     "{error}"
@@ -754,23 +720,5 @@ mod tests {
                 assert!(!error.contains("hunter2"), "{error}");
             }
         );
-    }
-
-    #[test]
-    fn the_idle_settings_are_read_outlive_a_rewrite_and_are_no_services() {
-        let declared = read("return [agent-idle: 'never', exarchate-idle: '48h']").unwrap();
-        let two_days = IdleLimit::After(std::time::Duration::from_hours(48));
-        assert_eq!(declared.agent_idle, Some(IdleLimit::Never));
-        assert_eq!(declared.exarchate_idle, Some(two_days));
-        assert_eq!(declared.services, []);
-        let again = read(&declarations_source(declared, LABEL).unwrap()).unwrap();
-        assert_eq!(
-            (again.agent_idle, again.exarchate_idle),
-            (Some(IdleLimit::Never), Some(two_days))
-        );
-        for wrong in ["'2 weeks'", "5"] {
-            let error = read(&format!("return [exarchate-idle: {wrong}]")).unwrap_err();
-            assert!(error.contains("'exarchate-idle'"), "{error}");
-        }
     }
 }

@@ -5,7 +5,7 @@ use crate::assistant::accounts;
 use crate::assistant::attend::Request;
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{AccountList, SignInStep};
-use exarch::account_store::{StoreErrors, Writing};
+use exarch::account_store::{AccountStore, StoreErrors, Writing};
 use exarch::provider::identity::Login;
 use exarch::provider::{self, ProviderStores, oauth};
 use ral_core::sync::LockExt;
@@ -107,13 +107,11 @@ async fn changed(
     change: impl FnOnce(&Writing<'_>, &dyn Fn(Option<String>)) -> Result<(), String> + Send + 'static,
 ) -> Result<AccountList, String> {
     let provider_stores = accounts_state.resolved()?.clone();
+    let account_store = app.state::<AccountStore>().inner().clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
-        let (done, unread) = desktop
-            .product
-            .account_store()?
-            .change(&provider_stores.store, |stores| {
-                change(stores, &|gone| tell(&app, gone))
-            });
+        let (done, unread) = account_store.change(&provider_stores.store, |stores| {
+            change(stores, &|gone| tell(&app, gone))
+        });
         let list = accounts::list(&provider_stores.store, desktop, unread);
         refresh_menu_async(&app, provider_stores);
         done.map(|()| list)
@@ -156,7 +154,6 @@ pub(crate) fn sign_in(
         ),
     };
 
-    let desktop = *desktop;
     let cancel = {
         let mut held = state.0.lock_ignore_poison();
         if held.is_some() {
@@ -183,7 +180,7 @@ pub(crate) fn sign_in(
 
         let admitted = outcome.and_then(|(token, replaced)| {
             tell(&app, None);
-            desktop.product.account_store()?.refresh(&stores.store);
+            app.state::<AccountStore>().refresh(&stores.store);
             let (_, label) = provider::named(&stores.store, &token)?;
             // Publish the live model listing before announcing sign-in completion.
             refresh_menu_now(&app, &stores);

@@ -493,7 +493,7 @@ pub(super) fn input(
             if l.back
                 && let Ok(provider_source) = ctx.provider_source
             {
-                providers::providers(app, provider_source);
+                providers::providers(app, provider_source, ctx.account_store);
             }
             false
         }
@@ -509,6 +509,7 @@ pub(super) fn input(
                     l.flow = Some(Arc::clone(&cancel));
                     let jobs = app.jobs.clone();
                     let store = Arc::clone(&stores.store);
+                    let account_store = ctx.account_store.clone();
                     std::thread::spawn(move || {
                         let (phase_jobs, flag) = (jobs.clone(), Arc::clone(&cancel));
                         let result = oauth::login_flow(
@@ -529,7 +530,7 @@ pub(super) fn input(
                         let result = result.and_then(|(login, replaced)| {
                             // At once, since this window's own reading may hang.
                             drop(jobs.send(Box::new(|app, _| app.window.accounts(None))));
-                            let unread = crate::product::EXARCH_PRODUCT.reread(&store);
+                            let unread = account_store.refresh(&store);
                             Ok((provider::named(&store, &login)?, replaced, unread))
                         });
                         let _ = jobs.send(Box::new(move |app, ctx| {
@@ -544,7 +545,7 @@ pub(super) fn input(
                                     app.report_store_errors(unread);
                                     note_login(app, &id, &label, replaced);
                                     if back {
-                                        providers::providers(app, provider_source);
+                                        providers::providers(app, provider_source, ctx.account_store);
                                     }
                                 }
                                 Err(e) => {

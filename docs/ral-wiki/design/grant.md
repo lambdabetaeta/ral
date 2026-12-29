@@ -25,7 +25,7 @@ Restricting one subject restricts no other: ``grant [allow: [read: [...]]] { …
 
 ## Roles
 
-**Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by at most one extension (`--extend`); every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
+**Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by what the host was given (exarch's config files and `--extend`), or two such side by side, of which only what both allow is allowed; every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
 
 - exarch's starting grant says `env: []`, so silence about `env` is never every variable there: an extension names what is given, and a base or helper profile takes away files and programs, not the named variables. A grant is told to the model, so the file of an extension or restriction sees the common set alone.
 

@@ -6,10 +6,12 @@ use exarch::provider::ProviderStores;
 use tauri::Manager;
 
 pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::Wry>) {
+    // Over the config file as it is now, for as long as the window lives.
+    let account_store = desktop.product.account_store();
     let accounts = state::Accounts::new(
         // Before any thread: this scrubs the keys from the environment.
-        (desktop.product.account_store())
-            .and_then(|account_store| account_store.prepare())
+        account_store
+            .prepare()
             .map(|store| ProviderStores::new(store, desktop.product.app)),
     );
 
@@ -30,6 +32,7 @@ pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::W
     builder
         .manage(desktop)
         .manage(state::CurrentConversation::default())
+        .manage(account_store)
         .manage(accounts)
         .manage(state::SignIn::default())
         .setup(move |app| open_main_window(app.handle(), desktop.live_pages).map_err(Into::into))

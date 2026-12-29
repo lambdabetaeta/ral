@@ -7,6 +7,7 @@
 
 use super::credential::AccountCredentials;
 use genai::adapter::AdapterKind;
+use reqwest::Url;
 use std::sync::Arc;
 
 /// A service's identity, and what a human types after `--provider`.
@@ -352,16 +353,22 @@ impl Service {
         matches!(self.auth, Auth::OAuth(Login::Chatgpt))
     }
 
-    /// An endpoint the user declared, its address as typed: metered, unrouted,
-    /// and unmetered by any readout. `None` for an address that names no
-    /// `http` scheme, for the caller to refuse in its own words.
+    /// An endpoint the user declared: metered, unrouted, and unmetered by any
+    /// readout. Its address is spelled as it is dialled, so that no look-alike
+    /// is shown. `None` for one that names no `http` scheme, or holds a user
+    /// name, for the caller to refuse in its own words.
     pub fn declared(name: ServiceName, endpoint: &str, adapter: AdapterKind) -> Option<Self> {
-        let endpoint = endpoint.trim();
-        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-            return None;
-        }
+        let endpoint = Url::parse(endpoint).ok().filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+        })?;
         // Paths are joined onto it as text.
-        let slash = if endpoint.ends_with('/') { "" } else { "/" };
+        let slash = if endpoint.as_str().ends_with('/') {
+            ""
+        } else {
+            "/"
+        };
         let auth = Auth::Key(key_var(&name));
         Some(Self {
             name,

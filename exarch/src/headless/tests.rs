@@ -65,6 +65,7 @@ fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let sandbox = Sandbox::for_test("dangerous");
     let info = SessionInfo {
+        differs: None,
         system_size: 0,
         system_files: &[],
         sandbox: &sandbox,

@@ -1,8 +1,8 @@
 # exarch capability profiles
 
 Every program exarch runs is evaluated under a capability profile. The
-`--base` flag chooses one of the six profiles built into the binary;
-`reasonable` is the default.
+default is `reasonable` with what the [config files](README.md#config-files)
+allow and deny. `--base` names one of the six profiles built into the binary.
 
 A profile controls:
 
@@ -210,11 +210,36 @@ restriction:
 exarch --base dangerous --restrict mine.ral
 ```
 
+## A base beside the default
+
+`--base NAME` does not replace the default; it stands beside it, and only what
+both allow is allowed. So `--base read-only` writes nothing, whatever a project's
+file was once given, and still has the variables and the denials of the files.
+The narrower profiles lie within `reasonable`, so `--base minimal --extend
+git.exarch.ral` means what it says. Naming `reasonable` changes nothing. The
+price is small:
+
+- `reasonable`'s four denials (the folders of `gh`, `op` and `gcloud`, and
+  `.dotnet/corefx`) hold under every base, also against an `--extend`;
+- what makes `reasonable` refuse to start, such as a `PATH` holding the whole
+  home, does so under `minimal` too;
+- the agent's prompt lists two grants.
+
+`dangerous` is no narrower profile but the absence of a sandbox: neither config
+file's `allow` or `deny` holds under it, only what you type beside it.
+
+In a virtual machine (`--vm`) the base alone says what is allowed, since a config
+file speaks of this computer. Its denials of programs, the network and verbs hold
+there too. One of a file cannot, for programs there reach all of a shared folder:
+if a file denies something in a folder that the machine would share, the start is
+refused, and names the denial. A denial of writing holds in a folder shared
+read-only.
+
 ## Compose a profile
 
-An optional `--extend` file extends the selected base once; every later layer
-restricts. The file's allowances and exclusions join the base's before any
-`--restrict`:
+The config files extend the default, and an optional `--extend` file extends both
+the default and a narrower base beside it; every later layer restricts. Their
+allowances and exclusions join before any `--restrict`:
 
 - an allowance never removes permission, on any subject;
 - a `deny` always wins, over every allowance and regardless of how
@@ -241,12 +266,12 @@ restricts. The file's allowances and exclusions join the base's before any
   name `shell` or `editor` keeps every verb that it does not deny.
 
 Any number of `--restrict` files then narrow the result. They are peers under
-one ceiling, `base ◁ extension`: each means what it would mean alone on that
+one ceiling, the default and the base as above: each means what it would mean alone on that
 ceiling, and the agent may do only what every one of them allows, so their order
 does not matter and repeating one changes nothing:
 
 ```text
-stack = [ base ◁ extension, { restriction₁, restriction₂, … }, exarch's own layers ]
+stack = [ { default ◁ config ◁ extension, base ◁ extension }, { restriction₁, restriction₂, … }, exarch's own layers ]
 ```
 
 A restriction that speaks of files can read the programs that the ceiling and

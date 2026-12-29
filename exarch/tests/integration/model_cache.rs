@@ -4,7 +4,7 @@
 //! real, so it runs isolated in its own process. One scenario, because the
 //! stages share one file: fetch, serve from disk, upsert, expire, move.
 
-use exarch::app::App;
+use exarch::app::EXARCH;
 use exarch::provider::credential::Credential;
 use exarch::provider::identity::{Service, ServiceName};
 use exarch::provider::models::{
@@ -67,9 +67,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
             };
             let source = FakeSource::default();
-            let launch = |accounts: &[Account]| {
-                ModelCatalog::new(source.clone(), App::new("exarch"), accounts)
-            };
+            let launch = |accounts: &[Account]| ModelCatalog::new(source.clone(), EXARCH, accounts);
             let fetches = || source.0.load(Ordering::Relaxed);
 
             let first = account("anthropic");
@@ -119,7 +117,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // Offline it still answers for a model that it names, and for no other.
             let offline = FakeSource(Arc::default(), true);
-            let offline = ModelCatalog::new(offline, App::new("exarch"), slice::from_ref(&later));
+            let offline = ModelCatalog::new(offline, EXARCH, slice::from_ref(&later));
             let need = |need| offline.listing(&later, need, &unrecorded());
             assert_eq!(need(ListingNeed::Containing("model-a")), Ok(listed()));
             for other in [ListingNeed::AnyFresh, ListingNeed::Containing("model-c")] {

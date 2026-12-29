@@ -11,7 +11,6 @@ use crate::provider::scripted::{Reply, Script};
 use crate::record::recover::{self, OldShellStatus, ResumeOptions};
 use crate::record::{Cause, RECORD, Record, Survivors, Transcript};
 use crate::test_helper::{FakeFactory, Guest};
-use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
@@ -37,7 +36,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         let dir = scratch.test_sibling(name).unwrap();
         std::fs::write(dir.path().join("note"), format!("in the {name}")).unwrap();
         let shared = [(dir.path().to_path_buf(), false)];
-        let bounds = for_workspace(Profile::Reasonable, &shared, &scratch).unwrap();
+        let bounds = for_workspace(Profile::Reasonable, &shared, &scratch, &[]).unwrap();
         (dir.path().join("note"), bounds)
     };
     let (first, (grants, cwd)) = folder("first");
@@ -149,7 +148,7 @@ fn a_root_on_another_machine_is_not_rebound() {
         factory.clone(),
         at.clone(),
         Scratch::remote_env(&at),
-        Grant::default(),
+        Vec::new(),
     );
     let quiet = scripted("test-model", Script::new());
     let mut root =
@@ -188,7 +187,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let folder_host = |folders: Vec<SharedFolder>| {
         let mounts = Mounts::for_test(|_| Ok(()), |_, _| Ok(vm_manager::WithdrawalProof::Removed));
         let place = ShellBackend::Machine(mounts);
-        let shares = Shares::new(&EXARCH_PRODUCT, Profile::Reasonable, place, folders);
+        let shares = Shares::new(&EXARCH_PRODUCT, Profile::Reasonable, place, vec![], folders);
         Some(Mutex::new(Box::new(shares) as Box<dyn FolderHost>))
     };
     let config = |run: &OwnDir, folders| LaunchConfig {
@@ -199,7 +198,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let engine = || {
         let at = RemotePath::from_static("/tmp");
         let env = Scratch::remote_env(&at);
-        LaunchEngine::remote(FakeFactory::new([Guest::Spawns]), at, env, Grant::default())
+        LaunchEngine::remote(FakeFactory::new([Guest::Spawns]), at, env, Vec::new())
     };
     let system = || "system".to_owned();
     let done = || Reply::text("done");

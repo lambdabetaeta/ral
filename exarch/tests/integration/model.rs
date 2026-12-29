@@ -134,12 +134,23 @@ pub(crate) fn declare(home: &Path, run: &[String], cwd: &str, model: &Model) {
     std::fs::create_dir_all(&config).unwrap();
     let run: Vec<String> = run.iter().map(|word| format!("#'{word}'#")).collect();
     let source = format!(
-        "return [\n  fake: [endpoint: 'http://127.0.0.1:{}/v1/', protocol: 'completions'],\n  \
-         places: [there: [run: [{}], cwd: '{cwd}']],\n]\n",
+        "return [\n  providers: [fake: [endpoint: 'http://127.0.0.1:{}/v1/', protocol: \
+         'completions']],\n  places: [there: [run: [{}], cwd: '{cwd}']],\n]\n",
         model.port,
         run.join(", ")
     );
     std::fs::write(config.join("config.ral"), source).unwrap();
+}
+
+/// Have `home` keep the endpoint `name`, at the model, as `/providers` does.
+pub(crate) fn keep_endpoint(home: &Path, name: &str, model: &Model) {
+    let port = model.port;
+    let kept = format!(
+        r#"[{{"map":2}},{{"key":"mcp"}},{{"list":0}},{{"key":"settings"}},{{"map":4}},{{"key":"agent-idle"}},{{"bare":"none"}},{{"key":"exarchate-idle"}},{{"bare":"none"}},{{"key":"places"}},{{"map":0}},{{"key":"providers"}},{{"map":1}},{{"key":"{name}"}},{{"map":2}},{{"key":"endpoint"}},{{"string":"http://127.0.0.1:{port}/v1/"}},{{"key":"protocol"}},{{"string":"completions"}}]"#
+    );
+    let state = home.join(".local/state/exarch");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("kept.json"), kept).unwrap();
 }
 
 pub(crate) fn soon<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {

@@ -5,12 +5,15 @@ use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
 use super::run::{Guard, Run};
 use super::{ContextRead, ContextRewrite};
+use crate::failure::DecodeRefusal;
 use crate::provider::Pick;
 use crate::record::{
     AgentId, Authored, Cause, Commit, FolderChange, LocalControl, LocalRow, Memory, NonEmpty,
     Sender, SideRow, Status, Unavailable, Verb,
 };
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
+use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::fmt;
@@ -35,10 +38,21 @@ pub(super) use queue::waiting;
 mod tests;
 
 /// How long something is kept with nothing to do: written `5m`, `48h`, `7d` or `never`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdleLimit {
     After(Duration),
     Never,
+}
+
+impl Datum for IdleLimit {
+    fn encode(self) -> FOValue {
+        self.to_string().encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        (String::decode(v)?.parse())
+            .map_err(|why| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::IdleLimit(why))))
+    }
 }
 
 /// This supplements the text of a pending post.

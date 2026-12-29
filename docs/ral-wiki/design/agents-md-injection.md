@@ -2,7 +2,7 @@
 
 **AGENTS.md files add prompt text to a Workspace section, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.**
 
-- A repository's `AGENTS.md` lies in the agent's own writable tree, so nothing vouches for its author; it needs no trust because text grants nothing. The trusted files are the config home's ([[design/exarch-config-dir|exarch-config-dir]]).
+- A repository's `AGENTS.md` lies in the agent's own writable tree, so nothing vouches for its author; it needs no trust because text grants nothing. What can widen a grant is a config file, and a project's only once approved ([[design/exarch-config-dir|exarch-config-dir]]).
 
 ## Discovery
 

@@ -3,16 +3,19 @@
 mod brief;
 
 use crate::app::Scratch;
+use crate::config::{Stated, change};
 use crate::host::{FolderHost, Rebind, RebindOutcome};
-use crate::policy::Profile;
-use crate::product::{Product, Workspace};
+use crate::policy::{CapabilityFile, Profile};
+use crate::product::{Product, Shells, Workspace};
 use crate::prompt::{self, EditScheme};
 use crate::provider::state::{self, State};
 use crate::record::{Brief, FolderChange, FolderOutcome, Proof, RecordedFolder, Survivors};
 pub use crate::vm::Folder;
-use crate::vm::{Mounts, Shared, SharedFolder, shared_of};
+use crate::vm::{Mounts, SharedFolder};
+use ral_core::authority::grant::value::Side;
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, RemotePath, shown, whereabouts};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, WithdrawalProof};
@@ -74,6 +77,60 @@ pub(crate) fn project_of(first: Option<&Folder>) -> &Path {
     first.map_or_else(|| NO_FOLDER.as_ref(), |folder| folder.root().as_path())
 }
 
+/// What was approved of the project in `folder`, for a `product` that takes it: Synod does not.
+///
+/// # Errors
+/// It cannot be read, or a place that it names cannot be found.
+pub(crate) fn approved_in(
+    product: &Product,
+    folder: &Folder,
+) -> Result<Option<CapabilityFile>, String> {
+    if matches!(product.shells, Shells::MachineOnly) {
+        return Ok(None);
+    }
+    let folder = CwdPath::new(folder.root().as_path().into()).map_err(|why| why.to_string())?;
+    let project = product.app.existing_project(folder.as_path())?;
+    let approved = change::approved(project.as_ref())?;
+    (approved.as_ref().and_then(Stated::granted))
+        .map(|read| read.moored(&folder).map_err(|why| why.plain()))
+        .transpose()
+}
+
+/// All that the config files give shells over `shared`: `config`, and what was approved of each.
+pub(crate) fn config_over<'a>(
+    config: &[CapabilityFile],
+    shared: impl IntoIterator<Item = &'a SharedFolder>,
+) -> Vec<CapabilityFile> {
+    let approved = shared.into_iter().filter_map(|of| of.approved.clone());
+    config.iter().cloned().chain(approved).collect()
+}
+
+/// That a machine over `shared` breaks no denial of `config`: it keeps no program from a file of a
+/// folder that it has.
+///
+/// # Errors
+/// A denial that would not hold.
+pub(crate) fn holds_in_a_machine<'a>(
+    config: &[CapabilityFile],
+    shared: impl IntoIterator<Item = &'a SharedFolder>,
+) -> Result<(), String> {
+    for of in shared {
+        let root = of.folder.root();
+        for read in config {
+            let denied = read.denied_in(root, of.read_only);
+            if let Some(denial) = denied.map_err(|why| why.plain())? {
+                return Err(format!(
+                    "{} denies {denial}, and no machine can hold that in the shared folder {root}: \
+                     its programs reach every file there. Run the shells on this computer, leave \
+                     the folder out, or take the denial out.",
+                    shown(&read.path)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The folders `had` of an exarchate that is over, each under its name, for the one in its place;
 /// and why any that is gone too, is elsewhere now or is no longer admitted is left out.
 pub(crate) fn share_again(
@@ -111,17 +168,20 @@ pub struct HostShells {
 }
 
 impl HostShells {
-    /// The sandbox of the shells over `shared`, where they start, and the system prompt.
-    pub(crate) fn grants_for(
+    /// The sandbox of the shells over `shared` under all of `config`, where they start, and the
+    /// system prompt.
+    pub(crate) fn grants_for<'a>(
         &self,
         product: &Product,
         profile: Profile,
-        shared: &Shared,
+        config: &[CapabilityFile],
+        shared: impl IntoIterator<Item = &'a SharedFolder>,
     ) -> Result<(GrantStack, CwdPath, String), String> {
-        let folders: Vec<_> = (shared.values())
-            .map(|share| (share.folder.clone(), share.read_only))
+        let shared = shared.into_iter().map(|of| (&of.name, of.share()));
+        let folders: Vec<_> = (shared.collect::<BTreeMap<_, _>>().into_values())
+            .map(|share| (share.folder, share.read_only))
             .collect();
-        let (stack, cwd) = (self.workspace)(profile, &folders, &self.scratch)?;
+        let (stack, cwd) = (self.workspace)(profile, &folders, &self.scratch, config)?;
         let own = || {
             let edit = EditScheme::Hash;
             prompt::assemble_workspace(&[], &stack, &self.baseline, &cwd, &folders, true, edit)
@@ -135,6 +195,8 @@ pub struct Shares {
     product: &'static Product,
     profile: Profile,
     place: ShellBackend,
+    /// The config files that hold over every folder.
+    config: Vec<CapabilityFile>,
     /// Append-only: places here are the log's.
     folders: Vec<SharedFolder>,
     changes: u32,
@@ -208,12 +270,14 @@ impl Shares {
         product: &'static Product,
         profile: Profile,
         place: ShellBackend,
+        config: Vec<CapabilityFile>,
         folders: Vec<SharedFolder>,
     ) -> Self {
         Self {
             product,
             profile,
             place,
+            config,
             folders,
             changes: 0,
         }
@@ -248,7 +312,23 @@ impl Shares {
         }
         let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
         let read_only = self.profile.holds(read_only, machine);
-        Ok(SharedFolder::new(name, folder, read_only))
+        let mut new = SharedFolder::new(name, folder, read_only);
+        new.approved = approved_in(self.product, &new.folder)?;
+        if machine && self.profile != Profile::Dangerous {
+            let all = || live().chain([&new]);
+            holds_in_a_machine(&config_over(&self.config, all()), all())?;
+            if let Some(read) = &new.approved
+                && read.machine_denials() != Side::default()
+            {
+                return Err(format!(
+                    "`{}` was not shared: {} denies more than files, which holds in a machine only \
+                     from its start. Begin a new conversation with that folder.",
+                    new.folder.root(),
+                    shown(&read.path)
+                ));
+            }
+        }
+        Ok(new)
     }
 
     fn share(&mut self, shared_folder: SharedFolder, rebind: &mut Rebind<'_>) -> FolderOutcome {
@@ -262,8 +342,8 @@ impl Shares {
                 })
             }
             ShellBackend::Here(here) => {
-                let mut next = shared_of(&self.folders);
-                next.insert(shared_folder.name.clone(), share);
+                let live = self.folders.iter().filter(|of| of.shared());
+                let next: Vec<_> = live.chain([&shared_folder]).collect();
                 (self.rebind(here, &next, Survivors::Spare, rebind)).map(drop)
             }
         };
@@ -322,8 +402,9 @@ impl Shares {
                     })
             }
             ShellBackend::Here(here) => {
-                let mut rest = shared_of(&self.folders);
-                rest.remove(&current.name);
+                let rest = (self.folders.iter().enumerate())
+                    .filter(|(other, of)| *other != at && of.shared());
+                let rest: Vec<_> = rest.map(|(_, of)| of).collect();
                 (self.rebind(here, &rest, survivors, rebind)).map(|stack| {
                     if reads(&stack, &here.baseline, current.folder.root().as_path()) {
                         Proof::Readable
@@ -347,12 +428,14 @@ impl Shares {
     fn rebind(
         &self,
         here: &HostShells,
-        shared: &Shared,
+        shared: &[&SharedFolder],
         survivors: Survivors,
         rebind: &mut Rebind<'_>,
     ) -> Result<GrantStack, ShareFailure> {
-        let (stack, cwd, system) =
-            (here.grants_for(self.product, self.profile, shared)).map_err(ShareFailure::Refused)?;
+        let shared = || shared.iter().copied();
+        let config = config_over(&self.config, shared());
+        let (stack, cwd, system) = (here.grants_for(self.product, self.profile, &config, shared()))
+            .map_err(ShareFailure::Refused)?;
         rebound(rebind(stack.clone(), cwd, system, survivors), stack)
     }
 }
@@ -397,6 +480,8 @@ mod tests {
     use crate::app::EXARCH;
     use crate::policy::for_workspace;
     use crate::product::EXARCH_PRODUCT;
+    use ral_core::authority::grant::freeze::PathBase;
+    use ral_core::authority::grant::value::{Grant, Item, listed};
 
     #[test]
     fn a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again() {
@@ -424,7 +509,7 @@ mod tests {
         }
         let scratch = Scratch::for_test(EXARCH, "runtime-reads").expect("scratch");
         let stack = |profile| {
-            for_workspace(profile, &[(kept.clone(), false)], &scratch)
+            for_workspace(profile, &[(kept.clone(), false)], &scratch, &[])
                 .expect("a workspace stack")
                 .0
         };
@@ -445,13 +530,13 @@ mod tests {
         let folder = real(dir.path());
         let scratch = Scratch::for_test(EXARCH, "dangerous-read-only").expect("scratch");
         let place = ShellBackend::Here(HostShells {
-            workspace: |profile, folders, scratch| {
-                for_workspace(profile, folders, scratch).map_err(|e| e.plain())
+            workspace: |profile, folders, scratch, config| {
+                for_workspace(profile, folders, scratch, config).map_err(|e| e.plain())
             },
             scratch: Arc::new(scratch),
             baseline: Baseline::default(),
         });
-        let mut shares = Shares::new(&EXARCH_PRODUCT, Profile::Dangerous, place, Vec::new());
+        let mut shares = Shares::new(&EXARCH_PRODUCT, Profile::Dangerous, place, vec![], vec![]);
         let asked = FolderChange::Share {
             folder: shown(&folder),
             read_only: true,
@@ -490,6 +575,7 @@ mod tests {
             &EXARCH_PRODUCT,
             Profile::Reasonable,
             place,
+            vec![],
             vec![SharedFolder::for_test(&folders[0])],
         );
         (dir, folders, shares)
@@ -511,6 +597,78 @@ mod tests {
             .iter()
             .map(|folder| folder.withdrawn)
             .collect()
+    }
+
+    #[test]
+    fn a_denial_that_no_machine_holds_keeps_the_folder_out_of_it() {
+        let refuses = |_: &FolderName, _| panic!("nothing is taken back");
+        let (_dir, [one, two], mut shares) = in_a_machine("folders-denied", |_| Ok(()), refuses);
+        let denies = |side| {
+            let deny = side;
+            CapabilityFile {
+                path: "config.ral".into(),
+                uses: vec![],
+                grant: Grant {
+                    deny,
+                    ..Grant::default()
+                },
+            }
+        };
+        let place = |folder: &Path, name| {
+            let place = PathBase::Cwd.path(name);
+            let at = CwdPath::new(folder.into()).unwrap();
+            (
+                at,
+                Side {
+                    read: listed([place]),
+                    ..Side::default()
+                },
+            )
+        };
+        let (at, inside) = place(&two, ".env");
+        shares.config = vec![denies(inside).moored(&at).unwrap()];
+        let refused = made(&mut shares, &share(&two));
+        assert!(
+            matches!(&refused, FolderOutcome::Refused(why) if why.contains(".env")),
+            "{refused:?}"
+        );
+        let live = [SharedFolder::for_test(&one)];
+        holds_in_a_machine(&shares.config, &live).expect("it lies in no shared folder");
+        let writes = |read_only| {
+            let folder = Folder::admit(&one).unwrap();
+            let shared = SharedFolder::new(folder.mint(&[]), folder, read_only);
+            let side = Side {
+                write: Some(vec![Item::Any]),
+                ..Side::default()
+            };
+            holds_in_a_machine(&[denies(side)], [&shared])
+        };
+        assert!(writes(true).is_ok() && writes(false).is_err());
+    }
+
+    #[test]
+    fn an_approved_denial_keeps_its_folder_out_of_a_machine_of_exarchs_own() {
+        crate::tests::with_xdg_home(
+            "folders::tests::an_approved_denial_keeps_its_folder_out_of_a_machine_of_exarchs_own",
+            |_| {
+                let refuses = |_: &FolderName, _| panic!("nothing is taken back");
+                let mounts = |_: &FolderName| panic!("nothing is shared");
+                let (_dir, [_, two], mut shares) =
+                    in_a_machine("folders-approved", mounts, refuses);
+                std::fs::create_dir(two.join(".exarch")).unwrap();
+                let source = "return [deny: [read: [`cwd .env]]]";
+                std::fs::write(two.join(".exarch/config.ral"), source).unwrap();
+                let at = CwdPath::new(two.clone()).unwrap();
+                let (mut yes, mut out) = (&b"y\n"[..], Vec::new());
+                let app = EXARCH_PRODUCT.app;
+                change::ask(app, &at, false, |_| Ok(()), &mut yes, &mut out).unwrap();
+                let refused = made(&mut shares, &share(&two));
+                assert!(
+                    matches!(&refused, FolderOutcome::Refused(why) if why.contains(".env")),
+                    "{refused:?}"
+                );
+            },
+        );
     }
 
     #[test]

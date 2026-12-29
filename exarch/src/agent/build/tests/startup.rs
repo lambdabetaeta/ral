@@ -81,7 +81,7 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     use ral_core::authority::grant::value::{Grant, Side, listed};
     use ral_core::data::datum::Datum;
     let factory = FakeFactory::new([Guest::Closes]);
-    let ceiling = Grant {
+    let grant = Grant {
         allow: Side {
             read: listed([]),
             run: listed([]),
@@ -89,6 +89,7 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
         },
         ..Grant::default()
     };
+    let ceiling = vec![(("the root's".into(), grant), vec![])];
     let engine = LaunchEngine::remote(
         factory,
         RemotePath::from_static("/work"),

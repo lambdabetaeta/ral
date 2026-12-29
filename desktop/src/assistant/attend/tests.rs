@@ -102,10 +102,10 @@ impl Scenario {
     ) -> Result<(Host, OwnDir), String> {
         let scratch = Arc::new(Scratch::for_test(EXARCH, "attend").unwrap());
         held.send(Arc::downgrade(&scratch)).unwrap();
-        let workspace: Workspace = |_, folders, scratch| {
-            for_workspace(Profile::Dangerous, folders, scratch).map_err(|e| e.plain())
+        let workspace: Workspace = |_, folders, scratch, config| {
+            for_workspace(Profile::Dangerous, folders, scratch, config).map_err(|e| e.plain())
         };
-        let (grants, cwd) = workspace(Profile::Reasonable, &[], &scratch)?;
+        let (grants, cwd) = workspace(Profile::Reasonable, &[], &scratch, &[])?;
         let here = ShellBackend::Here(HostShells {
             workspace,
             scratch: Arc::clone(&scratch),
@@ -116,6 +116,7 @@ impl Scenario {
             self.product,
             Profile::Reasonable,
             place,
+            vec![],
             vec![SharedFolder::for_test(dir)],
         );
         let mut config = LaunchConfig::for_test(run);

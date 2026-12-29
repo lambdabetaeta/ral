@@ -14,7 +14,6 @@ pub const DESKTOP_APP: DesktopApp = DesktopApp {
     product: Product {
         name: NAME,
         app: exarch::app::SYNOD,
-        config_file: "providers.ral",
         config_label: "provider settings",
         rootfs: RootfsFlavor::Office,
         exarchate_idle: Duration::from_mins(5),

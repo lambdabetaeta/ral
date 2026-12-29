@@ -15,6 +15,7 @@ use crate::host::{
     Dialled, Engine, EngineLost, Factory, Host, LaunchEngine, LocationError, ReapRefusal, Reaper,
     undialled,
 };
+use crate::policy::{CapabilityFile, Ceiling};
 #[cfg(test)]
 use crate::record::AgentId;
 use crate::record::{Proof, RecordedFolder, ShellLocation};
@@ -24,6 +25,7 @@ use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
 };
 use netgate::Gate;
+#[cfg(any(test, feature = "test-util"))]
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
@@ -235,7 +237,9 @@ impl Folder {
 pub struct SharedFolder {
     pub name: FolderName,
     pub folder: Folder,
-    read_only: bool,
+    pub(crate) read_only: bool,
+    /// What was approved of the project in it when it was shared.
+    pub approved: Option<CapabilityFile>,
     /// `None` while it is shared.
     pub withdrawn: Option<Proof>,
 }
@@ -247,6 +251,7 @@ impl SharedFolder {
             name,
             folder,
             read_only,
+            approved: None,
             withdrawn: None,
         }
     }
@@ -567,11 +572,11 @@ fn factory_backend(backend: DialBackend) -> FactoryBackend {
 pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
     (
         EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG),
-        root_session(ceiling),
+        root_session(vec![(("the machine's grant".into(), ceiling), vec![])]),
     )
 }
 
-fn root_session(ceiling: Grant) -> FreshSession {
+fn root_session(ceiling: Ceiling) -> FreshSession {
     LaunchEngine::remote_session(
         RemotePath::from_static(guest_abi::layout::WORK),
         root_env(),
@@ -660,7 +665,7 @@ impl Guest {
     pub fn start<T>(
         stop: &Scope,
         (booted, net): (Booted, Gate),
-        ceiling: Grant,
+        ceiling: Ceiling,
         shared: &Shared,
         begin: impl FnOnce(Mounts, LaunchEngine) -> std::io::Result<(Host, T)>,
     ) -> Result<(Self, T), String> {
@@ -1058,7 +1063,7 @@ mod tests {
             let started = Guest::start(
                 &stop,
                 (booted, Gate::new(net_config(&run_dir))),
-                Grant::default(),
+                Vec::new(),
                 &shared,
                 |_, _| Err::<(_, ()), _>(std::io::Error::other("no log")),
             );

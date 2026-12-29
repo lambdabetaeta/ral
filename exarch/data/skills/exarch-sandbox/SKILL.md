@@ -1,23 +1,23 @@
 ---
 name: exarch-sandbox
-description: How to write a personal exarch sandbox rule (an `--extend` file) and where it goes. Use when a command fails with "denied by grant", "denied by active grant" or an OS-sandbox hint, when the user asks why exarch cannot read, run or reach something, or when they want exarch to have more (or less) authority by default.
+description: How to write a personal exarch sandbox rule (in `config.ral` or an `--extend` file) and where it goes. Use when a command fails with "denied by grant", "denied by active grant" or an OS-sandbox hint, when the user asks why exarch cannot read, run or reach something, or when they want exarch to have more (or less) authority by default.
 ---
 
 # Personal sandbox rules for exarch
 
-Your authority is a grant the user chose at launch: a built-in base (`--base`),
-optionally widened by one personal file (`--extend FILE`) and narrowed by
-`--restrict` files. Widening it is the user's decision, never yours. Explain the
-denial, propose the smallest rule that fixes it, say where it goes, and let the
-user add it. Do not write into their config, or anywhere else exarch reads,
-unless they ask you to; never route around a denial meanwhile.
+Your authority is a grant the user chose: the default (`reasonable`) with what the
+two `config.ral` files allow and deny, met with any `--base`, optionally widened by
+`--extend FILE` and narrowed by `--restrict` files. Widening it is the user's
+decision, never yours. Explain the denial, propose the smallest rule that fixes
+it, say where it goes, and let the user add it. Never route around a denial
+meanwhile.
 
 ## What is in force
 
 Your prompt's Host section lists the grant, layer by layer, with the legend.
-The user's banner shows `base` and `extend`. Exarch discovers nothing on its
-own: no `--extend` on the command line means no personal rules, and
-`config.ral` holds provider endpoints only, never grants.
+The user's banner shows `base` and `extend`. The two files are
+`~/.config/exarch/config.ral` and the project's `.exarch/config.ral`; of the
+latter only what the user has approved holds, whatever its text says now.
 
 ## Reading a denial
 
@@ -57,7 +57,8 @@ Windows Server has none.
 
 ## The file
 
-A `.exarch.ral` file ends in a record written out, as below. Every key is
+A `.exarch.ral` file ends in a record written out, as below; a `config.ral`
+returns a map with the same `allow` and `deny` beside its other words. Every key is
 optional; an omitted key changes nothing. Write the `allow:` and `deny:`
 tables out too: bind or compute their lists, not the tables themselves.
 `return $profile`, spread profiles, and decoded whole profiles are refused before
@@ -118,7 +119,10 @@ list is every file, program or verb; `deny` takes it for `net`, `gpu` and verbs.
   the prompt says so. Verb lists (`editor`, `shell`) join by union.
 - **Silence permits.** A subject that the base's `allow` does not name stays
   unrestricted, whatever the extension adds: naming more never takes away. `--restrict` files apply after the extension and only narrow.
-- **One extension.** Exarch takes a single `--extend` file per launch.
+- **One extension.** Exarch takes a single `--extend` file per launch, beside the
+  config files.
+- **MCP servers** are named in `net`: ``allow: [net: [`mcp 'ADDRESS']]``. A saved
+  token is sent to a server named in a file or `--extend` alone.
 - **Writes end up run.** Caches are already redirected into scratch; never
   propose writing to `xdg-config`, `xdg-bin`, shell rc files or dotfiles. A
   writable directory that is also in `run` lets the agent plant a program.
@@ -134,17 +138,20 @@ do not reach for `dangerous` to fix one denial.
 
 ## Where it goes
 
-- Put it in exarch's config directory: `$XDG_CONFIG_HOME/exarch/`, else
-  `~/.config/exarch/`, on every platform (`~` is `%USERPROFILE%` on Windows).
-  Conventionally `personal.exarch.ral`.
-- Not in a project tree: exarch hides an `--extend` file from the agent it is
-  used for, and what it `use`s, but a launch that does not name it leaves it
-  writable there. It should read no file of the project either.
+- **A rule for every project** goes under `allow` or `deny` in
+  `$XDG_CONFIG_HOME/exarch/config.ral`, else `~/.config/exarch/config.ral`
+  (`~` is `%USERPROFILE%` on Windows). You cannot write that folder.
+- **A rule for this project** goes in `.exarch/config.ral`. You may write it if
+  the user asks you to; it holds only once they say yes to it at their next
+  start in a terminal, so tell them that, and that nothing has changed yet.
+- **A rule for one launch** goes in a file such as `personal.exarch.ral` in the
+  config directory, named as `exarch --extend FILE`. Not in a project tree:
+  exarch hides an `--extend` file from the agent it is used for, and what it
+  `use`s, but a launch that does not name it leaves it writable there. It should
+  read no file of the project either.
 - A folder or program outside the project that a link in it leads to is refused
   at launch, since an agent could have moved that link; the message gives the
-  line to add here, which names where it leads.
-- Name it at every launch, e.g. through the user's alias or launcher:
-  `exarch --base reasonable --extend ~/.config/exarch/personal.exarch.ral`.
+  line to add, which names where it leads.
 
 ## Checking a rule
 

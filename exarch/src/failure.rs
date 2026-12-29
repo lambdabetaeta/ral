@@ -46,6 +46,7 @@ use ral_core::fact::{ActualValue, Count, HostCause, Reason};
 pub(crate) enum DecodeRefusal {
     AgentName(String),
     Address(String),
+    IdleLimit(String),
     Cron(CronFailure),
     Duration(DurationFailure),
     TurnSpan(InvertedTurnSpan),
@@ -133,7 +134,7 @@ impl HostCause for DecodeRefusal {
     fn describe(&self) -> String {
         match self {
             Self::AgentName(name) => describe_invalid_agent_name(name),
-            Self::Address(why) => why.clone(),
+            Self::Address(why) | Self::IdleLimit(why) => why.clone(),
             Self::Cron(c) => c.describe(),
             Self::Duration(c) => c.describe(),
             Self::TurnSpan(c) => c.to_string(),

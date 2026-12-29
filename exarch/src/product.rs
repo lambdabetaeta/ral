@@ -1,9 +1,9 @@
 //! The settings in which exarch and Synod differ, apart from their interfaces.
 
-use crate::account_store::{AccountStore, StoreErrors};
+use crate::account_store::AccountStore;
 use crate::app::{App, EXARCH, Scratch};
-use crate::policy::{Profile, profile_grant};
-use crate::provider::credential::CredentialStore;
+use crate::config::Stated;
+use crate::policy::{CapabilityFile, Profile, profile_grant};
 use crate::record::ShellLocation;
 #[cfg(feature = "vm")]
 use crate::vm::Folder;
@@ -11,11 +11,12 @@ use crate::{cli, config, net_policy};
 use guest_abi::egress::NetPolicy;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
+use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::CwdPath;
+use std::io::{self, IsTerminal};
 #[cfg(feature = "vm")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::Duration;
 
 /// Where a product's shells run, and over what.
@@ -36,10 +37,14 @@ impl Shells {
     }
 }
 
-/// The sandbox of shells here over the folders given, each with whether it is read-only, and where
-/// they start.
-pub type Workspace =
-    fn(Profile, &[(PathBuf, bool)], &Scratch) -> Result<(GrantStack, CwdPath), String>;
+/// The sandbox of shells here over the folders given, each with whether it is read-only, under what
+/// the config files say, and where they start.
+pub type Workspace = fn(
+    Profile,
+    &[(PathBuf, bool)],
+    &Scratch,
+    &[CapabilityFile],
+) -> Result<(GrantStack, CwdPath), String>;
 
 /// A function that writes a system prompt.
 pub type Write<'a> = dyn Fn() -> Result<String, String> + 'a;
@@ -48,7 +53,6 @@ pub struct Product {
     pub name: &'static str,
     /// Its directories, logs and keychain.
     pub app: App,
-    pub config_file: &'static str,
     pub config_label: &'static str,
     #[cfg(feature = "vm")]
     pub rootfs: vm_manager::RootfsFlavor,
@@ -83,21 +87,63 @@ impl Product {
         }
     }
 
-    /// Open the product's account store.
-    ///
-    /// # Errors
-    /// The host names no configuration directory.
-    pub fn account_store(&self) -> Result<AccountStore, String> {
-        AccountStore::of(self.app, self.config_file, self.config_label)
-            .map_err(|why| why.to_string())
+    /// The product's account store over its global file alone.
+    #[must_use]
+    pub fn account_store(&self) -> AccountStore {
+        self.account_store_of(Ok(None))
     }
 
-    /// [`AccountStore::refresh`] of `store`.
-    pub(crate) fn reread(&self, store: &Mutex<CredentialStore>) -> StoreErrors {
-        (self.account_store()).map_or_else(
-            |why| [why].into(),
-            |account_store| account_store.refresh(store),
-        )
+    /// The account store over the global file and what was approved of a project's, whose folder of
+    /// the app's state is `project`: the files as they are now, for as long as the store lives.
+    pub(crate) fn account_store_of(
+        &self,
+        project: Result<Option<OwnDir>, OwnError>,
+    ) -> AccountStore {
+        self.over(self.global_config(), project)
+    }
+
+    /// The account store for shells that work in `folder`, `None` for an app. Under a launch that
+    /// `asks`, the project's file is first asked about, where somebody can answer.
+    ///
+    /// # Errors
+    /// The question got no answer, or it could not be kept.
+    pub(crate) fn accounts(
+        &self,
+        folder: Option<&CwdPath>,
+        asks: Option<&cli::Launch>,
+    ) -> Result<AccountStore, String> {
+        let global = self.global_config();
+        // A broken global file ends the launch, once the keys are taken.
+        if let (Some(folder), Some(launch), Ok(held)) = (folder, asks, &global)
+            && io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+        {
+            let fits = |new| {
+                let stated = held.iter().cloned().chain([new]).collect();
+                (AccountStore::of(self.app, Ok(stated)).settings()).map(drop)
+            };
+            let (lines, out) = (&mut io::stdin().lock(), &mut io::stderr());
+            config::change::ask(self.app, folder, launch.ask, fits, lines, out)?;
+        }
+        let project = folder.map(|folder| self.app.existing_project(folder.as_path()));
+        Ok(self.over(global, project.transpose().map(Option::flatten)))
+    }
+
+    fn global_config(&self) -> Result<Option<Stated>, String> {
+        config::global(self.app, self.config_label)
+    }
+
+    fn over(
+        &self,
+        global: Result<Option<Stated>, String>,
+        project: Result<Option<OwnDir>, OwnError>,
+    ) -> AccountStore {
+        let stated = global.and_then(|global| {
+            let project = project.map_err(|why| why.to_string())?;
+            let approved = config::change::approved(project.as_ref())?;
+            Ok(global.into_iter().chain(approved).collect())
+        });
+        AccountStore::of(self.app, stated)
     }
 }
 
@@ -105,7 +151,6 @@ impl Product {
 pub const EXARCH_PRODUCT: Product = Product {
     name: "Exarch",
     app: EXARCH,
-    config_file: config::CONFIG_FILE,
     config_label: config::LABEL,
     #[cfg(feature = "vm")]
     rootfs: vm_manager::RootfsFlavor::Dev,

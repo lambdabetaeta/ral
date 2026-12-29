@@ -1,20 +1,25 @@
 //! Capability composition for exarch.
 //!
 //! ```text
-//!   ceiling = profile ◁ extend?
+//!   default = reasonable ◁ config* ◁ extend?
+//!   ceiling = {default, base ◁ extend?}          (`dangerous`: {dangerous ◁ extend?})
 //!   stack   = [ceiling, {restrict₁, restrict₂, ...}, deny(files)?, deny(credentials)?, self?]
 //! ```
 //!
-//! The optional extension widens the ceiling. Restrictions are peers under it, in no order;
-//! exclusions are separate layers.
+//! What the config files and the optional extension say widens the default. A narrower base
+//! stands beside it, and what both allow is allowed. Restrictions are peers under them, in no
+//! order; exclusions are separate layers.
 
 mod load;
+#[cfg(feature = "vm")]
+mod machine;
 mod profile;
 
 use crate::failure::{ExarchFailure, PolicyFailure};
 use crate::provider::credentials_dir;
 pub use load::{CapabilityFile, Sandbox};
-use profile::resolve;
+#[cfg(feature = "vm")]
+pub(crate) use machine::machine_ceiling;
 pub(crate) use profile::spawn_profiles;
 pub use profile::{Profile, parse_profile, profile_grant};
 use ral_core::authority::grant::freeze::{GrantResolver, WrittenPath, host_absolute};
@@ -51,6 +56,62 @@ pub fn for_invocation(
     )
 }
 
+/// The grants side by side that an exarchate starts from, each a base and what extends it, named
+/// for errors.
+pub(crate) type Ceiling = Vec<((String, Grant), Vec<(String, Grant)>)>;
+
+/// What `profile` comes to under the config files and `--extend`.
+///
+/// # Errors
+/// A built-in profile that does not load.
+pub(crate) fn ceiling(
+    profile: Profile,
+    config: &[CapabilityFile],
+    extend: Option<&CapabilityFile>,
+) -> Result<Ceiling, Error> {
+    let built_in = |profile, grant| (format!("capability file <built-in:{profile}>"), grant);
+    let extend = extend.map(|read| (read.named("--extend"), read.grant.clone()));
+    let only = |base| (base, extend.clone().into_iter().collect());
+    if profile == Profile::Dangerous {
+        return Ok(vec![only(built_in(profile, profile_grant(profile)?))]);
+    }
+    let default = Profile::Reasonable;
+    let files = (config.iter()).map(|read| {
+        let named = format!("config file {}", ral_core::path::shown(&read.path));
+        (named, read.grant.clone())
+    });
+    let mut all = vec![(
+        built_in(default, profile_grant(default)?),
+        files.chain(extend.clone()).collect(),
+    )];
+    if profile != default {
+        // Silent on `env`: the default's variables, the files' among them, hold.
+        let mut grant = profile_grant(profile)?;
+        grant.allow.env = None;
+        all.push(only(built_in(profile, grant)));
+    }
+    Ok(all)
+}
+
+/// What each peer of `ceiling` denotes on this machine.
+///
+/// # Errors
+/// As [`Grant::resolve_extended`].
+pub(crate) fn peers(ceiling: &Ceiling, resolver: &GrantResolver) -> Result<Vec<Layer>, Error> {
+    ceiling
+        .iter()
+        .map(|((name, base), rest)| {
+            base.resolve_extended(name, rest.iter().map(|(n, g)| (n.as_str(), g)), resolver)
+        })
+        .collect()
+}
+
+/// Whether `ceiling` withholds the network.
+#[cfg(any(unix, feature = "vm"))]
+pub(crate) fn offline(ceiling: &Ceiling) -> bool {
+    (ceiling.iter()).any(|((_, base), rest)| base.offline_extended(rest.iter().map(|(_, g)| g)))
+}
+
 /// What a session's grants resolve against. An agent of an earlier launch may have written `cwd`,
 /// where this one only reads it.
 fn resolver(cwd: &CwdPath, scratch: &str) -> Result<GrantResolver, Error> {
@@ -67,11 +128,9 @@ fn compose(
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
     let file = sandbox.extend.as_deref();
-    let named = file.map_or_default(|read| read.named("--extend"));
-    let extension = file.map(|read| (named.as_str(), &read.grant));
-    let ceiling = resolve(parse_profile(&sandbox.base)?, extension, resolver);
+    let ceiling = ceiling(parse_profile(&sandbox.base)?, &sandbox.config, file)?;
     let mut stack = GrantStack::default();
-    stack.push(ceiling.map_err(with_the_file)?);
+    stack.push_peers(peers(&ceiling, resolver).map_err(with_the_file)?);
     push_restricts(&mut stack, &sandbox.restrict, resolver)?;
     let files = hidden(file.into_iter().chain(&sandbox.restrict));
     secure_host_stack_with(stack, &files, resolver, credentials, own)
@@ -92,8 +151,9 @@ fn led(error: &Error) -> Option<[&str; 3]> {
 fn with_the_file(error: Error) -> Error {
     let hint = led(&error).map(|[.., add]| {
         format!(
-            "Write `return [{add}]` in a file outside this folder and pass it with `--extend`. If \
-             you pass one already, add this to its lists."
+            "Add `{add}` to the lists of your config.ral, or of this project's .exarch/config.ral, \
+             which holds from the next start; or write `return [{add}]` in a file outside this \
+             folder and pass it with `--extend`."
         )
     });
     error.with_hints(hint)
@@ -185,16 +245,21 @@ fn secure_host_stack_with(
             .filter(|app| app.windows_dir().is_some())
         {
             let made = app.windows().and_then(|_| Ok(credentials_dir(*app)?));
-            made.map_err(|why| {
-                let unmade = PolicyFailure::HiddenUnmade(why.to_string());
-                Error::new(Reason::host(&ExarchFailure::Policy(unmade)))
-            })?;
+            made.map_err(|why| unmade(why.to_string()))?;
         }
         // Resuming believes what a log says of its sandbox.
-        let states: Vec<_> = (crate::app::APPS.iter())
+        let mut kept: Vec<_> = (crate::app::APPS.iter())
             .filter_map(|app| app.xdg_dir(XdgKind::State))
             .collect();
-        stack.push(deny_layer(credentials, &states, resolver)?);
+        // Nobody is asked about a change to a global config file. It is named too, since it may be a
+        // link.
+        for app in crate::app::APPS {
+            let config = app.own(XdgKind::Config);
+            let config = config.map_err(|why| unmade(why.to_string()))?;
+            let config = config.path();
+            kept.extend([config.join(app.config_file), config.to_owned()]);
+        }
+        stack.push(deny_layer(credentials, &kept, resolver)?);
     }
 
     // On the same footing: exec unrestricted asked not to be confined, and an
@@ -208,8 +273,13 @@ fn secure_host_stack_with(
     Ok(stack)
 }
 
+fn unmade(why: String) -> Error {
+    let failure = PolicyFailure::HiddenUnmade(why);
+    Error::new(Reason::host(&ExarchFailure::Policy(failure)))
+}
+
 /// Build a host-side [`GrantStack`] and initial working directory for a set of
-/// shared workspace folders under `profile`.
+/// shared workspace folders under `profile` and what the `config` files allow and deny.
 ///
 /// # Errors
 /// Fails if `cwd` is invalid, a profile or folder path fails to resolve, or
@@ -218,6 +288,7 @@ pub fn for_workspace(
     profile: Profile,
     folders: &[(PathBuf, bool)],
     scratch: &crate::app::Scratch,
+    config: &[CapabilityFile],
 ) -> Result<(GrantStack, CwdPath), Error> {
     let writable = |read_only: bool| !read_only && !profile.confines_writes();
     let chosen_cwd = if profile.confines_writes() {
@@ -234,67 +305,71 @@ pub fn for_workspace(
             InvalidCause::Path((&e).into()),
         ))))
     })?;
-    let resolver = resolver(&cwd, scratch.spelling())?;
+    if profile == Profile::Dangerous {
+        return Ok((GrantStack::root(), cwd));
+    }
+    let mut resolver = resolver(&cwd, scratch.spelling())?;
+    // As with the `cwd`.
+    for (folder, _) in folders {
+        resolver = resolver.with_folder_rewritable(folder)?;
+    }
 
-    let widening = if matches!(profile, Profile::Dangerous) {
-        None
-    } else {
-        let mut fs_read = Vec::new();
-        // Said again, since it may lie in a read-only folder.
-        let mut fs_write = vec![WrittenPath::from(&host_absolute(scratch.path())?)];
-        let mut exec_allow = Vec::new();
-        for (folder, read_only) in folders {
-            let place = WrittenPath::from(&host_absolute(folder)?);
-            fs_read.push(place.clone());
-            if writable(*read_only) {
-                fs_write.push(place.clone());
-                if matches!(
-                    profile,
-                    Profile::Reasonable | Profile::Minimal | Profile::Confined
-                ) {
-                    exec_allow.push(Target::Dir(place));
-                }
+    let mut fs_read = Vec::new();
+    // Said again, since it may lie in a read-only folder.
+    let mut fs_write = vec![WrittenPath::from(&host_absolute(scratch.path())?)];
+    let mut exec_allow = Vec::new();
+    for (folder, read_only) in folders {
+        let place = WrittenPath::from(&host_absolute(folder)?);
+        fs_read.push(place.clone());
+        if writable(*read_only) {
+            fs_write.push(place.clone());
+            if matches!(
+                profile,
+                Profile::Reasonable | Profile::Minimal | Profile::Confined
+            ) {
+                exec_allow.push(Target::Dir(place));
             }
         }
-        Some(Grant {
-            allow: Side {
-                read: listed(fs_read),
-                write: listed(fs_write),
-                run: listed(exec_allow),
-                ..Side::default()
-            },
-            ..Grant::default()
-        })
+    }
+    let widening = Grant {
+        allow: Side {
+            read: listed(fs_read),
+            write: listed(fs_write),
+            run: listed(exec_allow),
+            ..Side::default()
+        },
+        ..Grant::default()
     };
 
-    let extension = widening.as_ref().map(|grant| ("workspace", grant));
-    let mut ceiling = resolve(profile, extension, &resolver)?;
-    if let Some(widening) = widening {
+    let mut ceiling = ceiling(profile, config, None)?;
+    for peer in &mut ceiling {
+        peer.1.push(("workspace".into(), widening.clone()));
+    }
+    let peers = peers(&ceiling, &resolver)?;
+    // Said twice: judged as one with the profile, then added back, as the strip takes it too.
+    let widening = widening.resolve_extension("workspace", &resolver)?;
+    let added = |mut layer: Layer| {
         // `gitdir` may lead into a read-only folder, from a linked worktree.
         for (folder, _) in folders
             .iter()
             .filter(|(_, read_only)| !writable(*read_only))
         {
-            ceiling = ceiling.unwritten_in(folder)?;
+            layer = layer.unwritten_in(folder)?;
         }
-        // Said twice: judged as one with the profile, then added back, as the strip takes it too.
-        ceiling = ceiling.extend(widening.resolve_extension("workspace", &resolver)?);
-    }
-
+        Ok::<_, Error>(layer.extend(widening.clone()))
+    };
     let mut stack = GrantStack::default();
-    stack.push(ceiling);
+    stack.push_peers(peers.into_iter().map(added).collect::<Result<_, _>>()?);
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
-    if !matches!(profile, Profile::Dangerous) {
-        let shell_layer = Grant {
-            allow: Side {
-                shell: listed([ShellVerb::Chdir]),
-                ..Side::default()
-            },
-            ..Grant::default()
-        }
-        .resolve("workspace", &resolver)?;
-        stack.push(shell_layer);
+    let shell_layer = Grant {
+        allow: Side {
+            shell: listed([ShellVerb::Chdir]),
+            ..Side::default()
+        },
+        ..Grant::default()
     }
+    .resolve("workspace", &resolver)?;
+    stack.push(shell_layer);
 
     let stack = secure_host_stack(stack, &[], &resolver)?;
     Ok((stack, cwd))
@@ -373,10 +448,9 @@ fn self_layer(own: Option<&Path>, resolver: &GrantResolver) -> Result<Layer, Err
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use ral_core::authority::grant::freeze::PathBase;
-    #[cfg(unix)]
     use ral_core::authority::grant::value::Item;
+    use ral_core::test_helper::Tree;
 
     /// The scratch spelling every test here resolves `scratch` places against:
     /// no test makes anything in it.
@@ -451,6 +525,7 @@ mod tests {
                 .map(Box::new),
             restrict: read(restricts, "--restrict"),
             base: profile.into(),
+            config: vec![],
             cwd,
         }
     }
@@ -581,6 +656,7 @@ mod tests {
         let sandbox = Sandbox {
             cwd,
             base: "reasonable".into(),
+            config: vec![],
             extend: None,
             restrict: vec![],
         };
@@ -607,23 +683,28 @@ mod tests {
     fn a_folder_that_the_project_links_to_opens_once_an_extension_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let [work, home, secret] = ["work", "home", "secret"].map(|name| root.join(name));
-        for dir in [&work, &home, &secret] {
+        let [work, home, secret, bin] =
+            ["work", "home", "secret", "bin"].map(|name| root.join(name));
+        for dir in [&work, &home, &secret, &bin] {
             std::fs::create_dir(dir).unwrap();
         }
         std::os::unix::fs::symlink(&secret, work.join("data")).unwrap();
-        let path = work.join("data");
-        let env =
-            [("HOME", &home), ("PATH", &path)].map(|(name, path)| (name, path.to_str().unwrap()));
-        let resolver = GrantResolver::at(alone(env), CwdPath::new(work.clone()).unwrap())
-            .with_scratch(Some(scratch()))
-            .with_cwd_rewritable()
-            .unwrap();
+        let data = work.join("data");
+        let resolver = |path| {
+            let env = [("HOME", &home), ("PATH", path)];
+            let env = alone(env.map(|(name, path)| (name, path.to_str().unwrap())));
+            GrantResolver::at(env, CwdPath::new(work.clone()).unwrap())
+                .with_scratch(Some(scratch()))
+                .with_cwd_rewritable()
+                .unwrap()
+        };
         let (extension, own) = (home.join("mine.ral"), home.join("exarch"));
         let open = |profile: &str, source: &str| {
             std::fs::write(&extension, format!("return {source}\n")).unwrap();
             let sandbox = sandbox(&work, profile, Some(&extension), &[]);
-            compose(&resolver, &sandbox, &[], Some(&own)).map_err(|refusal| refusal.plain())
+            // The default runs what the `PATH` holds, under every base.
+            let path = if profile == "reasonable" { &data } else { &bin };
+            compose(&resolver(path), &sandbox, &[], Some(&own)).map_err(|refusal| refusal.plain())
         };
         let read = "[allow: [read: [`cwd data]]]";
         for (profile, asked) in [("reasonable", "()"), ("read-only", read), ("minimal", read)] {
@@ -734,12 +815,12 @@ mod tests {
             stack.admits_fs(runtime.baseline(), op, &path)
         };
 
-        let (_, cwd) = for_workspace(Profile::Reasonable, &[], &scratch).unwrap();
+        let (_, cwd) = for_workspace(Profile::Reasonable, &[], &scratch, &[]).unwrap();
         assert_eq!(cwd.as_path(), scratch.path());
 
         let folders = [(ro.clone(), true), (rw.clone(), false)];
         for &profile in Profile::VARIANTS {
-            let (stack, cwd) = for_workspace(profile, &folders, &scratch).unwrap();
+            let (stack, cwd) = for_workspace(profile, &folders, &scratch, &[]).unwrap();
             let ambient = profile == Profile::Dangerous;
             let first = if profile.confines_writes() { &ro } else { &rw };
             assert_eq!(cwd.as_path(), first, "{profile}");
@@ -774,7 +855,7 @@ mod tests {
         for read_only in [true, false] {
             // The first writable folder is where the shell starts.
             let folders = [(tree.path().into(), false), (repo.path().into(), read_only)];
-            let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch).unwrap();
+            let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch, &[]).unwrap();
             assert!(stack.admits_fs(runtime.baseline(), FsOp::Read, &head));
             let writes = stack.admits_fs(runtime.baseline(), FsOp::Write, &head);
             assert_eq!(writes, !read_only);
@@ -796,7 +877,7 @@ mod tests {
         };
 
         let folders = [(above, true), (open.path().into(), false)];
-        let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch).unwrap();
+        let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch, &[]).unwrap();
         assert!(writes(&stack, scratch.path()));
         assert!(writes(&stack, open.path()));
         assert!(!writes(&stack, shut.path()));
@@ -823,7 +904,7 @@ mod tests {
             (repo.path().into(), true),
             (git.join("led"), true),
         ];
-        let refusal = for_workspace(Profile::Reasonable, &folders, &scratch).unwrap_err();
+        let refusal = for_workspace(Profile::Reasonable, &folders, &scratch, &[]).unwrap_err();
         assert!(refusal.plain().contains("led"), "{}", refusal.plain());
     }
 
@@ -839,7 +920,7 @@ mod tests {
 
         let read_only = [(ro.path().to_path_buf(), true)];
         for folders in [&[][..], &read_only] {
-            let (stack, cwd) = for_workspace(Profile::Reasonable, folders, &scratch).unwrap();
+            let (stack, cwd) = for_workspace(Profile::Reasonable, folders, &scratch, &[]).unwrap();
             assert_eq!(cwd.as_path(), scratch.path());
             for op in [FsOp::Read, FsOp::Write] {
                 assert!(!stack.admits_fs(runtime.baseline(), op, &config), "{op:?}");
@@ -866,7 +947,7 @@ mod tests {
         ];
         let confining = Profile::VARIANTS.iter().filter(|p| p.confines_writes());
         for (&profile, folders) in confining.flat_map(|p| shared.iter().map(move |f| (p, f))) {
-            let (stack, _) = for_workspace(profile, folders, &scratch).unwrap();
+            let (stack, _) = for_workspace(profile, folders, &scratch, &[]).unwrap();
             for dir in [scratch.path().to_path_buf(), scratch.path().join("tmp")] {
                 let prog = dir.join("prog");
                 let trace = ral_core::test_helper::trace(&prog);
@@ -878,5 +959,221 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn read(path: PathBuf, grant: Grant) -> CapabilityFile {
+        CapabilityFile {
+            path,
+            uses: vec![],
+            grant,
+        }
+    }
+
+    fn stack(peers: Vec<Layer>) -> GrantStack {
+        let mut stack = GrantStack::default();
+        stack.push_peers(peers);
+        stack
+    }
+
+    #[test]
+    fn the_default_met_with_a_narrower_base_is_that_base_less_the_defaults_denials() {
+        use ral_core::authority::policy::FsOp;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(
+            dir.path(),
+            [
+                "/work/a",
+                "/home/notes",
+                "/home/.config/gh/hosts.yml",
+                "/shared/s",
+            ],
+        );
+        let env = EnvVars::from_pairs([
+            ("HOME", tree.at("/home")),
+            ("XDG_CONFIG_HOME", tree.at("/home/.config")),
+        ]);
+        let cwd = CwdPath::new(tree.path("/work")).unwrap();
+        let resolver = GrantResolver::at(env.unwrap(), cwd).with_scratch(Some(scratch()));
+        let shared = read(
+            tree.path("/x.ral"),
+            Grant {
+                allow: Side {
+                    write: listed([WrittenPath::from(
+                        &host_absolute(&tree.path("/shared")).unwrap(),
+                    )]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            },
+        );
+        let runtime = ral_core::test_helper::core_runtime();
+        let admitted = |stack: &GrantStack, op, at: &str| {
+            let trace = ral_core::test_helper::trace(tree.path(at));
+            stack.admits_fs(runtime.baseline(), op, &trace)
+        };
+        let narrower = [Profile::EditOnly, Profile::ReadOnly, Profile::Minimal];
+        for profile in narrower.into_iter().chain([Profile::Confined]) {
+            for extend in [None, Some(&shared)] {
+                let met = ceiling(profile, &[], extend).unwrap();
+                assert_eq!(offline(&met), profile.offline(), "{profile}");
+                let alone = stack(peers(&vec![met[1].clone()], &resolver).unwrap());
+                let met = stack(peers(&met, &resolver).unwrap());
+                for at in [
+                    "/work/a",
+                    "/home/notes",
+                    "/home/.config/gh/hosts.yml",
+                    "/shared/s",
+                ] {
+                    for op in [FsOp::Read, FsOp::Write] {
+                        let denied = at.contains("/gh/");
+                        let expected = !denied && admitted(&alone, op, at);
+                        assert_eq!(admitted(&met, op, at), expected, "{profile}: {op:?} {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_config_file_widens_the_default_but_not_a_narrower_base_and_dangerous_heeds_none() {
+        use ral_core::authority::policy::FsOp;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(dir.path(), ["/work/", "/shared/s", "/work/secret"]);
+        let place = |at: &str| WrittenPath::from(&host_absolute(&tree.path(at)).unwrap());
+        let file = read(
+            tree.path("/config.ral"),
+            Grant {
+                allow: Side {
+                    write: listed([place("/shared")]),
+                    env: listed(["FOO".into()]),
+                    ..Side::default()
+                },
+                deny: Side {
+                    read: listed([place("/work/secret")]),
+                    ..Side::default()
+                },
+            },
+        );
+        let resolver = resolver_at(&tree.path("/work"));
+        let runtime = ral_core::test_helper::core_runtime();
+        for (profile, writes, reads_secret) in [
+            (Profile::Reasonable, true, false),
+            (Profile::ReadOnly, false, false),
+            (Profile::Dangerous, true, true),
+        ] {
+            let ceiling = ceiling(profile, std::slice::from_ref(&file), None).unwrap();
+            let stack = stack(peers(&ceiling, &resolver).unwrap());
+            let admits = |op, at| {
+                let trace = ral_core::test_helper::trace(tree.path(at));
+                stack.admits_fs(runtime.baseline(), op, &trace)
+            };
+            assert_eq!(admits(FsOp::Write, "/shared/s"), writes, "{profile}");
+            assert_eq!(
+                admits(FsOp::Read, "/work/secret"),
+                reads_secret,
+                "{profile}"
+            );
+            assert!(stack.gives("FOO".as_ref()), "{profile}");
+        }
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn what_was_approved_of_a_project_holds_of_its_folder_wherever_the_shells_start() {
+        use ral_core::authority::policy::FsOp;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(dir.path(), ["/ro/secret", "/ro/open", "/rw/secret"]);
+        let deny = Side {
+            read: listed([PathBase::Cwd.path("secret")]),
+            net: Some(vec![Item::Any]),
+            ..Side::default()
+        };
+        let grant = Grant {
+            deny,
+            ..Grant::default()
+        };
+        let folder = CwdPath::new(tree.path("/ro")).unwrap();
+        let said = read(tree.path("/ro/config.ral"), grant);
+        let config = [said.moored(&folder).unwrap()];
+        let scratch = crate::app::Scratch::for_test(crate::app::EXARCH, "approved").unwrap();
+        let runtime = ral_core::test_helper::core_runtime();
+        let ro = (tree.path("/ro"), true);
+        for folders in [vec![ro.clone()], vec![(tree.path("/rw"), false), ro]] {
+            let (stack, cwd) =
+                for_workspace(Profile::Reasonable, &folders, &scratch, &config).unwrap();
+            assert_ne!(cwd.as_path(), tree.path("/ro"));
+            let reads = |at| {
+                let trace = ral_core::test_helper::trace(tree.path(at));
+                stack.admits_fs(runtime.baseline(), FsOp::Read, &trace)
+            };
+            assert!(reads("/ro/open") && !reads("/ro/secret"));
+            assert!(folders.len() == 1 || reads("/rw/secret"));
+            assert!(stack.offline());
+        }
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn a_machine_takes_over_the_denials_that_it_can_hold() {
+        let deny = Side {
+            read: listed([PathBase::Home.path("x")]),
+            run: listed([Target::Name("git".into())]),
+            shell: listed([ShellVerb::Detach]),
+            ..Side::default()
+        };
+        let grant = Grant {
+            deny,
+            ..Grant::default()
+        };
+        let said = [read("config.ral".into(), grant.clone())];
+        let of = |profile| {
+            machine_ceiling(profile, Grant::default(), &said)
+                .remove(0)
+                .1
+        };
+        let held = &of(Profile::Reasonable)[0].1.deny;
+        assert_eq!(
+            (&held.run, &held.shell),
+            (&grant.deny.run, &grant.deny.shell)
+        );
+        assert_eq!((&held.read, &held.write), (&None, &None));
+        assert_eq!(of(Profile::Dangerous).len(), 0);
+    }
+
+    #[test]
+    fn the_global_config_and_where_it_links_to_cannot_be_written() {
+        let test = "policy::tests::the_global_config_and_where_it_links_to_cannot_be_written";
+        crate::tests::with_xdg_home(test, |home| {
+            use ral_core::authority::policy::FsOp;
+            let folder = home.join("config").join("exarch");
+            std::fs::create_dir_all(&folder).unwrap();
+            let kept = home.join("dotfiles/config.ral");
+            std::fs::create_dir(home.join("dotfiles")).unwrap();
+            std::fs::write(&kept, "return []").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&kept, folder.join("config.ral")).unwrap();
+            let everything = Grant {
+                allow: Side {
+                    write: listed([WrittenPath::from(
+                        &host_absolute(&home.join("dotfiles")).unwrap(),
+                    )]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            };
+            let resolver = resolver_at(&home.join("dotfiles"));
+            let open = stack(vec![everything.resolve("test", &resolver).unwrap()]);
+            let held = secure_host_stack(open, &[], &resolver).unwrap();
+            let runtime = ral_core::test_helper::core_runtime();
+            let writes = |path: PathBuf| {
+                let trace = ral_core::test_helper::trace(path);
+                held.admits_fs(runtime.baseline(), FsOp::Write, &trace)
+            };
+            assert!(writes(home.join("dotfiles/other")));
+            assert!(!writes(folder.join("new")));
+            assert!(!writes(folder.join("config.ral")));
+            assert_eq!(writes(kept), cfg!(not(unix)));
+            assert!(!writes(home.join("config/synod/providers.ral")));
+        });
     }
 }

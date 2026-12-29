@@ -8,10 +8,10 @@ use super::socket::{Reading, SocketStream};
 use super::start::named;
 use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
 use crate::app::{App, EXARCH, ManagedRun, RunLock, parse_run_name};
+use crate::clock;
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
 use crate::provider::credential::CredentialStore;
-use crate::{clock, config};
 use std::io::{self, BufRead, BufReader, Write as _};
 use std::net::Shutdown;
 use std::sync::{Arc, Mutex};
@@ -96,15 +96,19 @@ impl Machine {
         let Some(name) = at else {
             return Ok(Self::Here(EXARCH));
         };
-        let at = Self::at(&name)?;
+        // As `exarch --at` does: of the folder where this is typed.
+        let cwd = ral_core::host::cwd();
+        let account_store = crate::product::EXARCH_PRODUCT.accounts(cwd.as_ref(), None)?;
+        let place = account_store.place(&name)?;
         // An ssh client told to send them would send the providers' keys.
-        crate::product::EXARCH_PRODUCT.account_store()?.swept()?;
-        Ok(at)
+        account_store.swept()?;
+        Ok(Self::At { name, place })
     }
 
-    /// For one who has taken the keys out of the environment, as an app does at its start.
+    /// For an app, which has taken the keys out of the environment at its start, and has no project.
     fn at(name: &str) -> Result<Self, String> {
-        let (name, place) = (name.to_owned(), config::place(name)?);
+        let place = crate::product::EXARCH_PRODUCT.account_store().place(name)?;
+        let name = name.to_owned();
         Ok(Self::At { name, place })
     }
 
@@ -300,6 +304,18 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
             Some(_) => {}
         }
     }
+}
+
+/// The names of the places that the global config file declares, none where none can be reached.
+///
+/// # Errors
+/// That file cannot be read.
+pub fn places() -> Result<Vec<String>, String> {
+    if cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let settings = crate::product::EXARCH_PRODUCT.account_store().settings()?;
+    Ok(settings.places.into_keys().collect())
 }
 
 /// The exarchates that live at `place`, for an app: nobody is asked for a password.
