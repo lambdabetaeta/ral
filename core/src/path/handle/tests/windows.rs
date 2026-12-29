@@ -253,13 +253,11 @@ fn a_reopened_directory_is_the_held_object_after_its_name_is_replaced() {
     assert_eq!(ObjectId::of(&reopened).unwrap(), id);
     assert_eq!(host::stat(&reopened).unwrap().stat.kind, Kind::Dir);
     assert_ne!(ObjectId::of(&attributes_of(&original)).unwrap(), id);
-    let listed: Vec<_> = host::list(&reopened)
-        .unwrap()
-        .map(|(entry, stat)| {
-            assert_eq!(stat.unwrap().stat.kind, Kind::File);
-            entry
-        })
-        .collect();
+    let listed = host::names(&reopened).unwrap();
+    for entry in &listed {
+        let stat = host::stat_at(&reopened, entry.as_os_str()).unwrap();
+        assert_eq!(stat.stat.kind, Kind::File);
+    }
     assert_eq!(listed, [name("kept")]);
 }
 

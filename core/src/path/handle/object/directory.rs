@@ -61,7 +61,8 @@ impl<A: Vouched> Dir<A> {
     pub fn read_dir(&self) -> io::Result<Listing<'_>> {
         Ok(Listing {
             parent: &self.trace,
-            lister: host::list(&self.node.directory.file)?,
+            dir: &self.node.directory.file,
+            names: host::names(&self.node.directory.file)?.into_iter(),
         })
     }
 
@@ -128,7 +129,8 @@ impl<'a> Iterator for Listing<'a> {
     type Item = DirEntry<'a>;
 
     fn next(&mut self) -> Option<DirEntry<'a>> {
-        let (name, stat) = self.lister.next()?;
+        let name = self.names.next()?;
+        let stat = host::stat_at(self.dir, name.as_os_str());
         Some(DirEntry {
             parent: self.parent,
             name,

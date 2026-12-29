@@ -23,7 +23,6 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::vec::IntoIter;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
@@ -588,6 +587,11 @@ fn reparse_tag(f: &File, attributes: u32) -> io::Result<u32> {
     }
 }
 
+/// What the entry is, not followed.
+pub(super) fn stat_at(dir: &File, name: &OsStr) -> io::Result<ObjectStat> {
+    open_entry(dir, name, Sharing::Leaf).and_then(|file| stat(&file))
+}
+
 /// What `f` is: `FileBasicInfo`, `FileAttributeTagInfo` and
 /// `FileStandardInfo`, which carries the length the first two do not, and
 /// its identity.
@@ -1063,7 +1067,9 @@ pub(super) fn open_discard() -> io::Result<File> {
     site!(Silent::DiscardDevice, &options => open(r"\\.\NUL"))
 }
 
-/// The names of `dir`, read through a reopened listing handle and sorted.
+/// The names of `dir`, sorted, read through a handle reopened from it with
+/// `FILE_LIST_DIRECTORY`, since the held one asks only attributes and
+/// traverse. This is where a directory the user cannot list refuses.
 /// Enumeration's metadata is not used: it can predate a writer's latest
 /// append, or describe an entry gone before the iterator reaches it.
 pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
@@ -1133,35 +1139,6 @@ fn each_entry(dir: &File, mut take: impl FnMut(EntryName, Option<EntryName>)) ->
                 step => offset += step,
             }
         }
-    }
-}
-
-/// The names of a directory, sorted, each stated as it is yielded.
-pub(super) struct Lister<'a> {
-    dir: &'a File,
-    names: IntoIter<EntryName>,
-}
-
-/// List `dir`: a handle reopened from it with `FILE_LIST_DIRECTORY`, since
-/// the held one asks only attributes and traverse. This is where a directory
-/// the user cannot list refuses. Only names are kept from the pass; each
-/// entry's metadata and identity come from its own attribute handle when the
-/// iterator reaches it, without following a link or asking to read data.
-pub(super) fn list(dir: &File) -> io::Result<Lister<'_>> {
-    Ok(Lister {
-        dir,
-        names: names(dir)?.into_iter(),
-    })
-}
-
-impl Iterator for Lister<'_> {
-    type Item = (EntryName, io::Result<ObjectStat>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let name = self.names.next()?;
-        let object =
-            open_entry(self.dir, name.as_os_str(), Sharing::Leaf).and_then(|file| stat(&file));
-        Some((name, object))
     }
 }
 

@@ -433,7 +433,8 @@ impl<A: Authority> Dir<A> {
 /// A listing in progress: the sorted names, stated as they are yielded.
 pub struct Listing<'a> {
     parent: &'a Trace,
-    lister: host::Lister<'a>,
+    dir: &'a File,
+    names: std::vec::IntoIter<EntryName>,
 }
 
 /// One listing entry, borrowing the trace of the directory it was listed from.

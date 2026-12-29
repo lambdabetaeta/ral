@@ -1,7 +1,7 @@
 //! Unix operations relative to a held directory handle.
 
 use super::write::Rename;
-use super::{Access, EntryName, Kind, ObjectId, ObjectStat, Stat, Visibility, host};
+use super::{Access, EntryName, Kind, ObjectId, Stat, Visibility};
 use crate::path::site::{Audited, Silent};
 use crate::site::site;
 use rustix::fs::{Access as Amode, AtFlags, Gid, Mode, OFlags, RawMode, RenameFlags, Uid};
@@ -12,7 +12,6 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::vec::IntoIter;
 
 #[derive(Clone)]
 pub(super) struct DirInfo;
@@ -344,7 +343,7 @@ pub(super) fn copy_permissions(held: &File, file: &File) -> io::Result<()> {
     let mode = Mode::from_raw_mode(old.st_mode);
     // Before the mode: an ACL that a file has from its folder changes what the bits mean.
     #[cfg(target_os = "linux")]
-    if !host::copy_acl(held, file, group_kept)? {
+    if !super::host::copy_acl(held, file, group_kept)? {
         return Ok(rustix::fs::fchmod(file, mode & Mode::RWXU)?);
     }
     let mode = if group_kept {
@@ -410,20 +409,6 @@ pub(super) fn open_discard() -> io::Result<File> {
     ))
 }
 
-/// The names of a directory, sorted, each stated as it is yielded.
-pub(super) struct Lister<'a> {
-    dir: &'a File,
-    names: IntoIter<EntryName>,
-}
-
-/// List `dir`, each name stated as it is yielded ([`names`]).
-pub(super) fn list(dir: &File) -> io::Result<Lister<'_>> {
-    Ok(Lister {
-        dir,
-        names: names(dir)?.into_iter(),
-    })
-}
-
 /// The names of `dir`, read through a reopened handle, since the held one
 /// cannot enumerate, and sorted so a listing does not depend on the order the
 /// kernel hands them back.
@@ -443,14 +428,4 @@ pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
 /// Every name by which a lookup in `dir` finds an entry, but for how the volume folds names.
 pub(super) fn answers(dir: &File) -> io::Result<Vec<EntryName>> {
     names(dir)
-}
-
-impl Iterator for Lister<'_> {
-    type Item = (EntryName, io::Result<ObjectStat>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let name = self.names.next()?;
-        let stat = host::stat_at(self.dir, name.as_os_str());
-        Some((name, stat))
-    }
 }
