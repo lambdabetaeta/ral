@@ -68,10 +68,10 @@ impl RustylineFrontend {
         let mut rl: Editor<RalHelper, MemHistory> = Editor::with_history(config, history)?;
         // Unix's printer requires the TTY path whose reader handles SIGINT.
         #[cfg(unix)]
-        host.above.attach(rl.create_external_printer()?);
+        host.above.attach(rl.create_external_printer()?)?;
         #[cfg(windows)]
         if let Ok(printer) = rl.create_external_printer() {
-            host.above.attach(printer);
+            host.above.attach(printer)?;
         }
         // Plugins install at boot, before any frontend exists, so their keys
         // bind once.

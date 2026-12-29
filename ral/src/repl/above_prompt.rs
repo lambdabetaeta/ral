@@ -73,10 +73,17 @@ impl AbovePromptPrinter {
         }))
     }
 
-    pub(super) fn attach(&self, mut printer: impl rustyline::ExternalPrinter + Send + 'static) {
-        self.0.lines.lock_ignore_poison().attached = true;
+    pub(super) fn attach(
+        &self,
+        mut printer: impl rustyline::ExternalPrinter + Send + 'static,
+    ) -> std::io::Result<()> {
+        // Held over both, so that nothing waits for a printer that never ran.
+        let mut lines = self.0.lines.lock_ignore_poison();
         let above = self.clone();
-        thread::spawn(move || while printer.print(above.next()).is_ok() {});
+        thread::Builder::new().spawn(move || while printer.print(above.next()).is_ok() {})?;
+        lines.attached = true;
+        drop(lines);
+        Ok(())
     }
 
     fn next(&self) -> String {
@@ -180,9 +187,11 @@ pub(super) mod testing {
     /// Attach a printer to `above`, and hear what it is given.
     pub(crate) fn heard(above: &AbovePromptPrinter) -> Receiver<String> {
         let (said, heard) = channel();
-        above.attach(Printer(move |text| {
-            let _ = said.send(text);
-        }));
+        above
+            .attach(Printer(move |text| {
+                let _ = said.send(text);
+            }))
+            .expect("a printer thread");
         heard
     }
 }
@@ -221,10 +230,12 @@ mod tests {
         let above = AbovePromptPrinter::new(bare);
         let (took, taken) = channel();
         let (release, held) = channel::<()>();
-        above.attach(Printer(move |_| {
-            let _ = took.send(());
-            let _ = held.recv();
-        }));
+        above
+            .attach(Printer(move |_| {
+                let _ = took.send(());
+                let _ = held.recv();
+            }))
+            .expect("a printer thread");
         let printer = above.clone();
         let stick = move || {
             printer.print("stuck".into());

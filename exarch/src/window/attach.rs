@@ -50,10 +50,12 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         }
     };
     let to_run = Arc::clone(&to_window);
-    let _upward = thread::spawn(move || {
-        carry(io::stdin(), &*to_run);
-        let _ = to_run.shutdown(Shutdown::Write);
-    });
+    let _upward = thread::Builder::new()
+        .spawn(move || {
+            carry(io::stdin(), &*to_run);
+            let _ = to_run.shutdown(Shutdown::Write);
+        })
+        .map_err(|why| why.to_string())?;
     let (every, times) = BLANKS;
     let mut from_run = BufReader::new(Reading(&to_window));
     let _ = to_window.set_read_timeout(Some(every));

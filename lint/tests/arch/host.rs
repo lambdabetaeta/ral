@@ -12,7 +12,8 @@
 //!     `Error::with_hint`, so core never string-matches a host builtin name or
 //!     host environment variable.
 //!
-//! A third holds `core` and the place keeper to spawns that can be refused.
+//! A third holds `core`, `ral` and a place's two ends to spawns that can be
+//! refused.
 //!
 //! This test file lives under `lint/tests/`, outside every scanned `src/`
 //! tree, so it never matches itself.
@@ -87,12 +88,18 @@ fn ral_core_names_no_async_runtime() {
 }
 
 /// A spawn that cannot be refused panics where the system has no thread to
-/// give, so `ral_core` and the place keeper use one that answers.
+/// give, so `ral_core`, `ral`, the place keeper and `exarch window` use one that
+/// answers.
 #[test]
-fn core_and_the_keeper_never_panic_for_want_of_a_thread() {
+fn core_ral_and_a_places_ends_never_panic_for_want_of_a_thread() {
     let root = workspace_root();
     let mut sites = Vec::new();
-    for (crate_name, under) in [("core", "core/src"), ("exarch", "exarch/src/place")] {
+    for (crate_name, under) in [
+        ("core", "core/src"),
+        ("ral", "ral/src"),
+        ("exarch", "exarch/src/place"),
+        ("exarch", "exarch/src/window/attach.rs"),
+    ] {
         for ProductionFile { path, ast, .. } in crate_production_files(&root.join(crate_name)) {
             if !path.starts_with(root.join(under)) {
                 continue;
