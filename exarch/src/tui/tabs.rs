@@ -251,6 +251,12 @@ impl Tabs {
         }
     }
 
+    /// Lay every view out afresh, as for a terminal of another size.
+    pub(super) fn lay_anew(&mut self) {
+        let views = self.tabs.iter_mut().filter_map(Tab::scrollback_mut);
+        views.for_each(Scrollback::lay_anew);
+    }
+
     /// Freeze the view without mistaking a committed close for finished teardown.
     pub(super) fn freeze(&mut self, id: AgentId) {
         if let Some(tab) = self.tab_mut(id) {

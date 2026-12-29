@@ -328,6 +328,9 @@ fn ui_loop(
                     tui.app.mouse(m);
                 }
                 CtEvent::Resize(_, _) | CtEvent::FocusLost => {
+                    if matches!(event, CtEvent::Resize(..)) {
+                        tui.app.tabs.lay_anew();
+                    }
                     deliver(tui, paste.finish(), ctx)?;
                     tui.app.suspend_input();
                     dirty = true;

@@ -27,9 +27,21 @@ fn plain<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<String> {
 fn frame(sb: &mut Scrollback, width: u16, height: usize, open: (&str, &str)) -> RenderWindow {
     sb.set_width(width);
     let held = (!sb.sticky).then_some(sb.top);
+    let reached = sb.reached;
     let window = sb.render_window(width, height, open);
     let all = whole(sb);
-    let bottom = all.len().saturating_sub(height);
+    let end = all.len().saturating_sub(height);
+    // The end, or as far as the text had moved up; within a run, its head.
+    let laid = sb.laid(reached.block);
+    let run = sb.mirror.fold.blocks().get(reached.block);
+    let run = run.is_some_and(|b| matches!(b.kind(), BlockKind::Burst(_)));
+    let head = (laid.filter(|_| run))
+        .and_then(|laid| (laid.thinking..laid.rows.len()).find(|&row| !laid.rows[row].is_blank()));
+    let row = reached.row.min(head.unwrap_or(usize::MAX));
+    let block = reached.block;
+    let reached = all.iter().position(|(at, _)| *at == RowPos { block, row });
+    let text = |&i: &usize| all[i..].iter().any(|(_, row)| !row.is_blank());
+    let bottom = reached.filter(text).map_or(end, |i| i.max(end));
     // The reader keeps his block, and his row as far as the block still has it.
     let start = held.map_or(bottom, |top| {
         let row = |(at, _): &(RowPos, Row)| {

@@ -87,6 +87,9 @@ pub(super) struct Scrollback {
     width: u16,
     /// The top row on screen, per-scrollback so each tab keeps its place.
     top: RowPos,
+    /// How far the text has moved up, as the row that was then on top: only the
+    /// reader's own hand moves it down again.
+    reached: RowPos,
     /// The unfinished answer as the last render drew it, dropped by whatever
     /// changes a block.
     tail: Tail,
@@ -133,6 +136,7 @@ impl Scrollback {
             cap: KEPT,
             width: 0,
             top: RowPos::default(),
+            reached: RowPos::default(),
             tail: Tail::default(),
             sticky: true,
         };
@@ -303,11 +307,19 @@ impl Scrollback {
     pub(super) fn set_thinking_level(&mut self, level: Detail) {
         self.mirror.set_thinking_level(level);
         self.relay();
+        self.lay_anew();
+    }
+
+    /// Let the next screen show the last rows wherever the text had moved: a
+    /// resize, `/thinking`, a rewind and a clear are the reader's own hand.
+    pub(super) fn lay_anew(&mut self) {
+        self.reached = RowPos::default();
     }
 
     pub(super) fn scroll_up(&mut self, n: usize) {
         self.sticky = false;
         self.top = self.up(self.top.min(self.end()), n);
+        self.reached = self.reached.min(self.top);
     }
     /// The next render follows the tail again if this reaches the bottom.
     pub(super) fn scroll_down(&mut self, n: usize) {
@@ -505,6 +517,27 @@ impl Scrollback {
         (lines, places)
     }
 
+    /// The top row of a screen at the end: the one that shows the last rows, unless
+    /// the text has [`Self::reached`] higher and any of it is left.
+    fn bottom(&mut self, height: usize) -> RowPos {
+        let last = self.up(self.end(), height);
+        let mut at = self.reached;
+        if at <= last {
+            return last;
+        }
+        let text = |row: &Row| !row.is_blank();
+        // Each call draws its run anew: a screen that opened inside one opens on its head.
+        if let Some(BlockKind::Burst(_)) = self.mirror.fold.blocks().get(at.block).map(Block::kind)
+            && let Some(laid) = self.laid(at.block)
+            && let Some(head) = laid.rows.iter().skip(laid.thinking).position(text)
+        {
+            at.row = at.row.min(laid.thinking + head);
+        }
+        let (rows, places) = self.screen(at, height);
+        let left = places.first() == Some(&at) && rows.iter().any(text);
+        if left { last.max(at) } else { last }
+    }
+
     /// Unlay every block from the first the mirror has changed since.
     fn relay(&mut self) {
         let _ = self.kept.split_off(&self.mirror.take_stale());
@@ -522,6 +555,7 @@ impl Scrollback {
             let was = (!self.sticky).then(|| self.height_of(self.top.block).max(1));
             self.kept.clear();
             self.width = width;
+            self.lay_anew();
             if let Some(was) = was {
                 self.top.row = self.top.row * self.height_of(self.top.block) / was;
             }
@@ -579,18 +613,18 @@ impl Scrollback {
     ) -> (RenderWindow, Option<usize>) {
         self.set_width(width.min(READ_W));
         let cut = self.mirror.fold.rewind_point(anchor);
-        let place = (self.top, self.sticky);
+        let place = (self.top, self.sticky, std::mem::take(&mut self.reached));
         if let Some(block) = cut {
             self.sticky = false;
             self.top = self.up(RowPos { block, row: 0 }, height / 3);
         }
         let window = self.render_window(width, height, open);
-        (self.top, self.sticky) = place;
+        (self.top, self.sticky, self.reached) = place;
         (window, cut)
     }
 
-    /// The visible slice at `width` × `height`.  While `sticky`, the window is
-    /// pinned to the tail; otherwise it holds its top row, and `sticky` re-arms
+    /// The visible slice at `width` × `height`.  While `sticky`, the window stands
+    /// at [`Self::bottom`]; otherwise it holds its top row, and `sticky` re-arms
     /// once it reaches the bottom.  `open` is the unfinished prose and thought
     /// of the answer in hand.
     pub(super) fn render_window(
@@ -614,11 +648,12 @@ impl Scrollback {
         if lines.len() <= height {
             self.sticky = true;
             pct = 100;
-            self.top = self.up(self.end(), height);
+            self.top = self.bottom(height);
             (lines, places) = self.screen(self.top, height);
         }
         lines.truncate(height);
         places.truncate(height);
+        self.reached = self.top;
         #[allow(
             clippy::cast_possible_truncation,
             reason = "scroll percentage already clamped to 0..=100"
@@ -664,6 +699,9 @@ impl Scrollback {
     fn absorb(&mut self, rec: &Recorded<Record>) {
         let (delta, _) = self.mirror.step(rec);
         self.relay();
+        if matches!(delta, Delta::Cleared | Delta::Rewound) {
+            self.lay_anew();
+        }
         if delta == Delta::Cleared {
             self.sticky = true;
             if let Some(card) = self.opening.clone() {

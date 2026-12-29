@@ -240,6 +240,7 @@ fn an_incremental_layout_is_the_whole_one() {
     land_all(&mut stepped, session(), true);
     land_all(&mut whole, session(), false);
     let rows = |sb: &mut Scrollback| {
+        sb.lay_anew();
         sb.render_window(READ_W, 1000, ("", ""))
             .lines
             .iter()
@@ -321,3 +322,4 @@ fn a_cleared_record_starts_the_mirror_over() {
 }
 
 mod cache;
+mod ratchet;
