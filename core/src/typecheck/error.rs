@@ -245,20 +245,6 @@ pub enum Reason {
     },
 }
 
-/// The part of a refused spread target that the rewrite can name.
-#[derive(Debug, Clone)]
-pub enum SpreadHead {
-    /// A builtin, whose signature declares both name and arity.
-    Builtin {
-        name: String,
-        arity: usize,
-        list_last: bool,
-    },
-    /// Any other applied head — a lambda, a parameter, a bound name — whose
-    /// arity is not yet known, and need never be for the spread to be wrong.
-    Applied,
-}
-
 /// How a refused binding closes on itself without crossing data.
 /// An argument path stays an argument path through nested thunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,7 +412,9 @@ pub enum TypeErrorKind {
     /// argv, which only a command, an external, or a handler has; a value takes
     /// its arguments by application, at an arity its own type declares.
     SpreadIntoApplication {
-        head: SpreadHead,
+        name: String,
+        arity: usize,
+        list_last: bool,
     },
     /// A known argument type rejected by external argv validation. Deferred
     /// shapes are still checked as values before spawning.

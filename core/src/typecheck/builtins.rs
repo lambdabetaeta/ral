@@ -262,12 +262,6 @@ impl Manifest {
             .find(|decl| decl.name == name && matches!(decl.convention, Convention::Value(_)))
     }
 
-    /// The argv builtin for `name`, independent of installed handlers.
-    pub(crate) fn argv_builtin(&self, name: &str) -> Option<&Decl> {
-        self.rows()
-            .find(|decl| decl.name == name && matches!(decl.convention, Convention::Argv(_)))
-    }
-
     /// Names a `$name` reference reaches: the value rows.
     pub(crate) fn value_names(&self) -> impl Iterator<Item = &str> {
         self.rows()

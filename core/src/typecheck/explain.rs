@@ -2,7 +2,7 @@
 
 use super::error::{
     Argument, ArmTarget, Callee, Collection, Commitment, CycleVia, ExtraArgs, Join, ParamSlot,
-    Reason, SpreadHead, TypeError, TypeErrorKind, UnitCall, Unwritten,
+    Reason, TypeError, TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
@@ -153,15 +153,9 @@ impl TypeErrorKind {
             Self::DecoderTakesNoArgument { name } => {
                 format!("`{name}` takes no argument: it reads the byte channel")
             }
-            Self::SpreadIntoApplication { head } => {
-                let takes = match head {
-                    SpreadHead::Builtin { name, arity, .. } => {
-                        format!("`{name}` takes {}", plural(*arity, "argument"))
-                    }
-                    SpreadHead::Applied => "this head takes its arguments".into(),
-                };
-                crate::syntax::spread_refusal(&takes)
-            }
+            Self::SpreadIntoApplication { name, arity, .. } => crate::syntax::spread_refusal(
+                &format!("`{name}` takes {}", plural(*arity, "argument")),
+            ),
             // The refusal `shell::exec::command::check_argv` raises at the
             // spawn, one step earlier.
             Self::ExecArgNotText { command, ty, .. } => {
@@ -1182,21 +1176,22 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             )),
             (_, reason) => reason.map(short_hint),
         },
-        TypeErrorKind::SpreadIntoApplication { head } => Some(match head {
-            SpreadHead::Builtin { name, arity, list_last: true } => format!(
-                "the last of `{name}`'s {} is a list: spread inside it, `[...$xs]`",
-                plural(*arity, "argument")
-            ),
-            SpreadHead::Builtin { name, arity, .. } if *arity == 1 => {
-                format!("pass the element itself, as in `{name} $xs[0]`, or spread into a command")
-            }
-            SpreadHead::Builtin { name, arity, .. } => format!(
-                "pass the {} one at a time, as in `{name} $xs[0] $xs[1]`, \
-                 or spread into a command",
-                plural(*arity, "argument")
-            ),
-            SpreadHead::Applied => crate::syntax::SPREAD_INTO_VALUE_HINT.to_string(),
-        }),
+        TypeErrorKind::SpreadIntoApplication {
+            name,
+            arity,
+            list_last: true,
+        } => Some(format!(
+            "the last of `{name}`'s {} is a list: spread inside it, `[...$xs]`",
+            plural(*arity, "argument")
+        )),
+        TypeErrorKind::SpreadIntoApplication { name, arity: 1, .. } => Some(format!(
+            "pass the element itself, as in `{name} $xs[0]`, or spread into a command"
+        )),
+        TypeErrorKind::SpreadIntoApplication { name, arity, .. } => Some(format!(
+            "pass the {} one at a time, as in `{name} $xs[0] $xs[1]`, \
+             or spread into a command",
+            plural(*arity, "argument")
+        )),
         TypeErrorKind::DecoderTakesNoArgument { .. } => Some(
             "to decode a value in hand, pipe it through the matching encoder: \
              `to-string $x | from-json`"

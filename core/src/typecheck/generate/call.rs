@@ -4,10 +4,10 @@ use super::{ArgvBoundary, Call, Demand, Generator, eta_exec, exec_node, fresh_na
 use crate::ir::{CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
-use crate::ty::{Graph, Head, Scheme, SiteCell, ValIx};
-use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl, Manifest};
+use crate::ty::{Graph, Head, SiteCell, ValIx};
+use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl};
 use crate::typecheck::error::{
-    Argument, ArmTarget, Callee, ExtraArgs, ParamSlot, Reason, SpreadHead, TypeError, TypeErrorKind,
+    Argument, ArmTarget, Callee, ExtraArgs, ParamSlot, Reason, TypeError, TypeErrorKind,
 };
 use crate::typecheck::explain::decider;
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource, named};
@@ -96,13 +96,6 @@ pub(super) fn written_params(mut block: &Comp) -> Vec<Option<Name>> {
 fn in_source_order<T>(mut generated: Vec<(usize, T)>) -> Vec<T> {
     generated.sort_by_key(|&(i, _)| i);
     generated.into_iter().map(|(_, node)| node).collect()
-}
-
-enum HeadClass<'m> {
-    Binding(SchemeId, Option<Arc<Scheme>>),
-    Value(&'m Decl),
-    ArgvBuiltin(ArgvAdmits),
-    External,
 }
 
 impl Generator {
@@ -366,17 +359,6 @@ impl Generator {
         Spanned::with_span(span, Val::thunk(Arc::new(node)))
     }
 
-    pub(in crate::typecheck) fn refuse_spread(&mut self, argv: &[ValListElem], head: SpreadHead) {
-        if let Some(span) = argv.iter().find_map(|slot| match slot {
-            ValListElem::Spread(value) => Some(value.span),
-            ValListElem::Single(_) => None,
-        }) {
-            self.with_span(span, |this| {
-                this.diagnose(TypeErrorKind::SpreadIntoApplication { head });
-            });
-        }
-    }
-
     /// Arguments of a refused call, generated only for their own diagnostics.
     pub(in crate::typecheck) fn infer_refused_args<'v>(
         &mut self,
@@ -411,14 +393,19 @@ impl Generator {
             self.infer_refused_args(argv.iter().map(ValListElem::slot));
             let list_last = (self.u.spine(cty).0.last())
                 .is_some_and(|&(_, ty)| self.u.inspect_ty_head(ty) == Some(Head::List));
-            self.refuse_spread(
-                argv,
-                SpreadHead::Builtin {
-                    name: name.into(),
-                    arity,
-                    list_last,
-                },
-            );
+            let spread = argv.iter().find_map(|slot| match slot {
+                ValListElem::Spread(value) => Some(value.span),
+                ValListElem::Single(_) => None,
+            });
+            if let Some(span) = spread {
+                self.with_span(span, |this| {
+                    this.diagnose(TypeErrorKind::SpreadIntoApplication {
+                        name: name.into(),
+                        arity,
+                        list_last,
+                    });
+                });
+            }
             return None;
         };
         if entry.diagnostic == BuiltinDiagnostic::Decoder && arity == 0 && !args.is_empty() {
@@ -525,79 +512,52 @@ impl Generator {
         exec: &Exec,
         redirects: Redirects<Val>,
     ) -> (CompId, CompKind) {
+        debug_assert!(
+            self.env.lookup_scheme(name).is_none(),
+            "a bound head is applied, not executed"
+        );
         // A manifest clone shares its rows, and so their scheme caches.
         let builtins = self.builtins.clone();
-        match self.head_class(&builtins, name) {
-            HeadClass::Binding(scheme, residual) => {
-                let ty = self.u.instantiate(scheme);
-                self.note_residual_use(name, residual.as_ref(), ty);
-                let head_ty = self.forced_name(name, ty);
-                let Some(args) = argv_positional(&exec.argv) else {
-                    self.infer_refused_args(exec.argv.iter().map(ValListElem::slot));
-                    self.refuse_spread(&exec.argv, SpreadHead::Applied);
-                    return (self.u.fresh_comp(), CompKind::Return(Val::Unit));
-                };
-                let applied = self.apply_args(head_ty, Some(name), None, &args);
-                self.exec_applied(applied, redirects, |_, own, redirects| {
-                    let argv = own.into_iter().map(ValListElem::Single).collect();
-                    exec_node(&exec.head, argv, redirects, None)
-                })
-            }
-            HeadClass::Value(entry) => {
+        match builtins.get(name).map(|row| (row, row.convention)) {
+            Some((entry, Convention::Value(_))) => {
                 let Some((applied, boundary)) = self.builtin_call(entry, name, &exec.argv) else {
                     return (self.u.fresh_comp(), CompKind::Return(Val::Unit));
                 };
-                self.exec_applied(applied, redirects, |this, own, redirects| {
-                    let head = exec.head.clone();
-                    this.builtin_exec(head, own, redirects, boundary, comp.span)
-                        .item
-                })
+                let Applied { cty, own, returned } = applied;
+                // The redirects are the call's own, or enclose what it returns too.
+                let (own_redirects, outer) = if returned.is_empty() {
+                    (redirects, Redirects::default())
+                } else {
+                    (Redirects::default(), redirects)
+                };
+                let first = self
+                    .builtin_exec(exec.head.clone(), own, own_redirects, boundary, comp.span)
+                    .item;
+                let made = self.run_returned(first, returned);
+                if outer.is_empty() {
+                    return (cty, made);
+                }
+                let body = Arc::new(Spanned::with_span(*self.span_slot(), made));
+                (
+                    cty,
+                    CompKind::Redirect {
+                        body,
+                        redirects: outer,
+                    },
+                )
             }
-            HeadClass::ArgvBuiltin(ArgvAdmits::Printable) => {
+            Some((_, Convention::Argv(ArgvAdmits::Printable))) => {
                 let argv = self.argv(&exec.argv, &ArgvBoundary::InShell(name.to_string()));
                 (
                     self.u.command(),
                     exec_node(&exec.head, argv, redirects, None),
                 )
             }
-            HeadClass::External | HeadClass::ArgvBuiltin(ArgvAdmits::Words) => {
+            None | Some((_, Convention::Argv(ArgvAdmits::Words))) => {
                 let (cty, argv) =
                     self.external_exec_comp_ty(name, &exec.argv, self.env.is_handled(name));
                 (cty, exec_node(&exec.head, argv, redirects, None))
             }
-        }
-    }
-
-    /// The call of `applied`'s own arguments, then of what it returns: the
-    /// redirects are the call's own, or enclose both.
-    fn exec_applied(
-        &mut self,
-        applied: Applied,
-        redirects: Redirects<Val>,
-        call: impl FnOnce(&mut Self, Vec<Spanned<Val>>, Redirects<Val>) -> CompKind,
-    ) -> (CompId, CompKind) {
-        let Applied { cty, own, returned } = applied;
-        if returned.is_empty() || redirects.is_empty() {
-            let first = call(self, own, redirects);
-            return (cty, self.run_returned(first, returned));
-        }
-        let first = call(self, own, Redirects::default());
-        let body = self.run_returned(first, returned);
-        let body = Arc::new(Spanned::with_span(*self.span_slot(), body));
-        (cty, CompKind::Redirect { body, redirects })
-    }
-
-    fn head_class<'m>(&self, builtins: &'m Manifest, name: &str) -> HeadClass<'m> {
-        if let Some((scheme, residual)) = self.env.lookup_residual(name) {
-            HeadClass::Binding(scheme, residual)
-        } else if let Some(entry) = builtins.value(name) {
-            HeadClass::Value(entry)
-        } else if let Some(Convention::Argv(takes)) =
-            builtins.argv_builtin(name).map(|row| row.convention)
-        {
-            HeadClass::ArgvBuiltin(takes)
-        } else {
-            HeadClass::External
         }
     }
 
@@ -785,8 +745,6 @@ mod tests {
         }
     }
 
-    /// The elaborator is told of no session binding, so its head arrives as a
-    /// command's.
     #[test]
     fn a_session_head_must_be_a_thunk() {
         let mut schemes = core_schemes();
