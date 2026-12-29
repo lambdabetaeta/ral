@@ -49,6 +49,7 @@ pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::W
             conversation::switch_model,
             conversation::end_conversation,
             conversation::list_conversations,
+            conversation::list_elsewhere,
             conversation::open_conversation,
             conversation::close_conversation,
             conversation::remove_conversation,

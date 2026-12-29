@@ -2,6 +2,7 @@
 //! window's news; says `ConversationUpdate`s to the page.
 
 use super::{End, FINISHED, InboxMessage, Request};
+use crate::assistant::menu;
 use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{
     ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, FolderRequestId, JobId,
@@ -10,7 +11,11 @@ use crate::page::messages::{
 use crate::page::page_view::PageView;
 use exarch::provider::PickByName;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
-use exarch::window::{ContextRewrite, Opening, Window, WindowEvent};
+use exarch::window::{
+    AccountAnswer, AccountQuestion, ContextRewrite, Opening, Window, WindowEvent,
+};
+use ral_core::path::basename;
+use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -29,6 +34,9 @@ const WAITING: &str = "Messages are waiting to be sent, so nothing was rewound. 
                        Take them back with Edit, or let them run, then rewind.";
 const WORKING: &str = "The assistant is still working, so nothing was rewound. \
                        Stop it or let it finish, then rewind.";
+const NO_LINK: &str = "Not sent: there is no link.";
+const NOT_TOLD: &str = "This conversation was not told to end: there is no link. Once there is \
+                        one, open it again from the list and end it.";
 const UNREADY: &str = "The assistant is still starting up; try switching models once it is ready.";
 const UNREAD: &str = "The assistant ended before it had read this message.";
 const UNSURE: &str = "The conversation broke off, so whether the assistant has read this message \
@@ -39,13 +47,27 @@ const KILLED: &str = "The assistant was just ending, or was stopped while it sta
                       conversation again; if that does not help, close other programs, or open \
                       this one anew. Then send your message again.";
 
-/// Of an exarchate that is gone, or whose shells are.
-fn stopped(live: &OpenWindow) -> String {
-    format!(
-        "The assistant stopped, so this conversation cannot go on here. Open it again from the \
-         list. (details in {})",
-        live.window.run()
-    )
+/// Where the exarchate lives.
+enum Location {
+    Here(RuntimeMode),
+    /// At this place.
+    Elsewhere(String),
+}
+
+/// Of an exarchate that is gone, or whose shells are; elsewhere also `why`.
+fn stopped(live: &OpenWindow, location: &Location, why: &str) -> String {
+    let run = live.window.run();
+    match location {
+        Location::Here(_) => format!(
+            "The assistant stopped, so this conversation cannot go on here. Open it again from \
+             the list. (details in {run})"
+        ),
+        Location::Elsewhere(place) => format!(
+            "{why}\nIf {place} no longer lists the conversation, go on with it by typing there: \
+             exarch --resume {}",
+            quoted_any(run)
+        ),
+    }
 }
 
 fn uncertified(what: &str) -> String {
@@ -77,7 +99,7 @@ impl DriverPhase {
 pub(super) struct ConversationDriver<P> {
     publish: P,
     desktop: &'static DesktopApp,
-    mode: RuntimeMode,
+    location: Location,
     run: DriverPhase,
     ending: Option<End>,
     held: Vec<Request>,
@@ -101,7 +123,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         Self {
             publish,
             desktop,
-            mode,
+            location: Location::Here(mode),
             run: DriverPhase::Ended,
             ending: None,
             held: Vec::new(),
@@ -117,7 +139,12 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
 
     pub(super) fn begin(&mut self, begun: Result<Opening, String>) {
         match begun {
-            Ok(opening) => self.run = DriverPhase::Starting(Box::new(opening)),
+            Ok(opening) => {
+                if let Some(place) = opening.place() {
+                    self.location = Location::Elsewhere(place.to_owned());
+                }
+                self.run = DriverPhase::Starting(Box::new(opening));
+            }
             Err(why) => self.fail_to_start(why),
         }
     }
@@ -180,6 +207,14 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             return;
         }
         match ask {
+            Request::End => self.end(End::ByUser),
+            Request::Leave => self.end(End::Left),
+            // Its keys are those of its own machine.
+            Request::Accounts(_) if self.elsewhere() => {}
+            ask if self.unlinked() => {
+                let texts = ask.into_words().into_iter().collect();
+                self.return_unsent(texts, Some(NO_LINK));
+            }
             Request::Send(_) | Request::Change(..) | Request::Accounts(_)
                 if !matches!(self.run, DriverPhase::Live(_)) =>
             {
@@ -196,9 +231,15 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     live.window.accounts(gone);
                 }
             }
-            Request::End => self.end(End::ByUser),
-            Request::Leave => self.end(End::Left),
         }
+    }
+
+    const fn elsewhere(&self) -> bool {
+        matches!(self.location, Location::Elsewhere(_))
+    }
+
+    fn unlinked(&mut self) -> bool {
+        (self.run.window()).is_some_and(|live| live.window.lost_link().is_some())
     }
 
     fn message(&mut self, text: String) {
@@ -310,6 +351,9 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             ConversationUpdate::Opening { opening, run },
             ConversationUpdate::Folders { folders },
         ];
+        if self.elsewhere() {
+            live.window.ask(0, AccountQuestion::Models);
+        }
         live.window.sync(line);
         self.due = Some((
             line,
@@ -317,6 +361,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             uncertified("The conversation's record"),
         ));
         self.run = DriverPhase::Live(live);
+        // Before any words are sent.
+        self.leave_to_a_terminal();
         // An account that is gone is not to have the first words.
         self.held
             .sort_by_key(|ask| !matches!(ask, Request::Accounts(_)));
@@ -382,6 +428,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             }
             match window.within(Duration::ZERO)? {
                 event if free => return Some(event),
+                // No certification comes without a link.
+                WindowEvent::Link => return Some(WindowEvent::Link),
                 // It says so again, after what else it has.
                 WindowEvent::Ended | WindowEvent::Lost(_) => self.heard_out = true,
                 event => self.behind.push_back(event),
@@ -410,7 +458,22 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             let updates = live.picture.live_updates(&live.window);
             self.events.extend(updates);
         }
+        self.leave_to_a_terminal();
         self.flush();
+    }
+
+    /// The page shows the first agent alone, so one elsewhere that needs more is left.
+    fn leave_to_a_terminal(&mut self) {
+        if let (Location::Elsewhere(place), DriverPhase::Live(live)) = (&self.location, &self.run)
+            && !live.window.log().only_root(ROOT)
+        {
+            let run = quoted_any(basename(live.window.run()));
+            self.fail(format!(
+                "This app shows the first session alone, and here that one is closed or has \
+                 another beside it. In a terminal, type: exarch attach {run} --at {}",
+                quoted_any(place)
+            ));
+        }
     }
 
     fn hear(&mut self, event: WindowEvent) {
@@ -434,20 +497,37 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             // Of the end, with which it is not over yet.
             WindowEvent::Trouble(message) if gone(live) => {
                 self.events.push(DesktopEvent::Failure { message });
-                self.ending = Some(End::Failed);
+                let _ = self.ending.get_or_insert(End::Failed);
             }
             WindowEvent::Fault(_, message) | WindowEvent::Trouble(message) => {
                 let event = Event::error(&message);
                 self.events.push(DesktopEvent::event(event, true));
             }
             WindowEvent::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
+            WindowEvent::Link => {
+                let away = live.window.lost_link().map(str::to_owned);
+                // Without a link it asks nothing.
+                live.window.ask(0, AccountQuestion::Models);
+                if away.is_some() {
+                    self.take_back();
+                }
+                self.say(ConversationUpdate::Link { away });
+            }
+            WindowEvent::Answer(_, AccountAnswer::Models(accounts)) => {
+                self.say(ConversationUpdate::Models {
+                    menu: menu::menu_of(accounts),
+                });
+            }
             WindowEvent::Gone(..)
             | WindowEvent::Certified
             | WindowEvent::LiveState
-            | WindowEvent::Link
             | WindowEvent::Answer(..)
             | WindowEvent::Resumed(..) => {}
             WindowEvent::Ended => {
+                if let Location::Elsewhere(_) = self.location {
+                    let why = stopped(live, &self.location, "This conversation was closed.");
+                    self.fail(why);
+                }
                 if let Some((.., message)) = self.due.take() {
                     // Said though the run's own failure has ended the conversation.
                     self.events.push(DesktopEvent::Failure { message });
@@ -456,8 +536,17 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                 self.end(End::Unknown);
                 self.leave(true);
             }
-            WindowEvent::Lost(_) => {
-                let why = stopped(live);
+            WindowEvent::Lost(why) => {
+                let why = stopped(live, &self.location, &why);
+                if self.ending == Some(End::ByUser)
+                    && let Location::Elsewhere(place) = &self.location
+                {
+                    let why = format!(
+                        "The link went before the conversation said that it had ended. Whether \
+                         it has, the list of {place} says."
+                    );
+                    self.return_unsent(Vec::new(), Some(&why));
+                }
                 self.fail(why);
                 self.leave(false);
             }
@@ -470,8 +559,10 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             DriverPhase::Drawing(live, folders) => {
                 self.events.extend(live.picture.slice(commit, false));
                 for row in commit.records() {
-                    if let Record::Control(Control::Briefed(brief)) = row.value() {
-                        *folders = shared_folders(brief, self.mode);
+                    if let Record::Control(Control::Briefed(brief)) = row.value()
+                        && let Location::Here(mode) = self.location
+                    {
+                        *folders = shared_folders(brief, mode);
                     }
                 }
                 return;
@@ -501,8 +592,11 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     let said = vec![ConversationUpdate::JobDone { job, stopped }];
                     due = Some((said, uncertified("The job's record")));
                 }
-                Record::Control(Control::Briefed(brief)) => {
-                    let folders = shared_folders(brief, self.mode);
+                // The page shows no folders of one elsewhere.
+                Record::Control(Control::Briefed(brief))
+                    if let Location::Here(mode) = self.location =>
+                {
+                    let folders = shared_folders(brief, mode);
                     let mut said = vec![ConversationUpdate::Folders { folders }];
                     let mut what = String::from("The record of the shared folders");
                     if let Some(outcome) = &brief.outcome {
@@ -513,7 +607,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                         }
                         said.push(ConversationUpdate::FolderChanged {
                             request,
-                            outcome: FolderOutcome::of(outcome, brief, self.desktop, self.mode),
+                            outcome: FolderOutcome::of(outcome, brief, self.desktop, mode),
                         });
                     }
                     due = Some((said, uncertified(&what)));
@@ -523,7 +617,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     updates.push(ConversationUpdate::ModelChanged { opening });
                 }
                 Record::Forensic(Forensic::EngineDisconnected { .. }) => {
-                    failed = Some(stopped(live));
+                    let why = "The assistant's shell stopped.";
+                    failed = Some(stopped(live, &self.location, why));
                 }
                 _ => {}
             }
@@ -548,6 +643,12 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         self.end(End::Failed);
     }
 
+    /// Whether the exarchate goes on without this window. One elsewhere, where other windows may
+    /// be at work, ends only at the user's word.
+    fn leaves(&self, how: End) -> bool {
+        how == End::Left || (how != End::ByUser && self.elsewhere())
+    }
+
     /// End the exarchate, unless it is only left; its window is heard out, for words may still come
     /// back. One that has not greeted is given up.
     fn end(&mut self, how: End) {
@@ -557,20 +658,33 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         // Return prompts not yet sent to the exarchate.
         self.take_back();
         self.ending = Some(how);
+        let leaves = self.leaves(how);
         match self.run.window() {
-            Some(_) if how == End::Left => {}
+            Some(_) if leaves => {}
             Some(live) => {
-                let _ = live.window.quit();
+                if !live.window.quit() {
+                    self.ending = Some(End::Left);
+                    self.return_unsent(Vec::new(), Some(NOT_TOLD));
+                }
             }
             None => self.run = DriverPhase::Ended,
         }
     }
 
-    /// Drop a window that is left, once whatever it sent is taken or has come back.
+    /// Drop a window that is left, once whatever it sent is taken or has come back, or at once if
+    /// there is no link.
     fn drop_left(&mut self) {
+        if self.more || !self.ending.is_some_and(|how| self.leaves(how)) {
+            return;
+        }
         let settled = |live: &mut OpenWindow| live.window.unsettled().is_empty();
-        let incoming = !self.more && self.behind.is_empty();
-        if self.ending == Some(End::Left) && incoming && self.run.window().is_some_and(settled) {
+        if self.unlinked() {
+            // What waits here for a certification may hold words.
+            while let Some(event) = self.behind.pop_front() {
+                self.hear(event);
+            }
+            self.leave(false);
+        } else if self.behind.is_empty() && self.run.window().is_some_and(settled) {
             self.run = DriverPhase::Ended;
         }
     }
@@ -579,7 +693,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     /// conversation is opened again. If it was not `heard_out`, the agent may have read any of it.
     /// What was taken back and never certified goes last, so that it stands first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {
-        let (mut unread, mut unsure) = match mem::replace(&mut self.run, DriverPhase::Ended) {
+        let (mut unread, mut unsure, others) = match mem::replace(&mut self.run, DriverPhase::Ended)
+        {
             DriverPhase::Drawing(live, _) | DriverPhase::Live(live) => {
                 live.window.into_unlogged(ROOT)
             }
@@ -596,6 +711,10 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         self.return_unsent(unread, None);
         let why = (!unsure.is_empty()).then_some(UNSURE);
         self.return_unsent(unsure, why);
+        if !heard_out && !others.is_empty() {
+            let why = format!("Whether this was done is not known: {}.", others.join("; "));
+            self.return_unsent(Vec::new(), Some(&why));
+        }
         self.show_queue();
         self.flush();
     }

@@ -8,9 +8,9 @@ use crate::assistant::attend::{self, End, InboxMessage, Request};
 use crate::assistant::starting;
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
-    Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, FolderChange,
-    FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities,
-    Profile, SignInServiceInfo,
+    Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, ElsewhereRow,
+    FolderChange, FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap,
+    ProductCapabilities, Profile, SignInServiceInfo,
 };
 use exarch::product::Shells;
 use exarch::provider::{ProviderStores, Tuning, oauth};
@@ -138,6 +138,10 @@ pub(crate) fn bootstrap(desktop: State<'_, &'static DesktopApp>) -> ProductBoots
             mid_session_model_switch: desktop.mid_session_model_switch,
             runtime_choice: !matches!(product.shells, Shells::MachineOnly),
         },
+        // A file that cannot be read has stopped the accounts, which say why.
+        places: (desktop.places.then(window::places))
+            .and_then(Result::ok)
+            .unwrap_or_default(),
     }
 }
 
@@ -183,18 +187,47 @@ pub(crate) fn start_conversation(
     })
 }
 
-/// As `start_conversation`, with the exarchate of the folder `run`; the `options` are its row's.
+/// A page is not to make a product without places dial one.
+fn with_places(desktop: &DesktopApp) -> Result<(), String> {
+    (desktop.places.then_some(()))
+        .ok_or_else(|| format!("{} opens no conversation elsewhere.", desktop.product.name))
+}
+
+/// The exarchates that live at `place`. Async: it waits for the place.
+#[tauri::command(async)]
+pub(crate) fn list_elsewhere(
+    desktop: State<'_, &'static DesktopApp>,
+    place: String,
+) -> Result<Vec<ElsewhereRow>, String> {
+    with_places(&desktop)?;
+    let runs = window::elsewhere(&place)?;
+    Ok(runs.into_iter().map(ElsewhereRow::from).collect())
+}
+
+/// As `start_conversation`, with the exarchate of the folder `run`, or of that name in the list of
+/// `place`; the `options` are its row's.
 #[tauri::command]
 pub(crate) fn open_conversation(
     app: AppHandle,
+    desktop: State<'_, &'static DesktopApp>,
+    place: Option<String>,
     run: String,
     options: StartOptions,
     attempt: String,
 ) -> Result<(), String> {
+    if place.is_some() {
+        with_places(&desktop)?;
+    }
     let machine = options.runtime == RuntimeMode::Vm;
-    converse(app, options.runtime, attempt, move |stores, notify| {
-        window::reopen(&run, machine, &stores.store, notify)
-    })
+    converse(
+        app,
+        options.runtime,
+        attempt,
+        move |stores, notify| match place {
+            Some(place) => window::reach(&place, &run, notify),
+            None => window::reopen(&run, machine, &stores.store, notify),
+        },
+    )
 }
 
 /// Give the slot to a conversation with what `begin` opens, on a thread of its own.
@@ -202,7 +235,7 @@ fn converse(
     app: AppHandle,
     runtime: RuntimeMode,
     attempt: String,
-    begin: impl FnOnce(&ProviderStores, Box<dyn Fn() + Send>) -> Result<Opening, String>
+    begin: impl FnOnce(&ProviderStores, Box<dyn Fn() + Send + Sync>) -> Result<Opening, String>
     + Send
     + 'static,
 ) -> Result<(), String> {

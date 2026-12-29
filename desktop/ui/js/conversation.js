@@ -35,7 +35,7 @@ import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
 import { noModel } from "./welcome.js";
 import { openAccounts } from "./accounts.js";
-import { hold, inHand, refreshList } from "./conversations.js";
+import { askPlace, hold, inHand, keyOf, leaf, refreshList } from "./conversations.js";
 
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
@@ -76,11 +76,14 @@ let requests = 0;
 /** The attempt a new draft left, which the shell holds until the next one starts: its failures are still told. */
 /** @type {string | null} */
 let left = null;
-/** Unsent text for each inactive conversation, keyed by run. The draft uses the empty key. */
+/** Unsent text for each inactive conversation, by its key. The draft uses the empty one. */
 /** @type {Map<string, string>} */
 const boxes = new Map();
 /** Which conversation an attempt is on. @type {Map<string, string>} */
 const runs = new Map();
+/** Of the conversation in the window, if it is elsewhere: why there is no link, and what its own accounts offer.
+ * @type {{ place: string, away: string | null, menu: import("./bindings/ModelMenu.ts").ModelMenu | null } | null} */
+let elsewhere = null;
 
 /** @typedef {import("./attempt.js").Attempt} Attempt */
 /** @typedef {import("./attempt.js").Action} Action */
@@ -170,6 +173,8 @@ export function enterDraft(options, folders, picked) {
 /** Leaves the conversation for a draft; what its ending reports afterwards stays shown. */
 function clearConversation() {
   hold(null);
+  // Its models are not this computer's.
+  if (elsewhere) elsewhere = choice = null;
   sharedFolders = [];
   pending = [];
   choseModel = false;
@@ -215,11 +220,12 @@ export function freshDraft(folders) {
   else enterDraft({ runtime: "vm", profile: null }, folders, choice);
 }
 
-/** Puts away what stands in the message box, for what stood in that of `run`. @param {string | null} run */
-function swapBox(run) {
+/** Puts away what stands in the message box, for what stood in that of `key`. @param {string | null} key */
+function swapBox(key) {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   boxes.set(inHand ?? "", field.value);
-  field.value = boxes.get(run ?? "") ?? "";
+  field.value = boxes.get(key ?? "") ?? "";
+  boxes.delete(key ?? "");
 }
 
 /** Leaves the conversation in hand, which goes on by itself, for a new draft. It shares nothing of
@@ -237,32 +243,32 @@ export function newConversation() {
   endConversation(left, true);
 }
 
-/** @param {ConversationRow} row */
-export function openRow({ run, options, open }) {
-  if (run === inHand && assistant.phase !== "ended") {
+/** @param {Pick<ConversationRow, "run" | "options" | "open">} row @param {string | null} [place] */
+export function openRow({ run, options, open }, place = null) {
+  const key = place === null ? run : keyOf(place, run);
+  if (key === inHand && assistant.phase !== "ended") {
     $("message").focus();
     return;
   }
   configure(options);
   draft = [];
-  swapBox(run);
+  swapBox(key);
   clearConversation();
+  if (place !== null) elsewhere = { place, away: null, menu: null };
   choice = null;
-  hold(run);
+  hold(key);
   show("conversation");
   launch(options.runtime === "vm" && !open ? "Starting the machine…" : "Opening…",
     (attempt) => {
-      runs.set(attempt, run);
-      return openConversation(run, options, attempt);
+      runs.set(attempt, key);
+      return openConversation(place, run, options, attempt);
     });
 }
 
-/** Ends the attempt, if it is `run`'s and has a window on it; else null.
- * @param {string} run @returns {Promise<string> | null} */
-export function endIfInHand(run) {
-  if (run !== inHand || assistant.phase !== "ready") return null;
-  return endConversation(assistant.attempt, false).then(() => "");
-}
+/** Whether the attempt is `key`'s and has a window on it. @param {string} key */
+export const holds = (key) => key === inHand && assistant.phase === "ready";
+
+export const endHeld = () => endConversation(assistant.attempt, false);
 
 function settleJob() {
   dropUnfinished();
@@ -282,7 +288,7 @@ function refreshControls() {
   /** @type {HTMLButtonElement} */ ($("send")).disabled = !canCompose();
   $("stop").hidden = !busy();
   refreshRewind();
-  renderPickers(getModelMenu(), choice, pickerMode());
+  renderPickers(elsewhere ? elsewhere.menu : getModelMenu(), choice, pickerMode());
 }
 
 /** Offered only where the shell would take it: a live session, no job, nothing waiting. */
@@ -327,6 +333,7 @@ function pickerMode() {
 }
 
 /** A draft shows the welcome and, with a splash behind it, the way back; a session, neither.
+ * One elsewhere says its place, or why there is no link, and offers no accounts.
  * Where the VM was offered and cannot run, a session names its runtime, with that reason. */
 function refreshBar() {
   const drafting = isDraft();
@@ -334,6 +341,12 @@ function refreshBar() {
   const vmMissed = product.capabilities.runtime_choice && product.vm_unavailable !== null;
   const label = describeRuntime(startOptions);
   $("welcome").hidden = !drafting;
+  $("topbar-end").hidden = elsewhere !== null;
+  const line = $("convo-place");
+  const said = elsewhere ? elsewhere.away ?? `at ${elsewhere.place}` : "";
+  // Untouched when it says the same, so it is not announced again.
+  if (line.textContent !== said) line.textContent = line.title = said;
+  line.classList.toggle("away", elsewhere !== null && elsewhere.away !== null);
   const tag = $("runtime-tag");
   tag.hidden = returns || !vmMissed;
   tag.textContent = label;
@@ -395,12 +408,13 @@ onConversationEvent(({ attempt, update }) => {
   if (update.type === "ended") setTimeout(refreshList, 500);
   // Words are the user's, whichever attempt gives them back.
   if (update.type === "back") {
-    const run = runs.get(attempt);
-    if (run !== undefined && run !== inHand && update.texts.length) {
-      boxes.set(run, joined(update.texts, boxes.get(run) ?? ""));
-      addNotice("A message that was not sent is back in the box of its conversation.");
-    } else restoreToComposer(update.texts);
-    if (update.why !== null) addSystemMessage(update.why);
+    const key = runs.get(attempt);
+    const before = key !== undefined && key !== inHand;
+    if (before && update.texts.length) {
+      boxes.set(key, joined(update.texts, boxes.get(key) ?? ""));
+      addNotice("A message is back in the box of its conversation.");
+    } else if (update.texts.length) restoreToComposer(update.texts);
+    if (update.why !== null) addSystemMessage((before ? "In the conversation before: " : "") + update.why);
     return;
   }
   if (attempt === left) return heardLeft(update);
@@ -408,8 +422,9 @@ onConversationEvent(({ attempt, update }) => {
   switch (update.type) {
     case "opening":
       if (!transition({ attempt, type: "opening" })) break;
-      runs.set(attempt, update.run);
-      hold(update.run);
+      // The path of one elsewhere says nothing here.
+      if (!elsewhere) runs.set(attempt, update.run);
+      hold(elsewhere ? inHand : update.run);
       syncConfirmedChoice(update.opening);
       // A past transcript ends calm.
       if (!busy()) settleJob();
@@ -422,6 +437,14 @@ onConversationEvent(({ attempt, update }) => {
         if (event.type === "rewound") rewound(event.turn, event.asked);
         else onDesktopEvent(event);
       }
+      break;
+    case "link":
+      if (elsewhere) elsewhere.away = update.away;
+      refreshBar();
+      break;
+    case "models":
+      if (elsewhere) elsewhere.menu = update.menu;
+      refreshControls();
       break;
     case "job_began":
       if (transition({ attempt, type: "job_began", job: update.job })) setStatus("Working…");
@@ -448,6 +471,10 @@ onConversationEvent(({ attempt, update }) => {
       break;
     }
     case "ended":
+      if (elsewhere) {
+        elsewhere.away = null;
+        setTimeout(askPlace, 500, elsewhere.place);
+      }
       if (!transition({ attempt, type: "ended" })) return;
       settleJob();
       renderQueue([]);
@@ -566,10 +593,8 @@ function renderFolders() {
   // Once the attempt ends, no change is in flight: those still pending will never be answered.
   const inFlight = assistant.phase === "ended" ? [] : pending;
   $("convo-chips").replaceChildren(...chips(sharedFolders, inFlight, draft).map(renderChip));
-  $("add-folder").hidden = !canCompose();
+  $("add-folder").hidden = elsewhere !== null || !canCompose();
 }
-
-const leaf = (label) => label.replace(/\/+$/, "").split("/").pop() || label;
 
 /** @param {Chip} chip */
 function renderChip(chip) {

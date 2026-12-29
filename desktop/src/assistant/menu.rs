@@ -2,11 +2,12 @@ use crate::page::messages::{ModelChoice, ModelMenu, Models, ProviderChoice};
 use exarch::provider::{
     self,
     credential::CredentialStore,
-    identity::{self, Account, AccountId},
-    listing::fetch_lists,
-    models::{ModelCatalog, ModelSource, names},
+    identity::Account,
+    listing::{ModelsState, fetch_lists},
+    models::{ModelCatalog, ModelSource},
     pricing,
 };
+use exarch::window::AccountModels;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -27,20 +28,37 @@ where
 {
     let asked = store.lock_ignore_poison().available();
     let failed = fetch_lists(&asked, catalog)
-        .filter_map(|(id, result)| Some((id, result.err()?)))
+        .filter_map(|(id, result)| Some((id.as_str().to_owned(), result.err()?)))
         .collect();
     // Read again: an account removed during the wait is not brought back.
     let available = store.lock_ignore_poison().available();
     menu_from(&available, &failed)
 }
 
-fn menu_from(available: &[Account], failed: &BTreeMap<AccountId, String>) -> ModelMenu {
-    let providers = available
-        .iter()
-        .map(|account| provider_choice(account, available, failed))
-        .collect();
+fn menu_from(available: &[Account], failed: &BTreeMap<String, String>) -> ModelMenu {
+    let mut accounts = AccountModels::known(available);
+    for account in &mut accounts {
+        if let (ModelsState::Loading, Some(why)) = (&account.models, failed.get(&account.id)) {
+            account.models = ModelsState::Failed(why.clone());
+        }
+    }
+    menu_of(accounts)
+}
+
+pub(crate) fn menu_of(accounts: Vec<AccountModels>) -> ModelMenu {
+    let choice = |account: AccountModels| ProviderChoice {
+        account: account.id,
+        label: account.label,
+        models: match account.models {
+            ModelsState::Loading => Models::Loading,
+            ModelsState::Loaded(listed) => Models::Listed {
+                choices: offers(listed, pricing::caps_or_default),
+            },
+            ModelsState::Failed(reason) => Models::Failed { reason },
+        },
+    };
     ModelMenu {
-        providers,
+        providers: accounts.into_iter().map(choice).collect(),
         efforts: provider::EFFORT_LADDER
             .iter()
             .map(|(label, _)| label.to_string())
@@ -59,33 +77,12 @@ fn offers(listed: Vec<String>, caps: impl Fn(&str) -> pricing::ModelCaps) -> Vec
         .collect()
 }
 
-fn provider_choice(
-    account: &Account,
-    available: &[Account],
-    failed: &BTreeMap<AccountId, String>,
-) -> ProviderChoice {
-    let models = match account.listing() {
-        Some(listed) => Models::Listed {
-            choices: offers(names(&listed), pricing::caps_or_default),
-        },
-        None => failed
-            .get(&account.id)
-            .map_or(Models::Loading, |reason| Models::Failed {
-                reason: reason.clone(),
-            }),
-    };
-    ProviderChoice {
-        account: account.id.as_str().to_string(),
-        label: identity::label(account, available),
-        models,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use exarch::provider::Admission;
     use exarch::provider::credential::Credential;
+    use exarch::provider::identity;
     use exarch::provider::models::{ListedModel, ProviderEndpoint};
 
     /// Lists a model for `anthropic` alone.

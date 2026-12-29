@@ -25,6 +25,7 @@ pub const DESKTOP_APP: DesktopApp = DesktopApp {
         Profile::Dangerous,
     ],
     logins: &Login::ALL,
+    places: true,
 };
 
 const NAME_FILES: &str = "When you finish a job, name the files you created, changed or deleted.";

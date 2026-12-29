@@ -35,7 +35,7 @@
 
 **A window needs no reliable stream: the log has all that it shows of the conversation, by position, and every action that was taken, by its number. So after a cut it dials again, says how far it has read, and reads on.**
 
-- **A window on another machine waits for its exarchate, one on this machine ends with its stream.** It dials after 1, 2, 4 and then every 30 s, for as long as it is open; meanwhile it can be read, and the draft written, and no action is sent: each is answered at once, and words go back to the box. `/export`, which reads over a stream of its own, is refused. Where no agent is left, and so no tab takes a word, Ctrl-D leaves, with a link or without one. Who leaves then waits for nothing, and keeps the words that came back. A link lost before the window is first drawn ends it.
+- **A window on another machine waits for its exarchate, one on this machine ends with its stream.** It dials after 1, 2, 4 and then every 30 s, for as long as it is open; meanwhile it can be read, and the draft written, and no action is sent: each is answered at once, and words go back to the box. `/export`, which reads over a stream of its own, is refused. Where no agent is left, and so no tab takes a word, Ctrl-D leaves, with a link or without one. Who leaves then waits for nothing, and keeps the words that came back. In a terminal, a link lost before the window is first drawn ends it.
 - **What was sent before the cut is taken by the time of the new greeting, or never.** The window says the number of its last action (`Rejoin::sent`). The run makes all up to that void under its lock, and only then greets (`Run::visit`), so an old connection may deliver what it held at any time. Of the new greeting the window takes the clock and the certified line; who was open and how far was written it keeps from the first, and whoever was born meanwhile is past that line. Once the window has read as far as the log stood at the new greeting, what no line bears was not taken: words go back to the box, the rest is named. It is not said why, for the run may have refused it and the reason been lost.
 - **Until then the window sends no action**, and once it has, it asks for certification up to there, for words that were on their way back.
 - **A run knows the windows that it has greeted in this life.** One that comes back to another life is refused (`ToWindow::Refused`) and ends: its log is the same, but not what no line says. `exarch window NAME` says the same word where it cannot reach the socket, and a run whose log cannot be read says it too.
@@ -81,6 +81,17 @@
 - **On a Mac it keeps what the app had when the app has quit**: the keychain item, the folder picked in the panel, and its machine, new mounts included. This was tried on macOS 27 with an ad hoc signed bundle, though not over a night's sleep or several days.
 - It does not go on by itself when a provider's limit is over, as a terminal's does, since the app does not show that it will.
 - One that is given up before it has greeted has done nothing, for it was given no word; its machine, if it was booting, is ended when the boot is over, without its folders.
+
+### One that lives elsewhere
+
+**exarch-gui is a window on the exarchates of a place too, as `exarch attach --at` is. Synod has none of this.**
+
+- A place is dialled only when its heading in the list is opened, and nobody can be asked for a password there. New exarchates are begun there, not from the app.
+- **The page names a conversation by its place and its name in that place's list,** since two machines may use one name: drafts and rows go by both. The path that the exarchate says of itself is one on its own machine.
+- **Its link heals from the window's first line on,** also while the past is still read. Words written without a link go back to the box at once, for kept until the log is read they would be sent by themselves later.
+- **Only End ends it.** Where something fails in the app, or a helper's shell was not seen to end, one that the app began is ended, and one elsewhere is left, since other windows may be at work on it. Without a link End cannot be told, and says so. A window left without a link waits for nothing: it gives back the words that it sent and saw no line bear, and names the rest. If the link goes before the end is heard, it says that the end may not have arrived.
+- The app shows the first agent alone, so one whose first session is closed, or that has another beside it, is left with the command that opens it in a terminal. The log says which it is.
+- It has the exarchate's own models, and shows neither its folders nor its accounts: a key removed here is not told to it.
 
 ## What plain `exarch` does
 

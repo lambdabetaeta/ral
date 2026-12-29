@@ -25,6 +25,18 @@
       gap: 6px;
     }
     .topbar .chips { display: contents; }
+    /* In the folders' place, for a conversation elsewhere. */
+    .place {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-size: 12.5px;
+      line-height: 1.45;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: var(--ink-faint);
+    }
+    .place::first-letter { text-transform: uppercase; }
+    .place.away { color: var(--warn); }
     .chip {
       display: inline-flex;
       align-items: center;

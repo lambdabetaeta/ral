@@ -13,6 +13,7 @@ use clap::ArgMatches;
 use ral_core::io::terminal::TerminalState;
 use ral_core::syntax::quoted_any;
 use std::io::{self, IsTerminal};
+use std::sync::Arc;
 
 /// Plain `exarch`: a window on an exarchate that it starts or takes up, and on each that he goes
 /// to from there.
@@ -125,7 +126,7 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
     };
     // One that is lost before anything is shown ends with that.
     let begin = |window: &mut window::Window, _| {
-        window.heal(machine.redial(&run));
+        window.heal(machine.redial(&run, Arc::new(|| {})));
         Vec::new()
     };
     watch(&machine, None, window, provider_source, vi, screen, begin).map(drop)

@@ -10,7 +10,7 @@ use std::panic;
 use std::sync::mpsc::Receiver;
 
 const PAGE_PANICKED: &str = "The assistant's conversation driver stopped unexpectedly.";
-const FINISHED: &str = "The assistant has finished; this message was not sent.";
+const FINISHED: &str = "This conversation has ended here, so this message was not sent.";
 
 /// A request from the user.
 pub(crate) enum Request {

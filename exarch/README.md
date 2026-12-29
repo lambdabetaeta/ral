@@ -331,6 +331,10 @@ everything. The file holds all that the agents read, pictures and closed helpers
 and it goes into your backups. It stays for at least 30 days after it was last written,
 also once the exarchate is dissolved.
 
+Exarch's desktop app lists what lives at each place below its own conversations, once
+you open the place's heading, and opens one as any other. It shows the exarchate's first
+session, and its models, not its folders or accounts. "End" there is `/quit`.
+
 `box` is a place that the laptop's `config.ral` declares, as above; without `--at`
 all of these mean this machine. Both ends need exarch, whose versions must agree.
 `--detach` takes the flags of a launch (`--resume`, `--base`, `--at`), with

@@ -168,7 +168,7 @@ impl ActionSender {
     }
 
     /// Iterate over sent actions for `agent` not yet seen in the log, in order.
-    fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &SentAction> {
+    pub(super) fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &SentAction> {
         (self.unsettled.values())
             .filter(move |sent| sent.agent == agent && sent.line.is_none())
             .map(|sent| &sent.action)

@@ -4,7 +4,7 @@
 pub(crate) mod accounts;
 pub use accounts::{AccountAnswer, AccountModels, AccountQuestion};
 pub(crate) mod attach;
-pub use attach::{dissolve, reopen};
+pub use attach::{LiveRun, dissolve, elsewhere, reach, reopen};
 mod away;
 use away::{Away, Redial};
 mod replica;
@@ -22,6 +22,7 @@ mod window_log;
 pub use crate::agent_directory::{ContextRead, ContextRewrite, Vitals};
 use crate::agent_directory::{LiveUpdate, TextUpdate};
 use crate::app::now_unix_ms;
+pub use crate::config::places;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
@@ -29,7 +30,7 @@ use messages::{
     Greeting, LOG_LINE, Past, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
 };
 #[cfg(any(test, feature = "test-util"))]
-pub use scripted::scripted;
+pub use scripted::{scripted, scripted_elsewhere};
 use send::{ActionSender, refused};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
@@ -221,6 +222,9 @@ fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: im
 pub struct Opening {
     actions: ActionSender,
     incoming: Receiver<io::Result<Incoming>>,
+    /// What its [`Window`] will have.
+    replica: Option<Replica>,
+    redial: Option<Redial>,
 }
 
 impl Opening {
@@ -230,9 +234,10 @@ impl Opening {
     /// The system gives no thread or no random name.
     fn on(
         (input, mut out): Ends,
-        past: Option<Past>,
+        replica: Option<(Replica, Past)>,
         notify: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
+        let (replica, past) = replica.unzip();
         let window = Token::mint()?;
         hello(&mut out, window.clone(), past);
         let (sender, incoming) = mpsc::sync_channel(16);
@@ -240,7 +245,17 @@ impl Opening {
         // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
         let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
         let actions = ActionSender::new(window, Some(out));
-        Ok(Self { actions, incoming })
+        Ok(Self {
+            actions,
+            incoming,
+            replica,
+            redial: None,
+        })
+    }
+
+    /// The place of its exarchate, if that is on another machine.
+    pub fn place(&self) -> Option<&str> {
+        self.redial.as_ref().map(|redial| redial.place.as_str())
     }
 
     /// The window, or why there is none; this again while neither is known.
@@ -265,11 +280,12 @@ impl Opening {
 
     fn window(self, first: Option<io::Result<Incoming>>) -> io::Result<Window> {
         match first.transpose()? {
-            Some(Incoming::Word(ToWindow::Greeting(greeting))) => Ok(Window::new(
-                greeting,
-                self.actions,
-                Stream::Open(self.incoming),
-            )),
+            Some(Incoming::Word(ToWindow::Greeting(greeting))) => {
+                let replica = (self.replica).and_then(|replica| replica.greeted(greeting.agreed));
+                let mut window = Window::new(greeting, self.actions, Stream::Open(self.incoming));
+                (window.replica, window.redial) = (replica, self.redial);
+                Ok(window)
+            }
             _ => Err(broken("the exarchate did not begin with a greeting")),
         }
     }
@@ -287,10 +303,7 @@ impl Window {
 
     /// Say hello on `ends` and wait for the greeting; for the rest as [`Opening::on`].
     pub(crate) fn on(ends: Ends, replica: Option<(Replica, Past)>) -> io::Result<Self> {
-        let (replica, past) = replica.unzip();
-        let mut window = Opening::on(ends, past, || {})?.within(Duration::MAX)?;
-        window.replica = replica.and_then(|replica| replica.greeted(window.greeting.agreed));
-        Ok(window)
+        Opening::on(ends, replica, || {})?.within(Duration::MAX)
     }
 
     /// A window before there is a run: it has seen nothing and hears nothing.
@@ -555,18 +568,26 @@ impl Window {
     }
 
     /// Of a window that hears no more, its own prompts for `agent` that may not be in the log for
-    /// good: those that it saw no line bear, and those that a line not certified bears or took back.
+    /// good: those that it saw no line bear, and those that a line not certified bears or took back,
+    /// or that a Stop or recall without an answer may have. Third, what else it sent for `agent` and
+    /// saw no line bear.
     #[must_use]
-    pub fn into_unlogged(mut self, agent: AgentId) -> (Vec<String>, Vec<String>) {
-        let unborne = self
-            .actions
-            .on_their_way(agent)
-            .map(str::to_owned)
-            .collect();
+    pub fn into_unlogged(mut self, agent: AgentId) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let (mut unborne, mut others, mut taking_back) = (Vec::new(), Vec::new(), false);
+        for action in self.actions.unborne(agent) {
+            match action {
+                SentAction::Post(text) => unborne.push(text.clone()),
+                other => others.push(other.to_string()),
+            }
+            taking_back |= matches!(action, SentAction::Recall | SentAction::Stop(_));
+        }
+        // Of a run that is over the whole log is here.
+        taking_back &= !matches!(self.stream, Stream::Ended);
         let mut unsure = self.actions.uncertified();
-        let uncertified = |post| self.actions.posted(agent, post) && !self.certified(post.get());
-        unsure.extend(self.log.recallable_of(agent, uncertified));
-        (unborne, unsure)
+        let in_doubt =
+            |post| self.actions.posted(agent, post) && (taking_back || !self.certified(post.get()));
+        unsure.extend(self.log.recallable_of(agent, in_doubt));
+        (unborne, unsure, others)
     }
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
@@ -576,7 +597,7 @@ impl Window {
 
     /// Ask about the exarchate's accounts. The answers bear the `number`; those that a lost link had
     /// not brought never come.
-    pub(crate) fn ask(&mut self, number: u64, question: AccountQuestion) {
+    pub fn ask(&mut self, number: u64, question: AccountQuestion) {
         if self.away.is_none() {
             let _ = self.actions.send(&ToRun::Ask { number, question });
         }

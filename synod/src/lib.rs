@@ -30,4 +30,5 @@ pub const DESKTOP_APP: DesktopApp = DesktopApp {
     mid_session_model_switch: false,
     profiles: &[],
     logins: &[Login::Chatgpt],
+    places: false,
 };

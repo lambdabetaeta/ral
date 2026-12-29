@@ -9,6 +9,7 @@ pub(crate) const WORKSPACE: DesktopApp = DesktopApp {
     mid_session_model_switch: false,
     profiles: &[],
     logins: &[],
+    places: true,
 };
 
 /// Canonical target avoids symlink ambiguity.

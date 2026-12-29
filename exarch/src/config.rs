@@ -73,6 +73,27 @@ const MCP: &str = "mcp";
 /// The entries that are no services, so no service can have their names.
 const SETTINGS: [&str; 4] = [PLACES, AGENT_IDLE, EXARCHATE_IDLE, MCP];
 
+fn config_file() -> Result<UserFile, String> {
+    UserFile::xdg(
+        crate::app::EXARCH.name(),
+        ral_core::path::XdgKind::Config,
+        CONFIG_FILE,
+    )
+    .map_err(|e| format!("{LABEL}: {e}"))
+}
+
+/// The names of the places that can be reached from here.
+///
+/// # Errors
+/// [`load_declared`]'s.
+pub fn places() -> Result<Vec<String>, String> {
+    if cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let places = load_declared(&config_file()?, LABEL)?.places;
+    Ok(places.into_iter().map(|(name, _)| name).collect())
+}
+
 /// The place `name` of the user's own `config.ral`: it names a program to run, so no other
 /// file declares one.
 ///
@@ -84,12 +105,7 @@ pub(crate) fn place(name: &str) -> Result<Place, String> {
             "--at {name} is unavailable: exarch reaches no place from Windows yet"
         ));
     }
-    let file = UserFile::xdg(
-        crate::app::EXARCH.name(),
-        ral_core::path::XdgKind::Config,
-        CONFIG_FILE,
-    )
-    .map_err(|e| format!("{LABEL}: {e}"))?;
+    let file = config_file()?;
     let places = load_declared(&file, LABEL)?.places;
     let known: Vec<String> = places.iter().map(|(name, _)| format!("'{name}'")).collect();
     (places.into_iter())

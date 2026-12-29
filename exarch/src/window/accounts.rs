@@ -3,7 +3,7 @@
 
 use crate::provider::allowance::Allowance;
 use crate::provider::credential::CredentialStore;
-use crate::provider::identity::label;
+use crate::provider::identity::{Account, label};
 use crate::provider::listing::{ModelsState, fetch_lists};
 use crate::provider::models::{ProviderEndpoint, names};
 use crate::provider::{ProviderStores, accounts, unrecorded};
@@ -73,18 +73,24 @@ pub(crate) fn answer(
     }
 }
 
-fn list_models(stores: &ProviderStores, tell: impl Fn(AccountAnswer)) {
-    let accounts = stores.store.lock_ignore_poison().available();
-    let mut listed: Vec<_> = (accounts.iter())
-        .map(|account| AccountModels {
+impl AccountModels {
+    /// All the `accounts`, with the lists that are kept.
+    pub fn known(accounts: &[Account]) -> Vec<Self> {
+        let known = |account: &Account| Self {
             id: account.id.as_str().to_owned(),
-            label: label(account, &accounts),
+            label: label(account, accounts),
             routes: account.service.routes,
             models: (account.listing()).map_or(ModelsState::Loading, |kept| {
                 ModelsState::Loaded(names(&kept))
             }),
-        })
-        .collect();
+        };
+        accounts.iter().map(known).collect()
+    }
+}
+
+fn list_models(stores: &ProviderStores, tell: impl Fn(AccountAnswer)) {
+    let accounts = stores.store.lock_ignore_poison().available();
+    let mut listed = AccountModels::known(&accounts);
     tell(AccountAnswer::Models(listed.clone()));
     for (id, fetched) in fetch_lists(&accounts, &stores.catalog) {
         let account = listed.iter_mut().find(|account| account.id == id.as_str());

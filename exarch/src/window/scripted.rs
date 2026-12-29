@@ -1,15 +1,16 @@
 //! Starts an exarchate on a test thread instead of in a child process.
 
+use super::away::Redial;
 use super::messages::RunInfo;
 use super::serve::Hub;
-use super::{Ends, Opening};
+use super::{Ends, Opening, next_line};
 use crate::account_store::StoreErrors;
 use crate::card::Card;
 use crate::child_stderr::ended;
 use crate::host::Host;
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt as _;
-use std::io::{self, PipeReader, Read};
+use std::io::{self, BufReader, PipeReader, Read, Write as _};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -37,6 +38,63 @@ pub fn scripted(
     begin: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
     notify: impl Fn() + Send + 'static,
 ) -> io::Result<Opening> {
+    Opening::on(served(begin)?, None, notify)
+}
+
+/// What a window says, kept in `said` too.
+struct Kept {
+    out: Box<dyn io::Write + Send>,
+    said: Arc<Mutex<Vec<u8>>>,
+}
+
+impl io::Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.out.write(bytes)?;
+        (self.said.lock_ignore_poison()).extend_from_slice(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// As [`scripted`], but as if elsewhere: the link is cut after the first line that is the `last`,
+/// which ends that exarchate, and no dial succeeds. `said` is told what the window says.
+///
+/// # Errors
+/// As [`Opening::on`].
+pub fn scripted_elsewhere(
+    begin: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
+    notify: impl Fn() + Send + Sync + 'static,
+    mut last: impl FnMut(&str) -> bool + Send + 'static,
+    said: Arc<Mutex<Vec<u8>>>,
+) -> io::Result<Opening> {
+    let (input, out) = served(begin)?;
+    let (stream, mut relay) = io::pipe()?;
+    let _cutting = thread::Builder::new().spawn(move || {
+        let mut input = BufReader::new(input);
+        while let Ok(Some(line)) = next_line(&mut input) {
+            if relay.write_all(&line).is_err() || last(&String::from_utf8_lossy(&line)) {
+                break;
+            }
+        }
+    })?;
+    let notify = Arc::new(notify);
+    let told = Arc::clone(&notify);
+    let out = Box::new(Kept { out, said });
+    let mut opening = Opening::on((Box::new(stream), out), None, move || told())?;
+    opening.redial = Some(Redial {
+        place: "box".into(),
+        dial: Arc::new(|| Err(io::Error::other("no dial succeeds here"))),
+        notify,
+    });
+    Ok(opening)
+}
+
+fn served(
+    begin: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
+) -> io::Result<Ends> {
     let (from_window, to_run) = io::pipe()?;
     let (stream, to_window) = io::pipe()?;
     let why = Arc::<Mutex<String>>::default();
@@ -68,6 +126,5 @@ pub fn scripted(
             let _ = hub.ended(uncertified, host.end());
         });
     })?;
-    let ends: Ends = (Box::new(ChildOutput { stream, why }), Box::new(to_run));
-    Opening::on(ends, None, notify)
+    Ok((Box::new(ChildOutput { stream, why }), Box::new(to_run)))
 }

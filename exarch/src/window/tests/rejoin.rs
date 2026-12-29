@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::record::{JobId, Recorded, Token};
-use crate::window::Ends;
 use crate::window::away::Redial;
 use crate::window::messages::{NumberedAction, SentAction, ToRun};
 use crate::window::socket::{Reading, SocketStream, UnixStream};
+use crate::window::{Ends, Opening};
 use ral_core::test_helper::eventually;
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write as _};
@@ -65,6 +65,7 @@ pub(super) fn heal(
     window.heal(Some(Redial {
         place: "box".into(),
         dial: Arc::new(dial),
+        notify: Arc::new(|| {}),
     }));
 }
 
@@ -438,6 +439,36 @@ fn without_a_link_nothing_is_sent_and_each_act_is_told_so() {
         assert_eq!(back.is_some(), words);
     }
     assert!(!window.quit() && window.unsettled().is_empty());
+}
+
+#[test]
+fn an_opening_heals_before_all_of_the_log_is_read_and_tells_of_a_dial_that_failed() {
+    let host = testkit::host(testkit::trunk(false));
+    let hub = hub(&host);
+    let ends = link(&hub, WHOLE, mpsc::channel().1).unwrap();
+    let mut opening = Opening::on(ends, None, || {}).unwrap();
+    let (tell, told) = mpsc::channel();
+    let dialled = AtomicU64::new(0);
+    opening.redial = Some(Redial {
+        place: "box".into(),
+        dial: Arc::new(move || match dialled.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(io::Error::other("no route")),
+            _ => link(&hub, WHOLE, mpsc::channel().1),
+        }),
+        notify: Arc::new(move || {
+            let _ = tell.send(());
+        }),
+    });
+    let mut window = opening.within(WAIT).unwrap();
+    assert!(!window.caught_up());
+    window.lose(&io::Error::other("cut by hand"));
+    // As an app, it looks only when it is told to.
+    while window.lost_link().is_some() {
+        while window.within(Duration::ZERO).is_some() {}
+        if window.lost_link().is_some() {
+            told.recv_timeout(WAIT).expect("told that there is more");
+        }
+    }
 }
 
 #[test]

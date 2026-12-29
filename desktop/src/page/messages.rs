@@ -12,6 +12,7 @@ use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, ModelSelection, UpstreamList};
 use exarch::runs;
+use exarch::window::LiveRun;
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -343,6 +344,8 @@ pub(crate) struct ProductBootstrap {
     /// Why this computer cannot run the machine; `None` when it can.
     pub(crate) vm_unavailable: Option<String>,
     pub(crate) capabilities: ProductCapabilities,
+    /// The names of the places whose exarchates can be listed and opened.
+    pub(crate) places: Vec<String>,
 }
 
 /// Open records preserve readable payloads and a checked tag; Measure uses unknown to keep its tag.
@@ -542,7 +545,7 @@ impl From<JobId> for exarch::record::JobId {
 pub(crate) enum ConversationUpdate {
     Opening {
         opening: Opening,
-        /// The exarchate's folder, as `ConversationRow` names it.
+        /// The exarchate's folder, as `ConversationRow` names it; of one elsewhere, a path there.
         run: String,
     },
     ModelChanged {
@@ -577,6 +580,14 @@ pub(crate) enum ConversationUpdate {
     FolderChanged {
         request: Option<FolderRequestId>,
         outcome: FolderOutcome,
+    },
+    /// Why there is no link to the place, or that there is one again.
+    Link {
+        away: Option<String>,
+    },
+    /// What the accounts of one elsewhere offer.
+    Models {
+        menu: ModelMenu,
     },
     Ended {
         /// Whether a failure event already explained the end.
@@ -631,6 +642,36 @@ impl From<runs::RunSummary> for ConversationRow {
                 runtime,
                 profile: entry.profile,
             },
+        }
+    }
+}
+
+/// One exarchate of a place's list.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct ElsewhereRow {
+    /// Its name there.
+    pub(crate) run: String,
+    /// Empty where `unfit`.
+    pub(crate) folder: String,
+    pub(crate) model: Option<String>,
+    pub(crate) works: bool,
+    /// Why nothing is known of it.
+    pub(crate) unfit: Option<String>,
+}
+
+impl From<LiveRun> for ElsewhereRow {
+    fn from(run: LiveRun) -> Self {
+        let (folder, model, works, unfit) = match run.told() {
+            Ok((folder, model, works)) => (folder, model, works, None),
+            Err(why) => ("", None, false, Some(why.to_owned())),
+        };
+        Self {
+            folder: folder.to_owned(),
+            model: model.map(str::to_owned),
+            works,
+            unfit,
+            run: run.run,
         }
     }
 }

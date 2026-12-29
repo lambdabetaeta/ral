@@ -12,7 +12,7 @@ use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
 use exarch::provider::{Provider, ProviderSource, ToolCall, Toolset, Tuning, UpstreamList};
 use exarch::vm::{Mounts, SharedFolder};
-use exarch::window::scripted;
+use exarch::window::{scripted, scripted_elsewhere};
 use ral_core::authority::policy::Baseline;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
@@ -50,6 +50,25 @@ struct Scenario {
     past: Option<(&'static str, &'static str)>,
     /// The machine that has the folders, though the shell is here.
     mounts: Option<Mounts>,
+    far: Option<Far>,
+}
+
+/// As if at the place "box": the link is cut after the `last` line.
+struct Far {
+    last: Box<dyn FnMut(&str) -> bool + Send>,
+    /// What the window says.
+    said: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Far {
+    fn until(last: impl FnMut(&str) -> bool + Send + 'static) -> (Self, Arc<Mutex<Vec<u8>>>) {
+        let said = Arc::default();
+        let far = Self {
+            last: Box::new(last),
+            said: Arc::clone(&said),
+        };
+        (far, said)
+    }
 }
 
 struct Outcome {
@@ -69,6 +88,7 @@ fn scenario(script: Script) -> Scenario {
         before: Box::new(|_| {}),
         past: None,
         mounts: None,
+        far: None,
     }
 }
 
@@ -128,8 +148,9 @@ impl Scenario {
         let shop = workshop(tag);
         std::fs::write(shop.path().join("a.txt"), "one\n").unwrap();
         let first = std::mem::take(&mut self.first);
+        let far = self.far.take();
         let (dir, own) = (shop.path().to_path_buf(), run.clone());
-        hear(&run, first, move || self.start(&own, &dir), on)
+        hear(&run, first, far, move || self.start(&own, &dir), on)
     }
 }
 
@@ -137,6 +158,7 @@ impl Scenario {
 fn hear(
     run: &OwnDir,
     first: Vec<Request>,
+    far: Option<Far>,
     start: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
     mut on: impl FnMut(&Value, &Asker),
 ) -> Outcome {
@@ -146,19 +168,18 @@ fn hear(
     }
     let mut updates = Vec::new();
     let news = page.clone();
-    let opening = scripted(start, move || drop(news.send(InboxMessage::WindowEvent)));
+    let notify = move || drop(news.send(InboxMessage::WindowEvent));
+    let opening = match far {
+        Some(far) => scripted_elsewhere(start, notify, far.last, far.said),
+        None => scripted(start, notify),
+    };
     let opening = opening.map_err(|why| why.to_string());
-    let end = converse(
-        || opening,
-        &WORKSPACE,
-        RuntimeMode::Host,
-        &heard,
-        |update| {
-            let update = serde_json::to_value(update).unwrap();
-            on(&update, &page);
-            updates.push(update);
-        },
-    );
+    let begin = || opening;
+    let end = converse(begin, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
+        let update = serde_json::to_value(update).unwrap();
+        on(&update, &page);
+        updates.push(update);
+    });
     let late = words_in(&heard);
     if !late.is_empty() {
         updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
@@ -867,6 +888,7 @@ fn a_start_that_fails_says_why_and_gives_the_words_back() {
     let failed = hear(
         &run,
         vec![send("a")],
+        None,
         || Err("no machine".into()),
         |_, _| {},
     );
@@ -1058,4 +1080,159 @@ fn one_that_is_left_as_it_starts_is_given_up_and_gives_its_words_back() {
         .run("attend-left-early", |_, _| {});
     assert_eq!((out.end, out.backs()), (End::Left, vec![json!(["a"])]));
     assert!(!out.read("a"));
+}
+
+/// Else it would end under the other windows that are on it.
+#[test]
+fn only_the_user_ends_one_elsewhere() {
+    for by_user in [false, true] {
+        let mut scenario = scenario(Script::new());
+        let (far, said) = Far::until(|_| false);
+        scenario.far = Some(far);
+        let out = scenario.run("attend-far-end", |update, page| {
+            if update["type"] == "opening" {
+                assert!(by_user, "the page panics");
+                ask(page, Request::End);
+            }
+        });
+        let said = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+        assert_eq!(said.contains("{\"quit\":{}}"), by_user, "{said}");
+        let end = if by_user { End::ByUser } else { End::Failed };
+        assert_eq!(out.end, end, "{:?}", out.updates);
+        assert_ne!(out.says("driver stopped unexpectedly"), by_user);
+        let mut folders = out.of("folders").into_iter();
+        assert!(folders.all(|update| update["folders"] == json!([])));
+    }
+}
+
+#[test]
+fn without_a_link_words_come_back_at_once_and_an_end_is_not_told() {
+    let mut scenario = scenario(Script::new().then(Reply::text("one")));
+    scenario.past = Some(("first", "job_settled"));
+    let (far, _) = Far::until(|line| line.contains("user_prompt"));
+    scenario.far = Some(far);
+    let out = scenario.run("attend-unlinked", |update, page| {
+        if update["type"] == "link" && !update["away"].is_null() {
+            ask(page, send("x"));
+            ask(page, Request::End);
+        }
+    });
+    assert_eq!(out.of("opening"), Vec::<&Value>::new());
+    assert_eq!(out.backs(), [json!(["x"])], "{:?}", out.updates);
+    let whys = out.whys();
+    assert!(whys[0].contains("no link"), "{whys:?}");
+    assert!(whys[1].contains("not told to end"), "{whys:?}");
+    assert_eq!(out.end, End::Left);
+}
+
+#[test]
+fn one_elsewhere_with_another_session_is_left_before_any_words_are_sent() {
+    let mut scenario = scenario(Script::new()).asking([send("x")]);
+    scenario.spare.push(Script::new());
+    scenario.before = Box::new(|host| {
+        host.open_another();
+        let log = host.run_dir().path().join("record.jsonl");
+        let born = || {
+            let log = std::fs::read_to_string(&log).unwrap();
+            (log.matches("\"started\":{").count() == 2).then_some(())
+        };
+        eventually(Duration::from_secs(10), born).unwrap();
+    });
+    let (far, said) = Far::until(|_| false);
+    scenario.far = Some(far);
+    let out = scenario.run("attend-two", |_, _| {});
+    let typed = ["exarch attach 'ral-test-attend-two", " --at 'box'"];
+    let told = typed.iter().all(|words| out.says(words));
+    assert!(told, "{:?}", out.updates);
+    assert_eq!((out.end, out.backs()), (End::Failed, vec![json!(["x"])]));
+    let said = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+    assert!(!said.contains("post"), "{said}");
+}
+
+#[test]
+fn an_end_that_the_link_took_with_it_may_not_have_arrived() {
+    let mut scenario = scenario(Script::new());
+    let (far, _) = Far::until(|line| line.contains("\"gone\":["));
+    scenario.far = Some(far);
+    let out = scenario.run("attend-end-cut", |update, page| {
+        if update["type"] == "opening" {
+            ask(page, Request::End);
+        }
+    });
+    assert!(
+        out.whys()[0].contains("the list of box"),
+        "{:?}",
+        out.updates
+    );
+    assert_eq!(out.end, End::ByUser);
+}
+
+/// The certification that gives the words back comes while a later line waits for its own, and the
+/// link goes with it.
+#[test]
+fn words_that_wait_behind_a_certification_come_back_though_the_link_is_cut() {
+    let ((go, gate), (asked, asking)) = (mpsc::channel::<()>(), mpsc::channel());
+    let first = Reply::text("one").meanwhile(move || {
+        asked.send(()).unwrap();
+        let _ = gate.recv();
+    });
+    let mut scenario = scenario(Script::new().then(first)).asking([send("go")]);
+    let (to, holder) = mpsc::channel::<Box<dyn Fn(Box<dyn FnOnce() + Send>) + Send>>();
+    scenario.before = Box::new(move |host| to.send(Box::new(host.sync_holder())).unwrap());
+    // The line that posts "x", and the one that withdraws it.
+    let (mut lines, mut posted, mut withdrawn) = (0, None, None);
+    let ((saved, saving), (settled, settling)) = (mpsc::channel(), mpsc::channel());
+    let (far, _) = Far::until(move |said| {
+        let word: Value = serde_json::from_str(said).unwrap();
+        lines += u64::from(word["sum"].is_string());
+        if said.contains("\"text\":\"x\"") {
+            posted = Some(lines);
+        }
+        if said.contains("\"withdrawn\"") {
+            withdrawn = Some(lines);
+        }
+        if said.contains("\"job_settled\"") {
+            let _ = settled.send(());
+        }
+        let certified = |line| word["certified"].as_u64() >= Some(line);
+        if posted.take_if(|line| certified(*line)).is_some() {
+            saved.send(()).unwrap();
+        }
+        withdrawn.is_some_and(certified)
+    });
+    scenario.far = Some(far);
+    let (begun, beginning) = mpsc::channel();
+    let (_later, held) = mpsc::channel::<()>();
+    let (mut go, mut hold, mut left) = (Some(go), Some((begun, settling, held)), false);
+    let out = scenario.run("attend-behind-cut", |update, page| {
+        match update["type"].as_str().unwrap() {
+            "job_began" => ask(page, send("x")),
+            "queue" if update["messages"] == json!(["x"]) => {
+                // Else an earlier sync would be held.
+                asking.recv().unwrap();
+                saving.recv().unwrap();
+                let hold_sync = Arc::new(Mutex::new(holder.recv().unwrap()));
+                let (again, (begun, settling, held)) =
+                    (Arc::clone(&hold_sync), hold.take().unwrap());
+                hold_sync.lock().unwrap()(Box::new(move || {
+                    begun.send(()).unwrap();
+                    let _ = settling.recv();
+                    // Nor is the job's end certified while the words come back.
+                    again.lock().unwrap()(Box::new(move || {
+                        let _ = held.recv();
+                    }));
+                }));
+                ask(page, Request::Recall);
+            }
+            // The withdrawal is read, and its sync has begun.
+            "queue" if hold.is_none() && go.is_some() => {
+                beginning.recv().unwrap();
+                drop(go.take());
+            }
+            "link" if !std::mem::replace(&mut left, true) => ask(page, Request::Leave),
+            _ => {}
+        }
+    });
+    assert_eq!(out.of("job_done"), Vec::<&Value>::new());
+    assert_eq!(out.backs(), [json!(["x"])], "{:?}", out.updates);
 }

@@ -45,17 +45,23 @@ export function listConversations() {
   return invoke("list_conversations");
 }
 
-/** As `startConversation`, leaving the one before. @param {string} run @param {import("./bindings/StartOptions.ts").StartOptions} options @param {string} attempt @returns {Promise<void>} */
-export function openConversation(run, options, attempt) {
-  return invoke("open_conversation", { run, options, attempt });
+/** May take 20 s, for it dials another machine.
+ * @param {string} place @returns {Promise<import("./bindings/ElsewhereRow.ts").ElsewhereRow[]>} */
+export function listElsewhere(place) {
+  return invoke("list_elsewhere", { place });
 }
 
-/** May take half a minute; what went wrong, or empty. @param {string} run @returns {Promise<string>} */
+/** As `startConversation`, leaving the one before. @param {string | null} place @param {string} run @param {import("./bindings/StartOptions.ts").StartOptions} options @param {string} attempt @returns {Promise<void>} */
+export function openConversation(place, run, options, attempt) {
+  return invoke("open_conversation", { place, run, options, attempt });
+}
+
+/** Of one here. May take half a minute; what went wrong, or empty. @param {string} run @returns {Promise<string>} */
 export function closeConversation(run) {
   return invoke("close_conversation", { run });
 }
 
-/** Only of one that is not open. @param {string} run @returns {Promise<void>} */
+/** Only of one here that is not open. @param {string} run @returns {Promise<void>} */
 export function removeConversation(run) {
   return invoke("remove_conversation", { run });
 }

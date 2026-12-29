@@ -2,7 +2,7 @@
 //! place over a link that ends in `exarch window` there.
 
 use super::away::Redial;
-use super::messages::{Greeting, ToWindow, send};
+use super::messages::{Greeting, Past, ToWindow, send};
 use super::replica::Replica;
 use super::socket::{Reading, SocketStream};
 use super::start::named;
@@ -79,8 +79,9 @@ pub(crate) enum Machine {
 }
 
 /// A run that lives, and what it says of itself, or why that is not known.
-struct LiveRun {
-    run: String,
+pub struct LiveRun {
+    /// Its name where it lives.
+    pub run: String,
     greeting: Result<Greeting, String>,
 }
 
@@ -95,9 +96,15 @@ impl Machine {
         let Some(name) = at else {
             return Ok(Self::Here(EXARCH));
         };
-        let place = config::place(&name)?;
+        let at = Self::at(&name)?;
         // An ssh client told to send them would send the providers' keys.
         crate::product::EXARCH_PRODUCT.account_store()?.swept()?;
+        Ok(at)
+    }
+
+    /// For one who has taken the keys out of the environment, as an app does at its start.
+    fn at(name: &str) -> Result<Self, String> {
+        let (name, place) = (name.to_owned(), config::place(name)?);
         Ok(Self::At { name, place })
     }
 
@@ -117,27 +124,37 @@ impl Machine {
     }
 
     /// How a window on `run` finds it again, unless it is on this machine.
-    pub(crate) fn redial(&self, run: &str) -> Option<Redial> {
+    pub(crate) fn redial(&self, run: &str, notify: Arc<dyn Fn() + Send + Sync>) -> Option<Redial> {
         let Self::At { name, .. } = self else {
             return None;
         };
         let (place, machine, run) = (name.clone(), self.clone(), run.to_owned());
         let dial = Arc::new(move || machine.dial(&run));
-        Some(Redial { place, dial })
+        Some(Redial {
+            place,
+            dial,
+            notify,
+        })
     }
 
-    /// A window on `run`, which keeps the log if the place says so and no other window does.
-    pub(crate) fn open(&self, run: &str) -> io::Result<Window> {
+    /// The log of `run` to be kept here, if the place says so and no other window does.
+    fn replica(&self, run: &str) -> Option<(Replica, Past)> {
         let kept = matches!(self, Self::At { place, .. } if place.replica == Some(true));
         let replica = || Replica::open(&EXARCH.windows().ok()?, run).ok();
-        Window::on(self.stream(run)?.ends(), kept.then(replica).flatten())
+        kept.then(replica).flatten()
     }
 
-    fn runs(&self) -> Result<Vec<LiveRun>, String> {
+    /// A window on `run`, which keeps its [`Self::replica`].
+    pub(crate) fn open(&self, run: &str) -> io::Result<Window> {
+        Window::on(self.stream(run)?.ends(), self.replica(run))
+    }
+
+    /// Those that live there; `asks` if ssh may ask for a password first.
+    fn runs(&self, asks: bool) -> Result<Vec<LiveRun>, String> {
         let runs = match self {
             Self::Here(app) => (socket::survey(*app).map_err(|why| why.to_string())?).collect(),
             Self::At { name, place } => {
-                listed(place).map_err(|why| format!("the place '{name}': {why}"))?
+                listed(place, asks).map_err(|why| format!("the place '{name}': {why}"))?
             }
         };
         let living = |(run, greeting): (String, Option<String>)| LiveRun {
@@ -156,7 +173,7 @@ impl Machine {
         {
             return Ok(run.to_owned());
         }
-        let mut runs = self.runs()?;
+        let mut runs = self.runs(true)?;
         let there = self.there();
         if runs.is_empty() {
             return Err(format!("no exarchate lives {there}"));
@@ -285,10 +302,45 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
     }
 }
 
+/// The exarchates that live at `place`, for an app: nobody is asked for a password.
+///
+/// # Errors
+/// There is no such place, or it does not list them.
+pub fn elsewhere(place: &str) -> Result<Vec<LiveRun>, String> {
+    Machine::at(place)?.runs(false)
+}
+
+/// A stream to the exarchate `run` at `place`, for an app, whose window heals from the start.
+///
+/// # Errors
+/// There is no such place, or `run` is no exarchate's name.
+pub fn reach(
+    place: &str,
+    run: &str,
+    notify: impl Fn() + Send + Sync + 'static,
+) -> Result<Opening, String> {
+    // It becomes a word of a command line there.
+    if parse_run_name(run).is_none() {
+        return Err(format!("{run:?} is no exarchate's name"));
+    }
+    let machine = Machine::at(place)?;
+    let notify = Arc::new(notify);
+    let told = Arc::clone(&notify);
+    let opening = (machine.dial(run))
+        .and_then(|ends| Opening::on(ends, machine.replica(run), move || told()))
+        .map_err(|why| format!("It could not be opened: {why}"))?;
+    let redial = machine.redial(run, notify);
+    Ok(Opening { redial, ..opening })
+}
+
 /// Run names and details listed by `exarch window` at `place`.
-fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
+fn listed(place: &Place, asks: bool) -> io::Result<Vec<(String, Option<String>)>> {
+    let link = linked(place, &["window"])?;
+    if !asks {
+        link.limit();
+    }
     let mut runs = Vec::new();
-    for line in BufReader::new(linked(place, &["window"])?).lines() {
+    for line in BufReader::new(link).lines() {
         let line = line?;
         let line = line.trim_start();
         if line == END {
@@ -308,6 +360,19 @@ fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
 }
 
 impl LiveRun {
+    /// Its folder, its model if it has an agent, and whether that works.
+    ///
+    /// # Errors
+    /// Why that is not known.
+    pub fn told(&self) -> Result<(&str, Option<&str>, bool), &str> {
+        let Greeting {
+            run_info, session, ..
+        } = self.greeting.as_ref().map_err(String::as_str)?;
+        let model = session.as_ref().map(|session| session.model.as_str());
+        let works = (session.as_ref()).is_some_and(|session| session.state.pending());
+        Ok((&run_info.folder, model, works))
+    }
+
     /// Whether `wanted` is its folder, that one's name, or the beginning of its own.
     fn answers_to(&self, wanted: &str) -> bool {
         self.run.starts_with(wanted)
@@ -347,7 +412,7 @@ impl LiveRun {
 /// `exarch list`.
 pub(crate) fn list(at: Option<String>) -> Result<(), String> {
     let machine = Machine::named(at)?;
-    let runs = machine.runs()?;
+    let runs = machine.runs(true)?;
     if runs.is_empty() {
         ral_core::errln!("no exarchate lives {}", machine.there());
     }
@@ -373,4 +438,15 @@ pub(crate) fn dissolved(run: &str, log: &WindowLog) -> String {
         let _ = ManagedRun::named(run.as_ref()).map(|it| RunLock::soon(&it.run));
     }
     format!("The exarchate is dissolved{}.", restored(log))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_no_exarchates_name_is_not_put_on_a_remote_command_line() {
+        let why = reach("box", "two words", || {}).map(drop).unwrap_err();
+        assert!(why.contains("no exarchate's name"), "{why}");
+    }
 }

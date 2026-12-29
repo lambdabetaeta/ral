@@ -106,6 +106,27 @@ impl Host {
         self.fleet.launch.run_dir()
     }
 
+    /// Have another session opened from the first one.
+    ///
+    /// # Panics
+    /// The first one takes no action.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn open_another(&self) {
+        use crate::agent_directory::{ActionId, Command, ContextRead, UserAction};
+        use crate::record::{AgentId, Memory, Token};
+        let open = ContextRead::Open {
+            memory: Memory::Amnemon,
+            name: None,
+        };
+        let id = ActionId {
+            window: Token::mint().unwrap(),
+            action: 1,
+        };
+        let open = UserAction::Command(Command::ContextRead(open));
+        let line = self.directory().act(id, AgentId::new(0), open);
+        assert!(line.is_ok_and(|line| line.is_some()));
+    }
+
     /// End the fleet and join the human's children, returning their teardown failures.
     pub fn end(mut self) -> Vec<String> {
         self.finish()
@@ -132,6 +153,18 @@ impl Host {
     pub fn sync_breaker(&self) -> impl Fn() + Send + 'static {
         let run = Arc::clone(&self.fleet.log);
         move || run.before_sync(|| Err(io::Error::other("the disk is full")))
+    }
+
+    /// Hold the next log sync, once it has begun, until the function given returns.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn sync_holder(&self) -> impl Fn(Box<dyn FnOnce() + Send>) + Send + 'static {
+        let run = Arc::clone(&self.fleet.log);
+        move |hold| {
+            run.before_sync(move || {
+                hold();
+                Ok(())
+            });
+        }
     }
 
     fn finish(&mut self) -> Vec<String> {

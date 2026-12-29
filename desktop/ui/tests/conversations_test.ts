@@ -4,8 +4,27 @@ import type { SharedFolderDto } from "../js/bindings/SharedFolderDto.ts";
 import { chipNote, chips } from "../js/folders.js";
 
 // conversations.js reaches the page through dom.js and core.js, which look elements up on load.
-Object.assign(globalThis, { document: { getElementById: () => ({ addEventListener() {} }) } });
-const { keepChoices, when } = await import("../js/conversations.js");
+const element = () => ({
+  open: false,
+  heard: {} as Record<string, () => void>,
+  addEventListener(type: string, call: () => void) {
+    this.heard[type] = call;
+  },
+  setAttribute() {},
+  append() {},
+  contains: () => false,
+  replaceChildren() {},
+});
+const asked: string[] = [];
+const invoke = (command: string) => {
+  asked.push(command);
+  return Promise.resolve([]);
+};
+Object.assign(globalThis, {
+  document: { getElementById: element, createElement: element },
+  __TAURI__: { core: { invoke, convertFileSrc: () => "" }, event: {} },
+});
+const { heading, keepChoices, keyOf, when } = await import("../js/conversations.js");
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -36,4 +55,17 @@ Deno.test("a folder being taken back says whether a job still reads it", () => {
   equal(chipNote(chip, true), "readable until this job ends");
   equal(chipNote(chip, false), "stopping…");
   equal(chipNote(chips([folder], [], [])[0], true), null);
+});
+
+Deno.test("one name at two places is two conversations, and neither is one here", () => {
+  equal(new Set(["a", keyOf("box", "a"), keyOf("attic", "a")]).size, 3);
+});
+
+Deno.test("a place is asked only when its heading is opened", () => {
+  const details = heading("box") as unknown as ReturnType<typeof element>;
+  details.heard.toggle();
+  equal(asked, []);
+  details.open = true;
+  details.heard.toggle();
+  equal(asked, ["list_elsewhere"]);
 });

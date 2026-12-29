@@ -2,7 +2,7 @@
 //! again and again.
 
 use super::messages::{Past, Rejoin};
-use super::{Dial, Ends, Incoming, hello, read};
+use super::{Ends, Incoming, hello, read};
 use crate::failure::one_line;
 use crate::record::{Cursor, Token};
 use jiff::Zoned;
@@ -14,10 +14,13 @@ use std::thread;
 use std::time::Duration;
 
 /// How a window on an exarchate at another machine finds it again.
+#[derive(Clone)]
 pub(crate) struct Redial {
     /// The name of the place.
     pub(crate) place: String,
     pub(crate) dial: Arc<dyn Fn() -> io::Result<Ends> + Send + Sync>,
+    /// Called whenever there is more to hear.
+    pub(crate) notify: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// The waits before each dial, in seconds; the last again and again.
@@ -57,9 +60,9 @@ impl Away {
         let pause = Duration::from_secs(PAUSES[failed.min(PAUSES.len() - 1)]);
         let (wait, stop) = mpsc::channel();
         let (sender, incoming) = mpsc::sync_channel(16);
-        let dial = Arc::clone(&redial.dial);
+        let again = redial.clone();
         let _dialling = thread::Builder::new()
-            .spawn(move || dial_again(pause, &stop, &*dial, rejoin, sender))?;
+            .spawn(move || dial_again(pause, &stop, &again, rejoin, sender))?;
         let said = format!(
             "no link to {} since {}, trying again: {}",
             redial.place,
@@ -81,7 +84,7 @@ impl Away {
 fn dial_again(
     pause: Duration,
     stop: &Receiver<Infallible>,
-    dial: &Dial<'_>,
+    Redial { dial, notify, .. }: &Redial,
     (window, rejoin): (Token, Rejoin),
     incoming: SyncSender<io::Result<Incoming>>,
 ) {
@@ -93,9 +96,12 @@ fn dial_again(
             hello(&mut out, window, Some(Past::Rejoin(rejoin)));
             // Handed on at once, so that dropping the window always ends the reading.
             if incoming.send(Ok(Incoming::Out(out))).is_ok() {
-                read(BufReader::new(input), incoming, || {});
+                read(BufReader::new(input), incoming, || notify());
             }
         }
-        Err(why) => drop(incoming.send(Err(why))),
+        Err(why) => {
+            drop(incoming.send(Err(why)));
+            notify();
+        }
     }
 }

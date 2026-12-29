@@ -39,7 +39,8 @@ function view(menu, choice, drafting) {
   /** @param {ModelOption} o */
   const named = (o) => choice !== null && o.key === choice.account && o.model === choice.model;
   const options = drafting || choice === null || listed.some(named) ? listed : [unlisted(menu, choice), ...listed];
-  const efforts = menu?.efforts ?? [];
+  // Without a menu, the effort in force stands alone.
+  const efforts = menu?.efforts ?? (choice?.effort ? [choice.effort] : []);
   return {
     options,
     model: options.find(named) ?? options[0],
