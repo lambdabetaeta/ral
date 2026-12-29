@@ -433,8 +433,8 @@ fn reach(
         };
         if away && saved.is_none() {
             return refused(format!(
-                "a shell in a machine or at a place calls only https servers that a config file \
-                 allows and a token is saved for: a person saves one with `exarch login {address}` \
+                "a shell in a machine or at a place calls only servers that a config file allows \
+                 and a token is saved for: a person saves one with `exarch login {address}` \
                  and adds {}",
                 to_allow(address)
             ));

@@ -59,7 +59,7 @@
 
 ## When an exarchate dissolves itself
 
-**Once it has had no window and nothing to do for `exarchate-idle` (7 days; Synod 5 minutes), or never.** Something to do is an agent's job, a message that an agent would take up, a booked wakeup, or a command in the background of a shell. A run that ends with its reply (`--headless`, or `--prompt` without `--detach`) refuses the flag.
+**Once it has had no window and nothing to do for `exarchate-idle` (7 days; Synod 5 minutes), or never.** Something to do is an agent's job, a message that an agent would take up, a booked wakeup, a command in the background of a shell, or an agent that listens. A run that ends with its reply (`--headless`, or `--prompt` without `--detach`) refuses the flag.
 
 - The window count, the test and the cut are under the run's lock (`Run::dissolve_if_idle`, `bus/run.rs`), so a window or a message either prevents the end or finds the exarchate gone. However it was told to end, no window comes to it from then on but its starter's, which is to hear why a start failed.
 - A window counts from before its greeting. One who only looks, as `exarch list` does, says hello with shape 0: it is greeted and not counted, so listing prolongs nothing.

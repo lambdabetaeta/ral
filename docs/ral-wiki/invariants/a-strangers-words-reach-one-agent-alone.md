@@ -18,8 +18,8 @@ Pinned by the tests of `exarch/src/agent/listen/tests.rs`, and for a resume by t
 
 ## What it does not say
 
-A stranger's words stay: one who talks the agent round has it so for those who write after, and may have it set a timer with a prompt of his, until `/clear`. He gains no right by it. What the grant leaves open stays open: the agent can read the environment that exarch was started in, less the providers' keys ([[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]]), each `AGENTS.md`, which is in its prompt, the files that its grant opens and the run's own log, and send them wherever its grant lets it, if only to the one server. A token may allow more inside the server than was meant, and what the agent writes there or in a file carries a stranger's words to whoever reads it.
+A stranger's words stay: one who talks the agent round has it so for those who write after, and may have it set a timer with a prompt of his, until `/clear`. He gains no right by it. What the grant leaves open stays open: the agent can read the variables that every grant gives and those that its own names ([[design/grant|grant]]), each `AGENTS.md`, which is in its prompt, the files that its grant opens and the run's own log, and send them wherever its grant lets it, if only to the one server. A token may allow more inside the server than was meant, and what the agent writes there or in a file carries a stranger's words to whoever reads it.
 
 ## See also
 
-[[design/mcp|mcp]], [[design/agents|agents]], [[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]].
+[[design/mcp|mcp]], [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]], [[design/agents|agents]], [[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]].

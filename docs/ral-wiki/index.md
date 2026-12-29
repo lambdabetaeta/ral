@@ -308,7 +308,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]] — A child inherits its actor's context as it stood before the birth line, less a turn that owes results; nothing enters from another agent afterwards.
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
-- [[invariants/a-saved-token-is-sent-only-to-its-own-address|a-saved-token-is-sent-only-to-its-own-address]] — The token saved for an MCP server is read only for the address that it was saved for, which is `https`.
+- [[invariants/a-saved-token-is-sent-only-to-its-own-address|a-saved-token-is-sent-only-to-its-own-address]] — The token saved for an MCP server is read only for the address that it was saved for.
 - [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]] — Host builtins do their file I/O below the redirect frame, so a redirect observation always means model-written ral.
 - [[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]] — A provider retry is a note for people; it never commits a model message.
 - [[invariants/a-report-accompanies-the-debt-it-settles|a-report-accompanies-the-debt-it-settles]] — A helper payment, self-close, recovery opening or recovery close posts exactly one parent report on its own line iff it owes a reply.

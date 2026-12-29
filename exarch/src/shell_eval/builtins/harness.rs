@@ -477,8 +477,9 @@ Message a running or replied agent
 
 Steer running work with a correction or new information, or give a replied
 agent a follow-up task. A message can reach any other live agent in your tree,
-including a parent or sibling, while it works. A resting helper accepts only
-its parent or the human. A missing recipient or your own name is refused.
+including a parent or sibling, while it works, but none that listens. A resting
+helper accepts only its parent or the human. A missing recipient or your own
+name is refused.
 A helper rests for five hours by default (--agent-idle sets the limit), then
 ends if there is nothing it may take up. A follow-up resumes it; reading does
 not extend its rest limit.
@@ -558,8 +559,7 @@ for descendants, parked with a reply, and parked without one. idle-s counts
 seconds since parking, zero while busy; elapsed-s counts seconds since birth.
 Use list to recover names or inspect the tree, not as a completion poll.
 
-listen returns what exarch-schedules `list does; every other operation but list
-and read returns [live: Int, replied: Int]. live
+Every operation but list and read returns [live: Int, replied: Int]. live
 counts other live agents in your tree; replied counts direct children holding
 a reply. Reading does not decrement replied, so it is not an unread count.
 
@@ -587,7 +587,7 @@ only the binding changes. After both completion notices, collect the replies:
     BuiltinEntry::new(
         Cow::Borrowed("exarch-schedules"),
         scheme_schedules,
-        "exarch-schedules <tag>  — your self-wakeups. Every tag returns the live table, oldest first: [[label: Str, trigger: Str, next-s: Int, fires: Int]]. Foreground only: inside spawn { … } every tag errors.\n\nexarch-schedules `list  — read the table: `trigger` as its source text, `next-s` the seconds to the next fire, `fires` the count so far. A spent one-shot removes itself, so an `after label that has vanished has fired. Use it to recover labels once their turns are behind a gist.\nexarch-schedules `add [trigger: `cron <Str>|`after <Str>, label: <Str>, prompt: <Str>]  — arm a wakeup. When it fires, `prompt` (an instruction, not code) is posted to your mailbox and reaches you at the next exchange boundary, or wakes you if you are at rest, as `[scheduled '<label>' · <trigger>] <prompt>`, re-engaging you with no human present. `cron '<expr>'` recurs on a classic five-field cron expression in local time, e.g. `cron '0 9 * * 1-5'`: minute hour day-of-month month day-of-week, each a comma list of `*`, N, a-b, or a step (`*/15`), names allowed for month and weekday (jan, mon). A time the clocks repeat fires twice and one they skip not at all. `after '<n><unit>'` fires once, unit s/m/h/d, e.g. `after '30m'`. A trigger that can never fire is refused. `label` is required and unique among live schedules. Check the new row's `next-s` to catch a cron that parsed but means something else. A fire is skipped while the previous one sits undrained. A conversing agent's wakeup at rest opens a new job. A returning agent waits while its schedules are armed, then clears them with its report; `/clear` drops them all.\nexarch-schedules `remove <label>  — disarm a wakeup. An absent label is not an error: a one-shot may already have fired.\n\nA tag that raises may still have landed; `list shows what is armed.",
+        "exarch-schedules <tag>  — your own wakeups. Every agent may have some, and each wakes only the agent that set it. Every tag returns the live table, oldest first: [[label: Str, trigger: Str, next-s: Int, fires: Int]]. Foreground only: inside spawn { … } every tag errors.\n\nexarch-schedules `list  — read the table: `trigger` as its source text, `next-s` the seconds to the next fire, `fires` the count so far. A spent one-shot removes itself, so an `after label that has vanished has fired. Use it to recover labels once their turns are behind a gist.\nexarch-schedules `add [trigger: `cron <Str>|`after <Str>, label: <Str>, prompt: <Str>]  — arm a wakeup. When it fires, `prompt` (an instruction, not code) is posted to your mailbox and reaches you at the next exchange boundary, or wakes you if you are at rest, as `[scheduled '<label>' · <trigger>] <prompt>`, re-engaging you with no human present. `cron '<expr>'` recurs on a classic five-field cron expression in local time, e.g. `cron '0 9 * * 1-5'`: minute hour day-of-month month day-of-week, each a comma list of `*`, N, a-b, or a step (`*/15`), names allowed for month and weekday (jan, mon). A time the clocks repeat fires twice and one they skip not at all. `after '<n><unit>'` fires once, unit s/m/h/d, e.g. `after '30m'`. A trigger that can never fire is refused. `label` is required and unique among live schedules. Check the new row's `next-s` to catch a cron that parsed but means something else. A fire is skipped while the previous one sits undrained. At rest, the wakeup of an agent that converses or listens opens a new job. A returning agent waits while its schedules are armed, then clears them with its report; `/clear` drops them all.\nexarch-schedules `remove <label>  — disarm a wakeup. An absent label is not an error: a one-shot may already have fired.\n\nA tag that raises may still have landed; `list shows what is armed.",
         BuiltinBody::Static(builtin_family::<SchedulesRequest>),
     ),
     BuiltinEntry::boundary(

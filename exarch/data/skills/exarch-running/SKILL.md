@@ -38,7 +38,7 @@ An exarchate is one exarch process with its agents and their record. `PATH` is i
 - To change the effort or account, pass `--model` too. `--base` changes the permissions and drops the old `--extend` and `--restrict`, which are taken only beside it.
 - It takes the `config.ral` files as they now are.
 - Programs that a crash left running on this computer are not stopped.
-- It does nothing until it gets work: a message, `--prompt`, `--file`, `--continue`, or a wakeup that it had booked.
+- It does nothing until it gets work: a message, `--prompt`, `--file`, `--continue`, a wakeup that it had booked, or an event that an agent listens for.
 - `--resume` of one that is still running opens a window on it, and refuses flags that would change it. With `--prompt`, `--headless` or `--detach` it fails: use `exarch attach`.
 
 ## In a script
@@ -55,9 +55,9 @@ exarch --headless --file task.md
 
 ## Idle times
 
-An exarchate with no window and nothing to do ends after 7 days; `--resume` restores it. Work, a waiting message, a booked wakeup and a background command count as something to do.
+An exarchate with no window and nothing to do ends after 7 days; `--resume` restores it. Work, a waiting message, a booked wakeup, a background command and an agent that listens count as something to do.
 
-A helper (an agent that another agent started) ends after resting for 5 hours, unless it has booked a wakeup.
+A helper (an agent that another agent started) ends after resting for 5 hours, unless it has booked a wakeup. One that listens (`skill exarch-mcp`) rests without limit.
 
 Change them with `--exarchate-idle` and `--agent-idle`, or with `exarchate-idle` and `agent-idle` in `config.ral` (`skill exarch-settings`). A flag wins. A time is a whole number with `s`, `m`, `h` or `d`, such as `'48h'`, or `never`.
 

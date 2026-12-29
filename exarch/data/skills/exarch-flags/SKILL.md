@@ -152,8 +152,9 @@ Coming back:
           How long an exarchate lasts with no window and nothing to do.
           
           `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in a `config.ral`, or else 7
-          days. Work, a waiting message, a booked wakeup or a background command is something to do.
-          Not with `--headless`, nor with `--prompt` but for `--detach`: those end with the reply.
+          days. Work, a waiting message, a booked wakeup, a background command or an agent that
+          listens is something to do. Not with `--headless`, nor with `--prompt` but for `--detach`:
+          those end with the reply.
 
 Without a window:
       --file <FILE>
