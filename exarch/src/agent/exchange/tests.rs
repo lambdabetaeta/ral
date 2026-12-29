@@ -230,7 +230,7 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     assert_eq!(requests(&records), 1);
 }
 
-fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::record::Row> {
+fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> crate::card::Card {
     let (birth, tail) = commits.split_first().expect("the owner has a head");
     let Record::Control(Control::SessionStarted { started, .. }) = birth.records().first.value()
     else {
@@ -246,7 +246,7 @@ fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::r
     for commit in tail.iter().take_while(|commit| commit.number() < line) {
         log.replay(commit);
     }
-    log.context().rows()
+    log.context().card()
 }
 
 #[test]
@@ -258,12 +258,15 @@ fn steering_context_and_open_take_in_order_between_requests() {
     );
     let exchange = exchange(&mut session, "start");
     let handle = session.address().clone();
+    // Long enough for the survey's count of KB to tell which of them it saw.
+    let [first_said, second_said] = ["first ", "second "].map(|word| word.repeat(400));
+    let [said, said_after] = [first_said.clone(), second_said.clone()];
     on_call(move || {
-        handle.say("first").unwrap();
+        handle.say(&said).unwrap();
         handle
             .act(UserAction::Command(AgentCommand::Context))
             .unwrap();
-        handle.say("second").unwrap();
+        handle.say(&said_after).unwrap();
         let open = AgentCommand::New {
             name: Some("walk-child".into()),
         };
@@ -312,8 +315,8 @@ fn steering_context_and_open_take_in_order_between_requests() {
         [Record::Forensic(Forensic::TurnStarted { .. })]
     ));
     for (commit, post, expected) in [
-        (steer1, first, "first"),
-        (steer2, second, "second"),
+        (steer1, first, first_said.as_str()),
+        (steer2, second, second_said.as_str()),
         (steer3, third, "third"),
     ] {
         assert!(matches!(commit.values().as_slice(), [
@@ -324,15 +327,15 @@ fn steering_context_and_open_take_in_order_between_requests() {
     let survey_line = survey.values();
     let [
         Record::Control(Control::Taken { posts }),
-        Record::Display(ViewEvent::Context { rows }),
+        Record::Display(ViewEvent::Readout { card }),
     ] = survey_line.as_slice()
     else {
         panic!("the survey belongs to the read's take: {survey_line:?}");
     };
     assert!(posts.iter().eq([read]));
     assert_eq!(
-        rows.as_slice(),
-        survey_before(&session, &durable, survey.number()),
+        card,
+        &survey_before(&session, &durable, survey.number()),
         "the read sees only the first steering line"
     );
     let line = open.values();

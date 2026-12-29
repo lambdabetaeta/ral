@@ -30,7 +30,7 @@ The flow is [[internals/session-record|session-record]].
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model` (`mail.rs` also groups pending posts into items, a run of human posts being one), and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
-- `record/context.rs` and `record/context/`: `Context`, transcript stepping; `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
+- `record/context.rs` and `record/context/`: `Context`, transcript stepping and the `/context` card (`Context::card`); `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
 - `record/mail.rs`: the texts of a message and a wakeup, each made and read back in one place.
 - `record/event.rs`: `Event::of` and `Sign` ([[design/transcript-graphic|transcript-graphic]]).

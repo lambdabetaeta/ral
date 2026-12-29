@@ -289,7 +289,7 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
                     );
                     if matches!(
                         record.value(),
-                        Record::Display(crate::record::ViewEvent::Context { .. })
+                        Record::Display(crate::record::ViewEvent::Readout { .. })
                     ) {
                         context = Some(commit.number());
                     }

@@ -79,13 +79,13 @@ pub(super) fn take_front(
             }
         }
         AgentCommand::Context => {
-            let rows = body.log.context().rows();
-            let tail = vec![Authored::Side(ViewEvent::Context { rows }.into())];
+            let card = body.log.context().card();
+            let tail = vec![Authored::Side(ViewEvent::Readout { card }.into())];
             take(offered, &mut body.log, FollowUp::Nothing, tail)?;
         }
         AgentCommand::Resources => {
             let told = match resources::probe(body, state, fleet, offered.address(), within) {
-                Ok(card) => ViewEvent::Resources { card }.into(),
+                Ok(card) => ViewEvent::Readout { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
             };
             let tail = vec![Authored::Side(told)];

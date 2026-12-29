@@ -4,7 +4,6 @@ use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
 use crate::record::AgentCommand;
-use crate::record::NodeKind;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
 
@@ -28,7 +27,7 @@ fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
 /// The survey stands on its command's take, so a resumed view shows it again.
 #[test]
 fn context_card_records_a_display_commit() {
-    use crate::record::{Control, Record, Span, ViewEvent};
+    use crate::record::{Control, Record, ViewEvent};
 
     let mut session = Agent::for_test("system").unwrap();
     close_exchange(&mut session, "one", "answer");
@@ -45,16 +44,27 @@ fn context_card_records_a_display_commit() {
     let survey = commits.iter().find_map(|commit| match commit.values()[..] {
         [
             Record::Control(Control::Taken { posts }),
-            Record::Display(ViewEvent::Context { rows }),
-        ] if posts.iter().eq([&post]) => Some(rows),
+            Record::Display(ViewEvent::Readout { card }),
+        ] if posts.iter().eq([&post]) => Some(card),
         _ => None,
     });
-    let rows = survey.expect("the survey and its take-up commit together");
-    let spans = rows.iter().map(|row| (row.span, row.kind));
-    assert!(spans.eq([
-        (Span::single(1), NodeKind::Person),
-        (Span::single(2), NodeKind::Own),
-    ]));
+    let card = survey.expect("the survey and its take-up commit together");
+    // The prompt and its answer are one line.
+    let [_, crate::card::Mark::Fields { rows }] = card.marks() else {
+        panic!("the context matrix: {card:?}")
+    };
+    let [row] = rows.as_slice() else {
+        panic!("one group: {rows:?}")
+    };
+    assert_eq!(row.label, "turn 1");
+    let crate::card::FieldVal::Inline(spans) = &row.value else {
+        panic!("an inline value: {row:?}")
+    };
+    assert_eq!(spans.spans[0].text, "one");
+    assert!(
+        spans.spans[1].text.starts_with("  turns 1–2 · "),
+        "{spans:?}"
+    );
 }
 
 /// A stopping worker counts against the running cap; the inbox is counted,

@@ -4,6 +4,7 @@ use super::super::live_agent::LiveAgent;
 use super::super::post::Source;
 use super::AgentAddress;
 use crate::record::{Mail, Post, PostId, Sender, grouped};
+use strum::VariantArray as _;
 
 /// The pending posts that no `OfferedItems` holds.
 pub(in crate::bus) fn waiting<'a>(
@@ -22,9 +23,9 @@ impl AgentAddress {
                 .filter(|run| matches!(run.first.1.sender, Sender::Human | Sender::Seed(_)))
                 .count();
             let joins = view.live_agent.map_or(0, |live| live.joins.len());
-            Source::ALL
-                .into_iter()
-                .map(|source| {
+            Source::VARIANTS
+                .iter()
+                .map(|&source| {
                     let posts = || {
                         view.mail()
                             .pending()
@@ -40,6 +41,6 @@ impl AgentAddress {
                 })
                 .collect()
         })
-        .unwrap_or_else(|_| Source::ALL.into_iter().map(|source| (source, 0)).collect())
+        .unwrap_or_else(|_| Source::VARIANTS.iter().map(|&source| (source, 0)).collect())
     }
 }

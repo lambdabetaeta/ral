@@ -7,7 +7,7 @@ use exarch::card::{Card, change_card, observation_display_card};
 use exarch::provider::Usage;
 use exarch::record::{
     AgentId, AgentState, Commit, EnquiryAction, Event, Forensic, Record, Sign, Transcript,
-    ViewEvent, Voice, context_rows_card, prose,
+    ViewEvent, Voice, prose,
 };
 use exarch::window::Window;
 use std::collections::BTreeSet;
@@ -215,8 +215,7 @@ fn drawn_display(display: &ViewEvent) -> Option<DesktopEvent> {
         }
         ViewEvent::Change { change, .. } => standalone_card(change_card(change)),
         ViewEvent::Card { card } => standalone_card(card.clone()),
-        ViewEvent::Context { rows } => process_card(context_rows_card(rows)),
-        ViewEvent::Resources { card } => process_card(card.clone()),
+        ViewEvent::Readout { card } => process_card(card.clone()),
         // Events, or nothing to draw.
         ViewEvent::HarnessCall { .. }
         | ViewEvent::Skill { .. }

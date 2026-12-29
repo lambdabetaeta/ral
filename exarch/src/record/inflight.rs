@@ -89,8 +89,7 @@ pub(crate) fn evidence(
                 | ViewEvent::Card { .. }
                 | ViewEvent::Done { .. }
                 | ViewEvent::Skill { .. }
-                | ViewEvent::Context { .. }
-                | ViewEvent::Resources { .. } => {}
+                | ViewEvent::Readout { .. } => {}
             }
         }
     }

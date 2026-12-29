@@ -494,12 +494,6 @@ fn displays() -> Vec<ViewEvent> {
         outcome,
     };
     let error = ErrorFact::new(fault().reason, "op".into(), ral_core::test_helper::site());
-    let row = |kind| crate::record::Row {
-        span: Span::single(1),
-        kind,
-        label: "span".into(),
-        bytes: usize::MAX,
-    };
     let mut displays = vec![
         ViewEvent::Thinking { text: "t".into() },
         ViewEvent::ToolCall {
@@ -537,19 +531,9 @@ fn displays() -> Vec<ViewEvent> {
             deferred: true,
         },
         ViewEvent::Card { card: card() },
-        ViewEvent::Resources { card: card() },
+        ViewEvent::Readout { card: card() },
         done(Done::Ok(())),
         done(Done::Err(error.record())),
-        ViewEvent::Context {
-            rows: [
-                NodeKind::Gist,
-                NodeKind::Person,
-                NodeKind::Message,
-                NodeKind::Own,
-            ]
-            .map(row)
-            .into(),
-        },
     ];
     displays.extend(statuses(()).map(|outcome| ViewEvent::SubagentDone {
         name: "child".into(),

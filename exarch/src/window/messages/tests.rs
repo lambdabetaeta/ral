@@ -49,7 +49,7 @@ kinds! {
     }
     display: ViewEvent {
         Thinking, ToolCall, HarnessCall, Skill, Verdict, SubagentDone, Observation, Change,
-        Card, Done, Context, Resources,
+        Card, Done, Readout,
     }
     forensic: Forensic {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,

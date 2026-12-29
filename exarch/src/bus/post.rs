@@ -62,28 +62,21 @@ impl AgentOutcome {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, strum::Display, strum::VariantArray)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum Source {
     User,
     Schedule,
     Agent,
     Message,
+    #[strum(serialize = "read")]
     ContextRead,
+    #[strum(serialize = "rewrite")]
     ContextRewrite,
     Surface,
     Model,
 }
 impl Source {
-    pub(crate) const ALL: [Self; 8] = [
-        Self::User,
-        Self::Schedule,
-        Self::Agent,
-        Self::Message,
-        Self::ContextRead,
-        Self::ContextRewrite,
-        Self::Surface,
-        Self::Model,
-    ];
     /// The source a pending post counts under.
     pub(crate) fn of(sender: &Sender) -> Self {
         match sender {
@@ -107,20 +100,6 @@ impl Source {
     }
     pub(crate) fn coalesces(self) -> bool {
         matches!(self, Self::User | Self::Schedule)
-    }
-}
-impl fmt::Display for Source {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::User => "user",
-            Self::Schedule => "schedule",
-            Self::Agent => "agent",
-            Self::Message => "message",
-            Self::ContextRead => "read",
-            Self::ContextRewrite => "rewrite",
-            Self::Surface => "surface",
-            Self::Model => "model",
-        })
     }
 }
 pub(crate) fn surface_notice(done: Option<&DoneEvent>) -> String {

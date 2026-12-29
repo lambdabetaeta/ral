@@ -494,7 +494,6 @@ impl Headless<'_> {
                 }
             }
             K::Card { card } => self.print_marks(card.marks()),
-            K::Context { rows } => self.print_marks(record::context_rows_card(rows).marks()),
             K::Turn { id } => self.print_turn(*id),
             K::Answer { text } => self.print_answer(text),
             K::Prompt { .. } | K::Aside => {}

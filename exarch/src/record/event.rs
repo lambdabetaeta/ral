@@ -224,8 +224,7 @@ impl Event {
             | ViewEvent::Verdict { .. }
             | ViewEvent::Change { .. }
             | ViewEvent::Card { .. }
-            | ViewEvent::Context { .. }
-            | ViewEvent::Resources { .. } => return None,
+            | ViewEvent::Readout { .. } => return None,
         })
     }
 

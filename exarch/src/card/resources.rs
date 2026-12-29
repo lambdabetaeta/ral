@@ -1,12 +1,12 @@
 //! Resource probe rows and their card rendering.
 
 use super::{Field, FieldVal, Mark, Role, Span};
-use std::fmt;
 
 /// How an accumulator is kept bounded — or that it is not.  Stated even where
 /// the enforcement lands later, the row then carrying `cap: None` and a note
 /// saying so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::Display)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum Policy {
     Coalesce,
     Queue,
@@ -14,21 +14,8 @@ pub(crate) enum Policy {
     Fold,
     Reap,
     Warn,
+    #[strum(serialize = "none (unbounded)")]
     Unbounded,
-}
-
-impl fmt::Display for Policy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Coalesce => "coalesce",
-            Self::Queue => "queue",
-            Self::Reject => "reject",
-            Self::Fold => "fold",
-            Self::Reap => "reap",
-            Self::Warn => "warn",
-            Self::Unbounded => "none (unbounded)",
-        })
-    }
 }
 
 /// One probed accumulator, one row per figure: what the fold renders.  A probe

@@ -1,13 +1,14 @@
 use super::*;
 use crate::record::Token;
+use crate::record::context::Row;
 use crate::record::decision::build::{opening_mail, opens};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, listening_schedule, on_a_tiny_stack};
 use crate::record::{
     AgentCommand, Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome,
     Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript,
-    ModelSelection, RecordedFolder, Row, Schedule, ScheduleOrigin, SeedKind, Sender, SideRow,
-    Started, Status, Survivors, Verb,
+    ModelSelection, RecordedFolder, Schedule, ScheduleOrigin, SeedKind, Sender, SideRow, Started,
+    Status, Survivors, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;

@@ -33,12 +33,12 @@ pub use transcript::{
 pub use tree::{Author, RecordedGist};
 
 use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice};
+use crate::card::{self, Card, Field, FieldVal, Mark, Role};
 use crate::failure::ContextFailure;
 use crate::provider::{ReplyAuthor, keep_thoughts};
 use crate::record::recover::instant;
 use genai::chat::{ChatMessage, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
-use serde::{Deserialize, Serialize};
 use state::State;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
@@ -56,8 +56,7 @@ enum Kind {
 }
 
 /// The one line a view draws for a node the context shows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub span: Span,
     pub kind: NodeKind,
@@ -330,6 +329,39 @@ impl Context {
                 }
             })
             .collect()
+    }
+
+    /// The `/context` card: a line to each node that is no reply, with the
+    /// replies under it.
+    pub(crate) fn card(&self) -> Card {
+        let fields = self
+            .rows()
+            .chunk_by(|_, next| next.kind == NodeKind::Own)
+            .map(|group| {
+                let head = &group[0];
+                let reach = group
+                    .iter()
+                    .fold(head.span, |reach, row| reach.hull(row.span));
+                let bytes: usize = group.iter().map(|row| row.bytes).sum();
+                // A lone gist's head already names all it reaches.
+                let reach = if head.kind == NodeKind::Gist && reach == head.span {
+                    String::new()
+                } else {
+                    format!("{reach} · ")
+                };
+                Field {
+                    label: head.span.to_string(),
+                    value: FieldVal::inline(vec![
+                        card::Span::plain(head.label.clone()),
+                        card::Span::new(Role::Muted, format!("  {reach}{} KB", bytes / 1024)),
+                    ]),
+                }
+            })
+            .collect();
+        Card(vec![
+            Mark::heading("context"),
+            Mark::Fields { rows: fields },
+        ])
     }
 }
 

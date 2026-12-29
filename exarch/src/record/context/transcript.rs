@@ -10,7 +10,6 @@ use crate::record::{AgentId, Locus, RECORD, Recorded, Transcript};
 use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart, CustomPart, ToolCall};
 use ral_core::data::datum::{Datum, UnsignedInt};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
 /// The most turns one read gives.
@@ -23,8 +22,7 @@ const GREP_HITS: usize = 100;
 const GREP_TEXT_BYTES: usize = 200;
 
 /// Node types returned by the context verbs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum NodeKind {
     Gist,
     /// A gist whose newest words the context does not show yet.

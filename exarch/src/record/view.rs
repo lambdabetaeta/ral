@@ -15,13 +15,10 @@
 //! the outer `Record` and what it reads as.
 
 use super::{
-    BlockId, Control, Event, Forensic, NodeKind, Record, Recorded, Row, Seq, Transcript, ViewEvent,
-    Voice,
+    BlockId, Control, Event, Forensic, Record, Recorded, Seq, Transcript, ViewEvent, Voice,
     message::{prose, thoughts},
 };
-use crate::card::{
-    Card, Change, DrawnObservation, Effect, Field, FieldVal, Mark, Role as Ink, Span,
-};
+use crate::card::{Card, Change, DrawnObservation, Effect};
 use crate::provider::Usage;
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
@@ -56,9 +53,6 @@ pub enum BlockKind {
     },
     Card {
         card: Card,
-    },
-    Context {
-        rows: Vec<Row>,
     },
     /// A turn rule outside any burst.
     Turn {
@@ -556,10 +550,9 @@ impl<S: Default> Blocks<S> {
             ViewEvent::Verdict { call, verdict } => self.settle(call, verdict),
             ViewEvent::Observation { value, deferred } => self.observe(&value, deferred),
             ViewEvent::Change { change, deferred } => self.change(change, deferred),
-            ViewEvent::Card { card } | ViewEvent::Resources { card } => {
+            ViewEvent::Card { card } | ViewEvent::Readout { card } => {
                 self.open(BlockKind::Card { card })
             }
-            ViewEvent::Context { rows } => self.open(BlockKind::Context { rows }),
             // Each is an event, so opened before this is reached.
             ViewEvent::HarnessCall { .. }
             | ViewEvent::Skill { .. }
@@ -665,70 +658,6 @@ impl<S> Blocks<S> {
             .then_some((at, 0))
         })
     }
-}
-
-/// The nodes a context shows as one [`Mark::Fields`] matrix under a
-/// "context" header: the one rendering `tui`, `headless` and synod all draw from.
-///
-/// The rows are one per node, a turn or a gist; the card groups them at draw
-/// time into a prompt and the turns answering it, since two hundred tool turns
-/// under one prompt are one thing the human is reading about.
-pub fn context_rows_card(rows: &[Row]) -> Card {
-    let fields = context_groups(rows)
-        .into_iter()
-        .map(|group| {
-            let reach = group
-                .reach
-                .map_or_else(String::new, |reach| format!("{reach} · "));
-            Field {
-                label: group.head.to_string(),
-                value: FieldVal::inline(vec![
-                    Span::plain(group.label),
-                    Span::new(Ink::Muted, format!("  {reach}{} KB", group.bytes / 1024)),
-                ]),
-            }
-        })
-        .collect();
-    let mut marks = vec![Mark::Text {
-        spans: vec![Span::new(Ink::Strong, "context")],
-    }];
-    marks.push(Mark::Fields { rows: fields });
-    Card(marks)
-}
-
-/// One drawn group: the node it opens on, its opening line, the span of the
-/// context it reaches over, and what its rows weigh together.
-struct ContextGroup {
-    head: super::Span,
-    label: String,
-    /// `None` for a lone gist, whose head already names all it reaches.
-    reach: Option<super::Span>,
-    bytes: usize,
-}
-
-/// The rows grouped as a prompt and the turns answering it: a group opens at
-/// every row that is no reply, so a gist opens its own. The label is the
-/// opening line of whichever row opens the group.
-fn context_groups(rows: &[Row]) -> Vec<ContextGroup> {
-    let mut drawn: Vec<(&Row, super::Span, usize)> = Vec::new();
-    for row in rows {
-        match drawn.last_mut() {
-            Some((_, reach, bytes)) if row.kind == NodeKind::Own => {
-                *reach = reach.hull(row.span);
-                *bytes += row.bytes;
-            }
-            _ => drawn.push((row, row.span, row.bytes)),
-        }
-    }
-    drawn
-        .into_iter()
-        .map(|(first, reach, bytes)| ContextGroup {
-            head: first.span,
-            label: first.label.clone(),
-            reach: (first.kind != NodeKind::Gist || reach != first.span).then_some(reach),
-            bytes,
-        })
-        .collect()
 }
 
 #[cfg(test)]

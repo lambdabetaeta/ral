@@ -113,10 +113,6 @@ impl<'a> Shape<'a> {
                 card: Cow::Borrowed(card),
                 framed: true,
             },
-            K::Context { rows } => Self::Card {
-                card: Cow::Owned(crate::record::context_rows_card(rows)),
-                framed: true,
-            },
             K::Turn { .. } => Self::Nothing,
             K::Aside => match note {
                 BlockNote::Chrome(Chrome::Prompt(text)) => Self::Prompt(text),

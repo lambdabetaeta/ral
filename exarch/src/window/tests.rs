@@ -611,7 +611,7 @@ fn a_switch_is_not_saved_over_a_later_lines() {
         window.command(main, AgentCommand::Context);
         let _ = until(&mut window, |_, event| {
             matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
-                matches!(row.value(), Record::Display(ViewEvent::Context { .. }))
+                matches!(row.value(), Record::Display(ViewEvent::Readout { .. }))
             }))
         });
         assert_eq!(state::load(&project), None);

@@ -39,7 +39,7 @@ pub use crate::picture::Picture;
 pub use crate::policy::Sandbox;
 pub use crate::provider::ModelSelection;
 pub use context::{
-    Author, Entry, GrepHits, Hit, NodeKind, RecordedGist, Row, Span, Speaker, TranscriptMessage,
+    Author, Entry, GrepHits, Hit, NodeKind, RecordedGist, Span, Speaker, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
 };
 pub(crate) use context::{Outline, OutlineRow};
@@ -66,8 +66,8 @@ pub(crate) use remote::MachineBoot;
 pub use remote::RemoteEngine;
 pub use remote::Token;
 pub use schedules::Schedules;
+pub use view::Verdict;
 pub(crate) use view::{Block, BlockKind, Blocks, Burst, Call, Delta, Member};
-pub use view::{Verdict, context_rows_card};
 
 // Defined in `app`, the layer below, whose `resume_candidates` tells a recorded
 // run by it.
@@ -578,8 +578,9 @@ pub enum Voice {
 }
 
 /// Agent operations recorded in the display and dispatch audit.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "kebab-case")]
 pub enum EnquiryAction {
     Spawn,
     New,
@@ -602,24 +603,7 @@ pub enum EnquiryAction {
 impl EnquiryAction {
     #[must_use]
     pub fn verb(self) -> &'static str {
-        match self {
-            Self::Spawn => "spawn",
-            Self::New => "new",
-            Self::Branch => "branch",
-            Self::Stop => "stop",
-            Self::Dismiss => "dismiss",
-            Self::Message => "message",
-            Self::Schedule => "schedule",
-            Self::Unschedule => "unschedule",
-            Self::Reply => "reply",
-            Self::Pin => "pin",
-            Self::Unpin => "unpin",
-            Self::Gist => "gist",
-            Self::Look => "look",
-            Self::McpCall => "mcp-call",
-            Self::Config => "config",
-            Self::Give => "give",
-        }
+        self.into()
     }
 }
 
@@ -636,9 +620,7 @@ impl EnquiryAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewEvent {
     /// The `thinking` tool's thought.
-    Thinking {
-        text: String,
-    },
+    Thinking { text: String },
     ToolCall {
         tool: String,
         cmd: String,
@@ -651,14 +633,9 @@ pub enum ViewEvent {
         outcome: Result<String, String>,
     },
     /// A skill that a script loaded; no act, so no evidence.
-    Skill {
-        name: String,
-    },
+    Skill { name: String },
     /// The call outcome; [`Transcript::ToolResult`] holds the text.
-    Verdict {
-        call: BlockId,
-        verdict: Verdict,
-    },
+    Verdict { call: BlockId, verdict: Verdict },
     /// A child's landed line.  No body: the reply is a value on the child's own
     /// agent, fetched with `` exarch-agents `read ``, never copied into the parent's
     /// scrollback.
@@ -683,9 +660,7 @@ pub enum ViewEvent {
     /// A render document a ral kit composed for the `surface` builtin: the
     /// mark tree *is* the fact here, so unlike the other records in
     /// this list it is what gets recorded, as the typed card itself.
-    Card {
-        card: Card,
-    },
+    Card { card: Card },
     Done {
         id: u64,
         title: String,
@@ -693,13 +668,9 @@ pub enum ViewEvent {
         #[serde(with = "ral_core::data::datum::as_datum")]
         outcome: ral_core::fact::Done,
     },
-    Context {
-        rows: Vec<Row>,
-    },
-    /// The `/resources` readout.
-    Resources {
-        card: Card,
-    },
+    /// What `/context` or `/resources` read, drawn when it was asked.
+    #[serde(alias = "resources")]
+    Readout { card: Card },
 }
 
 /// Evidence and diagnostics; no fold derives state from it.

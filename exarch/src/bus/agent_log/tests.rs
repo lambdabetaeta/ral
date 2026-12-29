@@ -212,7 +212,7 @@ fn regex(pattern: &str) -> Regex {
 
 /// The shown nodes by span, oldest first: `(n, n)` for turn `n`.
 fn shown(context: &Context) -> Vec<(u64, u64)> {
-    let ends = |row: &crate::record::Row| (row.span.from(), row.span.to());
+    let ends = |row: &crate::record::context::Row| (row.span.from(), row.span.to());
     context.rows().iter().map(ends).collect()
 }
 

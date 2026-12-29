@@ -152,7 +152,7 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
     };
     let [
         Record::Control(Control::Taken { posts }),
-        Record::Display(ViewEvent::Resources { card }),
+        Record::Display(ViewEvent::Readout { card }),
     ] = take.values()[..]
     else {
         panic!("the card on the take line: {take:?}");
