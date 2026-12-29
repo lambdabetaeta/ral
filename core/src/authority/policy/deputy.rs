@@ -58,6 +58,16 @@ pub(crate) fn replaceable<'a>(
     (route.into_iter()).find(|at| places.iter().any(|p| inside(at, p)))
 }
 
+/// What programs may write, as the paths of a grant are judged by it.
+#[derive(Debug, Default)]
+pub(crate) struct Rewritable {
+    /// Where a link may be moved: by the grant's own programs, by those of the grants around it,
+    /// or by an earlier run's.
+    pub(crate) by_any: Vec<RealPath>,
+    /// Where the grant's own programs may write, those around it allowing.
+    pub(crate) by_own: Vec<RealPath>,
+}
+
 /// A path that a grant names: its side, its list there, whether the list means
 /// all beneath it too, and where it lies.
 type Named = (&'static str, &'static str, bool, Extent);
@@ -91,16 +101,16 @@ fn named(layer: &Layer) -> Vec<Named> {
     allows.chain(denies).collect()
 }
 
-/// Refuse a path of `layer` that something [`replaceable`] in `places` led to,
-/// unless one that nothing there led to says as much.  What is read or run may
-/// lie in `places` itself, whose writer chooses it anyway.  `Err` is the path's
+/// Refuse a path of `layer` that something [`replaceable`] by any led to, unless
+/// one that nothing such led to says as much.  What is read or run may lie where
+/// the grant's own programs write, which choose it anyway.  `Err` is the path's
 /// side, and why.
 pub(crate) fn refuse_led(
     layer: &Layer,
-    places: &[RealPath],
+    Rewritable { by_any, by_own }: &Rewritable,
 ) -> Result<(), (&'static str, GrantFailure)> {
     let named = named(layer);
-    let led = |at: &Extent| replaceable(&at.passed, places).map(ToString::to_string);
+    let led = |at: &Extent| replaceable(&at.passed, by_any).map(ToString::to_string);
     for (side, key, all, at) in &named {
         let says = |(on, said, whole, held): &Named| {
             (on, said) == (side, key)
@@ -108,7 +118,7 @@ pub(crate) fn refuse_led(
                 && (*whole || !all && held.position == at.position)
                 && led(held).is_none()
         };
-        let inside = |at: &RealPath| places.iter().any(|place| place.contains(at));
+        let inside = |at: &RealPath| by_own.iter().any(|place| place.contains(at));
         let chosen =
             (*key == "run" || (*side, *key) == ("allow", "read")) && at.real().is_some_and(inside);
         // A denied program is denied by its very name too.

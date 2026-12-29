@@ -128,7 +128,7 @@ impl FsLayer {
         outright.chain(self.write_denies.iter().map(|deny| (FsOp::Write, deny)))
     }
 
-    fn table(&self, op: FsOp) -> FsRules {
+    pub(crate) fn table(&self, op: FsOp) -> FsRules {
         FsRules::new(
             self.allows(op).cloned(),
             (self.denies())
@@ -282,8 +282,13 @@ impl Baseline {
 }
 
 /// Every file, by `any`: the unit of the meet.
-pub(super) fn any() -> FsRules {
+pub(crate) fn any() -> FsRules {
     FsRules::new([FsAllow::Any], [])
+}
+
+/// The places that `rules` allow; `None` where they allow every one.
+pub(crate) fn places(rules: &FsRules) -> Option<Vec<RealPath>> {
+    rules.live().map(|at| at.real().cloned()).collect()
 }
 
 fn chain_region(chain: &[Peers], op: FsOp) -> FsRules {
@@ -438,12 +443,6 @@ impl GrantStack {
             rules: region(self, FsOp::Read, baseline),
             restrictive: self.is_restrictive(),
         }
-    }
-
-    /// The places that may be written; `None` where every one may.
-    pub(crate) fn written(&self) -> Option<Vec<RealPath>> {
-        let region = region(self, FsOp::Write, &Baseline::default());
-        region.live().map(|allow| allow.real().cloned()).collect()
     }
 
     /// Writes check pinned binary identities before consulting the stack.

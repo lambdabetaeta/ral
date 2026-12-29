@@ -20,7 +20,7 @@ mod lattice_tests;
 
 pub use crate::authority::grant::value::Grant;
 pub use deputy::deputy_prefixes;
-pub(crate) use deputy::{refuse_led, replaceable};
+pub(crate) use deputy::{Rewritable, refuse_led, replaceable};
 #[cfg(unix)]
 pub(crate) use exec::KernelAllow;
 #[cfg(unix)]
@@ -31,7 +31,7 @@ pub(crate) use exec::{Admitted, ExecDenial, ExecRules, Program, Rule, rules};
 pub(crate) use exec::{ExecAllow, ExecDeny, KernelRules, Veto};
 pub(crate) use fs::Verdict;
 pub use fs::{Baseline, FsOp, LocateError, ReadRegion, Refused, Ungoverned};
-pub(crate) use fs::{FsAllow, FsLayer, FsRules, region};
+pub(crate) use fs::{FsAllow, FsLayer, FsRules, any, places, region};
 pub(crate) use lattice::Privilege;
 pub use lattice::{
     EditorVerb, Evidence, Extension, Extent, Flag, GrantPath, GrantStack, Join, Layer, Meet,

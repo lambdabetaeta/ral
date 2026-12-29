@@ -40,7 +40,7 @@ anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded
 ## What each backend does with it
 
 - **The guard** speaks both readings, and a refusal says which way the exclusion matched (`MatchedBy`): `/w/.ENV is excluded by /w/.env after case or Unicode folding; a deny holds under every spelling`.
-- **macOS** renders nothing differently. Seatbelt already matches canonically caseless, and on APFS the classes the key adds beyond it are distinct objects.
+- **macOS** renders an excluded path once, under its stored name: Seatbelt already matches canonically caseless, and on APFS the classes the key adds beyond it are distinct objects. A name veto is rendered as written and as keyed, since Seatbelt keeps apart some names that the key joins (`kapı`, `kapi`) and the guard refuses both.
 - **Linux and Windows** hold an existing exclusion under every spelling already: a bwrap mask is mounted over whatever object the volume's lookup finds, Landlock rules are by descriptor, a Windows ACE attaches to an object. An absent exclusion reaches neither kernel ([[internals/holding-a-deny|holding-a-deny]]).
 - **The over-deny is accepted.** On a case-sensitive volume a distinct `secrets` beside a denied `Secrets` is refused in process and not by the Linux or Windows kernel. The guard also refuses `ｓｅｃｒｅｔｓ` beside a denied `secrets` on every volume but a compatibility-normalised ZFS one.
 - **Seatbelt's allow side over-grants** across case on a case-sensitive volume. On an OpenZFS volume under macOS a child can create an absent denied name spelled with `ı` or a compatibility form ([[design/sandbox-limits|sandbox-limits]]).

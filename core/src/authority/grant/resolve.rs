@@ -6,13 +6,13 @@ use super::toolchains::{LIBRARIES, Toolchain};
 use super::value::{Grant, Item, Target};
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsAllow, FsLayer, GrantPath, Join, Layer,
-    Rule, Veto, refuse_led, replaceable,
+    Rewritable, Rule, Veto, refuse_led, replaceable,
 };
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
-    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, PathRules, RealPath, Trace,
-    has_drive, names_a_path_for,
+    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, PathRules, Trace, has_drive,
+    names_a_path_for,
 };
 use std::ops::ControlFlow;
 
@@ -82,34 +82,51 @@ impl Grant {
         ))
     }
 
-    fn programs(&self, resolver: &GrantResolver) -> Result<ExecRules, Error> {
+    fn programs(
+        &self,
+        resolver: &GrantResolver,
+        rewritable: &Rewritable,
+    ) -> Result<ExecRules, Error> {
         let any = Rule::Allow(ExecAllow::Any);
         let allow = entries(
             ["allow", "run"],
             self.allow.run.as_deref(),
             Some(&any),
-            |target| target.rules::<Trace>(resolver),
+            |target| target.rules::<Trace>(resolver, rewritable),
         )?;
+        Ok(allow.into_iter().collect())
+    }
+
+    fn denied(
+        &self,
+        resolver: &GrantResolver,
+        rewritable: &Rewritable,
+    ) -> Result<ExecRules, Error> {
         let deny = entries(["deny", "run"], self.deny.run.as_deref(), None, |target| {
-            target.rules::<Excluded>(resolver)
+            target.rules::<Excluded>(resolver, rewritable)
         })?;
-        Ok(allow.into_iter().chain(deny).collect())
+        Ok(deny.into_iter().collect())
     }
 }
 
 /// The union of `parts` on every list.
 fn resolved(parts: &[Part], resolver: &GrantResolver) -> Result<Layer, Error> {
     let files = union(parts, |grant| grant.files(resolver))?;
-    let resolver = resolver.writing(&files);
-    let layer = Layer {
+    let rewritable = resolver.rewritable(&files);
+    let allowed = union(parts, |grant| grant.programs(resolver, &rewritable))?;
+    let denied = |rewritable: &_| union(parts, |grant| grant.denied(resolver, rewritable));
+    let mut layer = Layer {
         files,
-        run: union(parts, |grant| grant.programs(&resolver))?,
+        run: allowed.join(denied(&rewritable)?),
         powers: union(parts, |grant| Ok(grant.powers()))?,
     };
-    refuse_led(&layer, &resolver.rewritable).map_err(|(side, why)| {
+    refuse_led(&layer, &rewritable).map_err(|(side, why)| {
         let whole: Vec<_> = parts.iter().map(|(prefix, _)| *prefix).collect();
         (grant_error(why).at(Projection::Field(side.into()))).of(&whole.join(" with "))
     })?;
+    // A denied name denies all that the `PATH` finds. What was passed over refuses nothing: it
+    // only takes away.
+    layer.run = layer.run.join(denied(&Rewritable::default())?);
     Ok(layer)
 }
 
@@ -157,12 +174,16 @@ fn granted<W: Polar>(
 }
 
 impl Target {
-    fn rules<W: Keyed>(&self, resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
+    fn rules<W: Keyed>(
+        &self,
+        resolver: &GrantResolver,
+        rewritable: &Rewritable,
+    ) -> Result<Vec<Rule>, Error> {
         match self {
             Self::Name(name) => bare_name(name)
                 .and_then(|()| {
                     let path = resolver.var("PATH");
-                    name_rules::<W>(name, path.as_deref(), cfg!(unix), &resolver.rewritable)
+                    name_rules::<W>(name, path.as_deref(), cfg!(unix), rewritable)
                 })
                 .map_err(|e| e.at(Projection::Payload("name".into()))),
             Self::Bundled => Ok(vec![W::bundled()]),
@@ -299,7 +320,7 @@ impl Keyed for Excluded {
 
 /// Resolve a bundled tool and search absolute `PATH` entries for the files of
 /// its name, passing over any that is, or was reached by way of something,
-/// [`replaceable`] in `places`; an exclusion takes the first even so.
+/// [`replaceable`] by any; an exclusion takes the first even so.
 /// Exclusions veto the bare name even when nothing is found.
 ///
 /// # Errors
@@ -308,14 +329,14 @@ pub(crate) fn name_rules<W: Keyed>(
     name: &str,
     path: Option<&str>,
     unix_available: bool,
-    places: &[RealPath],
+    rewritable: &Rewritable,
 ) -> Result<Vec<Rule>, Error> {
     let mut found: Vec<LexicalPath> = Vec::new();
     let _: Result<(), _> = path::search(name, path, None, |candidate| {
         if let Some(at) = candidate.program() {
             let route = at.passed().iter().chain([at.real()]);
             let first = W::EVERY_FOUND && found.is_empty();
-            if first || replaceable(route, places).is_none() {
+            if first || replaceable(route, &rewritable.by_any).is_none() {
                 found.push(candidate.spelled.clone());
             }
         }

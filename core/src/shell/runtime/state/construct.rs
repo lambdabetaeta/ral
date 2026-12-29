@@ -1,14 +1,14 @@
 //! Runtime installation and session construction.
 
 use super::bindings::{BindingLease, BindingLedger};
-use super::{DEFAULT_STACK_LIMIT, DynamicEnv, LocalState, SessionState, Shell};
+use super::{DEFAULT_STACK_LIMIT, DynamicEnv, LocalState, Scratch, SessionState, Shell};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::builtin::{BuiltinEntry, BuiltinTable, Set};
 use crate::environ::EnvVars;
 use crate::fact::{IoOperation, IoSubject, StandardStream};
 use crate::io::terminal::TerminalState;
 use crate::io::{Io, Source, SourceReader};
-use crate::path::CwdPath;
+use crate::path::{CwdPath, RealPath};
 use crate::process::{Scope, SessionScope, TerminalLease};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::grant::{ProfileResolver, SpawnGrant};
@@ -165,9 +165,12 @@ pub(crate) struct Terms {
     pub(crate) stack_limit: usize,
     pub(crate) child_limits: crate::process::ChildLimits,
     pub(crate) exit_hints: ExitHints,
-    /// The spelling of the session's scratch directory, if its front end made
-    /// one: what a `scratch` place anchors to.
-    pub(crate) scratch: Option<String>,
+    /// The session's scratch directory, if its front end made one.
+    #[serde(with = "crate::data::datum::as_datum")]
+    pub(crate) scratch: Option<Scratch>,
+    /// [`SessionState::written_before`].
+    #[serde(with = "crate::data::datum::as_datum")]
+    pub(crate) written_before: Option<RealPath>,
     pub(crate) lease: Option<BindingLease>,
     pub(crate) retention: Option<u64>,
     pub(crate) ceiling_len: usize,
@@ -180,6 +183,7 @@ impl Terms {
             child_limits: crate::process::ChildLimits::default(),
             exit_hints: ExitHints::default(),
             scratch: None,
+            written_before: None,
             lease: None,
             retention: None,
             ceiling_len: 1,
@@ -192,6 +196,7 @@ impl Terms {
             child_limits: shell.session.child_limits,
             exit_hints: ExitHints::clone(&shell.session.exit_hints),
             scratch: shell.session.scratch.clone(),
+            written_before: shell.session.written_before.clone(),
             lease: shell.session.bindings.lease(),
             retention: shell.session.workers.retention(),
             ceiling_len: shell.session.ceiling_len,
@@ -239,6 +244,7 @@ impl Shell {
             child_limits,
             exit_hints,
             scratch,
+            written_before,
             lease,
             retention,
             ceiling_len,
@@ -268,6 +274,7 @@ impl Shell {
                 sources,
                 exit_hints: Arc::new(exit_hints),
                 scratch,
+                written_before,
                 runtime,
                 terminal_lease,
                 console_stdin: console,

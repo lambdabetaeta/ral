@@ -99,16 +99,15 @@ pub fn boot_engine(
         )))
         .with_context("exarch engine"));
     };
-    shell.set_scratch(scratch);
+    shell.set_scratch(scratch)?;
+    shell.set_written_before()?;
     let ceiling = if matches!(session.host_config, FOValue::Unit) {
         None
     } else {
         let what = "the root's ceiling";
         Some(
             read_grant(&session.host_config, what)
-                .and_then(|grant| {
-                    grant.resolve(what, &shell.grant_resolver().with_cwd_rewritable()?)
-                })
+                .and_then(|grant| grant.resolve(what, &shell.grant_resolver()))
                 .map_err(|e| e.with_context("exarch engine"))?,
         )
     };
@@ -325,6 +324,45 @@ mod tests {
         };
         assert!(reads(&cwd.join("notes")), "the root's cwd is read");
         assert!(!reads(&tmp.join("elsewhere")), "nothing else is");
+    }
+
+    /// An earlier run may have made the link, so neither a grant nor a helper's profile follows it,
+    /// though nothing in force lets the folder be written.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_working_folder_is_not_trusted_by_a_session() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let cwd = ral_core::test_helper::real(dir.path());
+        std::os::unix::fs::symlink("/", cwd.as_path().join("notes")).unwrap();
+        let (mut shell, session) = rooted(cwd.as_path(), Grant::default());
+        let _ = boot_engine(&session, &mut shell).expect("the ceiling resolves");
+        let notes = Grant {
+            allow: Side {
+                read: listed([PathBase::Cwd.path("notes")]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        let resolver = shell.grant_resolver();
+        for resolver in [resolver.unscoped(), resolver] {
+            let refusal = notes.resolve("test", &resolver).unwrap_err().plain();
+            assert!(
+                refusal.contains("a confined program could change"),
+                "{refusal}"
+            );
+        }
+        // A name is looked for as ever where the shell only went.
+        shell.seed_cwd(ral_core::path::CwdPath::new("/".into()).unwrap());
+        let sh = Target::Name("sh".into());
+        let named = Grant {
+            allow: Side {
+                run: listed([sh]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        let layer = named.resolve("test", &shell.grant_resolver()).unwrap();
+        assert!(layer.written().allow.run.is_some_and(|run| !run.is_empty()));
     }
 
     /// A full attach resolves home and command names in the session's own

@@ -1,7 +1,7 @@
 <!-- verified_at_commit: c99a55845 -->
 <!-- verified_at_date: 2026-12-24 -->
-<!-- generated_at_commit: fb581adaf -->
-<!-- generated_at_date: 2026-12-28 -->
+<!-- generated_at_commit: 0ae6313b2 -->
+<!-- generated_at_date: 2026-12-29 -->
 # ral(1) — language specification
 
 # Part I. The language
@@ -2147,7 +2147,7 @@ That is ral's own reading; the OS sandbox knows only positions (§28.2).
 
 A second hard link is not necessarily held, a copy is a new object, and a stack received over a socket reacquires holds only at its recorded positions. An exclusion follows the object, not what is moved out of it: a file that a process allowed to write it renames or hard-links out of a denied folder is a new name, judged on its own. A link retargeted after the grant is still the denied link, and its new target is judged on its own.
 
-**Led paths.** A path in a list, or a folder of a selector (§12.3), is *led* if reading it passed through a link that lies strictly inside a *rewritable* place, one that the grant's own programs may rewrite. Names are compared as a denial compares them, and a folder left by `..` counts as passed. A grant with a led path is refused, since a confined program could change the link. Here the working folder holds `notes`, a link to `../outside`:
+**Led paths.** A path in a list, or a folder of a selector (§12.3), is *led* if reading it passed through a link that lies strictly inside a *rewritable* place, one that a program may rewrite. Names are compared as a denial compares them, and a folder left by `..` counts as passed. A grant with a led path is refused, since a confined program could change the link. Here the working folder holds `notes`, a link to `../outside`:
 
 ```ral
 grant [allow: [write: [`cwd .], read: [`cwd notes]]] { ls }
@@ -2159,20 +2159,26 @@ grant: field "allow": the grant reaches '/tmp/t/outside' through '/tmp/t/work/no
 
 The refusal names what the path passed, where it leads and the entry that would say so. With that entry added to the `read` list the grant runs, by the first exception below.
 
-The rewritable places are those that the grant's `allow: [write: …]` reaches, its extension's included. A grant that leaves writing unrestricted, by `` `any `` or by writing `/`, adds none. They decide nothing that the grant allows or denies. A host counts more places as rewritable:
+The rewritable places are those that the grant's `allow: [write: …]` reaches, its extension's included. A grant that leaves writing unrestricted, by `` `any `` or by writing `/`, adds none. They decide nothing that the grant allows or denies. More places are rewritable:
 
-- a host that knows an earlier run may have written the working folder, as exarch does, counts that folder;
+- in a grant inside others, which the grant of a spawned agent is too, those that the grants around it let be written, or let be written before one between them took that away;
+- where a host knows that an earlier run may have written the folder that a session starts in, as exarch does, that folder, in every grant of the session and of the agents that it spawns, wherever the shell stands; and for a spawned agent's profile also the folder that the agent starts in.
+
+A host counts more:
+
 - each `--restrict` file of exarch counts what the grants that it restricts let be written;
 - of grants that a host holds side by side (`--capabilities`, `--restrict`), one whose `allow` names neither `read` nor `write`, or writes `` `any ``, counts what the others let be written; one that writes `/` does not.
 
-Two more rules decide what is led. The first file that the `PATH` finds for a denied name counts as a path in a list. A denied `` `gitdir `` place is also led if, in some folder from the working one up to the repository's that does not hold the place, the name `.git`, whatever is there and even if nothing is, or what a link at that name passed, lies strictly inside a rewritable place.
+Two more rules decide what is led. The first file that the `PATH` finds for a denied name counts as a path in a list; a later one that is led is denied and refuses nothing. A denied `` `gitdir `` place is also led if, in some folder from the working one up to the repository's that does not hold the place, the name `.git`, whatever is there and even if nothing is, or what a link at that name passed, lies strictly inside a rewritable place.
 
 A led path does not refuse the grant in two cases:
 
 1. Something not led says the same: what is left of the grant once every led path is taken out still says the same of the same place in the same list. A place under `read` or `write`, or a folder under `run`, speaks for what lies beneath it; an entry for one program speaks only for that program; `` `any `` under `run` speaks for no folder, since what is said to run is read too. A denied name is not a path, so it is left, and still vetoes the program of that name.
-2. The path is listed under `allow: [read: …]` or under either `run` list, and leads to where the programs may write: they could put a copy there anyway.
+2. The path is listed under `allow: [read: …]` or under either `run` list, and leads to where the grant's own programs may write, the grants around it allowing: they could put a copy there anyway. Where nothing bounds their writing, that is every rewritable place.
 
-So moving a link in a rewritable place changes nothing outside those places. An allowance by `` `gitdir `` names the repository that is found when the grant is read. To keep the outer of two nested repositories safe, deny it by its path.
+The working folder is where the shell stands, not a path that is read again: a link by which `cd` or `within [dir: …]` came there leads nothing, and `` `cwd . `` grants the folder that `cwd` prints.
+
+So moving a link in a rewritable place allows nothing outside those places; it may only add to what a denied name denies. An allowance by `` `gitdir `` names the repository that is found when the grant is read. To keep the outer of two nested repositories safe, deny it by its path.
 
 ### 12.3 `run`
 
@@ -2202,7 +2208,7 @@ Every rule judges the file that will run, symlinks followed. A tool that ral bun
 
 A link inside a granted directory to a file outside it admits nothing: the grant covers the files beneath the directory, not the names in it. Where a distribution links `/usr/bin` entries to another folder, as Ubuntu's `coreutils-from-uutils` links into `/usr/lib/cargo/bin`, grant the folder that the links reach.
 
-**Names.** `` `name N `` means the bundled tool of that name and files that the `PATH` in force where the grant is read finds for `N`, searching only its absolute entries. The search passes over a file that lies where the grant's programs may rewrite, or that was reached by way of there (§12.2). An allowed name means the first file found that is not passed over. A denied name means every file found: the first wherever it lies, and each later one that is not passed over. `N` must be bare: a path-shaped one is refused with a hint to use a place. Shape is judged by Windows rules on every host, so `a\b` and `C:x` are refused alike everywhere.
+**Names.** `` `name N `` means the bundled tool of that name and files that the `PATH` in force where the grant is read finds for `N`, searching only its absolute entries. An allowed name means the first file found that neither lies in a rewritable place, those of the grants around it included, nor was reached by way of there (§12.2). A denied name means every file found, wherever it lies and whatever link led to it. `N` must be bare: a path-shaped one is refused with a hint to use a place. Shape is judged by Windows rules on every host, so `a\b` and `C:x` are refused alike everywhere.
 
 A `` `name `` in a grant is resolved once, so a `PATH` scoped inside the body does not change what it means, and `` `name git `` admits `/usr/bin/git` called by path, being the same file. A bare name that is called is looked up in the `PATH` in force where it runs.
 

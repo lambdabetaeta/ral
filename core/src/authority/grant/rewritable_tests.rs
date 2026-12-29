@@ -1,7 +1,7 @@
 //! A grant read again after its own programs have been at what they may write.
 
 use super::freeze::{GrantResolver, PathBase, WrittenPath};
-use super::value::{Grant, Side, Target, listed};
+use super::value::{Grant, Item, Side, Target, listed};
 use crate::authority::policy::{Baseline, FsOp, GrantStack, Layer, Program};
 use crate::environ::EnvVars;
 use crate::error::Error;
@@ -294,6 +294,28 @@ fn a_denied_name_denies_what_links_of_that_name_lead_to() {
     }
 }
 
+/// A denied name denies what a later link leads to, whoever may move that link, and where a
+/// decoy stands in front.
+#[test]
+fn a_denied_name_denies_what_every_match_leads_to() {
+    let world = World::new();
+    let tool = format!("jq{}", std::env::consts::EXE_SUFFIX);
+    world.link(&format!("work/bin/{tool}"), "secret/key");
+    let resolver = world.resolver(&["out/sys", "work/bin"]);
+    let above = stack([world.resolve(&building(vec![])).unwrap()]);
+    let mut own = building(vec![]);
+    own.allow.run = Some(vec![Item::Any]);
+    own.allow.read = listed([absolute(world.tree.path("."))]);
+    let mut silent = own.clone();
+    silent.allow.write = None;
+    for (mut grant, resolver) in [(own, resolver.clone()), (silent, resolver.under(&above))] {
+        let run = |grant: &Grant| stack([grant.resolve("test", &resolver).unwrap()]);
+        assert!(world.runs(&run(&grant), "secret/key"));
+        grant.deny.run = listed([jq()]);
+        assert!(!world.runs(&run(&grant), "secret/key"));
+    }
+}
+
 /// A denied name that a link in the project leads to a program denied nowhere else.
 #[test]
 fn a_denied_name_that_a_link_leads_is_refused() {
@@ -420,8 +442,9 @@ fn a_grant_that_leaves_writing_unrestricted_is_led_by_nothing() {
     }
 }
 
-/// Repointing a link that a grant's programs may rewrite changes nothing that
-/// an admitted grant says outside what they may write.
+/// Repointing a link that a grant's programs, or those of one around it, may rewrite changes
+/// nothing that an admitted grant says outside what its own may write; and a grant refused by
+/// itself is refused inside another.
 #[test]
 fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
     const TARGETS: [&str; 5] = ["work/sub", "out/x", "out/y", "secret", "."];
@@ -431,6 +454,8 @@ fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
         "out/x/f".to_owned(),
         "out/y/f".to_owned(),
         "secret/key".to_owned(),
+        "work/notes".to_owned(),
+        "work/sub/kept".to_owned(),
         format!("out/x/{tool}"),
         format!("out/y/{tool}"),
         format!("out/sys/{tool}"),
@@ -450,13 +475,17 @@ fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
         absolute(world.tree.path("out/x")),
         absolute(world.tree.path("secret")),
     ];
-    for _ in 0..300 {
+    let above = stack([world.resolve(&building(vec![])).unwrap()]);
+    for round in 0..600 {
+        let nested = round % 2 == 0;
         let pick = |below: &mut dyn FnMut(usize) -> usize, from: &[WrittenPath]| {
             (from.iter().filter(|_| below(4) == 0).cloned()).collect::<Vec<_>>()
         };
         let read = pick(&mut below, &places);
         let mut write = pick(&mut below, &places);
-        write.push(cwd("."));
+        if !nested {
+            write.push(cwd("."));
+        }
         let deny = pick(&mut below, &places[1..]);
         let dirs = pick(&mut below, &places).into_iter().map(Target::Dir);
         let mut allowed: Vec<_> = dirs.collect();
@@ -470,9 +499,17 @@ fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
         let beyond: Vec<_> = (outside.iter())
             .filter(|file| {
                 let file = world.tree.path(file);
-                !written
-                    .iter()
-                    .any(|place| file.starts_with(&place.payload) && place.payload != ".")
+                // An absolute payload replaces the project.
+                !(written.iter()).any(|place| {
+                    file.starts_with(
+                        world
+                            .tree
+                            .path("work")
+                            .join(&place.payload)
+                            .components()
+                            .as_path(),
+                    )
+                })
             })
             .collect();
         let mut said = None;
@@ -481,7 +518,10 @@ fn what_a_grant_says_outside_its_writing_does_not_follow_its_links() {
             world.link("work/l", l);
             world.link("work/m", m);
             let resolver = world.resolver(&["work/l", "work/m", "out/sys"]);
-            let Ok(layer) = grant.resolve("test", &resolver) else {
+            let alone = grant.resolve("test", &resolver);
+            let inside = grant.resolve("test", &resolver.under(&above));
+            assert!(alone.is_ok() || inside.is_err(), "{grant:?}");
+            let Ok(layer) = (if nested { inside } else { alone }) else {
                 continue;
             };
             let held = stack([layer]);

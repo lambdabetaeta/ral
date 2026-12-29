@@ -26,7 +26,7 @@ use crate::environ::EnvVars;
 use crate::error::{Error, FrameName, Provenance};
 use crate::fact::{HookName, IoOperation, IoSubject, StandardStream};
 use crate::io::{Io, WriteFault};
-use crate::path::CwdPath;
+use crate::path::{CwdPath, RealPath};
 use crate::process::{CancelCause, Scope, SessionScope};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::source::{CallSite, FileId, Source, SourceDb, Span};
@@ -57,6 +57,14 @@ pub(crate) struct DynamicEnv<H = Vec<HandlerFrame>> {
     pub(crate) args: Vec<String>,
 }
 
+/// A session's scratch: as its front end spelled it, and where it lay then, whatever becomes of
+/// a link on the way.
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
+pub(crate) struct Scratch {
+    pub(crate) spelled: String,
+    pub(crate) real: RealPath,
+}
+
 /// State that outlives a run.
 pub struct SessionState {
     /// Loose workers descend from the session scope and survive run-local
@@ -70,7 +78,10 @@ pub struct SessionState {
     pub(crate) exit_hints: Arc<crate::shell::runtime::ExitHints>,
     /// The host-provided base for grant `scratch` paths, inherited by children
     /// and carried in the session image. `None` refuses `scratch` paths.
-    pub(crate) scratch: Option<String>,
+    pub(crate) scratch: Option<Scratch>,
+    /// A folder that an earlier run may have written, so that no grant here or in a child
+    /// trusts a link there.
+    pub(crate) written_before: Option<RealPath>,
     /// Process-local runtime shared by the engine's sessions. A receiver
     /// installs its own runtime when decoding a session image.
     pub(crate) runtime: Arc<Runtime>,

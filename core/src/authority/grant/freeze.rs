@@ -28,8 +28,8 @@ use super::Polar;
 use super::toolchains::{self, Toolchain};
 use super::value::Item;
 use crate::authority::policy::{
-    Extent, FsAllow, FsLayer, FsOp, Grant, GrantPath, GrantStack, Layer, ReadRegion, Ungoverned,
-    replaceable,
+    Extent, FsAllow, FsLayer, FsOp, FsRules, Grant, GrantPath, GrantStack, Layer, Meet, ReadRegion,
+    Rewritable, Ungoverned, any, places, replaceable,
 };
 use crate::data::FOValue;
 use crate::data::datum::{Datum, bare, payload, tag, tagged, unknown_tag};
@@ -295,8 +295,10 @@ pub struct GrantResolver {
     scratch: Option<String>,
     /// What git discovery may read.
     reads: ReadRegion,
-    /// The places that programs may rewrite.
-    pub(super) rewritable: Vec<RealPath>,
+    /// What the grants around this one let be written.
+    above: FsRules,
+    /// Where programs that this grant does not confine may have moved a link.
+    moved: Vec<RealPath>,
 }
 
 impl GrantResolver {
@@ -307,7 +309,8 @@ impl GrantResolver {
             cwd,
             scratch: None,
             reads: site!(Silent::GitDiscoveryRead, Ungoverned::region()),
-            rewritable: vec![],
+            above: any(),
+            moved: vec![],
         }
     }
 
@@ -322,31 +325,61 @@ impl GrantResolver {
     ///
     /// # Errors
     /// A working folder whose walk fails.
-    pub fn with_cwd_rewritable(mut self) -> Result<Self, Error> {
-        self.rewritable.push(position(self.cwd.as_path())?);
-        Ok(self)
+    pub fn with_cwd_rewritable(self) -> Result<Self, Error> {
+        let cwd = position(self.cwd.as_path())?;
+        Ok(self.with_rewritable(Some(cwd)))
     }
 
-    /// This resolver, told the places that a grant lets be written: none where
-    /// writing is unrestricted, as no folder is then safer.
-    pub(crate) fn writing(&self, files: &FsLayer) -> Self {
+    /// Programs that this grant does not confine may have written `places`.
+    #[must_use]
+    pub(crate) fn with_rewritable(mut self, places: impl IntoIterator<Item = RealPath>) -> Self {
+        self.moved.extend(places);
+        self
+    }
+
+    /// What programs may rewrite, where a grant lets its own write `files`: that adds nothing
+    /// where writing is unrestricted, as no folder is then safer.
+    pub(crate) fn rewritable(&self, files: &FsLayer) -> Rewritable {
         let written = || files.allows(FsOp::Write);
-        let places: Vec<_> = written().filter_map(FsAllow::real).cloned().collect();
-        let led = |at: &GrantPath<Extent>| replaceable(&at.real.passed, &places).is_some();
-        let mut resolver = self.clone();
+        let named: Vec<_> = written().filter_map(FsAllow::real).cloned().collect();
+        let led = |at: &GrantPath<Extent>| replaceable(&at.real.passed, &named).is_some();
+        let mut by_any = self.moved.clone();
         if !written().any(|at| at.real().is_none() && !at.stated().is_some_and(led)) {
-            resolver.rewritable.extend(places);
+            by_any.extend(named);
         }
-        resolver
+        let own = self.above.clone().meet(files.table(FsOp::Write));
+        let by_own = places(&own).unwrap_or_else(|| by_any.clone());
+        Rewritable { by_any, by_own }
     }
 
-    /// This resolver, told also what `stack` lets be written.
+    /// This resolver, for a grant inside those of `stack`.
     #[must_use]
     pub fn under(&self, stack: &GrantStack) -> Self {
-        let mut resolver = self.clone();
-        let places = stack.written().unwrap_or_default();
-        resolver.rewritable.extend(places);
+        self.within(stack, stack.len())
+    }
+
+    /// [`under`](Self::under) `stack`, where programs have run since its first `ceiling` grants:
+    /// what they could write before a later one took it away, they may have moved.
+    pub(crate) fn within(&self, stack: &GrantStack, ceiling: usize) -> Self {
+        let (mut resolver, mut writes) = (self.clone(), any());
+        for (depth, peers) in (1..).zip(stack.chains().flatten()) {
+            let tables = peers.iter().map(|layer| layer.files.table(FsOp::Write));
+            writes = tables.fold(writes, Meet::meet);
+            if depth >= ceiling {
+                resolver.moved.extend(places(&writes).unwrap_or_default());
+            }
+        }
+        resolver.above = resolver.above.meet(writes);
         resolver
+    }
+
+    /// This resolver over the host's environment alone, whatever is scoped here.
+    #[must_use]
+    pub fn unscoped(&self) -> Self {
+        Self {
+            env: EnvVars::new(),
+            ..self.clone()
+        }
     }
 
     /// Resolve `grants`, each after its prefix in errors, that will hold together. One that writes
@@ -559,7 +592,7 @@ impl Home {
 }
 
 /// A relative base would leave the grant dependent on the cwd at check time.
-fn anchored(base: PathBase, spelling: GrantSpelling) -> Result<GrantSpelling, Error> {
+pub(crate) fn anchored(base: PathBase, spelling: GrantSpelling) -> Result<GrantSpelling, Error> {
     if spelling.is_absolute() {
         return Ok(spelling);
     }

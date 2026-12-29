@@ -64,7 +64,8 @@ impl Shell {
     fn less_kept(&self) -> Result<Extension, Error> {
         // A deny masks from a program only what is there when it starts.
         let _ = self.kept();
-        let folder = self.scratch().map(|_| PathBase::Scratch.path(FOLDER));
+        let folder = (self.session.scratch.as_ref())
+            .map(|scratch| PathBase::Absolute.path(format!("{}/{FOLDER}", scratch.real)));
         Grant {
             deny: Side {
                 read: listed(folder),
@@ -77,14 +78,18 @@ impl Shell {
             error.with_hint(
                 "what this session printed is kept in its scratch, out of reach of any \
                  narrower grant; that folder cannot be denied here, so nothing ran under the \
-                 grant. The scratch must be an absolute path that can be reached",
+                 grant",
             )
         })
     }
 
     /// The folder, made if there is none. A link is neither it nor the scratch.
     fn kept(&self) -> Option<Dir> {
-        let scratch = walk(&self.resolve(self.scratch()?), LeafMode::NoFollow).ok()?;
+        let scratch = walk(
+            &self.anchor(self.session.scratch.as_ref()?.real.as_path()),
+            LeafMode::NoFollow,
+        )
+        .ok()?;
         let scratch = self.writable(scratch)?.into_dir().ok()?;
         let name = EntryName::parse(FOLDER.as_ref()).ok()?;
         // Another agent may be the one that makes it.
@@ -108,13 +113,15 @@ mod tests {
     use crate::shell::grant::SpawnGrant;
     use crate::shell::runtime::Shell;
     use crate::test_helper::core_shell;
+    #[cfg(unix)]
+    use crate::test_helper::{Tree, absolute};
     use std::path::Path;
     use std::sync::Arc;
 
     fn scratched() -> (tempfile::TempDir, Shell) {
         let scratch = tempfile::tempdir().unwrap();
         let mut shell = core_shell();
-        shell.set_scratch(scratch.path().to_str().unwrap());
+        shell.set_scratch(scratch.path().to_str().unwrap()).unwrap();
         (scratch, shell)
     }
 
@@ -185,28 +192,61 @@ mod tests {
     }
 
     /// Were it narrowed all the same, it could read what it is to be kept from.
-    #[test]
-    fn a_session_whose_scratch_cannot_be_denied_is_not_narrowed() {
-        let mut shell = core_shell();
-        shell.set_scratch("not/absolute");
-        let before = shell.dynamic_env.grants.len();
-        let nothing = crate::authority::policy::Layer::default();
-        let error = shell.narrow(nothing).unwrap_err();
-        assert!(
-            format!("{error:?}").contains("nothing ran under"),
-            "{error:?}"
-        );
-        assert_eq!(shell.dynamic_env.grants.len(), before);
-    }
-
     #[cfg(unix)]
     #[test]
-    fn a_link_in_place_of_the_scratch_leads_nowhere() {
-        let (scratch, mut shell) = scratched();
-        let [elsewhere, link] = ["elsewhere", "link"].map(|name| scratch.path().join(name));
-        std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-        shell.set_scratch(link.to_str().unwrap());
+    fn a_link_in_place_of_the_scratch_leads_nowhere_and_narrows_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["work/scratch/", "elsewhere/"]);
+        let mut shell = core_shell();
+        assert!(shell.set_scratch("not/absolute").is_err());
+        let scratch = tree.path("work/scratch");
+        shell.set_scratch(scratch.to_str().unwrap()).unwrap();
+        std::fs::remove_dir(&scratch).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", &scratch).unwrap();
+        let elsewhere = tree.path("elsewhere");
         assert_eq!((shell.keep(b"text"), entries(&elsewhere)), (None, 0));
+        let writing = Grant {
+            allow: Side {
+                write: listed([absolute(tree.path("work"))]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        shell.with_layer(crate::test_helper::layer(writing), |shell| {
+            let before = shell.dynamic_env.grants.len();
+            let nothing = crate::authority::policy::Layer::default();
+            let error = shell.narrow(nothing).unwrap_err();
+            assert!(
+                format!("{error:?}").contains("nothing ran under"),
+                "{error:?}"
+            );
+            assert_eq!(shell.dynamic_env.grants.len(), before);
+        });
+    }
+
+    /// A program confined to the folder of a link on the way to the scratch may move that link.
+    #[cfg(unix)]
+    #[test]
+    fn what_was_kept_stays_denied_when_a_link_on_the_way_moves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["real/scratch/", "decoy/scratch/", "work/"]);
+        let link = tree.path("work/link");
+        std::os::unix::fs::symlink("../real", &link).unwrap();
+        let mut shell = core_shell();
+        let spelled = link.join("scratch");
+        shell.set_scratch(spelled.to_str().unwrap()).unwrap();
+        let file = shell.keep(b"text").expect("the scratch is writable");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("../decoy", &link).unwrap();
+        let grant = Grant {
+            allow: Side {
+                read: listed([absolute(tree.root())]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        let layer = shell.resolve_grant(&grant, "test").unwrap();
+        shell.narrow(layer).unwrap();
+        assert!(shell.locate::<Reading>(&shell.resolve(&file)).is_err());
     }
 }

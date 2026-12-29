@@ -56,7 +56,7 @@ mod tests {
     #[cfg(unix)]
     use crate::authority::policy::{Baseline, EditorVerb, ExecDenial, Program, Withheld};
     use crate::authority::policy::{
-        ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Rule, Veto,
+        ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Rewritable, Rule, Veto,
     };
     use crate::environ::EnvVars;
     use crate::fact::Reason;
@@ -314,14 +314,17 @@ mod tests {
         executable(tmp.path(), "zz-found");
         let path = Some(utf8(tmp.path()).unwrap());
         let kind = |name: &str, unix_available| {
-            let deny = name_rules::<Excluded>(name, path, unix_available, &[]).unwrap();
+            let deny =
+                name_rules::<Excluded>(name, path, unix_available, &Rewritable::default()).unwrap();
             let veto = ExecDeny::Name(Veto::of(name));
             let mut denied = deny.iter();
             assert!(
                 denied.any(|rule| matches!(rule, Rule::Deny(d) if **d == veto)),
                 "{name}: {deny:?}"
             );
-            match &name_rules::<Trace>(name, path, unix_available, &[]).unwrap()[..] {
+            match &name_rules::<Trace>(name, path, unix_available, &Rewritable::default()).unwrap()
+                [..]
+            {
                 [] => "nothing",
                 [Rule::Allow(ExecAllow::Tool(tool))] if tool == name => "a tool",
                 [

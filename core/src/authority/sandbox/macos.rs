@@ -342,9 +342,9 @@ fn emit_exec_rules(profile: &mut Profile, exec: &ExecProjection) -> Result<(), P
         Ok(match scope {
             ExecDeny::Dir(dir) => exec_clauses(false, &excluded(&dir.real)?, Filter::Subpath),
             ExecDeny::File(file) => exec_clauses(false, &excluded(&file.real)?, Filter::Literal),
-            ExecDeny::Name(veto) => {
-                vec![Clause::deny("process-exec", Filter::Regex(veto.key())).to_string()]
-            }
+            ExecDeny::Name(veto) => (veto.spellings().into_iter())
+                .map(|name| Clause::deny("process-exec", Filter::Regex(name)).to_string())
+                .collect(),
             ExecDeny::Bundled => vec![],
         })
     });
@@ -984,6 +984,14 @@ mod tests {
             !profile.contains(r#"(deny file-read* (regex "/git$"))"#),
             "a veto must not carve reads:\n{profile}"
         );
+    }
+
+    #[test]
+    fn mac_profile_vetoes_a_name_as_written_and_as_judged() {
+        let policy = restricted(FsProjection::default(), vec![veto("kapı")]);
+        let profile = build_profile(&policy).unwrap();
+        at(&profile, r#"(deny process-exec (regex "/kapı$"))"#);
+        at(&profile, r#"(deny process-exec (regex "/kapi$"))"#);
     }
 
     /// `/tmp` firmlinks to `/private/tmp`, and execve names the canonical

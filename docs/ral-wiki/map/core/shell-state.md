@@ -19,7 +19,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 ## The shell
 
 - `state/mod.rs` — `Shell` checkpoints its lexical `env`, `dynamic_env` and binding ledger. `io` and `scope` are loaned per run; `SessionState` holds the worker registry and binding ledger; `LocalState` holds audit, `worker_parent`, host-stack `machine_depth`, interactivity and stage membership. `Shell::sig` reads Σ from `session.runtime.sig`.
-- `state/construct.rs` — `Runtime` (Σ, builtin table), `SessionImage`, `Terms` (carrying `ceiling_len` into a child), and `Shell::{construct, fresh, child_of}`. `console` gives a session the hook table and any startup terminal lease.
+- `state/construct.rs` — `Runtime` (Σ, builtin table), `SessionImage`, `Terms` (carrying `ceiling_len` and `written_before` into a child), and `Shell::{construct, fresh, child_of}`. `console` gives a session the hook table and any startup terminal lease.
 - `state/inherit.rs` — `Shell::child`, the one literal for thread children, and `spawn_worker` and `spawn_stage`, which take a `ThreadMooring` ([[invariants/a-same-thread-body-runs-in-the-callers-shell|a-same-thread-body-runs-in-the-callers-shell]]); what a marshalled child inherits is [[map/core/transport|transport]].
 - `state/scope.rs` — lexical binding operations and persistent handler edits (`install_handler`, `remove_handler`, guarded by `assert_handler_edits_allowed`).
 - `state/host.rs`, `state/dynamic_env.rs`, `state/cwd.rs` — host methods, environment and `Resolver` methods, and cwd. `state/dynamic_env.rs` implements `Datum` for `DynamicEnv<()>` ([[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).

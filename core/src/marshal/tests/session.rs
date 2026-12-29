@@ -59,7 +59,7 @@ fn full() -> Shell {
     shell.set_exit_hints(crate::shell::runtime::ExitHints::from_text(
         "false 1 hinted\n",
     ));
-    shell.set_scratch(SCRATCH);
+    shell.set_scratch(SCRATCH).unwrap();
     shell.arm_binding_lease(BindingLease {
         idle_calls: 3,
         large_binding_bytes: 1 << 20,
@@ -149,7 +149,8 @@ fn an_image_and_its_unresolved_spawn_grant_reads_back_as_written() {
 
 #[test]
 fn a_child_inherits_terms_but_no_host_local_authority() {
-    let parent = full();
+    let mut parent = full();
+    parent.set_written_before().unwrap();
     assert!(parent.session.hooks.is_some());
     let child = child_under(&parent, &SpawnGrant::Inherit, unexpected_profile);
     let (session, sent) = (&child.session, &parent.session);
@@ -164,6 +165,8 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert_eq!(image(&session.sources), image(&sent.sources));
     assert!(session.exit_hints.lookup("false", 1).is_some());
     assert_eq!(child.scratch(), Some(SCRATCH));
+    assert!(session.written_before.is_some());
+    assert_eq!(session.written_before, sent.written_before);
     assert_eq!(child.dynamic_env.args, ["first", ""]);
     assert!(matches!(
         child.dynamic_env.handlers.as_slice(),

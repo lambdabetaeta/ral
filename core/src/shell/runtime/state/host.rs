@@ -1,14 +1,16 @@
 //! Host operations on a session.
 
-use super::Mooring;
-use super::Shell;
 use super::bindings::BindingLease;
+use super::{Mooring, Scratch, Shell};
+use crate::authority::grant::freeze::{PathBase, anchored, position};
 use crate::builtin::BuiltinEntry;
 use crate::environ::EnvVars;
 use crate::environ::Reserved;
+use crate::error::Error;
 use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
+use crate::path::GrantSpelling;
 use crate::process::{ScopeNode, SessionScope, TargetGroup};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
@@ -50,13 +52,29 @@ impl Shell {
     /// The spelling of the directory the session's front end made for it,
     /// which a `scratch` place anchors to; `None` where it made none.
     pub fn scratch(&self) -> Option<&str> {
-        self.session.scratch.as_deref()
+        self.session.scratch.as_ref().map(|s| s.spelled.as_str())
     }
 
     /// Set the grant's `scratch` base from the host's directory record at boot.
-    /// Children inherit this spelling independently of environment overlays.
-    pub fn set_scratch(&mut self, scratch: impl Into<String>) {
-        self.session.scratch = Some(scratch.into());
+    /// Children inherit it independently of environment overlays.
+    ///
+    /// # Errors
+    /// A path that is not absolute, or whose walk fails.
+    pub fn set_scratch(&mut self, scratch: impl Into<String>) -> Result<(), Error> {
+        let spelled = scratch.into();
+        let real = position(anchored(PathBase::Scratch, GrantSpelling::new(&spelled))?.as_str())?;
+        self.session.scratch = Some(Scratch { spelled, real });
+        Ok(())
+    }
+
+    /// An earlier run may have written the folder that this session starts in, wherever the
+    /// shell moves to since.
+    ///
+    /// # Errors
+    /// A working folder whose walk fails.
+    pub fn set_written_before(&mut self) -> Result<(), Error> {
+        self.session.written_before = Some(position(self.cwd())?);
+        Ok(())
     }
 
     /// Terminal state probed once at startup (isatty / ANSI / mode bits).

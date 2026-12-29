@@ -42,7 +42,7 @@ pub fn for_invocation(
     sandbox: &Sandbox,
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
-    let resolver = resolver(&sandbox.cwd, Some(scratch))?;
+    let resolver = resolver(&sandbox.cwd, scratch)?;
     compose(
         &resolver,
         sandbox,
@@ -53,9 +53,9 @@ pub fn for_invocation(
 
 /// What a session's grants resolve against. An agent of an earlier launch may have written `cwd`,
 /// where this one only reads it.
-fn resolver(cwd: &CwdPath, scratch: Option<&str>) -> Result<GrantResolver, Error> {
+fn resolver(cwd: &CwdPath, scratch: &str) -> Result<GrantResolver, Error> {
     GrantResolver::at(EnvVars::new(), cwd.clone())
-        .with_scratch(scratch)
+        .with_scratch(Some(scratch))
         .with_cwd_rewritable()
 }
 
@@ -136,7 +136,7 @@ pub(crate) fn house(
     if restrict_files.is_empty() {
         return Ok(stack);
     }
-    let resolver = resolver(cwd, Some(scratch))?;
+    let resolver = resolver(cwd, scratch)?;
     let files = CapabilityFile::all(restrict_files, "--restrict", cwd)?;
     push_restricts(&mut stack, &files, &resolver)?;
     Ok(secure_host_stack(stack, &hidden(&files), &resolver)?)
@@ -234,7 +234,7 @@ pub fn for_workspace(
             InvalidCause::Path((&e).into()),
         ))))
     })?;
-    let resolver = resolver(&cwd, Some(scratch.spelling()))?;
+    let resolver = resolver(&cwd, scratch.spelling())?;
 
     let widening = if matches!(profile, Profile::Dangerous) {
         None
@@ -300,14 +300,13 @@ pub fn for_workspace(
     Ok((stack, cwd))
 }
 
-/// Resolve a built-in profile against the child's working and scratch directories.
-/// The overlay is empty, so that no scoped `HOME`, `XDG_*` or tool variable moves a
-/// name's meaning.
+/// Resolve a built-in profile where the child stands, but for the overlay, so that no scoped
+/// `HOME`, `XDG_*` or tool variable moves a name's meaning.
 ///
 /// # Errors
 /// The profile is unknown or its grant cannot be resolved.
 pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Layer, Error> {
-    let resolver = resolver(at.cwd(), at.scratch())?;
+    let resolver = at.unscoped().with_cwd_rewritable()?;
     resolve(parse_profile(profile_name)?, None, &resolver)
 }
 

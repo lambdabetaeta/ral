@@ -262,6 +262,13 @@ impl Veto {
     pub(crate) fn refuses(&self, name: &str) -> bool {
         self.key() == command_name_key(name)
     }
+
+    /// The name as written and as judged: Seatbelt folds case, but keeps apart
+    /// some names that the key joins, `kapı` and `kapi` among them.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn spellings(&self) -> std::collections::BTreeSet<&str> {
+        [self.written.as_str(), self.key()].into()
+    }
 }
 
 impl ExecDeny {
@@ -607,7 +614,7 @@ pub(super) mod tests {
     use super::*;
     use crate::authority::grant::name_rules;
     use crate::authority::grant::value::{Grant, Side, listed};
-    use crate::authority::policy::Evidence;
+    use crate::authority::policy::{Evidence, Rewritable};
     use crate::path::utf8;
     use crate::test_helper::{Tree, absolute, decoded, real as walked, trace};
     use std::sync::LazyLock;
@@ -858,8 +865,8 @@ pub(super) mod tests {
 
     /// The rules allowing `name` and those excluding it, searched for in `path`.
     fn named(name: &str, path: &str) -> [ExecRules; 2] {
-        let allows = name_rules::<Trace>(name, Some(path), cfg!(unix), &[]);
-        let denies = name_rules::<Excluded>(name, Some(path), cfg!(unix), &[]);
+        let allows = name_rules::<Trace>(name, Some(path), cfg!(unix), &Rewritable::default());
+        let denies = name_rules::<Excluded>(name, Some(path), cfg!(unix), &Rewritable::default());
         [allows, denies].map(|rules| rules.unwrap().into_iter().collect())
     }
 

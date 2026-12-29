@@ -14,13 +14,15 @@ use crate::error::Error;
 use crate::shell::runtime::Shell;
 
 impl Shell {
-    /// The environment overlay, logical cwd, session scratch and read authority
-    /// used by grant resolution.
+    /// The environment overlay, logical cwd, session scratch and the authority of
+    /// the grants in force, used by grant resolution.
     pub fn grant_resolver(&self) -> GrantResolver {
         let env = self.dynamic_env.env_overrides().clone();
         GrantResolver::at(env, self.dynamic_env.cwd().clone())
             .with_scratch(self.scratch())
             .reading(self.dynamic_env.grants.read_region(self.baseline()))
+            .within(&self.dynamic_env.grants, self.session.ceiling_len)
+            .with_rewritable(self.session.written_before.clone())
     }
 
     /// Resolve a grant against this shell's environment.
@@ -36,13 +38,21 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use crate::authority::grant::freeze::PathBase;
+    #[cfg(unix)]
+    use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
+    #[cfg(unix)]
+    use crate::authority::grant::value::{Grant, Side, listed};
     use crate::path::{CwdPath, fold_dots};
+    #[cfg(unix)]
+    use crate::shell::{grant::SpawnGrant, runtime::Shell};
+    #[cfg(unix)]
+    use crate::test_helper::{Tree, absolute, layer, real};
 
     #[test]
     fn a_shells_grant_resolver_uses_the_scratch_its_front_end_set() {
         let scratch = std::env::temp_dir().join("a-shells-scratch");
         let mut shell = crate::test_helper::core_shell();
-        shell.set_scratch(scratch.to_str().unwrap());
+        shell.set_scratch(scratch.to_str().unwrap()).unwrap();
         let path = shell
             .grant_resolver()
             .resolve_path(&PathBase::Scratch.path("."))
@@ -62,8 +72,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_nested_gitdir_reads_only_what_the_grants_around_it_do() {
-        use crate::authority::grant::value::{Grant, Side, listed};
-        use crate::test_helper::{Tree, absolute, layer, real};
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), ["/work/", "/linked/", "/store/", "/bare/"]);
         let [work, linked, store] = ["/work", "/linked", "/store"].map(|p| tree.path(p));
@@ -109,6 +117,124 @@ mod tests {
                 (found, _) => panic!("{refusal:?}: {found:?}"),
             }
         }
+    }
+
+    /// A shell at `/work`, where the link `notes` leads to `/work/aside`.
+    #[cfg(unix)]
+    fn linked() -> (tempfile::TempDir, Tree, Shell) {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/work/sub/", "/work/aside/", "/other/"]);
+        std::os::unix::fs::symlink("../aside", tree.path("/work/sub/notes")).unwrap();
+        let mut shell = crate::test_helper::core_shell();
+        shell.seed_cwd(CwdPath::new(tree.path("/work/sub")).unwrap());
+        (tmp, tree, shell)
+    }
+
+    /// A grant that reads `read` and writes `write`.
+    #[cfg(unix)]
+    fn files(read: &[WrittenPath], write: &[WrittenPath]) -> Grant {
+        Grant {
+            allow: Side {
+                read: listed(read.to_vec()),
+                write: listed(write.to_vec()),
+                ..Side::default()
+            },
+            ..Grant::default()
+        }
+    }
+
+    /// `grant` is refused in `shell`, written there or as what a child is born under.
+    #[cfg(unix)]
+    fn refused(shell: &mut Shell, grant: &Grant) -> bool {
+        let unscoped = |_: &str, at: &GrantResolver| {
+            let notes = PathBase::Cwd.path("notes");
+            files(&[notes], &[]).resolve("profile", &at.unscoped())
+        };
+        let restrict = SpawnGrant::Restrict(Box::new(grant.clone()));
+        let refused = shell.resolve_grant(grant, "grant").err();
+        if let Some(why) = &refused {
+            let why = why.describe();
+            assert!(why.contains("a confined program could change"), "{why}");
+        }
+        assert_eq!(
+            shell.grants_under(&restrict, unscoped).is_err(),
+            refused.is_some()
+        );
+        let profile = SpawnGrant::Profile("notes".into());
+        assert_eq!(
+            shell.grants_under(&profile, unscoped).is_err(),
+            refused.is_some()
+        );
+        refused.is_some()
+    }
+
+    /// Where nothing above lets the link be written, or everything may be written, it is followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_grant_is_led_by_what_those_above_let_be_written() {
+        let (_tmp, tree, mut shell) = linked();
+        let notes = PathBase::Cwd.path("notes");
+        let at = |place: &str| absolute(real(tree.path(place)).to_string());
+        let inner = files(std::slice::from_ref(&notes), &[]);
+        assert!(!refused(&mut shell, &inner));
+        for (outer, led) in [("/work", true), ("/other", false)] {
+            let outer = layer(files(&[], &[at(outer)]));
+            shell.with_layer(outer, |shell| assert_eq!(refused(shell, &inner), led));
+        }
+        let everywhere = layer(files(&[], &[PathBase::Absolute.path("/")]));
+        shell.with_layer(everywhere, |shell| assert!(!refused(shell, &inner)));
+        shell.with_layer(layer(files(&[], &[at("/work")])), |shell| {
+            // Its own programs write a part of that, which excuses no path to the rest.
+            assert!(refused(
+                shell,
+                &files(std::slice::from_ref(&notes), &[PathBase::Cwd.path(".")])
+            ));
+            let named = files(&[notes.clone(), at("/work/aside")], &[]);
+            assert!(shell.resolve_grant(&named, "grant").is_ok());
+            // A grant between takes nothing back: programs above it have run.
+            shell.with_layer(layer(files(&[at("/")], &[])), |shell| {
+                assert!(refused(shell, &inner));
+            });
+        });
+    }
+
+    /// As exarch says of the folder that it works in, which a move elsewhere neither forgets nor
+    /// changes.
+    #[cfg(unix)]
+    #[test]
+    fn no_link_is_followed_where_an_earlier_run_may_have_written() {
+        let (_tmp, tree, mut shell) = linked();
+        std::os::unix::fs::symlink("aside", tree.path("/work/link")).unwrap();
+        shell.set_written_before().unwrap();
+        let inner = files(&[PathBase::Cwd.path("notes")], &[]);
+        assert!(refused(&mut shell, &inner));
+        let there = files(&[absolute(tree.path("/work/sub/notes"))], &[]);
+        shell.seed_cwd(CwdPath::new(tree.path("/work")).unwrap());
+        assert!(shell.resolve_grant(&there, "grant").is_err());
+        let here = files(&[PathBase::Cwd.path("link")], &[]);
+        assert!(shell.resolve_grant(&here, "grant").is_ok());
+    }
+
+    /// What is printed is denied to a nested grant though the scratch is reached by a link that
+    /// the grant above it lets be written.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_to_the_scratch_refuses_no_grant() {
+        let (_tmp, tree, mut shell) = linked();
+        shell
+            .set_scratch(tree.path("/work/sub/notes/scratch").to_str().unwrap())
+            .unwrap();
+        let above = layer(files(
+            &[],
+            &[absolute(real(tree.path("/work")).to_string())],
+        ));
+        shell.with_layer(above, |shell| {
+            shell.narrow(layer(files(&[], &[]))).unwrap();
+            shell
+                .dynamic_env
+                .grants
+                .remove(shell.dynamic_env.grants.len() - 1);
+        });
     }
 
     #[test]
