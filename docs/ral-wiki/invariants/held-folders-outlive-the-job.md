@@ -4,7 +4,7 @@
 
 ## Why
 
-Windows judges a listed path by name at each access and follows a link that a listed place has become. A process that outlived the handles could rename a folder above a denied file and reach the file by its new name.
+Windows judges a listed path by name at each access. It follows a link only where it takes the list, but a real folder or file that somebody moves to a listed name would be opened under it, so what is given stays held for the whole command too. A process that outlived the handles could rename a folder above a denied file and reach the file by its new name.
 
 ## Where
 

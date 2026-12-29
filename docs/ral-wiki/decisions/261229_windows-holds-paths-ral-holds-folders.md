@@ -12,7 +12,7 @@ anchors: [confine, Policy, hold, Held, PathSandbox, ConfinedJob]
 ## Context
 
 - A sandbox built from permission entries writes them on the person's own files, and they stay there. An access list cannot take back beneath a grant what the grant gives, so a deny inside one has to be cut out of it, and nothing new can then be made in the folders on the way.
-- Windows 11 has a sandbox by path, which writes nothing to any file. It obeys the longest listed path that covers a name, and it judges by name at each access: a folder renamed above a denied file carries the file out of the denial, and a listed place that has become a link is followed.
+- Windows 11 has a sandbox by path, which writes nothing to any file. It obeys the longest listed path that covers a name, and it judges by name at each access: a folder renamed above a denied file carries the file out of the denial, a folder moved to a listed name is opened there, and a listed place that is a link when Windows takes the list is followed.
 
 ## Decision
 
@@ -30,6 +30,7 @@ anchors: [confine, Policy, hold, Held, PathSandbox, ConfinedJob]
 ## Consequences
 
 - A held folder cannot be renamed or deleted by anybody while a command runs.
+- Permission entries that the earlier sandbox wrote stay on files; nothing takes them back.
 - There is no proof at each launch that nothing denied is in reach: a closed component of Windows is trusted, and tests on Windows 11 try to break out of it.
 - What this cannot hold is listed in [[design/sandbox-limits|sandbox-limits]].
 

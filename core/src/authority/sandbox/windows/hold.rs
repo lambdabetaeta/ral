@@ -1,6 +1,6 @@
-//! Windows judges a path by its name at each access, and follows a link that a
-//! listed path has become. So the list holds only while what it names, and the
-//! folders above, stay where they are.
+//! Windows judges a path by its name at each access, and follows a link when it
+//! takes the list. So the list holds only while what it names, and the folders
+//! above, stay where they are.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -114,7 +114,7 @@ pub(super) fn hold(
 }
 
 /// Hold `place`, which the grant opens; `None` where nothing is there. A file is
-/// held as well as a folder, for either may become a link.
+/// held as well as a folder, for another could be moved to its name.
 fn given(place: &RealPath) -> Result<Option<Pin>, PlaceFailure> {
     let Some((folder, at)) = folder_of(place)? else {
         return Ok(None);
