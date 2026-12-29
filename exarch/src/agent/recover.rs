@@ -332,20 +332,19 @@ impl PreparedRun {
             threads.insert(id, (owner.agent().address().clone(), thread));
             assembled.owners.insert(id, owner);
         }
-        // A nursery lists in birth order, so that a name finds the newest: a parent's
-        // births are sequential and IDs only rise.
-        let children: BTreeMap<AgentId, AgentId> = fleet
+        // Each child's parent, and whether events woke it. A nursery lists in birth order,
+        // so that a name finds the newest: a parent's births are sequential and IDs only rise.
+        let children: BTreeMap<AgentId, (AgentId, bool)> = fleet
             .log
             .retained_helpers()
             .expect("a newly installed run is readable")
             .into_iter()
-            .chain(
-                threads
-                    .iter()
-                    .filter_map(|(&id, (address, _))| Some((id, address.who().parent_id()?))),
-            )
+            .filter_map(|(id, lineage)| Some((id, (lineage.parent()?, lineage.woken()))))
+            .chain(threads.iter().filter_map(|(&id, (address, _))| {
+                Some((id, (address.who().parent_id()?, address.who().woken())))
+            }))
             .collect();
-        for (id, parent) in children {
+        for (id, (parent, woken)) in children {
             let parent = assembled
                 .owners
                 .get_mut(&parent)
@@ -355,7 +354,7 @@ impl PreparedRun {
                 parent.body.nursery.adopt(address, thread);
             } else {
                 let name = Arc::clone(&names[&id]);
-                let who = (fleet.launch).helper(parent.address().who(), id, name, false);
+                let who = (fleet.launch).helper(parent.address().who(), id, name, woken);
                 let address = AgentAddress::new(who, Arc::clone(&fleet.log));
                 parent.body.nursery.retain(address);
             }

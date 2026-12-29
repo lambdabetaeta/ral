@@ -4,7 +4,7 @@
 
 use crate::card::{encode_skill, text_for_number};
 use crate::enquiry::{Look, Request};
-use crate::failure::{CardFailure, DecodeRefusal, SkillFailure};
+use crate::failure::{CardFailure, DecodeRefusal, ExarchFailure, SkillFailure};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
 use grep::regex::RegexMatcherBuilder;
@@ -16,6 +16,7 @@ use ral_core::fact::{
     CodecFailure, Denial, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Projection,
     Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
+use ral_core::io::{TEXT_LIMIT, read_whole};
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LeafMode, LexicalPath, Reading};
 use ral_core::shell::builtins::builtin_surface;
@@ -385,6 +386,8 @@ fn search_tree(
         .build();
 
     let mut results = Vec::new();
+    // What the hits come to, against the most that ral holds of a text.
+    let mut held = 0;
     while let Some(entry) = next_read(&mut walk, shell)? {
         if !entry.is_file() {
             continue;
@@ -397,16 +400,22 @@ fn search_tree(
         };
         let mut scanned = Scanned::new(file, shell);
         let mut lines = Vec::new();
+        let named = size_of::<SearchHit>() + entry.shown.as_path().as_os_str().len();
         let searched = searcher.search_reader(
             &matcher,
             &mut scanned,
             Lossy(|line, text| {
+                held += named + text.len();
                 lines.push((line, text.to_string()));
-                Ok(true)
+                Ok(held <= TEXT_LIMIT)
             }),
         );
         let eol = scanned.eol.eol();
         shell.poll()?;
+        if held > TEXT_LIMIT {
+            let over = Error::new(Reason::host(&ExarchFailure::TooManyMatches));
+            return Err(over.with_context(name).into());
+        }
         if let Err(e) = searched {
             let shown = ral_core::path::shown(entry.shown.as_path());
             let _ = shell.write_stderr(format!("{name}: {shown}: skipped: {e}\n").as_bytes());
@@ -470,7 +479,7 @@ fn grep(hidden: bool, args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
     Ok(Value::list(results))
 }
 
-/// At most `most` bytes of `path`, gating on the live grant as a `< path`
+/// At most `most` bytes of `path`, and no more than [`read_whole`] takes, gating on the live grant as a `< path`
 /// redirect would but staying in Rust, below the redirect frame — so each caller
 /// owns its own surface.  `tool` names the calling builtin in the error.
 fn read_file(shell: &mut Shell, path: &str, tool: &str, most: u64) -> Settled<Vec<u8>> {
@@ -492,9 +501,7 @@ fn read_file(shell: &mut Shell, path: &str, tool: &str, most: u64) -> Settled<Ve
         };
         failed(IoOperation::Open, &error).with_hints(hint)
     })?;
-    let mut bytes = Vec::new();
-    (file.take(most).read_to_end(&mut bytes)).map_err(|error| failed(IoOperation::Read, &error))?;
-    Ok(bytes)
+    Ok(read_whole(file.take(most)).map_err(|error| failed(IoOperation::Read, &error))?)
 }
 
 /// `exarch-look PATH`. One byte past the limit is enough for the host to refuse the

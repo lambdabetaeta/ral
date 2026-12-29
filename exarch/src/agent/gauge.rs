@@ -6,7 +6,6 @@
 pub(crate) mod judge;
 pub(crate) mod ration;
 
-use crate::agent::engine::Engine;
 use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
 use crate::latch::Latch;
@@ -221,18 +220,6 @@ impl Body {
     }
 }
 
-/// The engine's scratch and its size, both read where the scratch is.
-pub(super) fn scratch_bytes(
-    engine: &Engine,
-    within: Option<&Scope>,
-) -> Result<Option<(String, u64)>, WaitError> {
-    let Some(scratch) = engine.read(within, |t| t.env_var(crate::app::SCRATCH_VAR))? else {
-        return Ok(None);
-    };
-    let bytes = engine.read(within, |t| t.path_bytes(&scratch))?;
-    Ok(Some((scratch, bytes)))
-}
-
 impl Agent {
     /// Record a completion's usage; its input count, where reported, gives the
     /// rate for the `sent` bytes it was of.
@@ -289,9 +276,10 @@ impl Agent {
             return Ok(None);
         }
         let mut total = ral_core::path::tree::bytes(self.run_dir().path());
-        if let Some(engine) = self.live_engine()
-            && let Some((_, bytes)) = scratch_bytes(engine, Some(exchange))?
-        {
+        if let Some(engine) = self.live_engine() {
+            // The launch's, not the environment's, which may since name another folder.
+            let scratch = &self.fleet.launch.scratch;
+            let bytes = engine.read(Some(exchange), |t| t.path_bytes(scratch))?;
             // The engine's figure is its own.
             total = total.saturating_add(bytes);
         }

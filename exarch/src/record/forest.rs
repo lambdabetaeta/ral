@@ -62,15 +62,15 @@ impl Forest {
         self.nodes.extend(delta);
     }
 
-    /// Closed helpers of an open parent's current epoch, each with that parent.
-    pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = (AgentId, AgentId)> {
+    /// Closed helpers of an open parent's current epoch, each with its lineage.
+    pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = (AgentId, Lineage)> {
         self.iter().filter_map(|(id, node)| {
             let End::Closed(line) = node.end else {
                 return None;
             };
             let above = node.lineage.parent()?;
             let parent = self.get(above)?;
-            (parent.is_open() && line > parent.epoch).then_some((id, above))
+            (parent.is_open() && line > parent.epoch).then_some((id, node.lineage))
         })
     }
 

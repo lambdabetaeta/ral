@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 #[derive(Default)]
 pub(crate) struct Nursery(Vec<(AgentAddress, Option<ChildThread>)>);
 impl Nursery {
-    pub(crate) fn children(&self) -> impl Iterator<Item = &AgentAddress> {
+    pub(crate) fn children(&self) -> impl DoubleEndedIterator<Item = &AgentAddress> {
         self.0.iter().map(|(address, _)| address)
     }
 

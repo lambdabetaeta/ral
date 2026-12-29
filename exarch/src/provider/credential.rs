@@ -282,7 +282,7 @@ impl Account {
 pub struct CredentialStore {
     accounts: Vec<Account>,
     /// The environment's keys, which can be read only once.
-    environment: BTreeMap<AccountId, Arc<Credential>>,
+    environment: BTreeMap<AccountId, Secret>,
     /// How many readings were begun. Only the latest is taken on.
     readings: u64,
 }
@@ -310,11 +310,8 @@ impl CredentialStore {
             {
                 scrub.insert(var.clone());
                 if let Some(key) = Secret::key(&raw) {
-                    let key = Credential::of(Kind::Key(key));
-                    store
-                        .environment
-                        .insert(account.id.clone(), Arc::clone(&key));
-                    account.access.layers().environment = Some(key);
+                    store.environment.insert(account.id.clone(), key.clone());
+                    account.access.layers().environment = Some(Credential::of(Kind::Key(key)));
                 }
             }
         }
@@ -432,7 +429,10 @@ impl CredentialStore {
                 if reading < layers.since {
                     continue;
                 }
-                layers.environment = self.environment.get(&account.id).cloned();
+                if let Some(key) = self.environment.get(&account.id) {
+                    let key = || Credential::of(Kind::Key(key.clone()));
+                    (layers.environment).get_or_insert_with(key);
+                }
                 if account.service.key_optional {
                     (layers.unkeyed).get_or_insert_with(|| Credential::of(Kind::Keyless));
                 }
@@ -620,8 +620,7 @@ mod tests {
             for declared in [&[][..], std::slice::from_ref(&service)] {
                 let mut store = CredentialStore::default();
                 if let Some(key) = environment {
-                    let key = Credential::of(Kind::Key(key.into()));
-                    (store.environment).insert(AccountId::of_service(&service.name), key);
+                    (store.environment).insert(AccountId::of_service(&service.name), key.into());
                 }
                 store.read(std::slice::from_ref(&service), Vec::new());
                 let held = known(&store, "local").clone();
@@ -642,14 +641,31 @@ mod tests {
         moved.endpoint.push_str("v2/");
         let mut store = CredentialStore::of(std::slice::from_ref(&service));
         let held = known(&store, "local").clone();
-        let key = Credential::of(Kind::Key("from-env".into()));
-        store.environment.insert(held.id.clone(), key);
+        (store.environment).insert(held.id.clone(), "from-env".into());
         for declared in [&[service][..], &[], &[moved]] {
             store.read(declared, Vec::new());
             let now = store.known().find(|a| a.id == held.id).and_then(sent);
             assert_eq!(now.as_deref(), declared.first().map(|_| "from-env"));
         }
         assert_eq!(sent(&held), None);
+    }
+
+    /// What the old address listed and held says nothing of the new one.
+    #[test]
+    fn a_service_declared_at_another_address_gets_a_fresh_credential() {
+        let service = Account::declared("local").service;
+        let mut moved = service.clone();
+        moved.endpoint.push_str("v2/");
+        let mut store = CredentialStore::default();
+        (store.environment).insert(AccountId::of_service(&service.name), "from-env".into());
+        let mut credential = |service: &Service| {
+            store.read(std::slice::from_ref(service), Vec::new());
+            let account = store.known().find(|a| a.service == *service);
+            account.and_then(Account::credential).unwrap()
+        };
+        let first = credential(&service);
+        assert!(Arc::ptr_eq(&first, &credential(&service)));
+        assert!(!Arc::ptr_eq(&first, &credential(&moved)));
     }
 
     /// The `authorization` of the request `peer` heard next.

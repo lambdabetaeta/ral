@@ -13,16 +13,23 @@ pub fn read_bounded(reader: impl Read, limit: usize) -> io::Result<Option<Vec<u8
 }
 
 /// The most that ral reads of a source, a profile or another file of text whole.
-pub(crate) const TEXT_LIMIT: usize = 64 << 20;
+pub const TEXT_LIMIT: usize = 64 << 20;
 
-/// Read UTF-8 text of up to [`TEXT_LIMIT`] bytes: a file with holes may be of
+/// Read a whole file of up to [`TEXT_LIMIT`] bytes: a file with holes may be of
 /// any size.
 ///
 /// # Errors
-/// `FileTooLarge` past the limit; `InvalidData` for other bytes; the read's.
+/// `FileTooLarge` past the limit; the read's.
+pub fn read_whole(reader: impl Read) -> io::Result<Vec<u8>> {
+    read_bounded(reader, TEXT_LIMIT)?.ok_or_else(too_large)
+}
+
+/// [`read_whole`] as UTF-8 text.
+///
+/// # Errors
+/// As [`read_whole`]; `InvalidData` for other bytes.
 pub(crate) fn read_text(reader: impl Read) -> io::Result<String> {
-    let bytes = read_bounded(reader, TEXT_LIMIT)?.ok_or_else(too_large)?;
-    io::read_to_string(&*bytes)
+    io::read_to_string(&*read_whole(reader)?)
 }
 
 pub(crate) fn too_large() -> io::Error {

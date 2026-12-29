@@ -10,7 +10,6 @@
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::gauge::judge::Reading;
-use crate::agent::gauge::scratch_bytes;
 use crate::agent::{Body, EngineState};
 use crate::bus::AgentAddress;
 use crate::bus::IdleLimit;
@@ -185,15 +184,14 @@ fn resource_rows(
         Policy::Warn,
         Some(ral_core::path::shown(run_dir)),
     ));
-    if let Some((scratch, bytes)) = scratch_bytes(engine, within)? {
-        rows.push(ProbeRow::new(
-            "disk.scratch",
-            bytes,
-            None,
-            Policy::Warn,
-            Some(ral_core::path::shown(scratch)),
-        ));
-    }
+    let scratch = &*fleet.launch.scratch;
+    rows.push(ProbeRow::new(
+        "disk.scratch",
+        engine.read(within, |t| t.path_bytes(scratch))?,
+        None,
+        Policy::Warn,
+        Some(ral_core::path::shown(scratch)),
+    ));
 
     if let IdleLimit::After(idle) = fleet.launch.policy.agent_idle {
         let nearest = fleet

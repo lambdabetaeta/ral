@@ -531,8 +531,10 @@ impl Shell {
         // In this process no other edit comes between the look and the rename.
         let _turn = EDITS.lock_ignore_poison();
         let target = write.as_ref().map(|write| write.handle.trace());
-        let written =
-            (written.map_err(Break::from)).and_then(|()| self.still_holds(path, seen, target));
+        let written = (written.map_err(Break::from))
+            .and_then(|()| self.still_holds(path, seen, target))
+            // A stop in force publishes nothing, as at a redirect's commit.
+            .and_then(|()| self.poll());
         let fate = if written.is_ok() {
             Fate::Commit
         } else {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::TestLaunch;
-use crate::agent::testkit::{ral_call, rows, until_lines};
+use crate::agent::testkit::{helper_of, ral_call, rows, until_lines};
 use crate::bus::View;
 use crate::provider::fixture::Peer;
 use crate::provider::scripted::{Reply, Script};
@@ -171,6 +171,30 @@ fn an_agent_that_works_is_left_to_it_and_one_at_rest_gives_way() {
     assert!(!asked(&first).contains("no answer"));
     let second = agent.wakes(&heard(booking, 1, "c2")).unwrap();
     assert!(!first.is_live());
+    assert!(asked(&second).contains("no answer"));
+}
+
+#[test]
+fn a_namesake_does_not_speak_for_the_one_woken() {
+    let silent = || Script::new().then(Reply::text("no reply"));
+    let mut agent = listener([silent(), silent()]);
+    let booking = book(&agent, "https://mcp.example.com/mcp");
+    let first = agent.wakes(&heard(booking, 0, "c1")).unwrap();
+    rested(&first);
+    assert!(agent.mailbox.expire(&first).unwrap());
+    join(&mut agent.body, first.id());
+    let namesake = helper_of(&agent.fleet, &agent.mailbox, "watch");
+    agent.body.nursery.retain((*namesake).clone());
+    // Ended, so that the name is free again.
+    let ended = |_| {
+        Forensic::SystemNote {
+            text: "ended".into(),
+        }
+        .into()
+    };
+    assert!(agent.mailbox.dismiss(&namesake, ended).unwrap());
+    drop(namesake);
+    let second = agent.wakes(&heard(booking, 1, "c2")).unwrap();
     assert!(asked(&second).contains("no answer"));
 }
 

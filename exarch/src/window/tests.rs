@@ -289,6 +289,11 @@ fn a_window_types_stops_recalls_and_quits() {
         let _ = until(&mut window, |window, _| {
             window.log().queued(side) == ["/close", "too late"]
         });
+        let memory = Memory::Amnemon;
+        window.read(side, ContextRead::Open { memory, name: None });
+        let _ = until(&mut window, |window, _| {
+            window.log().queued(side).len() == 3
+        });
         let_close.send(()).unwrap();
         let events = until(&mut window, |window, event| {
             let back = matches!(event, WindowEvent::Back { .. });
@@ -298,6 +303,10 @@ fn a_window_types_stops_recalls_and_quits() {
             back
         });
         assert_eq!(backs(&events), [(side, vec!["too late".to_owned()], true)]);
+        let _ = until(
+            &mut window,
+            |_, event| matches!(event, WindowEvent::Declined { why, .. } if why.contains("/new")),
+        );
 
         let line = window.log().written().commit;
         let mut told = Vec::new();

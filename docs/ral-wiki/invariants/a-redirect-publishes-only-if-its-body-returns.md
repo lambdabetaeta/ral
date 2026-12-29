@@ -4,6 +4,7 @@
 
 - `with_redirects` ends an installed redirect in exactly one of three ways: it commits on `Ok`, aborts on a break (failure, stop or exit), and abandons on a panic, dropping the writes unobserved.
 - `commit` itself polls the current scope before it publishes, and on a stop aborts and raises it: a program that a stop's signal cut short may still exit with 0, and its body then returns. Every shape of redirect ends in this one function. Under a cleanup the current scope is the shield, so the cleanup's own writes land.
+- A host's edit of a file (`Shell::atomic_rewrite`) is the same staged write, and polls likewise before it publishes.
 - `open_write_target` stages a `WriteMode::Write` onto a file or an absent name in a sibling of its target; `PendingWrite::settle` publishes it by rename on `Fate::Commit` and drops it on `Fate::Abort`. A staged write that is dropped unlinks its sibling.
 - **The exception:** `>>` and `>~`, and a `>` onto anything that is not a regular file (a terminal, a FIFO) or onto the discard device, stream: their bytes land as written and cannot abort.
 

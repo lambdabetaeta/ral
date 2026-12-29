@@ -74,6 +74,8 @@ pub(crate) enum ExarchFailure {
     Skill(SkillFailure),
     Picture(PictureFailure),
     Mcp(McpFailure),
+    /// A search's hits passed what ral holds of a text.
+    TooManyMatches,
 }
 
 /// Why an act was refused, as its row says it: the failure's own words, without
@@ -106,6 +108,7 @@ impl HostCause for ExarchFailure {
             Self::Skill(value) => format!("skill: {}", value.describe()),
             Self::Picture(value) => format!("exarch-look: {}", value.describe()),
             Self::Mcp(value) => format!("mcp: {value}"),
+            Self::TooManyMatches => "search: the matches come to more than 64 MiB".into(),
         }
     }
 
@@ -118,6 +121,7 @@ impl HostCause for ExarchFailure {
             Self::Recording(cause) => cause.advice(),
             Self::Context(cause) => cause.advice(),
             Self::Schedule(cause) => cause.advice(),
+            Self::TooManyMatches => vec!["Narrow the pattern, or search a smaller folder.".into()],
             Self::Policy(_) | Self::Engine(_) | Self::Mcp(_) => Vec::new(),
         }
     }

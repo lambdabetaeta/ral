@@ -22,6 +22,7 @@ pub(crate) enum EditFailure {
     MultipleLiteralMatches {
         path: String,
         matches: Count,
+        /// Of the first few.
         lines: Vec<Count>,
     },
     NoLiteralMatch {
@@ -59,7 +60,7 @@ impl EditFailure {
                 matches,
                 lines,
             } => format!(
-                "FROM matches {matches} times in {path:?}, on {} {}; must match exactly once",
+                "FROM matches {matches} times in {path:?}, first on {} {}; must match exactly once",
                 if lines.len() == 1 { "line" } else { "lines" },
                 lines
                     .iter()

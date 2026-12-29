@@ -516,6 +516,11 @@ pub(crate) struct Replay {
 }
 
 impl Replay {
+    /// As [`Ledger::spoken`].
+    pub(crate) fn spoken(&self) -> u64 {
+        self.ledger.spoken()
+    }
+
     /// The replay of no line, of the run in `run_dir`.
     pub(crate) fn new(run_dir: OwnDir) -> Self {
         Self {
@@ -883,7 +888,7 @@ impl Log {
         self.ledger.waits(agent)
     }
 
-    pub(crate) fn retained_helpers(&self) -> Vec<(AgentId, AgentId)> {
+    pub(crate) fn retained_helpers(&self) -> Vec<(AgentId, super::Lineage)> {
         self.ledger.forest.retained_helpers().collect()
     }
 

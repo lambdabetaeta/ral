@@ -690,8 +690,10 @@ impl Run {
         self.state.lock_ignore_poison().log.usage()
     }
 
-    /// Each retained helper, with its parent.
-    pub(crate) fn retained_helpers(&self) -> Result<Vec<(AgentId, AgentId)>, Unavailable> {
+    /// Each retained helper, with its lineage.
+    pub(crate) fn retained_helpers(
+        &self,
+    ) -> Result<Vec<(AgentId, crate::record::Lineage)>, Unavailable> {
         let guard = self.lock()?;
         self.health()?;
         Ok(guard.log.retained_helpers())

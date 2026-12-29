@@ -16,12 +16,12 @@ The model copies the witness out of a read and never constructs it. An edit is a
 
 ## The surface
 
-All editing tools are path-based: each takes a path and reads the whole on-disk file in Rust through the grant-checked read, and computes witnesses with the same function.
+All editing tools are path-based: each takes a path and reads the whole on-disk file (up to 64 MiB, refused past it) in Rust through the grant-checked read, and computes witnesses with the same function.
 
 - `view-hash PATH START END` shows `[START, END)` as records `[line, hash, text]`, so one read serves the eye and a script.
 - `view-hash-around PATH LINE PEEK` is a ral helper over it.
 - `edit-hash PATH EDITS` applies a batch. A deletion is an empty replacement; a replacement carrying newlines splits the line.
-- `grep-files PATTERN PATH` and `grep-hidden PATTERN PATH` return `[file, line, text]` with no witness: search finds *where*, and `view-hash-around` over a hit turns a location into a handle. `grep-hidden` also walks hidden and gitignored entries except `.git`.
+- `grep-files PATTERN PATH` and `grep-hidden PATTERN PATH` return `[file, line, text]` with no witness: search finds *where*, and `view-hash-around` over a hit turns a location into a handle. `grep-hidden` also walks hidden and gitignored entries except `.git`. Hits that together pass 64 MiB refuse the search rather than cut it short.
 - **A witness is valid only for the bytes it was computed over.** Because every tool reads the whole file through the same read, the hash a view shows is always a valid handle for the `edit-hash` that follows. A function taking a slice or a stream could hash bytes no edit resolves against.
 - **Each tool is one logical surface.** `view-hash` raises one read, `edit-hash` one change; the reads sink below the redirect frame ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]]). An `edit-hash` written as a `< file > file` filter would surface three effects for one edit and lose the path its diff is labelled by.
 - **The diff is cut at the edit.** The editor holds both texts, so it diffs them there and only the hunks cross the surface and the record. A committed `>` never holds both sides and is diffed from bounded snapshots instead.

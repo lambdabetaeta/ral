@@ -347,6 +347,22 @@ fn a_rewrite_lands_only_on_the_text_it_read() {
     );
 }
 
+#[test]
+fn a_rewrite_publishes_nothing_once_stopped() {
+    let (_dir, root) = scratch();
+    let file = root.join("f");
+    std::fs::write(&file, "old").unwrap();
+    let mut shell = core_shell();
+    (shell.cancel_handle()).cancel(crate::process::cancel::RootCause::Cancelled);
+    assert!(shell.atomic_rewrite(text(&file), b"old", b"new").is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        1,
+        "no sibling is left"
+    );
+}
+
 /// Only the file that the write was staged for is looked at.
 #[cfg(unix)]
 #[test]

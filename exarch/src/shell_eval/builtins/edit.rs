@@ -299,11 +299,10 @@ fn line_of(body: &str, at: usize) -> usize {
 
 /// Why `FROM` named no single occurrence.  A miss is nearly always a mangled
 /// `FROM`, so each arm names the mangling it can prove; several matches name the
-/// lines, which is where the model has to widen.
+/// lines of the first ten, which is where the model has to widen.
 pub(super) fn no_unique_match(body: &str, from: &str, path: &str, starts: &[usize]) -> Error {
     if starts.len() > 1 {
-        let mut lines: Vec<Count> = starts
-            .iter()
+        let mut lines: Vec<Count> = (starts.iter().take(10))
             .map(|&at| Count::from(line_of(body, at)))
             .collect();
         lines.dedup();

@@ -337,6 +337,46 @@ fn literal_misses_keep_proven_evidence_and_distinct_match_counts() {
 }
 
 #[test]
+fn a_refusal_of_many_matches_names_only_the_first_lines() {
+    let body = "x\n".repeat(1000);
+    let starts = ral_core::shell::builtins::strings::occurrence_starts(&body, "x");
+    let told = no_unique_match(&body, "x", "file", &starts)
+        .reason
+        .to_string();
+    assert!(
+        told.contains("1000 times")
+            && told.contains("first on lines 1, 2,")
+            && told.contains("9, 10;"),
+        "{told}"
+    );
+}
+
+#[test]
+fn the_text_tools_refuse_a_file_past_what_ral_reads_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("huge");
+    let sparse = std::fs::File::create(&file).unwrap();
+    sparse.set_len(ral_core::io::TEXT_LIMIT as u64 + 1).unwrap();
+    let path = ral_core::path::shown(&file);
+    let args = [Value::string(path), Value::int(1), Value::int(2)];
+    let error = refusal(&mut dressed_shell(), builtin_view_text, &args);
+    assert!(error.plain().contains("64 MiB"), "{}", error.plain());
+}
+
+#[test]
+fn a_search_refuses_more_hits_than_ral_holds() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("many"), "x\n".repeat(1 << 20)).unwrap();
+    let args = [
+        Value::string("x"),
+        Value::string(ral_core::path::shown(root.path())),
+    ];
+    let error = refusal(&mut dressed_shell(), builtin_grep_files, &args);
+    assert_eq!(error.reason, Reason::host(&ExarchFailure::TooManyMatches));
+    assert_ne!(error.reason.advice(), Vec::<String>::new());
+}
+
+#[test]
 fn text_tools_hint_at_a_missing_file_and_at_one_that_is_not_text() {
     let root = tempfile::tempdir().unwrap();
     let missing = ral_core::path::shown(root.path().join("missing.txt"));

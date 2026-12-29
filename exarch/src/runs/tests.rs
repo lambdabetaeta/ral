@@ -325,6 +325,7 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
             let project = app::EXARCH.project(cwd).unwrap();
             let run = project.create_dir("2026-08-13-120000-42").unwrap();
             start_with(&run, &ShellLocation::Here, false, "");
+            said(&run, "words");
             run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
@@ -366,6 +367,20 @@ fn selection_skips_unpublished_runs_but_does_not_read_a_locked_record() {
         locked_scan(&run).is_err(),
         "a torn published head is damage"
     );
+}
+
+#[test]
+fn a_run_whose_first_post_was_torn_has_nothing_to_resume() {
+    let run = OwnDir::for_test("torn-post").unwrap();
+    start(&run);
+    run.append(app::RECORD)
+        .unwrap()
+        .write_all(b"{\"sum\":")
+        .unwrap();
+    assert!(matches!(
+        super::resumable(&run, &ShellLocation::Here),
+        Ok(Err(RunDeclined::Unbegun))
+    ));
 }
 
 fn control(run: &OwnDir, row: LocalControl) {

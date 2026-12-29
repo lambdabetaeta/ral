@@ -363,7 +363,8 @@ fn resumable(run: &OwnDir, launched: &ShellLocation) -> Result<ScanSelection, St
         let replay = &scanned.1.replay;
         if !replay.forest().answers() {
             Err(RunDeclined::NoOpenRoot)
-        } else if recover::unsaid(run) {
+        // A first post that was torn leaves a whole head and nothing said.
+        } else if replay.spoken() == 0 {
             Err(RunDeclined::Unbegun)
         } else {
             Ok(scanned)

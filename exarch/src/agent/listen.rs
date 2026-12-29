@@ -37,8 +37,9 @@ pub(super) fn listen(
             });
             Some((address, schedule.ok()??))
         };
-        // Where the server stands, if the last look brought no events.
-        let mut quiet = None::<Polled>;
+        // Where the server stands, if the last look brought no events, and the `fires` of the booking
+        // then: a waking since has moved the booking's own cursor past it.
+        let mut quiet = None::<(u64, Polled)>;
         let (mut at, mut failed) = (0, 0);
         while let Some(schedule) = booked().map(|(_, schedule)| schedule)
             && let Some(event) = &schedule.event
@@ -50,7 +51,8 @@ pub(super) fn listen(
                 thread::sleep(Duration::from_millis(left.min(MINUTE)));
                 continue;
             }
-            let cursor = (quiet.as_ref()).map_or(&event.cursor, |quiet| &quiet.cursor);
+            quiet = quiet.filter(|(fires, _)| *fires == schedule.fires);
+            let cursor = (quiet.as_ref()).map_or(&event.cursor, |(_, quiet)| &quiet.cursor);
             // The vault may wait for a person, so it is read before the time runs.
             let token = if allowed {
                 token(&event.server).map_err(McpFailure::Unrun)
@@ -72,10 +74,10 @@ pub(super) fn listen(
             }
             let (wait, found) = match looked {
                 Ok(mut polled) => {
-                    polled.truncated |= quiet.take().is_some_and(|quiet| quiet.truncated);
+                    polled.truncated |= quiet.take().is_some_and(|(_, quiet)| quiet.truncated);
                     let wait = polled.next_poll_ms;
                     if polled.events.is_empty() {
-                        quiet = Some(polled);
+                        quiet = Some((schedule.fires, polled));
                         (wait, None)
                     } else {
                         (wait, Some(Ok(polled)))
@@ -155,8 +157,11 @@ impl Agent {
                 return Ok(());
             }
         };
-        let last = self.body.nursery.named(label).cloned();
-        if let Some(last) = last.as_ref().filter(|last| last.who().woken()) {
+        // The newest that events woke: a namesake spawned since is not it.
+        let last = (self.body.nursery.children())
+            .rfind(|child| child.name() == label && child.who().woken())
+            .cloned();
+        if let Some(last) = &last {
             if !self.mailbox.expire(last)? {
                 return Ok(());
             }

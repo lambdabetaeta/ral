@@ -1,6 +1,6 @@
 //! The disk ceiling's walk and latch.
 
-use super::super::{DISK_WALK_INTERVAL, Gauges, scratch_bytes};
+use super::super::{DISK_WALK_INTERVAL, Gauges};
 use crate::agent::{Agent, TestLaunch};
 use std::time::Instant;
 
@@ -55,11 +55,9 @@ fn the_disk_walk_is_throttled_to_its_interval() {
 fn scratch_bytes_count_toward_the_disk_total() {
     let mut session = under_ceiling();
     let log_bytes = ral_core::path::tree::bytes(session.run_dir().path());
-    let (scratch, _) = scratch_bytes(session.engine(), None)
-        .expect("an identity engine never disconnects")
-        .expect("a test trunk names its scratch");
+    let scratch = std::sync::Arc::clone(&session.fleet.launch.scratch);
     std::fs::write(
-        std::path::Path::new(&scratch).join("big.bin"),
+        std::path::Path::new(&*scratch).join("big.bin"),
         vec![0u8; 2 * MIB],
     )
     .unwrap();

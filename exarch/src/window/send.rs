@@ -5,7 +5,8 @@ use super::WindowEvent;
 use super::messages::{NumberedAction, Rejoin, SentAction, ToRun, send};
 use crate::agent_directory::ContextRewrite;
 use crate::record::{
-    AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
+    AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, Verb, grouped,
+    joined,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -21,7 +22,8 @@ pub(super) struct ActionSender {
     unsettled: BTreeMap<u64, Unsettled>,
     /// The posts this window sent.
     posted: BTreeSet<(AgentId, PostId)>,
-    held: Vec<ReturnedPrompts>,
+    /// What to say of a line, once it is certified.
+    held: Vec<(u64, WindowEvent)>,
 }
 
 /// An action that was sent, until it is refused or the line that bears it is certified.
@@ -32,12 +34,12 @@ struct Unsettled {
     line: Option<u64>,
 }
 
-/// Words to give back once their `line` is certified; `lost` if nobody asked for them.
-struct ReturnedPrompts {
-    line: u64,
-    agent: AgentId,
-    texts: Vec<String>,
-    lost: bool,
+/// The words that `event` gives back.
+fn words(event: &WindowEvent) -> &[String] {
+    match event {
+        WindowEvent::Back { texts, .. } => texts,
+        _ => &[],
+    }
 }
 
 /// `action` was not taken: words go back.
@@ -150,7 +152,7 @@ impl ActionSender {
 
     pub(super) fn unsettled(&self) -> Vec<String> {
         let sent = self.unsettled.values().map(|sent| sent.action.to_string());
-        let back = self.held.iter().flat_map(|held| held.texts.clone());
+        let back = (self.held.iter()).flat_map(|(_, event)| words(event).to_vec());
         sent.chain(back).collect()
     }
 
@@ -238,8 +240,8 @@ impl ActionSender {
         }
         let lost = asked.is_none();
         let back = |id| (closed || withdrawn.contains(&id)) && (!lost || self.posted(agent, id));
-        let pending = (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
-        let texts: Vec<_> = grouped(pending)
+        let pending = || (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
+        let texts: Vec<_> = grouped(pending())
             .filter(|run| matches!(run.first.1.sender, Sender::Human))
             .filter_map(|run| {
                 let back = run.iter().filter(|&&(id, _)| back(id));
@@ -247,13 +249,26 @@ impl ActionSender {
             })
             .map(|run| joined(run.into_iter()))
             .collect();
-        if !texts.is_empty() {
-            self.held.push(ReturnedPrompts {
-                line,
+        // Nothing else says that a queued `/new` or `/branch` went with a close.
+        let unrun = pending().filter_map(|(id, post)| {
+            let verb = match post.sender {
+                Sender::Command(Verb::New { .. }) => "/new",
+                Sender::Command(Verb::Branch { .. }) => "/branch",
+                _ => return None,
+            };
+            back(id).then(|| WindowEvent::Declined {
                 agent,
-                texts,
-                lost,
-            });
+                why: format!(
+                    "the agent closed before the queued {verb} ran; ask another agent for it"
+                ),
+                back: None,
+            })
+        });
+        // Words first: they are unsettled until their event is taken.
+        let words = (!texts.is_empty()).then_some(WindowEvent::Back { agent, texts, lost });
+        let told: Vec<_> = words.into_iter().chain(unrun).collect();
+        if !told.is_empty() {
+            (self.held).extend(told.into_iter().map(|event| (line, event)));
             let _ = self.send(&ToRun::Sync(line));
         }
     }
@@ -262,16 +277,14 @@ impl ActionSender {
     pub(super) fn certified(&mut self, line: u64) -> impl Iterator<Item = WindowEvent> {
         (self.unsettled).retain(|_, sent| sent.line.is_none_or(|at| at > line));
         self.held
-            .extract_if(.., move |held| held.line <= line)
-            .map(|held| WindowEvent::Back {
-                agent: held.agent,
-                texts: held.texts,
-                lost: held.lost,
-            })
+            .extract_if(.., move |(at, _)| *at <= line)
+            .map(|(_, event)| event)
     }
 
     /// The words whose line is not certified, which [`Self::certified`] will not give.
     pub(super) fn uncertified(&mut self) -> Vec<String> {
-        (self.held.drain(..)).flat_map(|held| held.texts).collect()
+        (self.held.drain(..))
+            .flat_map(|(_, event)| words(&event).to_vec())
+            .collect()
     }
 }

@@ -12,7 +12,7 @@ use crate::provider::{Admission, Pool};
 use jiff::Timestamp;
 use ral_core::text::plural;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One allowance, in the scope and period the provider reports.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,8 +225,9 @@ pub fn survey(
 ) -> Vec<(String, Result<Vec<Allowance>, String>)> {
     let fetch = |account: &Account| {
         let credential = account.credential().ok_or("no resolved credential")?;
+        let started = Instant::now();
         let reading = read(account, &credential)?;
-        credential.answer(reading.clone());
+        credential.answer(started, reading.clone());
         Ok(reading)
     };
     std::thread::scope(|scope| {

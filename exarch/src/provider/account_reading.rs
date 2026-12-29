@@ -24,6 +24,8 @@ pub(super) struct AccountReading {
     asked: Option<Instant>,
     /// Until when the plan's allowance is spent: every model is held.
     allowance_until: Option<jiff::Timestamp>,
+    /// When the reading, or the refusal, that last set those two began.
+    as_of: Option<Instant>,
     /// Until when each model's rate is spent: that model alone is held.
     rate_until: HashMap<String, jiff::Timestamp>,
     /// The user's latches, one per window: a rung is told once per credential,
@@ -32,6 +34,15 @@ pub(super) struct AccountReading {
 }
 
 impl AccountReading {
+    /// Take on `reading`, unless what is known began after `started`; whether it was taken.
+    fn take(&mut self, started: Instant, reading: Vec<Allowance>) -> bool {
+        let newest = self.as_of <= Some(started);
+        if newest {
+            (self.reading, self.as_of) = (reading, Some(started));
+        }
+        newest
+    }
+
     /// The refusal a request for `model` meets unsent: the later hold on it,
     /// when that lies past what the retry loop waits in place. A nearer one is
     /// let through, for the provider's own refusal to be waited out there.
@@ -74,8 +85,9 @@ impl Credential {
         if due {
             let credential = Arc::clone(self);
             std::thread::spawn(move || {
+                let started = Instant::now();
                 if let Ok(reading) = read(&credential) {
-                    credential.land(reading);
+                    credential.land(started, reading);
                 }
             });
         }
@@ -93,6 +105,7 @@ impl Credential {
             self.account_reading(|said| match limit {
                 Limit::Allowance => {
                     said.allowance_until = said.allowance_until.max(Some(*at));
+                    said.as_of = Some(Instant::now());
                 }
                 Limit::Rate => {
                     let held = said.rate_until.entry(model.to_string()).or_insert(*at);
@@ -124,18 +137,20 @@ impl Credential {
         })
     }
 
-    /// A reading a person asked for. Unless a window of it is full, what was
-    /// spent has been refilled, so the allowance holds nobody.
-    pub(super) fn answer(&self, reading: Vec<Allowance>) {
-        if reading.iter().all(|a| a.percent() != Some(100)) {
-            self.account_reading(|said| said.allowance_until = None);
-        }
-        self.land(reading);
+    /// A reading a person asked for, begun at `started`. Unless a window of it is
+    /// full, what was spent has been refilled, so the allowance holds nobody.
+    pub(super) fn answer(&self, started: Instant, reading: Vec<Allowance>) {
+        let refilled = reading.iter().all(|a| a.percent() != Some(100));
+        self.account_reading(|said| {
+            if said.take(started, reading) && refilled {
+                said.allowance_until = None;
+            }
+        });
     }
 
     /// A reading that landed. It may be older than a hold, so it lifts none.
-    pub(super) fn land(&self, reading: Vec<Allowance>) {
-        self.account_reading(|said| said.reading = reading);
+    pub(super) fn land(&self, started: Instant, reading: Vec<Allowance>) {
+        self.account_reading(|said| said.take(started, reading));
     }
 
     /// `f` on what has been said, locked for exactly that call.
@@ -229,11 +244,26 @@ mod tests {
         ] {
             let credential = credential();
             credential.settle("m", &refused(limit, hour));
-            credential.land(asked.clone());
+            credential.land(Instant::now(), asked.clone());
             assert!(credential.check("s", "m").is_err());
-            credential.answer(asked);
+            credential.answer(Instant::now(), asked);
             assert_eq!(credential.check("s", "m").is_err(), held);
         }
+    }
+
+    #[test]
+    fn an_older_reading_replaces_nothing_newer_and_lifts_no_newer_refusal() {
+        let credential = credential();
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let hour = jiff::Timestamp::now() + Duration::from_hours(1);
+        credential.settle("m", &refused(Limit::Allowance, hour));
+        credential.answer(started, reading(0.5));
+        assert!(credential.check("s", "m").is_err());
+        credential.land(Instant::now(), reading(0.9));
+        credential.land(started, reading(0.5));
+        credential.answer(started, reading(0.5));
+        assert_eq!(credential.reading(), reading(0.9));
     }
 
     #[test]
@@ -241,7 +271,7 @@ mod tests {
         let credential = credential();
         let ladder = [50, 75, 90, 95];
         for (used, climbed) in [(0.2, false), (0.8, true), (0.8, false), (0.95, true)] {
-            credential.land(reading(used));
+            credential.land(Instant::now(), reading(used));
             let expected = if climbed { reading(used) } else { vec![] };
             assert_eq!(credential.climb(&ladder), expected);
         }
@@ -264,7 +294,7 @@ mod tests {
         assert!(matches!(asked.try_recv(), Err(TryRecvError::Empty)));
 
         let other = credential();
-        other.land(reading(0.5));
+        other.land(Instant::now(), reading(0.5));
         other.meter(meter, read);
         asked.recv_timeout(within).expect("a read is due");
         let returned = || (Arc::strong_count(&other) == 1).then_some(());
