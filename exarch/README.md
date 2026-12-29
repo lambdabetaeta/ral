@@ -174,9 +174,9 @@ accounts. See [exarch-places](data/skills/exarch-places/SKILL.md).
 
 ## Prompt editing
 
-The prompt box completes slash commands, keeps a history, and opens in your
-editor. With `exarch --vi` it takes a subset of vi keys. See
-[exarch-window](data/skills/exarch-window/SKILL.md).
+The prompt box completes slash commands, keeps a history, takes a picture from
+the clipboard, and opens in your editor. With `exarch --vi` it takes a subset of
+vi keys. See [exarch-window](data/skills/exarch-window/SKILL.md).
 
 ## Sandbox
 

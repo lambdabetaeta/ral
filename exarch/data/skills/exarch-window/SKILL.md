@@ -1,6 +1,6 @@
 ---
 name: exarch-window
-description: The window's slash commands, keys, pickers and status line. Use when the user asks how to do something there, such as stop or switch agents, scroll, copy, export, rewind, edit a prompt, or answer a question of yours.
+description: The window's slash commands, keys, pickers and status line. Use when the user asks how to do something there, such as stop or switch agents, scroll, copy, export, rewind, edit a prompt, send a picture, or answer a question of yours.
 ---
 
 This is the terminal window. The desktop app has buttons instead.
@@ -12,6 +12,7 @@ This is the terminal window. The desktop app has buttons instead.
 | Stop the agent | Esc or Ctrl-C. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel, popup or search takes the key first, and Ctrl-C with text selected in the prompt box copies it. |
 | Take back messages | `/rewind`, then choose a prompt: it and all after it leave the conversation. Files, the shell and helpers stay as they are. |
 | Start a new line | Shift-Enter or Ctrl-J. Use Ctrl-J if Shift-Enter sends. |
+| Add a picture | Ctrl-V, or Alt-V in Windows Terminal, adds the one on the clipboard to the prompt. Backspace at the very start of the prompt removes the last. More under Pictures below. |
 | Queue a message while the agent works | Type it and press Enter. |
 | Take queued messages back | Up, with the prompt box empty. |
 | See the other agents | With two or more, Tab moves into their list. Up/Down choose, Enter shows that agent, Tab or Esc leaves. Or `/focus NAME`. |
@@ -56,6 +57,16 @@ This is the terminal window. The desktop app has buttons instead.
 - A message that begins with an unknown `/word` is refused. One that begins with a path, such as `/tmp/notes.txt`, is sent.
 - Several windows may be open on one exarchate (one exarch process with its agents). `/model` and `/limits` work in each; `/login` and `/providers` only on the computer where it runs, `/resume` in none that `exarch attach` opened.
 - A command that takes no argument, followed by words, is not a command: `/copy the file` is sent to the agent as a message.
+
+## Pictures
+
+A person can send pictures with a message, or alone. You see them, but get no file.
+
+- Each is made to fit 3000 pixels a side and 1 MiB. At most four may wait for an agent. (For a file that you look at yourself: `explain exarch-look`.)
+- A model that cannot see refuses them: choose another with `/model`, or send the message without them.
+- The terminal window refuses a copied file: open it and copy the picture.
+- In a window over ssh the clipboard is out of reach. Open the window on the person's own computer, with `exarch attach NAME --at PLACE` (`skill exarch-places`).
+- In the desktop app, paste into the message box: a picture, or PNG and JPEG files, each of at most 64 MiB and 40 million pixels. This does not work on Linux yet.
 
 ## Keys in the pickers
 
