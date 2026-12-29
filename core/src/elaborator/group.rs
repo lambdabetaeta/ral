@@ -10,7 +10,7 @@ use std::collections::HashSet;
 pub(super) struct Def<'a, 's> {
     pub span: Option<Span>,
     pub name: Spanned<&'a Name>,
-    pub value: &'a Spanned<Box<Ast<'s>>>,
+    pub value: &'a Spanned<Ast<'s>>,
 }
 
 impl<'a, 's> Def<'a, 's> {
@@ -21,7 +21,7 @@ impl<'a, 's> Def<'a, 's> {
         let Pattern::Name(name) = &pattern.item else {
             return None;
         };
-        matches!(*value.item, Ast::Block(_) | Ast::Lambda { .. }).then(|| Self {
+        matches!(value.item, Ast::Block(_) | Ast::Lambda { .. }).then(|| Self {
             span: stmt.span,
             name: Spanned::with_span(pattern.span, name),
             value,

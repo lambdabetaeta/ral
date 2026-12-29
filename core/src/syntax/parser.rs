@@ -593,7 +593,7 @@ impl<'s, 't> Parser<'s, 't> {
             form
         } else {
             Ast::Redirected {
-                stage: Spanned::boxed(span, form),
+                stage: Box::new(Spanned::new(span, form)),
                 redirects,
             }
         })
@@ -700,8 +700,7 @@ impl<'s, 't> Parser<'s, 't> {
                 if matches!(p.peek(), Token::Expr(_)) {
                     return Err(p.error(crate::syntax::USE_WRITTEN_PATH));
                 }
-                let (span, path) = p.capture_span(Self::parse_atom)?;
-                let path = Spanned::boxed(span, path);
+                let path = Box::new(p.spanned(Self::parse_atom)?);
                 Ok(ScopeAst::Use { path })
             }),
             _ => unreachable!("parse_stage admits only CONTROL_OPERATORS"),
@@ -847,7 +846,7 @@ impl<'s, 't> Parser<'s, 't> {
         self.advance(); // consume `case`
         self.skip_newlines();
         self.require_continuation("the value `case` matches")?;
-        let (scrut_span, scrutinee) = self.capture_span(Self::parse_atom)?;
+        let scrutinee = Box::new(self.spanned(Self::parse_atom)?);
         self.skip_newlines();
         self.require_continuation("the `case` arms")?;
         if self.peek() != &Token::LBracket {
@@ -905,7 +904,7 @@ impl<'s, 't> Parser<'s, 't> {
         })?;
         self.end_unit(open.join(self.prev_byte_span()))?;
         Ok(Ast::Case {
-            scrutinee: Spanned::boxed(scrut_span, scrutinee),
+            scrutinee,
             arms,
             rest,
         })
@@ -945,7 +944,7 @@ impl<'s, 't> Parser<'s, 't> {
 
     /// rest = '_' ':' (lambda | atom), the cursor on the `_`, or on the word
     /// that a glued colon made of it.
-    fn parse_rest_arm(&mut self) -> Result<Spanned<Box<Ast<'s>>>, ParseError> {
+    fn parse_rest_arm(&mut self) -> Result<Box<Spanned<Ast<'s>>>, ParseError> {
         let example = "case $x [`ok: { |v| … }, _: { |other| … }]";
         if self.peek().as_plain_word() != Some("_") {
             return Err(self.glued_colon("`_`", example));
@@ -973,13 +972,13 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     /// An arm's body, after its `:`. `tag` is `None` for the `_:` arm.
-    fn parse_arm_body(&mut self, tag: Option<&str>) -> Result<Spanned<Box<Ast<'s>>>, ParseError> {
-        let (span, body) = if self.peek() == &Token::LBrace {
-            self.capture_span(|p| p.nested(|p| p.parse_case_arm_lambda(tag)))?
+    fn parse_arm_body(&mut self, tag: Option<&str>) -> Result<Box<Spanned<Ast<'s>>>, ParseError> {
+        let body = if self.peek() == &Token::LBrace {
+            self.spanned(|p| p.nested(|p| p.parse_case_arm_lambda(tag)))?
         } else {
-            self.capture_span(Self::parse_atom)?
+            self.spanned(Self::parse_atom)?
         };
-        Ok(Spanned::boxed(span, body))
+        Ok(Box::new(body))
     }
 
     /// lambda = '{' '|' binder '|' program '}' — an arm's own body.
@@ -1073,8 +1072,7 @@ impl<'s, 't> Parser<'s, 't> {
                             .error("`else if` is spelled `elsif` in ral")
                             .with_hint("write `elsif $cond { … }`"));
                     }
-                    let (body_span, body) = self.capture_span(Self::parse_atom)?;
-                    else_ = Some(Spanned::boxed(body_span, body));
+                    else_ = Some(Box::new(self.spanned(Self::parse_atom)?));
                     break;
                 }
                 _ => {
@@ -1099,14 +1097,11 @@ impl<'s, 't> Parser<'s, 't> {
     fn parse_if_branch(&mut self, keyword: &str) -> Result<IfBranch<'s>, ParseError> {
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` condition"))?;
-        let (cond_span, cond) = self.capture_span(Self::parse_atom)?;
+        let cond = Box::new(self.spanned(Self::parse_atom)?);
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` body"))?;
-        let (body_span, body) = self.capture_span(Self::parse_atom)?;
-        Ok(IfBranch {
-            cond: Spanned::boxed(cond_span, cond),
-            body: Spanned::boxed(body_span, body),
-        })
+        let body = Box::new(self.spanned(Self::parse_atom)?);
+        Ok(IfBranch { cond, body })
     }
 
     fn parse_return_stage(&mut self) -> Result<Ast<'s>, ParseError> {
@@ -1122,11 +1117,11 @@ impl<'s, 't> Parser<'s, 't> {
             )));
         }
 
-        let (val_span, val) = self.capture_span(Self::parse_atom)?;
+        let val = Box::new(self.spanned(Self::parse_atom)?);
         if !(self.at_cmd_end() || self.at_redirect()) {
             return Err(self.error("`return` takes at most one value"));
         }
-        Ok(Ast::Return(Some(Spanned::boxed(val_span, val))))
+        Ok(Ast::Return(Some(val)))
     }
 
     /// binding = 'let' pattern '=' chain
@@ -1152,10 +1147,10 @@ impl<'s, 't> Parser<'s, 't> {
         // The RHS may start on the next line: `let x =\n  expr`.
         self.skip_newlines();
         self.require_continuation("the right-hand side of the `let` binding")?;
-        let (value_span, value) = self.capture_span(Self::parse_chain)?;
+        let value = Box::new(self.spanned(Self::parse_chain)?);
         Ok(Some(Ast::Let {
             pattern: Spanned::new(pattern_span, pattern),
-            value: Spanned::boxed(value_span, value),
+            value,
         }))
     }
 
@@ -1444,7 +1439,7 @@ impl<'s, 't> Parser<'s, 't> {
             return Ok(node);
         }
         Ok(Ast::Index {
-            target: Spanned::boxed(node_span, node),
+            target: Box::new(Spanned::new(node_span, node)),
             keys,
         })
     }
@@ -1844,8 +1839,7 @@ impl<'s, 't> Parser<'s, 't> {
                     if self.glued(self.pos) {
                         return Err(self.touching(at));
                     }
-                    let (payload_span, p) = self.capture_span(Self::parse_atom)?;
-                    Some(Spanned::boxed(payload_span, p))
+                    Some(Box::new(self.spanned(Self::parse_atom)?))
                 } else {
                     None
                 };
@@ -1909,7 +1903,7 @@ impl<'s, 't> Parser<'s, 't> {
                 p.parse_primary()
             }
         })?;
-        Ok(Ast::Force(Spanned::boxed(span, inner)))
+        Ok(Ast::Force(Box::new(Spanned::new(span, inner))))
     }
 
     /// block = '{' program '}' | '{' '|' pattern+ '|' program '}'
@@ -2136,7 +2130,7 @@ impl<'s, 't> Parser<'s, 't> {
             self.source,
             tokens,
             |found| format!("expected an operator before {found}: `$[…]` holds one expression"),
-            |p| Ok(*p.parse_expr_prec(0)?.item),
+            |p| Ok(p.parse_expr_prec(0)?.item),
         )
     }
 
@@ -2145,10 +2139,9 @@ impl<'s, 't> Parser<'s, 't> {
     /// of its own: every depth-growing recursion bottoms out in
     /// [`Self::parse_expr_operand`], and the binary right-hand side is bounded
     /// by the precedence ladder.
-    fn parse_expr_prec(&mut self, min_prec: u8) -> Result<Spanned<Box<Ast<'s>>>, ParseError> {
+    fn parse_expr_prec(&mut self, min_prec: u8) -> Result<Box<Spanned<Ast<'s>>>, ParseError> {
         let start = self.span();
-        let (span, first) = self.capture_span(Self::parse_expr_operand)?;
-        let mut left = Spanned::boxed(span, first);
+        let mut left = Box::new(self.spanned(Self::parse_expr_operand)?);
 
         while let Token::Op(op) = *self.peek()
             && precedence(op) >= min_prec
@@ -2173,7 +2166,7 @@ impl<'s, 't> Parser<'s, 't> {
                     Ast::Binary(left, o, right)
                 }
             };
-            left = Spanned::boxed(start.join(self.prev_byte_span()), node);
+            left = Box::new(Spanned::new(start.join(self.prev_byte_span()), node));
         }
         if let Some((word, op)) = word_connective(self.peek()) {
             return Err(self.error(format!(
@@ -2213,15 +2206,14 @@ impl<'s, 't> Parser<'s, 't> {
                     Ok(expr)
                 })?;
                 p.end_unit(span)?;
-                Ok(*expr.item)
+                Ok(expr.item)
             }
             _ if p.signed_numeral().is_some() => p.parse_atom(),
             Token::Op(Operator::Binary(BinaryOp::Arith(ArithOp::Sub))) => {
                 let minus = p.span();
                 p.advance();
                 p.operand_after(minus, "-")?;
-                let (span, inner) = p.capture_span(Self::parse_expr_operand)?;
-                let inner = Spanned::boxed(span, inner);
+                let inner = Box::new(p.spanned(Self::parse_expr_operand)?);
                 numeric_operand(&inner, false)?;
                 Ok(Ast::Negate(inner))
             }
@@ -2232,8 +2224,7 @@ impl<'s, 't> Parser<'s, 't> {
                 p.operand_after(word, "not")?;
                 // An operand, not an expression: `not` binds tighter than
                 // every binary operator, so `not $x == 0` is `(not $x) == 0`.
-                let (span, inner) = p.capture_span(Self::parse_expr_operand)?;
-                Ok(Ast::Not(Spanned::boxed(span, inner)))
+                Ok(Ast::Not(Box::new(p.spanned(Self::parse_expr_operand)?)))
             }
             Token::Op(op) => Err(p.error(format!(
                 "`{op}` is an operator and needs an operand on each side"
@@ -2271,11 +2262,8 @@ fn number<'s>(numeral: &str, at: Span) -> Result<Ast<'s>, ParseError> {
 /// a dropped `$`.  Refused here so the error can say so; `==` and `!=` accept
 /// strings and are exempt.  Right of a binary `-`, the words of test(1)'s
 /// `-lt` and kin are named for what they spell.
-fn numeric_operand(
-    operand: &Spanned<Box<Ast<'_>>>,
-    right_of_minus: bool,
-) -> Result<(), ParseError> {
-    match &*operand.item {
+fn numeric_operand(operand: &Spanned<Ast<'_>>, right_of_minus: bool) -> Result<(), ParseError> {
+    match &operand.item {
         Ast::Word(Word::Plain(w)) => Err(ParseError::new(
             operand.span,
             if right_of_minus && let Some(ral) = test_comparison(w) {

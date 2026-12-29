@@ -114,13 +114,6 @@ impl<T> Spanned<T> {
     }
 }
 
-impl<T> Spanned<Box<T>> {
-    /// Box `inner` and pair it with `span`.
-    pub(crate) fn boxed(span: Span, inner: T) -> Self {
-        Self::new(span, Box::new(inner))
-    }
-}
-
 /// `text` without one leading BOM, each CRLF and CR an LF.
 fn normalized(text: &str) -> Arc<str> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

@@ -11,7 +11,7 @@ impl<'s, E> Elaborator<'_, E> {
     pub(super) fn elab_if(
         &mut self,
         branches: &[IfBranch<'s>],
-        else_: Option<&Spanned<Box<Ast<'s>>>>,
+        else_: Option<&Spanned<Ast<'s>>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
         let arms: Vec<_> = branches
@@ -59,14 +59,14 @@ impl<'s, E> Elaborator<'_, E> {
 
     /// Elaborate an arm expression as a plain value without hoisting;
     /// anything effectful would run before the form chose.
-    fn elab_arm_val(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Option<Val> {
+    fn elab_arm_val(&mut self, arm: &Spanned<Ast<'s>>) -> Option<Val> {
         let mut hoisted = Vec::new();
         let mut comp = self.with_span(arm.span, |this| this.elab_expr(&arm.item, &mut hoisted));
         match &mut comp.item {
             CompKind::Return(val) if hoisted.is_empty() => Some(std::mem::replace(val, Val::Unit)),
             _ => {
-                let forced = matches!(&*arm.item, Ast::Force(inner)
-                    if matches!(*inner.item, Ast::Block(_) | Ast::Lambda { .. }));
+                let forced = matches!(&arm.item, Ast::Force(inner)
+                    if matches!(inner.item, Ast::Block(_) | Ast::Lambda { .. }));
                 self.refuse(
                     arm.span.or(self.current_span),
                     ElaborateErrorKind::ArmWouldRun { forced },
@@ -80,7 +80,7 @@ impl<'s, E> Elaborator<'_, E> {
     /// unwrapped to its computation, or a held value forced. A literal block
     /// whose body is itself a `Force` keeps `Force(Thunk)` so the checker can
     /// tell `{ !x }` from a bare non-block arm `x`.
-    pub(super) fn elab_arm(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Arc<Comp> {
+    pub(super) fn elab_arm(&mut self, arm: &Spanned<Ast<'s>>) -> Arc<Comp> {
         match self.elab_arm_val(arm) {
             Some(Val::Thunk(node)) if !matches!(node.shape().item, CompKind::Force(_)) => {
                 Arc::clone(node.shape())
@@ -94,7 +94,7 @@ impl<'s, E> Elaborator<'_, E> {
     /// is discarded so that the form types as `F Unit`: `{ body; () }`, forcing
     /// a thunk in hand under the wrapper.  A non-block literal is left as
     /// `Force(val)` for the checker to refuse.
-    fn elab_arm_unit(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Arc<Comp> {
+    fn elab_arm_unit(&mut self, arm: &Spanned<Ast<'s>>) -> Arc<Comp> {
         let body = match self.elab_arm_val(arm) {
             Some(Val::Thunk(node)) => Arc::clone(node.shape()),
             Some(val @ Val::Variable(_)) => {
@@ -156,8 +156,8 @@ impl<'s, E> Elaborator<'_, E> {
     /// conditionally, so it lowers in an isolated `binds` vector.
     pub(super) fn lower_short_circuit(
         &mut self,
-        l: &Spanned<Box<Ast<'s>>>,
-        r: &Spanned<Box<Ast<'s>>>,
+        l: &Spanned<Ast<'s>>,
+        r: &Spanned<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
         junction: Junction,
     ) -> Comp {

@@ -59,10 +59,10 @@ pub enum Ast<'a> {
     /// `pattern = expr`
     Let {
         pattern: Spanned<Pattern>,
-        value: Spanned<Box<Self>>,
+        value: Box<Spanned<Self>>,
     },
     /// `return [<value>]` — the explicit lift from value to command.
-    Return(Option<Spanned<Box<Self>>>),
+    Return(Option<Box<Spanned<Self>>>),
     /// A head and what follows it: `Exec` for command dispatch, `App` for a
     /// value. Each stream is redirected at most once.
     Call {
@@ -71,7 +71,7 @@ pub enum Ast<'a> {
     },
     /// Any other stage, then its redirects, each stream at most once.
     Redirected {
-        stage: Spanned<Box<Self>>,
+        stage: Box<Spanned<Self>>,
         redirects: Vec<Redirect<Self>>,
     },
     /// A control operator. Operand shape is fixed per [`ScopeAst`] variant;
@@ -103,38 +103,38 @@ pub enum Ast<'a> {
     /// adjacent atom and `label` drops its backtick.
     Tag {
         label: &'a str,
-        payload: Option<Spanned<Box<Self>>>,
+        payload: Option<Box<Spanned<Self>>>,
     },
     /// Sum elimination: the written tags determine the alternatives for
     /// exhaustiveness checking.
     Case {
-        scrutinee: Spanned<Box<Self>>,
+        scrutinee: Box<Spanned<Self>>,
         arms: Vec<CaseArm<'a>>,
         /// The `_:` arm, applied to the variant itself when no tag matches.
-        rest: Option<Spanned<Box<Self>>>,
+        rest: Option<Box<Spanned<Self>>>,
     },
     /// `a op b` inside `$[…]`: arithmetic, ordering, equality.
-    Binary(Spanned<Box<Self>>, BinaryOp, Spanned<Box<Self>>),
+    Binary(Box<Spanned<Self>>, BinaryOp, Box<Spanned<Self>>),
     /// `-e` inside `$[…]`, strict.
-    Negate(Spanned<Box<Self>>),
+    Negate(Box<Spanned<Self>>),
     /// `not e` inside `$[…]`, strict.
-    Not(Spanned<Box<Self>>),
+    Not(Box<Spanned<Self>>),
     /// `a && b` — short-circuiting, so the RHS runs only when the LHS is true.
-    And(Spanned<Box<Self>>, Spanned<Box<Self>>),
+    And(Box<Spanned<Self>>, Box<Spanned<Self>>),
     /// `a || b` — short-circuiting, so the RHS runs only when the LHS is false.
-    Or(Spanned<Box<Self>>, Spanned<Box<Self>>),
+    Or(Box<Spanned<Self>>, Box<Spanned<Self>>),
     /// `target[k1][k2]`; each key's span covers its brackets too.
     Index {
-        target: Spanned<Box<Self>>,
+        target: Box<Spanned<Self>>,
         keys: Vec<Spanned<IndexKey<'a>>>,
     },
     /// `!atom`; the span covers the `!` along with the operand.
-    Force(Spanned<Box<Self>>),
+    Force(Box<Spanned<Self>>),
     /// `if cond then [elsif cond then]* [else else_]`. Without `else`, the
     /// result is Unit; with it, all branches must agree on a type.
     If {
         branches: Vec<IfBranch<'a>>,
-        else_: Option<Spanned<Box<Self>>>,
+        else_: Option<Box<Spanned<Self>>>,
     },
 }
 
@@ -187,15 +187,15 @@ impl Ast<'_> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaseArm<'a> {
     pub tag: Spanned<&'a str>,
-    pub(crate) body: Spanned<Box<Ast<'a>>>,
+    pub(crate) body: Box<Spanned<Ast<'a>>>,
 }
 
 /// One branch of an [`Ast::If`]: a condition and the body to run when that
 /// condition is the first to match.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IfBranch<'a> {
-    pub(crate) cond: Spanned<Box<Ast<'a>>>,
-    pub(crate) body: Spanned<Box<Ast<'a>>>,
+    pub(crate) cond: Box<Spanned<Ast<'a>>>,
+    pub(crate) body: Box<Spanned<Ast<'a>>>,
 }
 
 /// One statement of a sequence: a program, a block body, a lambda body, a
@@ -272,7 +272,7 @@ pub enum ScopeAst<'a> {
     /// `gather BODY` — run `body`, owning the workers spawned inside it.
     Gather { body: Box<Spanned<Ast<'a>>> },
     /// `use PATH` — link a written path when the containing unit is checked.
-    Use { path: Spanned<Box<Ast<'a>>> },
+    Use { path: Box<Spanned<Ast<'a>>> },
 }
 
 /// A form's written options: each label is syntax, each value a term.
@@ -284,7 +284,7 @@ impl Drop for Ast<'_> {
         if !has_stack()
             && let Self::Binary(left, ..) | Self::And(left, _) | Self::Or(left, _) = self
         {
-            let left = std::mem::replace(&mut left.item, Box::new(Self::Unit));
+            let left = std::mem::replace(&mut left.item, Self::Unit);
             on_term_stack(|| drop(left));
         }
     }

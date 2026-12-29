@@ -24,7 +24,7 @@ impl<'s, E> Elaborator<'_, E> {
 
     /// Elaborate a `let` RHS at its own span, before the pattern enters scope.
     /// In `let x = x`, the RHS sees the outer `x`.
-    fn elab_let_rhs(&mut self, value: &Spanned<Box<Ast<'s>>>) -> Comp {
+    fn elab_let_rhs(&mut self, value: &Spanned<Ast<'s>>) -> Comp {
         let mut binds = Vec::new();
         let comp = self.with_span(value.span, |this| this.elab_expr(&value.item, &mut binds));
         // Hoisted temporaries end with the RHS; the user's binding outlives them.

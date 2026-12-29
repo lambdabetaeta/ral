@@ -11,8 +11,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 impl<'s, E> Elaborator<'_, E> {
-    fn elab_use(&mut self, path: &Spanned<Box<Ast<'s>>>) -> Comp {
-        let written = match path.item.as_ref() {
+    fn elab_use(&mut self, path: &Spanned<Ast<'s>>) -> Comp {
+        let written = match &path.item {
             Ast::Word(Word::Plain(path) | Word::Path(path)) => UsePath::Text(path),
             Ast::Literal(path) => UsePath::Text(path.as_ref()),
             Ast::Word(Word::Abbrev(abbrev)) => UsePath::Abbrev(abbrev),
@@ -446,7 +446,7 @@ impl<'s, E> Elaborator<'_, E> {
                 comp!(self, CompKind::Prim(Prim::Index { target, key: last }))
             }
 
-            Ast::If { branches, else_ } => self.elab_if(branches, else_.as_ref(), binds),
+            Ast::If { branches, else_ } => self.elab_if(branches, else_.as_deref(), binds),
 
             // The scrutinee always runs, so whatever it hoists joins the
             // caller's binds; an arm may not run, and its body is a closed
