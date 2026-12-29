@@ -13,6 +13,7 @@ use crate::record::{
     fold_transcripts,
 };
 use ral_core::authority::grant::value::{Grant, Item, Side};
+use ral_core::own::OwnDir;
 use ral_core::test_helper::{layer, stack};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -360,8 +361,11 @@ fn a_server_that_refuses_is_listened_to_no_more_and_no_word_of_it_is_passed_on()
 
 #[test]
 fn a_new_grant_can_end_a_listening_and_never_widens_a_listener() {
+    let outside = OwnDir::for_test("outside-a-listener").unwrap();
+    let kept = outside.path().join("kept");
+    std::fs::write(&kept, "kept").unwrap();
     let script = Script::new()
-        .then(calls(&["from-string < '/etc/hostname'"]))
+        .then(calls(&[&format!("from-string < '{}'", kept.display())]))
         .then(Reply::text("read"))
         .then(Reply::text("noted"));
     let (root, peer, ear) = chat(script);
