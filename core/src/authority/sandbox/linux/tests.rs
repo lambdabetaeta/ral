@@ -13,8 +13,8 @@ use crate::authority::sandbox::warrant::{FdPlan, FdSlot, Slots};
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::path::{CwdPath, Excluded, GrantSpelling, RealPath, Trace};
 use crate::process::{Ownership, Unstarted};
-use crate::test_helper::absolute;
 use crate::test_helper::confinement::skip;
+use crate::test_helper::{absolute, environment};
 
 mod exec;
 mod handshake;
@@ -236,7 +236,15 @@ fn launch_of(
 ) -> Result<crate::process::launch::WrappedLaunch, crate::error::Error> {
     let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
     let image = ProgramImage::of(admitted);
-    wrapped(env, policy, &image, &args, None, Ownership::Kept)
+    wrapped(
+        env,
+        policy,
+        &image,
+        &args,
+        None,
+        Ownership::Kept,
+        environment(),
+    )
 }
 
 /// The host's own wrapper, where it builds an envelope at all: once it does, a

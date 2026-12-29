@@ -115,6 +115,7 @@ fn run_trampoline(
                 .iter()
                 .map(|arg| arg.as_str().into())
                 .collect::<Vec<_>>(),
+            environment(),
         ),
         &mut fds,
     )

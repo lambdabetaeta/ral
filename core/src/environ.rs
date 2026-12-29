@@ -16,8 +16,7 @@
 //! - `OLDPWD` is removed;
 //! - if a grant is active, the dynamic-loader variables (`LD_PRELOAD`,
 //!   `LD_AUDIT`, `LD_LIBRARY_PATH`, `DYLD_*`) are removed. Any of them could
-//!   make the admitted program load code the grant never admitted; on macOS
-//!   they would reach the re-exec before it enters Seatbelt;
+//!   make the admitted program load code the grant never admitted;
 //! - what [`host::withhold`] was told of is removed, unless an override sets it.
 
 use crate::data::FOValue;
@@ -28,8 +27,10 @@ use crate::path::CwdPath;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use strum::{IntoStaticStr, VariantArray};
 
 /// A variable ral manages itself, so no overlay may bind it.
@@ -193,25 +194,34 @@ impl EnvVars {
                 .filter(|k| restricted && is_loader_var(k) || host::is_withheld(k))
                 .map(Cow::Owned),
         );
-        ChildEnv {
-            cwd: cwd.as_path(),
-            set,
-            unset,
-        }
+        ChildEnv { cwd, set, unset }
     }
 }
 
 /// The child's cwd (also `PWD`), and what is `unset` before the rest is `set`.
 #[derive(Debug)]
 pub(crate) struct ChildEnv<'a> {
-    cwd: &'a Path,
+    cwd: &'a CwdPath,
     set: Vec<(&'a OsStr, &'a OsStr)>,
     unset: Vec<Cow<'a, OsStr>>,
 }
 
 impl<'a> ChildEnv<'a> {
-    pub(crate) fn cwd(&self) -> &'a Path {
+    pub(crate) fn cwd(&self) -> &'a CwdPath {
         self.cwd
+    }
+
+    /// Every variable of the child, the host's among them, but one with an `=` in
+    /// its name, which no program can ask for.
+    #[cfg(unix)]
+    pub(crate) fn vars(&self) -> Vec<(OsString, OsString)> {
+        let inherited = host::vars_os().filter(|(name, _)| {
+            !name.as_encoded_bytes().contains(&b'=') && !self.unset().any(|unset| unset == name)
+        });
+        let set = (self.set()).map(|(name, value)| (name.to_owned(), value.to_owned()));
+        BTreeMap::from_iter(inherited.chain(set))
+            .into_iter()
+            .collect()
     }
 
     pub(crate) fn set(&self) -> impl Iterator<Item = (&'a OsStr, &'a OsStr)> {
@@ -327,7 +337,7 @@ mod tests {
     fn a_child_is_told_its_directory_and_no_previous_one() {
         let (cwd, overlay) = (process_cwd(), env_of(&[("A", "a")]));
         let child = overlay.for_child(&cwd, false);
-        assert_eq!(child.cwd, cwd.as_path());
+        assert_eq!(child.cwd, &cwd);
         assert_eq!(sets(&child, "PWD"), Some(cwd.as_path().as_os_str()));
         assert_eq!(sets(&child, "A"), Some(OsStr::new("a")));
         assert!(unsets(&child, "OLDPWD"));

@@ -3,9 +3,9 @@
 
 #[cfg(all(feature = "coreutils", target_os = "macos"))]
 use ral_core::test_helper::confinement::{Confining, Output};
-#[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
+#[cfg(unix)]
 use ral_core::test_helper::confinement::{admitted, run};
-#[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
+#[cfg(unix)]
 use ral_core::test_helper::stack;
 #[cfg(all(feature = "coreutils", target_os = "macos"))]
 use std::io::Write;
@@ -170,5 +170,48 @@ fn within_overrides_never_reach_a_confined_child() {
             !out.stdout.contains(&format!("{key}=")),
             "loader override reached the confined child: {out:?}"
         );
+    }
+}
+
+/// ral starts a launcher outside the sandbox, which so must not hear what a
+/// script tells its program. The program's parent began with what the launcher
+/// had, and with the `PWD` that bwrap sets.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_launcher_is_told_nothing_of_the_programs_environment() {
+    let proof = ral_core::require_confinement!();
+    let out = run(
+        stack([]),
+        "within [env: [:, RAL_TOLD: 'present']] { grant [deny: [net: [`any]]] {
+             ^/bin/sh -c 'echo \"program: $RAL_TOLD\"; echo parent:; cat /proc/$PPID/environ'
+         } }",
+    );
+    admitted(&proof, &out, "program: present");
+    let (_, parent) = out.stdout.split_once("parent:").expect("the script ran on");
+    let mut told = parent.trim().split_terminator('\0');
+    assert!(told.all(|var| var.starts_with("PWD=")), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_confined_program_sees_the_environment_that_an_unconfined_one_sees() {
+    let proof = ral_core::require_confinement!();
+    let bundled = cfg!(feature = "coreutils").then_some("printenv");
+    for program in std::iter::once("^/usr/bin/env").chain(bundled) {
+        let seen = |grant: &str| {
+            let out = run(
+                stack([]),
+                &format!(
+                    "within [env: [:, LD_RUN_PATH: '/a b', RAL_EMPTY: '', RAL_SET: 'é = 1']] {{ grant [{grant}] {{ {program} }} }}"
+                ),
+            );
+            admitted(&proof, &out, "LD_RUN_PATH=/a b");
+            let mut lines: Vec<_> = out.stdout.lines().map(str::to_owned).collect();
+            lines.sort();
+            lines
+        };
+        // Withholding a verb confines no program, and strips the loader's variables alike.
+        let free = seen("allow: [shell: [`chdir]]");
+        assert_eq!(seen("deny: [net: [`any]]"), free, "{program}");
     }
 }

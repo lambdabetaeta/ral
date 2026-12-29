@@ -136,7 +136,8 @@ fn bwrap_builds(
         .lend(trampoline.fd(), ParcelRole::Trampoline)
         .map_err(BwrapProbeFailure::Lend)?;
     let mut cmd = bwrap.command();
-    cmd.args(["--ro-bind", "/", "/"])
+    cmd.env_clear()
+        .args(["--ro-bind", "/", "/"])
         .args(pieces)
         .arg("--")
         .arg(crate::path::proc_fd_path(at.fd()))

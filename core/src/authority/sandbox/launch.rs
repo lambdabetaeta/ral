@@ -2,9 +2,11 @@
 //! `Command::prepare` in `shell::exec::command` routes here for a host projection or a guest jail.
 //!
 //! Env, cwd and resource limits are the caller's, layered on the returned
-//! launch exactly as on the unsandboxed path so the two cannot drift.  Linux
-//! is the exception: bwrap ignores the launcher's `current_dir` and starts the
-//! child in its namespace root, so the logical cwd rides the argv as `--chdir`.
+//! launch exactly as on the unsandboxed path so the two cannot drift.  A
+//! launcher that starts before the confinement gets no variable, so the
+//! program's ride in its warrant.  bwrap ignores the launcher's `current_dir`
+//! and starts the child in its namespace root, so the logical cwd rides the
+//! argv as `--chdir`.
 //!
 //! macOS and Linux share one trampoline: the payload is *ral*, as `ral
 //! --warrant <w> <r>` (plus bwrap's stream slots). The warrant on slot `w`
@@ -25,6 +27,7 @@ use super::{Denials, SandboxProjection};
 use crate::Role;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::data::datum::Datum;
+use crate::environ::ChildEnv;
 use crate::error::Error;
 use crate::fact::{LaunchFailure, PinFailure};
 use crate::io::child::{Connection, PendingDrains};
@@ -32,7 +35,9 @@ use crate::io::child::{Connection, PendingDrains};
 #[cfg(unix)]
 use crate::fact::{ParcelRole, ParcelStep};
 
-use crate::path::{CwdPath, RealPath};
+#[cfg(target_os = "linux")]
+use crate::path::CwdPath;
+use crate::path::RealPath;
 #[cfg(unix)]
 use crate::process::TerminalSnapshot;
 #[cfg(seccomp)]
@@ -43,6 +48,8 @@ use crate::process::launch::WrappedLaunch;
 use crate::process::report::Report;
 use crate::process::{Group, Ownership, Placement, Spawned};
 use std::borrow::Cow;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::io;
 #[cfg(unix)]
 use std::os::fd::AsFd;
@@ -228,17 +235,17 @@ impl Confinement {
     }
 
     /// Build the launch, to which the caller adds environment, limits and any
-    /// guest jail, in any order.
+    /// guest jail, in any order. `env` is what a warrant tells the program.
     pub(crate) fn launch(
         &self,
         image: &ProgramImage,
         args: &[Cow<'_, str>],
         ownership: Ownership,
-        cwd: &CwdPath,
+        env: &ChildEnv<'_>,
     ) -> Result<ProgramLaunch, Error> {
         match self {
             Self::Projected(projection) => {
-                sandboxed_command(projection, image, args, ownership, cwd)
+                sandboxed_command(projection, image, args, ownership, env)
             }
             Self::Unconfined => image.launch(args).map(ProgramLaunch::Direct),
             #[cfg(seccomp)]
@@ -249,7 +256,8 @@ impl Confinement {
             Self::Guest {
                 projection: Some(projection),
                 ..
-            } => guest_trampolined(projection, image, args, ownership).map(ProgramLaunch::Wrapped),
+            } => guest_trampolined(projection, image, args, ownership, env.vars())
+                .map(ProgramLaunch::Wrapped),
         }
     }
 
@@ -397,7 +405,7 @@ pub(crate) fn interpreter_of(admitted: &Admitted) -> Option<PathBuf> {
 /// probe, run once per process.  Windows' stamps and the wait for a
 /// trampoline's first word are the spawn's, under the scope it runs in.
 ///
-/// Linux passes `cwd` and `ownership` to the envelope.
+/// Linux passes the cwd of `env` and `ownership` to the envelope.
 ///
 /// macOS and Linux both launch the `ral --warrant` trampoline — Linux's under
 /// bwrap — while Windows spawns the program itself, confined by the token the
@@ -406,7 +414,7 @@ pub(crate) fn interpreter_of(admitted: &Admitted) -> Option<PathBuf> {
     not(target_os = "linux"),
     allow(
         unused_variables,
-        reason = "cwd and ownership are consumed by the bwrap argv alone"
+        reason = "ownership is the bwrap argv's alone, and Windows needs no warrant"
     )
 )]
 fn sandboxed_command(
@@ -414,15 +422,15 @@ fn sandboxed_command(
     image: &ProgramImage,
     args: &[Cow<'_, str>],
     ownership: Ownership,
-    cwd: &CwdPath,
+    env: &ChildEnv<'_>,
 ) -> Result<ProgramLaunch, Error> {
     #[cfg(target_os = "linux")]
     {
-        linux_sandboxed_command(projection, image, args, ownership, cwd).map(ProgramLaunch::Wrapped)
+        linux_sandboxed_command(projection, image, args, ownership, env).map(ProgramLaunch::Wrapped)
     }
     #[cfg(target_os = "macos")]
     {
-        macos_sandboxed_command(projection, image, args).map(ProgramLaunch::Wrapped)
+        macos_sandboxed_command(projection, image, args, env.vars()).map(ProgramLaunch::Wrapped)
     }
     #[cfg(windows)]
     {
@@ -474,13 +482,14 @@ fn linux_sandboxed_command(
     image: &ProgramImage,
     args: &[Cow<'_, str>],
     ownership: Ownership,
-    cwd: &CwdPath,
+    env: &ChildEnv<'_>,
 ) -> Result<WrappedLaunch, Error> {
     if ownership == Ownership::Kept {
         crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
     }
     let wrapper = Wrapper::of_process(&projection.fs).map_err(refused)?;
-    wrapped(&wrapper, projection, image, args, Some(cwd), ownership)
+    let (cwd, env) = (Some(env.cwd()), env.vars());
+    wrapped(&wrapper, projection, image, args, cwd, ownership, env)
 }
 
 /// The ruleset and bwrap command are built from the same mount plan.
@@ -492,6 +501,7 @@ pub(super) fn wrapped(
     args: &[Cow<'_, str>],
     chdir: Option<&CwdPath>,
     ownership: Ownership,
+    env: Vec<(OsString, OsString)>,
 ) -> Result<WrappedLaunch, Error> {
     let fs = projection
         .fs
@@ -511,7 +521,7 @@ pub(super) fn wrapped(
         wrapper.host.landlock,
         &mut fds,
     )?;
-    let warrant = Warrant::new(KernelPolicy(confinement), ownership, image, args);
+    let warrant = Warrant::new(KernelPolicy(confinement), ownership, image, args, env);
     let (slots, report) = issue(warrant, &mut fds)?;
     let bwrap = super::linux::bwrap_command(
         wrapper,
@@ -533,6 +543,7 @@ pub(super) fn guest_trampolined(
     image: &ProgramImage,
     args: &[Cow<'_, str>],
     ownership: Ownership,
+    env: Vec<(OsString, OsString)>,
 ) -> Result<WrappedLaunch, Error> {
     if ownership == Ownership::Kept {
         crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
@@ -547,7 +558,7 @@ pub(super) fn guest_trampolined(
         landlock::Landlock::probe(),
         &mut fds,
     )?;
-    let warrant = Warrant::new(KernelPolicy(confinement), ownership, image, args);
+    let warrant = Warrant::new(KernelPolicy(confinement), ownership, image, args, env);
     let (slots, report) = issue(warrant, &mut fds)?;
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let mut cmd = own.command();
@@ -604,12 +615,16 @@ fn macos_sandboxed_command(
     projection: &SandboxProjection,
     image: &ProgramImage,
     args: &[Cow<'_, str>],
+    env: Vec<(OsString, OsString)>,
 ) -> Result<crate::process::Launch, Error> {
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     own.verify().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let profile = super::macos::build_profile(projection).map_err(refused)?;
     let mut fds = FdPlan::default();
-    let (slots, report) = issue(Warrant::new(KernelPolicy(profile), image, args), &mut fds)?;
+    let (slots, report) = issue(
+        Warrant::new(KernelPolicy(profile), image, args, env),
+        &mut fds,
+    )?;
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
         crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
     })?;
@@ -701,8 +716,13 @@ mod tests {
     #[test]
     fn a_macos_launch_is_the_warrant_trampoline_alone() {
         for program in [sh(), Program::Tool("ls")] {
-            let launch = macos_sandboxed_command(&restrictive(), &image(program), &["-l".into()])
-                .expect("build macOS command");
+            let launch = macos_sandboxed_command(
+                &restrictive(),
+                &image(program),
+                &["-l".into()],
+                crate::test_helper::environment(),
+            )
+            .expect("build macOS command");
             let args = argv(&launch);
             let [flag, warrant, report] = &args[..] else {
                 panic!("not `--warrant <w> <r>`: {args:?}");
@@ -769,6 +789,7 @@ mod tests {
             &proj,
             &image(sh()),
             &["-c".into(), format!("echo x > {allowed_s}").into()],
+            crate::test_helper::environment(),
         )
         .expect("build host command (inside)");
         assert!(run_confined(ok), "write into the write prefix must succeed");
@@ -781,6 +802,7 @@ mod tests {
             &proj,
             &image(sh()),
             &["-c".into(), format!("echo x > {denied_s}").into()],
+            crate::test_helper::environment(),
         )
         .expect("build host command (outside)");
         assert!(
@@ -820,6 +842,7 @@ mod tests {
             &write_confined_to(&work.to_string_lossy()),
             &image(judged),
             &[mark.to_string_lossy()],
+            crate::test_helper::environment(),
         )
         .expect("build host command");
         assert!(run_confined(cmd), "the judged file must run");
@@ -846,6 +869,7 @@ mod tests {
                 "-c".into(),
                 format!("printf %s \"$0\" > {}", mark.display()).into(),
             ],
+            crate::test_helper::environment(),
         )
         .expect("build host command");
         assert!(run_confined(cmd), "the program must run");
@@ -867,9 +891,13 @@ mod tests {
 
         let allowed = work.join("sub");
         let allowed_s = allowed.to_string_lossy().into_owned();
-        let ok =
-            macos_sandboxed_command(&proj, &image(Program::Tool("mkdir")), &[allowed_s.into()])
-                .expect("build bundled command (inside)");
+        let ok = macos_sandboxed_command(
+            &proj,
+            &image(Program::Tool("mkdir")),
+            &[allowed_s.into()],
+            crate::test_helper::environment(),
+        )
+        .expect("build bundled command (inside)");
         assert!(run_confined(ok), "mkdir into the write prefix must succeed");
         assert!(allowed.is_dir(), "in-prefix mkdir should have landed");
 
@@ -880,6 +908,7 @@ mod tests {
             &proj,
             &image(Program::Tool("mkdir")),
             std::slice::from_ref(&denied_s),
+            crate::test_helper::environment(),
         )
         .expect("build bundled command (outside)");
         assert!(
@@ -960,6 +989,7 @@ mod tests {
                 &confined_to(read, &[&mark], &[], every()),
                 &image(sh()),
                 &["-c".into(), line.into()],
+                crate::test_helper::environment(),
             )
             .expect("build host command");
             run_confined(cmd);
@@ -1006,8 +1036,13 @@ mod tests {
         };
         let admitted = admitted(Program::file(script).expect("a script"));
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
-        let launch = macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[])
-            .expect("build host command");
+        let launch = macos_sandboxed_command(
+            &projection,
+            &ProgramImage::of(&admitted),
+            &[],
+            crate::test_helper::environment(),
+        )
+        .expect("build host command");
         let out = confined(launch);
         let hint = super::super::interpreter_hint(&projection, &interpreter);
         let _ = std::fs::remove_dir_all(&work);
@@ -1051,8 +1086,13 @@ mod tests {
         let projection = confined_to(&[&work], &[&work], &[], ExecProjection::Unrestricted);
         let admitted = admitted(Program::file(script).expect("a script"));
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
-        let launch = macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[])
-            .expect("build host command");
+        let launch = macos_sandboxed_command(
+            &projection,
+            &ProgramImage::of(&admitted),
+            &[],
+            crate::test_helper::environment(),
+        )
+        .expect("build host command");
         let out = confined(launch);
         let hint = super::super::interpreter_hint(&projection, &interpreter).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&work);
@@ -1087,8 +1127,13 @@ mod tests {
             .unwrap();
         let projection = SandboxProjection::of(&grants, &baseline, Some(&admitted)).unwrap();
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
-        let launch =
-            macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[]).unwrap();
+        let launch = macos_sandboxed_command(
+            &projection,
+            &ProgramImage::of(&admitted),
+            &[],
+            crate::test_helper::environment(),
+        )
+        .unwrap();
         plant_program(&script, "#!/usr/bin/false\n");
         let out = confined(launch);
         assert!(refused(&out), "{out:?}");
@@ -1143,8 +1188,13 @@ mod tests {
             .expect("the grant admits the script");
         let projection = SandboxProjection::of(&stack, &baseline, Some(&admitted))
             .expect("a restricted fs sandboxes");
-        let launch = macos_sandboxed_command(&projection, &ProgramImage::of(&admitted), &[])
-            .expect("build host command");
+        let launch = macos_sandboxed_command(
+            &projection,
+            &ProgramImage::of(&admitted),
+            &[],
+            crate::test_helper::environment(),
+        )
+        .expect("build host command");
         let out = confined(launch);
         let _ = std::fs::remove_dir_all(&work);
         out
@@ -1212,6 +1262,7 @@ mod tests {
             &projection,
             &ProgramImage::of(&admitted),
             &["--version".into()],
+            crate::test_helper::environment(),
         )
         .expect("build host command");
         let out = confined(launch).expect("the stub starts");
@@ -1237,7 +1288,13 @@ mod tests {
         let cat = Program::file("/bin/cat").expect("/bin/cat exists");
         let args = [file.to_string_lossy()];
         run_confined(
-            macos_sandboxed_command(&projection, &image(cat), &args).expect("build command"),
+            macos_sandboxed_command(
+                &projection,
+                &image(cat),
+                &args,
+                crate::test_helper::environment(),
+            )
+            .expect("build command"),
         )
     }
 

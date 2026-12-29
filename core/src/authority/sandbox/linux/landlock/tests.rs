@@ -871,6 +871,7 @@ fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
         &ProgramImage::Tool("basename".into()),
         &[],
         Ownership::Surrendered,
+        crate::test_helper::environment(),
     )
     .expect("native bytes do not prevent guest launch setup");
 }

@@ -201,6 +201,7 @@ fn an_owned_stdout_terminal_remains_the_wrappers_console() {
         &["-c".into(), script.into()],
         None,
         Ownership::Kept,
+        environment(),
     )
     .expect("build a tty launch");
     let terminal = HostPty::open();
@@ -241,27 +242,16 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
     env.host.virtual_dev = false;
     let invoke = |args: &dyn Fn(&str) -> Vec<String>| -> Output {
         let program = admitted(Program::file(std::env::current_exe().unwrap()).unwrap());
-        let mut launch = wrapped(
-            &env,
-            &policy,
-            &ProgramImage::of(&program),
-            &[],
-            None,
-            Ownership::Kept,
-        )
-        .unwrap();
+        // The launch asks the probe about a terminal that is opened after it is built.
+        let mut told = environment();
         let late = HostPty::open();
         let args = args(&late.name);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (cwd, request) = (crate::test_helper::process_cwd(), probe::request(&args));
-        let env = EnvVars::from_pairs([("RAL_TEST_PROBE", request.as_str())]).unwrap();
-        launch
-            .launch_mut()
-            .stdin(crate::process::StdioSpec::from_owned(
-                late.slave.try_clone().unwrap(),
-            ))
-            .situate(&env.for_child(&cwd, false))
-            .unwrap();
+        told.push(("RAL_TEST_PROBE".into(), probe::request(&args).into()));
+        let image = ProgramImage::of(&program);
+        let mut launch = wrapped(&env, &policy, &image, &[], None, Ownership::Kept, told).unwrap();
+        let stdin = StdioSpec::from_owned(late.slave.try_clone().unwrap());
+        launch.launch_mut().stdin(stdin);
         launch.output().unwrap().into()
     };
     let control = invoke(&|_| vec!["tty".into()]);
@@ -354,9 +344,10 @@ fn spawned(
     streams: impl FnOnce(&mut crate::process::Launch),
 ) -> Spawned<Group> {
     let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
-    let cwd = crate::test_helper::process_cwd();
+    let (cwd, env) = (crate::test_helper::process_cwd(), EnvVars::new());
+    let env = env.for_child(&cwd, true);
     let mut launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
-        .launch(&ProgramImage::of(program), &args, Ownership::Kept, &cwd)
+        .launch(&ProgramImage::of(program), &args, Ownership::Kept, &env)
         .expect("build confined launch");
     launch.launch_mut().stdin(StdioSpec::Null);
     streams(launch.launch_mut());
@@ -423,6 +414,7 @@ fn a_kept_guest_launch_lands_on_its_own_group_and_its_program_hears_term() {
         &ProgramImage::of(&sh()),
         &args,
         Ownership::Kept,
+        environment(),
     )
     .expect("build guest launch");
     (launch.launch_mut())
@@ -586,8 +578,16 @@ fn a_confined_program_releases_its_streams_before_it_exits() {
             let args = [&prefix[..], std::slice::from_ref(&script)].concat();
             let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
             let image = ProgramImage::of(&program);
-            let mut launch =
-                wrapped(env, &unrestricted(), &image, &args, None, Ownership::Kept).unwrap();
+            let mut launch = wrapped(
+                env,
+                &unrestricted(),
+                &image,
+                &args,
+                None,
+                Ownership::Kept,
+                environment(),
+            )
+            .unwrap();
             let (input, stdin) = crate::process::cloexec_pipe().unwrap();
             let (mut stdout, output) = crate::process::cloexec_pipe().unwrap();
             let (mut stderr, error) = crate::process::cloexec_pipe().unwrap();

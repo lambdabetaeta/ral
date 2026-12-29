@@ -169,6 +169,7 @@ mod linux {
                     .collect::<Vec<_>>()
                     .encode(),
             ),
+            ("env", Vec::<(OsString, OsString)>::new().encode()),
         ]);
         let mut file = std::fs::File::from(
             memfd_create(

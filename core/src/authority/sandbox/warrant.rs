@@ -23,6 +23,7 @@ use crate::fact::{HandoffField, LaunchFailure, ParcelRole, WarrantFailure};
 use crate::process::Ownership;
 use handoff::{close_inherited, unwritable};
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::io::Read;
 use std::os::fd::OwnedFd;
 
@@ -67,6 +68,7 @@ pub(super) struct Warrant {
     ownership: Ownership,
     image: ProgramImage,
     args: Vec<String>,
+    env: Vec<(OsString, OsString)>,
 }
 
 /// A received warrant exposes the program only after entering confinement.
@@ -83,6 +85,7 @@ impl Warrant {
         #[cfg(target_os = "linux")] ownership: Ownership,
         image: &ProgramImage,
         args: &[Cow<'_, str>],
+        env: Vec<(OsString, OsString)>,
     ) -> Self {
         Self {
             confinement,
@@ -90,6 +93,7 @@ impl Warrant {
             ownership,
             image: image.clone(),
             args: args.iter().map(ToString::to_string).collect(),
+            env,
         }
     }
 
@@ -100,8 +104,8 @@ impl Warrant {
         parcel("ral-warrant", &bytes, &ParcelRole::Warrant).map_err(LaunchFailure::Parcel)
     }
 
-    /// Decode and enter confinement before returning the program. Sweep
-    /// inherited descriptors above stderr, keeping the report.
+    /// Decode and enter confinement before returning the program and taking on its
+    /// environment. Sweep inherited descriptors above stderr, keeping the report.
     pub(super) fn confine(slots: Slots) -> Result<Confined, LaunchFailure> {
         let Self {
             confinement,
@@ -109,11 +113,16 @@ impl Warrant {
             ownership,
             image,
             args,
+            env,
         } = Self::receive(slots.warrant).map_err(LaunchFailure::Warrant)?;
         #[cfg(target_os = "linux")]
         slots.install_streams().map_err(LaunchFailure::Warrant)?;
         trampoline::take_terminal()?;
         confinement.enter(slots.report)?;
+        for (name, value) in env {
+            // SAFETY: the warrant role has one thread.
+            unsafe { std::env::set_var(name, value) };
+        }
         Ok(Confined {
             #[cfg(target_os = "linux")]
             ownership,
@@ -173,7 +182,7 @@ mod tests {
         ActualValue, DecodeCause, DecodeFailure, Expected, JsonInputFailure, LexicalPathFailure,
     };
     use std::ffi::{OsStr, OsString};
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
     fn confinement() -> KernelPolicy {
         #[cfg(target_os = "macos")]
@@ -192,6 +201,7 @@ mod tests {
             ownership: Ownership::Kept,
             image,
             args: args.iter().map(ToString::to_string).collect(),
+            env: vec![(OsString::from("NAME"), OsString::from_vec(b"\xff".to_vec()))],
         }
     }
 

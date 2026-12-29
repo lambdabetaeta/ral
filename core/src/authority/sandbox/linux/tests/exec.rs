@@ -297,10 +297,16 @@ fn a_guest_launch_refuses_what_its_exec_or_its_fs_excludes() {
     for policy in [exec_policy(admitting([allow(&allowed)])), by_fs] {
         let script = format!("{allowed} && echo ADMITTED; {denied}");
         let args = ["-c".into(), script.into()];
-        let out = guest_trampolined(&policy, &ProgramImage::of(&sh()), &args, Ownership::Kept)
-            .expect("build guest launch")
-            .output()
-            .expect("start guest shell");
+        let out = guest_trampolined(
+            &policy,
+            &ProgramImage::of(&sh()),
+            &args,
+            Ownership::Kept,
+            environment(),
+        )
+        .expect("build guest launch")
+        .output()
+        .expect("start guest shell");
         assert_eq!(out.stdout, b"ADMITTED\n", "{out:?}");
         assert_eq!(out.status.code(), Some(126), "{out:?}");
     }
@@ -321,6 +327,7 @@ fn a_guest_launch_runs_a_bundled_tool_in_its_domain() {
         &ProgramImage::Tool("basename".into()),
         &["/path/to/result".into()],
         Ownership::Kept,
+        environment(),
     )
     .expect("build guest launch")
     .output()
@@ -723,6 +730,7 @@ fn an_exec_restricting_launch_without_landlock_spawns_nothing() {
         &["-c".into(), "echo RAN".into()],
         None,
         Ownership::Kept,
+        environment(),
     );
     let Err(e) = launch else {
         panic!("a restricted exec grant needs Landlock");
@@ -750,7 +758,13 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
     let image = ProgramImage::of(&sh());
     let args = ["-c".into(), "echo RAN".into()];
     // Run in this test's own group: nothing here may hand that group over.
-    let warrant = Warrant::new(KernelPolicy(promise), Ownership::Surrendered, &image, &args);
+    let warrant = Warrant::new(
+        KernelPolicy(promise),
+        Ownership::Surrendered,
+        &image,
+        &args,
+        environment(),
+    );
     let mut fds = FdPlan::default();
     let (slots, report) =
         crate::authority::sandbox::launch::issue(warrant, &mut fds).expect("issues");

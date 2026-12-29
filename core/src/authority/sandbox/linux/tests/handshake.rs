@@ -21,6 +21,7 @@ fn confined_sh(
         &["-c".into(), script.into()],
         None,
         ownership,
+        environment(),
     )
     .expect("the launch builds");
     launch

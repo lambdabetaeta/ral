@@ -355,6 +355,12 @@ pub fn process_cwd() -> crate::path::CwdPath {
     crate::host::cwd().expect("the test process has a working directory")
 }
 
+/// The test process's own environment, for a confined program.
+#[cfg(all(test, unix))]
+pub(crate) fn environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    EnvVars::new().for_child(&process_cwd(), false).vars()
+}
+
 /// A shell at [`process_cwd`] without environment overrides or the prelude.
 pub fn core_shell() -> crate::Shell {
     crate::Shell::fresh(core_runtime().into(), process_cwd(), true)

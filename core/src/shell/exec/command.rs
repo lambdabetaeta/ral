@@ -429,13 +429,10 @@ impl Command<Call<'_>> {
         let confinement = Confinement::of(&shell.dynamic_env.grants, shell.baseline(), &admitted);
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
         let image = ProgramImage::from(admitted);
-        let mut launch = confinement.launch(&image, &args, ownership, shell.dynamic_env.cwd())?;
-        launch.launch_mut().situate(
-            &shell
-                .dynamic_env
-                .env_overrides()
-                .for_child(shell.dynamic_env.cwd(), shell.has_active_capabilities()),
-        )?;
+        let env = (shell.dynamic_env.env_overrides())
+            .for_child(shell.dynamic_env.cwd(), shell.has_active_capabilities());
+        let mut launch = confinement.launch(&image, &args, ownership, &env)?;
+        launch.launch_mut().situate(&env)?;
         #[cfg(unix)]
         launch
             .launch_mut()

@@ -269,13 +269,19 @@ impl StdioSpec {
 impl Launch {
     /// Apply the cwd and environment prepared by
     /// [`EnvVars::for_child`](crate::environ::EnvVars::for_child): set the cwd,
-    /// remove unset variables, then install assignments.
+    /// remove unset variables, then install assignments. A launcher runs before
+    /// the confinement, so it gets no variable: its warrant holds the program's.
     pub(crate) fn situate(&mut self, env: &ChildEnv<'_>) -> Result<&mut Self, Error> {
-        self.current_dir(env.cwd());
+        self.current_dir(env.cwd().as_path());
+        passable(env)?;
+        #[cfg(unix)]
+        if self.launcher.is_some() {
+            self.cmd.env_clear();
+            return Ok(self);
+        }
         for key in env.unset() {
             self.env_remove(key);
         }
-        passable(env)?;
         for (key, value) in env.set() {
             self.env(key, value);
         }
