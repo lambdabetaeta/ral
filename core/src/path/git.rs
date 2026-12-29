@@ -336,7 +336,8 @@ mod tests {
         else {
             panic!("a target with no back-pointer must be unclaimed");
         };
-        assert_eq!(target, tmp.path().join("elsewhere"));
+        let held = crate::test_helper::real(tmp.path());
+        assert_eq!(target, held.as_path().join("elsewhere"));
     }
 
     #[cfg(unix)]
