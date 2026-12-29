@@ -29,7 +29,7 @@ mod projection;
 pub(crate) mod reexec;
 #[cfg(unix)]
 mod warrant;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) mod windows;
 
 #[cfg(any(unix, test))]

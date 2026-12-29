@@ -44,6 +44,18 @@ impl Dir<Installing> {
     pub(crate) fn reopen(&self, access: u32) -> io::Result<File> {
         host::reopen_shared(&self.node.directory.file, access)
     }
+
+    /// Where Windows says the directory is; `None` off a local fixed volume.
+    ///
+    /// # Errors
+    /// The query's.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the sandbox to come asks it")
+    )]
+    pub(crate) fn local_name(&self) -> io::Result<Option<RealPath>> {
+        host::local_name(&self.node.directory.file)
+    }
 }
 
 impl<A: Vouched> Dir<A> {

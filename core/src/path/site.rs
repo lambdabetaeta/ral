@@ -177,8 +177,8 @@ pub(in crate::path) enum Silent {
     /// bytes reach or leave the model, and no grant region can contain a
     /// device that is not a file.
     DiscardDevice,
-    /// Asks a held handle for the GUID path of its volume, to say whether the
-    /// volume is local: the handle's own answer, so no name is resolved.
+    /// Asks a held handle for its own path, by its volume's GUID or by drive
+    /// letter: the handle's answer, so no name is resolved.
     #[cfg(windows)]
     WalkVolume,
 }

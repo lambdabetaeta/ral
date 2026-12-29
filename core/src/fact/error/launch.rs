@@ -32,6 +32,8 @@ pub enum LaunchFailure {
     #[error("{}", dacl(.0))]
     Dacl(DaclFailure),
     #[error("{0}")]
+    Place(PlaceFailure),
+    #[error("{0}")]
     Budget(BudgetFailure),
     #[error("guest jail: {0}")]
     Jail(JailFailure),
@@ -93,6 +95,10 @@ pub enum UnsupportedConfinement {
         "this command is allowed '{granted}' and '{denied}' is excluded, which Windows cannot enforce together: a sandbox can be kept out of what lies beneath an allowance, but not out of the allowance itself or what holds it"
     )]
     WindowsAllowanceExclusion { granted: String, denied: String },
+    #[error(
+        "this Windows has no sandbox that ral can use: it needs Windows 11 24H2 or later with the updates of August 2026 (build 26100.9278, 26200.9278, 28000.2804 or later); Windows Server has none"
+    )]
+    PathSandboxMissing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -172,6 +178,8 @@ pub enum PrepareStep {
     HandleList,
     #[error("install the child's AppContainer security capabilities")]
     SecurityCapabilities,
+    #[error("have Windows confine the program to the grant's paths")]
+    SecurityEnvironment,
     #[error("make the admitted handles inheritable by the child")]
     HandleInheritance,
     #[error("apply the session's {0} limit")]
@@ -519,6 +527,33 @@ pub enum SeatbeltFailure {
         cause: OsFailure,
         detail: Option<String>,
     },
+}
+
+/// Why Windows cannot be told of a place, or ral cannot hold it, for a launch.
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+pub enum PlaceFailure {
+    #[error(
+        "'{0}' is not on a local fixed volume; Windows confines no program by a path on a network share, a removable drive or an unnamed volume"
+    )]
+    NotLocal(String),
+    #[error("Windows is told of places by text, but {0} is not valid Unicode")]
+    NotUnicode(String),
+    #[error("the grant names '{named}', but '{at}' {target_kind}")]
+    Redirected {
+        named: String,
+        at: String,
+        target_kind: RedirectedTargetKind,
+    },
+    #[error(
+        "the grant names '{named}', which Windows calls '{found}'; ral cannot compare the two names"
+    )]
+    Renamed { named: String, found: String },
+    #[error(
+        "'{folder}' must stay in place while the program runs, since the grant denies something in it, but another program is moving or deleting it"
+    )]
+    Moving { folder: String },
+    #[error("cannot tell what lies at '{at}', which the grant names: {cause}")]
+    Unseen { at: String, cause: Box<IoCause> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -985,6 +1020,7 @@ impl LaunchFailure {
             Self::Warrant(cause) => cause.advice(),
             Self::Seatbelt(cause) => cause.advice(),
             Self::Dacl(cause) => cause.advice(),
+            Self::Place(cause) => cause.advice(),
             Self::Launcher(cause) => cause.advice(),
             Self::BatchImage(_) => vec!["ral will not synthesize a `cmd /c` wrapper: batch-file argument quoting has no safe general encoding (CVE-2024-24576). Invoke cmd.exe explicitly only if you accept that risk, or run the underlying program directly".into()],
             _ => Vec::new(),
@@ -1055,6 +1091,9 @@ impl UnsupportedConfinement {
             Self::WindowsAllowanceExclusion { denied, .. } => vec![format!(
                 "Allow paths outside '{denied}', run a program outside it, or drop the exclusion."
             )],
+            Self::PathSandboxMissing => vec![
+                "Run Windows Update; or, where something else is the boundary, start with `--base dangerous`.".into(),
+            ],
         }
     }
 }
@@ -1200,18 +1239,34 @@ impl SeatbeltFailure {
     }
 }
 
+impl RedirectedTargetKind {
+    fn advice(self) -> Vec<String> {
+        match self {
+            Self::MountedVolume => {
+                vec!["Would giving the volume a drive letter and granting that do?".into()]
+            }
+            Self::JunctionOrLink | Self::ReparsePoint => vec![FROZEN_ALLOWANCE_ADVICE.into()],
+        }
+    }
+}
+
+impl PlaceFailure {
+    fn advice(&self) -> Vec<String> {
+        match self {
+            Self::NotLocal(_) => vec!["Name a folder on a local disk instead.".into()],
+            Self::NotUnicode(_) | Self::Unseen { .. } => Vec::new(),
+            Self::Redirected { target_kind, .. } => target_kind.advice(),
+            Self::Renamed { found, .. } => vec![format!("Name it '{found}' in the grant.")],
+            Self::Moving { .. } => vec!["Run it again once that has ended.".into()],
+        }
+    }
+}
+
 impl DaclFailure {
     pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::NotLocal(_) => vec!["Grant a folder on a local disk.".into()],
-            Self::Redirected { target_kind, .. } => match target_kind {
-                RedirectedTargetKind::MountedVolume => {
-                    vec!["Would giving the volume a drive letter and granting that do?".into()]
-                }
-                RedirectedTargetKind::JunctionOrLink | RedirectedTargetKind::ReparsePoint => {
-                    vec![FROZEN_ALLOWANCE_ADVICE.into()]
-                }
-            },
+            Self::Redirected { target_kind, .. } => target_kind.advice(),
             Self::Reachable { .. } => {
                 vec!["Remove that access from it, or drop the exclusion.".into()]
             }

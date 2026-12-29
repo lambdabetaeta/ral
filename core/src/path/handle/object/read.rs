@@ -6,6 +6,8 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 
+#[cfg(windows)]
+use super::RealPath;
 use super::{
     Access, Authority, Data, Installing, Kind, Leaf, Located, ObjectId, Op, Stat, Visibility,
     Vouched, host,
@@ -96,6 +98,36 @@ impl Located<Installing> {
         self.handle()
             .map(host::is_local)
             .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    /// Where Windows says the leaf is; `None` off a local fixed volume.
+    ///
+    /// # Errors
+    /// The query's; `NotFound` for a leaf that is not held.
+    #[cfg(windows)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the sandbox to come asks it")
+    )]
+    pub(crate) fn local_name(&self) -> io::Result<Option<RealPath>> {
+        self.handle()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            .and_then(host::local_name)
+    }
+
+    /// Every name of a file that has several; none for a file of one name.
+    ///
+    /// # Errors
+    /// The queries'; `NotFound` for a leaf that is not held.
+    #[cfg(windows)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the sandbox to come asks it")
+    )]
+    pub(crate) fn link_names(&self) -> io::Result<Vec<RealPath>> {
+        self.handle()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            .and_then(host::link_names)
     }
 }
 

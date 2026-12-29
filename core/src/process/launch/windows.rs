@@ -36,6 +36,18 @@ pub(crate) trait ContainerToken: Send {
     fn capabilities(&self) -> SECURITY_CAPABILITIES;
 }
 
+/// What holds a child to a policy from before it runs.
+#[cfg(test)]
+pub(crate) trait Confinement: Send {
+    /// What `CreateProcessSecurityEnvironment` made.
+    fn environment(&self) -> &HANDLE;
+}
+
+/// `ProcThreadAttributeSecurityEnvironment` (35), an input: a pointer to the
+/// environment's handle.
+#[cfg(test)]
+const PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT: u32 = 0x23 | 0x0002_0000;
+
 pub(crate) struct Launch {
     program: OsString,
     arg0: Option<OsString>,
@@ -51,6 +63,8 @@ pub(crate) struct Launch {
     admitted: Vec<std::os::windows::io::RawHandle>,
     /// The `AppContainer` identity the child is created under, if any.
     token: Option<Box<dyn ContainerToken>>,
+    #[cfg(test)]
+    confinement: Option<Box<dyn Confinement>>,
     /// A grant's process budget, set on the child's Job Object while it is
     /// still suspended.
     pub(in crate::process) process_cap: bool,
@@ -100,6 +114,8 @@ impl Launch {
             #[cfg(test)]
             admitted: Vec::new(),
             token: None,
+            #[cfg(test)]
+            confinement: None,
             process_cap: false,
         }
     }
@@ -166,6 +182,13 @@ impl Launch {
     /// Create the child under `token`'s `AppContainer` identity.
     pub(crate) fn contain(&mut self, token: Box<dyn ContainerToken>) -> &mut Self {
         self.token = Some(token);
+        self
+    }
+
+    /// Create the child under `confinement`, which lives as long as its handle.
+    #[cfg(test)]
+    pub(crate) fn confine(&mut self, confinement: Box<dyn Confinement>) -> &mut Self {
+        self.confinement = Some(confinement);
         self
     }
 
@@ -266,6 +289,8 @@ struct Created {
     thread: OwnedHandle,
     pid: u32,
     #[cfg(test)]
+    confinement: Option<Box<dyn Confinement>>,
+    #[cfg(test)]
     stdout: Option<std::fs::File>,
     #[cfg(test)]
     stderr: Option<std::fs::File>,
@@ -302,6 +327,8 @@ impl Created {
             self.process,
             self.pid,
             group,
+            #[cfg(test)]
+            self.confinement,
             #[cfg(test)]
             self.stdout,
             #[cfg(test)]
@@ -368,6 +395,8 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
     // `launch.token` owns what the value points at and outlives CreateProcessW.
     let security_caps = launch.token.as_deref().map(ContainerToken::capabilities);
     let attr_count: u32 = if security_caps.is_some() { 2 } else { 1 };
+    #[cfg(test)]
+    let attr_count = attr_count + u32::from(launch.confinement.is_some());
     let mut attrs =
         AttributeList::new(attr_count).map_err(|e| prepare_io(PrepareStep::AttributeList, &e))?;
     attrs
@@ -377,6 +406,12 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
         attrs
             .update_security_capabilities(value)
             .map_err(|e| prepare_io(PrepareStep::SecurityCapabilities, &e))?;
+    }
+    #[cfg(test)]
+    if let Some(confinement) = launch.confinement.as_deref() {
+        attrs
+            .update_security_environment(confinement.environment())
+            .map_err(|e| prepare_io(PrepareStep::SecurityEnvironment, &e))?;
     }
 
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -429,6 +464,8 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
         process: unsafe { OwnedHandle::from_raw_handle(pi.hProcess) },
         thread: unsafe { OwnedHandle::from_raw_handle(pi.hThread) },
         pid: pi.dwProcessId,
+        #[cfg(test)]
+        confinement: launch.confinement,
         #[cfg(test)]
         stdout: stdout.parent_stdout,
         #[cfg(test)]
@@ -646,6 +683,29 @@ impl AttributeList {
     }
 }
 
+#[cfg(test)]
+impl AttributeList {
+    /// The list keeps a pointer to `environment`, which must outlive its use.
+    fn update_security_environment(&mut self, environment: &HANDLE) -> io::Result<()> {
+        // SAFETY: the list is initialised, and the value is as long as it is told.
+        let ok = unsafe {
+            UpdateProcThreadAttribute(
+                self.as_mut_ptr(),
+                0,
+                PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT as usize,
+                std::ptr::from_ref(environment).cast(),
+                size_of::<HANDLE>(),
+                null_mut(),
+                null(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 impl Drop for AttributeList {
     fn drop(&mut self) {
         unsafe {
@@ -746,6 +806,8 @@ pub(crate) struct RawChild {
     /// The Job this child leads, registered before it was wrapped.
     group: Option<GroupHandle>,
     #[cfg(test)]
+    _confinement: Option<Box<dyn Confinement>>,
+    #[cfg(test)]
     stdout: Option<std::fs::File>,
     #[cfg(test)]
     stderr: Option<std::fs::File>,
@@ -756,6 +818,7 @@ impl RawChild {
         process: OwnedHandle,
         pid: u32,
         group: Option<GroupHandle>,
+        #[cfg(test)] confinement: Option<Box<dyn Confinement>>,
         #[cfg(test)] stdout: Option<std::fs::File>,
         #[cfg(test)] stderr: Option<std::fs::File>,
     ) -> Self {
@@ -763,6 +826,8 @@ impl RawChild {
             process,
             pid,
             group,
+            #[cfg(test)]
+            _confinement: confinement,
             #[cfg(test)]
             stdout,
             #[cfg(test)]

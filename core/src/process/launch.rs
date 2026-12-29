@@ -22,6 +22,8 @@ use std::path::Path;
 mod windows;
 #[cfg(windows)]
 mod windows_args;
+#[cfg(all(windows, test))]
+pub(crate) use windows::Confinement;
 #[cfg(windows)]
 pub(crate) use windows::{ContainerToken, Launch, RawChild};
 

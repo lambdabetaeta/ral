@@ -72,10 +72,10 @@ pub(crate) mod internal {
         DescriptorSweepFailure, DetachedPidCause, DomainFailure, DomainStep, FilterFailure,
         GrantLimit, GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure,
         LaunchFailure, LaunchImageSubject, LauncherFailure, LauncherRole, MembershipStep,
-        NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinFailure, PrepareCause,
-        PrepareFailure, PrepareInvalid, PrepareStep, ProjectionFailure, ProjectionOpenFailure,
-        RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit, SidFailure,
-        UnavailableFailure, UnsupportedConfinement, WarrantFailure,
+        NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinFailure, PlaceFailure,
+        PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, ProjectionFailure,
+        ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit,
+        SidFailure, UnavailableFailure, UnsupportedConfinement, WarrantFailure,
     };
     pub(crate) use super::protocol::{
         FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,

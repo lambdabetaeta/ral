@@ -80,8 +80,8 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p ral-core -p ral --features ral/allutils,ral-core/test-util --no-fail-fast
-      # Asks only whether exarch builds here.
-      - run: cargo test -p exarch --features exarch/test-util --no-run
+      # Asks only: exarch builds here, but whether its tests pass is not known.
+      - run: cargo test -p exarch --features exarch/test-util --no-fail-fast
         if: always()
         continue-on-error: true
 
