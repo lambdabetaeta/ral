@@ -91,7 +91,7 @@ next_arg(K; σ)                = fail unapplied-function   otherwise (To, any ot
   the parser, `Value::close` transcribes `⟦V⟧_{ρ,Σ}` by direct recursion into
   evaluated `Value`s.
 - Only `Thunk` carries an `Env`. A node's `Occ` (`Occ::of`, computed on first
-  use) over-approximates the names it mentions; `Value::thunk` and
+  use) lists the names it mentions free, in taken branches or not; `Value::thunk` and
   `Value::thunk_node` restrict `ρ` to `occ` at formation, and names under a
   thunk resolve `ρ` then `Σ` when it runs. Lists, maps and variants hold
   evaluated `Value`s directly and carry no environment.

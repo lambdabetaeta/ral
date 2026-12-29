@@ -1,6 +1,6 @@
 # A lease is renewed by mention alone
 
-**A leased name is renewed only by appearing in a successfully compiled program, or by being rebound; evaluation and enumeration renew nothing, and a failed compile ages leases.**
+**A leased name is renewed only by appearing free in a successfully compiled program, or by being rebound; evaluation and enumeration renew nothing, and a failed compile ages leases.**
 
 ## Why
 

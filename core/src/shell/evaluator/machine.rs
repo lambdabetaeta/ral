@@ -1501,6 +1501,16 @@ mod tests {
         assert!(env.iter().all(|(name, _)| mentioned.contains(name)));
     }
 
+    #[test]
+    fn a_redefined_recursive_function_lets_its_predecessor_go() {
+        let mut shell = core_shell();
+        let source = "let f = { |n| if $[$n == 0] { return 0 } else { f $[$n - 1] } }";
+        for _ in 0..2 {
+            run_source(source, &mut shell).expect("define f");
+            assert!(captured(shell.env.get("f")).binding("f").is_none());
+        }
+    }
+
     /// Two runs, as two turns: within one, the grouping pre-pass would lift
     /// the later `let` above `h`.
     #[test]

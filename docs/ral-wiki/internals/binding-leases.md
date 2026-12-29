@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 5068104a
-verified_at_date: 2026-12-14
+verified_at_commit: 99206dd03
+verified_at_date: 2026-12-29
 anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, BindingLedger::note_define, Toplevel::referenced_names, Mentions, pins_live_work, Handle::Withheld, BINDING_IDLE_CALLS, arm_session_ledgers]
 ---
 
@@ -23,8 +23,8 @@ anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, B
 **The clock counts source runs; use is read off program text.** The rule is stated in [[invariants/a-lease-is-renewed-by-mention-alone|a lease is renewed by mention alone]].
 
 - `Shell::run_under` ticks once at a source run's entry, before the checkpoint and before compiling, so a run that fails to parse or check, or panics, ages leases without renewing them. A check-only run and a hook run neither tick nor renew. No wall clock exists.
-- After a successful compile, `Toplevel::referenced_names` renews every name the program mentions. It is the `Mentions` walk that builds each node's `Occ`: a nested node contributes its stored occ, so the harvest is linear and a stored body's names count once, on the run that compiled it.
-- The harvest over-approximates (bound and free names, taken branch or not), which only lengthens a lease.
+- After a successful compile, `Toplevel::referenced_names` renews every name the program mentions free. It is the `Mentions` walk that builds each node's `Occ`: a nested node contributes its stored occ, so the harvest is linear and a stored body's names count once, on the run that compiled it.
+- The harvest over-approximates (free names, taken branch or not; a top-level `let`'s own later uses count too), which only lengthens a lease.
 - A rebind restamps through `note_define`.
 
 ## Pruning

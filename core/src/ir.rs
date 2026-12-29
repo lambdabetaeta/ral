@@ -14,6 +14,7 @@ use crate::syntax::{
     on_term_stack,
 };
 use crate::ty::{Scheme, SiteCell};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -32,14 +33,16 @@ pub(crate) fn is_synthetic(name: &str) -> bool {
     name.starts_with('!')
 }
 
-/// Every name a shape mentions, bound or free: sorted, distinct.
+/// Every name a shape mentions free, in taken branches or not: sorted,
+/// distinct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occ(Arc<[Name]>);
 
 impl Occ {
     pub(crate) fn of(shape: &(impl Mentions + ?Sized)) -> Self {
-        let mut refs = Vec::new();
-        shape.mentions(&mut refs);
+        let mut free = FreeNames::default();
+        shape.mentions(&mut free);
+        let mut refs = free.met;
         refs.sort_unstable();
         refs.dedup();
         Self(refs.into_iter().cloned().collect())
@@ -58,35 +61,63 @@ impl Occ {
     }
 }
 
-/// A shape that names occur in: an overapproximation, with binders and
-/// untaken branches. A nested [`Node`] answers from its cached [`Occ`].
+/// The free names met so far, and how many enclosing binders bind each name.
+#[derive(Default)]
+pub(crate) struct FreeNames<'a> {
+    met: Vec<&'a Name>,
+    bound: FxHashMap<&'a Name, usize>,
+}
+
+impl<'a> FreeNames<'a> {
+    fn meet(&mut self, name: &'a Name) {
+        if self.bound.get(name).is_none_or(|&binders| binders == 0) {
+            self.met.push(name);
+        }
+    }
+
+    fn under(&mut self, names: &[&'a Name], body: impl FnOnce(&mut Self)) {
+        for &name in names {
+            *self.bound.entry(name).or_default() += 1;
+        }
+        body(self);
+        for &name in names {
+            *self.bound.entry(name).or_default() -= 1;
+        }
+    }
+}
+
+/// A shape that names occur in: its free ones, in taken branches or not. A
+/// nested [`Node`] answers from its cached [`Occ`].
 pub(crate) trait Mentions {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>);
+    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>);
 }
 
 impl Mentions for Comp {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
         Part::Comp(self).mentions(out);
     }
 }
 
 impl Mentions for Arc<Comp> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
         self.as_ref().mentions(out);
     }
 }
 
-/// Every member's: the group is one unit.
+/// Every member's, under all their names: the group is one unit.
 impl Mentions for Box<[(Name, Arc<Comp>)]> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for (_name, member) in self {
-            member.mentions(out);
-        }
+    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
+        let names: Vec<_> = self.iter().map(|(name, _)| name).collect();
+        out.under(&names, |out| {
+            for (_name, member) in self {
+                member.mentions(out);
+            }
+        });
     }
 }
 
 impl Mentions for Fields {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
         for (_key, value) in self.iter() {
             Part::Val(&value.item).mentions(out);
         }
@@ -396,13 +427,13 @@ impl Toplevel {
     /// Every name any phrase can reference — the phrase-level analogue of
     /// [`Mentions`], for the same lease ledger.
     pub(crate) fn referenced_names(&self) -> Vec<&str> {
-        let mut out = Vec::new();
+        let mut out = FreeNames::default();
         for phrase in &self.phrases {
             match &phrase.item {
                 Phrase::Define { comp, .. } | Phrase::Run(comp) => comp.mentions(&mut out),
             }
         }
-        out.into_iter().map(AsRef::as_ref).collect()
+        out.met.into_iter().map(AsRef::as_ref).collect()
     }
 }
 
@@ -992,12 +1023,28 @@ impl<'a> Part<'a> {
         }
     }
 
-    fn mentions(self, out: &mut Vec<&'a Name>) {
+    fn mentions(self, out: &mut FreeNames<'a>) {
         match self {
-            Self::Val(Val::Variable(name)) | Self::Head(CommandWord::Name(name)) => out.push(name),
-            Self::Thunk(node) => out.extend(node.occ().names()),
-            Self::Group(node) => out.extend(node.occ().names()),
-            Self::Fields(node) => out.extend(node.occ().names()),
+            Self::Val(Val::Variable(name)) | Self::Head(CommandWord::Name(name)) => out.meet(name),
+            Self::Thunk(node) => node.occ().names().for_each(|name| out.meet(name)),
+            Self::Group(node) => node.occ().names().for_each(|name| out.meet(name)),
+            Self::Fields(node) => node.occ().names().for_each(|name| out.meet(name)),
+            Self::Comp(Spanned {
+                item: CompKind::Lam { param, body },
+                span: _,
+            }) => on_term_stack(|| out.under(&[param], |out| Part::Comp(body).mentions(out))),
+            Self::Comp(Spanned {
+                item:
+                    CompKind::Bind {
+                        comp,
+                        pattern,
+                        rest,
+                    },
+                span: _,
+            }) => on_term_stack(|| {
+                Part::Comp(comp).mentions(out);
+                out.under(&pattern.names(), |out| Part::Comp(rest).mentions(out));
+            }),
             // A linked module is closed under the prelude, not the importer.
             Self::Unit(_)
             | Self::Member(..)

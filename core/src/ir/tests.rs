@@ -253,8 +253,9 @@ fn every_form_survives_the_baked_encoding() {
 #[test]
 fn a_form_mentions_exactly_the_names_it_references() {
     for form in every_variant() {
-        let mut found = Vec::new();
-        form.mentions(&mut found);
+        let mut free = FreeNames::default();
+        form.mentions(&mut free);
+        let mut found = free.met;
         found.sort_unstable();
         let text = serde_json::to_string(&form).unwrap();
         let mut written: Vec<Name> = (text.split('"'))
@@ -277,6 +278,33 @@ fn occ_is_sorted_distinct_and_includes_nested_nodes() {
         let occ: Vec<&str> = node.occ().names().map(|n| &**n).collect();
         assert_eq!(occ, ["a", "b", "c"]);
     }
+}
+
+#[test]
+fn occ_leaves_out_what_a_binder_binds() {
+    let bind = |name: &str, bound, rest| {
+        let pattern = Pattern::Name(name.into());
+        comp(CompKind::bind(pattern, bound, rest))
+    };
+    let lam = comp(CompKind::Lam {
+        param: "p".into(),
+        body: bind(
+            "x",
+            ret("x"),
+            comp(CompKind::Return(Val::list(
+                [
+                    var("p"),
+                    var("x"),
+                    Val::thunk(ret("x")),
+                    Val::thunk(ret("y")),
+                ]
+                .map(Spanned::synthetic),
+            ))),
+        ),
+    });
+    let group: Box<[_]> = [("f".into(), ret("g")), ("g".into(), ret("f"))].into();
+    assert!(Occ::of(&lam).names().map(|n| &**n).eq(["x", "y"]));
+    assert_eq!(Occ::of(&group).len(), 0);
 }
 
 #[test]

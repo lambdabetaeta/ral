@@ -3,7 +3,7 @@ use super::{
 };
 use crate::fact::{DecodeCause, DecodeFailure, Projection};
 use crate::ir::{
-    CommandWord, Comp, CompKind, Exec, Mentions as _, Module, Phrase, Toplevel, Val, test_comps,
+    CommandWord, Comp, CompKind, Exec, Module, Occ, Phrase, Toplevel, Val, test_comps,
 };
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Binding, Env, Value, View};
@@ -31,10 +31,7 @@ fn over(comp: &Comp) -> Json {
 }
 
 fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
-    let mut names = Vec::new();
-    body.mentions(&mut names);
-    names.sort_unstable();
-    names.dedup();
+    let names = Occ::of(&body);
     let unit = |name: &crate::syntax::Name| {
         let value = Value::UNIT;
         (
@@ -45,7 +42,7 @@ fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
             },
         )
     };
-    let env = Env::from_bindings(names.into_iter().map(unit).collect()).unwrap();
+    let env = Env::from_bindings(names.names().map(unit).collect()).unwrap();
     let mut shell = crate::test_helper::core_shell();
     bind_block(&mut shell, "ir", Value::thunk(body, &env));
     let image = image(&shell.marshal(&SpawnGrant::Inherit));
