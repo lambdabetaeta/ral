@@ -24,7 +24,7 @@ use crate::environ::EnvVars;
 use crate::host;
 use crate::path::{
     Access, Dir, EntryName, Handle, Kind, LeafMode, LexicalPath, Located, Reading, RealPath,
-    Resolver, Stat, Visibility, Writing, XdgKind, app_dir, dangling, file_name, shown,
+    Resolver, Stat, Visibility, Writing, XdgKind, app_dir, dangling, extension, file_name, shown,
     spelled_parent, sync_dir, sync_dir_chain, unsynced, walk, walk_dir, walk_dir_made,
     walk_dir_made_synced,
 };
@@ -595,6 +595,13 @@ impl OwnDir {
         bytes: &[u8],
         visibility: Visibility,
     ) -> Result<File, OwnError> {
+        let file = self.install(name, bytes, visibility)?;
+        self.sync()?;
+        Ok(file)
+    }
+
+    /// [`Self::publish`] before it syncs this directory: on an error nothing is installed.
+    fn install(&self, name: &str, bytes: &[u8], visibility: Visibility) -> Result<File, OwnError> {
         let name = self.entry(OwnAct::Make, name)?;
         let mut staged = self
             .find(OwnAct::Make, &name)?
@@ -620,8 +627,33 @@ impl OwnDir {
         if let Some(hook) = on_renamed {
             hook();
         }
-        self.sync()?;
         Ok(file)
+    }
+
+    /// Install `bytes` as [`Self::publish`] does at `name`, or where that is taken at the
+    /// first vacant of `stem 2.ext`, `stem 3.ext`, and so on. Returns the name it took too.
+    /// The caller syncs this directory.
+    ///
+    /// # Errors
+    /// The stage's, write's or rename's: nothing is installed.
+    pub fn publish_beside(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        visibility: Visibility,
+    ) -> Result<(String, File), OwnError> {
+        let (stem, dotted) =
+            extension(name).map_or((name, ""), |ext| name.split_at(name.len() - ext.len() - 1));
+        let mut candidate = name.to_owned();
+        let mut number = 2_u32;
+        loop {
+            match self.install(&candidate, bytes, visibility) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                installed => return installed.map(|file| (candidate, file)),
+            }
+            candidate = format!("{stem} {number}{dotted}");
+            number += 1;
+        }
     }
 
     /// Read JSON from `name`. Return `Ok(None)` for an absent entry; invalid
@@ -1287,3 +1319,58 @@ pub fn create_named(path: &Path) -> Result<File, OwnError> {
         .create_new(Visibility::Public)
         .map_err(|e| io_at(OwnAct::Make, path, e))
 }
+
+/// Save `bytes` as a new file in the user's `folder`, which must be there, at
+/// `name` or a numbered one beside it, marked as come from elsewhere. Returns
+/// the name it took.
+///
+/// # Errors
+/// [`OwnError::NoCwd`]; the walk's; and [`OwnDir::publish_beside`]'s.
+pub fn download(folder: &Path, name: &str, bytes: &[u8]) -> Result<String, OwnError> {
+    let spelling = anchored(folder)?;
+    let dir = walk_dir(&spelling).map_err(|e| walked(OwnAct::Open, folder, e))?;
+    let dir = OwnDir::new(writing(dir), spelling);
+    let (saved, file) = dir.publish_beside(name, bytes, Visibility::Public)?;
+    // The file is there: a failure told now would have it saved twice.
+    let _ = dir.sync();
+    mark_foreign(&file, &dir.path().join(&saved));
+    Ok(saved)
+}
+
+/// Quarantine `file`, as a browser does.
+#[cfg(target_os = "macos")]
+fn mark_foreign(file: &File, _at: &Path) {
+    let seconds = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |since| since.as_secs());
+    let mark = format!("0081;{seconds:08x};ral;");
+    // Some disks hold no marks.
+    let _ = rustix::fs::fsetxattr(
+        file,
+        c"com.apple.quarantine",
+        mark.as_bytes(),
+        rustix::fs::XattrFlags::empty(),
+    );
+}
+
+/// Put the file at `at` in the Internet zone, as a browser does.
+#[cfg(windows)]
+fn mark_foreign(_file: &File, at: &Path) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let mut stream = at.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .write(true)
+        .create(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let opened = site!(Silent::Write, options => open(stream));
+    // Some disks hold no marks.
+    let _ = opened.and_then(|mut zone| zone.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"));
+}
+
+/// No mark is known here.
+#[cfg(not(any(target_os = "macos", windows)))]
+const fn mark_foreign(_file: &File, _at: &Path) {}

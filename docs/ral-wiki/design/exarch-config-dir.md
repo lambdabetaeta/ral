@@ -54,6 +54,8 @@
 ## What exarch keeps
 
 - What is typed into `/providers`, the apps' idle setting and the MCP servers that have a token lie in the state, and join the files as a third set of statements. So exarch writes no config file, and computed values and comments stay as written.
+- What an agent gives the user lies in the folder of its run, whole or not at all, and goes with it.
+- **In a folder of the user's, an app writes only at Save**: into Downloads, whose place the system tells, under a name that nothing has. On macOS and Windows it is marked as come from elsewhere, where the disk holds such marks. There is no dialog: the place chosen could lie in a folder that an agent may change, and a dialog has to replace files.
 - The files are read when a process begins; an edit counts from the next start. A window alone reads them again, whenever it opens `/login` or `/providers`, so that a provider that a yes has added can be given its key there. A proposed text is read for five seconds at most; at a start nothing but the person's own interrupt stops one that has no end, since a timer is a thread, and there may be none before the keys are out of the environment. Its memory has no bound.
 
 ## The trust model

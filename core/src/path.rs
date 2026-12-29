@@ -36,6 +36,7 @@ pub use basedir::{XdgKind, app_dir, settings_trees};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use canon::twins;
 pub(crate) use device::is_dos_nul;
+pub use device::portable_name;
 pub use forms::{CwdPath, GrantSpelling, LexicalPath, NotACwd};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use handle::Installing;

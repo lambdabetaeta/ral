@@ -297,6 +297,16 @@ pub(crate) fn remove_conversation(run: String) -> Result<(), String> {
     runs::remove(&run)
 }
 
+/// Save into Downloads the file `name` given in the folder `run`; the name it was saved under.
+#[tauri::command(async)]
+pub(crate) fn save_file(app: AppHandle, run: String, name: String) -> Result<String, String> {
+    let downloads = app.path().download_dir().map_err(|_| {
+        "This computer does not say where your Downloads folder is. On Linux, install \
+         xdg-user-dirs, run `xdg-user-dirs-update`, and press Save again."
+    })?;
+    runs::save(&run, &name, &downloads)
+}
+
 /// How long one that begins from now on stays open with no window and nothing to do, which `idle`
 /// sets if given.
 #[tauri::command(async)]

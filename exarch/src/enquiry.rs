@@ -27,6 +27,7 @@ pub(crate) enum Request {
     Pins(PinsRequest),
     Context(ContextRequest),
     Look(Look),
+    Give(Give),
     McpList(Address),
     McpCall(McpCall),
     Config(ConfigRequest),
@@ -51,7 +52,7 @@ impl Request {
             Self::Context(ContextRequest::List | ContextRequest::Open(_)) => is::<Vec<Entry>>,
             Self::Context(ContextRequest::Read(_)) => is::<Vec<TranscriptTurn>>,
             Self::Context(ContextRequest::Grep(_)) => is::<GrepHits>,
-            Self::Context(ContextRequest::Gist(_)) => is::<String>,
+            Self::Context(ContextRequest::Gist(_)) | Self::Give(_) => is::<String>,
             Self::Look(_) | Self::Config(_) => is::<()>,
             Self::McpList(_) => is::<mcp::Listing>,
             Self::McpCall(_) => is::<mcp::Answer>,
@@ -532,6 +533,13 @@ pub(crate) struct Look {
     pub(crate) read: Result<Bytes, String>,
 }
 
+/// A file for the user, as `exarch-give` read it.
+#[derive(Datum)]
+pub(crate) struct Give {
+    pub(crate) name: String,
+    pub(crate) bytes: Bytes,
+}
+
 /// `mcp-call`.
 #[derive(Datum)]
 pub(crate) struct McpCall {
@@ -730,6 +738,10 @@ mod tests {
             Request::Pins(PinsRequest::Clear(key())),
             Request::Pins(PinsRequest::Read(key())),
             Request::Pins(PinsRequest::List),
+            Request::Give(Give {
+                name: "poster.pdf".into(),
+                bytes: vec![0, 159, 255].into(),
+            }),
             Request::McpCall(McpCall {
                 address: "https://mcp.example.com/mcp".parse().unwrap(),
                 tool: "search".into(),

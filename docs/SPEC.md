@@ -4639,7 +4639,7 @@ The language is the core builtins and the prelude; a host may install more names
 | `spawn` without a title | accepted | accepted | refused | refused | refused |
 | grace for cleanup after a stop | 5 s | 5 s | 2 s | 2 s | 2 s |
 
-Exarch's builtins are `exarch-surface`, `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `view-text`, `view-hash`, `edit-hash`, `edit-replace`, `grep-files`, `grep-hidden`, `find-files`, `explore-dir`, `exarch-look`, `skill` and `skill-list`, with a documented library written in ral. A portable script assumes none of them.
+Exarch's builtins are `exarch-surface`, `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-config`, `mcp-list`, `mcp-call`, `view-text`, `view-hash`, `edit-hash`, `edit-replace`, `grep-files`, `grep-hidden`, `find-files`, `explore-dir`, `exarch-look`, `exarch-give`, `skill` and `skill-list`, with a documented library written in ral. A portable script assumes none of them.
 
 In exarch:
 

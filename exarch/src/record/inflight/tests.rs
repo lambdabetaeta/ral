@@ -153,7 +153,8 @@ fn act_lines(restarted: bool) -> String {
                 None,
                 Some(A::Config),
             ),
-            A::Config => (Some("your global config.ral"), None, None),
+            A::Config => (Some("your global config.ral"), None, Some(A::Give)),
+            A::Give => (Some("poster.pdf"), None, None),
         };
         writeln!(told, "{}", act_line(act, subject, born, restarted)).unwrap();
     }

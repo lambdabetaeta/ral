@@ -17,6 +17,7 @@ A name prefixed `exarch-` is an operation on the agent itself — its fleet, con
 - `exarch-agents` calls sub-models on your bindings and reads back the values they reply with
 - `exarch-context` lists your turns and gists, shortens your context with new ones, and reads back what stands under them
 - `exarch-look` shows you a PNG or JPEG file, such as a plot you drew
+- `exarch-give` gives the user a finished file that belongs in no folder of theirs
 - `mcp-list` lists the tools and the events of an MCP server, which you name by its address
 - `mcp-call` calls one of those tools
 

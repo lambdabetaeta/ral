@@ -13,6 +13,11 @@
        wears its shadow; a process card inside a dial stays flat. */
     .msg .mark-card { box-shadow: var(--shadow-soft); }
 
+    .file-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+    .file-name, .file-saved { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .file-name { flex: 1; }
+    .file-row .row-failure { flex-basis: 100%; margin: 0; }
+
     /* Hue signals severity or an action; inert machine text uses monospace. */
     .mark-text { margin: 0; line-height: 1.55; }
     .role-plain { color: var(--ink); }

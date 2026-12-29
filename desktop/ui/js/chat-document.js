@@ -136,6 +136,14 @@ export function addCardBlock(marks) {
   pushBlock({ kind: "card", marks, rung: 1 });
 }
 
+/** A file that the assistant gave; it stands outside the steps, as a card does.
+ * @param {string} run @param {string} name */
+export function addFileBlock(run, name) {
+  dropUnfinished();
+  openDial = null;
+  pushBlock({ kind: "file", run, name });
+}
+
 const RUNG_LABELS = ["", "all steps", "all scripts"];
 
 // A new dial enters with its first entry, never as an empty shell; opening ends prose.

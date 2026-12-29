@@ -66,6 +66,11 @@ export function removeConversation(run) {
   return invoke("remove_conversation", { run });
 }
 
+/** Into Downloads; answers with the name it was saved under. @param {string} run @param {string} name @returns {Promise<string>} */
+export function saveFile(run, name) {
+  return invoke("save_file", { run, name });
+}
+
 /** `null` reads the setting, else sets it. @param {string | null} idle @returns {Promise<string>} */
 export function keepOpen(idle) {
   return invoke("keep_open", { idle });

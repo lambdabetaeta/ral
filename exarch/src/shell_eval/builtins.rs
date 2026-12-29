@@ -3,7 +3,7 @@
 //! which do not belong in core.
 
 use crate::card::{encode_skill, text_for_number};
-use crate::enquiry::{Look, Request};
+use crate::enquiry::{Give, Look, Request};
 use crate::failure::{CardFailure, DecodeRefusal, ExarchFailure, SkillFailure};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
@@ -18,7 +18,7 @@ use ral_core::fact::{
 };
 use ral_core::io::{TEXT_LIMIT, read_whole};
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
-use ral_core::path::{LeafMode, LexicalPath, Reading};
+use ral_core::path::{LeafMode, LexicalPath, Reading, basename};
 use ral_core::shell::builtins::builtin_surface;
 use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
@@ -528,6 +528,15 @@ fn builtin_look(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled
     }
 }
 
+/// `exarch-give PATH`. A file that cannot be read is the call's own error.
+fn builtin_give(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    let path = args[0].as_str("exarch-give")?;
+    let bytes = read_file(shell, path, "exarch-give", u64::MAX)?.into();
+    let name = basename(path).to_owned();
+    let request = Request::Give(Give { name, bytes });
+    harness::ask("exarch-give", request, mooring, shell)
+}
+
 /// Why a file was not read, without its name, which the act's row shows.
 fn unread(reason: &Reason) -> String {
     match reason {
@@ -623,6 +632,11 @@ fn scheme_view_text(_: &mut Binders) -> Ty {
 /// `exarch-look :: Str → F Unit`
 fn scheme_look(_: &mut Binders) -> Ty {
     thunk(fun(Ty::string(), pure(Ty::unit())))
+}
+
+/// `exarch-give :: Str → F Str`
+fn scheme_give(_: &mut Binders) -> Ty {
+    thunk(fun(Ty::string(), pure(Ty::string())))
 }
 
 /// `view-hash :: Str → Int → Int → F [[line: Int, hash: Str, text: Str]]`
@@ -738,7 +752,7 @@ fn builtin_exarch_surface(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
 
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
-static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
+static EXARCH_BUILTINS_ARR: [BuiltinEntry; 13] = [
     BuiltinEntry::new(
         Cow::Borrowed("exarch-surface"),
         ral_core::typecheck::builtins::scheme::surface_op,
@@ -756,6 +770,12 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
         scheme_look,
         "exarch-look <path>  — see the PNG or JPEG file PATH, such as a plot you drew: your next request shows it to you, after this call's answer. At most 2 MiB, 8 to 3000 pixels a side and 512 in all, and four pictures in one turn, however many calls it makes.",
         BuiltinBody::Static(builtin_look),
+    ),
+    BuiltinEntry::new(
+        Cow::Borrowed("exarch-give"),
+        scheme_give,
+        "exarch-give <path>  — give the user the file PATH: exarch keeps it, and an app shows it with a button to save it. For finished results only; give several files as one .zip. At most 64 MiB a file and 1 GiB in all. Returns the name that it was kept under. A helper cannot give: it names the file in its reply.",
+        BuiltinBody::Static(builtin_give),
     ),
     BuiltinEntry::new(
         Cow::Borrowed("view-hash"),

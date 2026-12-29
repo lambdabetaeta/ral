@@ -6,14 +6,16 @@ use super::messages::{DesktopEvent, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
 use exarch::provider::Usage;
 use exarch::record::{
-    AgentId, AgentState, Commit, Event, Forensic, Record, Sign, Transcript, ViewEvent, Voice,
-    context_rows_card, prose,
+    AgentId, AgentState, Commit, EnquiryAction, Event, Forensic, Record, Sign, Transcript,
+    ViewEvent, Voice, context_rows_card, prose,
 };
 use exarch::window::Window;
 use std::collections::BTreeSet;
 
 pub(crate) struct PageView {
     root: AgentId,
+    /// The exarchate's folder, if it lies on this machine.
+    run: Option<String>,
     helpers: BTreeSet<AgentId>,
     busy: u32,
     state: Option<AgentState>,
@@ -24,9 +26,10 @@ pub(crate) struct PageView {
 }
 
 impl PageView {
-    pub(crate) fn new(root: AgentId) -> Self {
+    pub(crate) fn new(root: AgentId, run: Option<String>) -> Self {
         Self {
             root,
+            run,
             helpers: BTreeSet::new(),
             busy: 0,
             state: None,
@@ -45,7 +48,7 @@ impl PageView {
     pub(crate) fn slice(&mut self, commit: &Commit, asked: bool) -> Vec<DesktopEvent> {
         let of_root = commit.agent() == self.root;
         let events: Vec<_> = (commit.records().iter())
-            .flat_map(|row| project(of_root, asked, row.value()))
+            .flat_map(|row| project(of_root, self.run.as_deref(), asked, row.value()))
             .flatten()
             .collect();
         self.drawn(&events);
@@ -110,7 +113,12 @@ impl PageView {
 }
 
 /// Project a record to page events. A root message includes its prose before its event.
-fn project(of_root: bool, asked: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
+fn project(
+    of_root: bool,
+    run: Option<&str>,
+    asked: bool,
+    record: &Record,
+) -> [Option<DesktopEvent>; 2] {
     if !of_root {
         return [of_helper(record), None];
     }
@@ -127,13 +135,22 @@ fn project(of_root: bool, asked: bool, record: &Record) -> [Option<DesktopEvent>
         record,
         Record::Forensic(Forensic::TeardownFailed { .. } | Forensic::EngineDisconnected { .. })
     );
-    let told = if let Record::Transcript(Transcript::Rewound { anchor }) = record {
-        Some(DesktopEvent::Rewound {
+    let told = match record {
+        Record::Transcript(Transcript::Rewound { anchor }) => Some(DesktopEvent::Rewound {
             turn: *anchor,
             asked,
-        })
-    } else {
-        event(record).filter(|_| !said).or_else(|| fact(record))
+        }),
+        Record::Display(ViewEvent::HarnessCall {
+            verb: EnquiryAction::Give,
+            subject: Some(name),
+            outcome: Ok(_),
+        }) if let Some(run) = run => Some(DesktopEvent::File {
+            run: run.to_owned(),
+            name: name.clone(),
+        }),
+        Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
+            event(record).filter(|_| !said).or_else(|| fact(record))
+        }
     };
     [answered, told]
 }
@@ -245,7 +262,7 @@ mod tests {
     use super::*;
     use exarch::card::{Change, Mark};
     use exarch::provider::ProviderError;
-    use exarch::record::{Cause, Control, EnquiryAction, NonEmpty, Status};
+    use exarch::record::{Cause, Control, NonEmpty, Status};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
@@ -292,7 +309,7 @@ mod tests {
     fn shown(record: impl Into<Record>) -> [Value; 2] {
         let record = record.into();
         [true, false].map(|of_root| {
-            (project(of_root, false, &record).into_iter().flatten())
+            (project(of_root, None, false, &record).into_iter().flatten())
                 .map(|event| gist(&as_json(Some(event))))
                 .collect()
         })
@@ -554,7 +571,7 @@ mod tests {
     #[test]
     fn a_line_is_one_ordered_batch() {
         let error = |text: &str| Record::Forensic(Forensic::Error { text: text.into() });
-        let mut picture = PageView::new(ROOT);
+        let mut picture = PageView::new(ROOT, None);
         let records = NonEmpty {
             first: error("first"),
             rest: vec![error("second"), Record::Forensic(Forensic::Cancelled)],
@@ -572,8 +589,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_root_gave_is_one_to_save_only_from_here() {
+        let row = |outcome: Result<&str, &str>| {
+            NonEmpty::one(Record::Display(ViewEvent::HarnessCall {
+                verb: EnquiryAction::Give,
+                subject: Some("poster.pdf".into()),
+                outcome: outcome.map(str::to_owned).map_err(str::to_owned),
+            }))
+        };
+        let given = || row(Ok("/kept/poster.pdf"));
+        let told = |run: Option<&str>, records| {
+            let mut picture = PageView::new(ROOT, run.map(str::to_owned));
+            slice(&mut picture, records)
+        };
+        assert_eq!(
+            told(Some("r"), given()),
+            json!([{"type": "file", "run": "r", "name": "poster.pdf"}])
+        );
+        assert_eq!(told(None, given())[0]["type"], "event");
+        assert_eq!(told(Some("r"), row(Err("too large")))[0]["type"], "event");
+        let mut picture = PageView::new(ROOT, Some("r".into()));
+        let helper = Commit::placeholder(AgentId::new(8), 1, given());
+        assert!(picture.slice(&helper, false).is_empty());
+    }
+
+    #[test]
     fn open_sends_growth_and_is_said_again_after_what_may_hide_it() {
-        let mut picture = PageView::new(ROOT);
+        let mut picture = PageView::new(ROOT, None);
         let open = |keep: u32, text: &str| json!({"type": "open", "keep": keep, "text": text});
         assert_eq!(as_json(picture.grown("a\u{1f600}")), open(0, "a\u{1f600}"));
         assert_eq!(as_json(picture.grown("a\u{1f600}")), Value::Null);
@@ -590,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_pending_state_is_told_again_after_a_slice_that_drew() {
-        let mut picture = PageView::new(ROOT);
+        let mut picture = PageView::new(ROOT, None);
         let drawn = || NonEmpty::one(Record::Forensic(Forensic::Error { text: "e".into() }));
         let unshown = NonEmpty::one(Record::Control(Control::Cleared));
         for (state, again) in [

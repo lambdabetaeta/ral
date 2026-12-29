@@ -113,6 +113,49 @@ fn publish_returns_the_installed_read_write_file_and_never_overwrites() {
 }
 
 #[test]
+fn publish_beside_takes_the_next_number_and_replaces_nothing() {
+    let dir = scratch("publish-beside");
+    let keep = |name, bytes: &[u8]| {
+        let published = dir.publish_beside(name, bytes, Visibility::Private);
+        published.unwrap().0
+    };
+    for (name, kept) in [
+        ("a.tar.gz", ["a.tar.gz", "a.tar 2.gz", "a.tar 3.gz"]),
+        ("poster", ["poster", "poster 2", "poster 3"]),
+    ] {
+        for (bytes, expected) in (0_u8..).zip(kept) {
+            assert_eq!(keep(name, &[bytes]), expected);
+        }
+        for (bytes, at) in (0_u8..).zip(kept) {
+            assert_eq!(dir.read(at).unwrap(), [bytes], "{at}");
+        }
+    }
+    assert_eq!(dir.list().unwrap().len(), 6, "no staged sibling is left");
+}
+
+#[test]
+fn download_saves_beside_what_is_there_in_a_folder_that_is_there() {
+    let dir = scratch("download");
+    assert_eq!(download(dir.path(), "a.txt", b"one").unwrap(), "a.txt");
+    assert_eq!(download(dir.path(), "a.txt", b"two").unwrap(), "a 2.txt");
+    assert_eq!(dir.read("a.txt").unwrap(), b"one");
+    assert_eq!(dir.read("a 2.txt").unwrap(), b"two");
+    let absent = download(&dir.path().join("absent"), "a.txt", b"one");
+    assert_eq!(absent.unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(dir.stat("absent").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_download_is_marked_as_come_from_elsewhere() {
+    let dir = scratch("download-marked");
+    let saved = download(dir.path(), "a.txt", b"one").unwrap();
+    let stream = dir.path().join(format!("{saved}:Zone.Identifier"));
+    let mark = std::fs::read_to_string(stream).unwrap();
+    assert_eq!(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+#[test]
 fn vacant_publish_refuses_a_name_taken_after_staging() {
     let dir = scratch("publish-contended");
     let name = dir.entry(OwnAct::Make, "record").unwrap();
@@ -782,6 +825,22 @@ mod unix {
             dir.stat("nowhere").is_none(),
             "nothing is made through a link"
         );
+    }
+
+    #[test]
+    fn a_download_does_not_write_through_a_link_at_its_name() {
+        let dir = scratch("download-link");
+        symlink("nowhere", dir.path().join("l")).unwrap();
+        assert_eq!(download(dir.path(), "l", b"saved").unwrap(), "l 2");
+        assert_eq!(dir.stat("l").unwrap().kind, Kind::Symlink);
+        assert!(dir.stat("nowhere").is_none());
+    }
+
+    #[test]
+    fn a_download_that_is_in_place_is_no_failure_where_its_folder_cannot_be_synced() {
+        let dir = scratch("download-unsynced");
+        let _unreadable = Restricted::to(dir.path(), 0o300);
+        assert_eq!(download(dir.path(), "a.txt", b"one").unwrap(), "a.txt");
     }
 
     #[test]

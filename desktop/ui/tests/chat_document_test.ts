@@ -1,5 +1,7 @@
 /// <reference lib="deno.ns" />
 
+import { answers, asked } from "./page.ts";
+import { fileRow } from "../js/projector.js";
 import {
   addAnswer,
   addUserMessage,
@@ -40,13 +42,16 @@ Deno.test("a process card is drawn also where no dial is open", () => {
   equal(blocks[0].entries[0].cards, [[{ mark: "first" }], [{ mark: "second" }]]);
 });
 
-/** As much of an element as a dial is built from. */
+/** As much of an element as a dial or a file's row is built from. */
 class Node {
   kids: Node[] = [];
   textContent = "";
   className = "";
   dataset = {};
   classList = { toggle() {} };
+  disabled = false;
+  click = () => {};
+  replaceWith = (_: Node) => {};
   append(...kids: Node[]) {
     this.kids.push(...kids);
   }
@@ -54,7 +59,9 @@ class Node {
     this.kids.push(kid);
   }
   setAttribute() {}
-  addEventListener() {}
+  addEventListener(_: string, call: () => void) {
+    this.click = call;
+  }
   get childElementCount() {
     return this.kids.length;
   }
@@ -99,6 +106,32 @@ Deno.test("an event shows its head at one rung and the rest at the next, an urge
     dialAddCall({ tool: "ral", cmd: "ls", summary: "Look" });
     event("errand", "", false);
     equal(tip(), "Look");
+  } finally {
+    globalThis.document = document;
+  }
+});
+
+Deno.test("a file's name is shown as text, and Save says where it went or stays", async () => {
+  const document = globalThis.document;
+  globalThis.document = { createElement: () => new Node() } as unknown as Document;
+  try {
+    const name = "<img src=x onerror=alert(1)>.pdf";
+    const row = () => (fileRow("run", name) as unknown as Node).kids[0];
+    const saved = row(), failed = row();
+    const [title, save] = saved.kids;
+    equal(title.text(), name);
+    let said = "";
+    save.replaceWith = (by) => said = by.text();
+    answers.save_file = "poster.pdf";
+    const settled = () => new Promise((done) => setTimeout(done));
+    save.click();
+    equal(asked.at(-1), ["save_file", { run: "run", name }]);
+    await settled();
+    equal(said, "Saved in Downloads as poster.pdf");
+    answers.save_file = Promise.reject("The disk is full.");
+    failed.kids[1].click();
+    await settled();
+    equal([failed.kids[1].disabled, failed.kids[2].text()], [false, "The disk is full."]);
   } finally {
     globalThis.document = document;
   }

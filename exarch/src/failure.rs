@@ -5,6 +5,7 @@ mod context;
 mod credential;
 mod edit;
 mod engine;
+mod give;
 mod mcp;
 mod picture;
 mod policy;
@@ -28,6 +29,7 @@ pub(crate) use credential::{
 };
 pub(crate) use edit::{EditFailure, LiteralMiss};
 pub(crate) use engine::{EngineCause, EngineFailure, EngineStep};
+pub(crate) use give::GiveFailure;
 pub(crate) use mcp::McpFailure;
 pub(crate) use picture::PictureFailure;
 pub(crate) use policy::{EscapedLoad, PolicyFailure};
@@ -74,6 +76,7 @@ pub(crate) enum ExarchFailure {
     Edit(EditFailure),
     Skill(SkillFailure),
     Picture(PictureFailure),
+    Give(GiveFailure),
     Mcp(McpFailure),
     /// A search's hits passed what ral holds of a text.
     TooManyMatches,
@@ -108,6 +111,7 @@ impl HostCause for ExarchFailure {
             Self::Edit(value) => format!("edit: {}", value.describe()),
             Self::Skill(value) => format!("skill: {}", value.describe()),
             Self::Picture(value) => format!("exarch-look: {}", value.describe()),
+            Self::Give(value) => format!("exarch-give: {}", value.describe()),
             Self::Mcp(value) => format!("mcp: {value}"),
             Self::TooManyMatches => "search: the matches come to more than 64 MiB".into(),
         }
@@ -119,6 +123,7 @@ impl HostCause for ExarchFailure {
             Self::Edit(cause) => cause.advice(),
             Self::Skill(cause) => cause.advice(),
             Self::Picture(cause) => cause.advice(),
+            Self::Give(cause) => cause.advice(),
             Self::Recording(cause) => cause.advice(),
             Self::Context(cause) => cause.advice(),
             Self::Schedule(cause) => cause.advice(),

@@ -1,7 +1,8 @@
-//! Device names: the discard sink, and the DOS names no file may take.
+//! File names: the discard sink, and the names no file may take.
 
-use super::PathRules;
 use super::lex::{HeadKind, parse_bytes};
+use super::{PathRules, extension};
+use crate::syntax::is_hidden;
 
 /// Matches `/dev/null` under POSIX rules or `\\.\NUL` under Windows rules
 /// (case-insensitive, with either separator). Other reserved names are
@@ -41,6 +42,43 @@ pub(crate) fn reserved_device_refusal(path: &[u8], rules: PathRules) -> Option<S
 /// Whether `name`, one component, is `NUL` as Win32 matches device names.
 pub(crate) fn is_dos_nul(name: &str) -> bool {
     dos_stem(name.as_bytes()).eq_ignore_ascii_case(b"nul")
+}
+
+/// Whether `name` is a file name that is good on every system.
+///
+/// # Errors
+/// Why not, without the name, which may be hostile.
+pub fn portable_name(name: &str) -> Result<(), &'static str> {
+    let why = if name.is_empty() {
+        "it is empty"
+    } else if name.len() > 200 {
+        "it is longer than 200 bytes"
+    } else if name.starts_with('.') {
+        "it starts with a dot"
+    } else if win32_trimmed(name.as_bytes()).len() < name.len() {
+        "it ends in a dot or a blank, which Windows drops"
+    } else if name.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) {
+        "it holds one of < > : \" / \\ | ? *, which some systems refuse"
+    } else if name.chars().any(|c| c.is_control() || is_hidden(c)) {
+        "it holds a control or hidden character"
+    } else if is_reserved_device_stem(dos_stem(name.as_bytes())) {
+        "Windows keeps it for a device, with any extension"
+    } else if acts_when_shown(name) {
+        "Windows acts on such a file when its folder is merely shown: \
+         give it inside an archive or under another name"
+    } else {
+        return Ok(());
+    };
+    Err(why)
+}
+
+/// Whether Windows acts on a file `name` when its folder is merely shown.
+fn acts_when_shown(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let ending = extension(&name).unwrap_or_default();
+    name == "desktop.ini"
+        || matches!(ending, "lnk" | "url" | "scf" | "local")
+        || matches!(ending, "library-ms" | "searchconnector-ms" | "search-ms")
 }
 
 /// What Win32 matches device names against: `name` before its first `.`.
@@ -137,6 +175,39 @@ mod tests {
         }
         let named = reserved_device_refusal(br"\\?\C:\denied\nul.txt", W);
         assert_eq!(named.as_deref(), Some("nul.txt"));
+    }
+
+    #[test]
+    fn a_portable_name_is_good_on_every_system() {
+        let long = "x".repeat(200);
+        for name in [
+            "r\u{e9}sum\u{e9} (final).tar.gz",
+            "Poster 2",
+            "COM10",
+            &long,
+        ] {
+            assert_eq!(portable_name(name), Ok(()), "{name}");
+        }
+        let longer = "x".repeat(201);
+        for name in [
+            "",
+            ".zq",
+            "zq.",
+            "zq ",
+            "con",
+            "NUL.txt",
+            "lpt\u{b9}.log",
+            "Desktop.INI",
+            &longer,
+        ] {
+            assert!(portable_name(name).is_err(), "{name}");
+        }
+        for end in "LNK url Scf library-ms searchconnector-ms search-ms local".split(' ') {
+            assert!(portable_name(&format!("zq.pdf.{end}")).is_err(), "{end}");
+        }
+        for c in "/\\<>:\"|?*\n\t\u{1b}\u{202e}\u{2028}".chars() {
+            assert!(portable_name(&format!("z{c}q")).is_err(), "{c:?}");
+        }
     }
 
     #[test]

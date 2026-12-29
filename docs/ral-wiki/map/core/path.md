@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3af2c028a
+generated_at_commit: 899474346
 generated_at_date: 2026-12-29
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
@@ -15,7 +15,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 - `forms.rs` — `CwdPath`, `LexicalPath` (`is_direct_discard`), and `GrantSpelling` (`from_path`, `new`, `as_path`, `shown`, `slashed`).
 - `resolver.rs` — `Resolver::{resolve, resolve_named, anchor}`, the only makers of a `LexicalPath`.
 - `abbrev.rs` — the written abbreviations `~` and `xdg:` (`Abbrev`), expanded once, never in a string (`expand_typed` alone, for what a person typed); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `settings_trees`, `app_dir`; `whereabouts` (`resolver.rs`) walks to where such a folder is or would be, and `Trace::meets` (`identity.rs`) says whether a folder meets it ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
-- `device.rs` — the discard device and DOS reserved names; `namespace.rs` — `RemotePath`, `EnginePath` (whose machine a path names, [[invariants/a-remote-path-is-spelled-by-its-machine|a-remote-path-is-spelled-by-its-machine]]).
+- `device.rs` — the discard device, DOS reserved names and `portable_name`, a file name good on every system, and none that Windows acts on when its folder is merely shown; `namespace.rs` — `RemotePath`, `EnginePath` (whose machine a path names, [[invariants/a-remote-path-is-spelled-by-its-machine|a-remote-path-is-spelled-by-its-machine]]).
 - `show.rs` — `shown`, `to_text`, `fold_for` ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]); `complete.rs` — `PartialPath`, which asks its caller what a typed `~` or `xdg:` stands for (the engine's `Probe::BaseDir`).
 
 ## Physical, through held objects

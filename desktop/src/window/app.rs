@@ -56,6 +56,7 @@ pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::W
             conversation::open_conversation,
             conversation::close_conversation,
             conversation::remove_conversation,
+            conversation::save_file,
             conversation::keep_open,
             conversation::change_folder,
             conversation::send_message,

@@ -34,8 +34,8 @@ pub(crate) fn brief(
     }
     if shared.is_empty() {
         brief.push_str(
-            "- none: no folders are currently shared. If the job needs files, ask the user to add \
-             the folder that holds them.\n",
+            "- none: no folders are currently shared. If the job needs the user's \
+             files, ask the user to add the folder that holds them.\n",
         );
     }
     // The latest withdrawal of a path says how it stands.

@@ -14,6 +14,7 @@ given gists over '4–18'
 looked at '/tmp/seen.png'
 called 'search' at https://mcp.example.com/mcp, which may have run
 asked the person to change 'your global config.ral'
+gave the user 'poster.pdf'
 
 ## act_line, restarted
 started agent 'hunter' (agent 23)
@@ -31,6 +32,7 @@ given gists over '4–18'
 looked at '/tmp/seen.png'
 called 'search' at https://mcp.example.com/mcp, which may have run
 asked the person to change 'your global config.ral'
+gave the user 'poster.pdf'
 
 ## evidence
 [EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]

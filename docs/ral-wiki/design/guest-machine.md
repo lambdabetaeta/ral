@@ -21,6 +21,7 @@
 
 - The machine boots with none. Each folder is exposed on the host and mounted at `/work/<name>` while the machine runs, at most `MAX_FOLDERS` (8) at once; `/work` itself is a read-only directory of mountpoints.
 - A withdrawal is certified by the guest's non-lazy unmount before the host takes the folder away, and a change that cannot be confirmed ends the machine: [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]], [[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]].
+- **What belongs in no folder is handed over, not shared.** The file is read inside the machine with the agent's own rights and crosses whole as an enquiry ([[design/engine-protocol|engine-protocol]]). The exarchate judges its name and its size, keeps it beside its log, and writes the row that an app's Save stands on. So the agent never writes on the host's disk, and there is no mount and no list to refresh. Once the machine is gone the agent cannot read again what it gave.
 
 ## Network
 

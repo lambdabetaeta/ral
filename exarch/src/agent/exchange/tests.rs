@@ -875,6 +875,27 @@ fn dispatched(records: &[Record]) -> Vec<&str> {
 
 #[cfg(unix)]
 #[test]
+fn a_file_given_over_a_socket_is_kept_whole_though_the_script_deletes_its_own() {
+    use crate::test_helper::{FakeFactory, Guest};
+    let factory = FakeFactory::new([Guest::Spawns]);
+    let (mut session, _scratch) =
+        Agent::socket_for_test(crate::agent::TestLaunch::new("system"), factory);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("poster.pdf");
+    let bytes: Vec<u8> = (0..=255).cycle().take(3 << 20).collect();
+    std::fs::write(&file, &bytes).unwrap();
+    let path = file.display();
+    let give = format!("give: exarch-give #'{path}'#\n/bin/rm #'{path}'#");
+    run_script(&mut session, calling(&[&[&give]]).then(Reply::text("done")));
+    let outcome = deliberate(&mut session, "make a poster");
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert!(!file.exists());
+    let files = session.run_dir().dir(crate::app::FILES).unwrap();
+    assert!(files.read("poster.pdf").unwrap() == bytes);
+}
+
+#[cfg(unix)]
+#[test]
 fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacement() {
     use crate::test_helper::{FakeFactory, Guest};
     for replace in [true, false] {

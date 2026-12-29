@@ -27,6 +27,8 @@ pub(crate) const WINDOWS: &str = "windows";
 pub const RECORD: &str = "record.jsonl";
 /// Log of engine links and consoles in the run directory.
 pub(crate) const ENGINE_LOG: &str = "engine.log";
+/// The folder, in the run directory, of the files given to the user.
+pub(crate) const FILES: &str = "files";
 /// Stderr log in the run directory or attached window's cache.
 pub(crate) const STDERR_LOG: &str = "stderr.log";
 /// Console log for a served exarchate's stdout.

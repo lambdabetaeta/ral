@@ -302,7 +302,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         match opening.poll() {
             Err(opening) => self.run = DriverPhase::Starting(opening),
             Ok(Ok(window)) => {
-                let picture = PageView::new(ROOT);
+                let run = (!self.elsewhere()).then(|| window.run().to_owned());
+                let picture = PageView::new(ROOT, run);
                 self.run =
                     DriverPhase::Drawing(Box::new(OpenWindow { window, picture }), Vec::new());
             }

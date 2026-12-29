@@ -131,6 +131,7 @@ async function close({ run }) {
 /** @param {ConversationRow} row */
 async function remove({ run }) {
   const sure = await confirmDialog("Its messages and answers are deleted from this computer for good. " +
+    "Files that it gave you and that you have not saved are deleted too. " +
     "Your folders stay as they are.", { title: "Remove this conversation?", kind: "warning", okLabel: "Remove", cancelLabel: "Keep" });
   if (!sure) return;
   failures.delete(run);

@@ -182,7 +182,8 @@ impl Event {
                 | EnquiryAction::Pin
                 | EnquiryAction::Unpin
                 | EnquiryAction::Gist
-                | EnquiryAction::McpCall,
+                | EnquiryAction::McpCall
+                | EnquiryAction::Give,
                 Ok(said),
             ) => Self::new(Sign::Out, verb, subject, said),
         }

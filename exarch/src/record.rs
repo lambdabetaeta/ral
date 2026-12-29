@@ -567,6 +567,7 @@ pub enum EnquiryAction {
     Look,
     McpCall,
     Config,
+    Give,
 }
 
 impl EnquiryAction {
@@ -588,6 +589,7 @@ impl EnquiryAction {
             Self::Look => "look",
             Self::McpCall => "mcp-call",
             Self::Config => "config",
+            Self::Give => "give",
         }
     }
 }

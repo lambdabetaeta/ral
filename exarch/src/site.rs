@@ -68,6 +68,9 @@ pub(crate) enum Silent {
     /// --out`, or the argument of the TUI's `/export`.  It raises no card: no
     /// model named it, and the user's own command is nothing a grant judges.
     ExportDestination,
+    /// The user's Downloads, where a file that was given to them is saved. It raises no card:
+    /// the user's own click, and no model names the folder.
+    Download,
     /// Each name of the cwd becomes part of the readable half of a project's
     /// slug, read as text where it is not UTF-8.  The half is for a person
     /// scanning a listing, and the hash beside it carries identity.  It reads

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: d2cda8b38
+generated_at_commit: 899474346
 generated_at_date: 2026-12-29
 covers_paths: [desktop/]
 ---
@@ -30,14 +30,14 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Page narration and IPC
 
-- `page/page_view.rs`: `PageView` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed, surfaced and spent and that it works.
+- `page/page_view.rs`: `PageView` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed, surfaced and spent and that it works. A file that the root gave is a `File`, with a Save, only where the run's folder is on this computer.
 - `page/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
 
 - `window/app.rs`: `run`, which reads the accounts before any thread, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command.
 - `window/state.rs`: `CurrentConversation`, `Handle` and `Accounts`; a `Handle` leads to the thread of its conversation.
-- `window/conversation.rs`: the commands (`bootstrap`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Request` there, and `Emitter`, which publishes only while its attempt has the slot, words that come back excepted. `converse` gives the slot to what `start_conversation` or `open_conversation` begins, and has the one before it left. `list_conversations`, `close_conversation`, `remove_conversation` and `keep_open` go to `exarch::runs`, `exarch::window` and the `AccountStore`, and need no conversation; `list_elsewhere` dials a place. `open_conversation` takes one here by its folder, or one at a place by its name there. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
+- `window/conversation.rs`: the commands (`bootstrap`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Request` there, and `Emitter`, which publishes only while its attempt has the slot, words that come back excepted. `converse` gives the slot to what `start_conversation` or `open_conversation` begins, and has the one before it left. `list_conversations`, `close_conversation`, `remove_conversation`, `save_file` (into the system's Downloads) and `keep_open` go to `exarch::runs`, `exarch::window` and the `AccountStore`, and need no conversation; `list_elsewhere` dials a place. `open_conversation` takes one here by its folder, or one at a place by its name there. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
 - `window/links.rs`: `open_url`, `link_to_follow`.
 - `window/accounts.rs`: key, endpoint and sign-in commands, each of which has the exarchate read the accounts anew (`tell`); `window/highlight.rs`: ral source cut into coloured slices.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `NetworkSeal`, `configuration`.

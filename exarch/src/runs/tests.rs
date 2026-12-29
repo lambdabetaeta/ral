@@ -816,3 +816,30 @@ fn a_log_with_no_words_goes_with_its_folder_unless_somebody_holds_it() {
     drop(logged("said", Some("hi")));
     assert!(!clear_unbegun(&project, "said") && left("said"));
 }
+
+#[test]
+fn each_given_file_is_saved_under_its_own_name() {
+    with_xdg_home(
+        "runs::tests::each_given_file_is_saved_under_its_own_name",
+        |cwd| {
+            let project = app::EXARCH.project(cwd).unwrap();
+            let run = project.create_dir("2026-08-13-120000-42").unwrap();
+            let files = run.make_dir(app::FILES).unwrap();
+            for bytes in [b"first".as_slice(), b"second"] {
+                files
+                    .publish_beside("poster.pdf", bytes, Visibility::Private)
+                    .unwrap();
+            }
+            let downloads = tempfile::tempdir().unwrap();
+            let run = run.path().to_str().unwrap();
+            for (name, bytes) in [("poster 2.pdf", "second"), ("poster.pdf", "first")] {
+                assert_eq!(super::save(run, name, downloads.path()).unwrap(), name);
+                let saved = std::fs::read_to_string(downloads.path().join(name)).unwrap();
+                assert_eq!(saved, bytes);
+            }
+            let why = super::save(run, "gone.pdf", downloads.path()).unwrap_err();
+            assert!(why.starts_with("The file could not be read"), "{why}");
+            assert!(!downloads.path().join("gone.pdf").exists());
+        },
+    );
+}

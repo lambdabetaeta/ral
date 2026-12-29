@@ -14,6 +14,7 @@ import {
   dialAddCall,
   dialAddEvent,
   addCardBlock,
+  addFileBlock,
   rotateRung,
   thinking,
   setThinking,
@@ -26,7 +27,8 @@ import { renderMarkCard } from "./card-renderer.js";
 import { waitingEl, setWaitingLine, startArmillary, stopArmillary } from "./armillary.js";
 import { transcriptEl, pinTranscript } from "./core.js";
 import { setStatus } from "./status.js";
-import { actionButton } from "./dom.js";
+import { actionButton, span } from "./dom.js";
+import { saveFile } from "./ipc.js";
 
 /** @type {(turn: number) => void} */
 let requestRewind = () => {};
@@ -123,9 +125,41 @@ function renderBlock(block) {
       msg.appendChild(renderMarkCard(block.marks, block.rung, () => rotateRung(block)));
       return msg;
     }
+    case "file":
+      return fileRow(block.run, block.name);
     case "dial":
       return renderDialBlock(block);
   }
+}
+
+/** The name is whole, so that its ending shows. @param {string} run @param {string} name */
+export function fileRow(run, name) {
+  const msg = document.createElement("div");
+  msg.className = "msg";
+  const row = document.createElement("div");
+  row.className = "mark-card file-row";
+  /** @type {HTMLElement | null} */
+  let failure = null;
+  const save = actionButton("Save", "btn-mini", () => {
+    save.disabled = true;
+    failure?.remove();
+    saveFile(run, name).then(
+      (kept) => {
+        const saved = span("file-saved", "Saved in Downloads as ");
+        saved.append(span("role-code", kept));
+        save.replaceWith(saved);
+      },
+      (err) => {
+        failure = span("row-failure", String(err));
+        failure.setAttribute("role", "alert");
+        row.append(failure);
+        save.disabled = false;
+      },
+    );
+  });
+  row.append(span("file-name role-path", name), save);
+  msg.append(row);
+  return msg;
 }
 
 /** Shown on hover or focus; rewind only on a prompt that opened a turn, and only while
@@ -225,6 +259,10 @@ export function onDesktopEvent(p) {
     case "card":
       setThinking(false);
       addCardBlock(p.marks);
+      break;
+    case "file":
+      setThinking(false);
+      addFileBlock(p.run, p.name);
       break;
     case "process_card":
       setThinking(false);

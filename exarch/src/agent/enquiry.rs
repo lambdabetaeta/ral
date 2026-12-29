@@ -178,6 +178,7 @@ impl Host for Dispatch<'_> {
             Request::Context(ContextRequest::Grep(grep)) => self.context_grep(&grep),
             Request::Context(ContextRequest::Gist(gists)) => self.context_gist(gists.0),
             Request::Look(look) => self.look(look),
+            Request::Give(give) => self.give(give),
             Request::McpList(address) => self.mcp_list(&address),
             Request::McpCall(call) => self.mcp_call(&call),
             Request::Config(asked) => self.propose(asked),
@@ -188,6 +189,7 @@ impl Host for Dispatch<'_> {
 mod agents;
 mod config;
 mod context;
+mod give;
 mod look;
 mod mcp;
 mod pins;

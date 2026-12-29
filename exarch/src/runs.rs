@@ -5,9 +5,10 @@ use crate::policy::Profile;
 use crate::product::{Product, Shells};
 use crate::provider::{ProviderSource, state::STATE_FILE};
 use crate::record::{self, RecordedFolder, Sandbox, ShellLocation, recover};
+use crate::site::{Silent, site};
 use crate::window::socket;
 use crate::{agent, app, policy};
-use ral_core::own::{Entry as Stored, OwnDir};
+use ral_core::own::{Entry as Stored, OwnDir, download};
 use ral_core::path::{CwdPath, XdgKind, file_name, shown, spelled, walk_dir};
 use ral_core::syntax::quoted_any;
 use std::cmp::Reverse;
@@ -159,6 +160,26 @@ pub fn remove(run: &str) -> Result<(), String> {
     })?;
     socket::forget(found.app, &name);
     swept.map_err(|why| format!("It is removed, but {why}"))
+}
+
+/// Save the file `name`, which the exarchate of the folder `run` gave, into `downloads`: the name
+/// that it has there.
+///
+/// # Errors
+/// It cannot be read or saved: a sentence for the user.
+pub fn save(run: &str, name: &str, downloads: &Path) -> Result<String, String> {
+    let bytes = app::ManagedRun::named(run.as_ref())
+        .and_then(|found| Ok(found.run.dir(app::FILES)?.read(name)?))
+        .map_err(|why| format!("The file could not be read from this conversation: {why}"))?;
+    site!(Silent::Download, download(downloads, name, &bytes)).map_err(|why| {
+        let denied = why.kind() == io::ErrorKind::PermissionDenied;
+        let allow = if denied && cfg!(target_os = "macos") {
+            ". You can allow it in System Settings, Privacy & Security, Files and Folders."
+        } else {
+            ""
+        };
+        format!("The file could not be saved in Downloads: {why}{allow}")
+    })
 }
 
 /// Lock, scan and admit `run` for a launch of the location `launched`. Nothing is written, and a

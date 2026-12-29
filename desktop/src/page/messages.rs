@@ -483,6 +483,11 @@ pub(crate) enum DesktopEvent {
     Card {
         marks: Vec<MarkDto>,
     },
+    /// A file that the assistant gave, kept in the folder `run` of its exarchate.
+    File {
+        run: String,
+        name: String,
+    },
     /// Process cards belong in the dial, never the transcript.
     ProcessCard {
         marks: Vec<MarkDto>,

@@ -196,6 +196,7 @@ pub(crate) fn act_line(
         EnquiryAction::Gist => "given gists over",
         EnquiryAction::Look => "looked at",
         EnquiryAction::Config => "asked the person to change",
+        EnquiryAction::Give => "gave the user",
         EnquiryAction::McpCall => {
             return format!("called {}, which may have run", subject.unwrap_or_default());
         }

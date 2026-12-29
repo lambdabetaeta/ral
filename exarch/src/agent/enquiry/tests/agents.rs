@@ -10,7 +10,7 @@ use crate::record::Control;
 use ral_core::process::{CancelCause, SessionScope};
 use std::collections::BTreeMap;
 
-fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
+pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
     let emitter = fleet.log.emitter(actor.id());
     let commits = commits(&emitter);
     let birth = &commits[0];
