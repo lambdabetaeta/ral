@@ -15,8 +15,6 @@ pub use names::{EntryName, NotAnEntryName, RootName};
 pub(crate) use object::Installing;
 #[cfg(windows)]
 pub(crate) use object::current_process_owner;
-#[cfg(target_os = "linux")]
-pub(crate) use object::mutable_by;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use object::steps_taken;
 pub(crate) use object::{
@@ -27,6 +25,8 @@ pub use object::{
     Authority, Dir, DirEntry, Handle, LeafMode, Listing, Located, Op, Reading, ScopedDir, Unjudged,
     Visibility, Vouched, Writing, exists, kind_of, open_discard, walk, walk_dir, walk_lenient,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use object::{Standing, chmod_by, mutable_by, standing};
 #[cfg(unix)]
 pub(crate) use object::{Vetted, walk_with};
 pub(crate) use trace::ObjectStat;

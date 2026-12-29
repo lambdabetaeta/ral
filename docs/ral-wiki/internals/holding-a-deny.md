@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 5eeb5c91c
-verified_at_date: 2026-12-24
-anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, MountPlan::of, Excluded::positions, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
+verified_at_commit: 3af2c028a
+verified_at_date: 2026-12-29
+anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, MountPlan::of, Excluded::positions, standing, denied_at, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
 ---
 
 # Holding a deny
@@ -47,7 +47,7 @@ A write denial leaves the object shown and readable, so each backend takes writi
 - **A directory** takes `--perms 0000 --tmpfs`: the missing bits refuse the owner too. A command whose working directory lies at or beneath it is refused before bwrap runs.
 - **A file or device node** takes `--ro-bind /dev/null`, bound without `MS_DEV`, so it cannot be opened.
 - **A symlink** takes no mount; the deny is masked at its resolved target, which the projection carries beside the grant spelling.
-- **An absent name** takes none (`LeftAbsent`); see below.
+- **An absent name** takes none (`LeftAbsent`); see below. A name that cannot be seen is not an absent one: `standing` tells them apart, and a closed folder that a program could open refuses the launch ([[invariants/a-deny-is-read-once|a-deny-is-read-once]]).
 - **Masks go on after every bind**, at every name a bind shows the denied path (`Binds::names`). A deny that would hide `/proc`, through which bwrap execs the trampoline, is refused.
 
 The directory mask's tmpfs belongs to the sandboxed uid, so a child that `chmod`s the bits back gets private scratch at that name, never the denied directory; a fixed mode needs a read-only bind of an empty source held for the whole run ([[design/sandbox-limits|sandbox-limits]]). A Linux mask refuses with `EACCES`, Seatbelt with `EPERM`: a cross-platform test asserts the bytes are unreachable, not the errno.

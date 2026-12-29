@@ -2,7 +2,7 @@
 
 use super::super::reexec::Pinned;
 use super::super::warrant::{FdPlan, FdSlot};
-use super::super::{RenderedFs, TOKEN};
+use super::super::{RenderedFs, RenderedLists, TOKEN};
 use super::host::SandboxFeatures;
 use super::{Options, Wrapper};
 use crate::authority::policy::FsOp;
@@ -11,13 +11,13 @@ use crate::fact::{
     ProjectionFailure, ProjectionOpenFailure,
 };
 use crate::path::{
-    Dir, Installing, Kind, LeafMode, LexicalPath, Located, Object, RealPath, Rendered, Trace,
-    is_loop, render_real, walk_lenient,
+    Dir, Installing, Kind, LexicalPath, Located, Object, RealPath, Rendered, Standing, Trace,
+    chmod_by, is_loop, render_real, standing,
 };
 use crate::site::{Silent, site};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 /// Apply projection binds before `/proc` and `/dev`. `Spine` binds pin
@@ -250,22 +250,31 @@ impl MountPlan {
             .into_iter()
             .cloned()
             .collect();
+        let (mut denies, mut unwritable) = (Vec::new(), BTreeSet::new());
+        for (from, name) in &lists.deny {
+            let stood = denied_at(name, lists)?;
+            match from {
+                FsOp::Read => denies.push(Deny {
+                    name: name.clone(),
+                    mask: DenyMask::of(stood.as_ref().and_then(Trace::kind)),
+                    position: stood.map(|at| at.real().clone()),
+                }),
+                FsOp::Write => unwritable.extend(read_only_over(name, stood, &binds)),
+            }
+        }
         // Pin parents before children. An enclosing writable bind already
         // covers the contents of each pin.
-        let spine = (lists.pinned_dirs.iter())
-            .filter_map(|name| Bind::pin(name).transpose())
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut denied: Vec<_> = lists.denied(FsOp::Read).collect();
-        denied.sort();
-        let unwritable: BTreeSet<_> = (lists.deny.iter())
-            .filter(|(from, _)| *from == FsOp::Write)
-            .flat_map(|(_, name)| read_only_over(name, &binds))
-            .collect();
+        let mut spine = Vec::new();
+        for name in &lists.pinned_dirs {
+            if denied_at(name, lists)?.is_some() {
+                spine.extend(Bind::pin(name)?);
+            }
+        }
         Ok(Self {
             binds: (binds.into_iter().chain(spine)).chain(unwritable).collect(),
             tolerated: lists.tolerated.clone(),
             roots,
-            denies: denied.into_iter().map(Deny::read).collect(),
+            denies,
         })
     }
 
@@ -279,15 +288,12 @@ impl MountPlan {
     }
 }
 
-/// A read-only bind of what stands at `name`, wherever `shown` makes it
+/// A read-only bind of what `stood` at `name`, wherever `shown` makes it
 /// writable.  An absent name is left absent and a link skipped, as for a mask.
-fn read_only_over(name: &Rendered, shown: &[Bind]) -> Vec<Bind> {
-    let Some(stood) = standing(name) else {
+fn read_only_over(name: &Rendered, stood: Option<Trace>, shown: &[Bind]) -> Vec<Bind> {
+    let Some(stood) = stood.filter(|at| at.kind() != Some(Kind::Symlink)) else {
         return Vec::new();
     };
-    if matches!(stood.kind(), None | Some(Kind::Symlink)) {
-        return Vec::new();
-    }
     (shown.iter())
         .filter(|bind| bind.op == FsOp::Write)
         .filter_map(|bind| bind.shows(name))
@@ -302,20 +308,8 @@ fn read_only_over(name: &Rendered, shown: &[Bind]) -> Vec<Bind> {
 pub(super) struct Deny {
     pub(super) name: Rendered,
     pub(super) mask: DenyMask,
-    /// `None` where the name could not be walked.
+    /// `None` where nothing stands there.
     pub(super) position: Option<RealPath>,
-}
-
-impl Deny {
-    /// Capture the mask kind and position from the same walk.
-    fn read(name: &Rendered) -> Self {
-        let stood = standing(name);
-        Self {
-            name: name.clone(),
-            mask: DenyMask::of(stood.as_ref().and_then(Trace::kind)),
-            position: stood.map(|stood| stood.real().clone()),
-        }
-    }
 }
 
 /// `objects`, each by its real name and by every name it is shown at.
@@ -345,10 +339,14 @@ pub(super) fn object(
             Ok(rendered.map(|name| (real, name)))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ProjectionFailure::Resolve {
-            path: crate::path::shown(name),
-            cause: Box::new(crate::io::failure(&e)),
-        }),
+        Err(e) => Err(unresolved(name, &e)),
+    }
+}
+
+fn unresolved(name: &Path, e: &io::Error) -> ProjectionFailure {
+    ProjectionFailure::Resolve {
+        path: crate::path::shown(name),
+        cause: Box::new(crate::io::failure(e)),
     }
 }
 
@@ -515,8 +513,30 @@ impl DenyMask {
     }
 }
 
-/// Walk `name` without following its final link, returning `None` on failure.
-fn standing(name: &Rendered) -> Option<Trace> {
-    let name = LexicalPath::absolute_str(name.as_str())?;
-    walk_lenient(&name, LeafMode::NoFollow).ok()
+/// What stands at the denied `name`, or on the way to one; `None` where nothing
+/// does. A closed folder hides it from every program too, unless one may open that
+/// folder: its owner, where it writes and no mask lies over it.
+fn denied_at(name: &Rendered, lists: &RenderedLists) -> Result<Option<Trace>, ProjectionFailure> {
+    let spelled = LexicalPath::absolute_str(name.as_str()).expect("a rendered name is absolute");
+    let closed = match standing(&spelled).map_err(|e| unresolved(spelled.as_path(), &e))? {
+        Standing::Object(at) => return Ok(Some(at)),
+        Standing::Absent => return Ok(None),
+        Standing::Closed(folder) => folder,
+    };
+    let mut written = lists.write.iter().flat_map(Object::names);
+    if !written.any(|at| at.holds_position(&closed))
+        || (lists.denied(FsOp::Read)).any(|at| at.holds_position(&closed))
+    {
+        return Ok(None);
+    }
+    if let Some(folder) = open_dir_nofollow(&closed).map_err(ProjectionFailure::Open)?
+        && !chmod_by(folder.as_fd(), rustix::process::geteuid().as_raw())
+            .map_err(|e| unresolved(closed.as_path(), &e))?
+    {
+        return Ok(None);
+    }
+    Err(ProjectionFailure::ClosedFolder {
+        folder: crate::path::shown(closed.as_path()),
+        exclusion: name.as_str().to_owned(),
+    })
 }

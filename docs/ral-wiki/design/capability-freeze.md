@@ -43,7 +43,7 @@ Each refusal names the spelling and why.
 - **A `` `dir `path `` over a `PATH` with no absolute entry.**
 - **A path that was reached by way of what the grant lets be written**, where the rest of the grant does not say as much (below).
 
-Two spellings are dropped rather than refused: an `absolute` path dead on this platform, and a bare name that finds neither a file on the decoding `PATH` nor a bundled tool (it keeps its veto). A path the host chooses is never dead: it is refused, because an exclusion that named nothing would fail open.
+Two spellings are dropped rather than refused: an `absolute` path dead on this platform, and a bare name that finds neither a file on the decoding `PATH` nor a bundled tool (it keeps its veto). A path the host chooses is never dead: it is refused, because an exclusion that named nothing would fail open. For the same reason a directory that a selector chooses is kept in `deny` though it is not there.
 
 ## What a grant's programs may rewrite decides nothing
 

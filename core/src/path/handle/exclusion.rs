@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::object::resolve::{LeafMode, walk_excluded, walk_lenient};
 #[cfg(unix)]
-use super::object::resolve::{Links, Mode, OnMissing, finish};
+use super::object::resolve::{Links, Mode, OnMissing, Standing, finish, standing};
 #[cfg(unix)]
 use super::trace::ObjectId;
 use super::trace::Trace;
@@ -75,25 +75,21 @@ impl ExclusionEvidence {
         .and_then(|found| found.into_exclusion_evidence().handle);
     }
 
-    /// Walk the kernel's current name, verify identity, then append the tail.
+    /// The kernel's current name for the object, then the tail: `None` where
+    /// nothing or another object is seen there.
     #[cfg(unix)]
     pub(crate) fn current(&self) -> Option<RealPath> {
         let name = super::object::current_path(self.handle.as_deref()?).ok()?;
-        let found = finish(
-            &name,
-            Mode::NoFollow,
-            OnMissing::Stop,
-            Links::Splice,
-            |_| true,
-        )
-        .ok()?;
-        let trace = found.trace();
-        (trace.leaf_id() == Some(self.trace.last_id())).then(|| {
-            self.trace
-                .tail()
-                .iter()
-                .fold(trace.real().clone(), |at, name| at.child(name))
-        })
+        let at = match standing(&LexicalPath::absolute(&name)?) {
+            Ok(Standing::Object(trace)) => {
+                (trace.leaf_id() == Some(self.trace.last_id())).then(|| trace.into_real())?
+            }
+            Ok(Standing::Absent) => return None,
+            // Unseen, the name is the kernel's word alone, and is denied on it.
+            Ok(Standing::Closed(_)) | Err(_) => RealPath::parse(name.as_os_str()).ok()?,
+        };
+        let tail = self.trace.tail().iter();
+        Some(tail.fold(at, |at, name| at.child(name)))
     }
 
     /// On Windows, only the recorded trace is retained.

@@ -22,6 +22,8 @@ pub(super) mod resolve;
 
 pub use read::open_discard;
 pub use resolve::{LeafMode, exists, kind_of, walk, walk_dir, walk_lenient};
+#[cfg(target_os = "linux")]
+pub(crate) use resolve::{Standing, standing};
 #[cfg(unix)]
 pub(crate) use resolve::{Vetted, walk_with};
 pub(crate) use resolve::{walk_dir_made, walk_dir_made_synced};
@@ -50,10 +52,10 @@ mod windows;
 #[cfg(windows)]
 use windows as host;
 
-#[cfg(target_os = "linux")]
-pub(crate) use host::mutable_by;
 #[cfg(windows)]
 pub(crate) use host::owner_only::current_process_owner;
+#[cfg(target_os = "linux")]
+pub(crate) use host::{chmod_by, mutable_by};
 
 /// Sync the held directory, never its spelling.
 pub(crate) fn sync_dir<A: Authority>(dir: &Dir<A>) -> io::Result<()> {

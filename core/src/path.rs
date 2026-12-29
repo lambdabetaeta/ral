@@ -41,8 +41,6 @@ pub use forms::{CwdPath, GrantSpelling, LexicalPath, NotACwd};
 pub(crate) use handle::Installing;
 #[cfg(windows)]
 pub(crate) use handle::current_process_owner;
-#[cfg(target_os = "linux")]
-pub(crate) use handle::mutable_by;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use handle::steps_taken;
 pub(crate) use handle::{
@@ -55,6 +53,8 @@ pub use handle::{
     Step, Trace, Unjudged, Visibility, Vouched, Walked, Writing, exists, kind_of, open_discard,
     walk, walk_dir, walk_lenient,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use handle::{Standing, chmod_by, mutable_by, standing};
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};
 pub use identity::MatchedBy;

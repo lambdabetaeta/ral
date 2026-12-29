@@ -28,6 +28,15 @@ pub(super) use super::unix::{
     sync_dir, validate_scoped_directory, validate_scoped_parent,
 };
 
+/// Whether `uid` may `chmod` the held object.
+///
+/// # Errors
+/// A failed descriptor or mount probe.
+pub(crate) fn chmod_by(fd: BorrowedFd<'_>, uid: u32) -> io::Result<bool> {
+    Ok(rustix::fs::fstat(fd)?.st_uid == uid
+        && !(rustix::fs::fstatvfs(fd)?.f_flag).contains(StatVfsMountFlags::RDONLY))
+}
+
 /// Whether `uid` might write the held object, including after `chmod`.
 ///
 /// # Errors

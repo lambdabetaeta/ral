@@ -9,6 +9,10 @@ use crate::path::{Excluded, GrantSpelling, Trace, Walked};
 pub trait Polar: Walked {
     type Grant;
 
+    /// Whether a folder that a selector chose counts though it is not seen: an
+    /// exclusion holds the name for what may yet stand there.
+    const HOLDS_UNSEEN: bool;
+
     /// The grant of the root spelling `/`, which names everywhere on every
     /// host and which no host walks.
     ///
@@ -25,6 +29,7 @@ pub trait Polar: Walked {
 
 impl Polar for Trace {
     type Grant = Extent;
+    const HOLDS_UNSEEN: bool = false;
 
     fn root(written: GrantSpelling) -> Result<GrantPath<Extent>, Error> {
         Ok(GrantPath {
@@ -40,6 +45,7 @@ impl Polar for Trace {
 
 impl Polar for Excluded {
     type Grant = Self;
+    const HOLDS_UNSEEN: bool = true;
 
     /// The root holds no object to name and means `deny_all`.
     fn root(written: GrantSpelling) -> Result<GrantPath<Self>, Error> {

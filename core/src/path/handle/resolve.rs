@@ -807,6 +807,9 @@ pub fn kind_of(path: &str) -> Option<Kind> {
 /// A grant spelling's transcript: as far as the disk goes, the rest lexical,
 /// and where the rest folds away the name the disk refused, the disk again.
 ///
+/// It says where a spelling leads, not whether something stands there: what the
+/// disk refused may be absent or unseen, which on Unix `standing` tells apart.
+///
 /// # Errors
 /// What ends no steps: a splice budget exhausted, `InvalidInput` for a name
 /// or a target with no root, any other I/O failure.
@@ -819,6 +822,45 @@ pub fn walk_lenient(rp: &LexicalPath, mode: LeafMode) -> io::Result<Trace> {
         |_| true,
     )
     .map(|located| located.trace)
+}
+
+/// What stands at a name, a link there not followed.
+#[cfg(unix)]
+pub(crate) enum Standing {
+    Object(Trace),
+    Absent,
+    /// This folder on the way may not be searched by this user, so that what is
+    /// in it cannot be told.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "only a Linux launch asks which")
+    )]
+    Closed(RealPath),
+}
+
+/// What stands at `rp` now.
+///
+/// # Errors
+/// A walk that ends for any reason but those that [`Standing`] names.
+#[cfg(unix)]
+pub(crate) fn standing(rp: &LexicalPath) -> io::Result<Standing> {
+    use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    let mut walker = start(
+        rp.as_path(),
+        Mode::NoFollow,
+        OnMissing::Fail,
+        Links::Splice,
+        |_| true,
+    )?;
+    match walker.advance() {
+        Ok(Ended::Absent(_)) => Ok(Standing::Absent),
+        Ok(ended) => Ok(Standing::Object(walker.conclude(ended)?.trace)),
+        Err(e) => match e.kind() {
+            NotFound | NotADirectory => Ok(Standing::Absent),
+            PermissionDenied => Ok(Standing::Closed(walker.cursor.position())),
+            _ => Err(e),
+        },
+    }
 }
 
 /// A failed strict walk's transcript: as [`walk_lenient`], except a `..` past

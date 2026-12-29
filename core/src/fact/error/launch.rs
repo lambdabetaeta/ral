@@ -296,6 +296,10 @@ pub enum ProjectionFailure {
         "the directory '{granted}' is pinned for this launch, but now reaches '{reached}' through a symbolic link, which would be shown at its name"
     )]
     PinnedDirectoryRedirected { granted: String, reached: String },
+    #[error(
+        "the folder '{folder}' is closed, so what the grant denies at '{exclusion}' cannot be seen, and a command could open the folder"
+    )]
+    ClosedFolder { folder: String, exclusion: String },
     #[error("{0}")]
     Open(ProjectionOpenFailure),
     #[error("cannot resolve '{path}': {cause}")]
@@ -1170,6 +1174,13 @@ impl ProjectionFailure {
             Self::PinnedDirectoryRedirected { .. } => {
                 vec!["Make it a directory again, or retry once nothing is relinking it.".into()]
             }
+            Self::ClosedFolder { folder, .. } => vec![format!(
+                "Open it outside the grant, then make the grant anew, so that it sees what is there: {}",
+                crate::text::code(&format!(
+                    "chmod u+x {}",
+                    crate::syntax::quote::quote_word(folder)
+                ))
+            )],
             Self::Open(cause) => cause.advice(),
             Self::HiddenWorkingDirectory { .. } => {
                 vec!["Run it from another directory (`cd` or `within [dir: …]`).".into()]

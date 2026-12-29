@@ -222,21 +222,21 @@ fn run_after(
     args: &[String],
     between: impl FnOnce(),
 ) -> Ran {
-    let mut launch = wrapped(
-        env,
-        policy,
-        &ProgramImage::of(admitted),
-        &args
-            .iter()
-            .map(|arg| arg.as_str().into())
-            .collect::<Vec<_>>(),
-        None,
-        Ownership::Kept,
-    )
-    .expect("the launch builds");
+    let mut launch = launch_of(env, policy, admitted, args).expect("the launch builds");
     between();
     launch.launch_mut().stdin(crate::process::StdioSpec::Null);
     launch.output()
+}
+
+fn launch_of(
+    env: &Wrapper<'_>,
+    policy: &SandboxProjection,
+    admitted: &Admitted,
+    args: &[String],
+) -> Result<crate::process::launch::WrappedLaunch, crate::error::Error> {
+    let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
+    let image = ProgramImage::of(admitted);
+    wrapped(env, policy, &image, &args, None, Ownership::Kept)
 }
 
 /// The host's own wrapper, where it builds an envelope at all: once it does, a

@@ -144,7 +144,7 @@ impl<A, X, P> FsProjection<A, X, P> {
 /// The filesystem projection with every name rendered and its pins derived.
 #[cfg(unix)]
 pub(crate) type RenderedFs = FsProjection<Object, Rendered, Vec<Rendered>>;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) type RenderedLists = FsLists<Object, Rendered, Vec<Rendered>>;
 
 #[cfg(unix)]

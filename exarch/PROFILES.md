@@ -317,7 +317,7 @@ defaults:
 - the first usable override chooses the location (non-empty and absolute;
   `CARGO_HOME`, `GOPATH`'s first entry, `PYENV_ROOT`, …), else its defaults do;
 - only directories that exist are kept. An override naming a missing directory
-  yields nothing, not the defaults; an absent manager expands to nothing;
+  yields nothing, not the defaults; an absent manager allows nothing;
 - overrides are read from the host process environment, never from the session's
   variables, so the redirects below do not move a grant, and never from a tool's
   own configuration files: name such a directory with `` `dir `absolute ``;

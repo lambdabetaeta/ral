@@ -5,7 +5,7 @@
 //! system reads no selector names.  A location's directories are chosen from
 //! the host environment alone: the first usable [`Override`] chooses and is
 //! all the location has, else every [`Base`] default is chosen.  An override
-//! naming a missing directory yields nothing, since the environment disowned
+//! naming a missing directory allows nothing, since the environment disowned
 //! the defaults.  The rules are stated once, in `docs/ral-wiki/design/grant.md`
 //! §Selectors; the table is the data.
 //!
@@ -536,8 +536,9 @@ fn chosen<'a>(
 }
 
 /// Each directory `locations` choose, held as [`host_absolute`] holds a path
-/// and walked as `W` walks, beside the override that chose it; one that is
-/// absent is dropped.  `holder` names what would hold it, for a refusal.
+/// and walked as `W` walks, beside the override that chose it; one that is not
+/// seen is dropped, but by an exclusion.  `holder` names what would hold it,
+/// for a refusal.
 ///
 /// # Errors
 /// A chosen directory [`host_absolute`] refuses, named with what chose it;
@@ -553,7 +554,10 @@ fn walked<'a, W: Polar>(
             host_absolute(&chosen.dir)
                 .map_err(|why| malformed(&chosen, holder, why))
                 .and_then(GrantPath::<W>::walked)
-                .map(|w| w.real.followed().kind().is_some().then_some((w, chosen)))
+                .map(|w| {
+                    let counts = W::HOLDS_UNSEEN || w.real.followed().kind().is_some();
+                    counts.then_some((w, chosen))
+                })
                 .transpose()
         })
         .collect()
@@ -576,8 +580,8 @@ fn malformed(chosen: &Chosen, holder: &str, why: Error) -> Error {
 /// The directories `toolchain` expands to over an injected environment and
 /// home, each walked as polarity `W` walks: one that is malformed or names a
 /// filesystem root, the home or an ancestor of it is refused, and one that is
-/// absent or no directory is dropped.  A toolchain that is absent expands to
-/// nothing.
+/// no directory is dropped.  A toolchain that is absent expands to nothing in
+/// an allowance.
 ///
 /// # Errors
 /// A selected directory that is malformed or names the world; one whose walk
@@ -592,7 +596,7 @@ pub(crate) fn expand_in<W: Polar>(
     let spelled = home.map(|h| h.spelled.as_str());
     walked::<W>(toolchain.locations(), &holder, env, spelled)?
         .into_iter()
-        .filter(|(dir, _)| dir.real.followed().kind() == Some(Kind::Dir))
+        .filter(|(dir, _)| matches!(dir.real.followed().kind(), None | Some(Kind::Dir)))
         .map(|(dir, chosen)| {
             let advice = || match &chosen.via {
                 Some((var, _)) => format!("Is {var} set correctly?"),
@@ -836,6 +840,14 @@ mod tests {
             let kept = expand_in::<Trace>(toolchain, vars, Some(&home)).unwrap();
             assert_eq!(kept, [], "{toolchain:?}");
         }
+    }
+
+    #[test]
+    fn an_exclusion_holds_a_folder_that_is_not_there_yet() {
+        let (_tmp, tree, home) = laid(&["/h/.elan"]);
+        let held = |toolchain| expand_in::<Excluded>(toolchain, env(&[]), Some(&home)).unwrap();
+        assert_eq!(written(&held(Toolchain::Rustup)), [tree.at("/h/.rustup")]);
+        assert_eq!(held(Toolchain::Elan), [], "a file is no folder");
     }
 
     #[test]

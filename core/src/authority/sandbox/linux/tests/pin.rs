@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 /// A grant that reads and writes `G` and denies `G/p/secret`, which holds
 /// the secret's bytes, with `G/q` off the deny's spine: `G` and its policy.
@@ -75,4 +76,84 @@ fn rals_own_mv_and_rm_cannot_move_a_denys_spine() {
         assert!(!out.status.success(), "{tool}: {out:?}");
     }
     assert!(g.join("p/secret/data").is_file() && !g.join("p2").exists());
+}
+
+/// A folder closed by one command hides what is denied in it from the next
+/// launch, which so starts nothing, whether the grant was resolved before the
+/// folder was closed or after.
+#[test]
+fn a_denial_in_a_folder_that_a_command_closed_refuses_the_next_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(env) = live_wrapper() else {
+        return;
+    };
+    let ((_a, reads), (_b, writes)) = (tmp(), tmp());
+    let hidden = || deny_within(&reads, &[&reads.join("p/kept")]);
+    let unwritable = || writing_but(&[], &[&writes], &[&writes.join("p/kept")]);
+    for (dir, policy) in [
+        (&reads, &hidden as &dyn Fn() -> SandboxProjection),
+        (&writes, &unwritable),
+    ] {
+        let (folder, kept) = (dir.join("p"), dir.join("p/kept"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&kept, "KEPT").unwrap();
+        let before = policy();
+        confined(&env, &before, &format!("chmod 000 '{}'", folder.display()));
+        let after = policy();
+        let script = format!(
+            "chmod 700 '{0}'; cat '{0}/kept'; echo NEW > '{0}/kept'",
+            folder.display()
+        );
+        for policy in [before, after] {
+            let launch = launch_of(&env, &policy, &sh(), &sh_args(&script));
+            let refusal = launch
+                .map(crate::process::launch::WrappedLaunch::output)
+                .expect_err("what is denied is unseen");
+            let said = refusal.to_string();
+            assert!(said.contains(&crate::path::shown(&folder)), "{said}");
+        }
+        std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "KEPT");
+    }
+}
+
+/// Another user's closed folder shows a program nothing, so that a denial in it,
+/// however deep, stops no launch.
+#[test]
+fn a_denial_in_another_users_closed_folder_stops_no_launch() {
+    let theirs = Path::new("/root");
+    let (Some(env), true) = (
+        live_wrapper(),
+        std::fs::symlink_metadata(theirs.join("a"))
+            .is_err_and(|e| e.raw_os_error() == Some(libc::EACCES)),
+    ) else {
+        return;
+    };
+    for at in [theirs.join("a"), theirs.join("a/b/c")] {
+        for policy in [
+            restricted(&[], &[theirs], &[&at]),
+            writing_but(&[], &[theirs], &[&at]),
+        ] {
+            confined(&env, &policy, "");
+        }
+    }
+}
+
+/// What lies in a folder that is denied whole is masked with it.
+#[test]
+fn a_denial_in_a_closed_folder_that_is_denied_stops_no_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(env) = live_wrapper() else {
+        return;
+    };
+    let (_tmp, dir) = tmp();
+    let (folder, kept) = (dir.join("p"), dir.join("p/q/kept"));
+    std::fs::create_dir_all(folder.join("q")).unwrap();
+    std::fs::write(&kept, "KEPT").unwrap();
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o000)).unwrap();
+    let policy = restricted(&[], &[&dir], &[&folder, &kept]);
+    let script = format!("chmod 700 '{}'; cat '{}'", folder.display(), kept.display());
+    let (stdout, _) = confined(&env, &policy, &script);
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
+    assert!(!stdout.contains("KEPT"), "{stdout}");
 }

@@ -70,10 +70,15 @@ impl SandboxFeatures {
 ///
 /// # Errors
 /// Anything but bwrap's own refusal, an exit with 1: a signal, in the sandbox
-/// or out of it, or a want of processes, memory or descriptors, which only its
-/// words tell, says nothing of the host.
+/// or out of it, or a want of processes, memory, descriptors or namespaces,
+/// which only its words tell, says nothing of the host.
 fn built(probe: Result<(), BwrapProbeFailure>) -> Result<bool, BwrapProbeFailure> {
-    const WANT: [&str; 3] = ["temporarily unavailable", "memory", "open files"];
+    const WANT: [&str; 4] = [
+        "temporarily unavailable",
+        "memory",
+        "open files",
+        "No space left",
+    ];
     let wanting = |said: &String| WANT.iter().any(|word| said.contains(word));
     match probe {
         Ok(()) => Ok(true),
@@ -313,10 +318,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let starved =
             "echo \"bwrap: Can't fork for pid 1: Resource temporarily unavailable\" >&2; exit 1";
+        let crowded =
+            "echo \"bwrap: Creating new namespace failed: No space left on device\" >&2; exit 1";
         for (i, (piece, cut)) in [
             ("--unshare-pid", "kill -9 $$"),
             ("--unshare-pid", "exit 137"),
             ("--unshare-pid", starved),
+            ("--unshare-pid", crowded),
             ("/tmp/real --", "kill -9 $$"),
             ("/tmp/link --", starved),
         ]
