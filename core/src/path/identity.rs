@@ -174,14 +174,11 @@ fn names_fit<'a>(
     (access_len, access): (usize, impl Iterator<Item = &'a EntryName>),
     depth: Depth,
 ) -> bool {
-    fn key(name: &EntryName) -> Cow<'_, [u8]> {
-        encoded_collision_key(name.as_os_str().as_encoded_bytes())
-    }
     let long_enough = match depth {
         Depth::Within => rule_len <= access_len,
         Depth::Exact => rule_len == access_len,
     };
-    long_enough && rule.zip(access).all(|(r, a)| key(r) == key(a))
+    long_enough && (rule.zip(access)).all(|(r, a)| r.collision_key() == a.collision_key())
 }
 
 impl ExclusionEvidence {
@@ -254,6 +251,13 @@ pub(super) fn collision_key(name: &OsStr) -> Cow<'_, OsStr> {
     match collision_fold(s) {
         Cow::Borrowed(_) => Cow::Borrowed(name),
         Cow::Owned(folded) => Cow::Owned(folded.into()),
+    }
+}
+
+impl EntryName {
+    /// What every name shares that some volume takes for this one.
+    pub(super) fn collision_key(&self) -> Cow<'_, [u8]> {
+        encoded_collision_key(self.as_os_str().as_encoded_bytes())
     }
 }
 

@@ -440,6 +440,11 @@ pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
     Ok(names)
 }
 
+/// Every name by which a lookup in `dir` finds an entry, but for how the volume folds names.
+pub(super) fn answers(dir: &File) -> io::Result<Vec<EntryName>> {
+    names(dir)
+}
+
 impl Iterator for Lister<'_> {
     type Item = (EntryName, io::Result<ObjectStat>);
 

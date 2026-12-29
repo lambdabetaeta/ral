@@ -188,6 +188,12 @@ impl Dir {
         beneath(self, name, mode, OnMissing::Fail)
     }
 
+    /// Every name by which [`walk_on`](Self::walk_on) finds an entry, but for how the volume folds
+    /// names: `None` where the directory cannot be listed.
+    pub(in crate::path) fn answers(&self) -> Option<Vec<EntryName>> {
+        host::answers(&self.node.directory.file).ok()
+    }
+
     /// [`failure_trace`](super::super::error::failure_trace) of a
     /// [`walk_on`](Self::walk_on) that followed links and failed with `error`.
     ///

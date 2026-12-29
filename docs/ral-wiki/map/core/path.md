@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 899474346
+generated_at_commit: 691fb24cd
 generated_at_date: 2026-12-29
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
@@ -25,7 +25,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 - `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `overlaps_folded`, `Excluded::matches` (an exclusion under `collision_key`), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.
 - `tree.rs`, `tree/` — `Walk`, the one directory-tree enumeration, judging each entry as it goes; `glob.rs` (`Glob`, a `Filter` automaton) and `ignore.rs` (the ignore rules).
-- `which.rs` — the one `PATH` search: `locate`, `path_dirs`, `search`, `Candidate`. Nothing is remembered: each opens the directories in order and tries the spellings of the name in each, up to the one taken. `path_entries` is the one splitter and drops an empty element on every platform, so a stray `:` or `;` never puts the cwd on the search list (`.` is honoured as written); a relative entry anchors to the shell's cwd cell, or is dropped with none; on Windows each `%PATHEXT%` suffix is appended to the name (`build.ps1` tries `build.ps1.EXE`, never `build.exe`).
+- `which.rs` — the one `PATH` search: `locate`, `path_dirs`, `search`, `Candidate`. Nothing is remembered: each opens the directories in order and tries the spellings of the name in each, up to the one taken. `ListedPath` is the same search for the many names of one grant, and lasts no longer than its resolution: each directory is listed once, and only a name that it may hold, by the collision key or a Windows 8.3 name, is walked. One that cannot be listed is asked for every name. Asked one by one, the hundred names of a profile cost seconds on Windows, where each has a dozen spellings. `path_entries` is the one splitter and drops an empty element on every platform, so a stray `:` or `;` never puts the cwd on the search list (`.` is honoured as written); a relative entry anchors to the shell's cwd cell, or is dropped with none; on Windows each `%PATHEXT%` suffix is appended to the name (`build.ps1` tries `build.ps1.EXE`, never `build.exe`).
 - `git.rs` — `work_tree_chain`, git directory discovery for `gitdir` grant paths; `shebang.rs` — a `#!` line; `procfs.rs` — a pinned descriptor's `/proc` name.
 - `site.rs` — the typed sites that lift a clippy ban inside `path/`.
 

@@ -1067,8 +1067,24 @@ pub(super) fn open_discard() -> io::Result<File> {
 /// Enumeration's metadata is not used: it can predate a writer's latest
 /// append, or describe an entry gone before the iterator reaches it.
 pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
-    let reader = reopen(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let mut names = Vec::new();
+    each_entry(dir, |long, _| names.push(long))?;
+    names.sort();
+    Ok(names)
+}
+
+/// Every name by which a lookup in `dir` finds an entry: its own, and its 8.3 name.
+pub(super) fn answers(dir: &File) -> io::Result<Vec<EntryName>> {
+    let mut names = Vec::new();
+    each_entry(dir, |long, short| {
+        names.extend(short.into_iter().chain([long]));
+    })?;
+    Ok(names)
+}
+
+/// Hand `take` the name of each entry of `dir`, and its 8.3 name where it has another.
+fn each_entry(dir: &File, mut take: impl FnMut(EntryName, Option<EntryName>)) -> io::Result<()> {
+    let reader = reopen(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let mut class = FileIdBothDirectoryRestartInfo;
     let mut buf = Buf::new(1 << 16);
     loop {
@@ -1085,8 +1101,7 @@ pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
         if ok == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
-                names.sort();
-                return Ok(names);
+                return Ok(());
             }
             return Err(error);
         }
@@ -1100,9 +1115,18 @@ pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
                 offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength),
             )?)
             .map_err(|_| short())?;
-            let wide = wide_at(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, FileName), len)?;
-            if let Ok(name) = EntryName::parse(&OsString::from_wide(&wide)) {
-                names.push(name);
+            let [short_len] = at(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, ShortNameLength))?;
+            let name = |offset, len| {
+                let wide = wide_at(entry, offset, len)?;
+                Ok::<_, io::Error>(EntryName::parse(&OsString::from_wide(&wide)).ok())
+            };
+            let long = name(offset_of!(FILE_ID_BOTH_DIR_INFO, FileName), len)?;
+            let alias = name(
+                offset_of!(FILE_ID_BOTH_DIR_INFO, ShortName),
+                short_len.into(),
+            )?;
+            if let Some(long) = long {
+                take(long, alias);
             }
             match usize::try_from(u32_at(entry, 0)?).map_err(|_| short())? {
                 0 => break,

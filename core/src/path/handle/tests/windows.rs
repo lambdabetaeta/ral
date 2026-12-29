@@ -203,6 +203,12 @@ fn a_file_reached_by_its_short_alias_locates_at_its_long_name() {
         long.file_name(),
         "the walk kept the short alias {short:?}"
     );
+    let folder = LexicalPath::absolute(tmp.path()).unwrap();
+    let answers = walk_dir(&folder).unwrap().answers().unwrap();
+    for name in [&long, &short] {
+        let mut answers = answers.iter().map(EntryName::as_os_str);
+        assert!(answers.any(|a| Some(a) == name.file_name()), "{name:?}");
+    }
 }
 
 /// An identity is the volume serial and the 128-bit file id of the handle:

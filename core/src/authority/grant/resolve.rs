@@ -14,10 +14,9 @@ use crate::environ::is_common;
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
-    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, PathRules, Trace, has_drive,
-    names_a_path_for,
+    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, ListedPath, PathRules, Trace,
+    has_drive, names_a_path_for,
 };
-use std::ops::ControlFlow;
 
 /// A grant, after its prefix in errors.
 type Part<'a> = (&'a str, &'a Grant);
@@ -123,6 +122,7 @@ impl Grant {
     fn programs(
         &self,
         resolver: &GrantResolver,
+        path: &ListedPath,
         rewritable: &Rewritable,
     ) -> Result<ExecRules, Error> {
         let any = Rule::Allow(ExecAllow::Any);
@@ -130,7 +130,7 @@ impl Grant {
             ["allow", "run"],
             self.allow.run.as_deref(),
             Some(&any),
-            |target| target.rules::<Trace>(resolver, rewritable),
+            |target| target.rules::<Trace>(resolver, path, rewritable),
         )?;
         Ok(allow.into_iter().collect())
     }
@@ -138,10 +138,11 @@ impl Grant {
     fn denied(
         &self,
         resolver: &GrantResolver,
+        path: &ListedPath,
         rewritable: &Rewritable,
     ) -> Result<ExecRules, Error> {
         let deny = entries(["deny", "run"], self.deny.run.as_deref(), None, |target| {
-            target.rules::<Excluded>(resolver, rewritable)
+            target.rules::<Excluded>(resolver, path, rewritable)
         })?;
         Ok(deny.into_iter().collect())
     }
@@ -168,8 +169,9 @@ fn keep<T>(
 fn resolved(parts: &[Part], resolver: &GrantResolver) -> Result<Layer, Error> {
     let files = union(parts, |grant| grant.files(resolver))?;
     let rewritable = resolver.rewritable(&files);
-    let allowed = union(parts, |grant| grant.programs(resolver, &rewritable))?;
-    let denied = |rewritable: &_| union(parts, |grant| grant.denied(resolver, rewritable));
+    let path = ListedPath::of(resolver.var("PATH").as_deref());
+    let allowed = union(parts, |grant| grant.programs(resolver, &path, &rewritable))?;
+    let denied = |rewritable: &_| union(parts, |grant| grant.denied(resolver, &path, rewritable));
     let mut layer = Layer {
         files,
         run: allowed.join(denied(&rewritable)?),
@@ -243,18 +245,16 @@ impl Target {
     fn rules<W: Keyed>(
         &self,
         resolver: &GrantResolver,
+        path: &ListedPath,
         rewritable: &Rewritable,
     ) -> Result<Vec<Rule>, Error> {
         match self {
             Self::Name(name) => bare_name(name)
-                .and_then(|()| {
-                    let path = resolver.var("PATH");
-                    name_rules::<W>(name, path.as_deref(), cfg!(unix), rewritable)
-                })
+                .and_then(|()| name_rules::<W>(name, path, cfg!(unix), rewritable))
                 .map_err(|e| e.at(Projection::Payload("name".into()))),
             Self::Bundled => Ok(vec![W::bundled()]),
-            Self::File(path) => file_rules::<W>(path, resolver),
-            Self::Dir(path) => dir_rules::<W>(granted::<W>(path, resolver).map(Vec::from_iter)),
+            Self::File(place) => file_rules::<W>(place, resolver),
+            Self::Dir(place) => dir_rules::<W>(granted::<W>(place, resolver).map(Vec::from_iter)),
             Self::Select(selector) => {
                 let system = *selector == Selector::Toolchain(Toolchain::System);
                 let library = |dir: &GrantPath<_>| LIBRARIES.contains(&dir.written.as_str());
@@ -393,25 +393,24 @@ impl Keyed for Excluded {
 /// A found file that no grant can hold (not UTF-8) or whose walk fails, named.
 pub(crate) fn name_rules<W: Keyed>(
     name: &str,
-    path: Option<&str>,
+    path: &ListedPath,
     unix_available: bool,
     rewritable: &Rewritable,
 ) -> Result<Vec<Rule>, Error> {
     let mut found: Vec<LexicalPath> = Vec::new();
-    let _: Result<(), _> = path::search(name, path, None, |candidate| {
-        if let Some(at) = candidate.program() {
-            let route = at.passed().iter().chain([at.real()]);
-            let first = W::EVERY_FOUND && found.is_empty();
-            if first || replaceable(route, &rewritable.by_any).is_none() {
-                found.push(candidate.spelled.clone());
+    for candidate in path.candidates(name) {
+        let Some(at) = candidate.program() else {
+            continue;
+        };
+        let route = at.passed().iter().chain([at.real()]);
+        let led = replaceable(route, &rewritable.by_any).is_some();
+        if !led || W::EVERY_FOUND && found.is_empty() {
+            found.push(candidate.spelled);
+            if !W::EVERY_FOUND {
+                break;
             }
         }
-        if W::EVERY_FOUND || found.is_empty() {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    });
+    }
     let held = |hit: LexicalPath| {
         let spelled = GrantSpelling::from_path(hit.as_path()).map_err(|why| {
             Error::invalid(

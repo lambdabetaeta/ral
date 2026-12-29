@@ -865,8 +865,9 @@ pub(super) mod tests {
 
     /// The rules allowing `name` and those excluding it, searched for in `path`.
     fn named(name: &str, path: &str) -> [ExecRules; 2] {
-        let allows = name_rules::<Trace>(name, Some(path), cfg!(unix), &Rewritable::default());
-        let denies = name_rules::<Excluded>(name, Some(path), cfg!(unix), &Rewritable::default());
+        let path = &crate::path::ListedPath::of(Some(path));
+        let allows = name_rules::<Trace>(name, path, cfg!(unix), &Rewritable::default());
+        let denies = name_rules::<Excluded>(name, path, cfg!(unix), &Rewritable::default());
         [allows, denies].map(|rules| rules.unwrap().into_iter().collect())
     }
 

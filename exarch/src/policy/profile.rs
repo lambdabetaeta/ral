@@ -271,6 +271,29 @@ mod tests {
         }
     }
 
+    /// A profile names a hundred programs, a `PATH` of Windows has near a hundred folders, and a
+    /// name there has a dozen spellings.
+    #[test]
+    fn a_program_that_is_nowhere_costs_no_walk() {
+        use ral_core::authority::grant::value::Side;
+        let folders = tempfile::tempdir().unwrap();
+        let path = folders.path().to_str().unwrap();
+        let env = EnvVars::from_pairs([("HOME", &*host_home()), ("PATH", path)]).unwrap();
+        let resolver = GrantResolver::at(env, CwdPath::new(folders.path().into()).unwrap());
+        let walked = |names: u32| {
+            let side = || Side {
+                run: listed((0..names).map(|n| Target::Name(format!("ral-nowhere-{n}")))),
+                ..Side::default()
+            };
+            let (allow, deny) = (side(), side());
+            let before = ral_core::test_access::walk_steps();
+            (Grant { allow, deny }).resolve("test", &resolver).unwrap();
+            ral_core::test_access::walk_steps() - before
+        };
+        assert!(walked(1) > walked(0), "control: the folder is walked");
+        assert_eq!(walked(100), walked(1));
+    }
+
     /// A bundled tool has no path, so no directory admits it: a profile that
     /// names it nowhere makes it unrunnable without having decided to.
     #[test]

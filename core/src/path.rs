@@ -88,5 +88,5 @@ pub use show::{shown, to_text};
 pub(crate) use which::locate_in;
 #[cfg(windows)]
 pub(crate) use which::with_exec_extensions;
-pub(crate) use which::{Candidate, WalkFailure, search};
+pub(crate) use which::{Candidate, ListedPath, WalkFailure, search};
 pub use which::{locate, path_dirs, path_entries};

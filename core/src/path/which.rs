@@ -6,6 +6,8 @@
 //! the directory as [`walk()`](crate::path::walk()) reaches any other spelling.
 //! Dispatch arrives via `shell::exec::command`.
 
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
@@ -103,6 +105,48 @@ pub(crate) fn search<T, C>(
         }
     }
     Err(passed)
+}
+
+/// A `PATH` in which many names are sought for programs alone. Each folder is listed once, when a
+/// search first comes to it, and asked only for names that it may hold: to ask each for all costs
+/// seconds on Windows, where a name has a dozen spellings.
+pub(crate) struct ListedPath(Vec<(LexicalPath, OnceCell<Holds>)>);
+
+/// The [`EntryName::collision_key`]s of what a folder holds; `None` where it does not tell.
+type Holds = Option<HashSet<Vec<u8>>>;
+
+impl ListedPath {
+    /// Relative entries are dropped.
+    pub(crate) fn of(path_value: Option<&str>) -> Self {
+        let dirs = path_dirs(path_value.unwrap_or_default(), None);
+        let folders = dirs.iter().filter_map(|dir| LexicalPath::absolute(dir));
+        Self(folders.map(|dir| (dir, OnceCell::new())).collect())
+    }
+
+    /// The candidates for the bare `name` in `PATH` order, as [`search`] has them, less those that
+    /// are not there.
+    pub(crate) fn candidates(&self, name: &str) -> impl Iterator<Item = Candidate> {
+        let names = spellings(name);
+        self.0.iter().flat_map(move |(dir, holds)| {
+            let holds = holds.get_or_init(|| Self::list(dir)).as_ref();
+            let may_hold = |name: &&EntryName| {
+                holds.is_none_or(|keys| keys.contains(name.collision_key().as_ref()))
+            };
+            let found = names.iter().filter(may_hold);
+            let walked =
+                found.filter_map(|name| Candidate::walk(&dir.as_path().join(name.as_os_str())));
+            walked.collect::<Vec<_>>()
+        })
+    }
+
+    /// A folder that cannot be entered holds nothing.
+    fn list(dir: &LexicalPath) -> Holds {
+        let Ok(dir) = walk_dir(dir) else {
+            return Some(HashSet::new());
+        };
+        let names = dir.answers()?.into_iter();
+        Some(names.map(|name| name.collision_key().into()).collect())
+    }
 }
 
 /// The first program named `name` in `dirs`. For ordering alone: no judgment
@@ -383,6 +427,44 @@ mod tests {
             assert_eq!(searched, Err(Vec::from_iter(alone)), "{name} in {dir:?}");
         }
         std::fs::set_permissions(at("locked"), mode(0o755)).unwrap();
+    }
+
+    /// What a listed `PATH` passes over is what a search finds nothing at, whether a folder can be
+    /// listed or not.
+    #[test]
+    fn a_listed_path_finds_what_a_search_finds() {
+        use std::os::unix::fs::symlink;
+        let tmp = crate::own::OwnDir::for_test("listed").unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        for dir in ["empty", "plain", "full", "unlisted", "locked"] {
+            std::fs::create_dir(at(dir)).unwrap();
+        }
+        touch(&at("plain/tool"), 0o644);
+        for dir in ["full", "unlisted", "locked"] {
+            touch(&at(dir).join("tool"), 0o755);
+        }
+        symlink("tool", at("full/linked")).unwrap();
+        symlink("gone", at("full/lost")).unwrap();
+        std::fs::set_permissions(at("unlisted"), mode(0o300)).unwrap();
+        std::fs::set_permissions(at("locked"), mode(0o000)).unwrap();
+
+        let dirs = ["absent", "empty", "plain", "full", "unlisted", "locked"].map(at);
+        let path = std::env::join_paths(dirs).unwrap();
+        let listed = ListedPath::of(path.to_str());
+        let program = |file: Candidate| file.program().is_some().then_some(file.spelled);
+        let found = ["tool", "linked", "lost", "none"].map(|name| {
+            let found: Vec<_> = listed.candidates(name).filter_map(program).collect();
+            let searched = search(name, path.to_str(), None, |file| {
+                ControlFlow::<(), _>::Continue(program(file))
+            });
+            let searched = searched.unwrap_err().into_iter().flatten();
+            assert_eq!(found, Vec::from_iter(searched), "{name}");
+            found.len()
+        });
+        assert_eq!(found, [2, 1, 0, 0]);
+        std::fs::set_permissions(at("locked"), mode(0o755)).unwrap();
+        std::fs::set_permissions(at("unlisted"), mode(0o755)).unwrap();
     }
 
     /// The links to the directory leave none for a walk of the whole spelling,
