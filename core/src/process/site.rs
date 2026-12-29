@@ -21,9 +21,6 @@ pub(in crate::process) enum Silent {
     StatusWait,
     /// Blocking wait after a confirmed kill, including for a stopped child.
     ChildReap,
-    /// `/dev/tty`, opened in a forked child only to give it up; no I/O.
-    #[cfg(unix)]
-    WithheldTerminal,
     /// Abort when the reaper loses its wake pipe; SIGCHLD cannot wake it.
     #[cfg(unix)]
     ReaperWakeLost,

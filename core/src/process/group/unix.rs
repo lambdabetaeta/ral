@@ -1,20 +1,17 @@
 //! Unix process-group placement and detached spawning.
 
 use rustix::process::Pid;
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::AsRawFd as _;
 
 use super::Step;
 use crate::process::reset_child_signals;
-use crate::process::site::Silent;
-use crate::site::site;
 
 impl Step {
     /// Apply the step after fork without allocation or locks. Propagate
     /// failure: group teardown cannot reach a child in the wrong group.
     ///
     /// # Errors
-    /// Returns `Err` if `setpgid` / `setsid` fails, or a terminal to be given
-    /// up cannot be; `Inherit` makes no syscall.
+    /// Returns `Err` if `setpgid` / `setsid` fails; `Inherit` makes no syscall.
     fn apply(&self) -> std::io::Result<()> {
         // `setsid` returns the new sid and `setpgid` 0; both fail with `-1`.
         let rc = unsafe {
@@ -22,46 +19,23 @@ impl Step {
                 Self::Inherit => 0,
                 Self::NewLeader | Self::Foreground(_) => libc::setpgid(0, 0),
                 Self::NewSession => libc::setsid(),
-                Self::Join(group) | Self::JoinWithheld(group) => libc::setpgid(0, group.as_raw()),
+                Self::Join(group) | Self::JoinWithheld(group, _) => {
+                    libc::setpgid(0, group.as_raw())
+                }
             }
         };
         if rc == -1 {
             return Err(std::io::Error::last_os_error());
         }
-        if matches!(self, Self::JoinWithheld(_)) {
-            give_up_terminal()?;
+        // The caller leads no session, so the terminal is taken from it and
+        // what it starts, and from no other process. Refused, it is the
+        // caller's no more: a hangup has taken it.
+        if let Self::JoinWithheld(_, terminal) = self {
+            // SAFETY: TIOCNOTTY takes no argument.
+            unsafe { libc::ioctl(terminal.input.as_raw_fd(), libc::TIOCNOTTY) };
         }
         Ok(())
     }
-}
-
-/// Take the controlling terminal, if there is one, from this process and what
-/// it starts.  The caller leads no session, so no other process loses it.
-/// Async-signal-safe.
-fn give_up_terminal() -> std::io::Result<()> {
-    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
-    // SAFETY: the path is a static C string.
-    let fd = unsafe {
-        site!(
-            Silent::WithheldTerminal,
-            libc::open(c"/dev/tty".as_ptr(), flags)
-        )
-    };
-    if fd < 0 {
-        let why = std::io::Error::last_os_error();
-        return match why.raw_os_error() {
-            Some(libc::EMFILE | libc::ENFILE) => Err(why),
-            // There is none that the program could open either.
-            _ => Ok(()),
-        };
-    }
-    // SAFETY: `open` returned this fresh descriptor.
-    let terminal = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: TIOCNOTTY takes no argument.
-    if unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY) } == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// Why a spawn made no process, told by the mark its child makes as the
@@ -132,7 +106,7 @@ where
     use crate::fact::PrepareStep;
     use crate::process::launch::setup::Context;
     let group = evidence.check(Context::Prepare(match step {
-        Step::Join(group) | Step::JoinWithheld(group) => {
+        Step::Join(group) | Step::JoinWithheld(group, _) => {
             PrepareStep::JoinGroup(u64::from(group.as_raw().unsigned_abs()).into())
         }
         _ => PrepareStep::Group,
@@ -167,7 +141,7 @@ where
             let pid = Pid::from_child(&child);
             let _ = rustix::process::setpgid(Some(pid), Some(pid));
         }
-        Step::Join(group) | Step::JoinWithheld(group) => {
+        Step::Join(group) | Step::JoinWithheld(group, _) => {
             let _ = rustix::process::setpgid(Some(Pid::from_child(&child)), Some(group.as_pid()));
         }
         Step::Inherit | Step::NewSession => {}

@@ -249,9 +249,11 @@ impl Placement {
             Self::Foreground(_) => Step::NewLeader,
             Self::NewSession => Step::NewSession,
             #[cfg(unix)]
-            Self::Join(membership) if membership.terminal_withheld => {
-                Step::JoinWithheld(*membership.group())
-            }
+            Self::Join(Membership {
+                group,
+                terminal_withheld: Some(terminal),
+                ..
+            }) => Step::JoinWithheld(*group, Arc::clone(terminal)),
             Self::Join(membership) => Step::Join(membership.group().to_owned()),
         }
     }
@@ -275,7 +277,7 @@ pub(super) enum Step {
     Join(Joined),
     /// Join, then give up the controlling terminal.
     #[cfg(unix)]
-    JoinWithheld(Joined),
+    JoinWithheld(Joined, Arc<crate::io::terminal::ControllingTerminal>),
 }
 
 impl Step {
@@ -284,7 +286,7 @@ impl Step {
         match self {
             Self::Inherit | Self::Join(_) => false,
             #[cfg(unix)]
-            Self::JoinWithheld(_) => false,
+            Self::JoinWithheld(..) => false,
             #[cfg(unix)]
             Self::Foreground(_) => true,
             Self::NewLeader | Self::NewSession => true,
@@ -301,10 +303,10 @@ pub(crate) struct Membership {
     /// The last stage's alone, and only where every stage is confined: a program
     /// in the group would lose its keys to it.
     loan_source: Option<LoanSource>,
-    /// No program of the group keeps the controlling terminal: unlent, it
+    /// The terminal that every program of the group gives up: unlent, it
     /// would be stopped at its first read, resumed, and read again for ever.
-    #[cfg_attr(windows, allow(dead_code, reason = "Windows stops no reader"))]
-    terminal_withheld: bool,
+    #[cfg(unix)]
+    terminal_withheld: Option<Arc<crate::io::terminal::ControllingTerminal>>,
 }
 
 impl Membership {
@@ -313,11 +315,16 @@ impl Membership {
             group,
             stage,
             loan_source: None,
-            terminal_withheld: false,
+            #[cfg(unix)]
+            terminal_withheld: None,
         }
     }
 
-    pub(crate) fn with_terminal_withheld(self, terminal_withheld: bool) -> Self {
+    #[cfg(unix)]
+    pub(crate) fn with_terminal_withheld(
+        self,
+        terminal_withheld: Option<Arc<crate::io::terminal::ControllingTerminal>>,
+    ) -> Self {
         Self {
             terminal_withheld,
             ..self

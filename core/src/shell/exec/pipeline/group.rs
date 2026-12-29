@@ -54,10 +54,16 @@ impl PipelineGroup {
     }
 
     /// Retain the owning pipeline's stage scope through nested membership.
+    #[cfg_attr(windows, allow(clippy::let_and_return))]
     pub(super) fn membership(&self, stage: &Scope) -> Membership {
         match self {
-            Self::Owns(anchor) => Membership::new(anchor.joined(), stage.clone())
-                .with_terminal_withheld(anchor.terminal_withheld),
+            Self::Owns(anchor) => {
+                let membership = Membership::new(anchor.joined(), stage.clone());
+                #[cfg(unix)]
+                let membership =
+                    membership.with_terminal_withheld(anchor.terminal_withheld.clone());
+                membership
+            }
             Self::Joins(membership) => membership.clone(),
         }
     }
@@ -106,8 +112,9 @@ pub(super) struct AnchorProcess {
     child: crate::process::ChildHandle,
     /// Closing this pipe lets the anchor exit.
     release: Option<os_pipe::PipeWriter>,
-    /// Whether the group's stages are to give up the controlling terminal.
-    terminal_withheld: bool,
+    /// The terminal that the group's programs are to give up.
+    #[cfg(unix)]
+    terminal_withheld: Option<Arc<crate::io::terminal::ControllingTerminal>>,
     /// Reads one signal byte at a time from the anchor's stdout.
     #[cfg(unix)]
     report_thread: Option<std::thread::JoinHandle<()>>,
@@ -139,7 +146,7 @@ impl AnchorProcess {
         terminal_withheld: bool,
     ) -> Settled<Self> {
         #[cfg(windows)]
-        let _ = (tx, key_watcher);
+        let _ = (tx, key_watcher, terminal_withheld);
         let (reader, release) = crate::process::cloexec_pipe()
             .map_err(|e| anchor_error(crate::fact::IoOperation::CreateFile, e))?;
         let mut cmd = crate::authority::sandbox::reexec::launch(crate::Role::PipelineAnchor)
@@ -213,7 +220,12 @@ impl AnchorProcess {
         Ok(Self {
             child,
             release: Some(release),
-            terminal_withheld,
+            // Opened here: a program's limit on open files may refuse its own.
+            #[cfg(unix)]
+            terminal_withheld: terminal_withheld
+                .then(crate::io::terminal::ControllingTerminal::open)
+                .and_then(Result::ok)
+                .map(Arc::new),
             #[cfg(unix)]
             report_thread: Some(report_thread),
         })
