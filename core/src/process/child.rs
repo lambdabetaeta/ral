@@ -48,14 +48,6 @@ impl ChildHandle {
         (self.supervisor.as_ref()).map_or_else(|| self.id(), |(_, program)| *program)
     }
 
-    /// What the dead launcher left on its piped stderr, never waiting for
-    /// more; `None` where it is not piped or said nothing.
-    #[cfg(unix)]
-    pub(crate) fn stderr_said(&mut self) -> Option<String> {
-        let ChildRepr::Std(child) = &mut self.repr;
-        pipe_said(child.stderr.take()?)
-    }
-
     pub fn id(&self) -> u32 {
         match &self.repr {
             ChildRepr::Std(child) => child.id(),
@@ -168,15 +160,4 @@ impl ChildHandle {
             watch(process, group, confined, tx, f)
         }
     }
-}
-
-/// Read a dead launcher's diagnostics without waiting for a descendant.
-#[cfg(unix)]
-fn pipe_said(pipe: impl std::io::Read + std::os::fd::AsFd) -> Option<String> {
-    use std::io::Read;
-    rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).ok()?;
-    let mut said = Vec::new();
-    let _ = pipe.take(4096).read_to_end(&mut said);
-    let said = String::from_utf8_lossy(&said).trim().to_owned();
-    (!said.is_empty()).then_some(said)
 }

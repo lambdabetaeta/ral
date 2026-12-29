@@ -55,7 +55,7 @@ struct Launcher {
 impl Launcher {
     /// Close the parent's writer and read the startup report. Store the
     /// transferred group in `payload` before acknowledgement so later failures
-    /// can kill it. `piped` reads the launcher's shared stderr.
+    /// can kill it.
     #[cfg_attr(
         not(target_os = "linux"),
         allow(
@@ -69,7 +69,6 @@ impl Launcher {
         self,
         scope: &crate::process::Scope,
         payload: &mut Option<GroupHandle>,
-        mut piped: impl FnMut() -> Option<String>,
     ) -> Result<Option<(crate::process::report::ReportReader, u32)>, Unstarted> {
         let Self {
             role,
@@ -79,20 +78,20 @@ impl Launcher {
             #[cfg(target_os = "linux")]
             hands_over,
         } = self;
-        let mut gone = || {
+        let gone = || {
             #[cfg(target_os = "linux")]
             if let Some(file) = &diagnostics {
                 return vanished(role, wrapper::read_diagnostics(file));
             }
-            vanished(role, piped())
+            vanished(role, None)
         };
         let mut reader = report.forked();
         #[cfg(target_os = "linux")]
         if hands_over {
-            *payload = Some(GroupHandle::payload(reader.group(scope, &mut gone)?));
+            *payload = Some(GroupHandle::payload(reader.group(scope, gone)?));
             reader.acknowledge(scope)?;
         }
-        reader.first(scope, &mut gone)
+        reader.first(scope, gone)
     }
 }
 
@@ -497,9 +496,7 @@ impl Launch {
             let Some(launcher) = launcher else {
                 return Ok(());
             };
-            unlanded.child.supervisor = launcher.heard(scope, &mut unlanded.payload, || {
-                unlanded.child.stderr_said()
-            })?;
+            unlanded.child.supervisor = launcher.heard(scope, &mut unlanded.payload)?;
             Ok(())
         };
         Ok((crate::process::ChildHandle::from_std(child), domain, hear))
@@ -540,7 +537,7 @@ impl Launch {
             crate::process::group::spawn_detached_with_evidence,
         )?;
         if let Some(launcher) = launcher {
-            launcher.heard(scope, &mut None, || None)?;
+            launcher.heard(scope, &mut None)?;
         }
         Ok(survivor)
     }
