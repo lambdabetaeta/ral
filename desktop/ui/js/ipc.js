@@ -83,7 +83,14 @@ export function changeFolder(attempt, request, change) {
   return invoke("change_folder", { attempt, request, change });
 }
 
-/** @param {string} attempt @param {string} message @returns {Promise<void>} */
+/** The picture in a pasted file, made to fit a message.
+ * @param {File} file @returns {Promise<import("./pictures.js").Picture>} */
+export async function fitPicture(file) {
+  if (file.size > 64 << 20) throw "The file has more than 64 MiB: copy a screenshot of the part that matters.";
+  return invoke("fit_picture", await file.arrayBuffer());
+}
+
+/** @param {string} attempt @param {import("./pictures.js").UserMessage} message @returns {Promise<void>} */
 export function sendMessage(attempt, message) {
   return invoke("send_message", { attempt, message });
 }

@@ -354,7 +354,9 @@ impl Guard<'_> {
             let control = self.log.control(id).expect("a born agent");
             let live = self.live_agent(id).is_ok();
             let recallable = if live {
-                crate::record::listed(control.mail().pending(), false)
+                (crate::record::said(control.mail().pending(), |_| true))
+                    .map(|message| message.to_string())
+                    .collect()
             } else {
                 Vec::new()
             };

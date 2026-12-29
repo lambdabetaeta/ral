@@ -128,14 +128,14 @@ fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     );
     assert_eq!(address.queued_posts(), posts);
     assert!(
-        matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
+        matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text, .. }, _) if text == "first")
     );
     assert!(
         root.fire_schedule("tick", booking, 40, None, Some("last".into()))
             .unwrap()
     );
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "last")
+        matches!(take(&mut root).0, (Post { sender: Sender::Wakeup { .. }, text, .. }, _) if text == "last")
     );
     assert!(address.inspect(|view| view.schedules().is_empty()).unwrap());
 }

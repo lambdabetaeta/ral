@@ -27,15 +27,18 @@ impl Dispatch<'_> {
         } else if self.body.log.context().newest_pictures() == MOST_IN_A_TURN {
             Err(PictureFailure::Many(MOST_IN_A_TURN.into()))
         } else {
-            Picture::of(path.clone(), &bytes)
+            Picture::of(&bytes)
         };
         let picture = picture.map_err(|cause| {
             let error = failure(&ExarchFailure::Picture(cause)).with_context(&path);
             refuse(&mut self.body.log, act, Some(&path), error)
         })?;
         let shape = picture.shape();
-        let row = LocalTranscript::Looked(picture).into();
-        self.stand(Some(row), act, Some(&path), shape)?;
+        let row = LocalTranscript::Looked {
+            path: path.clone(),
+            picture,
+        };
+        self.stand(Some(row.into()), act, Some(&path), shape)?;
         // The script may delete the file next.
         sync_answer(&self.body.log)?;
         Ok(FOValue::Unit)

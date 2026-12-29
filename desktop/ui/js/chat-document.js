@@ -101,14 +101,15 @@ export function bump(block) {
   changed();
 }
 
-/** @param {string} text @param {number | null} turn the turn it opened; steering opens none */
-export function addUserMessage(text, turn) {
-  pushBlock({ kind: "user", text, turn });
+/** @param {string} text @param {number | null} turn the turn it opened; steering opens none
+ * @param {import("./pictures.js").Picture[]} pictures */
+export function addUserMessage(text, turn, pictures) {
+  pushBlock({ kind: "user", text, turn, pictures });
 }
 
 /** Cuts the document where `/rewind turn` cuts the context: at the first prompt opening
  * that turn or a later one. The prompt that opened `turn` is returned, or null.
- * @param {number} turn @returns {string | null} */
+ * @param {number} turn @returns {import("./pictures.js").UserMessage | null} */
 export function rewindTo(turn) {
   const at = blocks.findIndex((b) => b.kind === "user" && b.turn !== null && b.turn >= turn);
   if (at < 0) return null;
@@ -116,7 +117,7 @@ export function rewindTo(turn) {
   if (!blocks.includes(streamingProse)) streamingProse = null;
   if (!blocks.includes(openDial)) openDial = null;
   changed();
-  return cut.turn === turn ? cut.text : null;
+  return cut.turn === turn ? cut : null;
 }
 
 export function addSystemMessage(text) {

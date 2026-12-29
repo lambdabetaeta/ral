@@ -12,8 +12,8 @@ use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
     Post, PostId, QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox,
-    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, Verb, notice,
-    quiesce_rows, wakeup_text,
+    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, Verb, joined,
+    notice, or_a_picture, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -144,8 +144,9 @@ pub(crate) fn launch_header(run_dir: &OwnDir) -> io::Result<LaunchHeader> {
                         LocalRow::Control(LocalControl::Posted(LocalPost {
                             sender: LocalSender::Human,
                             text,
+                            ..
                         })) => {
-                            head.words = Some(text.clone());
+                            head.words = Some(or_a_picture(text).to_owned());
                             break;
                         }
                         LocalRow::Control(_) | LocalRow::Authored(_) => {}
@@ -807,7 +808,7 @@ fn opening(
 /// How an opening tells the agent of a post it imported or withdrew.
 fn describe(post: &Post) -> String {
     match &post.sender {
-        Sender::Human => format!("[human]\n{}", post.text),
+        Sender::Human => format!("[human]\n{}", joined([post].into_iter())),
         Sender::Agent { from } => format!("[agent {from}]\n{}", post.text),
         Sender::Report { child } => format!("[report from agent {child}]\n{}", post.text),
         Sender::Seed(SeedKind::Prompt) => format!("[previous prompt]\n{}", post.text),

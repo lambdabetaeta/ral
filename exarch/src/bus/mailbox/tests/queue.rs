@@ -18,7 +18,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
     assert_eq!(address.recall().unwrap(), ["one\ntwo", "three"]);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
+        matches!(take(&mut root).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
     );
     assert!(matches!(next_command(&mut root), AgentCommand::Resources));
 }
@@ -34,7 +34,7 @@ fn the_initial_task_is_not_a_human_prompt_and_cannot_be_recalled() {
     );
     assert!(owes(child.address()));
     assert!(
-        matches!(take(&mut child).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "first line\nsecond line")
+        matches!(take(&mut child).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text == "first line\nsecond line")
     );
 }
 
@@ -50,7 +50,7 @@ fn a_seed_occupies_its_own_slot_and_is_not_recallable() {
     assert_eq!(address.recall().unwrap(), ["manual"]);
     assert_eq!(depth(&root, Source::User), 1);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Seed(SeedKind::Prompt), text }, _) if text == "initial")
+        matches!(take(&mut root).0, (Post { sender: Sender::Seed(SeedKind::Prompt), text, .. }, _) if text == "initial")
     );
 }
 
@@ -68,7 +68,7 @@ fn a_repair_fences_surface_delivery_without_withdrawing_human_input() {
     address.post_surface(generation, None, Vec::new());
     assert_eq!(depth(&root, Source::Surface), 1);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Human, text }, _) if text == "keep")
+        matches!(take(&mut root).0, (Post { sender: Sender::Human, text, .. }, _) if text == "keep")
     );
     assert!(matches!(
         take(&mut root).0,

@@ -152,6 +152,7 @@ fn clear_root(log: &mut AgentLog) {
                 NonEmpty::one(LocalControl::Posted(LocalPost {
                     sender: LocalSender::Command(Verb::Other(AgentCommand::Clear)),
                     text: "/clear".into(),
+                    pictures: Vec::new(),
                 })),
                 [],
             ),

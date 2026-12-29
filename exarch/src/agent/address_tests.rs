@@ -34,7 +34,7 @@ fn an_accepted_message_survives_its_senders_end() {
     fleet.log.exit_root(parent.id(), Cause::Cancelled);
     assert!(!sender.is_live());
     assert!(
-        matches!(drain_one(&mut receiver.mailbox), (Post { sender: Sender::Agent { from }, text }, _)
+        matches!(drain_one(&mut receiver.mailbox), (Post { sender: Sender::Agent { from }, text, .. }, _)
         if text.ends_with("]\nalready said\n[/EXARCH]") && from == sender.id())
     );
 }

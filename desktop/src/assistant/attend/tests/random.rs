@@ -134,8 +134,8 @@ fn words_back(out: &Outcome) -> [Vec<u32>; 2] {
     [false, true].map(|unsure| {
         let backs = out.of("back").into_iter();
         let backs = backs.filter(|back| (back["why"] == driver::UNSURE) == unsure);
-        let texts = backs.flat_map(|back| back["texts"].as_array().unwrap());
-        (texts.flat_map(|text| numbers(text.as_str().unwrap()))).collect()
+        let texts = backs.flat_map(|back| back["messages"].as_array().unwrap());
+        (texts.flat_map(|text| numbers(text["text"].as_str().unwrap()))).collect()
     })
 }
 

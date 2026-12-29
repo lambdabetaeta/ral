@@ -9,8 +9,8 @@ pub(super) mod build;
 use super::forest::{End, ForestDelta, Node};
 use super::{
     AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow,
-    Mail, Memory, NonEmpty, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
-    SideRow, Started, Status, Transcript, Verb,
+    Mail, Memory, NonEmpty, Picture, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind,
+    Sender, Seq, SideRow, Started, Status, Transcript, Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -246,6 +246,9 @@ pub(crate) enum Decision {
         reserved: Option<PostId>,
         note: String,
         received: String,
+        /// Those of the imported posts, in their order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<Picture>,
         rows: Vec<SideRow>,
         /// A helper's owed reply, paid `Failed(Restarted)`.
         report: Option<(AgentId, String)>,
@@ -475,6 +478,7 @@ impl Decision {
                 reserved: _,
                 note,
                 received,
+                pictures,
                 rows,
                 report,
             } => report
@@ -498,6 +502,10 @@ impl Decision {
                     }
                     .into(),
                 )])
+                .chain(
+                    (pictures.iter())
+                        .map(|picture| (*agent, Transcript::Attached(picture.clone()).into())),
+                )
                 .chain(part(*agent, rows.iter().cloned()))
                 .chain(report.as_ref().map(|report| report_row(*agent, report)))
                 .collect(),
@@ -527,8 +535,17 @@ fn system_row(text: &str) -> Record {
     .into()
 }
 
+fn words(sender: Sender, text: String) -> Post {
+    let pictures = Vec::new();
+    Post {
+        sender,
+        text,
+        pictures,
+    }
+}
+
 fn posted(sender: Sender, text: String) -> Record {
-    Control::Posted(Post { sender, text }).into()
+    Control::Posted(words(sender, text)).into()
 }
 
 fn taken(id: PostId) -> Record {
@@ -705,7 +722,7 @@ impl LineEffect {
         let (_, state) = self.touch(pre, agent)?;
         state
             .mail
-            .enqueue(pre.number, Post { sender, text })
+            .enqueue(pre.number, words(sender, text))
             .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))
     }
 
@@ -1082,6 +1099,7 @@ impl LineEffect {
                 reserved,
                 note: _,
                 received: _,
+                pictures: _,
                 rows: _,
                 report,
             } => {

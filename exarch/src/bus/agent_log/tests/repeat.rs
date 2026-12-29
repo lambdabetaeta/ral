@@ -128,6 +128,7 @@ fn reports(dir: &OwnDir, parent: AgentId, child: AgentId) -> Vec<(u64, String)> 
             Record::Control(Control::Posted(Post {
                 sender: Sender::Report { child: from },
                 text,
+                ..
             })) if *from == child => Some((row.locus().seq().commit(), text.clone())),
             _ => None,
         })

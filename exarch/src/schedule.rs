@@ -746,6 +746,7 @@ mod tests {
             Post {
                 sender: Sender::Wakeup { .. },
                 text,
+                ..
             } => text,
             other => panic!("expected a wakeup, got {other:?}"),
         }

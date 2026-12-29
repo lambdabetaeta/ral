@@ -1004,9 +1004,17 @@ pub(crate) fn input(unit: OfferedItem) -> (Post, Option<PostDetail>) {
     let OfferedItem::Input { posts, extra } = unit else {
         panic!("expected an input");
     };
-    let text = crate::record::joined(posts.iter().map(|(_, post)| post));
+    let crate::record::UserMessage { text, pictures } =
+        crate::record::joined(posts.iter().map(|(_, post)| post));
     let sender = posts.first.1.sender;
-    (Post { sender, text }, extra)
+    (
+        Post {
+            sender,
+            text,
+            pictures,
+        },
+        extra,
+    )
 }
 
 /// [`input`], of a unit that is no human run.

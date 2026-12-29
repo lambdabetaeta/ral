@@ -137,6 +137,7 @@ fn seed_post() -> PostId {
         Record::Control(Control::Posted(crate::record::Post {
             sender: crate::record::Sender::Seed(crate::record::SeedKind::Prompt),
             text: "work".into(),
+            pictures: Vec::new(),
         })),
     ))
 }

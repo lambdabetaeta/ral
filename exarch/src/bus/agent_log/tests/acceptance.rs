@@ -186,6 +186,7 @@ fn admission_refuses_two_roots_headless_and_one_name_twice() {
     let new = LocalControl::Posted(LocalPost {
         sender: LocalSender::Command(Verb::Other(AgentCommand::New { name: None })),
         text: "/new".into(),
+        pictures: Vec::new(),
     });
     let command = PostId::of(&control_line(&root, new));
     let started = scanned(root.context().run_dir())
@@ -507,6 +508,7 @@ fn posted(sender: LocalSender) -> LocalControl {
     LocalControl::Posted(LocalPost {
         sender,
         text: "input".into(),
+        pictures: Vec::new(),
     })
 }
 

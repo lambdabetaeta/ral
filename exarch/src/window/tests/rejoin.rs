@@ -117,8 +117,8 @@ fn posts(run: &OwnDir) -> BTreeMap<String, usize> {
 /// The words that an event gives back.
 fn returned(event: &WindowEvent) -> Vec<String> {
     match event {
-        WindowEvent::Back { texts, .. } => texts.clone(),
-        WindowEvent::Declined { back, .. } => back.iter().cloned().collect(),
+        WindowEvent::Back { messages, .. } => messages.iter().map(ToString::to_string).collect(),
+        WindowEvent::Declined { back, .. } => back.iter().map(ToString::to_string).collect(),
         _ => Vec::new(),
     }
 }
@@ -131,7 +131,7 @@ fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
     let whole = length(&ToRun::NumberedAction(NumberedAction {
         number: 1,
         agent: AgentId::new(0),
-        action: SentAction::Post(text(0)),
+        action: SentAction::Post(text(0).into()),
     }));
     for cut in 0..=whole {
         let (mut window, release) = cut_once(&hub, [hello() + cut, usize::MAX]);
@@ -165,9 +165,9 @@ fn what_was_lost_together_comes_back_in_its_order_and_a_command_is_named() {
     let host = testkit::host(testkit::trunk(false));
     let (mut window, _late) = cut_once(&hub(&host), [hello(), usize::MAX]);
     let main = born(&mut window);
-    window.post(main, "one".into());
+    window.post(main, "one");
     window.command(main, AgentCommand::Context);
-    window.post(main, "two".into());
+    window.post(main, "two");
     // By now nothing can be written, which the window has not heard yet.
     thread::sleep(Duration::from_millis(50));
     window.recall(main);
@@ -255,7 +255,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     };
     let mut words = Vec::new();
     // The first link is cut by hand, once each session has something to do.
-    window.post(side, "to the side".into());
+    window.post(side, "to the side");
     for act in 0..ACTS {
         match dice.below(12) {
             0 => window.recall(main),
@@ -447,14 +447,14 @@ fn what_a_recall_without_an_answer_may_have_taken_is_in_doubt_whoever_sent_it() 
     hub(&host).host(|dial| {
         let [mut before, mut window] = [(); 2].map(|()| Window::open(dial).unwrap());
         let main = born(&mut window);
-        before.post(main, "sent before".into());
+        before.post(main, "sent before");
         let _ = until(&mut window, |window, _| {
             window.log().recallable(main) == ["sent before"]
         });
         window.recall(main);
         window.cut_off();
         let (unborne, unsure, others) = window.into_unlogged(main);
-        assert_eq!((unborne, unsure), (vec![], vec!["sent before".to_owned()]));
+        assert_eq!((unborne, unsure), (vec![], vec!["sent before".into()]));
         assert_eq!(others, ["taking queued prompts back"]);
     });
 }

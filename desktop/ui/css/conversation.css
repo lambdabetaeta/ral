@@ -226,12 +226,28 @@
     .composer {
       flex: none;
       display: flex;
+      flex-wrap: wrap;
       gap: 10px;
       align-items: flex-end;
       padding: 14px var(--gutter) 20px;
       border-top: 1px solid var(--line);
       background: var(--raised);
     }
+    /* Each on a row of its own, above the field. */
+    #pictures, #composer-note { flex: 0 0 100%; margin: 0; }
+    #pictures { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 0; list-style: none; }
+    #pictures[hidden], #composer-note:empty { display: none; }
+    #pictures li { display: flex; align-items: flex-start; gap: 2px; min-width: 0; }
+    #pictures img {
+      height: 64px;
+      max-width: 160px;
+      min-width: 0;
+      object-fit: contain;
+      background: var(--raised-2);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    #composer-note { font-size: 13.5px; line-height: 1.45; color: var(--warn); }
     textarea#message {
       flex: 1;
       min-width: 0;

@@ -10,6 +10,7 @@ use crate::agent::{Agent, LaunchConfig, LaunchEngine, SavedModel};
 use crate::agent_directory::{LiveStates, LiveUpdate, SentStates, TextUpdate, Vitals};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
+use crate::picture::tests::pictured;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{
@@ -82,7 +83,14 @@ fn backs(events: &[WindowEvent]) -> Vec<(AgentId, Vec<String>, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            WindowEvent::Back { agent, texts, lost } => Some((*agent, texts.clone(), *lost)),
+            WindowEvent::Back {
+                agent,
+                messages,
+                lost,
+            } => {
+                let texts = messages.iter().map(ToString::to_string).collect();
+                Some((*agent, texts, *lost))
+            }
             _ => None,
         })
         .collect()
@@ -219,7 +227,7 @@ fn a_window_types_stops_recalls_and_quits() {
         let main = born(&mut window);
         assert_eq!(born(&mut other), main);
 
-        window.post(main, "one".into());
+        window.post(main, "one");
         let _ = until(&mut window, |window, _| {
             window.log().usage().input > 0 && window.log().at_rest(main)
         });
@@ -236,9 +244,9 @@ fn a_window_types_stops_recalls_and_quits() {
         }
 
         // Stop, twice, with a prompt queued, which comes back once.
-        window.post(main, "hold".into());
+        window.post(main, "hold");
         stop_asked.recv_timeout(WAIT).unwrap();
-        window.post(main, "queued".into());
+        window.post(main, "queued");
         let _ = until(&mut window, |window, _| {
             window.log().job(main).is_some() && window.log().recallable(main) == ["queued"]
         });
@@ -252,9 +260,9 @@ fn a_window_types_stops_recalls_and_quits() {
         let after = until(&mut window, |window, _| window.log().at_rest(main));
         assert_eq!(backs(&after), []);
 
-        window.post(main, "again".into());
+        window.post(main, "again");
         recall_asked.recv_timeout(WAIT).unwrap();
-        window.post(main, "taken back".into());
+        window.post(main, "taken back");
         let _ = until(&mut window, |window, _| {
             window.log().recallable(main) == ["taken back"]
         });
@@ -276,14 +284,14 @@ fn a_window_types_stops_recalls_and_quits() {
         assert!(slices(&birth).all(|slice| window.certified(slice.number())));
 
         // A post whose session is closed under it goes back to who sent it.
-        window.post(side, "busy".into());
+        window.post(side, "busy");
         close_asked.recv_timeout(WAIT).unwrap();
         let _ = born(&mut other);
         other.command(side, AgentCommand::Close);
         let _ = until(&mut other, |other, _| {
             other.log().queued(side) == ["/close"]
         });
-        window.post(side, "too late".into());
+        window.post(side, "too late");
         let _ = until(&mut window, |window, _| {
             window.log().queued(side) == ["/close", "too late"]
         });
@@ -324,10 +332,10 @@ fn a_window_types_stops_recalls_and_quits() {
         assert_eq!(backs(&ended(&mut window)), []);
         assert_eq!(backs(&ended(&mut other)), []);
         assert!(matches!(next(&mut window), WindowEvent::Ended));
-        window.post(main, "after".into());
+        window.post(main, "after");
         assert!(matches!(
             next(&mut window),
-            WindowEvent::Declined { back: Some(text), .. } if text == "after"
+            WindowEvent::Declined { back: Some(back), .. } if back.text == "after"
         ));
     });
 }
@@ -527,7 +535,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
-        window.post(id, "go".into());
+        window.post(id, "go");
         let _ = until(&mut window, |window, _| {
             window.log().recallable(id) == ["go"]
         });
@@ -536,7 +544,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let mut held = Some(held);
         for word in ["first", "second"] {
-            window.post(id, word.into());
+            window.post(id, word);
             let _ = until(&mut window, |window, _| {
                 window.log().recallable(id) == [word]
             });
@@ -558,6 +566,61 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         }
         let back = |word: &str| (id, vec![word.to_owned()], false);
         assert_eq!(backs(&events), [back("first"), back("second")]);
+    });
+}
+
+#[test]
+fn pictures_come_back_whole_from_a_recall_a_stop_and_a_refusal() {
+    let mut agent = testkit::trunk(false);
+    let id = agent.id();
+    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let hub = Hub::new(
+        directory,
+        Arc::new(ProviderSource::scripted([])),
+        RunInfo::for_test(BTreeMap::new()),
+        Arc::new(|_| crate::account_store::StoreErrors::new()),
+    );
+    let messages = |window: &mut Window| {
+        let events = until(window, |_, event| matches!(event, WindowEvent::Back { .. }));
+        match events.into_iter().next_back() {
+            Some(WindowEvent::Back { messages, .. }) => messages,
+            _ => unreachable!("waited for it"),
+        }
+    };
+    hub.host(|dial| {
+        let mut window = Window::open(dial).unwrap();
+        assert_eq!(born(&mut window), id);
+        window.post(id, "go");
+        let _ = until(&mut window, |window, _| {
+            window.log().recallable(id) == ["go"]
+        });
+        let _exchange = testkit::take_job(&mut agent.mailbox).expect("the prompt");
+        agent.emitter().certify().unwrap();
+        let sent = [pictured("first", &[10]), pictured("", &[20])];
+        for message in &sent {
+            window.post(id, message.clone());
+        }
+        let _ = until(&mut window, |window, _| {
+            window.log().recallable(id).len() == 2
+        });
+        window.recall(id);
+        assert_eq!(messages(&mut window), sent);
+        window.post(id, sent[0].clone());
+        let _ = until(&mut window, |window, _| {
+            window.log().recallable(id).len() == 1
+        });
+        window.stop(id);
+        assert_eq!(messages(&mut window), sent[..1]);
+
+        let crowded = pictured("five", &[1, 2, 3, 4, 5]);
+        window.post(id, crowded.clone());
+        let events = until(&mut window, |_, event| {
+            matches!(event, WindowEvent::Declined { .. })
+        });
+        assert!(matches!(
+            events.last(),
+            Some(WindowEvent::Declined { back: Some(back), .. }) if *back == crowded
+        ));
     });
 }
 
@@ -988,7 +1051,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
-        window.post(id, "go".into());
+        window.post(id, "go");
         assert_eq!(window.waiting(id), ["go"]);
         assert!(window.moving(id) && !window.rewinding(id));
         let _ = until(&mut window, |window, _| !window.moving(id));
@@ -1044,7 +1107,7 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         };
         let answered = |row: &Record| matches!(row, Record::Control(Control::JobSettled { .. }));
         for text in ["first", "second"] {
-            windows[0].post(main, text.into());
+            windows[0].post(main, text);
             let _ = asked(&mut windows, &[answered]);
         }
         let rewound = |row: &Record| matches!(row, Record::Transcript(Transcript::Rewound { .. }));

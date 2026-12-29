@@ -113,6 +113,7 @@ impl AgentLog {
                 NonEmpty::one(LocalRow::Control(LocalControl::Posted(LocalPost {
                     sender: LocalSender::Command(Verb::Other(AgentCommand::New { name: None })),
                     text: "/new".into(),
+                    pictures: Vec::new(),
                 }))),
                 None,
                 None,

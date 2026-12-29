@@ -1,7 +1,8 @@
 //! `exarch-look`, from a call's source to what each service is sent.
 
 use super::*;
-use crate::picture::tests::SEEN;
+use crate::bus::UserAction;
+use crate::picture::tests::{SEEN, pictured};
 use crate::provider::Provider;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -250,5 +251,44 @@ fn a_request_too_large_is_folded_and_sent_again_once() {
             "{outcome:?}"
         );
         assert_eq!(pictures(&sent_to(&session, &session.body.client)), 0);
+    }
+}
+
+#[test]
+fn each_message_reaches_the_model_with_its_own_pictures() {
+    let mut session = hooked_trunk();
+    run_script(
+        &mut session,
+        calling(&[&["held: test-hook"]]).then(Reply::text("seen")),
+    );
+    let messages = [("first", 10), ("second", 20), ("", 30)];
+    let [first, second, third] = messages.map(|(text, shade)| pictured(text, &[shade]));
+    let address = session.address().clone();
+    for message in [&first, &second] {
+        address.act(UserAction::Post(message.clone())).unwrap();
+    }
+    let exchange = session.take_exchange().expect("the first is taken");
+    let late = third.clone();
+    on_call(move || {
+        address.act(UserAction::Post(late)).unwrap();
+    });
+    let outcome = session.deliberate(&exchange);
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+
+    let json = |message: &ChatMessage| serde_json::to_value(message).unwrap();
+    let sent = sent_to(&session, &session.body.client);
+    assert!(!sent.iter().any(|m| m.content.texts().contains(&"")));
+    assert_eq!(pictures(&sent), 3);
+    let mut sent = sent.iter().map(json);
+    let wanted = [first, second, third].into_iter().flat_map(|message| {
+        let words = (!message.text.is_empty()).then(|| ChatMessage::user(message.text));
+        words.into_iter().chain([message.pictures[0].message(None)])
+    });
+    for message in wanted {
+        let message = json(&message);
+        assert!(
+            sent.any(|sent| sent == message),
+            "missing or out of order: {message}"
+        );
     }
 }

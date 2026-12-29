@@ -1,7 +1,7 @@
 import { listModels, onModelsRefreshed } from "./ipc.js";
 
 /** @typedef {import("./bindings/ModelMenu.ts").ModelMenu} ModelMenu */
-/** @typedef {{ key: string, model: string, label: string, reasoning: boolean }} ModelOption */
+/** @typedef {{ key: string, model: string, label: string, reasoning: boolean, sees: boolean }} ModelOption */
 
 /** @type {ModelMenu | null} */
 let latest = null;
@@ -77,7 +77,12 @@ export function flattenModelOptions(menu) {
           model: m.name,
           label: optionLabel(p.label, m.name),
           reasoning: m.reasoning,
+          sees: m.sees,
         }))
       : []
   );
 }
+
+/** Whether the model sees pictures, as far as the menu knows. @param {ModelMenu | null} menu @param {Choice} choice */
+export const sees = (menu, { account, model }) =>
+  flattenModelOptions(menu).find((o) => o.key === account && o.model === model)?.sees ?? true;

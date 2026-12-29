@@ -29,6 +29,7 @@ import { transcriptEl, pinTranscript } from "./core.js";
 import { setStatus } from "./status.js";
 import { actionButton, span } from "./dom.js";
 import { saveFile } from "./ipc.js";
+import { image } from "./pictures.js";
 
 /** @type {(turn: number) => void} */
 let requestRewind = () => {};
@@ -100,7 +101,20 @@ function renderBlock(block) {
     case "user": {
       const { msg, bubble } = messageShell("msg user");
       bubble.textContent = block.text;
-      msg.appendChild(messageActions(() => block.text, block.turn));
+      const actions = messageActions(() => block.text, block.turn);
+      // One without words is its pictures alone, with nothing to copy.
+      if (!block.text) {
+        bubble.remove();
+        actions.firstChild?.remove();
+      }
+      const pictures = block.pictures.map((picture, i) => {
+        const img = image(picture, `Picture ${i + 1} of ${block.pictures.length} in your message`);
+        img.className = "sent-picture";
+        // Until then it has no height.
+        img.addEventListener("load", pinTranscript);
+        return img;
+      });
+      msg.append(...pictures, actions);
       return msg;
     }
     case "assistant": {
@@ -232,7 +246,7 @@ export function onDesktopEvent(p) {
     case "human":
       dropUnfinished();
       clearOpenDial();
-      addUserMessage(p.text, p.turn);
+      addUserMessage(p.text, p.turn, p.pictures);
       break;
     case "answer":
       addAnswer(p.text);

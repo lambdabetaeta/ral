@@ -17,6 +17,7 @@
 use super::{
     BlockId, Control, Event, Forensic, Record, Recorded, Seq, Transcript, ViewEvent, Voice,
     message::{prose, thoughts},
+    or_a_picture,
 };
 use crate::card::{Card, Change, DrawnObservation, Effect};
 use crate::provider::Usage;
@@ -488,13 +489,13 @@ impl<S: Default> Blocks<S> {
             Transcript::UserPrompt {
                 turn, text, voice, ..
             } if *voice != Voice::Relay => self.open(BlockKind::Prompt {
-                text: text.clone(),
+                text: or_a_picture(text).to_owned(),
                 turn: Some(*turn),
                 arrival: event,
             }),
             Transcript::Steering { text, voice, .. } if *voice != Voice::Relay => {
                 self.open(BlockKind::Prompt {
-                    text: text.clone(),
+                    text: or_a_picture(text).to_owned(),
                     turn: None,
                     arrival: event,
                 })
@@ -529,7 +530,8 @@ impl<S: Default> Blocks<S> {
             | Transcript::Resumed { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
-            | Transcript::Looked(_) => self.announce(event),
+            | Transcript::Looked { .. }
+            | Transcript::Attached(_) => self.announce(event),
         }
     }
 

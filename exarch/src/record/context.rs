@@ -32,7 +32,7 @@ pub use transcript::{
 };
 pub use tree::{Author, RecordedGist};
 
-use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice};
+use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice, or_a_picture};
 use crate::card::{self, Card, Field, FieldVal, Mark, Role};
 use crate::failure::ContextFailure;
 use crate::provider::{ReplyAuthor, keep_thoughts};
@@ -147,7 +147,7 @@ fn weight(protocol: &Transcript) -> usize {
     message_bytes(&messages)
 }
 
-/// Messages for a turn. Pictures follow the last tool result to keep results contiguous.
+/// Messages for a turn. Pictures looked at follow the last tool result to keep results contiguous.
 fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
     let is_answer = |record: &Recorded<_>| matches!(record.value(), Transcript::ToolResult(_));
     let answered = records
@@ -165,7 +165,7 @@ fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
 }
 
 fn is_picture(record: &Recorded<Transcript>) -> bool {
-    matches!(record.value(), Transcript::Looked(_))
+    matches!(record.value(), Transcript::Looked { .. })
 }
 
 impl Context {
@@ -239,7 +239,7 @@ impl Context {
             .count()
     }
 
-    /// The pictures of the newest turn, which every request carries.
+    /// The pictures looked at in the newest turn, which every request carries.
     pub(crate) fn newest_pictures(&self) -> usize {
         (self.tree.newest()).map_or(0, |turn| {
             turn.records().iter().filter(|r| is_picture(r)).count()
@@ -459,7 +459,7 @@ fn placement(protocol: &Transcript) -> Option<TurnPlacement> {
                 Voice::Human => Kind::Person,
                 Voice::Wakeup | Voice::Peer | Voice::Relay => Kind::Message,
             };
-            opened(*turn, kind, clipped(text))
+            opened(*turn, kind, clipped(or_a_picture(text)))
         }
         Transcript::Resumed { turn, note, .. } => opened(*turn, Kind::Message, clipped(note)),
         Transcript::AssistantMessage { turn, message, .. } => {
@@ -469,7 +469,8 @@ fn placement(protocol: &Transcript) -> Option<TurnPlacement> {
         | Transcript::Notice { .. }
         | Transcript::Briefed { .. }
         | Transcript::ToolResult(_)
-        | Transcript::Looked(_) => Some(TurnPlacement::Newest),
+        | Transcript::Looked { .. }
+        | Transcript::Attached(_) => Some(TurnPlacement::Newest),
         Transcript::System { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::Gisted { .. }
@@ -481,6 +482,12 @@ fn placement(protocol: &Transcript) -> Option<TurnPlacement> {
 
 fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
     match protocol {
+        // It came with a picture, and a service refuses empty text.
+        Transcript::UserPrompt { text, .. } | Transcript::Steering { text, .. }
+            if text.trim().is_empty() =>
+        {
+            Vec::new()
+        }
         Transcript::UserPrompt { text, .. } | Transcript::Steering { text, .. } => {
             vec![ChatMessage::user(text.clone())]
         }
@@ -500,7 +507,8 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
                 &result.content,
             ))]
         }
-        Transcript::Looked(picture) => vec![picture.message()],
+        Transcript::Looked { path, picture } => vec![picture.message(Some(path))],
+        Transcript::Attached(picture) => vec![picture.message(None)],
         Transcript::ToolDispatched { .. }
         | Transcript::System { .. }
         | Transcript::Gisted { .. }

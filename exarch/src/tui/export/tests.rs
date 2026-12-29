@@ -83,6 +83,7 @@ fn conversation(run: &OwnDir) {
             LocalControl::Posted(LocalPost {
                 sender: LocalSender::Command(Verb::Other(AgentCommand::Clear)),
                 text: "/clear".into(),
+                pictures: Vec::new(),
             })
             .into(),
             Vec::new(),

@@ -8,6 +8,7 @@ use crate::bus::PostDetail;
 use crate::bus::UserAction;
 use crate::bus::{FollowUp, Next, OfferedItem};
 use crate::host::Host;
+use crate::picture::tests::pictured;
 use crate::provider::Usage;
 use crate::record::{AgentState, Transient};
 use crate::record::{Post, Sender};
@@ -437,7 +438,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     .1,
             );
             drop(offered);
-            assert!(matches!(prompt, (Post { sender: Sender::Human, text }, _) if text == "next"));
+            assert!(
+                matches!(prompt, (Post { sender: Sender::Human, text, .. }, _) if text == "next")
+            );
             assert!(!next.is_cancelled());
             assert!(child_handle.is_live());
         }
@@ -1421,4 +1424,66 @@ fn a_stop_that_recalls_nothing_still_consumes_vi_escape() {
     assert!(exchange.is_cancelled());
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(app.prompt_state.prompt_text(), "abcx");
+}
+
+#[test]
+fn a_picture_without_words_is_posted_and_comes_back_before_those_in_the_box() {
+    let (mut app, _served, mut root) = app();
+    let id = root.id();
+    let _exchange = open_exchange(&mut app, &mut root);
+    let both = pictured("", &[1, 2]).pictures;
+    app.prompt_state.set_prompt("  ");
+    press(&mut app, KeyCode::Enter);
+    app.prompt_state.pictures = both[..1].to_vec();
+    for line in ["/help", "/zzz"] {
+        app.prompt_state.set_prompt(line);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.prompt_state.pictures, &both[..1]);
+    }
+    press(&mut app, KeyCode::Enter);
+    until(&mut app, |app| {
+        app.window.log().recallable(id) == ["[1 picture]"]
+    });
+    app.prompt_state.pictures = both[1..].to_vec();
+    press(&mut app, KeyCode::Esc);
+    settle(&mut app, id);
+    assert_eq!(app.prompt_state.pictures, both);
+}
+
+#[test]
+fn the_picture_keys_say_why_a_clipboard_is_out_of_reach() {
+    let (mut app, _served, root) = app();
+    app.clipboard = Clipboard::new(true);
+    for (vi, modifiers) in [(false, KeyModifiers::CONTROL), (true, KeyModifiers::ALT)] {
+        app.prompt_state = prompt(vi);
+        app.key(KeyEvent::new(KeyCode::Char('v'), modifiers), &ctx());
+        assert!(!app.prompt_state.preparing && app.prompt_state.pictures.is_empty());
+    }
+    assert_eq!(text(&mut app, root.id()).matches("--at PLACE").count(), 2);
+}
+
+#[test]
+fn a_picture_is_prepared_beside_the_draft_which_waits_for_it() {
+    let (mut app, _served, mut root) = app();
+    let _exchange = open_exchange(&mut app, &mut root);
+    let (jobs, done) = mpsc::channel();
+    app.jobs = jobs;
+    let (give, given) = mpsc::channel();
+    app.attach(move || given.recv().unwrap());
+    app.attach(|| panic!("one at a time"));
+    assert!(!app.prompt_state.takes_recall());
+    app.prompt_state.set_prompt("why?");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.prompt_state.prompt_text(), "why?");
+    let picture = pictured("", &[1]).pictures.remove(0);
+    give.send(Ok(picture.clone())).unwrap();
+    done.recv_timeout(WAIT).unwrap()(&mut app, &ctx());
+    assert_eq!(app.prompt_state.pictures, [picture]);
+    app.attach(|| Err("no picture".into()));
+    done.recv_timeout(WAIT).unwrap()(&mut app, &ctx());
+    assert!(text(&mut app, root.id()).contains("no picture"));
+    press(&mut app, KeyCode::Enter);
+    until(&mut app, |app| {
+        app.window.log().recallable(root.id()) == ["why? [1 picture]"]
+    });
 }

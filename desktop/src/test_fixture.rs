@@ -22,3 +22,12 @@ pub(crate) fn workshop(tag: &str) -> tempfile::TempDir {
         .tempdir_in(root)
         .expect("temp workshop")
 }
+
+/// Two pictures that differ.
+pub(crate) fn pictures() -> [exarch::record::Picture; 2] {
+    [32, 64].map(|height| {
+        let picture =
+            serde_json::json!({"format": "png", "width": 32, "height": height, "data": "AA=="});
+        serde_json::from_value(picture).expect("a picture")
+    })
+}

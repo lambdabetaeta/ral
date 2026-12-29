@@ -430,7 +430,7 @@ impl Hub {
             SentAction::Answer { line, yes } => {
                 return self.directory.answer(id, agent, line, yes);
             }
-            SentAction::Post(text) => UserAction::Post(text),
+            SentAction::Post(message) => UserAction::Post(message),
             SentAction::Command(command) => UserAction::Command(command),
             SentAction::Model(named) => UserAction::Model(self.provider_source.pick(named)?),
             SentAction::Recall => UserAction::Recall,

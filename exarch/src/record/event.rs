@@ -122,6 +122,9 @@ impl Event {
                 Self::new(Sign::Note, "rewind", Some(&name), "")
             }
             Transcript::Cleared => Self::new(Sign::Note, "clear", None, ""),
+            Transcript::Attached(picture) => {
+                Self::new(Sign::Back, "picture", Some(&picture.shape()), "")
+            }
             Transcript::System { .. }
             | Transcript::Notice { .. }
             | Transcript::Briefed { .. }
@@ -129,7 +132,7 @@ impl Event {
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
-            | Transcript::Looked(_)
+            | Transcript::Looked { .. }
             | Transcript::Gisted { .. }
             | Transcript::Folded => return None,
         })

@@ -523,7 +523,10 @@ fn a_filled_list_replays_with_the_agents_gists_inside_it() {
 
 /// An exchange whose one call looks at a picture.
 fn looked(context: &mut Context) {
-    let picture = Picture::of("seen.png".into(), SEEN).expect("the test's picture");
+    let looked = Transcript::Looked {
+        path: "seen.png".into(),
+        picture: Picture::of(SEEN).expect("the test's picture"),
+    };
     prompt(context, "draw and look");
     let turn = context.next_id();
     step(
@@ -537,11 +540,11 @@ fn looked(context: &mut Context) {
     )
     .expect("a call where a reply is awaited");
     assert!(
-        step(context, Transcript::Looked(picture.clone())).is_err(),
+        step(context, looked.clone()).is_err(),
         "no call is in flight"
     );
     step(context, Transcript::ToolDispatched { id: "t1".into() }).expect("dispatched");
-    step(context, Transcript::Looked(picture)).expect("a look in flight");
+    step(context, looked).expect("a look in flight");
     step(
         context,
         Transcript::ToolResult(ToolResult {
@@ -551,6 +554,36 @@ fn looked(context: &mut Context) {
     )
     .expect("the result the call awaits");
     reply(context, "bars");
+}
+
+/// A message's picture stands after its words, past the results, and is none looked at.
+#[test]
+fn a_picture_of_a_message_keeps_its_place() {
+    let picture = Picture::of(SEEN).expect("the test's picture");
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    prompt(&mut context, "");
+    step(&mut context, Transcript::Attached(picture.clone())).expect("after its prompt");
+    call(&mut context, "EXIT: 0");
+    let steering = Transcript::Steering {
+        text: "see this".into(),
+        voice: Voice::Human,
+    };
+    step(&mut context, steering).expect("a steering line");
+    step(&mut context, Transcript::Attached(picture)).expect("after its line");
+    assert_eq!(context.newest_pictures(), 0);
+    assert_eq!(context.rows()[0].label, "(a picture)");
+    let shown: Vec<_> = (context.rendered().iter())
+        .map(|message| (message.role.clone(), message.content.binaries().len()))
+        .collect();
+    let (user, call, result) = (ChatRole::User, ChatRole::Assistant, ChatRole::Tool);
+    let expected = [
+        (user.clone(), 1),
+        (call, 0),
+        (result, 0),
+        (user.clone(), 0),
+        (user, 1),
+    ];
+    assert_eq!(shown, expected);
 }
 
 fn pictures(messages: &[ChatMessage]) -> usize {

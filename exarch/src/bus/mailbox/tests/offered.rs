@@ -124,7 +124,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 
     let (input, resumed) = take(&mut mailbox);
     assert!(
-        matches!(input, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
+        matches!(input, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
     );
     assert!(!resumed.is_cancelled());
     peer.close(Cause::Ended, None).unwrap();
@@ -189,6 +189,6 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
             [Taken::Command(AgentCommand::Context),
-             Taken::Input(Post { sender: Sender::Agent { .. }, text })] if text.ends_with("]\nkeep\n[/EXARCH]")));
+             Taken::Input(Post { sender: Sender::Agent { .. }, text, .. })] if text.ends_with("]\nkeep\n[/EXARCH]")));
     }
 }

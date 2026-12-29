@@ -6,6 +6,7 @@ import {
   switchModel,
   endConversation,
   sendMessage,
+  fitPicture,
   stopJob,
   recallQueued,
   rewind,
@@ -30,7 +31,8 @@ import {
 import { onDesktopEvent, onRewind } from "./projector.js";
 import { chipNote, chips, notice, settle } from "./folders.js";
 import { cannotStart, holdsReadOnly, product, readOnly, runtimeNames } from "./product.js";
-import { getModelMenu, onModelMenu, rememberedOr } from "./model-menu.js";
+import { getModelMenu, onModelMenu, rememberedOr, sees } from "./model-menu.js";
+import { renderPictures } from "./pictures.js";
 import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
 import { noModel } from "./welcome.js";
@@ -49,6 +51,8 @@ import { askPlace, hold, inHand, keyOf, leaf, refreshList } from "./conversation
 /** @typedef {import("./folders.js").Chip} Chip */
 /** @typedef {import("./folders.js").Drafted} Drafted */
 /** @typedef {import("./pickers.js").Mode} Mode */
+/** @typedef {import("./pictures.js").Picture} Picture */
+/** @typedef {import("./pictures.js").UserMessage} UserMessage */
 
 /** The folders the draft shares, as chosen; its session starts with them. */
 /** @type {Drafted[]} */
@@ -76,9 +80,17 @@ let requests = 0;
 /** The attempt a new draft left, which the shell holds until the next one starts: its failures are still told. */
 /** @type {string | null} */
 let left = null;
-/** Unsent text for each inactive conversation, by its key. The draft uses the empty one. */
-/** @type {Map<string, string>} */
+/** What is written and not sent in each inactive conversation, by its key. The draft uses the empty one. */
+/** @type {Map<string, Required<UserMessage>>} */
 const boxes = new Map();
+/** The pictures of the box in hand, whose words are in the field; never changed in place. @type {Picture[]} */
+let pictures = [];
+/** Those that the strip shows. */
+let drawn = pictures;
+/** The most that go with one message. */
+const MOST_PICTURES = 4;
+/** The attempts in which files were pasted that are not pictures yet, the oldest first. @type {string[]} */
+const fitting = [];
 /** Why words came back to a box whose conversation was not open, to be said once it is. @type {Map<string, string[]>} */
 const whys = new Map();
 /** The key of the conversation that an attempt is on, once it has one. @type {Map<string, string>} */
@@ -225,9 +237,14 @@ export function freshDraft(folders) {
 /** Puts away what stands in the message box, for what stood in that of `key`. @param {string | null} key */
 function swapBox(key) {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
-  boxes.set(inHand ?? "", field.value);
-  field.value = boxes.get(key ?? "") ?? "";
+  boxes.set(inHand ?? "", { text: field.value, pictures });
+  ({ text: field.value, pictures } = boxes.get(key ?? "") ?? { text: "", pictures: [] });
   boxes.delete(key ?? "");
+}
+
+/** What is written in a removed conversation goes with it, a picture still being prepared too. @param {string} key */
+export function forget(key) {
+  fits = fits.then(() => void boxes.delete(key));
 }
 
 /** Leaves the conversation in hand, which goes on by itself, for a new draft. It shares nothing of
@@ -287,10 +304,32 @@ function refreshControls() {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   field.disabled = !canCompose();
   field.placeholder = busy() ? "Queue a follow-up…" : "What would you like done?";
-  /** @type {HTMLButtonElement} */ ($("send")).disabled = !canCompose();
+  const why = whyUnsendable();
+  // Untouched when it says the same, so it is not announced again.
+  if ($("composer-note").textContent !== why) $("composer-note").textContent = why;
+  if (drawn !== pictures) renderPictures(drawn = pictures, removePicture);
+  /** @type {HTMLButtonElement} */ ($("send")).disabled = !canCompose() || why !== "";
   $("stop").hidden = !busy();
   refreshRewind();
   renderPickers(elsewhere ? elsewhere.menu : getModelMenu(), choice, pickerMode());
+}
+
+/** Why the box in hand cannot be sent as it is, or "". */
+function whyUnsendable() {
+  if (fitting.some((attempt) => boxShows(keyOfAttempt(attempt)))) return "Preparing the picture…";
+  const count = pictures.length;
+  if (count && choice && !sees(elsewhere ? elsewhere.menu : getModelMenu(), choice)) {
+    const other = isDraft() || product.capabilities.mid_session_model_switch
+      ? "choose another model above" : "begin a new conversation with another model";
+    return `${choice.model} cannot see pictures: ${other}, or remove the picture${count === 1 ? "" : "s"}.`;
+  }
+  return count > MOST_PICTURES ? `At most ${MOST_PICTURES} pictures go with a message: remove ${count - MOST_PICTURES}.` : "";
+}
+
+/** @param {number} index */
+function removePicture(index) {
+  pictures = pictures.toSpliced(index, 1);
+  refreshControls();
 }
 
 /** Offered only where the shell would take it: a live session, no job, nothing waiting. */
@@ -324,7 +363,7 @@ onRewind(requestRewind);
  * @param {number} turn @param {boolean} asked */
 function rewound(turn, asked) {
   const prompt = rewindTo(turn);
-  if (asked && prompt !== null) restoreToComposer([prompt]);
+  if (asked && prompt !== null) giveBack(inHand ?? "", [prompt]);
 }
 
 /** @returns {Mode} */
@@ -410,12 +449,12 @@ onConversationEvent(({ attempt, update }) => {
   if (update.type === "ended") setTimeout(refreshList, 500);
   // Words are the user's, whichever attempt gives them back.
   if (update.type === "back") {
-    const { texts, why } = update;
+    const { messages, why } = update;
     const key = keyOfAttempt(attempt);
-    if (texts.length) giveBack(key, texts);
+    if (messages.length) giveBack(key, messages);
     if (why !== null) {
-      addSystemMessage((boxShows(key) ? "" : "In the conversation before: ") + why);
-      if (texts.length && !(boxShows(key) && assistant.phase === "ready")) whys.set(key, [...whys.get(key) ?? [], why]);
+      addSystemMessage(whence(key) + why);
+      if (messages.length && !(boxShows(key) && assistant.phase === "ready")) whys.set(key, [...whys.get(key) ?? [], why]);
     }
     return;
   }
@@ -681,7 +720,7 @@ document.addEventListener("click", (e) => {
 async function submit() {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   const text = field.value.trim();
-  if (!text || !canCompose()) return;
+  if (!text && !pictures.length || !canCompose() || whyUnsendable()) return;
   const picked = isDraft() ? draftChoice() : null;
   if (isDraft() && picked === null) {
     const { why, signIn } = noModel(getModelMenu());
@@ -689,16 +728,19 @@ async function submit() {
     if (signIn) openAccounts();
     return;
   }
+  const message = { text, pictures };
   field.value = "";
+  pictures = [];
+  refreshControls();
   const attempt = picked ? await startDraft(picked) : assistant.attempt;
   if (attempt === null) {
-    giveBack("", [text]);
+    giveBack("", [message]);
     return;
   }
   try {
-    await sendMessage(attempt, text);
+    await sendMessage(attempt, message);
   } catch (err) {
-    giveBack(keyOfAttempt(attempt), [text]);
+    giveBack(keyOfAttempt(attempt), [message]);
     if (assistant.attempt === attempt) addSystemMessage(String(err));
   }
 }
@@ -706,24 +748,51 @@ async function submit() {
 /** @param {string[]} prompts @param {string} typed */
 const joined = (prompts, typed) => [...prompts, typed].filter((s) => s.trim()).join("\n\n");
 
-/** @param {string[]} prompts */
-function restoreToComposer(prompts) {
-  const field = /** @type {HTMLTextAreaElement} */ ($("message"));
-  field.value = joined(prompts, field.value);
-  field.focus();
-}
-
 /** Of one that never opened it is the draft's. @param {string} attempt */
 const keyOfAttempt = (attempt) => runs.get(attempt) ?? "";
 
 /** Whether the message box is the one of `key`. @param {string} key */
 const boxShows = (key) => key === (inHand ?? "");
 
-/** Puts words back in the box of `key`. @param {string} key @param {string[]} texts */
-function giveBack(key, texts) {
-  if (boxShows(key)) return restoreToComposer(texts);
-  boxes.set(key, joined(texts, boxes.get(key) ?? ""));
-  addNotice("A message is back in the box that it was written in.");
+/** How a line about the box of `key` begins. @param {string} key */
+const whence = (key) => boxShows(key) ? "" : "In the conversation before: ";
+
+/** @param {string} key @param {(box: Required<UserMessage>) => Required<UserMessage>} change */
+function changeBox(key, change) {
+  if (!boxShows(key)) {
+    boxes.set(key, change(boxes.get(key) ?? { text: "", pictures: [] }));
+    return;
+  }
+  const field = /** @type {HTMLTextAreaElement} */ ($("message"));
+  ({ text: field.value, pictures } = change({ text: field.value, pictures }));
+  refreshControls();
+}
+
+/** Puts messages back in the box of `key`, before what is there. @param {string} key @param {UserMessage[]} messages */
+function giveBack(key, messages) {
+  changeBox(key, (box) => ({
+    text: joined(messages.map((m) => m.text), box.text),
+    pictures: [...messages.flatMap((m) => m.pictures ?? []), ...box.pictures],
+  }));
+  if (boxShows(key)) $("message").focus();
+  else addNotice("A message is back in the box that it was written in.");
+}
+
+/** One file at a time, since a large one takes much memory, and in the order pasted. */
+let fits = Promise.resolve();
+
+/** Adds the picture in a pasted file to the box that is in hand now. @param {File} file */
+function fit(file) {
+  const { attempt } = assistant;
+  fitting.push(attempt);
+  refreshControls();
+  fits = fits.then(() => fitPicture(file)).then(
+    (picture) => changeBox(keyOfAttempt(attempt), (box) => ({ ...box, pictures: [...box.pictures, picture] })),
+    (err) => addSystemMessage(whence(keyOfAttempt(attempt)) + err),
+  ).then(() => {
+    fitting.shift();
+    refreshControls();
+  });
 }
 
 function stop() {
@@ -774,8 +843,17 @@ document.addEventListener("keydown", (e) => {
     stop();
   }
 });
+$("message").addEventListener("paste", (e) => {
+  const words = e.clipboardData?.getData("text/plain") ?? "";
+  const files = [...e.clipboardData?.files ?? []];
+  // Words go first, for some programs add a picture of them.
+  if (words.trim() || (words && !files.length)) return;
+  e.preventDefault();
+  files.forEach(fit);
+  if (!files.length) addSystemMessage("The clipboard holds no picture that this window can read.");
+});
 $("message").addEventListener("keydown", (e) => {
-  if (e.key === "ArrowUp" && !/** @type {HTMLTextAreaElement} */ ($("message")).value && queued.length) {
+  if (e.key === "ArrowUp" && !/** @type {HTMLTextAreaElement} */ ($("message")).value && !pictures.length && !whyUnsendable() && queued.length) {
     e.preventDefault();
     recall();
   } else if (e.key === "Enter" && !e.shiftKey) {

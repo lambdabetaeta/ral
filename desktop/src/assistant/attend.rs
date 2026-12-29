@@ -5,6 +5,7 @@ mod driver;
 use crate::desktop_app::{DesktopApp, RuntimeMode};
 use crate::page::messages::{ConversationUpdate, FolderChange, FolderRequestId, JobId};
 use driver::ConversationDriver;
+use exarch::record::UserMessage;
 use exarch::window::{Opening, PickByName};
 use std::panic;
 use std::sync::mpsc::Receiver;
@@ -14,7 +15,7 @@ const FINISHED: &str = "This conversation has ended here, so this message was no
 
 /// A request from the user.
 pub(crate) enum Request {
-    Send(String),
+    Send(UserMessage),
     Change(FolderRequestId, FolderChange),
     Recall,
     Stop(JobId),
@@ -28,9 +29,9 @@ pub(crate) enum Request {
 }
 
 impl Request {
-    fn into_words(self) -> Option<String> {
+    fn into_words(self) -> Option<UserMessage> {
         match self {
-            Self::Send(text) => Some(text),
+            Self::Send(message) => Some(message),
             _ => None,
         }
     }
@@ -43,7 +44,7 @@ pub(crate) enum InboxMessage {
 }
 
 /// Collect the prompts still in `incoming`.
-pub(crate) fn words_in(incoming: &Receiver<InboxMessage>) -> Vec<String> {
+pub(crate) fn words_in(incoming: &Receiver<InboxMessage>) -> Vec<UserMessage> {
     incoming
         .try_iter()
         .filter_map(|incoming| match incoming {

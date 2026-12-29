@@ -60,6 +60,7 @@ pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::W
             conversation::keep_open,
             conversation::change_folder,
             conversation::send_message,
+            conversation::fit_picture,
             conversation::stop_job,
             conversation::recall_queued,
             conversation::rewind,

@@ -14,7 +14,7 @@ The flow is [[internals/session-record|session-record]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts, and outbound the log and `Live`; `WORKER_PANIC_PREFIX` and `panic_msg`.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope and `Live` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, exit_run}`.
-- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`. `Run::admits` makes void what a window had sent before it came back.
+- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`, among them pictures for a model that cannot see and more than four waiting. `Run::admits` makes void what a window had sent before it came back.
 - `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/live.rs`: `Live`, how far the run is and what its agents do that no line says: where the log stood when the run began, its cursors (`LogCursors`), `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.
@@ -28,11 +28,11 @@ The flow is [[internals/session-record|session-record]].
 - `record/log.rs`: `Log`, `Ledger` (the folds, from stored lines alone), `Replay`, `Draft`, the physical lines, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
 - `record/remote.rs`: `RemoteEngine`, `MachineBoot` and `Token`: an engine at a [[design/places|place]] as the log names it, folded by `Replay::engines`.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
-- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model` (`mail.rs` also groups pending posts into items, a run of human posts being one), and `control.rs` its `Pins`.
+- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model` (`mail.rs` also has `UserMessage`, and groups pending posts into items, a run of human posts without pictures being one), and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping and the `/context` card (`Context::card`); `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
-- `record/mail.rs`: the texts of a message and a wakeup, each made and read back in one place.
+- `record/mail.rs`: `UserMessage`, and the texts of a message and a wakeup, each made and read back in one place.
 - `record/event.rs`: `Event::of` and `Sign` ([[design/transcript-graphic|transcript-graphic]]).
 - `record/view.rs`: `Blocks`, `BlockKind`, `Delta`, with no cap on blocks: only a clear or a rewind drops one, and memory grows by about 0.8 kB a block (75 MB at 100,000, measured Dec 2026). The view fold alone decides what a block is, what a call owns and how long a block lives; a printer keeps only what it derives, in the block's slot, so its cache lives and dies with the block. A rewind and its preview share one cut rule, `rewind_at`, which may cut inside a burst (`a_rewind_cuts_inside_a_burst`). `record/fault.rs`: a provider failure as an `Event`, and its `Remedy`. `record/non_empty.rs`: `NonEmpty`.
 

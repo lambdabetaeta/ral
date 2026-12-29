@@ -1,8 +1,11 @@
 use super::*;
 use crate::agent::Agent;
-use crate::agent::testkit::take_job;
+use crate::agent::testkit::{set_provider, take_job};
 use crate::agent_directory::AgentDirectory;
 use crate::bus::commits;
+use crate::picture::tests::pictured;
+use crate::provider::Provider;
+use crate::provider::scripted::Script;
 use crate::record::{Cause, Control, Record};
 
 fn fixture() -> (Agent, AgentDirectory) {
@@ -156,4 +159,21 @@ fn a_stop_that_saw_no_job_spares_one_that_opened_meanwhile() {
     let why = agents.act(action_id("a", 1), agent.id(), UserAction::Stop(None));
     assert!(matches!(why, Err(Declined::JobEnded)));
     assert!(!exchange.is_cancelled());
+}
+
+#[test]
+fn pictures_are_refused_a_blind_model_and_beyond_four_waiting() {
+    let (mut agent, _) = fixture();
+    let send = |agent: &Agent, count| {
+        let message = pictured("see", &vec![0; count]);
+        agent.address().act(UserAction::Post(message))
+    };
+    send(&agent, 2).unwrap();
+    send(&agent, 2).unwrap();
+    assert!(matches!(send(&agent, 1), Err(Declined::Crowded(5))));
+    let blind = Provider::scripted("test-model", Script::new()).blind();
+    set_provider(&mut agent, Arc::new(blind));
+    let why = send(&agent, 1).unwrap_err().to_string();
+    assert!(why.starts_with("test-model cannot see pictures"), "{why}");
+    agent.address().say("words alone").unwrap();
 }

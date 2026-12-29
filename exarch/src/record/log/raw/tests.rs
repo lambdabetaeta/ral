@@ -236,7 +236,11 @@ fn local_rows() -> Vec<LocalRow> {
             LocalTranscript::Folded,
             LocalTranscript::Notice { text: "n".into() },
             LocalTranscript::Briefed { text: "b".into() },
-            LocalTranscript::Looked(picture()),
+            LocalTranscript::Looked {
+                path: "p".into(),
+                picture: picture(),
+            },
+            LocalTranscript::Attached(picture()),
             LocalTranscript::Rewound { anchor: 1 },
         ]
         .map(Authored::Transcript),
@@ -268,9 +272,15 @@ fn local_rows() -> Vec<LocalRow> {
     add(
         &mut all,
         senders.map(|sender| {
+            // A person's alone brings pictures.
+            let pictures = match sender {
+                LocalSender::Human => vec![picture()],
+                LocalSender::Surface | LocalSender::Command(_) => Vec::new(),
+            };
             LocalControl::Posted(LocalPost {
                 sender,
                 text: "text".into(),
+                pictures,
             })
         }),
     );
@@ -402,9 +412,7 @@ fn briefs() -> [Brief; 8] {
 
 /// A stored picture, not one decoded from a file, so that no encoder is in the sample.
 fn picture() -> crate::record::Picture {
-    let stored = serde_json::json!({
-        "path": "p", "format": "png", "width": 32, "height": 32, "data": "AA==",
-    });
+    let stored = serde_json::json!({"format": "png", "width": 32, "height": 32, "data": "AA=="});
     serde_json::from_value(stored).unwrap()
 }
 
@@ -769,6 +777,7 @@ fn decisions() -> Vec<Decision> {
             reserved: Some(PostId(7)),
             note: "resumed".into(),
             received: "sent".into(),
+            pictures: vec![picture()],
             rows: row(),
             report: report(),
         },
@@ -892,7 +901,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             transcript(r#"{"resumed":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "briefed", "assistant_message", "tool_dispatched", "tool_result", "looked", "gisted", "folded", "rewound""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "briefed", "assistant_message", "tool_dispatched", "tool_result", "looked", "attached", "gisted", "folded", "rewound""#,
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),

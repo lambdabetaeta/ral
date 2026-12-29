@@ -3,8 +3,8 @@
 use crate::agent::{Body, EngineState};
 use crate::bus::PostDetail;
 use crate::record::{
-    AgentId, Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, ViewEvent, Voice,
-    joined,
+    AgentId, Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, UserMessage,
+    ViewEvent, Voice, joined,
 };
 use crate::shell_eval::surface::completion_display;
 use ral_core::carrier::WaitError;
@@ -53,7 +53,7 @@ pub(super) fn prepare(
     if !vet(state, extra) {
         return Vec::new();
     }
-    let text = joined(posts.iter().map(|(_, post)| post));
+    let UserMessage { text, pictures } = joined(posts.iter().map(|(_, post)| post));
     let Some((display, Prompt { text, voice })) = admit(&posts.first.1.sender, text, extra) else {
         return Vec::new();
     };
@@ -61,6 +61,7 @@ pub(super) fn prepare(
         .into_iter()
         .map(|display| Authored::Side(display.into()))
         .chain([Authored::Transcript(into(text, voice))])
+        .chain((pictures.into_iter()).map(|p| Authored::Transcript(LocalTranscript::Attached(p))))
         .collect()
 }
 

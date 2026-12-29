@@ -4,8 +4,8 @@
 use super::WindowEvent;
 use super::messages::{NumberedAction, Rejoin, SentAction, ToRun, send};
 use crate::record::{
-    AgentCommand, AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, Verb,
-    grouped, joined,
+    AgentCommand, AgentId, Commit, Control, Ledger, PostId, Record, Sender, Token, UserMessage,
+    Verb, said,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -33,10 +33,10 @@ struct Unsettled {
     line: Option<u64>,
 }
 
-/// The words that `event` gives back.
-fn words(event: &WindowEvent) -> &[String] {
+/// The messages that `event` gives back.
+fn words(event: &WindowEvent) -> &[UserMessage] {
     match event {
-        WindowEvent::Back { texts, .. } => texts,
+        WindowEvent::Back { messages, .. } => messages,
         _ => &[],
     }
 }
@@ -44,7 +44,7 @@ fn words(event: &WindowEvent) -> &[String] {
 /// `action` was not taken: words go back.
 pub(super) fn refused(agent: AgentId, action: SentAction, why: String) -> WindowEvent {
     let back = match action {
-        SentAction::Post(text) => Some(text),
+        SentAction::Post(message) => Some(message),
         _ => None,
     };
     WindowEvent::Declined { agent, why, back }
@@ -151,8 +151,8 @@ impl ActionSender {
 
     pub(super) fn unsettled(&self) -> Vec<String> {
         let sent = self.unsettled.values().map(|sent| sent.action.to_string());
-        let back = (self.held.iter()).flat_map(|(_, event)| words(event).to_vec());
-        sent.chain(back).collect()
+        let back = (self.held.iter()).flat_map(|(_, event)| words(event));
+        sent.chain(back.map(ToString::to_string)).collect()
     }
 
     /// Whether a Stop or a recall of `agent` is unsettled.
@@ -176,9 +176,9 @@ impl ActionSender {
     }
 
     /// The posts for `agent` that no line seen bears yet, in order.
-    pub(super) fn on_their_way(&self, agent: AgentId) -> impl Iterator<Item = &str> {
+    pub(super) fn on_their_way(&self, agent: AgentId) -> impl Iterator<Item = &UserMessage> {
         self.unborne(agent).filter_map(|action| match action {
-            SentAction::Post(text) => Some(text.as_str()),
+            SentAction::Post(message) => Some(message),
             _ => None,
         })
     }
@@ -236,14 +236,7 @@ impl ActionSender {
         let lost = asked.is_none();
         let back = |id| (closed || withdrawn.contains(&id)) && (!lost || self.posted(agent, id));
         let pending = || (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
-        let texts: Vec<_> = grouped(pending())
-            .filter(|run| matches!(run.first.1.sender, Sender::Human))
-            .filter_map(|run| {
-                let back = run.iter().filter(|&&(id, _)| back(id));
-                NonEmpty::collect(back.map(|&(_, post)| post))
-            })
-            .map(|run| joined(run.into_iter()))
-            .collect();
+        let messages: Vec<_> = said(pending(), back).collect();
         // Nothing else says that a queued `/new` or `/branch` went with a close.
         let unrun = pending().filter_map(|(id, post)| {
             let verb = match post.sender {
@@ -260,7 +253,11 @@ impl ActionSender {
             })
         });
         // Words first: they are unsettled until their event is taken.
-        let words = (!texts.is_empty()).then_some(WindowEvent::Back { agent, texts, lost });
+        let words = (!messages.is_empty()).then_some(WindowEvent::Back {
+            agent,
+            messages,
+            lost,
+        });
         let told: Vec<_> = words.into_iter().chain(unrun).collect();
         if !told.is_empty() {
             (self.held).extend(told.into_iter().map(|event| (line, event)));
@@ -277,7 +274,7 @@ impl ActionSender {
     }
 
     /// The words whose line is not certified, which [`Self::certified`] will not give.
-    pub(super) fn uncertified(&mut self) -> Vec<String> {
+    pub(super) fn uncertified(&mut self) -> Vec<UserMessage> {
         (self.held.drain(..))
             .flat_map(|(_, event)| words(&event).to_vec())
             .collect()

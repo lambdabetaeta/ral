@@ -6,8 +6,9 @@
 
 - The projection is re-serialised on every later request, so one bad commit wedges the run on a strict backend for good.
 - Admission retains the first occurrence of each nonempty call id, renaming empty and repeated ids without colliding with any id of the message. It sends those ids to execution with the original arguments, but records `{}` for arguments that are not JSON objects.
-- A picture is refused at `exarch-look` unless every service takes it (`Picture::of`: PNG or JPEG that decodes whole, its size and sides), and a model that cannot see is sent a line instead. A decoder more forgiving than a provider's, and a count of pictures no service states alike, remain: `/rewind` removes them.
+- A picture is made only if every service takes it: PNG or JPEG that decodes whole, its size and sides. One looked at is refused at `exarch-look` (`Picture::of`), and a pasted one is made to fit (`Picture::fitted`). The run does not decode what a window posts, so a window that is not exarch's could post one that no service takes. A model that cannot see is sent a line instead. A decoder more forgiving than a provider's, and a count of pictures no service states alike, remain: `/rewind` removes them.
 - An assistant message with nothing substantive is empty in the log, and is sent with the text `(no content)`. Blank prose and reasoning alone are not substantive. So the log says truly that the model said nothing. Its thoughts that may be sent back go before that text, so that it need not think them again.
+- A message of pictures alone has no words, and no empty text is sent for it, since a service refuses that.
 - The writer refuses invalid call ids and answers out of call order. Replay refuses malformed sequencing rather than repairing it.
 - Alternation of roles is not enforced. Consecutive same-role messages are routine (steering lines, a gist beside a prompt) and are sent as written; only the pairing of tool calls with results is judged.
 

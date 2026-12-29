@@ -30,7 +30,7 @@ export function onPick(handler) {
 function unlisted(menu, { account, model }) {
   const provider = menu?.providers.find((p) => p.account === account);
   // Unlisted models are not known to lack reasoning.
-  return { key: account, model, label: optionLabel(provider?.label ?? account, model), reasoning: true };
+  return { key: account, model, label: optionLabel(provider?.label ?? account, model), reasoning: true, sees: true };
 }
 
 /** @param {ModelMenu | null} menu @param {Choice | null} choice @param {boolean} drafting */

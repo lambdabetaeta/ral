@@ -3,7 +3,9 @@
 use exarch::card::{Card, Diff, Field, FileDiff, Hunk, Mark, Measure, Span};
 use exarch::provider::accounts::{self, AccountRow};
 use exarch::record::fault::Remedy;
-use exarch::record::{AgentState, Brief, Event, FolderOutcome as Outcome, Proof};
+use exarch::record::{
+    AgentState, Brief, Event, FolderOutcome as Outcome, Picture, Proof, UserMessage,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
@@ -91,6 +93,7 @@ pub(crate) struct AccountList {
 pub(crate) struct ModelChoice {
     pub(crate) name: String,
     pub(crate) reasoning: bool,
+    pub(crate) sees: bool,
 }
 
 #[derive(Serialize, Clone, TS)]
@@ -445,6 +448,8 @@ pub(crate) enum DesktopEvent {
         text: String,
         #[ts(type = "number | null")]
         turn: Option<u64>,
+        #[ts(type = "import('../pictures.js').Picture[]")]
+        pictures: Vec<Picture>,
     },
     /// Turn `turn` and every turn after it left the agent's context.
     Rewound {
@@ -562,9 +567,10 @@ pub(crate) enum ConversationUpdate {
     JobBegan {
         job: JobId,
     },
-    /// Words that are the composer's again, and why where nobody asked for it.
+    /// Messages that are the composer's again, and why where nobody asked for it.
     Back {
-        texts: Vec<String>,
+        #[ts(type = "import('../pictures.js').UserMessage[]")]
+        messages: Vec<UserMessage>,
         why: Option<String>,
     },
     /// The prompts still waiting, oldest first; replaces the previous snapshot.

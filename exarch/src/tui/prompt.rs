@@ -5,10 +5,18 @@ mod search;
 pub(super) use history::History;
 
 use super::commands;
+use crate::record::{Picture, UserMessage};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use editor::completion::Menu;
 use editor::{Anchor, EditMode, PromptEditor};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::{
+    layout::{Constraint, Layout, Position, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+
+use super::palette::SLATE;
 
 const LARGE_PASTE_BYTES: usize = 4096;
 const LARGE_PASTE_LINES: usize = 20;
@@ -31,6 +39,10 @@ pub(super) struct PromptDrag(Option<Anchor>);
 /// The prompt line: editor and history.
 pub(super) struct PromptState {
     editor: PromptEditor,
+    /// Those of the draft, apart from its words.
+    pub(super) pictures: Vec<Picture>,
+    /// Whether one more is being made to fit.
+    pub(super) preparing: bool,
     history: History,
     notice: Option<String>,
     search: Option<search::Search>,
@@ -46,6 +58,8 @@ impl PromptState {
         editor.set_base_style(Style::default().fg(Color::White));
         Self {
             editor,
+            pictures: Vec::new(),
+            preparing: false,
             history,
             notice: None,
             search: None,
@@ -56,7 +70,8 @@ impl PromptState {
 
     pub(super) fn submit(&mut self) -> Option<String> {
         let prompt = self.editor.text();
-        if prompt.is_empty() {
+        // A service refuses blank text.
+        if self.preparing || prompt.trim().is_empty() && self.pictures.is_empty() {
             return None;
         }
         if let Err(e) = self.history.record(&prompt) {
@@ -87,24 +102,26 @@ impl PromptState {
             || self.editor.is_searching()
             || !self.editor.is_insert_mode()
             || self.history.is_browsing()
-            || !self.editor.is_empty())
+            || !(self.editor.is_empty() && self.pictures.is_empty())
+            || self.preparing)
     }
 
-    pub(super) fn restore_stopped_prompts(&mut self, prompts: Vec<String>) {
-        let mut prompts = prompts.into_iter();
-        let Some(mut text) = prompts.next() else {
+    /// Put messages that came back ahead of the draft, words and pictures.
+    pub(super) fn restore_stopped_prompts(&mut self, messages: Vec<UserMessage>) {
+        if messages.is_empty() {
             return;
+        }
+        let draft = UserMessage {
+            text: self.editor.text(),
+            pictures: std::mem::take(&mut self.pictures),
         };
-        for prompt in prompts {
-            text.push_str("\n\n");
-            text.push_str(&prompt);
+        let mut texts = Vec::new();
+        for message in messages.into_iter().chain([draft]) {
+            self.pictures.extend(message.pictures);
+            texts.push(message.text);
         }
-        let draft = self.editor.text();
-        if !draft.is_empty() {
-            text.push_str("\n\n");
-            text.push_str(&draft);
-        }
-        self.adopt_draft(&text);
+        texts.retain(|text| !text.is_empty());
+        self.adopt_draft(&texts.join("\n\n"));
     }
 
     pub(super) fn paste(&mut self, s: &str) {
@@ -338,11 +355,13 @@ impl PromptState {
     }
 
     /// Browse is possible only from Insert mode, outside any search, on a
-    /// draft still reading what browsing last showed.
+    /// draft still reading what browsing last showed, without pictures.
     fn browsable(&self) -> bool {
         !self.is_searching()
             && !self.editor.is_searching()
             && self.editor.is_insert_mode()
+            && self.pictures.is_empty()
+            && !self.preparing
             && self.history.shows(&self.editor.text())
     }
 
@@ -376,6 +395,15 @@ impl PromptState {
     /// Route a text-input key to `PromptEditor::handle_key`, which absorbs vi mode
     /// and the shell line-edit chords itself.
     pub(super) fn edit_input(&mut self, k: KeyEvent) {
+        // Where Backspace has nothing of its own to delete, it takes a picture.
+        if k.code == KeyCode::Backspace
+            && self.editor.is_insert_mode()
+            && self.editor.at_start()
+            && self.editor.selection_text().is_none()
+            && self.pictures.pop().is_some()
+        {
+            return;
+        }
         self.editor.handle_key(k);
         if k.code == KeyCode::Esc {
             self.menu = None;
@@ -385,15 +413,40 @@ impl PromptState {
     }
 
     pub(super) fn height_hint(&self, text_width: u16, area_height: u16) -> u16 {
-        self.editor.height_hint(text_width, area_height)
+        let draft = self.editor.height_hint(text_width, area_height);
+        let above = u16::try_from(self.picture_lines().len()).unwrap_or(u16::MAX);
+        draft.saturating_add(above).min(area_height)
     }
 
-    pub(super) fn render(&mut self, f: &mut ratatui::Frame<'_>, inner: ratatui::layout::Rect) {
-        self.editor.render(f, inner);
+    /// A line for each picture.
+    fn picture_lines(&self) -> Vec<Line<'static>> {
+        let ink = Style::default().fg(SLATE);
+        let mut lines: Vec<_> = (self.pictures.iter().zip(1..))
+            .map(|(picture, n)| Line::styled(format!("[picture {n}: {}]", picture.shape()), ink))
+            .collect();
+        if let Some(last) = lines.last_mut() {
+            let hint = "   ⌫ at the start of the draft removes the last";
+            last.push_span(Span::styled(hint, ink.add_modifier(Modifier::DIM)));
+        }
+        if self.preparing {
+            lines.push(Line::styled("[preparing a picture…]", ink));
+        }
+        lines
     }
 
-    pub(super) fn cursor_screen_position(&self) -> Option<(u16, u16)> {
-        self.editor.cursor_screen_position().map(|p| (p.x, p.y))
+    /// The pictures, then the draft, which keeps at least one row.
+    pub(super) fn render(&mut self, f: &mut ratatui::Frame<'_>, inner: Rect) {
+        let lines = self.picture_lines();
+        let above = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let [pictures, draft] =
+            Layout::vertical([Constraint::Length(above), Constraint::Min(1)]).areas(inner);
+        f.render_widget(Paragraph::new(lines), pictures);
+        self.editor.render(f, draft);
+    }
+
+    /// Where on the screen the cursor of the last render stands.
+    pub(super) fn cursor_screen_position(&self) -> Option<Position> {
+        self.editor.cursor_screen_position()
     }
 }
 

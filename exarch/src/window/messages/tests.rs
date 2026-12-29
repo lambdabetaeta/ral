@@ -45,7 +45,7 @@ kinds! {
     }
     transcript: LocalTranscript {
         System, UserPrompt, Steering, Notice, Briefed, AssistantMessage, ToolDispatched, ToolResult,
-        Looked, Gisted, Folded, Rewound,
+        Looked, Attached, Gisted, Folded, Rewound,
     }
     display: ViewEvent {
         Thinking, ToolCall, HarnessCall, Skill, Verdict, SubagentDone, Observation, Change,
@@ -126,8 +126,11 @@ fn to_run() -> Vec<ToRun> {
         via: Some(UpstreamList::parse("upstream").unwrap()),
         tuning: Tuning::initial(),
     };
+    // Not from a file, so that no encoder is in the sample.
+    let message =
+        r#"{"text":"hi","pictures":[{"format":"png","width":32,"height":32,"data":"AA=="}]}"#;
     let actions = [
-        SentAction::Post("hi".into()),
+        SentAction::Post(serde_json::from_str(message).unwrap()),
         SentAction::Command(AgentCommand::New { name: None }),
         SentAction::Command(AgentCommand::Branch {
             name: Some("side".into()),

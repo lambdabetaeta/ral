@@ -2,7 +2,7 @@
 //! from the updates that come out.
 
 use super::*;
-use crate::test_fixture::{WORKSPACE, workshop};
+use crate::test_fixture::{WORKSPACE, pictures, workshop};
 use exarch::app::{EXARCH, Scratch};
 use exarch::folders::{Folder, HostShells, Shares, ShellBackend};
 use exarch::host::{Host, LaunchConfig, LaunchEngine, Stage};
@@ -213,7 +213,7 @@ fn hear(
     });
     let late = words_in(&heard);
     if !late.is_empty() {
-        updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
+        updates.push(json!({"type": "back", "messages": late, "why": end.why_unsent()}));
     }
     let mut log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
     // One that is left may still write.
@@ -258,10 +258,12 @@ impl Outcome {
         assert_eq!(self.backs(), back, "{:?}\n{}", self.updates, self.log);
     }
 
+    /// The words of each that came back.
     fn backs(&self) -> Vec<Value> {
         (self.of("back").iter())
-            .map(|b| b["texts"].clone())
-            .filter(|texts| *texts != json!([]))
+            .map(|b| b["messages"].as_array().unwrap())
+            .filter(|messages| !messages.is_empty())
+            .map(|messages| messages.iter().map(|m| m["text"].clone()).collect())
             .collect()
     }
 
@@ -372,6 +374,21 @@ fn call(command: &str) -> Reply {
         fn_arguments: json!({"command": command, "description": "a call"}),
         thought_signatures: None,
     }])
+}
+
+#[test]
+fn what_comes_back_has_its_pictures() {
+    let message = UserMessage {
+        text: "look".into(),
+        pictures: pictures().to_vec(),
+    };
+    let sent = [json!(message), json!({"text": "too"})];
+    let out = scenario(Script::new())
+        .asking([Request::End, Request::Send(message), send("too")])
+        .run("attend-pictures", |_, _| {});
+    let back = out.of("back");
+    let back = back.iter().flat_map(|b| b["messages"].as_array().unwrap());
+    assert_eq!(back.cloned().collect::<Vec<_>>(), sent);
 }
 
 #[test]

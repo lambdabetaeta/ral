@@ -5,9 +5,9 @@ import { product } from "./product.js";
 
 /** @typedef {import("./bindings/ConversationRow.ts").ConversationRow} ConversationRow */
 /** @typedef {import("./bindings/ElsewhereRow.ts").ElsewhereRow} ElsewhereRow */
-/** What the window does for the lists; `end` ends the conversation that it `holds`.
+/** What the window does for the lists; `end` ends the conversation that it `holds`, `forget` drops what is unsent in one.
  * @typedef {{ open: (row: Pick<ConversationRow, "run" | "options" | "open">, place?: string) => void, create: () => void,
- *   holds: (key: string) => boolean, end: () => Promise<void> }} Handlers */
+ *   holds: (key: string) => boolean, end: () => Promise<void>, forget: (key: string) => void }} Handlers */
 /** Why a Close or Remove failed; said of a row no longer open only if `always`.
  * @typedef {{ text: string, always: boolean }} Failure */
 
@@ -138,6 +138,7 @@ async function remove({ run }) {
   try {
     await removeConversation(run);
     if (run === inHand) handlers.create();
+    handlers.forget(run);
   } catch (err) {
     failures.set(run, { text: String(err), always: true });
   }

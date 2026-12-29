@@ -128,7 +128,8 @@ impl Context {
             | Transcript::Resumed { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
-            | Transcript::Looked(_) => {}
+            | Transcript::Looked { .. }
+            | Transcript::Attached(_) => {}
             Transcript::AssistantMessage { .. } => self.answered_at = Some(at),
         }
         self.len = index + 1;

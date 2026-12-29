@@ -154,7 +154,7 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
                 }
             })
         }
-        Transcript::Looked(_) => matches!(
+        Transcript::Looked { .. } => matches!(
             state,
             State::AwaitingToolResults {
                 dispatched: Some(_),
@@ -162,9 +162,10 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
             }
         )
         .then(|| state.clone()),
-        Transcript::Resumed { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
-            admits_new_turn(state).then(|| state.clone())
-        }
+        Transcript::Resumed { .. }
+        | Transcript::Attached(_)
+        | Transcript::Rewound { .. }
+        | Transcript::Cleared => admits_new_turn(state).then(|| state.clone()),
         Transcript::System { .. } | Transcript::Gisted { .. } | Transcript::Folded => {
             Some(state.clone())
         }

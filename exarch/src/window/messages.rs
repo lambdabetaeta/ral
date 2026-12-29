@@ -6,14 +6,16 @@ use super::accounts::{AccountAnswer, AccountQuestion};
 use crate::agent_directory::LiveUpdate;
 use crate::card::Card;
 use crate::provider::PickByName;
-use crate::record::{AgentCommand, AgentId, AgentState, Cursor, JobId, Resumed, Token};
+use crate::record::{
+    AgentCommand, AgentId, AgentState, Cursor, JobId, Resumed, Token, UserMessage,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 26;
+pub(crate) const SHAPE: u32 = 27;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -80,7 +82,7 @@ pub(crate) struct NumberedAction {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SentAction {
-    Post(String),
+    Post(UserMessage),
     Command(AgentCommand),
     Model(PickByName),
     Recall,
@@ -95,7 +97,7 @@ pub(crate) enum SentAction {
 impl fmt::Display for SentAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Post(text) => write!(f, "the prompt: {text}"),
+            Self::Post(message) => write!(f, "the prompt: {message}"),
             Self::Command(command) => command.fmt(f),
             Self::Model(named) => write!(f, "/model {}", named.model),
             Self::Recall => f.write_str("taking queued prompts back"),

@@ -120,6 +120,10 @@ impl PreState<'_> {
     ) -> Result<Decision, Refusal> {
         let agent = history.agent();
         let (interrupted, imported, discarded) = opening_mail(self.state(agent)?, reserved);
+        let mail = self.state(agent)?.mail();
+        let pictures = (imported.iter().filter_map(|&id| mail.post(id)))
+            .flat_map(|post| post.pictures.iter().cloned())
+            .collect();
         Ok(Decision::Open {
             agent,
             turn: history.next_id(),
@@ -129,6 +133,7 @@ impl PreState<'_> {
             reserved,
             note,
             received,
+            pictures,
             rows,
             report: self.owed(agent, report)?,
         })

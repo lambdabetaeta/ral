@@ -19,11 +19,22 @@
 
 ## A picture is a row of its turn
 
-- `exarch-look` records the file itself, in base64, as a row of the turn whose call looked. There is no file to go missing, no digest, and no state between kept and named: a resume, and a reader on another machine, send the bytes the live session sent.
+- A picture enters a turn in two ways, each as a transcript row of its own that moves no state. `exarch-look` records the file itself, in base64, with its path, while its call runs (`Looked`). A picture that came with a person's message follows the row of its message, and is admitted wherever a steering line may stand (`Attached`). The path belongs to the row and not to the `Picture`, so a message cannot bring one. There is no file to go missing, no digest, and no state between kept and named: a resume, and a reader on another machine, send the bytes the live session sent.
 - It goes where its turn goes. A rewind withdraws it, a gist hides it at the next fold, a helper born with `mnemon` inherits it with the turn (so only one started in a later turn), and an `amnemon` one never does.
-- It is sent in one message of the user's voice, after the last answer of the batch, since nothing may stand between the answers to a reply's calls.
-- What is sent is a function of the record and the model: a model that cannot see is sent a line in the picture's place, and the picture again once another is chosen. The catalog says who sees, and `ModelSelection` keeps its answer for as long as the choice.
+- It is sent as a message of the user's voice. One looked at goes after the last answer of the batch, since nothing may stand between the answers to a reply's calls.
+- What is sent is a function of the record and the model: a model that cannot see is sent a line in the picture's place, and the picture again once another is chosen. So it is too for one that came with a message, if the model is changed later. The catalog says who sees, and `ModelSelection` keeps its answer for as long as the choice.
 - A picture is weighed at what the largest costs a model, whatever its file holds. A request that is too heavy in bytes is relieved as an overflow is, copying lines even where the tokens are few. The newest turn is never copied, so a turn may look at four pictures and no more (`MOST_IN_A_TURN`).
+
+## A message is words and pictures
+
+- What a person says is a `UserMessage`, words and pictures, in either box and wherever it goes or comes back. Where only words are shown, its pictures are counted.
+- **One function makes a picture fit** (`Picture::fitted`): laid on white, at most 3000 pixels a side and never enlarged, a PNG, or a JPEG shrunk until it fits where that is too heavy. A picture has at most 1 MiB with a message and 2 MiB looked at.
+- **Untrusted bytes are bounded before they are decoded, and written anew.** The page does not read a pasted file of more than 64 MiB, and one of more than 40 million pixels is refused by its header. What the terminal reads from the clipboard `arboard` has decoded, within the 512 MiB that `image` allows. A picture is prepared once, off the thread that draws, and what was prepared is what is sent. Nothing of the file goes on but its pixels, so also not where a photograph was taken.
+- **A picture costs the log its bytes twice:** in the queued message and in the turn, as words do, and nowhere else: not in errors, notes, live updates or previews. That is at most 1 MiB, or 1.4 MB in base64, each time: 2.8 MB for a picture, and about 11 MB for a message of four. A message still queued at a crash is written once more, by the opening that hands it on, instead of the turn.
+- **At most four wait for an agent.** The newest turn is sent whole and Gemini takes 20 MB; four looked at and four with a steering line are 16.8 MB in base64. A fifth is refused, and so is any picture for a model that does not see, judged by the model in force. If the model changes before the message is read, its picture is a line, as above.
+- A message with pictures is a prompt of its own: joined to its neighbours, nobody could say which picture went with which words.
+- A message may have pictures and no words. No empty text is sent for it, and where a person would read none, it is "(a picture)".
+- **Pasting gives the agent no authority.** It names no path, changes no grant and gives the agent no file. The page has no command that reads the clipboard; in the terminal only a key reads it.
 
 ## A gist stands for a stretch
 

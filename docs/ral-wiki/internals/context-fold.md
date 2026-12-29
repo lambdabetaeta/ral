@@ -15,7 +15,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 - `UserPrompt`, `Resumed` and `AssistantMessage` each open a turn under the id they carry. A turn's `Kind` is fixed as it opens: `Person`, `Message` (another agent, a worker, a wakeup, a resume) or `Own`. `Resumed` asks for no reply.
 - `Steering`, `Notice` and each `ToolResult` extend the newest turn. A result contributes one tool response.
 - `Briefed` carries the host's word, extends the newest turn and renders as a notice does, and no view shows it. `Context::briefed` is the newest among the turns still sent, those under a shown gist or rewound away not counted; before each request the agent adds the host's brief unless that is it.
-- `Looked` extends the newest turn with a `Picture`. It renders as a user message, and `resident_messages` puts a turn's pictures after its last answer.
+- `Looked` and `Attached` extend the newest turn with a `Picture`, which renders as a user message. `resident_messages` puts a turn's `Looked` ones after its last answer; an `Attached` one stays after the row of its message. A `UserPrompt` or `Steering` without words adds no message.
 - `Notice`, `Briefed` and a resume's note are exarch's own words, and render as system messages ([[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]]).
 - `ToolDispatched` marks the front pending call by its locus without taking space in the turn, its byte count or the provider request.
 - `System` sets the prompt every request goes out under and enters no message. `Gisted`, `Folded`, `Rewound` and `Cleared` open no turn.
@@ -24,7 +24,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 ## 2. One step admits, then applies
 
 - `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
-- An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. A `Looked` is admitted only while a dispatched call is in flight, and moves nothing; a turn keeps no dispatch, so `resting` passes over pictures. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
+- An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. A `Looked` is admitted only while a dispatched call is in flight, an `Attached` wherever a steering line is, and neither moves anything; a turn keeps no dispatch, so `resting` passes over pictures. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 - The context refuses a record the sequencing automaton does not admit, a prompt, resume or assistant message under an id the log has passed, a steering line or notice with no turn, a record extending a turn under a gist or not the agent's own, a `Rewound` anchor that is no turn or lies inside a shown gist, and a `Gisted` list with a fault.
 
 ## 3. The tree

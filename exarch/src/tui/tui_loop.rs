@@ -11,7 +11,7 @@ use crossterm::event::{Event as CtEvent, KeyEventKind};
 use crate::{
     launcher::NextWindow,
     provider::PickByName,
-    record::AgentId,
+    record::{AgentId, Picture, UserMessage},
     window::{Window, WindowEvent, WindowLog},
 };
 use ral_core::process::escalation_pending;
@@ -47,7 +47,7 @@ pub(crate) enum WindowExit {
     /// For a window on this.
     For(NextWindow),
     /// Start with the chosen model and keep the unsent prompt.
-    Picked(Box<PickByName>, String),
+    Picked(Box<PickByName>, UserMessage),
 }
 
 /// Show the run's agents in `window` until the run is over or the user leaves.
@@ -61,7 +61,7 @@ pub(crate) fn run(
     mut window: Window,
     ctx: &CommandCtx<'_>,
     vi: bool,
-    begin: impl FnOnce(&mut Window, AgentId) -> Vec<String>,
+    begin: impl FnOnce(&mut Window, AgentId) -> Vec<UserMessage>,
 ) -> Result<(WindowExit, WindowLog), String> {
     let mut first = AgentId::new(0);
     while window.started() {
@@ -128,7 +128,13 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
         Err(Exit::Detach) => Ok(WindowExit::Detached),
         Err(Exit::Io(e)) => Err(e.to_string()),
         Err(Exit::For(next)) => Ok(WindowExit::For(next)),
-        Err(Exit::Start(pick)) => Ok(WindowExit::Picked(pick, app.prompt_state.prompt_text())),
+        Err(Exit::Start(pick)) => Ok(WindowExit::Picked(
+            pick,
+            UserMessage {
+                text: app.prompt_state.prompt_text(),
+                pictures: std::mem::take(&mut app.prompt_state.pictures),
+            },
+        )),
     };
     // Also past the deadline, for as long as there is something heard already.
     while !matches!(left, Ok(WindowExit::Ended)) {
@@ -164,10 +170,21 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
     if let Err(e) = app.prompt_state.keep_draft() {
         ral_core::errln!("{e}");
     }
+    not_kept(&app.prompt_state.pictures);
+    if app.prompt_state.preparing {
+        ral_core::errln!("Not kept: the picture that was being prepared.");
+    }
     for asked in app.window.unsettled() {
         ral_core::errln!("Not known to be done: {asked}");
     }
     left.map(|left| (left, app.window.into_log()))
+}
+
+/// Name the unsent pictures, which no history keeps.
+pub(crate) fn not_kept(pictures: &[Picture]) {
+    for picture in pictures {
+        ral_core::errln!("Not kept: a picture [{}].", picture.shape());
+    }
 }
 
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.

@@ -292,17 +292,11 @@ impl PromptEditor {
         self.last_area = area;
     }
 
-    /// The cursor's position *within* the last render area — column and row
-    /// offsets from the area's top-left. edtui reports an absolute screen
-    /// position relative to where it was drawn; the caller owns that origin and
-    /// adds it back, so the facade hands back the offset alone (otherwise the
-    /// origin is counted twice and the cursor lands off the edit point).
+    /// The cursor's screen position, while it is inside the last render area.
     pub(super) fn cursor_screen_position(&self) -> Option<Position> {
-        self.state.cursor_screen_position().and_then(|p| {
-            self.last_area
-                .contains(p)
-                .then(|| Position::new(p.x - self.last_area.x, p.y - self.last_area.y))
-        })
+        self.state
+            .cursor_screen_position()
+            .filter(|&p| self.last_area.contains(p))
     }
 }
 

@@ -3,7 +3,7 @@
 use crate::provider::Usage;
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId,
-    Proposal, Record, Sender, Transcript, Verb, listed,
+    Proposal, Record, Sender, Transcript, UserMessage, Verb, listed, said,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -129,27 +129,26 @@ impl WindowLog {
         Some(self.ledger.control(agent)?.model().selected())
     }
 
-    fn listed(&self, agent: AgentId, of: impl Fn(PostId) -> bool, commands: bool) -> Vec<String> {
-        self.ledger.control(agent).map_or_default(|control| {
-            let waiting = control.mail().pending().filter(|&(post, _)| of(post));
-            listed(waiting, commands)
-        })
-    }
-
     /// The human prompts and the commands not yet taken, oldest first.
     pub(crate) fn queued(&self, agent: AgentId) -> Vec<String> {
-        self.listed(agent, |_| true, true)
+        (self.ledger.control(agent)).map_or_default(|control| listed(control.mail().pending()))
     }
 
     /// The human prompts that a recall would take back.
     #[must_use]
     pub fn recallable(&self, agent: AgentId) -> Vec<String> {
-        self.recallable_of(agent, |_| true)
+        let messages = self.recallable_of(agent, |_| true);
+        messages.iter().map(ToString::to_string).collect()
     }
 
     /// Those of them that are one `of` these.
-    pub(super) fn recallable_of(&self, agent: AgentId, of: impl Fn(PostId) -> bool) -> Vec<String> {
-        self.listed(agent, of, false)
+    pub(super) fn recallable_of(
+        &self,
+        agent: AgentId,
+        of: impl Fn(PostId) -> bool,
+    ) -> Vec<UserMessage> {
+        (self.ledger.control(agent))
+            .map_or_default(|control| said(control.mail().pending(), of).collect())
     }
 
     /// Whether a command of `agent` that `is` such, whoever gave it, waits to be taken up.

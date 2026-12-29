@@ -4,7 +4,7 @@ use super::prepare_provider;
 use crate::account_store::AccountStore;
 use crate::launcher::{Launcher, NextWindow};
 use crate::provider::{PickByName, ProviderSource, ProviderStores};
-use crate::record::{self, AgentId};
+use crate::record::{self, AgentId, UserMessage};
 use crate::window::{
     self,
     attach::{Machine, dissolved, restored},
@@ -61,8 +61,8 @@ pub(super) fn windowed(
     let (mut picked, mut unsent) = (None::<Box<PickByName>>, Vec::new());
     loop {
         let window = match next_window {
-            NextWindow::Window(window) => *window,
-            NextWindow::Flags(flags) => launcher.start(&flags)?,
+            NextWindow::Window(window) => Ok(*window),
+            NextWindow::Flags(flags) => launcher.start(&flags),
         };
         let begin = |window: &mut window::Window, root| {
             if window.started() {
@@ -78,15 +78,23 @@ pub(super) fn windowed(
             std::mem::take(&mut unsent)
         };
         let (here, provider_source) = (Machine::Here(app::EXARCH), Ok(&*launcher.provider_source));
-        match watch(
-            &here,
-            Some(&launcher),
-            window,
-            (&account_store, &reread, provider_source),
-            vi,
-            tui::enter,
-            begin,
-        )? {
+        let accounts = (&account_store, &reread as _, provider_source);
+        let left = window.and_then(|window| {
+            watch(
+                &here,
+                Some(&launcher),
+                window,
+                accounts,
+                vi,
+                tui::enter,
+                begin,
+            )
+        });
+        // What no window came to show; the words are in the history.
+        for message in &unsent {
+            tui::not_kept(&message.pictures);
+        }
+        match left? {
             tui::WindowExit::For(next) => (next_window, picked) = (next, None),
             tui::WindowExit::Picked(pick, text) => {
                 let named = launcher.provider_source.pick((*pick).clone());
@@ -163,7 +171,7 @@ fn watch(
     (account_store, reread, provider_source): Accounts<'_>,
     vi: bool,
     screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
-    begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
+    begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<UserMessage>,
 ) -> Result<tui::WindowExit, String> {
     use tui::WindowExit;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;

@@ -16,6 +16,7 @@ use crate::page::messages::{
 use exarch::app::EXARCH;
 use exarch::product::Shells;
 use exarch::provider::{ProviderStores, Tuning, oauth};
+use exarch::record::{Picture, UserMessage};
 use exarch::runs;
 use exarch::window::{self, Opening, PickByName};
 use ral_core::sync::LockExt;
@@ -50,10 +51,10 @@ impl Emitter {
     )]
     fn ended(&self, end: End, incoming: &mpsc::Receiver<InboxMessage>) {
         let mut held = self.slot.lock_ignore_poison();
-        let texts = attend::words_in(incoming);
-        if !texts.is_empty() {
+        let messages = attend::words_in(incoming);
+        if !messages.is_empty() {
             let why = end.why_unsent().map(str::to_owned);
-            let back = ConversationUpdate::Back { texts, why };
+            let back = ConversationUpdate::Back { messages, why };
             publish(&self.app, &self.attempt, back);
         }
         if registered(&held, &self.attempt).is_ok() {
@@ -373,9 +374,18 @@ pub(crate) fn change_folder(
 pub(crate) fn send_message(
     state: State<'_, CurrentConversation>,
     attempt: String,
-    message: String,
+    message: UserMessage,
 ) -> Result<(), String> {
     registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Request::Send(message))
+}
+
+/// The picture in a pasted file, made to fit a message. Async: that must not stall the window.
+#[tauri::command(async)]
+pub(crate) fn fit_picture(request: tauri::ipc::Request<'_>) -> Result<Picture, String> {
+    let tauri::ipc::InvokeBody::Raw(file) = request.body() else {
+        return Err("A pasted picture is sent as the bytes of its file, not as JSON.".into());
+    };
+    Picture::from_pasted_file(file)
 }
 
 #[tauri::command]
@@ -438,7 +448,7 @@ mod tests {
         assert!(!admit(false, &failure));
         assert!(!admit(false, &folders));
         let back = ConversationUpdate::Back {
-            texts: vec!["typed".into()],
+            messages: vec!["typed".into()],
             why: None,
         };
         assert!(admit(false, &back));

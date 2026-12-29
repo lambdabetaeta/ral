@@ -85,6 +85,7 @@ impl Guard<'_> {
         let post = LocalPost {
             sender: LocalSender::Surface,
             text,
+            pictures: Vec::new(),
         };
         let rows = line(LocalControl::Posted(post), tail);
         // A refused write has already told the run why.

@@ -47,10 +47,18 @@ impl PageView {
     /// `asked` where this window asked for what the line takes up.
     pub(crate) fn slice(&mut self, commit: &Commit, asked: bool) -> Vec<DesktopEvent> {
         let of_root = commit.agent() == self.root;
-        let events: Vec<_> = (commit.records().iter())
-            .flat_map(|row| project(of_root, self.run.as_deref(), asked, row.value()))
-            .flatten()
-            .collect();
+        let mut events = Vec::new();
+        for row in commit.records() {
+            // It follows its message in its line; one of a resume follows none.
+            if let Record::Transcript(Transcript::Attached(picture)) = row.value() {
+                if let Some(DesktopEvent::Human { pictures, .. }) = events.last_mut() {
+                    pictures.push(picture.clone());
+                }
+            } else {
+                let projected = project(of_root, self.run.as_deref(), asked, row.value());
+                events.extend(projected.into_iter().flatten());
+            }
+        }
         self.drawn(&events);
         events
     }
@@ -188,6 +196,7 @@ fn fact(record: &Record) -> Option<DesktopEvent> {
         }) => Some(DesktopEvent::Human {
             text: text.clone(),
             turn: Some(*turn),
+            pictures: Vec::new(),
         }),
         Record::Transcript(Transcript::Steering {
             text,
@@ -196,6 +205,7 @@ fn fact(record: &Record) -> Option<DesktopEvent> {
         }) => Some(DesktopEvent::Human {
             text: text.clone(),
             turn: None,
+            pictures: Vec::new(),
         }),
         Record::Display(display) => drawn_display(display),
         Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
@@ -261,7 +271,7 @@ mod tests {
     use super::*;
     use exarch::card::{Change, Mark, RawBytes};
     use exarch::provider::ProviderError;
-    use exarch::record::{Cause, Control, NonEmpty, Status};
+    use exarch::record::{Cause, Control, NonEmpty, Picture, Status};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
@@ -364,7 +374,7 @@ mod tests {
     #[test]
     fn what_the_page_is_told_of_each_record() {
         use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
-        let human = |turn: Option<u64>| json!({"type": "human", "text": "hello", "turn": turn});
+        let human = |turn: Option<u64>| json!({"type": "human", "text": "hello", "turn": turn, "pictures": []});
         let spent =
             |dollars: Value| json!({"type": "usage", "input": 7, "output": 0, "dollars": dollars});
         let text = || "hello".to_owned();
@@ -565,6 +575,28 @@ mod tests {
 
     fn slice(picture: &mut PageView, records: NonEmpty<Record>) -> Value {
         json!(picture.slice(&Commit::placeholder(ROOT, 1, records), false))
+    }
+
+    #[test]
+    fn a_picture_goes_to_the_message_before_it_and_has_no_event() {
+        let both = crate::test_fixture::pictures();
+        let [low, high] = &both;
+        let picture = |p: &Picture| Record::Transcript(Transcript::Attached(p.clone()));
+        let steering = |text: &str| {
+            Record::Transcript(Transcript::Steering {
+                text: text.into(),
+                voice: Voice::Human,
+            })
+        };
+        let mut view = PageView::new(ROOT, None);
+        let records = NonEmpty {
+            first: steering("two"),
+            rest: vec![picture(low), picture(high), steering("one"), picture(high)],
+        };
+        let human = |text: &str, pictures: &[Picture]| json!({"type": "human", "text": text, "turn": null, "pictures": pictures});
+        let told = slice(&mut view, records);
+        assert_eq!(told, json!([human("two", &both), human("one", &both[1..])]));
+        assert_eq!(slice(&mut view, NonEmpty::one(picture(low))), json!([]));
     }
 
     #[test]

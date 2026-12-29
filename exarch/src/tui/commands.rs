@@ -19,6 +19,7 @@ use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::launcher::NO_MODEL;
 use crate::provider::ProviderSource;
 use crate::provider::allowance::{Allowance, Consumption, Scope};
+use crate::record::UserMessage;
 use crate::window::accounts::answer;
 use crate::window::{AccountQuestion, AgentCommand};
 use jiff::Timestamp;
@@ -543,17 +544,23 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
         },
         // A typo is not a prompt in disguise: say so rather than mail it to the
         // model as one.
-        None => match unrecognized_command(trimmed) {
-            Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
-            None if !app.window.started() => {
-                if !trimmed.is_empty() {
-                    app.push_error(focused, &format!("Your message waits. {NO_MODEL}"));
-                    app.waiting.push(text);
-                }
+        None if let Some(head) = unrecognized_command(trimmed) => {
+            app.push_error(focused, &format!("unknown command: {head} (see /help)"));
+        }
+        None => {
+            // Only here, for a command leaves the pictures in the box.
+            let message = UserMessage {
+                text,
+                pictures: std::mem::take(&mut app.prompt_state.pictures),
+            };
+            if app.window.started() {
+                // The run refuses a line whose agent has ended, and it comes back.
+                app.window.post(focused, message);
+            } else {
+                app.push_error(focused, &format!("Your message waits. {NO_MODEL}"));
+                app.waiting.push(message);
             }
-            // The run refuses a line whose agent has ended, and it comes back.
-            None => app.window.post(focused, text),
-        },
+        }
     }
     None
 }

@@ -9,7 +9,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     let address = helper.address().clone();
     assert!(owes(&address));
     assert!(
-        matches!(take_with(&mut helper, FollowUp::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "do the work")
+        matches!(take_with(&mut helper, FollowUp::Job).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text == "do the work")
     );
     let syncs = journal_of(&address).sync_count();
     helper
@@ -48,7 +48,7 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
         .unwrap();
     assert!(owes(&address));
     assert!(
-        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nfollow up\n[/EXARCH]"))
+        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nfollow up\n[/EXARCH]"))
     );
     helper.deliver_report(Status::Stopped).unwrap();
     assert!(!owes(&address));

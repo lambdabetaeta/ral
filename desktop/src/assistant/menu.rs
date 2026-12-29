@@ -66,8 +66,12 @@ fn offers(listed: Vec<String>, caps: impl Fn(&str) -> pricing::ModelCaps) -> Vec
     listed
         .into_iter()
         .map(|name| {
-            let reasoning = caps(&name).supports(pricing::Param::Reasoning);
-            ModelChoice { name, reasoning }
+            let caps = caps(&name);
+            ModelChoice {
+                reasoning: caps.supports(pricing::Param::Reasoning),
+                sees: caps.sees(),
+                name,
+            }
         })
         .collect()
 }

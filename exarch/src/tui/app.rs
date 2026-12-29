@@ -24,9 +24,10 @@ use crate::account_store::{AccountStore, StoreErrors};
 use crate::app::EXARCH;
 use crate::launcher::Launcher;
 use crate::provider::{PickByName, ProviderSource};
-use crate::record::{AgentId, Commit, Event, Resumed};
+use crate::record::{AgentId, Commit, Event, Picture, Resumed, UserMessage};
 use crate::window::{AccountAnswer, AgentCommand, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
+use image::RgbaImage;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnError;
 use ral_core::path::{CwdPath, Visibility, XdgKind};
@@ -63,6 +64,25 @@ struct PendingCopy {
     line: u64,
     text: String,
     toast: Toast,
+}
+
+/// The picture on this computer's clipboard, made to fit a message.
+fn clipboard_picture() -> Result<Picture, String> {
+    let unreadable = "The clipboard holds no picture this window can read: paste words with your \
+                      terminal's own paste.";
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| unreadable)?;
+    // Files first: on macOS a copied file may offer its icon as a picture.
+    if (clipboard.get().file_list()).is_ok_and(|files| !files.is_empty()) {
+        return Err(
+            "The clipboard holds a file, not a picture: open it and copy the picture.".into(),
+        );
+    }
+    let read = clipboard.get_image().map_err(|_| unreadable)?;
+    let sides = (read.width.try_into().ok()).zip(read.height.try_into().ok());
+    let pixels = sides
+        .and_then(|(width, height)| RgbaImage::from_raw(width, height, read.bytes.into_owned()))
+        .ok_or(unreadable)?;
+    Picture::fitted(pixels.into()).map_err(|why| why.to_string())
 }
 
 /// What a key asks of the UI loop, which alone owns the terminal.
@@ -209,7 +229,7 @@ pub(crate) struct App {
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
     /// These prompts arrived before a model and agent were ready.
-    pub(super) waiting: Vec<String>,
+    pub(super) waiting: Vec<UserMessage>,
     /// Told already, and still so at the last reading of the accounts.
     unread: StoreErrors,
     /// The tab of each `/limits` that is not answered yet.
@@ -459,8 +479,12 @@ impl App {
                 }
             }
             WindowEvent::Gone(id, _) => self.tabs.freeze(id),
-            WindowEvent::Back { agent, texts, lost } => {
-                self.prompt_state.restore_stopped_prompts(texts);
+            WindowEvent::Back {
+                agent,
+                messages,
+                lost,
+            } => {
+                self.prompt_state.restore_stopped_prompts(messages);
                 if lost {
                     let name = self.window.log().name(agent).unwrap_or("?");
                     let note = format!(
@@ -716,6 +740,13 @@ impl App {
             match prefix {
                 Some(Prefix::CtrlX) => return ctrl_key(&k, 'e').then_some(Handoff::Compose),
                 None if ctrl_key(&k, 'g') => return Some(Handoff::Compose),
+                // Alt-V too: Windows Terminal keeps Ctrl-V for its own paste.
+                None if ctrl_key(&k, 'v')
+                    || (k.code, k.modifiers) == (KeyCode::Char('v'), KeyModifiers::ALT) =>
+                {
+                    self.paste_picture();
+                    return None;
+                }
                 None if ctrl_key(&k, 'x') => {
                     self.prefix = Some(Prefix::CtrlX);
                     return None;
@@ -752,6 +783,38 @@ impl App {
             KeyAction::Edit => self.edit(k),
         }
         None
+    }
+
+    fn paste_picture(&mut self) {
+        if self.clipboard.is_remote() {
+            let name = crate::window::start::named(&self.window.run_info().run);
+            let why = format!(
+                "This window runs over ssh, so your clipboard is out of its reach. Open the window \
+                 on your own computer: `exarch attach {name} --at PLACE`."
+            );
+            self.push_error(self.tabs.focused(), &why);
+        } else {
+            self.attach(clipboard_picture);
+        }
+    }
+
+    /// Add what `prepare` gives to the draft, or say why not. It takes a second for a whole
+    /// screen, so it runs on a thread, and one at a time.
+    fn attach(&mut self, prepare: impl FnOnce() -> Result<Picture, String> + Send + 'static) {
+        if std::mem::replace(&mut self.prompt_state.preparing, true) {
+            return;
+        }
+        let jobs = self.jobs.clone();
+        std::thread::spawn(move || {
+            let prepared = prepare();
+            let _ = jobs.send(Box::new(move |app, _| {
+                app.prompt_state.preparing = false;
+                match prepared {
+                    Ok(picture) => app.prompt_state.pictures.push(picture),
+                    Err(why) => app.push_error(app.tabs.focused(), &why),
+                }
+            }));
+        });
     }
 
     /// Matrix navigation is modal: while it owns the keyboard every key but

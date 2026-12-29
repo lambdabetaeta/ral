@@ -1,9 +1,51 @@
 //! Pending input and its reply obligations.
 
-use super::{AgentId, Cause, JobId, Life, LocalControl, NonEmpty, Post, PostId, Sender, Status};
+use super::{
+    AgentId, Cause, JobId, Life, LocalControl, NonEmpty, Picture, Post, PostId, Sender, Status,
+};
 use ral_core::data::FOValue;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// What a person says: words, and the pictures that came with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserMessage {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
+}
+
+impl<T: Into<String>> From<T> for UserMessage {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            pictures: Vec::new(),
+        }
+    }
+}
+
+/// `text` where it is shown alone: blank words came with a picture.
+pub(crate) fn or_a_picture(text: &str) -> &str {
+    if text.trim().is_empty() {
+        "(a picture)"
+    } else {
+        text
+    }
+}
+
+impl fmt::Display for UserMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)?;
+        let gap = if self.text.is_empty() { "" } else { " " };
+        match self.pictures.len() {
+            0 => Ok(()),
+            1 => write!(f, "{gap}[1 picture]"),
+            count => write!(f, "{gap}[{count} pictures]"),
+        }
+    }
+}
 
 /// One agent's mail. Its owner's parent, which decides what it owes, is the
 /// forest's to say.
@@ -226,47 +268,53 @@ impl Mail {
     }
 }
 
-/// The posts as items: a run of human posts is one.
+/// The posts as items: a run of human posts without pictures is one.
 pub(crate) fn grouped<'a>(
     posts: impl Iterator<Item = (PostId, &'a Post)>,
 ) -> impl Iterator<Item = NonEmpty<(PostId, &'a Post)>> {
     let mut posts = posts.peekable();
     std::iter::from_fn(move || {
         let first = posts.next()?;
-        let human = |post: &Post| matches!(post.sender, Sender::Human);
+        let joins = |post: &Post| matches!(post.sender, Sender::Human) && post.pictures.is_empty();
         let mut rest = Vec::new();
-        if human(first.1) {
+        if joins(first.1) {
             rest.extend(std::iter::from_fn(|| {
-                posts.next_if(|(_, post)| human(post))
+                posts.next_if(|(_, post)| joins(post))
             }));
         }
         Some(NonEmpty { first, rest })
     })
 }
 
-/// The text of a run, as the agent reads it.
-pub(crate) fn joined<'a>(run: impl Iterator<Item = &'a Post>) -> String {
-    run.map(|post| post.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+/// A run as the one message it is read as.
+pub(crate) fn joined<'a>(run: impl Iterator<Item = &'a Post>) -> UserMessage {
+    let (texts, pictures): (Vec<_>, Vec<_>) = run
+        .map(|post| (post.text.as_str(), post.pictures.as_slice()))
+        .unzip();
+    UserMessage {
+        text: texts.join("\n"),
+        pictures: pictures.concat(),
+    }
 }
 
-/// What a person reads of `posts`: the human runs, and with `commands` the commands.
-pub(crate) fn listed<'a>(
+/// The messages of the human runs among `posts`, of those in each that are `of` these.
+pub(crate) fn said<'a>(
     posts: impl Iterator<Item = (PostId, &'a Post)>,
-    commands: bool,
-) -> Vec<String> {
+    of: impl Fn(PostId) -> bool,
+) -> impl Iterator<Item = UserMessage> {
     grouped(posts)
-        .filter_map(|run| match run.first.1.sender {
-            Sender::Human => Some(joined(run.iter().map(|&(_, post)| post))),
-            Sender::Command(_) if commands => Some(run.first.1.text.clone()),
-            Sender::Command(_)
-            | Sender::Agent { .. }
-            | Sender::Report { .. }
-            | Sender::Surface
-            | Sender::Wakeup { .. }
-            | Sender::Seed(_) => None,
+        .filter(|run| matches!(run.first.1.sender, Sender::Human))
+        .filter_map(move |run| {
+            NonEmpty::collect(run.iter().filter(|&&(id, _)| of(id)).map(|&(_, post)| post))
         })
+        .map(|run| joined(run.into_iter()))
+}
+
+/// What a person reads of `posts`: the human runs and the commands.
+pub(crate) fn listed<'a>(posts: impl Iterator<Item = (PostId, &'a Post)>) -> Vec<String> {
+    grouped(posts)
+        .filter(|run| matches!(run.first.1.sender, Sender::Human | Sender::Command(_)))
+        .map(|run| joined(run.iter().map(|&(_, post)| post)).to_string())
         .collect()
 }
 
@@ -300,6 +348,24 @@ pub(crate) fn read_wakeup(text: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::tests::SEEN;
+
+    #[test]
+    fn a_message_reads_its_words_and_counts_its_pictures() {
+        let picture = Picture::of(SEEN).unwrap();
+        let said = |text: &str, pictures| {
+            let text = text.into();
+            UserMessage {
+                text,
+                pictures: vec![picture.clone(); pictures],
+            }
+            .to_string()
+        };
+        assert_eq!(said("why?", 0), "why?");
+        assert_eq!(said("why?", 1), "why? [1 picture]");
+        assert_eq!(said("why?", 2), "why? [2 pictures]");
+        assert_eq!(said("", 1), "[1 picture]");
+    }
 
     #[test]
     fn reading_undoes_making() {

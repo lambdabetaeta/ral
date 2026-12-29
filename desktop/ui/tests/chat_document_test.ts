@@ -22,13 +22,13 @@ function equal(actual: unknown, expected: unknown) {
 
 Deno.test("a rewind cuts from the prompt that opened its turn and returns that prompt verbatim", () => {
   resetDocument();
-  addUserMessage("first", 1);
+  addUserMessage("first", 1, []);
   addAnswer("one");
-  addUserMessage("**second**\n\n- with `markdown`", 3);
-  addUserMessage("steering joins turn 3", null);
+  addUserMessage("**second**\n\n- with `markdown`", 3, []);
+  addUserMessage("steering joins turn 3", null, []);
   addAnswer("two");
-  addUserMessage("third", 5);
-  equal(rewindTo(3), "**second**\n\n- with `markdown`");
+  addUserMessage("third", 5, []);
+  equal(rewindTo(3)?.text, "**second**\n\n- with `markdown`");
   equal(blocks.map((b) => b.kind), ["user", "assistant"]);
   equal(rewindTo(9), null);
   equal(blocks.length, 2);

@@ -247,12 +247,9 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             // peeks out from beneath it.
             if overlay.is_none()
                 && !navigating
-                && let Some((x, y)) = prompt_state.cursor_screen_position()
+                && let Some(at) = prompt_state.cursor_screen_position()
             {
-                f.set_cursor_position(Position::new(
-                    inner.x + x.min(inner.width.saturating_sub(1)),
-                    inner.y + y.min(inner.height.saturating_sub(1)),
-                ));
+                f.set_cursor_position(at);
             }
             // The slash-command popup rises out of the prompt box over the
             // transcript, reserving no row of its own: nothing below the prompt

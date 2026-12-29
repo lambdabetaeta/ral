@@ -2,15 +2,18 @@ use super::*;
 use crate::agent::testkit::{self, scripted};
 use crate::bus::UserAction;
 use crate::host::{Host, LaunchConfig, LaunchEngine};
-use crate::provider::{Toolset, scripted::Script};
+use crate::picture::tests::pictured;
+use crate::provider::{Toolset, Tuning, scripted::Script};
 use crate::record::{AgentCommand, AgentId};
 use crate::tui::App;
 use crate::tui::app::tests::{WAIT, app_for_host, ctx, text, until};
 use crate::tui::app::{Handoff, Overlay};
 use crate::tui::matrix::Matrix;
+use crate::window::messages::RunInfo;
 use crate::window::{AccountAnswer, WindowEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::own::OwnDir;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn submit(app: &mut App, text: &str) -> Option<Handoff> {
@@ -77,7 +80,7 @@ fn without_a_link_nothing_waits_for_the_run_and_the_words_are_kept() {
             }
             let began = Instant::now();
             app.prompt_state = PromptState::new(false, History::open().unwrap());
-            app.window.post(AgentId::new(0), "parsley".into());
+            app.window.post(AgentId::new(0), "parsley");
             assert!(leave(app, Err(Exit::Detach)).is_ok());
             assert!(began.elapsed() < PARTING);
             let kept = state.path().join("exarch/prompt-history.json");
@@ -404,4 +407,24 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     host.directory().certify(line).expect("its line certifies");
     release.send(()).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);
+}
+
+#[test]
+fn the_choice_of_a_first_model_takes_the_pictures_along() {
+    let window = Window::before(RunInfo::for_test(BTreeMap::new())).unwrap();
+    let (jobs, _inbox) = mpsc::channel();
+    let prompt = PromptState::new(false, History::default());
+    let mut app = App::new(window, AgentId::new(0), prompt, jobs);
+    let said = pictured("why?", &[1]);
+    app.prompt_state.pictures = said.pictures.clone();
+    submit(&mut app, "why?");
+    assert_eq!(app.waiting, std::slice::from_ref(&said));
+    let pick = PickByName {
+        account: "a".into(),
+        model: "m".into(),
+        via: None,
+        tuning: Tuning::default(),
+    };
+    let left = leave(app, Err(Exit::Start(Box::new(pick))));
+    assert!(matches!(left, Ok((WindowExit::Picked(_, kept), _)) if kept == said));
 }

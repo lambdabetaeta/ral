@@ -25,7 +25,7 @@ use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
 pub use crate::record::AgentCommand;
-use crate::record::{AgentId, Commit, Cursor, Ledger, Proposal, Resumed, Token, Verb};
+use crate::record::{AgentId, Commit, Cursor, Ledger, Proposal, Resumed, Token, UserMessage, Verb};
 use messages::{
     Greeting, LOG_LINE, Past, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
 };
@@ -150,16 +150,16 @@ pub enum WindowEvent {
     Fault(AgentId, String),
     /// It has ended, with what went wrong in that.
     Gone(AgentId, Vec<String>),
-    /// Words that left the queue untaken; `lost` if nobody asked for them.
+    /// Messages that left the queue untaken; `lost` if nobody asked for them.
     Back {
         agent: AgentId,
-        texts: Vec<String>,
+        messages: Vec<UserMessage>,
         lost: bool,
     },
     Declined {
         agent: AgentId,
         why: String,
-        back: Option<String>,
+        back: Option<UserMessage>,
     },
     Certified,
     Trouble(String),
@@ -473,8 +473,8 @@ impl Window {
         self.greeting.now.saturating_add(since)
     }
 
-    pub fn post(&mut self, agent: AgentId, text: String) {
-        self.send(agent, SentAction::Post(text));
+    pub fn post(&mut self, agent: AgentId, message: impl Into<UserMessage>) {
+        self.send(agent, SentAction::Post(message.into()));
     }
 
     pub fn command(&mut self, agent: AgentId, command: AgentCommand) {
@@ -521,7 +521,7 @@ impl Window {
     #[must_use]
     pub fn waiting(&self, agent: AgentId) -> Vec<String> {
         let mut waiting = self.log.recallable(agent);
-        waiting.extend(self.actions.on_their_way(agent).map(str::to_owned));
+        waiting.extend(self.actions.on_their_way(agent).map(ToString::to_string));
         waiting
     }
 
@@ -572,11 +572,14 @@ impl Window {
     /// all that a Stop or recall without an answer may have taken; and what else it sent for `agent`
     /// and saw no line bear.
     #[must_use]
-    pub fn into_unlogged(mut self, agent: AgentId) -> (Vec<String>, Vec<String>, Vec<String>) {
+    pub fn into_unlogged(
+        mut self,
+        agent: AgentId,
+    ) -> (Vec<UserMessage>, Vec<UserMessage>, Vec<String>) {
         let (mut unborne, mut others, mut taking_back) = (Vec::new(), Vec::new(), false);
         for action in self.actions.unborne(agent) {
             match action {
-                SentAction::Post(text) => unborne.push(text.clone()),
+                SentAction::Post(message) => unborne.push(message.clone()),
                 other => others.push(other.to_string()),
             }
             taking_back |= matches!(action, SentAction::Recall | SentAction::Stop(_));

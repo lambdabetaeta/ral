@@ -2,16 +2,16 @@
 //! actions it cannot carry out, and writes a line for each action it takes.
 
 use super::PostDetail;
-use super::run::Run;
+use super::run::{Run, State};
 #[cfg(test)]
 use super::{AgentAddress, mailbox::waiting};
 use crate::provider::Pick;
 use crate::record::{
     AgentCommand, AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, Proposal, Sandbox, Token, Unavailable, Verb,
+    NonEmpty, Proposal, Sandbox, Token, Unavailable, UserMessage, Verb,
 };
 #[cfg(test)]
-use crate::record::{PostId, listed};
+use crate::record::{PostId, listed, said};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -22,7 +22,7 @@ pub(crate) struct ActionId {
 }
 
 pub(crate) enum UserAction {
-    Post(String),
+    Post(UserMessage),
     Command(AgentCommand),
     Model(Pick),
     /// Take back the queued human prompts.
@@ -42,8 +42,15 @@ pub(crate) enum UserAction {
 /// The post that queues a command.
 fn queued(verb: Verb, text: String) -> LocalControl {
     let sender = LocalSender::Command(verb);
-    LocalControl::Posted(LocalPost { sender, text })
+    LocalControl::Posted(LocalPost {
+        sender,
+        text,
+        pictures: Vec::new(),
+    })
 }
+
+/// The most pictures that wait for an agent, so that no request grows too large.
+const MOST_WAITING: usize = 4;
 
 /// The reason the action was refused.
 #[derive(Debug, Error)]
@@ -56,6 +63,16 @@ pub(crate) enum Declined {
     /// No prompt is queued.
     #[error("no prompt is queued; nothing was taken back")]
     Nothing,
+    #[error(
+        "{0} cannot see pictures, so the message was not sent: choose a model that can, or send \
+         it without them"
+    )]
+    Blind(String),
+    #[error(
+        "with this message {0} pictures would wait for the agent, and at most {MOST_WAITING} may, \
+         so it was not sent: send fewer, or send it once the agent has read what waits"
+    )]
+    Crowded(usize),
     #[error("the run could not record the act: {0}; inspect or resume the run before retrying")]
     Failed(Unavailable),
 }
@@ -94,9 +111,14 @@ impl Run {
         let _ = guard.live_agent(agent).map_err(declined)?;
         let one = |control| (vec![control], None);
         let (does, extra) = match action {
-            UserAction::Post(text) => {
+            UserAction::Post(UserMessage { text, pictures }) => {
+                guard.takes(agent, pictures.len())?;
                 let sender = LocalSender::Human;
-                let post = LocalPost { sender, text };
+                let post = LocalPost {
+                    sender,
+                    text,
+                    pictures,
+                };
                 one(LocalControl::Posted(post))
             }
             UserAction::Command(command) => {
@@ -130,6 +152,7 @@ impl Run {
                 let post = |told| LocalPost {
                     sender: LocalSender::Surface,
                     text: format!("[EXARCH // {told}]"),
+                    pictures: Vec::new(),
                 };
                 let rows = (over.then_some(LocalControl::Proposed(None)).into_iter())
                     .chain(sandbox.map(LocalControl::Sandboxed))
@@ -153,6 +176,26 @@ impl Run {
     }
 }
 
+impl State {
+    /// Refuse `sent` pictures that the living `agent` cannot be sent.
+    fn takes(&self, agent: AgentId, sent: usize) -> Result<(), Declined> {
+        if sent == 0 {
+            return Ok(());
+        }
+        let control = self.log.control(agent).expect("a living agent");
+        let selected = control.model().selected();
+        if !selected.sees {
+            return Err(Declined::Blind(selected.model.clone()));
+        }
+        let waiting = (control.mail().pending()).map(|(_, post)| post.pictures.len());
+        let all = sent + waiting.sum::<usize>();
+        if all > MOST_WAITING {
+            return Err(Declined::Crowded(all));
+        }
+        Ok(())
+    }
+}
+
 /// A test's way to act: as a window that acts once.
 #[cfg(test)]
 impl AgentAddress {
@@ -171,15 +214,18 @@ impl AgentAddress {
 
     pub(crate) fn queued(&self) -> Vec<String> {
         self.inspect(|view| match view.live_agent {
-            Some(live) if view.is_live() => listed(waiting(view.mail(), live), true),
+            Some(live) if view.is_live() => listed(waiting(view.mail(), live)),
             _ => Vec::new(),
         })
         .unwrap_or_default()
     }
 
     fn recallable(&self) -> Vec<String> {
-        self.inspect(|view| listed(view.mail().pending(), false))
-            .unwrap_or_default()
+        self.inspect(|view| {
+            let said = said(view.mail().pending(), |_| true);
+            said.map(|message| message.to_string()).collect()
+        })
+        .unwrap_or_default()
     }
 
     /// The texts a window that recalls gets back.

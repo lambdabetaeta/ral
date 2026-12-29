@@ -1,7 +1,9 @@
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::test_agent;
-use crossterm::event::{KeyEvent, KeyModifiers};
+use crate::picture::tests::pictured;
+use crossterm::event::{KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{Terminal, backend::TestBackend, layout::Position, layout::Rect};
 
 /// A key routed as `App::key` routes it past searches to the draft.
 fn key(prompt: &mut PromptState, code: KeyCode, modifiers: KeyModifiers) {
@@ -65,7 +67,8 @@ fn queued_recall_preserves_coalesced_text() {
         agent.say("two\n\n界\n").unwrap();
         let expected = "one\ntwo\n\n界\n";
         assert!(prompt.takes_recall());
-        prompt.restore_stopped_prompts(agent.recall().unwrap());
+        let recalled = agent.recall().unwrap().into_iter();
+        prompt.restore_stopped_prompts(recalled.map(Into::into).collect());
         assert_eq!(prompt.prompt_text(), expected);
         key(&mut prompt, KeyCode::Char('_'), KeyModifiers::CONTROL);
         assert_eq!(prompt.prompt_text(), expected);
@@ -163,4 +166,59 @@ fn search_backspace_removes_whole_graphemes() {
     assert_eq!(prompt.search.as_ref().unwrap().query, "e\u{301}");
     search_key(&mut prompt, KeyCode::Backspace, KeyModifiers::NONE);
     assert_eq!(prompt.search.as_ref().unwrap().query, "");
+}
+
+#[test]
+fn backspace_takes_a_picture_only_where_it_has_nothing_to_delete() {
+    let mut prompt = new(true);
+    let back = |prompt: &mut PromptState| key(prompt, KeyCode::Backspace, KeyModifiers::NONE);
+    prompt.pictures = pictured("", &[1, 2]).pictures;
+    prompt.set_prompt("ab");
+    back(&mut prompt);
+    assert_eq!(
+        (prompt.prompt_text().as_str(), prompt.pictures.len()),
+        ("a", 2)
+    );
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal.draw(|f| prompt.render(f, f.area())).unwrap();
+    let at = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    let drag = prompt
+        .press(at(MouseEventKind::Down(MouseButton::Left), 1))
+        .unwrap();
+    prompt.drag(drag, at(MouseEventKind::Drag(MouseButton::Left), 0));
+    assert!(prompt.selection_text().is_some());
+    back(&mut prompt);
+    assert_eq!(prompt.pictures.len(), 2);
+    prompt.set_prompt("");
+    key(&mut prompt, KeyCode::Esc, KeyModifiers::NONE);
+    back(&mut prompt);
+    assert_eq!(prompt.pictures.len(), 2);
+    prompt.set_prompt("");
+    back(&mut prompt);
+    assert_eq!(prompt.pictures, pictured("", &[1]).pictures);
+}
+
+#[test]
+fn pictures_draw_above_the_draft_at_any_size() {
+    let mut prompt = new(false);
+    prompt.pictures = pictured("", &[1, 2, 3, 4]).pictures;
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    for (width, height) in (0..=40).flat_map(|w| (0..=8).map(move |h| (w, h))) {
+        assert!(prompt.height_hint(width, height) <= height);
+        terminal
+            .draw(|f| prompt.render(f, Rect::new(0, 0, width, height)))
+            .unwrap();
+        let above = height.saturating_sub(1).min(4);
+        if width > 0 && height > 0 {
+            assert_eq!(
+                prompt.cursor_screen_position(),
+                Some(Position::new(0, above))
+            );
+        }
+    }
 }

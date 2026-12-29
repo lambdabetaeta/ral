@@ -86,7 +86,7 @@ fn a_join_does_not_split_a_human_run() {
     assert_eq!(offered.join().unwrap(), Some(AgentId::new(19)));
     drop(offered);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Human, text }, _) if text == "first\nsecond")
+        matches!(take(&mut root).0, (Post { sender: Sender::Human, text, .. }, _) if text == "first\nsecond")
     );
 }
 

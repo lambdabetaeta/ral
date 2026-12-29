@@ -10,7 +10,7 @@ use crate::page::messages::{
 };
 use crate::page::page_view::PageView;
 use exarch::provider::PickByName;
-use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
+use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, UserMessage, Verb};
 use exarch::window::{AccountAnswer, AccountQuestion, AgentCommand, Opening, Window, WindowEvent};
 use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
@@ -171,24 +171,26 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     }
 
     fn flush(&mut self) {
-        let events = mem::take(&mut self.events);
-        if !events.is_empty() {
+        // Pictures are long as JavaScript text, so their message goes alone.
+        let small = |event: &DesktopEvent| !matches!(event, DesktopEvent::Human { pictures, .. } if !pictures.is_empty());
+        for batch in mem::take(&mut self.events).chunk_by(|a, b| small(a) && small(b)) {
+            let events = batch.to_vec();
             (self.publish)(ConversationUpdate::Events { events });
         }
     }
 
-    /// `texts` are the composer's again; `why`, if that was not asked for.
-    fn return_unsent(&mut self, texts: Vec<String>, why: Option<&str>) {
-        if !texts.is_empty() || why.is_some() {
+    /// `messages` are the composer's again; `why`, if that was not asked for.
+    fn return_unsent(&mut self, messages: Vec<UserMessage>, why: Option<&str>) {
+        if !messages.is_empty() || why.is_some() {
             let why = why.map(str::to_owned);
-            self.say(ConversationUpdate::Back { texts, why });
+            self.say(ConversationUpdate::Back { messages, why });
         }
     }
 
     fn ask(&mut self, ask: Request) {
         if let Some(end) = self.ending {
-            if let Request::Send(text) = ask {
-                self.return_unsent(vec![text], end.why_unsent());
+            if let Request::Send(message) = ask {
+                self.return_unsent(vec![message], end.why_unsent());
             }
             return;
         }
@@ -198,15 +200,15 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             // Its keys are those of its own machine.
             Request::Accounts(_) if self.elsewhere() => {}
             ask if self.unlinked() => {
-                let texts = ask.into_words().into_iter().collect();
-                self.return_unsent(texts, Some(NO_LINK));
+                let words = ask.into_words().into_iter().collect();
+                self.return_unsent(words, Some(NO_LINK));
             }
             Request::Send(_) | Request::Change(..) | Request::Accounts(_)
                 if !matches!(self.run, DriverPhase::Live(_)) =>
             {
                 self.held.push(ask);
             }
-            Request::Send(text) => self.message(text),
+            Request::Send(message) => self.message(message),
             Request::Change(request, change) => self.change(request, change),
             Request::Recall => self.recall(),
             Request::Stop(job) => self.stop(job),
@@ -228,14 +230,14 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         (self.run.window()).is_some_and(|live| live.window.lost_link().is_some())
     }
 
-    fn message(&mut self, text: String) {
+    fn message(&mut self, message: UserMessage) {
         let DriverPhase::Live(live) = &mut self.run else {
             return;
         };
         if live.window.rewinding(ROOT) {
-            self.return_unsent(vec![text], Some(REWINDING));
+            self.return_unsent(vec![message], Some(REWINDING));
         } else {
-            live.window.post(ROOT, text);
+            live.window.post(ROOT, message);
         }
     }
 
@@ -286,10 +288,10 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     /// Give the held words back; the changes stay.
     fn take_back(&mut self) {
         let said = |held: &mut Request| matches!(held, Request::Send(_));
-        let texts = (self.held.extract_if(.., said))
+        let words = (self.held.extract_if(.., said))
             .filter_map(Request::into_words)
             .collect();
-        self.return_unsent(texts, None);
+        self.return_unsent(words, None);
     }
 
     /// Open the window, once there is one.
@@ -358,9 +360,11 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         let mut asks = Vec::new();
         for ask in mem::take(&mut self.held) {
             match (asks.last_mut(), ask) {
-                (Some(Request::Send(words)), Request::Send(more)) => {
-                    words.push('\n');
-                    words.push_str(&more);
+                (Some(Request::Send(words)), Request::Send(more))
+                    if words.pictures.is_empty() && more.pictures.is_empty() =>
+                {
+                    words.text.push('\n');
+                    words.text.push_str(&more.text);
                 }
                 (_, ask) => asks.push(ask),
             }
@@ -388,7 +392,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             return live.window.waiting(ROOT);
         }
         let words = self.held.iter().filter_map(|held| match held {
-            Request::Send(text) => Some(text.clone()),
+            Request::Send(message) => Some(message.to_string()),
             _ => None,
         });
         words.collect()
@@ -474,8 +478,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         match event {
             WindowEvent::Born(agent) => live.picture.born(agent),
             WindowEvent::Slice(commit) => self.slice(&commit),
-            WindowEvent::Back { texts, lost, .. } => {
-                self.return_unsent(texts, lost.then_some(UNREAD));
+            WindowEvent::Back { messages, lost, .. } => {
+                self.return_unsent(messages, lost.then_some(UNREAD));
             }
             WindowEvent::Declined { why, back, .. } => {
                 let finished = back.is_some() && !live.window.lives(ROOT);

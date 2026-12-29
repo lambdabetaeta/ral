@@ -210,6 +210,7 @@ fn a_booked_wakeup_is_tabled_then_posted() {
         Post {
             sender: Sender::Wakeup { .. },
             text,
+            ..
         },
         _,
     )) = take_input(&mut session)

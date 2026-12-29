@@ -47,12 +47,12 @@ fn resting_helpers_refuse_peers_but_take_a_parent_message() {
     root.message(&address, "allowed", |_| row("message"))
         .unwrap();
     assert!(
-        matches!(take_with(&mut helper, FollowUp::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nallowed\n[/EXARCH]"))
+        matches!(take_with(&mut helper, FollowUp::Job).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nallowed\n[/EXARCH]"))
     );
     peer.message(&address, "while working", |_| row("message"))
         .unwrap();
     assert!(
-        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nwhile working\n[/EXARCH]"))
+        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nwhile working\n[/EXARCH]"))
     );
 }
 
@@ -86,7 +86,7 @@ fn a_parent_message_racing_expiry_is_taken_or_refused() {
             start.wait();
             let was_taken = match helper.next() {
                 Next::Take { offered, .. } => {
-                    matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
+                    matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
                 }
                 Next::Ended => false,
                 _ => panic!("expected input or end"),

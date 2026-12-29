@@ -95,11 +95,14 @@ impl Run {
 
     /// Dispatch the call, look at a picture, and answer.
     fn look(&mut self, result: ToolResult) {
-        let picture = Picture::of("seen.png".into(), SEEN).unwrap();
+        let picture = Picture::of(SEEN).unwrap();
         let id = result.id.clone();
         for row in [
             LocalTranscript::ToolDispatched { id },
-            LocalTranscript::Looked(picture),
+            LocalTranscript::Looked {
+                path: "seen.png".into(),
+                picture,
+            },
             LocalTranscript::ToolResult(result),
         ] {
             drop(self.log.record_line(NonEmpty::one(row.into())).unwrap());

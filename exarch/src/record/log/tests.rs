@@ -1,4 +1,5 @@
 use super::*;
+use crate::picture::tests::pictured;
 use crate::record::Token;
 use crate::record::context::Row;
 use crate::record::decision::build::{opening_mail, opens};
@@ -365,6 +366,31 @@ fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
     }
 }
 
+/// A message still queued at a restart goes on with its pictures, once.
+#[test]
+fn a_resume_hands_on_queued_pictures_once() {
+    let dir = OwnDir::for_test("queued-picture").unwrap();
+    start_in(&dir);
+    let pictures = pictured("see", &[1, 2]).pictures;
+    let json = |message: &ChatMessage| serde_json::to_value(message).unwrap();
+    let sent: Vec<_> = (pictures.iter()).map(|p| json(&p.message(None))).collect();
+    let post = LocalControl::Posted(LocalPost {
+        sender: LocalSender::Human,
+        text: "see".into(),
+        pictures,
+    });
+    let line = local(AgentId::new(0), LocalRow::Control(post));
+    let mut file = dir.append(RECORD).unwrap();
+    file.write_all(&encoded(2, &line)).unwrap();
+    for _ in 0..2 {
+        let recovered = planned(&dir).commit().unwrap();
+        let shown = recovered.contexts[&AgentId::new(0)].rendered();
+        let pictured = shown.iter().filter(|m| !m.content.binaries().is_empty());
+        assert_eq!(pictured.map(json).collect::<Vec<_>>(), sent);
+        assert!(format!("{shown:?}").contains("see [2 pictures]"));
+    }
+}
+
 const AT: u64 = 100;
 const ROOT: AgentId = AgentId::new(0);
 const CHILD: AgentId = AgentId::new(1);
@@ -456,6 +482,7 @@ impl Seeded {
             let row = LocalControl::Posted(LocalPost {
                 sender,
                 text: "input".into(),
+                pictures: Vec::new(),
             });
             PostId::of(&push(local(agent, LocalRow::Control(row)))[0])
         };
@@ -715,6 +742,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         LocalRow::Control(LocalControl::Posted(LocalPost {
             sender: LocalSender::Surface,
             text: "input".into(),
+            pictures: Vec::new(),
         }))
     };
     let forbidden_rows = [
@@ -763,7 +791,11 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     let clear = |agent| {
         let sender = LocalSender::Command(Verb::Other(AgentCommand::Clear));
         let text = "/clear".into();
-        let row = LocalControl::Posted(LocalPost { sender, text });
+        let row = LocalControl::Posted(LocalPost {
+            sender,
+            text,
+            pictures: Vec::new(),
+        });
         local(agent, LocalRow::Control(row))
     };
     let command = PostId::of(&append(&mut run, clear(CHILD)).commits[0]);
@@ -947,6 +979,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
         let post = Post {
             sender: sender.clone(),
             text: "input".into(),
+            pictures: Vec::new(),
         };
         state.mail.enqueue(1, post).unwrap();
         let (interrupted, imported, discarded) = opening_mail(&state, None);
@@ -970,6 +1003,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
     let request = Post {
         sender: Sender::Agent { from: id },
         text: "task".into(),
+        pictures: Vec::new(),
     };
     reopened.mail.enqueue(2, request).unwrap();
     let request = reopened.mail.pending().next().unwrap().0;
@@ -1000,6 +1034,7 @@ fn what_an_asking_and_its_answer_leave_shared() {
             survivors: Survivors::Spare,
         }))),
         text: "take back".into(),
+        pictures: Vec::new(),
     });
     let take = |post| LocalControl::Taken {
         posts: NonEmpty::one(post),
@@ -1141,6 +1176,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
     let post = LocalControl::Posted(LocalPost {
         sender: LocalSender::Surface,
         text: "input".into(),
+        pictures: Vec::new(),
     });
     let posts = NonEmpty::one(crate::record::PostId(2));
     let batch = ChatMessage::assistant(vec![genai::chat::ToolCall {
@@ -1324,7 +1360,11 @@ fn a_ledger_alone_folds_what_the_run_folded() {
     append(|_| {
         let sender = LocalSender::Command(Verb::Other(AgentCommand::Clear));
         let text = "/clear".into();
-        let row = LocalControl::Posted(LocalPost { sender, text });
+        let row = LocalControl::Posted(LocalPost {
+            sender,
+            text,
+            pictures: Vec::new(),
+        });
         local(ROOT, LocalRow::Control(row))
     });
     append(|run| {

@@ -555,7 +555,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
         let _task = take_job(&mut sibling.mailbox).expect("its task");
         enquiries.ask(message_req("sibling", "hi")).unwrap();
         assert!(
-            matches!(next_input(&mut sibling.mailbox, &fleet), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nhi\n[/EXARCH]"))
+            matches!(next_input(&mut sibling.mailbox, &fleet), (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nhi\n[/EXARCH]"))
         );
     });
 }

@@ -9,6 +9,10 @@ pub(crate) enum PictureFailure {
     Kind,
     #[error("the file does not decode: {0}")]
     Broken(String),
+    #[error(
+        "the picture has more than 40 million pixels: copy a screenshot of the part that matters"
+    )]
+    Vast,
     #[error("the file has more than {0} bytes")]
     Heavy(Count),
     #[error("the picture has a side of more than {0} pixels")]
@@ -21,12 +25,20 @@ pub(crate) enum PictureFailure {
     Blind(String),
 }
 
+impl From<image::ImageError> for PictureFailure {
+    fn from(why: image::ImageError) -> Self {
+        Self::Broken(why.to_string())
+    }
+}
+
 impl PictureFailure {
     pub(super) fn advice(&self) -> Vec<String> {
         let advice = match self {
             Self::Kind => "convert it to PNG, or draw it as one",
             Self::Broken(_) => "write the whole file before you call exarch-look",
-            Self::Heavy(_) | Self::Wide(_) => "draw it smaller, or cut out the part that matters",
+            Self::Vast | Self::Heavy(_) | Self::Wide(_) => {
+                "draw it smaller, or cut out the part that matters"
+            }
             Self::Small { .. } => "draw it larger",
             Self::Many(_) => {
                 "call exarch-look on the others in your next turn, once you have seen these"

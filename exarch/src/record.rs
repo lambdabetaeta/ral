@@ -56,8 +56,8 @@ pub(crate) use log::{AgentActivity, AppendError, Appended, Draft, Ledger, Log, R
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line, sample_lines};
-pub use mail::Mail;
-pub(crate) use mail::{grouped, joined, listed, message_text, wakeup_text};
+pub use mail::{Mail, UserMessage};
+pub(crate) use mail::{grouped, joined, listed, message_text, or_a_picture, said, wakeup_text};
 pub use message::prose;
 pub use model::Model;
 pub use non_empty::NonEmpty;
@@ -353,6 +353,7 @@ impl PostId {
 pub struct Post {
     pub sender: Sender,
     pub text: String,
+    pub pictures: Vec<Picture>,
 }
 
 impl Post {
@@ -550,7 +551,12 @@ pub enum Transcript {
     },
     ToolResult(ToolResult),
     /// A picture the active call viewed.
-    Looked(Picture),
+    Looked {
+        path: String,
+        picture: Picture,
+    },
+    /// A picture that came with the message before it.
+    Attached(Picture),
     /// Gists over stretches of turns, taken whole: see
     /// [`context::RecordedGist`].
     Gisted {
@@ -791,6 +797,8 @@ pub enum LocalSender {
 pub struct LocalPost {
     pub sender: LocalSender,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
 }
 
 /// One sharing of a folder, from its beginning on.
@@ -943,7 +951,11 @@ pub enum LocalTranscript {
         id: String,
     },
     ToolResult(ToolResult),
-    Looked(Picture),
+    Looked {
+        path: String,
+        picture: Picture,
+    },
+    Attached(Picture),
     Gisted {
         gists: NonEmpty<RecordedGist>,
     },
@@ -1003,6 +1015,7 @@ impl From<LocalPost> for Post {
         Self {
             sender: post.sender.into(),
             text: post.text,
+            pictures: post.pictures,
         }
     }
 }
@@ -1058,7 +1071,8 @@ impl From<LocalTranscript> for Transcript {
             },
             LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
             LocalTranscript::ToolResult(result) => Self::ToolResult(result),
-            LocalTranscript::Looked(picture) => Self::Looked(picture),
+            LocalTranscript::Looked { path, picture } => Self::Looked { path, picture },
+            LocalTranscript::Attached(picture) => Self::Attached(picture),
             LocalTranscript::Gisted { gists } => Self::Gisted { gists },
             LocalTranscript::Folded => Self::Folded,
             LocalTranscript::Rewound { anchor } => Self::Rewound { anchor },

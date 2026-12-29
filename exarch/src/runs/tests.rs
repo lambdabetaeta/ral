@@ -197,6 +197,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                         LocalControl::Posted(LocalPost {
                             sender: LocalSender::Human,
                             text: "an older interrupted run".into(),
+                            pictures: Vec::new(),
                         })
                         .into(),
                     ),
@@ -403,6 +404,7 @@ fn said(run: &OwnDir, text: &str) {
         LocalControl::Posted(LocalPost {
             sender: LocalSender::Human,
             text: text.into(),
+            pictures: Vec::new(),
         }),
     );
 }

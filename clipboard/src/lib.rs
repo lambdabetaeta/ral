@@ -42,6 +42,11 @@ impl Clipboard {
         Self { remote, sink: None }
     }
 
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
     /// Copy `text`; `terminal` is whether the host terminal may be asked, the
     /// only way across ssh or where the native clipboard will not open.
     ///

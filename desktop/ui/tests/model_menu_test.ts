@@ -15,7 +15,7 @@ Deno.test("flattenModelOptions builds switcher choices from listed accounts only
       {
         account: "acct-a",
         label: "Anthropic",
-        models: { state: "listed", choices: [{ name: "claude-sonnet", reasoning: true }] },
+        models: { state: "listed", choices: [{ name: "claude-sonnet", reasoning: true, sees: true }] },
       },
       {
         account: "acct-b",
@@ -25,7 +25,7 @@ Deno.test("flattenModelOptions builds switcher choices from listed accounts only
       {
         account: "acct-c",
         label: "Local",
-        models: { state: "listed", choices: [{ name: "llama", reasoning: false }] },
+        models: { state: "listed", choices: [{ name: "llama", reasoning: false, sees: true }] },
       },
     ],
     efforts: ["low", "medium", "high"],
@@ -45,7 +45,7 @@ Deno.test("a draft takes the remembered model once it is listed, and not before"
     efforts: ["low", "high"],
     default_effort: "low",
   });
-  const listed = menu({ state: "listed", choices: [{ name: "kept", reasoning: true }] });
+  const listed = menu({ state: "listed", choices: [{ name: "kept", reasoning: true, sees: true }] });
   const remembered = { account: "acct-a", model: "kept", effort: null };
   const standing = { account: "acct-b", model: "other", effort: "high" };
   equal(rememberedOr(listed, remembered, standing), { ...remembered, effort: "high" });
