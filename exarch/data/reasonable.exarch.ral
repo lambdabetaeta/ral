@@ -35,10 +35,11 @@ return [
     #   * `cwd SUB` — SUB under the working directory at session start.
     #   * `scratch SUB` — SUB under the session's own scratch directory, the one
     #     `$EXARCH_SCRATCH` names; the host makes it before any profile freezes.
-    #   * `gitdir SUB` — SUB under the git directory of the repository the cwd is in.
-    #     Where `.git` is a *file* or a link naming that directory, the directory
-    #     must name this working tree back (a linked worktree's `gitdir` file, or
-    #     `core.worktree` in a `--separate-git-dir` config) — the entry itself
+    #   * `gitdir SUB` — SUB under the git directory of the repository the cwd is in:
+    #     in a linked worktree usually the main checkout's `.git`, which holds the worktree's.
+    #     Where `.git` is a *file* or a link naming a directory, the directory
+    #     must name this working tree back, by a path without links (a linked
+    #     worktree's `gitdir` file, or `core.worktree` in `config`) — the entry itself
     #     sits in the tree this grant makes writable, so on its own it would
     #     choose the grant.  One nothing claims refuses the session.
     #     A run working in its scratch finds only a git directory within it.
@@ -65,7 +66,7 @@ return [
     #     those configs.
     read: [
       `cwd .,                # the project tree the agent is working in
-      `gitdir .,             # the git directory; of a linked worktree, not the shared part
+      `gitdir .,             # the repository's git directory, also from a linked worktree
       `scratch .,            # the session's own scratch (`$EXARCH_SCRATCH`)
       `xdg-config .,         # ${XDG_CONFIG_HOME:-~/.config}
       `xdg-data .,           # ${XDG_DATA_HOME:-~/.local/share}
@@ -140,13 +141,14 @@ return [
       `dir `homebrew,   # the Homebrew prefixes present (same table)
       `dir `absolute /usr/local/bin,
       `dir `absolute /usr/local/sbin,
-      # These three are writable as well as admitted — a general agent
+      # These are writable as well as admitted — a general agent
       # builds and runs what it built.  The files and the network are what
       # confine this profile; use `edit-only` or `read-only`, where no
       # admitted directory is writable, when the boundary has to hold
       # against the agent rather than steer it (wiki:
       # design/sandbox-limits).
       `dir `cwd .,                    # scripts the agent drops into the project tree
+      `dir `gitdir .,                 # its hooks
       `dir `scratch .,                # the session's own scratch (`$EXARCH_SCRATCH`)
 
       # Every other selector of the table in core/src/authority/grant/toolchains.rs,

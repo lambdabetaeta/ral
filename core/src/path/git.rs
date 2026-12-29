@@ -1,21 +1,15 @@
 //! Git directory discovery for `gitdir` grant paths and working-tree walks.
 //!
 //! A `.git` that is a file or a link is accepted only if the git directory
-//! claims the working tree by resolved position ([`claims`]). Files are read
-//! through the caller's `read`.
+//! claims the working tree, by its place on the disk ([`repository`]). Files are
+//! read through the caller's `read`.
 
 use crate::path::lex::{anchor_on, fold_dots, parent_or_cwd};
 use crate::path::site::Silent;
-use crate::path::{CwdPath, Kind, LeafMode, LexicalPath, RealPath, file_name, walk};
+use crate::path::{CwdPath, Kind, LeafMode, LexicalPath, RealPath, Trace, file_name, walk};
 use crate::site::site;
 use std::io;
 use std::path::{Path, PathBuf};
-
-/// The first `.git` at or above `cwd` — a directory in a plain clone,
-/// a file in a worktree or submodule.
-fn find_git_entry(cwd: &Path) -> Option<PathBuf> {
-    work_tree_root(cwd).map(|root| root.join(".git"))
-}
 
 /// The first ancestor of `cwd`, itself included, holding a `.git` entry —
 /// file or directory, so a worktree or submodule is a root of its own.
@@ -42,8 +36,10 @@ pub fn work_tree_chain(cwd: &Path) -> Vec<&Path> {
 pub(crate) enum Pointer {
     Unreadable(std::io::Error),
     NoGitdirLine,
-    /// The target names no claim on this working tree.
+    /// The target names no repository's claim on this working tree.
     Unclaimed(PathBuf),
+    /// The target claims this working tree by a path through a link, the first given.
+    ByLink(PathBuf, RealPath),
 }
 
 /// A `.git` entry at `dot_git` that names no usable git directory.
@@ -52,49 +48,42 @@ pub(crate) struct BadPointer {
     pub why: Pointer,
 }
 
-/// The git directory `cwd` belongs to, each file read through `read`.
+/// The git directory of the repository `cwd` is in, each file read through `read`.
 ///
-/// A `.git` directory as it stands, or the target of a `.git` link or pointer
-/// file that claims this working tree.  `None` when no `.git` lies at or above `cwd`,
+/// A `.git` directory as it stands, or the [`repository`] that a `.git` link or
+/// pointer file leads to.  `None` when no `.git` lies at or above `cwd`,
 /// which leaves the sigil's fallback to its caller.
 ///
 /// # Errors
 /// A `.git` file that names no git directory (unreadable, or no `gitdir:`
-/// line), or a file or link whose target does not claim the working tree.
+/// line), or a file or link that leads to no [`repository`].
 pub(crate) fn discover_git_dir(
     cwd: &Path,
     mut read: impl FnMut(&LexicalPath) -> io::Result<String>,
 ) -> Result<Option<PathBuf>, BadPointer> {
-    let Some(dot_git) = find_git_entry(cwd) else {
+    let Some(tree) = work_tree_root(cwd) else {
         return Ok(None);
     };
+    let dot_git = tree.join(".git");
     // A link or a file is the tree's content, so what it names must claim the tree.
-    if matches!(reached(&dot_git, LeafMode::NoFollow), Some((Kind::Dir, _))) {
+    if is_dir(&dot_git) {
         return Ok(Some(dot_git));
     }
-    let target = match reached(&dot_git, LeafMode::Follow) {
+    let found = match reached(&dot_git, LeafMode::Follow) {
         // What is claimed, and granted, is where the link leads.
-        Some((Kind::Dir, linked)) => linked.as_path().to_path_buf(),
+        Some(linked) if linked.kind() == Some(Kind::Dir) => {
+            Ok(linked.real().as_path().to_path_buf())
+        }
         // Folded as a grant's spelling is, so that what is granted is what is claimed.
-        _ => match read_pointer(&dot_git, &mut read) {
-            Ok(named) => fold_dots(&named),
-            Err(why) => return Err(BadPointer { dot_git, why }),
-        },
-    };
-    let why = match claims(&target, &dot_git, &mut read) {
-        Ok(true) => return Ok(Some(target)),
-        Ok(false) => Pointer::Unclaimed(target),
-        Err(refused) => Pointer::Unreadable(refused),
-    };
-    Err(BadPointer { dot_git, why })
+        _ => read_pointer(&dot_git, &mut read).map(|named| fold_dots(&named)),
+    }
+    .and_then(|target| repository(target, tree, &mut read));
+    found.map(Some).map_err(|why| BadPointer { dot_git, why })
 }
 
 /// The shared repository directory holding `info/exclude`: the target of a
 /// linked worktree's `commondir`, or `git_dir` itself.
-pub(crate) fn common_dir(
-    git_dir: &Path,
-    mut read: impl FnMut(&LexicalPath) -> io::Result<String>,
-) -> PathBuf {
+fn common_dir(git_dir: &Path, mut read: impl FnMut(&LexicalPath) -> io::Result<String>) -> PathBuf {
     let named = read_at(&mut read, &git_dir.join("commondir")).ok();
     named
         .as_deref()
@@ -140,8 +129,8 @@ fn not_absolute(path: &Path) -> io::Error {
     )
 }
 
-/// A worktree's `.git` is a file whose body is `gitdir: <path>`, relative to
-/// the file's own directory when it is not absolute.
+/// A worktree's `.git` is a file whose body is `gitdir: <path>`, relative to where
+/// the file's own directory is when it is not absolute.
 fn read_pointer(
     dot_git: &Path,
     read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,
@@ -152,61 +141,96 @@ fn read_pointer(
         .ok_or_else(|| Pointer::Unreadable(not_absolute(dot_git)))
 }
 
-/// Whether `gitdir` names `dot_git`'s working tree as its own, by whichever of
-/// the two records git keeps is there: a linked worktree's `gitdir` file, holding
-/// the path of the `.git` file in that tree, or `core.worktree` in
-/// `config`, which `git init --separate-git-dir` and an absorbed submodule write
-/// instead.  A back-pointer that exists is the answer, whether it names this tree
-/// or another one.
+/// The git directory of the repository to which `gitdir` says that the working tree
+/// `tree` belongs, by whichever of the two records git keeps is there: for a linked
+/// worktree the [`shared_dir`], by a `gitdir` file holding the path of the `.git` file
+/// in that tree; else `gitdir` itself, by `core.worktree` in `config`, as an absorbed
+/// submodule has it.  A back-pointer that exists is the answer, whether it names this
+/// tree or another one.
+///
+/// `git worktree` records a tree by a path that no link is on. One there may have been put by a
+/// program that may write no more than a folder on the way.
 ///
 /// # Errors
-/// A record that is there and cannot be read, or may not be.
-fn claims(
-    gitdir: &Path,
-    dot_git: &Path,
+/// A record that is there and cannot be read, or may not be; no claim, or one by a link.
+fn repository(
+    gitdir: PathBuf,
+    tree: &Path,
     read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,
-) -> io::Result<bool> {
-    let tree = parent_or_cwd(dot_git);
+) -> Result<PathBuf, Pointer> {
+    let named = |path: &str| against(&gitdir, path).map(|path| fold_dots(&path));
     let mut found = |name| match read_at(read, &gitdir.join(name)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        text => text.map(Some),
+        text => text.map(Some).map_err(Pointer::Unreadable),
     };
-    // Trees are compared, not `.git` entries, which may be links to one another.
-    if let Some(back) = found("gitdir")? {
-        return Ok(against(gitdir, record(&back)).is_some_and(|named| {
-            file_name(&named) == file_name(dot_git) && same_path(parent_or_cwd(&named), tree)
-        }));
+    let (claimed, repository) = if let Some(back) = found("gitdir")? {
+        // Trees are compared, not `.git` entries, which may be links to one another.
+        let back = named(record(&back)).filter(|back| file_name(back) == Some(".git".as_ref()));
+        let claimed = back.map(|back| parent_or_cwd(&back).to_path_buf());
+        (claimed, shared_dir(&gitdir))
+    } else {
+        let config = found("config")?;
+        let claimed = config.and_then(|config| named(&core_worktree(&config)?));
+        (claimed, Some(gitdir.clone()))
+    };
+    let (Some(claimed), Some(repository)) = (claimed, repository) else {
+        return Err(Pointer::Unclaimed(gitdir));
+    };
+    match route(&claimed, tree).as_ref().map(Trace::passed) {
+        None => Err(Pointer::Unclaimed(gitdir)),
+        Some([]) => Ok(repository),
+        Some([link, ..]) => Err(Pointer::ByLink(gitdir, link.clone())),
     }
-    Ok(found("config")?
-        .and_then(|config| against(gitdir, &core_worktree(&config)?))
-        .is_some_and(|named| same_path(&named, tree)))
 }
 
-/// `path`, written relative to the directory `dir` (a git pointer or
-/// back-pointer), as the host reads a name there ([`anchor_on`]); `None`
-/// where `path` is relative and `dir` is no directory a name joins under.
+/// The git directory `X` whose `X/worktrees/NAME` the directory `linked` is, with no
+/// link beneath `X`. `linked/commondir` names it too, but is written by whoever may
+/// write `linked`. A folder that merely keeps working trees in `worktrees` is none.
+fn shared_dir(linked: &Path) -> Option<PathBuf> {
+    let worktrees = parent_or_cwd(linked);
+    let shared = parent_or_cwd(worktrees);
+    let holds = |name| reached(&shared.join(name), LeafMode::Follow).is_some();
+    (file_name(worktrees) == Some("worktrees".as_ref())
+        && is_dir(worktrees)
+        && is_dir(linked)
+        && ["HEAD", "objects", "refs"].into_iter().all(holds)
+        && !holds(".git"))
+    .then(|| shared.to_path_buf())
+}
+
+/// `path`, written relative to where the directory `dir` is (a git pointer or
+/// back-pointer), whatever links lead to it, as the host reads a name there
+/// ([`anchor_on`]); `None` where `path` is relative and `dir` is no directory a name
+/// joins under.
 fn against(dir: &Path, path: &str) -> Option<PathBuf> {
+    let held = reached(dir, LeafMode::Follow);
+    let held = (held.as_ref()).map_or(dir, |at| at.real().as_path());
     anchor_on(
-        CwdPath::new(dir.to_path_buf()).ok().as_ref(),
+        CwdPath::new(held.to_path_buf()).ok().as_ref(),
         site!(Silent::GitPointer, Path::new(path)),
     )
 }
 
-/// Walks both spellings and compares their positions, equating firmlink twins.
+/// The walk of `named` where it leads to the place of `tree`, equating firmlink twins.
 /// Object IDs can be reused even while a descriptor is held (e.g. after a
-/// macOS unmount). Both walks must reach an existing entry.
-fn same_path(a: &Path, b: &Path) -> bool {
-    let position = |p| reached(p, LeafMode::Follow).map(|(_, real)| real);
-    let (Some(a), Some(b)) = (position(a), position(b)) else {
-        return false;
-    };
-    a.contains(&b) && b.contains(&a)
+/// macOS unmount), so places are compared.
+fn route(named: &Path, tree: &Path) -> Option<Trace> {
+    let named = reached(named, LeafMode::Follow)?;
+    let tree = reached(tree, LeafMode::Follow)?;
+    let (at, tree) = (named.real(), tree.real());
+    (at.contains(tree) && tree.contains(at)).then_some(named)
 }
 
-/// What a walk of `path` finds, and where, for an entry that exists.
-fn reached(path: &Path, leaf: LeafMode) -> Option<(Kind, RealPath)> {
+/// The walk of `path`, to an entry that exists.
+fn reached(path: &Path, leaf: LeafMode) -> Option<Trace> {
     let located = walk(&LexicalPath::absolute(path)?, leaf).ok()?;
-    Some((located.trace().kind()?, located.real().clone()))
+    located.trace().kind()?;
+    Some(located.trace().clone())
+}
+
+/// Whether a directory is at `path`, and no link to one.
+fn is_dir(path: &Path) -> bool {
+    reached(path, LeafMode::NoFollow).is_some_and(|at| at.kind() == Some(Kind::Dir))
 }
 
 /// Reads `worktree` in `[core]`, ignoring comments. A missing or unreadable
@@ -322,7 +346,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let at = |p: &str| tmp.path().join(p);
         let other = "main/.git/worktrees/other";
-        for dir in ["repo/.git", "plain", "own/store", other, "other"] {
+        let repository = ["main/.git/HEAD", "main/.git/objects", "main/.git/refs"];
+        let dirs = ["repo/.git", "plain", "own/store", other, "other"];
+        for dir in dirs.into_iter().chain(repository) {
             std::fs::create_dir_all(at(dir)).unwrap();
         }
         let pointer = format!("gitdir: {}\n", at(other).display());
@@ -345,7 +371,7 @@ mod tests {
         let Ok(Some(dir)) = discover_git_dir(&at("own/tree"), read) else {
             panic!("a link whose target claims the tree stands");
         };
-        assert!(same_path(&dir, &at("own/store")));
+        assert!(route(&dir, &at("own/store")).is_some());
 
         // By `..` out of a link, the pointer names one directory and a grant's spelling another.
         std::fs::create_dir_all(at("own/deep/er")).unwrap();

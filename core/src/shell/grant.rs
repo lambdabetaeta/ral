@@ -42,6 +42,8 @@ mod tests {
     use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
     #[cfg(unix)]
     use crate::authority::grant::value::{Grant, Side, listed};
+    #[cfg(unix)]
+    use crate::path::Excluded;
     use crate::path::{CwdPath, fold_dots};
     #[cfg(unix)]
     use crate::shell::{grant::SpawnGrant, runtime::Shell};
@@ -67,8 +69,9 @@ mod tests {
         assert!(err.describe().contains("no scratch directory"), "{err:?}");
     }
 
-    /// What a `.git` names is read as far as the grants in force let ral read,
-    /// and where a denied one leads is not told.
+    /// What a `.git` names is read as far as the grants in force let ral read. Where they
+    /// do not, an allowance names nothing, and an exclusion is refused, not telling where
+    /// it leads.
     #[cfg(unix)]
     #[test]
     fn a_nested_gitdir_reads_only_what_the_grants_around_it_do() {
@@ -76,8 +79,7 @@ mod tests {
         let tree = Tree::lay(tmp.path(), ["/work/", "/linked/", "/store/", "/bare/"]);
         let [work, linked, store] = ["/work", "/linked", "/store"].map(|p| tree.path(p));
         std::fs::write(work.join(".git"), "gitdir: ../store\n").unwrap();
-        let back = work.join(".git");
-        std::fs::write(store.join("gitdir"), back.to_str().unwrap()).unwrap();
+        std::fs::write(store.join("config"), "[core]\nworktree = ../work\n").unwrap();
         std::os::unix::fs::symlink("../bare", linked.join(".git")).unwrap();
         for (cwd, read, deny, refusal) in [
             (&work, tree.root(), None, None),
@@ -98,24 +100,30 @@ mod tests {
             };
             let mut shell = crate::test_helper::core_shell();
             shell.seed_cwd(CwdPath::new(cwd.clone()).unwrap());
-            let found = shell.with_layer(layer(around), |shell| {
-                shell
-                    .grant_resolver()
-                    .resolve_path(&PathBase::Gitdir.path("."))
+            let git = PathBase::Gitdir.path(".");
+            let denying = Grant {
+                deny: Side {
+                    read: listed([git.clone()]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            };
+            let (allowed, denied, moored) = shell.with_layer(layer(around), |shell| {
+                let at = shell.grant_resolver();
+                let denied = at.walked::<Excluded>(&git);
+                (at.resolve_path(&git), denied, denying.moored(&at))
             });
-            match (found, refusal) {
-                (Ok(place), None) => {
-                    let place = place.unwrap();
-                    assert_eq!(real(place.as_str()), real(&store));
-                }
-                (Err(why), Some(told)) => {
-                    let why = why.describe();
-                    assert!(why.contains(told), "{told}: {why}");
-                    let leads = why.contains("bare") || why.contains("store");
-                    assert_eq!(leads, told == "bare", "{why}");
-                }
-                (found, _) => panic!("{refusal:?}: {found:?}"),
-            }
+            assert_eq!(moored.is_err(), refusal.is_some());
+            let Some(told) = refusal else {
+                let place = allowed.unwrap().unwrap();
+                assert_eq!(real(place.as_str()), real(&store));
+                continue;
+            };
+            assert_eq!(allowed.ok(), (told != "bare").then_some(None));
+            let why = denied.err().unwrap().describe();
+            assert!(why.contains(told), "{told}: {why}");
+            let leads = why.contains("bare") || why.contains("store");
+            assert_eq!(leads, told == "bare", "{why}");
         }
     }
 

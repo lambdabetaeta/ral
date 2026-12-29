@@ -23,6 +23,7 @@ return [
     # can resolve without rebuilding.
     read: [
       `cwd .,                # the project tree the agent is reviewing
+      `gitdir .,             # the repository's git directory, also from a linked worktree
       `scratch .,            # the session's own scratch (`$EXARCH_SCRATCH`)
       `xdg-config .,         # ${XDG_CONFIG_HOME:-~/.config}
       `xdg-data .,           # ${XDG_DATA_HOME:-~/.local/share}
@@ -73,6 +74,7 @@ return [
       `dir `absolute /usr/local/bin,
       `dir `absolute /usr/local/sbin,
       `dir `cwd .,   # read-only; scratch is excluded below even when the cwd holds it
+      `dir `gitdir .,  # its hooks
 
       # Coreutils
       `name base64,
@@ -132,7 +134,7 @@ return [
 
       # Version control.  `git` is admitted; review work needs
       # `git log`, `git diff`, `git show`.  Writes go to scratch only,
-      # so `git commit` (which writes objects into `cwd .`'s `.git`) fails by
+      # so `git commit` (which writes objects into `gitdir .`) fails by
       # file guard — the agent can read history but not rewrite it.  See
       # `reasonable` for the credential-helper analysis.
       `name git,

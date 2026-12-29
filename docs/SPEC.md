@@ -2052,7 +2052,7 @@ Authority is a ceiling, extended once and then only restricted. A host that comp
 
 An extension joins side by side: each list of the result is the union of the base's and the extension's. It differs from a grant in one way: a subject that its `allow` does not name gains nothing, so it never removes an allowance of a place. What it denies is removed, from a subject that the base leaves to `` `any `` too. So ``[allow: [read: [`cwd .]], deny: [net: [`any]]]`` extended by ``[allow: [write: [`cwd build]], deny: [read: [`cwd .env]]]`` reads the project and writes `build`, but neither reads nor writes `.env`, and still runs every program that it may read, offline. A program allowed by name, however, is looked for under the extended grant, and is passed over where the extension lets programs write it (§12.3).
 
-Underneath, nesting is a meet and extension a union, each taken subject by subject, and both are commutative, associative and idempotent. Extending is not symmetric between two written grants only because the base reads its silence as `` `any `` and the extension as nothing. The order of nesting counts in two rules: what a nested grant reads includes what the grants around it let run (§12.3), and whether a Unix socket is reached is settled from the outside in (§12.4).
+Underneath, nesting is a meet and extension a union, each taken subject by subject, and both are commutative, associative and idempotent. Extending is not symmetric between two written grants only because the base reads its silence as `` `any `` and the extension as nothing. The order of nesting counts in three rules: what a nested grant reads includes what the grants around it let run (§12.3); whether a Unix socket is reached is settled from the outside in (§12.4); and a `` `gitdir `` that is found through a file is looked up only as far as the grants around it let ral read, so it may come to less than the meet, never to more (§12.2).
 
 A `deny` refuses only what it names. A copy of a program, a program newly written to a folder that is both writable and runnable, or a script fed to an admitted interpreter is a different request, which that denial does not see. Neither a carrier (the interpreter that a script's `#!` names), the dynamic linker nor ral's own binary is excepted from a denial.
 
@@ -2092,7 +2092,7 @@ A *place* names one path. It is resolved when the grant is frozen, against the a
 | `` `home S `` | `S` against the effective home |
 | `` `tempdir S `` | `S` against the environment's temporary directory (§10.3), or the platform's |
 | `` `scratch S `` | `S` against the session's scratch directory, made by its host; an error where the host made none |
-| `` `gitdir S `` | `S` against the current repository's real Git directory, or the working directory outside one |
+| `` `gitdir S `` | `S` against the current repository's real Git directory, which its linked worktrees share, or the working directory outside one |
 | `` `xdg-config S ``, `` `xdg-data S ``, `` `xdg-cache S ``, `` `xdg-state S ``, `` `xdg-bin S `` | `S` against that XDG base |
 
 ```ral
@@ -2127,10 +2127,10 @@ ral refuses:
 - an anchored place that freezes relative (a relative `HOME` or `TMPDIR`), an ordinary relative path and a bare string: write `` `cwd relative/path ``;
 - an unset home that `` `home `` or an `xdg-*` tag needs;
 - an XDG place that does not resolve beneath the effective home, and an XDG override that would escape the home;
-- a `.git` pointer file that no Git directory claims;
+- a `.git` pointer file or link that no Git directory claims, that a linked worktree's claims without lying in a repository's, or that claims the tree by a path through a link;
 - a grant whose real path is not valid Unicode.
 
-Where `.git` is a file naming the Git directory, `` `gitdir `` follows it only if that directory names the working tree back, since the file lies inside the tree the grant confines. Inside another grant ral reads `.git` and what it names only as that grant allows, and where it may not, `` `gitdir `` is refused. From within the session's scratch directory, only a Git directory that itself lies there counts.
+Where `.git` is a file or link naming the Git directory, `` `gitdir `` follows it only if that directory names the working tree back, since that entry lies inside the tree the grant confines. It must do so by a path that no link is on, as `git worktree` writes it: a link there could have been put by a program that may write a folder on the way. A relative path in the file or in such a record starts from where the directory holding it really lies. In a linked worktree the directory named is `X/worktrees/NAME`, and `` `gitdir `` is `X`, the repository's own Git directory, which holds the objects, refs, configuration and hooks: usually the main checkout's `.git`. `X` is found by where that directory lies, with no link beneath `X`, not by its `commondir` file, and must be a Git directory itself, holding `HEAD`, `objects` and `refs` and no `.git`. Inside another grant ral reads `.git` and what it names only as that grant allows, and where it may not, a `` `gitdir `` in `allow` allows nothing and one in `deny` is refused. From within the session's scratch directory, only a Git directory that itself lies there counts.
 
 **What an allowance keeps.** A read, write or run allowance by path names the real path it was frozen to and is never re-resolved. A symlink put in its place afterwards redirects nothing, and grants nothing there. Later changes on disk fare as follows:
 

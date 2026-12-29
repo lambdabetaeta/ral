@@ -162,6 +162,11 @@ pub enum RuntimeSigilFailure {
 pub enum GitPointerFailure {
     NoGitdirLine,
     Unclaimed(String),
+    ByLink {
+        target: String,
+        /// The first link on the path that `target` has for the tree.
+        link: String,
+    },
     Unreadable(Box<IoCause>),
 }
 
@@ -592,7 +597,10 @@ fn directory(target: &Target) -> String {
 fn git_pointer(path: &str, cause: &GitPointerFailure) -> String {
     match cause {
         GitPointerFailure::Unclaimed(target) => format!(
-            "the .git file or link at '{path}' points at '{target}', but that directory does not name this working tree back, so `` `gitdir `` will not grant it; what is written inside the tree would otherwise choose the grant."
+            "the .git file or link at '{path}' points at '{target}', but that directory does not name this working tree back from within a repository, so `` `gitdir `` will not grant it; what is written inside the tree would otherwise choose the grant."
+        ),
+        GitPointerFailure::ByLink { target, link } => format!(
+            "the .git file or link at '{path}' points at '{target}', which names this working tree by a path through the link '{link}'. Whoever may change that link would choose the grant, so `` `gitdir `` will not grant the directory."
         ),
         GitPointerFailure::NoGitdirLine => format!(
             "the .git entry at '{path}' is a file with no `gitdir:` line, so there is no git directory for `` `gitdir `` to name."
@@ -1031,8 +1039,9 @@ impl GrantFailure {
             ],
             Self::GitPointer { cause, .. } => vec![match cause {
                 GitPointerFailure::Unclaimed(_) => format!(
-                    "A linked worktree's git directory holds a `gitdir` file naming this tree's .git file, and a repository split off with `--separate-git-dir` holds `core.worktree` in its config; neither names this tree.  Was the worktree moved?  `git worktree repair` rewrites both ends.  If .git is a link to this tree's own repository, run `git config core.worktree <this tree>`.  Otherwise name the git directory explicitly in the policy instead of {}.", code("`gitdir")
+                    "A linked worktree's git directory is `worktrees/NAME` in its repository's and holds a `gitdir` file naming this tree's .git file; any other that lies apart from its tree holds `core.worktree` in its config.  Neither is so here.  Was the worktree moved?  `git worktree repair` rewrites both ends.  If this is the tree's own repository, as `git init --separate-git-dir` makes one, run `git config core.worktree <this tree>`.  Otherwise name the git directory explicitly in the policy instead of {}.", code("`gitdir")
                 ),
+                GitPointerFailure::ByLink { .. } => "Did you move the working tree, or a folder that holds it, and leave a link in its place?  Then have git write down the new place: run `git worktree repair` in a linked worktree, or `git config core.worktree <this tree, without links>` in any other.  If you did not make the link, trust neither it nor the .git file: a program may have put them there to reach that repository.".into(),
                 GitPointerFailure::NoGitdirLine => format!(
                     "A worktree's or submodule's `.git` file holds one line, `gitdir: <path>`.  Is this file something else?  If the tree is not a repository, drop {} from the policy or replace it with an explicit path.", code("`gitdir")
                 ),

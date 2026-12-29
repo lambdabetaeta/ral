@@ -360,7 +360,7 @@ pub fn for_workspace(
     // Said twice: judged as one with the profile, then added back, as the strip takes it too.
     let widening = widening.resolve_extension("workspace", &resolver)?;
     let added = |mut layer: Layer| {
-        // `gitdir` may lead into a read-only folder, from a linked worktree.
+        // `gitdir`, or a config file's place, may lie in a read-only folder or hold one.
         for (folder, _) in folders
             .iter()
             .filter(|(_, read_only)| !writable(*read_only))
@@ -848,28 +848,104 @@ mod tests {
         }
     }
 
+    /// The git directory of a linked worktree `tree` of a new repository at `git`.
+    fn worktree_of(git: &Path, tree: &Path) -> PathBuf {
+        let own = git.join("worktrees/tree");
+        for dir in [&own, &git.join("objects"), &git.join("refs"), &tree.into()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), "").unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        let back = ral_core::test_helper::real(tree).as_path().join(".git");
+        std::fs::write(own.join("gitdir"), format!("{}\n", back.display())).unwrap();
+        own
+    }
+
     #[test]
-    fn a_worktree_opens_no_way_to_write_in_a_repository_shared_read_only() {
+    fn nothing_opens_a_way_to_write_in_a_folder_shared_read_only() {
         use crate::app::{EXARCH, Scratch};
         use ral_core::authority::policy::FsOp;
 
         let scratch = Scratch::for_test(EXARCH, "worktree").unwrap();
         let [repo, tree] = ["repo", "tree"].map(|name| scratch.test_sibling(name).unwrap());
-        let git = repo.path().join(".git/worktrees/tree");
-        std::fs::create_dir_all(&git).unwrap();
-        let dot_git = tree.path().join(".git");
-        std::fs::write(&dot_git, format!("gitdir: {}\n", git.display())).unwrap();
-        std::fs::write(git.join("gitdir"), format!("{}\n", dot_git.display())).unwrap();
+        worktree_of(&repo.path().join(".git"), tree.path());
+        let bare = repo.path().join("bare");
+        let [inner, sibling] = ["tree", "sibling"].map(|name| bare.join(name));
+        worktree_of(&bare, &inner);
+        std::fs::create_dir(&sibling).unwrap();
+        let [data, input] = ["data", "data/input"].map(|name| repo.path().join(name));
+        std::fs::create_dir_all(&input).unwrap();
+        let place = WrittenPath::from(&host_absolute(&data).unwrap());
+        let write = Side {
+            write: listed([place]),
+            ..Side::default()
+        };
+        let config = Grant {
+            allow: write,
+            ..Grant::default()
+        };
+        let config = [read(repo.path().join("config.ral"), config)];
         let runtime = ral_core::test_helper::core_runtime();
-        let head = ral_core::test_helper::trace(git.join("HEAD"));
 
-        for read_only in [true, false] {
-            // The first writable folder is where the shell starts.
-            let folders = [(tree.path().into(), false), (repo.path().into(), read_only)];
-            let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch, &[]).unwrap();
-            assert!(stack.admits_fs(runtime.baseline(), FsOp::Read, &head));
-            let writes = stack.admits_fs(runtime.baseline(), FsOp::Write, &head);
-            assert_eq!(writes, !read_only);
+        // The first writable folder is where the shell starts. What holds a folder that is shared
+        // to be read stays written: a bare repository its trees, a config file's place others.
+        for (work, shared, around) in [
+            (tree.path(), repo.path(), None),
+            (&*inner, &*sibling, Some(&bare)),
+            (&*inner, &*input, Some(&data)),
+        ] {
+            for read_only in [true, false] {
+                let folders = [(work.into(), false), (shared.into(), read_only)];
+                let (stack, _) =
+                    for_workspace(Profile::Reasonable, &folders, &scratch, &config).unwrap();
+                let admits = |op, place: &Path| {
+                    let place = ral_core::test_helper::trace(place.join("HEAD"));
+                    stack.admits_fs(runtime.baseline(), op, &place)
+                };
+                let inside = shared.join(".git");
+                for place in [shared, &inside] {
+                    assert!(admits(FsOp::Read, place), "{}", place.display());
+                    assert_eq!(
+                        admits(FsOp::Write, place),
+                        !read_only,
+                        "{}",
+                        place.display()
+                    );
+                }
+                if let Some(around) = around {
+                    assert!(admits(FsOp::Write, around), "{}", around.display());
+                }
+            }
+        }
+    }
+
+    /// Under each base a helper starts by each name, and has what both let it, in either order.
+    #[test]
+    fn a_helper_in_a_linked_worktree_has_the_meet_with_its_parent() {
+        use ral_core::authority::policy::FsOp;
+        use strum::VariantArray as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(dir.path(), ["/main/", "/work/"]);
+        let git = tree.path("/main/.git");
+        worktree_of(&git, &tree.path("/work"));
+        let head = ral_core::test_helper::trace(git.join("HEAD"));
+        let mut shell = ral_core::test_helper::core_shell();
+        shell.set_scratch(scratch()).unwrap();
+        shell.seed_cwd(CwdPath::new(tree.path("/work")).unwrap());
+        let reads = |profile| {
+            use Profile::{Dangerous, ReadOnly, Reasonable};
+            matches!(profile, Dangerous | Reasonable | ReadOnly)
+        };
+        for &outer in Profile::VARIANTS {
+            for &inner in Profile::VARIANTS {
+                let above = resolve_profile(&outer.to_string(), &shell.grant_resolver()).unwrap();
+                let read = shell.with_layer(above, |shell| {
+                    let below = resolve_profile(&inner.to_string(), &shell.grant_resolver());
+                    shell.with_layer(below.unwrap(), |shell| shell.admits_fs(FsOp::Read, &head))
+                });
+                assert_eq!(read, reads(outer) && reads(inner), "{outer} > {inner}");
+            }
         }
     }
 
@@ -894,7 +970,7 @@ mod tests {
         assert!(!writes(&stack, shut.path()));
     }
 
-    /// The link lies where the profile alone writes, and that only until the strip.
+    /// The link lies where the profile alone writes, in a repository that is not shared.
     #[cfg(unix)]
     #[test]
     fn a_folder_reached_through_a_link_that_the_profile_could_move_is_refused() {
@@ -903,20 +979,16 @@ mod tests {
         let scratch = Scratch::for_test(EXARCH, "led-workspace").unwrap();
         let [repo, tree, out] =
             ["repo", "tree", "out"].map(|name| scratch.test_sibling(name).unwrap());
-        let git = repo.path().join(".git/worktrees/tree");
-        std::fs::create_dir_all(&git).unwrap();
-        let dot_git = tree.path().join(".git");
-        std::fs::write(&dot_git, format!("gitdir: {}\n", git.display())).unwrap();
-        std::fs::write(git.join("gitdir"), format!("{}\n", dot_git.display())).unwrap();
+        let git = worktree_of(&repo.path().join(".git"), tree.path());
         std::os::unix::fs::symlink(out.path(), git.join("led")).unwrap();
 
-        let folders = [
-            (tree.path().into(), false),
-            (repo.path().into(), true),
-            (git.join("led"), true),
-        ];
+        let folders = [(tree.path().into(), false), (git.join("led"), true)];
         let refusal = for_workspace(Profile::Reasonable, &folders, &scratch, &[]).unwrap_err();
-        assert!(refusal.plain().contains("led"), "{}", refusal.plain());
+        let why = refusal.plain();
+        assert!(
+            why.contains("worktrees/tree/led', which a confined"),
+            "{why}"
+        );
     }
 
     #[test]

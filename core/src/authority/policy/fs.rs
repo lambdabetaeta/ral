@@ -9,13 +9,13 @@ use super::exec::{ExecRules, nest};
 use super::lattice::{Extent, GrantPath, Peers};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{GrantStack, Join, Layer, Meet};
-use crate::authority::grant::freeze::position;
+use crate::authority::grant::freeze::host_absolute;
 use crate::authority::grant::value::{Grant, Item, Side, items, said};
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::path::{
     Depth, DirEntry, Excluded, Handle, LexicalPath, Located, MatchedBy, ObjectId, Op, Reading,
-    RealPath, Subject, Trace, Writing, failure_trace,
+    RealPath, Subject, Trace, Walked, Writing, failure_trace,
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -164,14 +164,18 @@ impl FsLayer {
 }
 
 impl Layer {
-    /// This layer without the places it writes in `folder`.
+    /// This layer without the places it writes in `folder`, which is denied writing where
+    /// a place around it is written.
     ///
     /// # Errors
     /// The walk of `folder`.
     pub fn unwritten_in(mut self, folder: &Path) -> Result<Self, Error> {
-        let folder = position(folder)?;
-        let within = |at: &RealPath| folder.contains(at);
-        (self.files.write).retain(|allow| !allow.real().is_some_and(within));
+        let denied = GrantPath::<Excluded>::walked(host_absolute(folder)?)?;
+        let (at, write) = (denied.real.followed().real(), &mut self.files.write);
+        write.retain(|allow| !allow.real().is_some_and(|real| at.contains(real)));
+        if (write.iter()).any(|allow| allow.real().is_none_or(|real| real.contains(at))) {
+            self.files.write_denies.insert(denied);
+        }
         Ok(self)
     }
 }
@@ -393,6 +397,13 @@ impl ReadRegion {
         self.withheld(Subject::Access(folder)).is_ok()
             || (self.rules.live())
                 .any(|allow| allow.real().is_some_and(|at| folder.real().contains(at)))
+    }
+
+    /// Whether `error`, of reading a file, is this region's refusal ([`Self::locate`]) and
+    /// not the system's, which has a number.
+    pub(crate) fn refuses(&self, error: &io::Error) -> bool {
+        let denied = error.kind() == io::ErrorKind::PermissionDenied;
+        self.restrictive && denied && error.raw_os_error().is_none()
     }
 
     /// A listing entry, judged by what the listing saw of it; one it did not

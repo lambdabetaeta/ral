@@ -9,8 +9,9 @@ use crate::path::{Excluded, GrantSpelling, Trace, Walked};
 pub trait Polar: Walked {
     type Grant;
 
-    /// Whether a folder that a selector chose counts though it is not seen: an
-    /// exclusion holds the name for what may yet stand there.
+    /// Whether a place counts though it is not seen: an exclusion holds the name of a
+    /// folder that a selector chose, for what may yet stand there, and is refused
+    /// where a `gitdir` may not be looked up.
     const HOLDS_UNSEEN: bool;
 
     /// The grant of the root spelling `/`, which names everywhere on every

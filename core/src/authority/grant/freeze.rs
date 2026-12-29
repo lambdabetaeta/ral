@@ -229,6 +229,10 @@ pub(crate) fn root_program(written: &GrantSpelling) -> Error {
 fn bad_pointer(BadPointer { dot_git, why }: BadPointer) -> Error {
     let cause = match why {
         Pointer::Unclaimed(target) => GitPointerFailure::Unclaimed(shown(target)),
+        Pointer::ByLink(target, link) => GitPointerFailure::ByLink {
+            target: shown(target),
+            link: link.to_string(),
+        },
         Pointer::NoGitdirLine => GitPointerFailure::NoGitdirLine,
         Pointer::Unreadable(error) => {
             GitPointerFailure::Unreadable(Box::new(crate::io::failure(&error)))
@@ -467,9 +471,9 @@ impl GrantResolver {
             }
             PathBase::Gitdir => {
                 let sub = sub()?;
-                let base = self
-                    .git_dir()?
-                    .unwrap_or_else(|| self.cwd.as_path().to_path_buf());
+                let Some(base) = self.git_dir::<W>()? else {
+                    return Ok(None);
+                };
                 let GrantPath { written, real } = GrantPath::<W>::walked(join_sub(base, sub)?)?;
                 let route = self.git_route(real.followed().real())?;
                 let real = real.chosen_by(&route);
@@ -501,24 +505,33 @@ impl GrantResolver {
         Ok(route)
     }
 
-    /// The git directory of the repository `cwd` is in. A run's scratch is
+    /// The git directory of the repository `cwd` is in, else `cwd`. A run's scratch is
     /// nobody's working tree: from within it, only a git directory that itself
     /// lies within it is found.
-    fn git_dir(&self) -> Result<Option<PathBuf>, Error> {
+    ///
+    /// Where the grants around this one withhold what says where it is, an allowance names
+    /// nothing (`None`), which is never more than the meet, and an exclusion is refused.
+    fn git_dir<W: Polar>(&self) -> Result<Option<PathBuf>, Error> {
         let cwd = self.cwd.as_path();
-        let found = discover_git_dir(cwd, |p| read_text(&self.reads, p)).map_err(bad_pointer);
-        let Some(scratch) = self.scratch() else {
-            return found;
-        };
-        let scratch = position(scratch)?;
-        if !scratch.contains(&position(cwd)?) {
-            return found;
+        let found = discover_git_dir(cwd, |p| read_text(&self.reads, p));
+        if let Some(scratch) = self.scratch() {
+            let scratch = position(scratch)?;
+            if scratch.contains(&position(cwd)?) {
+                // A pointer that names no git directory finds none here, and refuses nothing.
+                return Ok(Some(match found {
+                    Ok(Some(dir)) if scratch.contains(&position(&dir)?) => dir,
+                    _ => cwd.to_path_buf(),
+                }));
+            }
         }
-        // A pointer that names no git directory finds none here, and refuses nothing.
-        let Ok(Some(dir)) = found else {
-            return Ok(None);
-        };
-        Ok(scratch.contains(&position(&dir)?).then_some(dir))
+        match found {
+            Ok(dir) => Ok(Some(dir.unwrap_or_else(|| cwd.to_path_buf()))),
+            Err(BadPointer {
+                why: Pointer::Unreadable(why),
+                ..
+            }) if !W::HOLDS_UNSEEN && self.reads.refuses(&why) => Ok(None),
+            Err(bad) => Err(bad_pointer(bad)),
+        }
     }
 
     /// Resolve the directories named by a selector.

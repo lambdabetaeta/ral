@@ -586,24 +586,24 @@ fn a_git_directory_that_a_pointer_names_is_allowed_and_not_denied() {
     )
     .unwrap();
     std::fs::write(
-        world.tree.path("out/store/gitdir"),
-        format!("{}\n", spelled("work/.git")),
+        world.tree.path("out/store/config"),
+        format!("[core]\n\tworktree = {}\n", spelled("work")),
     )
     .unwrap();
     let git = |sub: &str| PathBase::Gitdir.path(sub);
     let grant = |deny| fs(vec![git(".")], project(), deny);
     let resolver = world.resolver(&[]);
     let held = stack([grant(vec![]).resolve("test", &resolver).unwrap()]);
-    assert!(world.reads(&held, "out/store/gitdir"));
+    assert!(world.reads(&held, "out/store/config"));
     world.refused(
-        &grant(vec![git("gitdir")]),
+        &grant(vec![git("config")]),
         &resolver,
         "work/.git",
-        "out/store/gitdir",
+        "out/store/config",
     );
     let whole = grant(vec![
-        git("gitdir"),
-        absolute(world.tree.path("out/store/gitdir")),
+        git("config"),
+        absolute(world.tree.path("out/store/config")),
     ]);
     assert!(whole.resolve("test", &resolver).is_ok());
 }

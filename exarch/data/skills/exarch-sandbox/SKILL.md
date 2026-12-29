@@ -19,9 +19,9 @@ force.
 | `fs read denied by grant: …`, or a grant's `deny: […]` is cited | a `deny` or base exclusion | say why; only removing the deny helps |
 | a program's own `Operation not permitted`, `Permission denied` or `Read-only file system`, with an OS-sandbox hint | what the hint says: `read`, `write`, `run`, `net`, `gpu` | allow that |
 
-`fatal: not a git repository: …/.git/worktrees/…` means a linked worktree: every base but
-`dangerous` leaves out the main repository's `.git`. Allow it to be read, or, to commit,
-written: `` write: [`absolute /path/to/main/.git] ``.
+`fatal: not a git repository: …/.git/worktrees/…` means a linked worktree under
+`minimal` or `confined`, which leave out the main repository's `.git`. In the `--extend`
+file allow it to be read, `` read: [`gitdir .] ``, or, to commit, written.
 
 Example: `git` cannot read `~/.config/git/config`, a link into `~/dotfiles`.
 The project's `config.ral` would gain:

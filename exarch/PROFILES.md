@@ -64,7 +64,11 @@ than confine. Use `minimal`, which denies both, when the ban must hold.
 `~/.dotnet` runs, and so is read, wherever .NET is installed; its `corefx`
 subtree holds .NET's certificate store, private keys included, and is denied.
 
-Git works locally, including unsigned commits. SSH and GPG keys are not
+Git works locally, including unsigned commits, and in a linked worktree too: the Git
+directory is then the repository's own, usually the main checkout's `.git`, and nothing
+else of that checkout is given. `minimal` and `confined` leave it out. Start exarch at the
+root of the working tree for this: from a folder inside it the rest of the tree is not
+given, and on Linux git then finds no repository. SSH and GPG keys are not
 readable, so SSH pushes and signed commits fail unless you deliberately extend
 the profile. On macOS, an HTTPS push may still use credentials held by the
 Keychain because that service is reached outside the filesystem.
@@ -122,10 +126,11 @@ want.
 the project tree. Writes are limited to scratch.
 
 Git is available for `log`, `show`, and `diff`; commands such as `commit` fail
-at the filesystem boundary. Tools that insist on writing into the project may
-also fail and should be pointed at the directory named by the environment
-variable `EXARCH_SCRATCH` where possible — writable but not exec-admitted, so a
-binary written there cannot then be run.
+at the filesystem boundary. The repository's Git directory is read from a
+linked worktree too; as under `reasonable`, start at the root of the working tree. Tools that
+insist on writing into the project may also fail and should be pointed at the
+directory named by the environment variable `EXARCH_SCRATCH` where possible —
+writable but not exec-admitted, so a binary written there cannot then be run.
 
 `apt-get` is denied: installing is not reading. In a machine `apt install` is
 therefore refused, while `apt search` and `dpkg -l` still run.
@@ -298,9 +303,13 @@ fixed paths for that session before the capabilities are composed. Changing the 
 
 Two of them are read from a source the session does not author, and each is
 checked rather than trusted. An `` `xdg-* `` place must land under the home directory.
-A `` `gitdir `` in a worktree or submodule — where `.git` is a file naming the real
+A `` `gitdir `` in a worktree or submodule — where `.git` is a file or link naming the real
 Git directory — is followed only as far as a Git directory that names the
-working tree back, since that file sits in the tree the agent may write. A
+working tree back, since that entry sits in the tree the agent may write. It must name it
+by a path that no link is on, as `git worktree` writes it: after you move a worktree and leave a link
+in its place, run `git worktree repair` in it. From a
+linked worktree's own directory it goes on to the repository's, usually the main
+checkout's `.git`, and only where the first is `worktrees/NAME` in the second. A
 pointer nothing claims refuses the session and names both paths.
 
 Wherever the files are restricted, a restriction file is itself denied, so the agent

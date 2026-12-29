@@ -1110,6 +1110,76 @@ mod self_layer {
     }
 }
 
+/// Git, under each base that grants `gitdir`, in a linked worktree whose main checkout lies outside
+/// the project: what may not write there may still look.
+#[cfg(unix)]
+#[test]
+fn git_works_in_a_linked_worktree_as_the_base_lets_it() {
+    let proof = ral_core::require_confinement!();
+    let (_dir, root) = tree(&[("main/file", "one\n"), ("scratch/x", "")]);
+    let at = |name: &str| root.join(name);
+    let git = |args: &str| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            .arg(at("main"))
+            .args(args.split(' '))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("git is installed");
+        assert!(done.status.success(), "git {args}: {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    for args in ["init -q", "add file", "commit -qm first"] {
+        git(args);
+    }
+    let hook = at("main/.git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho hooked >&2\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (base, commits) in [("reasonable", true), ("read-only", false)] {
+        git(&format!("worktree add -q -b {base} ../{base}"));
+        let work = at(base);
+        std::fs::write(work.join("file"), "two\n").unwrap();
+        let cwd = ral_core::path::CwdPath::new(work.clone()).unwrap();
+        let sandbox = crate::policy::Sandbox {
+            base: base.into(),
+            config: vec![],
+            extend: None,
+            restrict: vec![],
+            cwd,
+        };
+        let own = std::env::current_exe().unwrap();
+        let stack = crate::policy::for_invocation(&shown(at("scratch")), &sandbox, Some(&own));
+        let engine = crate::boot::test_transport_under(stack.unwrap());
+        let run = |args: &str| {
+            enforcement_output(&run_once(
+                &engine,
+                &format!(
+                    "cd '{}'; within [env: [:, HOME: '{}', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1']] {{ git -c user.name=t -c user.email=t@t {args} }}",
+                    shown(&work),
+                    shown(at("scratch")),
+                ),
+            ))
+        };
+        admitted(&proof, &run("status --short"), " M file");
+        let done = run("commit -qam second");
+        assert_eq!(done.status == 0, commits, "{base}: {done:?}");
+        assert_eq!(done.stderr.contains("hooked"), commits, "{base}: {done:?}");
+        let made = git(&format!("log --format=%s {base}"));
+        assert_eq!(
+            made,
+            if commits {
+                "second\nfirst\n"
+            } else {
+                "first\n"
+            },
+            "{base}"
+        );
+        let peeked = run_once(&engine, &format!("/bin/cat '{}'", shown(at("main/file"))));
+        assert_ne!(peeked.exit, 0, "{base} reads the main checkout's files");
+    }
+}
+
 /// Narrower grants bar reading earlier output through ral or programs, even after resume.
 #[cfg(target_os = "linux")]
 #[test]

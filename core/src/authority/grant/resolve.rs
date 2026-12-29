@@ -5,7 +5,7 @@ use super::freeze::{
 };
 use super::paths::Polar;
 use super::toolchains::{LIBRARIES, Toolchain};
-use super::value::{Grant, Item, Target};
+use super::value::{Grant, Item, Side, Target};
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsAllow, FsLayer, GrantPath, Join, Layer,
     Privilege, Rewritable, Rule, Veto, refuse_led, replaceable,
@@ -72,23 +72,8 @@ impl Grant {
     /// # Errors
     /// Such a place that will not resolve.
     pub fn moored(mut self, there: &GrantResolver) -> Result<Self, Error> {
-        let moor = |place: &mut WrittenPath| {
-            let moves = matches!(place.base, PathBase::Cwd | PathBase::Gitdir);
-            let at = moves.then(|| there.resolve_path(place)).transpose()?;
-            if let Some(Some(at)) = &at {
-                *place = WrittenPath::from(at);
-            }
-            // A folder in no repository has no `gitdir`.
-            Ok(!matches!(at, Some(None)))
-        };
-        for side in [&mut self.allow, &mut self.deny] {
-            keep(&mut side.read, moor)?;
-            keep(&mut side.write, moor)?;
-            keep(&mut side.run, |target| match target {
-                Target::File(place) | Target::Dir(place) => moor(place),
-                Target::Name(_) | Target::Bundled | Target::Select(_) => Ok(true),
-            })?;
-        }
+        moor::<Trace>(&mut self.allow, there)?;
+        moor::<Excluded>(&mut self.deny, there)?;
         Ok(self)
     }
 
@@ -146,6 +131,26 @@ impl Grant {
         })?;
         Ok(deny.into_iter().collect())
     }
+}
+
+/// [`Grant::moored`], of the side whose polarity is `W`.
+fn moor<W: Polar>(side: &mut Side, there: &GrantResolver) -> Result<(), Error> {
+    let moor = |place: &mut WrittenPath| {
+        if !matches!(place.base, PathBase::Cwd | PathBase::Gitdir) {
+            return Ok(true);
+        }
+        let at = there.walked::<W>(place)?;
+        if let Some(at) = &at {
+            *place = WrittenPath::from(&at.written());
+        }
+        Ok(at.is_some())
+    };
+    keep(&mut side.read, moor)?;
+    keep(&mut side.write, moor)?;
+    keep(&mut side.run, |target| match target {
+        Target::File(place) | Target::Dir(place) => moor(place),
+        Target::Name(_) | Target::Bundled | Target::Select(_) => Ok(true),
+    })
 }
 
 /// Change each entry of `list`, and leave out those of which `change` says no.
