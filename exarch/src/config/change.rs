@@ -405,7 +405,11 @@ fn effect(
                         or `deny` holds: they count from another start."
                 .into()
         }
-        _ => "It holds from each agent's next command; what runs now goes on as it began.".into(),
+        _ => {
+            "It holds from each agent's next command; what runs now goes on as it began. `/clear` \
+              ends what an agent and its helpers left running, but no program that is detached."
+                .into()
+        }
     });
     let idle = |of: &Config| (of.settings.agent_idle, of.settings.exarchate_idle);
     if idle(had) != idle(now) {

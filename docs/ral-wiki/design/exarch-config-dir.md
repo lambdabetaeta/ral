@@ -47,7 +47,7 @@
 **ral judges and confines each command as it starts, by its shell's grant stack, so a new grant needs no new shell.**
 
 - `IdentityTransport::lay` puts the new ceiling below a shell and its recorded narrowings above it, as a fresh one is made: a living agent and a resumed one have the same grant, for one function lays both. It is asked before each request and each command; a shell that lies on that ceiling already is left alone, which the stacks themselves say, so there is no number to keep. If it fails, the command is refused.
-- A `deny` holds as soon as an allowance does. What is under way goes on as it began: a call with all its commands, a worker until it ends.
+- A `deny` holds as soon as an allowance does. What is under way goes on as it began: a call with all its commands, a worker until it ends or `/clear` ends it.
 - An agent is told of its grant where that is news to its prompt, or to what it was told last; so once, and again where a rewind took that away. The provider's search and the MCP servers follow the same yes, and with them each agent that listens, for which it is asked at every look; the idle times wait for the next start.
 - **Where an agent could write before, a link may be its own.** An approved copy keeps where the ones before it let an agent write (`CapabilityFile::before`), and a grant that is reached through a link there is refused, at a yes and at a start alike. Of the global file only this exarchate's own changes are known.
 
