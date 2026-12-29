@@ -244,7 +244,8 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     let scratch = parent
         .engine()
         .read(None, |t| t.env_var(crate::app::SCRATCH_VAR));
-    let printed = PathBuf::from(scratch.unwrap().unwrap()).join("output");
+    let scratch = ral_core::test_helper::real(scratch.unwrap().unwrap());
+    let printed = format!("{scratch}/output");
     grants.push(ral_core::test_helper::layer(Grant {
         allow: Side {
             read: listed([here, b_path]),
