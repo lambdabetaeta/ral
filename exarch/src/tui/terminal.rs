@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::{self, Stdout, Write as _};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -126,6 +127,24 @@ fn draft_dir() -> Result<OwnDir, String> {
         .map_err(|e| format!("could not open editor draft directory: {e}"))
 }
 
+const LOCK: &str = ".lock";
+
+/// Share the lock of `drafts`. Whoever has it alone first removes what killed windows left there.
+fn share(drafts: &OwnDir) -> io::Result<File> {
+    let lock = drafts.open_write(LOCK)?;
+    if lock.try_lock().is_ok() {
+        for name in drafts.names()?.iter().filter(|name| *name != LOCK) {
+            let _ = drafts.remove(name);
+        }
+        lock.unlock()?;
+    }
+    // Never waited for: an agent that can read the lock can hold it.
+    lock.try_lock_shared().map_err(|e| {
+        io::Error::other(format!("cannot share {drafts}/{LOCK}, so try again: {e}"))
+    })?;
+    Ok(lock)
+}
+
 fn editor_command() -> Result<EditorCommand, String> {
     EditorCommand::select(
         ral_core::host::var("VISUAL").as_deref(),
@@ -138,16 +157,24 @@ fn editor_command() -> Result<EditorCommand, String> {
 struct DraftFile {
     dir: OwnDir,
     name: String,
+    /// Held against [`share`]'s sweep.
+    _lock: File,
 }
 
 impl DraftFile {
     /// Written whole, or removed again before the error returns.
     fn create(dir: OwnDir, text: &str) -> Result<Self, String> {
         let bytes = admit_draft(text).map_err(|e| format!("could not write editor draft: {e}"))?;
+        let refused = |e: io::Error| format!("could not create secret editor draft: {e}");
+        let lock = share(&dir).map_err(refused)?;
         let (name, mut file) = dir
             .create_fresh("prompt-", ".md", Visibility::Secret)
-            .map_err(|e| format!("could not create secret editor draft: {e}"))?;
-        let draft = Self { dir, name };
+            .map_err(|e| refused(e.into()))?;
+        let draft = Self {
+            dir,
+            name,
+            _lock: lock,
+        };
         let written = file
             .write_all(bytes)
             .map_err(|e| format!("could not write editor draft: {e}"));
@@ -324,6 +351,7 @@ mod tests {
     use super::DraftFile;
     use ral_core::external_editor::MAX_DRAFT_BYTES;
     use ral_core::own::OwnDir;
+    use ral_core::path::Visibility;
 
     #[cfg(unix)]
     mod pty;
@@ -378,6 +406,19 @@ mod tests {
             assert_eq!(ended.as_deref(), says);
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn what_a_killed_window_left_goes_once_no_draft_is_in_use() {
+        let (dir, first) = draft("editor-sweep", "first");
+        dir.replace("left", b"left", Visibility::Secret).unwrap();
+        let next = || DraftFile::create((*dir).clone(), "next").unwrap();
+        next().remove().unwrap();
+        assert_eq!(first.read().unwrap(), "first");
+        assert!(dir.stat("left").is_some());
+        first.remove().unwrap();
+        next().remove().unwrap();
+        assert_eq!(dir.names().unwrap(), [super::LOCK]);
     }
 
     #[cfg(unix)]
