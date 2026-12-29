@@ -613,6 +613,85 @@ fn shared_project_skills_are_listed_and_loaded_from_a_subdirectory() {
     );
 }
 
+/// Whatever can be set stands in a text that an agent can open, the flags and the slash commands as
+/// they are declared; `RAL_BLESS=1` writes the flags anew. A skill names no `exarch-…` that is not
+/// there.
+#[test]
+fn what_can_be_set_is_explained() {
+    use crate::provider::identity::{Auth, built_in_services, protocols};
+    use ral_core::authority::grant::freeze::{PathBase, Selector};
+    use std::collections::BTreeSet;
+    use strum::VariantArray as _;
+
+    let flags = include_str!("../../data/skills/exarch-flags/SKILL.md");
+    let (head, _) = flags.split_once("```\n").unwrap();
+    let declared = format!("{head}```\n{}```\n", crate::cli::manual());
+    if std::env::var_os("RAL_BLESS").is_some() {
+        let file = "data/skills/exarch-flags/SKILL.md";
+        std::fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join(file), declared).unwrap();
+    } else {
+        assert!(
+            flags == declared,
+            "exarch-flags is not what `--help` prints: `RAL_BLESS=1` writes it"
+        );
+    }
+    let window = include_str!("../../data/skills/exarch-window/SKILL.md");
+    let commands = crate::tui::commands();
+    assert!(
+        window.contains(&commands),
+        "exarch-window needs these lines:\n{commands}"
+    );
+
+    let engine = fresh();
+    let words = |cmd: &str| -> BTreeSet<String> {
+        let read = run_once(&engine, cmd);
+        assert_eq!(read.exit, 0, "{cmd}: {}", stderr(&read));
+        let printed = String::from_utf8(read.printed.stdout.bytes).unwrap();
+        let text = printed + &read.value.unwrap_or_default();
+        let apart = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_';
+        text.split(apart).map(str::to_owned).collect()
+    };
+    let services = built_in_services().into_iter();
+    let services = services.flat_map(|service| match service.auth {
+        Auth::Key(var) => vec![service.name.to_string(), var],
+        Auth::OAuth(_) => vec![service.name.to_string()],
+    });
+    let owned = |names: Vec<&str>| names.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let efforts = crate::provider::EFFORT_LADDER.iter().map(|&(rung, _)| rung);
+    let bases = crate::policy::Profile::VARIANTS.iter().map(Into::into);
+    let places = PathBase::all().map(PathBase::tag).chain(Selector::names());
+    let grant = [Grant::default().unsaid(), owned(places.collect())].concat();
+    let explained = [
+        ("skill exarch-settings", owned(crate::config::Word::names())),
+        (
+            "skill exarch-models",
+            services
+                .chain(owned(efforts.chain(protocols()).collect()))
+                .collect(),
+        ),
+        ("skill exarch-sandbox", owned(bases.collect())),
+        ("explain grant", grant),
+    ];
+    for (text, names) in explained {
+        let said = words(text);
+        let unsaid: Vec<_> = names.iter().filter(|name| !said.contains(*name)).collect();
+        assert!(unsaid.is_empty(), "`{text}` does not name {unsaid:?}");
+    }
+
+    let mut there = engine.builtin_names().unwrap();
+    there.extend(engine.completion_names().unwrap().bindings);
+    there.extend(
+        crate::skill::BUILTIN
+            .iter()
+            .map(|&(name, _)| name.to_owned()),
+    );
+    for (skill, _) in crate::skill::BUILTIN {
+        let mut named = words(&format!("skill {skill}")).into_iter();
+        let absent = named.find(|name| name.starts_with("exarch-") && !there.contains(name));
+        assert_eq!(absent, None, "`skill {skill}` speaks of what is not there");
+    }
+}
+
 fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
     let dir = ral_core::own::OwnDir::for_test("surface").unwrap();
     let root = SessionScope::default();

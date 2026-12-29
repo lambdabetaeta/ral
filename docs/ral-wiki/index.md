@@ -322,6 +322,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates each `config.ral` under a grant that allows nothing, its prints thrown away.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
 - [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — Every session-lived accumulator in exarch has a probe row naming its size, cap and pressure policy in the `/resources` fold.
+- [[invariants/every-setting-is-explained-to-the-agent|every-setting-is-explained-to-the-agent]] — Whatever can be set or done stands in a text an agent can open: `explain`, or a built-in skill.
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
 - [[invariants/gists-nest-or-are-disjoint|gists-nest-or-are-disjoint]] — Any two gists' stretches are nested or disjoint, and a gist opens into 1 to 20 turns and gists.
 - [[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]] — Between two folds each request is the one before it with something more at the end, unless a rewind or a clear took from it.

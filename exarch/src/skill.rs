@@ -147,12 +147,24 @@ impl Judge for Boot<'_> {
     }
 }
 
+macro_rules! shipped {
+    ($($name:literal),+ $(,)?) => {
+        &[$(($name, include_str!(concat!("../data/skills/", $name, "/SKILL.md")))),+]
+    };
+}
+
 /// The skills compiled into exarch, as `(name, SKILL.md)`. They stand behind
 /// every root, so a project's or user's skill of the same name shadows one.
-pub(crate) const BUILTIN: [(&str, &str); 1] = [(
+pub(crate) const BUILTIN: &[(&str, &str)] = shipped![
+    "exarch-flags",
+    "exarch-mcp",
+    "exarch-models",
+    "exarch-places",
+    "exarch-running",
     "exarch-sandbox",
-    include_str!("../data/skills/exarch-sandbox/SKILL.md"),
-)];
+    "exarch-settings",
+    "exarch-window",
+];
 
 /// A skill found: its name, and where its `SKILL.md` comes from.
 pub(crate) struct SkillLocation {

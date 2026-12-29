@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 899474346
+generated_at_commit: 31b073c59
 generated_at_date: 2026-12-29
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/picture.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
   - surface: `exarch-surface` is core's `builtin_surface`, once `card::fault` finds nothing wrong in the card.
   - skills: `skill-list`, which surfaces nothing, and `skill`, which surfaces `` `skill `` once the body is in hand.
 - Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_rewrite`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
-- `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
+- `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skills ([[invariants/every-setting-is-explained-to-the-agent|every-setting-is-explained-to-the-agent]]).
 - `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::boot_engine`; `agent_library_docs` gives `help` their entries.
 - `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-config`, `exarch-context`, `mcp-list`, `mcp-call`. An MCP verb parses the address, has the shell judge the grant for it (`Shell::check` of `Flag::Server`) and then enquires. Each other verb decodes the model's argument as a `Request`, enquires through the handler borrowed by `Mooring<'_>`, and admits the answer only in the shape `Request::owed` names. `exarch-agents` and `exarch-pins` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
 - `enquiry.rs`: shared `Datum` codecs for `Request`, its command families, `Look`, `Give` and `McpCall`; `Word` decodes `exarch-agents` input before the builtin marshals the parent for `start`, or works out the grant for `listen`; `AgentInfo` is its roster row.

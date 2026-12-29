@@ -71,7 +71,7 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
 fn servers(mcp: &BTreeSet<Address>) -> String {
     let listed: Vec<_> = mcp.iter().map(|address| format!("\n- {address}")).collect();
     let about = "You may call these MCP servers, which `mcp-list` and `mcp-call` take by address; \
-                 a saved token goes with each call:\n";
+                 a token saved for one goes with each call to it:\n";
     format!("{about}{}", listed.concat())
 }
 

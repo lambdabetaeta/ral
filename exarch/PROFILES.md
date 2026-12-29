@@ -1,5 +1,7 @@
 # exarch capability profiles
 
+The short form is the agent's [sandbox skill](data/skills/exarch-sandbox/SKILL.md).
+
 Every program exarch runs is evaluated under a capability profile. The
 default is `reasonable` with what the [config files](README.md#config-files)
 allow and deny. `--base` names one of the six profiles built into the binary.
@@ -32,7 +34,7 @@ on, while `confined` turns the network off but allows project writes.
 | `dangerous`  | inherit | inherit       | inherit                                   | inherit                                             |
 | `reasonable` | on      | read + write  | broad config, state, and toolchain caches | `PATH`, system roots, package-manager toolchains, named tools |
 | `edit-only`  | on      | read + write  | broad config and toolchain caches         | system and editing tools; Git denied                |
-| `read-only`  | on      | read only     | broad config and toolchain caches         | system and review tools, including Git              |
+| `read-only`  | on      | read only     | broad config and toolchain caches         | project, Homebrew, `/usr/local`, `xdg-bin`, system and review tools, Git |
 | `minimal`    | on      | read + write  | none                                      | system roots, project, and scratch                  |
 | `confined`   | off     | read + write  | none                                      | system roots, Homebrew, `/usr/local/bin`, project, and scratch |
 
@@ -44,8 +46,7 @@ and use installed development toolchains.
 - **Reads:** the project and Git directory, scratch, XDG config/data/cache/state
   directories, common toolchain caches, user toolchains, and macOS
   `~/Library/Caches`.
-- **Writes:** the project and Git directory, scratch, and one file of rustup's
-  (below). No cache is writable, and neither are persistent config, data, state,
+- **Writes:** the project and Git directory, and scratch. No cache is writable, and neither are persistent config, data, state,
   user binaries, SSH keys, and system directories: see
   [Build-tool caches](#build-tool-caches).
 - **Programs:** commands resolved through `PATH`, platform tool roots, the
@@ -187,21 +188,18 @@ authority as commands typed at your own prompt.
 Use it when another boundary already exists, such as a disposable VM or
 container.
 
-It is ambient authority less starting exarch. In every session, `dangerous`
-included, exarch pushes a last layer that excludes its own binary from
-execution, by the path it was started from; every spawned agent inherits it.
-The agent loses exarch as a process (by path, by a name that resolves to it,
-or through `sh -c`); it keeps evaluating ral in its own shell, and bundled
-tools still run. Because that layer restricts, a `dangerous` session is
-confined like any other: launch hardening applies, and on Linux and macOS
-every launch runs in the sandbox (a profile that allows everything and
-refuses that one binary). On Linux a program created during a launch directly
-in a directory on the path to exarch's binary (`/`, `~`, `~/.cargo`,
-`~/.cargo/bin` for a cargo install) runs from the next launch on. The
-exclusion is a guardrail: another install of exarch or ral in a folder the
-grant admits still runs, as does a copy in a folder that is both writable and
-runnable; on Windows, which has no kernel exec layer, it is the in-process
-guard's alone.
+Under bare `dangerous` exarch pushes nothing, so the agent can start exarch. A
+restriction of files brings the exclusion of the credential files; a
+restriction of programs brings that of exarch's own binary, by the path it was
+started from, which every spawned agent inherits. The agent then loses exarch
+as a process (by path, by a name that resolves to it, or through `sh -c`); it
+keeps evaluating ral in its own shell, and bundled tools still run. On Linux a
+program created during a launch directly in a directory on the path to
+exarch's binary (`/`, `~`, `~/.cargo`, `~/.cargo/bin` for a cargo install)
+runs from the next launch on. The exclusion is a guardrail: another install of
+exarch or ral in a folder the grant admits still runs, as does a copy in a
+folder that is both writable and runnable; on Windows, which has no kernel
+exec layer, it is the in-process guard's alone.
 
 `dangerous` is also the starting point for a profile written entirely as a
 restriction:
@@ -220,7 +218,7 @@ git.exarch.ral` means what it says. Naming `reasonable` changes nothing. The
 price is small:
 
 - `reasonable`'s four denials (the folders of `gh`, `op` and `gcloud`, and
-  `.dotnet/corefx`) hold under every base, also against an `--extend`;
+  `.dotnet/corefx`) hold under every base but `dangerous`, also against an `--extend`;
 - what makes `reasonable` refuse to start, such as a `PATH` holding the whole
   home, does so under `minimal` too;
 - the agent's prompt lists two grants.
@@ -229,9 +227,10 @@ price is small:
 file's `allow` or `deny` holds under it, only what you type beside it.
 
 In a virtual machine (`--vm`) the base alone says what is allowed, since a config
-file speaks of this computer. Its denials of programs, the network and verbs hold
-there too. One of a file cannot, for programs there reach all of a shared folder:
-if a file denies something in a folder that the machine would share, the start is
+file speaks of this computer. Its denials of programs, the network, variables,
+the GPU and verbs hold there too. A denial of a file, or of a program by its
+place, cannot hold in a shared folder, whose every file programs there reach:
+if a file denies one in a folder that the machine would share, the start is
 refused, and names the denial. A denial of writing holds in a folder shared
 read-only.
 
@@ -252,8 +251,8 @@ allowances and exclusions join before any `--restrict`:
   model, and sees the common set alone;
 - a subject that the base's `allow` does not name stays unrestricted, less
   what either denies:
-  `--base dangerous --extend git.exarch.ral` stays unrestricted, apart from
-  exarch's own binary, and an extension with an exclusion yields "every
+  `--base dangerous --extend git.exarch.ral` stays unrestricted, and an
+  extension with an exclusion yields "every
   request, less the exclusions";
 - what the agent may rewrite, the working folder included, decides nothing the
   launch allows or denies: a denial, or a folder or program outside it, that is
@@ -325,7 +324,7 @@ The `` `dir `system `` target expands to the platform's live tool roots:
 
 - `/usr/bin` and `/bin`, plus the toolchain roots present, on Unix; Homebrew is
   the separate `` `dir `homebrew `` selector (`HOMEBREW_PREFIX`, else
-  `/opt/homebrew` if it exists);
+  `/opt/homebrew` or `/home/linuxbrew/.linuxbrew`, where they exist);
 - `%SystemRoot%\System32`, Windows PowerShell, and Git for Windows' `usr\bin`
   when present, on Windows.
 
@@ -370,17 +369,17 @@ what a session does while it runs, not code it leaves in the project, such as
 `.git/config`, hooks or build outputs, that you later run unconfined. Only
 reviewing its work, or confining your own builds, closes that (wiki:
 `design/sandbox-limits`). So every cache a session writes lives in the
-directory named by the environment variable `EXARCH_SCRATCH`, which is deleted
-when the session ends, and builds start cold. Read the variable in ral with
-`env`. `reasonable`, `edit-only` and `read-only` still read `` `xdg-cache ``
-and `~/Library/Caches`; `reasonable` and `minimal` no longer write
-`` `xdg-cache ``.
+directory named by the environment variable `EXARCH_SCRATCH`, which no later
+session has, and builds start cold. Read the variable in ral with
+`env`. `reasonable`, `edit-only` and `read-only` read `` `xdg-cache `` and
+`~/Library/Caches`.
 
 When the session starts, exarch replaces these variables, whatever was
 inherited, with a value under the scratch:
 
 | variable                 | tool                                             | value under the scratch          |
 |--------------------------|--------------------------------------------------|----------------------------------|
+| `TMPDIR`                 | every program's temporary files                  | `tmp`                            |
 | `XDG_CACHE_HOME`         | everything that honours it (uv, Deno, pre-commit, Yarn 1, Corepack, pip and Go's build cache on Linux) | `xdg-cache` |
 | `CARGO_HOME`             | Cargo                                            | `cargo`                          |
 | `GRADLE_USER_HOME`       | Gradle                                           | `gradle`                         |
@@ -474,20 +473,19 @@ git dependencies at all.
 
 ## What exclusions cannot do
 
-An exclusion names programs by path and name. It is a guardrail, not a wall:
-a copy of a program, a newly written program or a script fed to an admitted
-interpreter is a different request. ral no longer freezes a run-admitted
-folder that a broad write covers, with or without an exclusion; the freeze
-made an allowance withdraw write authority in the kernel alone. Any broad
-write over a run-admitted folder now lets a child write programs there,
-including ones you later run from your own `PATH` outside any sandbox, and a
-name exclusion there is advisory to descendants. The deputy findings name every
-such folder, and now list each writable island under a runnable folder (not
-a folder wholly excluded on either side); they are recorded only into an audit
-trail, so read them with `audit` as `edit-only` above describes. Other limits:
-a hard link already inside a granted region to a file outside it reads or
-writes that file; on Linux an excluded path that is a hard link to an admitted
-file runs; the kernel sees no argv; Windows has no kernel exec layer.
+An exclusion names programs by path and name. It is a guardrail, not a wall: a
+copy of a program, a newly written program or a script fed to an admitted
+interpreter is a different request. ral does not freeze a run-admitted folder
+that a broad write covers, with or without an exclusion. Any broad write over
+a run-admitted folder lets a child write programs there, including ones you
+later run from your own `PATH` outside any sandbox, and a name exclusion there
+is advisory to descendants. The deputy findings name every such folder, and
+list each writable island under a runnable folder (not a folder wholly
+excluded on either side); they are recorded only into an audit trail, so read
+them with `audit` as `edit-only` above describes. Other limits: a hard link
+already inside a granted region to a file outside it reads or writes that
+file; on Linux an excluded path that is a hard link to an admitted file runs;
+the kernel sees no argv; Windows has no kernel exec layer.
 
 ## Enforcement
 

@@ -742,13 +742,38 @@ fn builtin_exarch_surface(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
     builtin_surface(args, mooring, shell)
 }
 
+const SURFACE_DOC: &str = r#"exarch-surface <event>  — show the user a card on the rail.
+
+    exarch-surface `card [
+      `text    [spans: [[role: `strong, text: "tests "], [role: `ok, text: "42 passed"]]],
+      `measure [label: "crates", value: $[7], max: $[12]],
+      `fields  [rows: [[label: "size", value: `measure [value: $[4096], unit: "B"]]]],
+    ]
+
+A card is a list of marks, drawn from top to bottom:
+
+- `text [spans: [[role: <role>, text: <Str>], ...]] is a run of text. A role is `plain,
+  `strong, which makes a heading, `ok, `warn, `bad, `muted, `path or `code. A number is
+  written as text: "$n".
+- `measure [label: <Str>, value: <Int>, max: <Int>, unit: <Str>] is a bar: value against
+  max, or, without max, the size on a log2 scale. max and unit may be left out. A number
+  is from 0 to 4294967295.
+- `fields [rows: [[label: <Str>, value: <mark>], ...]] is a table. Each value is a `text,
+  or a `measure without its label; one table has values of one kind.
+- `raw [bytes: <Str or Bytes>] is printed as it stands, for output that has its own ink.
+
+Diffs are drawn for you by the edits. A list holds one type, so spans and rows each have the
+same fields throughout. A tag stands on the line of its backtick. A card with something wrong
+in it is refused with the field's name. A mark alone is a card of one; any other value is shown
+as it prints. To keep a card in sight, pin it: explain exarch-pins."#;
+
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
 static EXARCH_BUILTINS_ARR: [BuiltinEntry; 13] = [
     BuiltinEntry::new(
         Cow::Borrowed("exarch-surface"),
         ral_core::typecheck::builtins::scheme::surface_op,
-        "exarch-surface <event>  — surface a card or event onto the rail: `card renders a card there, and one with something wrong in it is refused with the field's name. Register writes use only exarch-pins `set / `clear, not surface tags. A value of no known class is shown as its printing.",
+        SURFACE_DOC,
         BuiltinBody::Static(builtin_exarch_surface),
     ),
     BuiltinEntry::new(
@@ -808,13 +833,13 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 13] = [
     BuiltinEntry::new(
         Cow::Borrowed("skill-list"),
         scheme_skill_list,
-        "skill-list  — list all available skills (fresh scan, filtered by grant). Returns one `name: description` per line.",
+        "skill-list  — list the skills that your grant lets you read, as they are now: one `name: description` per line.",
         BuiltinBody::Static(builtin_skill_list),
     ),
     BuiltinEntry::new(
         Cow::Borrowed("skill"),
         scheme_skill,
-        "skill <name>  — load the full SKILL.md body for the named skill (discovered from project and personal .agents/skills/, .exarch/skills/, and your exarch config). Returns its Markdown instructions; fails on a name no skill bears.",
+        "skill <name>  — load the whole SKILL.md of the named skill and return its Markdown instructions. One of the project or the user comes before a built-in one of the same name; `skill exarch-settings` says where each is looked for.",
         BuiltinBody::Static(builtin_skill),
     ),
     BuiltinEntry::new(

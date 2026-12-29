@@ -1,64 +1,11 @@
-# Example exarch config.  The same words are written in two places, and an
-# exarchate is under both:
+# Example exarch config.  The words are `allow`, `deny`, `providers`, `places`,
+# `agent-idle` and `exarchate-idle`.  It goes in either or both of
 #
 #   $XDG_CONFIG_HOME/exarch/config.ral   (usually ~/.config/exarch/config.ral)
 #   .exarch/config.ral                   in a project's folder
 #
-# Neither file is nearer than the other: all that both say holds.  The words are
-# `allow`, `deny`, `providers`, `places`, `agent-idle` and `exarchate-idle`.
-#
-# A project's file holds only once you have said yes to what it says: exarch
-# shows you what changed, and asks.  Until then, or after a no, what you last
-# approved holds.  Your own file is not asked about, and an agent cannot write it.
-#
-# You do NOT need this file for famous providers.  Those auto-populate
-# from the environment: export the conventional key var before launch
-# and exarch reads it into its in-memory store at startup, then scrubs
-# the var so no spawned child inherits the secret:
-#
-#     ANTHROPIC_API_KEY     -> anthropic
-#     OPENAI_API_KEY        -> openai
-#     OPENROUTER_API_KEY    -> openrouter
-#     DEEPSEEK_API_KEY      -> deepseek
-#     OPENCODE_API_KEY      -> opencode-zen and opencode-go (shared)
-#     XAI_API_KEY           -> xai
-#     GEMINI_API_KEY        -> gemini
-#     DASHSCOPE_API_KEY     -> qwen
-#     META_API_KEY          -> meta
-#
-# `providers` is only for endpoints exarch cannot know: self-hosted or
-# non-famous.  Each entry has
-#   endpoint  base URL of the API
-#   protocol  the API protocol, one of:
-#               completions  OpenAI v1 (/v1/chat/completions)
-#               responses    OpenAI v2 (/v1/responses)
-#               anthropic    Anthropic native
-#
-# A key never goes in either file.  An entry's key is read from NAME_API_KEY (its
-# name upper-cased, every other character an underscore) and scrubbed like
-# a famous provider's, else from the key saved with /providers; the
-# environment's wins.  An entry with neither is asked without a key.
-#
-# `places` names the machines and containers that `exarch --at NAME` runs the
-# agent's shell on.  Each has
-#   run       the command that starts exarch there, a list of words
-#   cwd       the directory there in which the agent begins
-#   replica   optional. With `true`, a window on an exarchate that lives there keeps
-#             a copy of its log on this machine, and later windows fetch only what is
-#             new. The file holds all that its agents read, pictures and closed
-#             helpers too, and it goes into your backups.
-#
-# `allow` and `deny` are a grant's, added to what exarch allows as an `--extend`
-# file is (see PROFILES.md).  A deny in either file beats an allow in either.  A
-# server under `allow: [net: [`mcp ADDRESS]]` may be called by the agents, with
-# the token that `exarch login ADDRESS` saved.
-#
-# `agent-idle` and `exarchate-idle` are times such as '5h' or 'never'; where both
-# files give one, the shorter holds.
-#
-# Two files that say different things of one provider or place stop the launch.
-# It is source code, not a static file, so you may compute values.  It is run
-# with no authority, and what it prints is thrown away.
+# The exarch-settings skill says how the two files hold together, and from when:
+# data/skills/exarch-settings/SKILL.md.  No key goes in either.
 
 let host = 'http://localhost:11434'
 
@@ -74,21 +21,19 @@ return [
   # ],
 
   providers: [
-    # A local OpenAI-compatible server (llama.cpp, Ollama, vLLM, ...), which
-    # needs no key.
+    # A local OpenAI-compatible server, which needs no key.
     local-llama: [
       endpoint: "$host/v1/",
       protocol: 'completions',
     ],
 
-    # A gateway that speaks the OpenAI Responses (v2) protocol; its key is
-    # $WORK_GATEWAY_API_KEY, or the one saved with /providers.
+    # Its key is $WORK_GATEWAY_API_KEY, or the one saved with /providers.
     work-gateway: [
       endpoint: 'https://llm.internal.example/v1/',
       protocol: 'responses',
     ],
 
-    # An Anthropic-compatible proxy; its key is $ANTHROPIC_PROXY_API_KEY.
+    # An Anthropic-compatible proxy.
     anthropic-proxy: [
       endpoint: 'https://proxy.example/anthropic/',
       protocol: 'anthropic',

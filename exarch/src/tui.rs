@@ -50,6 +50,8 @@ use std::time::Duration;
 
 pub(super) use app::App;
 pub(crate) use app::CommandCtx;
+#[cfg(test)]
+pub(crate) use commands::listed as commands;
 pub(crate) use export::export_run;
 pub(crate) use terminal::TerminalGuard;
 pub(crate) use tui_loop::{WindowExit, run};

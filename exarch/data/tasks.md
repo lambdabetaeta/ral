@@ -16,4 +16,4 @@ Alongside the task list, hold the session's overarching aim so it survives acros
 
     exarch-goal `set <text> / `clear
 
-`` `set `` replaces the previous goal; `` `clear `` is idempotent (a quiet no-op when nothing is set). While a goal is set, the periodic reminder keeps it in front of you.
+`` `set `` replaces the previous goal; `` `clear `` is idempotent (a quiet no-op when nothing is set). When it has changed, a reminder puts it in front of you.

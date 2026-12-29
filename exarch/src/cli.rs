@@ -62,10 +62,10 @@ pub struct Cli {
     pub command: Option<Command>,
     #[command(flatten)]
     pub launch: Launch,
-    /// Answer this prompt without a window; implies `--headless`.
+    /// Answer this prompt without a window; implies `--headless`, unless `--detach` is given.
     #[arg(long, conflicts_with_all = ["file", "carry_on"], help_heading = ALONE)]
     pub prompt: Option<String>,
-    /// Work without a window, on `--file` or `--resume --continue`.
+    /// Work without a window, on `--prompt`, `--file` or `--resume --continue`.
     ///
     /// The reply goes to standard output, and progress, with what the agent says on the way, to
     /// standard error. It ends once the agent has replied.
@@ -120,10 +120,10 @@ pub struct ModelFlags {
     /// waits for `/model`.
     #[arg(long, help_heading = MODEL)]
     pub provider: Option<String>,
-    /// Reasoning effort: auto, zero, low, med, high, xhigh or max.
+    /// Reasoning effort: auto, zero, low, med (the default), high, xhigh or max.
     #[arg(long = "effort", value_name = "RUNG", help_heading = MODEL)]
     pub effort: Option<String>,
-    /// Limit each request's output tokens; by default, none is sent.
+    /// Limit each request's output tokens; by default, the model's own limit holds.
     #[arg(long = "max-tokens", value_name = "N", help_heading = MODEL)]
     pub max_tokens: Option<u32>,
     /// The upstreams that may serve `--model` on a routing service.
@@ -142,7 +142,7 @@ pub struct ModelFlags {
     /// A model that agents may start others on: NAME=MODEL.
     ///
     /// Repeat it for more roles. An agent started on `role 'NAME'` runs on MODEL, with this
-    /// exarchate's `--effort` and `--max-tokens`; others run on the model of the agent that started
+    /// launch's `--effort` and `--max-tokens`; others run on the model of the agent that started
     /// them. Roles are not saved: a resumed exarchate needs them again.
     #[arg(
         long,
@@ -181,17 +181,18 @@ pub struct Launch {
     pub on: ModelFlags,
     /// The permissions to start from; by default `reasonable`.
     ///
-    /// `reasonable` suits everyday work, `edit-only` allows edits but no builds, `read-only`
-    /// writes only to scratch space, `minimal` allows system tools, the working folder and the
-    /// network, and `confined` is an offline build jail. The last four withhold the GPU, except on
-    /// Windows. `dangerous` restricts nothing: use it only where something else, such as a
-    /// container, is the boundary. Where files are restricted the agent cannot reach exarch's
+    /// `reasonable` suits everyday work, `edit-only` allows edits, but no git and no toolchains,
+    /// `read-only` writes only to scratch space, `minimal` allows system tools, the working folder
+    /// and the network, and `confined` is an offline build jail. The last four withhold the GPU,
+    /// except on Windows. `dangerous` restricts nothing: use it only where something else, such as
+    /// a container, is the boundary. Where files are restricted the agent cannot reach exarch's
     /// credentials or the `--extend` and `--restrict` files, and where commands are it cannot run
     /// exarch. A resumed exarchate keeps its own unless you name one.
     ///
     /// The default is `reasonable` with what your `config.ral` and the project's approved
     /// `.exarch/config.ral` allow and deny. Another base stands beside that, and only what both
-    /// allow is allowed. Under `dangerous` neither file's grant holds.
+    /// allow is allowed. Under `dangerous` neither file's grant holds, and with `--vm` only what
+    /// they deny.
     #[arg(long = "base", value_name = "NAME", help_heading = MAY)]
     pub base: Option<String>,
     /// Add a ral file's allowances and exclusions to the base permissions.
@@ -214,7 +215,8 @@ pub struct Launch {
     ///
     /// Each `--folder`, or else this folder, is shared into it, and there the agent holds its
     /// `--base` permissions. A resumed exarchate gets a new machine, with only what the shared
-    /// folders hold. Not with `--extend` or `--restrict`.
+    /// folders hold. It needs a Mac with Apple silicon, or Windows with its Hypervisor Platform.
+    /// Not with `--extend` or `--restrict`.
     #[arg(long = "vm", conflicts_with_all = ["chat", "extend", "restrict"], help_heading = WHERE)]
     pub vm: bool,
 
@@ -248,11 +250,11 @@ pub struct Launch {
     /// Come back to the exarchate used here last, or to the one named.
     ///
     /// Name another by its `record.jsonl`, or the folder that holds it. One that lives gets a
-    /// window as it is, and other flags are refused. One that has ended is restored, at rest until
-    /// `--continue`, `--prompt` or `--file` gives it work. It keeps its model, folders and
-    /// permissions, whatever its `--extend` and `--restrict` files now say, unless you name others,
-    /// but takes what the config files say as it now is. A chat, a place or a machine needs
-    /// `--chat`, `--at` or `--vm` again.
+    /// window as it is, and flags that would change it are refused. One that has ended is restored,
+    /// at rest until `--continue`, `--prompt` or `--file` gives it work. It keeps its model,
+    /// folders and permissions, whatever its `--extend` and `--restrict` files now say, unless you
+    /// give `--base`, but takes what the config files say as it now is. A chat, a place or a
+    /// machine needs `--chat`, `--at` or `--vm` again.
     #[arg(long, value_name = "EXARCHATE", num_args = 0..=1, help_heading = BACK)]
     #[allow(
         clippy::option_option,
@@ -329,6 +331,23 @@ impl Cli {
     }
 }
 
+/// What `--help` prints, of `exarch` and then of each subcommand it lists.
+#[cfg(test)]
+pub(crate) fn manual() -> String {
+    let mut exarch = Cli::command();
+    // So that each subcommand's usage begins with `exarch`.
+    exarch.build();
+    let own = exarch.render_long_help().to_string();
+    let listed = exarch
+        .get_subcommands_mut()
+        .filter(|one| !one.is_hide_set() && one.get_name() != "help");
+    let theirs = listed.map(|one| one.render_long_help().to_string());
+    std::iter::once(own)
+        .chain(theirs)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The ids of the arguments of [`ModelFlags`].
 pub(crate) fn model_flags() -> Vec<String> {
     let flags = ModelFlags::augment_args(clap::Command::new("model"));
@@ -403,21 +422,21 @@ pub enum Command {
     /// chooses between accounts, and `/login` signs in from a window. For an MCP server, give its
     /// address: the token is asked for, or read from stdin.
     Login {
-        /// The sign-in service (openai-chatgpt, openai-codex, xai-grok), or an MCP server's address.
+        /// The sign-in service (openai-chatgpt, openai-codex, xai-grok), or an MCP server's
+        /// address.
         #[arg(value_name = "SERVICE|ADDRESS")]
         service: String,
         /// The account to sign in again: as `exarch accounts` lists it, with or without its
         /// service, its account ID, or the service again where it has one account.
         account: Option<String>,
-        /// Use a device code instead of a browser (Codex and Grok only).
+        /// Use a device code instead of a browser (Codex; Grok always does).
         #[arg(long)]
         device_auth: bool,
     },
     /// Sign out of a plan, or forget an MCP server's token.
     ///
     /// Name an account or a server's address, or give `--all`, which signs out of the plans. With
-    /// neither, the one account signed in is signed out; where there are several, you are asked
-    /// which.
+    /// neither, the one account signed in is signed out; where there are several, name one.
     Logout {
         /// The account to sign out: as `exarch accounts` lists it, with or without its service,
         /// its account ID, or a service with one account. Or an MCP server's address.

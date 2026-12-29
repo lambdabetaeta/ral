@@ -37,7 +37,7 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     (
         "exits",
         "exits [<status>, ...] { body } { |status| handler }  — hand over an exit status that is an answer.\n\n\
-         The handler runs only if the body fails with a listed status, each 1 to 255. Any other ending passes on. ral's own failures have 125, so a 1 is always the answer of a program.\n\n\
+         The handler runs only if the body fails with a listed status, each 1 to 255. Any other ending passes on. ral's own failures have 125, so a 1 is the answer of a program, or of a `fail` that says so.\n\n\
          `passes { body }` answers true or false for a test such as `grep -q`, and `tolerate [1] { body }` lets a status count as success.\n\n\
          Example:\n  exits [1] { diff old new } { |_| echo changed }",
     ),
@@ -51,9 +51,9 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
         "grant [capabilities] { body }  — run a block with reduced authority.\n\n\
          A grant is `[allow: subjects, deny: subjects]`, the same subjects on both sides: `read`, `write`, `run`, `net`, `env`, `gpu`, `editor`, `shell`. `allow` is complete about each subject that it names and silent about the others, which stay as they were, as if it listed `` `any `` (`read` and `write` are one subject, the files). `deny` only takes away, and wins. Nested grants intersect, and no grant can restore authority withheld outside it. `grant [] { body }` changes nothing. Work spawned inside inherits the active grant.\n\n\
          The outer brackets are syntax, not a collection literal: write `allow` and `deny` there, with no bound bundle or spread (`grant $caps { ... }` is a parse error). Lists may be computed; a misspelled key is a static error. `[]` is the empty option set; `[:]`, an empty map, is refused. The capability fields also describe a restricted sub-environment's grant record.\n\n\
-         `run` lists programs: a bare command (`name git), every tool built into ral and no host file (`bundled), one executable at a place (`cwd tools/lint), every executable under a place or selector (`dir `cwd tools, `dir `path, `dir `system, or a package manager such as `dir `rustup or `dir `homebrew), or `any. There is no argument filtering.\n\n\
+         `run` lists programs: a bare command (`name git), every tool built into ral and no host file (`bundled), one executable at a place (`cwd tools/lint), every executable under a place or selector (`dir `cwd tools, `dir `path), or `any. There is no argument filtering. The selectors are `path`, each folder of `PATH`; `system`; and what a package manager installs: `homebrew`, `macports`, `nix`, `pkgsrc`, `rustup`, `cargo`, `go`, `nvm`, `fnm`, `volta`, `pnpm`, `npm`, `bun`, `deno`, `pyenv`, `uv`, `pipx`, `poetry`, `pdm`, `pipenv`, `hatch`, `virtualenvwrapper`, `conda`, `rbenv`, `ghcup`, `cabal`, `stack`, `opam`, `elan`, `juliaup`, `sdkman`, `jdk`, `asdf`, `mise`, `dotnet`, `coursier`, `texlive`, `scoop`, `chocolatey` and `winget`.\n\n\
          `read` and `write` list places; writing also permits reading, and denying to read also denies writing and running there, while `deny: [write: …]` stops writing alone. An `allow` that names either grants no unlisted reads or writes. Places are tagged anchors: `absolute /path, `cwd relative, `home relative, `tempdir relative, `scratch relative, `gitdir relative, and `xdg-config relative, `xdg-data relative, `xdg-cache relative, `xdg-state relative, or `xdg-bin relative. Relative anchors and symlinks are resolved when the grant begins. `deny` takes no `any for files or programs.\n\n\
-         `net` and `gpu` list `any or nothing, but that an `allow` may name MCP servers in `net`: `deny: [net: [`any]]` denies child networking, `deny: [gpu: [`any]]` the GPU (Linux and macOS; Windows cannot withhold the GPU, and there it changes nothing). `allow: [net: [`mcp 'https://…']]` allows that server alone, which the host calls itself; child networking stays denied. `env` lists the names of host variables, as strings: `allow: [env: ['GITHUB_TOKEN']]`. What is not listed is not there, but for the variables that every grant gives (`HOME`, `PATH`, the locale and the like), which `deny` does not take; what `within [env: …]` sets is passed on. `editor` lists verbs from `read, `write, `tui, and `shell` from `chdir, `detach, or `any. `allow: [shell: [`chdir]]` withholds `detach`.\n\n\
+         `net` and `gpu` list `any or nothing, but that an `allow` may name MCP servers in `net`: `deny: [net: [`any]]` denies child networking, `deny: [gpu: [`any]]` the GPU (Linux and macOS; Windows cannot withhold the GPU, and there it changes nothing). `allow: [net: [`mcp 'https://…']]` allows that server alone, which the host calls itself; child networking stays denied. `env` lists the names of host variables, as strings: `allow: [env: ['GITHUB_TOKEN']]`. Where `allow` names `env`, what is not listed is not there, but for the variables that every grant gives (`HOME`, `PATH`, the locale and the like), which `deny` does not take; what `within [env: …]` sets is passed on. `editor` lists verbs from `read, `write, `tui, and `shell` from `chdir, `detach, or `any. `allow: [shell: [`chdir]]` withholds `detach`.\n\n\
          Allow named commands and system executables, exclude `rm` and `.git`, and write only under `build`:\n  grant [\n    allow: [\n      read: [`cwd .],\n      write: [`cwd build],\n      run: [`name git, `name rg, `dir `system],\n      editor: [`read, `write, `tui],\n      shell: [`chdir],\n    ],\n    deny: [read: [`cwd .git], run: [`name rm], net: [`any], gpu: [`any]],\n  ] {\n    rg TODO src\n  }\n\n\
          Compute a path while keeping the key names explicit; `.` names an anchor itself:\n  let subtree = 'src'\n  grant [allow: [read: [`cwd $subtree]], deny: [net: [`any]]] {\n    from-string < \"$subtree/lib.rs\"\n  }",
     ),
@@ -96,10 +96,37 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     ),
 ];
 
-static LANGUAGE_GUIDES: &[(&str, &str)] = &[(
-    "redirects",
-    "< file, << text, > file (atomic), >> file, >~ file (streamed), 2> file, 2>> file, 2>&1  — bind a computation's standard streams.",
-)];
+/// What is written with signs, under a sign or a word that finds it.
+static LANGUAGE_GUIDES: &[(&str, &str)] = &[
+    (
+        "redirects",
+        "< file, << text, > file (atomic), >> file, >~ file (streamed), 2> file, 2>> file, 2>&1  — bind a computation's standard streams.",
+    ),
+    (
+        "|",
+        "a | b  — run both at once, the output of `a` being the input of `b`. It fails if either does, but `a` may be cut off once `b` has read enough. Bytes cross, not values: `to-json $v | jq . | from-json`.",
+    ),
+    (
+        "?",
+        "a ? b  — run `b` only if `a` failed: `cat VERSION ? echo unknown`. An `exit` is no failure. To look at the error, use `try`.",
+    ),
+    (
+        "!",
+        "!{ body }, !$f  — run a block where a value is wanted: `echo \"today is !{date +%F}\"`, `[count: !{length $xs}]`. Negation is `not`: `$[not !{exists f}]`.",
+    ),
+    (
+        "$",
+        "$name, $(name), $[expression]  — a bound value; the same inside a longer word in double quotes, `\"$(name)-old\"`; arithmetic, comparison, `&&`, `||` and `not`, in which bare digits are a number: `$[$n * 2 > 10]`.",
+    ),
+    (
+        "^",
+        "^name args  — run the program `name` itself, past any binding, handler or builtin of that name. It also runs what a quoted path names: `^'./my tools/x'`, `^\"$dir/x\"`.",
+    ),
+    (
+        "...",
+        "...$xs  — put the elements of a list in place, among arguments or in a list, or the entries of a map in a map: `ls ...!{glob '*.txt'}`, `[...$xs, last]`. In a pattern it takes the rest: `let [first, ...rest] = $xs`.",
+    ),
+];
 
 /// A checked `let` installs its generalised scheme beside the value, so a
 /// definition's most general type reads straight off its binding — the baked

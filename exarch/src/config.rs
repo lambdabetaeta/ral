@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
+use strum::{EnumString, IntoStaticStr, VariantArray};
 
 pub(crate) mod change;
 
@@ -194,7 +195,23 @@ A place looks like `places: [jail: [run: [podman, exec, '-i', jail, exarch], cwd
 `run` starts exarch there, and `cwd` is where the agent begins. With `replica: true`, a window on an \
 exarchate there keeps its log on this machine, all that its agents read, which goes into backups.";
 
-const WORDS: &str = "allow, deny, providers, places, agent-idle and exarchate-idle";
+/// What a config file may say.
+#[derive(Clone, Copy, EnumString, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub(crate) enum Word {
+    Allow,
+    Deny,
+    Providers,
+    Places,
+    AgentIdle,
+    ExarchateIdle,
+}
+
+impl Word {
+    pub(crate) fn names() -> Vec<&'static str> {
+        Self::VARIANTS.iter().map(Into::into).collect()
+    }
+}
 
 /// The folder that the program runs in.
 pub(crate) fn here(label: &str) -> Result<CwdPath, String> {
@@ -378,7 +395,8 @@ fn settled(side: FOValue) -> FOValue {
 fn decode(value: &Value, at: &str) -> Result<Config, String> {
     let FOValue::Map { entries } = decode_data(value, at)? else {
         return Err(format!(
-            "{at}: expected a map with the words {WORDS}, got {}",
+            "{at}: expected a map with the words {}, got {}",
+            Word::names().join(", "),
             value.type_name()
         ));
     };
@@ -391,17 +409,18 @@ fn decode(value: &Value, at: &str) -> Result<Config, String> {
                 format!("{at}: '{word}' must be a string such as '5m', '7d' or 'never'")
             })
         };
-        match word.as_str() {
-            "allow" | "deny" => grant.push((word, settled(said))),
-            "agent-idle" => settings.agent_idle = idle()?,
-            "exarchate-idle" => settings.exarchate_idle = idle()?,
-            "providers" => settings.providers = named(said, at, "provider", provider)?,
-            "places" => settings.places = named(said, at, "place", place)?,
-            _ => {
+        match word.parse() {
+            Ok(Word::Allow | Word::Deny) => grant.push((word, settled(said))),
+            Ok(Word::AgentIdle) => settings.agent_idle = idle()?,
+            Ok(Word::ExarchateIdle) => settings.exarchate_idle = idle()?,
+            Ok(Word::Providers) => settings.providers = named(said, at, "provider", provider)?,
+            Ok(Word::Places) => settings.places = named(said, at, "place", place)?,
+            Err(strum::ParseError::VariantNotFound) => {
                 return Err(format!(
-                    "{at}: unknown word '{}'; the words are {WORDS}. A provider goes under \
+                    "{at}: unknown word '{}'; the words are {}. A provider goes under \
                      `providers`, and an MCP server under `allow: [net: [`mcp ADDRESS]]`.",
-                    printable(&word)
+                    printable(&word),
+                    Word::names().join(", ")
                 ));
             }
         }
@@ -555,7 +574,10 @@ mod tests {
     #[test]
     fn a_misspelt_word_is_told_by_name() {
         let error = read("return [alow: [env: [A]]]").unwrap_err();
-        assert!(error.contains("'alow'") && error.contains(WORDS), "{error}");
+        assert!(
+            error.contains("'alow'") && error.contains(&Word::names().join(", ")),
+            "{error}"
+        );
     }
 
     #[test]

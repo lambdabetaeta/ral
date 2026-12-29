@@ -1,185 +1,141 @@
 ---
 name: exarch-sandbox
-description: How to write a personal exarch sandbox rule (in `config.ral` or an `--extend` file) and where it goes. Use when a command fails with "denied by grant", "denied by active grant" or an OS-sandbox hint, when the user asks why exarch cannot read, run or reach something, or when they want exarch to have more (or less) authority by default.
+description: Sandbox rules for exarch. Use on "denied by grant", "denied by active grant", "grant does not allow" or an OS-sandbox hint, when asked why you cannot read, run or reach something, or to give exarch more or less authority.
 ---
 
-# Personal sandbox rules for exarch
+# Sandbox rules
 
-Your authority is a grant the user chose: the default (`reasonable`) with what the
-two `config.ral` files allow and deny, met with any `--base`, optionally widened by
-`--extend FILE` and narrowed by `--restrict` files. Widening it is the user's
-decision, never yours. Explain the denial, and propose the smallest rule that fixes
-it: with `exarch-config`, which asks the user and, at a yes, holds from your next
-command; where that is refused (a helper, no window, shells at a place or in a
-machine), say where the rule goes, and let the user add it. Never route around a
-denial meanwhile.
+Widening your authority is the person's decision: propose the smallest rule, and
+do not route around the denial. Your prompt's Host section lists the grants in
+force.
 
-## What is in force
+## From message to rule
 
-Your prompt's Host section lists the grant, layer by layer, with the legend.
-The user's banner shows `base` and `extend`. The two files are
-`~/.config/exarch/config.ral` and the project's `.exarch/config.ral`; of the
-latter only what the user has approved holds, whatever its text says now.
+| message | missing | smallest rule |
+|---|---|---|
+| `grant does not allow read access to P` (or `write`) | an allowance | `allow: [read: [P]]` (or `write`) |
+| `command X denied by active grant: …` | `run`, or `read` of the program | `allow: [run: […]]` |
+| `'NAME' is set outside, and the grants here do not give it` | a variable | `allow: [env: ['NAME']]` |
+| `fs read denied by grant: …`, or a grant's `deny: […]` is cited | a `deny` or base exclusion | say why; only removing the deny helps |
+| a program's own `Operation not permitted`, `Permission denied` or `Read-only file system`, with an OS-sandbox hint | what the hint says: `read`, `write`, `run`, `net`, `gpu` | allow that |
 
-## Reading a denial
+`fatal: not a git repository: …/.git/worktrees/…` means a linked worktree: every base but
+`dangerous` leaves out the main repository's `.git`. Allow it to be read, or, to commit,
+written: `` write: [`absolute /path/to/main/.git] ``.
 
-- `… denied by grant` names a path; `… denied by active grant` names a command.
-- An OS-sandbox hint lists the kernel's lines, then says which part of a grant
-  withholds what: `read` or `write` a path, `run` a program, `net` the network,
-  `gpu` the GPU. A pathname socket needs its place written, e.g.
-  `` allow: [write: [`absolute /path/to/socket]] ``; a deny still wins. A grant
-  that leaves writing everywhere but restricts `run`, `net` or `gpu` reaches none.
-  Linux Landlock ABI < 9 does not enforce this pathname-socket limit.
-  A service withheld by the base profile cannot be opened by a grant.
-- The sandbox matches resolved paths. A file reached through a symlink, such as
-  `~/.config/git/config -> ~/dotfiles/git/.config/git/config`, needs its real
-  target granted; the hint already prints the resolved path.
-- If an exclusion covers the path, no allowance helps; tell the user why the
-  base excludes it instead of proposing a rule.
-
-## On Windows
-
-These fail in the sandbox, and no rule fixes them:
-
-- `cargo new` fails at `.git`: pass `--vcs none`.
-- On a Dev Drive (ReFS) git cannot find its folder, and `std::fs::canonicalize`
-  fails.
-- No program may list the folders above the project.
-- A program can make no hard link and no junction.
-- A rename relative to a folder handle fails, so Zig does not build.
-- The clipboard cannot be read.
-- Git Bash and other MSYS programs do not start, so `git clone` from a local folder
-  and shell hooks fail.
-
-While a command runs, a granted folder, or one above something denied, cannot be
-renamed, moved or deleted, and a granted single file cannot be replaced.
-
-A confined command needs Windows 11 24H2 with the updates of August 2026;
-Windows Server has none.
-
-## The file
-
-A `.exarch.ral` file ends in a record written out, as below; a `config.ral`
-returns a map with the same `allow` and `deny` beside its other words. Every key is
-optional; an omitted key changes nothing. Write the `allow:` and `deny:`
-tables out too: bind or compute their lists, not the tables themselves.
-`return $profile`, spread profiles, and decoded whole profiles are refused before
-anything runs. `return ()` states nothing; an empty file is refused, and a
-final `let` is not a profile. See SPEC §21.5 for the host-file rule.
+Example: `git` cannot read `~/.config/git/config`, a link into `~/dotfiles`.
+The project's `config.ral` would gain:
 
 ```ral
 return [
   allow: [
-    read:   [`home dotfiles/git],    # places readable
-    write:  [`home builds],          # places writable (and so readable)
-    run:    [`name rg, `dir `homebrew, `absolute /opt/tool/bin/tool],
-    env:    ['GITHUB_TOKEN'],        # variables passed on from outside
-    editor: [`read],                 # line-editor verbs: `read `write `tui
-    shell:  [`chdir],                # session verbs: `chdir `detach
-  ],
-  deny: [                            # wins over every allowance
-    read:  [`home .aws],             # neither read, written nor run there
-    write: [`home builds/keep],      # read there, never written
-    run:   [`name curl],
-    net:   [`any],                   # withhold the network
-    gpu:   [`any],                   # withhold the GPU
+    read: [`home dotfiles/git],
   ],
 ]
 ```
 
-Places, frozen at launch: `` `home SUB ``, `` `xdg-config SUB `` (likewise
-`xdg-data`, `xdg-cache`, `xdg-state`, `xdg-bin`, honouring `XDG_*_HOME`),
-`` `cwd SUB `` (the launch directory), `` `gitdir SUB ``, `` `scratch SUB ``
-(the environment variable `EXARCH_SCRATCH`), `` `tempdir SUB ``,
-`` `absolute P ``. `.` is the anchor itself. Read environment variables with
-`env`. Prefer an anchored place to `absolute`, so the file travels between
-machines.
+Propose it with `exarch-config` (`explain exarch-config`): at a yes it holds from your next
+command. Where that is refused, tell the person the line and the file.
 
-`env` names variables that exarch was started with: none is given unless listed, as in
-`allow: [env: [NAME]]`, but for the common ones (`PATH`, `HOME` and the like). What a script
-sets with `within [env: …]`, or exarch itself, is not judged.
+Links resolve to real paths: grant the target, which the hint prints. Grant a
+whole dotfiles folder only if it holds no secrets. A folder or program outside
+the project that a link inside it leads to is refused at launch, with the line to
+add.
 
-What `run` takes: `` `name git `` (as `PATH` finds it at launch), `` `bundled ``
-(every tool built into ral, and no host file), a place naming one file,
-or `` `dir PLACE `` and `` `dir SELECTOR `` for every program under a
-directory. Selectors name tool roots: `system`, `homebrew`, `path` (each `PATH`
-entry), and per-ecosystem ones such as `rustup`, `cargo`, `nvm`, `uv`, `pyenv`,
-`ghcup`, `opam`, `nix`. Whatever may run may also be read. `` `any `` in an `allow`
-list is every file, program or verb; `deny` takes it for `net`, `gpu` and verbs.
+A Unix socket at a path is reached by writing: `` write: [`absolute /path/to/socket] ``.
+A service that the platform's own sandbox withholds, no rule opens.
 
-## Semantics that matter
+## Where a rule goes
 
-- **Additive.** An extension's allowances join the base's; they never remove
-  anything. What it denies is added too and always wins.
-- **The base's exclusions stay.** Credential denies (`gh`, `op`, `gcloud`
-  configs, exarch's own credentials, exarch's binary) cannot be undone by any
-  extension; do not re-state them.
-- **A deny is final.** `` deny: [net: [`any]] `` or `` deny: [gpu: [`any]] `` in a base
-  cannot be undone by an extension, and one in an extension takes the network
-  or the GPU away. `confined`, `minimal`, `read-only` and `edit-only` withhold
-  the GPU; `reasonable` and `dangerous` do not. Windows cannot withhold it, and
-  the prompt says so. Verb lists (`editor`, `shell`) join by union.
-- **Silence permits.** A subject that the base's `allow` does not name stays
-  unrestricted, whatever the extension adds: naming more never takes away. `--restrict` files apply after the extension and only narrow.
-- **One extension.** Exarch takes a single `--extend` file per launch, beside the
-  config files.
-- **MCP servers** are named in `net`: ``allow: [net: [`mcp 'ADDRESS']]``. A saved
-  token is sent to a server named in a file or `--extend` alone.
-- **Writes end up run.** Caches are already redirected into scratch; never
-  propose writing to `xdg-config`, `xdg-bin`, shell rc files or dotfiles. A
-  writable directory that is also in `run` lets the agent plant a program.
+- Every project, or this one: a `config.ral`, by ``exarch-config [file: `global, …]`` or
+  `` `project ``. `skill exarch-settings` says where each file is and when it holds.
+- One launch: `exarch --extend FILE` adds (one file); `--restrict FILE` only
+  narrows (any number). Keep the file outside the project.
 
-## Choosing a base
+## The record
 
-`reasonable` (default: reads home configs and caches, writes the tree, runs
-`PATH` and toolchains, network on), `edit-only` (edits, no build tools),
-`read-only` (writes scratch only), `minimal` (system tools, tree, network; no
-home), `confined` (the tree, offline), `dangerous` (no confinement; only inside
-another boundary). Start from the tightest base the work allows and extend it;
-do not reach for `dangerous` to fix one denial.
+```ral
+return [
+  allow: [
+    read:   [`home dotfiles/git],     # places
+    write:  [`home builds],           # places; also readable
+    run:    [`name rg, `bundled, `dir `homebrew, `absolute /opt/tool/bin/tool],
+    env:    ['GITHUB_TOKEN'],         # names, as strings
+    editor: [`read],
+    shell:  [`chdir],
+  ],
+  deny: [
+    read:  [`home .aws],              # neither read, written nor run
+    write: [`home builds/keep],       # read, never written
+    run:   [`name curl],
+    net:   [`any],
+    gpu:   [`any],
+  ],
+]
+```
 
-## Where it goes
+`explain grant` gives every form each subject takes: all the anchors for places, and every
+`dir` selector for the programs of a package manager. An anchor is fixed at launch.
 
-- **A rule for every project** goes under `allow` or `deny` in
-  `$XDG_CONFIG_HOME/exarch/config.ral`, else `~/.config/exarch/config.ral`
-  (`~` is `%USERPROFILE%` on Windows). You cannot write that folder:
-  ``exarch-config [file: `global, …]`` proposes it.
-- **A rule for this project** goes in `.exarch/config.ral`, by
-  ``exarch-config [file: `project, …]``. If you write the file yourself, it holds
-  only once the user says yes to it at their next start in a terminal: tell them
-  that, and that nothing has changed yet.
-- **A rule for one launch** goes in a file such as `personal.exarch.ral` in the
-  config directory, named as `exarch --extend FILE`. Not in a project tree:
-  exarch hides an `--extend` file from the agent it is used for, and what it
-  `use`s, but a launch that does not name it leaves it writable there. It should
-  read no file of the project either.
-- A folder or program outside the project that a link in it leads to is refused
-  at launch, since an agent could have moved that link; the message gives the
-  line to add, which names where it leads.
+The file ends in the record written out; only its lists may be computed. An
+empty file is refused.
+
+## Rules that matter
+
+- Allowances add and never remove. A `deny` wins everywhere and no extension
+  lifts it.
+- A subject that no `allow` of the base names stays unrestricted, except `env`:
+  only common variables such as `PATH` and `HOME` are given unless named.
+- Every base but `dangerous` hides the folders of `gh`, `op`, `gcloud` and `.dotnet/corefx`.
+  exarch's credentials are hidden wherever files are restricted, and its binary
+  cannot run where programs are.
+- A folder both writable and runnable lets an agent plant a program. Do not
+  propose writes to `xdg-config`, `xdg-bin`, shell startup files or dotfiles.
+- A saved MCP token goes only to a server named in a `config.ral` or `--extend`;
+  under `dangerous`, to any (`skill exarch-mcp`).
+
+## Bases
+
+| `--base` | gives |
+|---|---|
+| `reasonable` | default: home configs and caches read; project written; `PATH` and toolchains run; network, GPU |
+| `edit-only` | project written; system and editing tools; no git; network |
+| `read-only` | only scratch written; review tools and git; network |
+| `minimal` | project written; system and project programs; no home; network |
+| `confined` | project written; system and project programs; no home; offline |
+| `dangerous` | no sandbox; only inside another boundary |
+
+The middle four withhold the GPU (not on Windows). A base other
+than `reasonable` stands beside the default: only what both allow is allowed.
+
+## Elsewhere
+
+- `dangerous`: the `config.ral` grants are ignored; `--extend` and `--restrict`
+  still hold.
+- `--vm`: the base alone allows. `config.ral` denials hold, except that a denial
+  of files inside a shared folder stops the start (a `write` denial on a `:ro`
+  folder is fine). `--extend` and `--restrict` are refused.
+- `--at`: base and `config.ral` allow and deny apply there; `--extend` and
+  `--restrict` are refused (`skill exarch-places`).
 
 ## Checking a rule
 
-A grant only narrows, so you may try a record's syntax in your own shell
-safely: `grant [allow: [read: [`home dotfiles/git]]] { echo ok }`. The user can
-check the file itself with `ral --norc --capabilities FILE -c 'echo ok'`, and
-exarch refuses to launch on a malformed `--extend`, naming the file and the fault.
+Test a record's form in your shell:
+``grant [allow: [read: [`home dotfiles/git]]] { echo ok }``. The person can check
+a file with `ral --norc --capabilities FILE -c 'echo ok'`.
 
-## Worked example: symlinked dotfiles
+## Windows
 
-On macOS, `~/.config/git/config` links into `~/dotfiles`, so `git` fails with
-"Operation not permitted" although `reasonable` reads `xdg-config`. The hint
-lists `/Users/me/dotfiles/git/.config/git/config` under `read`.
+No rule cures these:
 
-```ral
-return [
-  allow: [
-    read: [
-      `home dotfiles/git,   # ~/.config/git links here
-    ],
-  ],
-]
-```
+- `cargo new` fails at `.git`: pass `--vcs none`.
+- On a Dev Drive, git cannot find its folder and path canonicalisation fails.
+- Programs cannot list folders above the project, make hard links or junctions,
+  rename relative to a folder handle (Zig does not build) or read the clipboard.
+- Git Bash and other MSYS programs do not start, so cloning a local folder and
+  shell hooks fail.
 
-Granting `` `home dotfiles `` whole fixes every linked config at once and is
-reasonable only if that tree holds no secrets: check for ignored files (shell
-history, `.env`, keys) before proposing it, and grant per package otherwise.
+While a command runs, a granted folder, or one above something denied, cannot be
+renamed or deleted, and a granted single file cannot be replaced. A sandboxed
+command needs Windows 11 24H2 with the August 2026 updates; Windows Server has
+none.

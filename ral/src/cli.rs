@@ -201,7 +201,7 @@ struct Cli {
     /// Run the next argument as ral source code.
     ///
     /// Ral puts every later argument in `args`, even when it starts with a
-    /// hyphen. For example, `ral -c 'show !{args}' one two` runs the given source
+    /// hyphen. For example, `ral -c 'echo ...!{args}' one two` runs the given source
     /// with `one` and `two` as its arguments. Put shell options before `-c`;
     /// in short clusters, put `c` last (`-ec`, `-lc`). Text attached after `c`
     /// is source, so `-ce` runs `e`. Inline code does not bind `$SCRIPT`.

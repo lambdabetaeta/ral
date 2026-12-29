@@ -1,0 +1,84 @@
+---
+name: exarch-window
+description: The window's slash commands, keys, pickers and status line. Use when the user asks how to do something there, such as stop or switch agents, scroll, copy, export, rewind, edit a prompt, or answer a question of yours.
+---
+
+This is the terminal window. The desktop app has buttons instead.
+
+## How to
+
+| Task | What to do |
+| --- | --- |
+| Stop the agent | Esc or Ctrl-C. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel, popup or search takes the key first, and Ctrl-C with text selected in the prompt box copies it. |
+| Take back messages | `/rewind`, then choose a prompt: it and all after it leave the conversation. Files, the shell and helpers stay as they are. |
+| Start a new line | Shift-Enter or Ctrl-J. Use Ctrl-J if Shift-Enter sends. |
+| Queue a message while the agent works | Type it and press Enter. |
+| Take queued messages back | Up, with the prompt box empty. |
+| See the other agents | With two or more, Tab moves into their list. Up/Down choose, Enter shows that agent, Tab or Esc leaves. Or `/focus NAME`. |
+| Answer a proposed change to a config file | Ctrl-O. `y` accepts, once the last line has been shown. `n` refuses. Esc or `d` closes and leaves the question open. Arrows, PgUp/PgDn and Home/End scroll. |
+| Copy part of the transcript | Drag over it with the mouse; releasing copies. With Shift held, exarch leaves the drag to the terminal. |
+| Copy the last reply | `/copy`, when the transcript ends with it. |
+| Copy from the prompt box | Select with the mouse, then Ctrl-C, Ctrl-Shift-C, Cmd-C, Ctrl-Insert or right-click. |
+| Scroll | Mouse wheel, PgUp, PgDn. |
+| Show more or less of a block | Click it, if it lights up under the pointer. `/thinking` does this for all thinking at once. |
+| Edit the prompt in an editor | Ctrl-G or Ctrl-X Ctrl-E. Uses `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). Saving does not send. |
+| Reuse an earlier prompt | Up in an empty prompt box. For an older one, Ctrl-A and Up again; for a newer one, Down at the end. |
+| Undo, redo in the prompt box | Ctrl-Z, Ctrl-Shift-Z. |
+| Search earlier prompts | Ctrl-R, then type. Ctrl-R or Up goes older, Ctrl-S or Down newer, Enter takes, Esc cancels. |
+| Complete a slash command | Type `/`. Up/Down or Tab choose, Enter takes. |
+| Leave and let the work go on | `/detach`. The person types `exarch attach` to come back. |
+| End | `/quit` or `/exit`. `skill exarch-running` says more. |
+
+## Slash commands
+
+- `/help`: List the available commands.
+- `/legend`: Decode the rail, bars, grain, and inks.
+- `/thinking`: Collapse or expand thinking, on screen and to come.
+- `/clear`: Begin afresh: the conversation, the shell and this agent's helpers go.
+- `/copy`: Copy the reply that the transcript ends with.
+- `/export <path>`: Write this tab's transcript to a new text file.
+- `/model`: Switch the model or provider.
+- `/login`: Sign in to a plan: ChatGPT, Codex or Grok.
+- `/providers`: Manage providers: API keys, custom endpoints, plan sign-ins.
+- `/limits`: Show what is left of each subscription's ration.
+- `/new [name]`: Start another agent, which knows nothing; Tab reaches it.
+- `/branch [name]`: Start another agent with this one's conversation and a fresh shell.
+- `/close`: End this agent and its helpers for good: --resume will not reopen them.
+- `/focus <name>`: Show the tab of a live agent.
+- `/context`: Survey the model context without changing it.
+- `/rewind`: Pick a prompt to go back to; descendants and the shell are untouched.
+- `/resources`: Show what the agent holds: workers, bindings, inbox, log, disk.
+- `/resume`: Take up an earlier exarchate of this folder; `d` dissolves one that lives.
+- `/detach`: Leave the exarchate to go on; `exarch attach` comes back to it.
+- `/quit (/exit)`: Dissolve the exarchate; `--resume` restores it.
+
+- Before a model is chosen, only `/help`, `/legend`, `/model`, `/login`, `/providers`, `/limits`, `/resume` and `/quit` work. A message sent then comes back into the prompt box once a model is chosen.
+- A message that begins with an unknown `/word` is refused. Put a word before a path: `read /tmp/notes.txt`, not `/tmp/notes.txt`.
+- Several windows may be open on one exarchate (one exarch process with its agents). `/model` and `/limits` work in each; `/login` and `/providers` only on the computer where it runs, `/resume` in none that `exarch attach` opened.
+- A command that takes no argument, followed by words, is not a command: `/copy the file` is sent to the agent as a message.
+
+## Keys in the pickers
+
+Esc, Ctrl-C and Ctrl-D cancel or go back.
+
+| Picker | Keys |
+| --- | --- |
+| `/model` | Type to filter. Tab and Shift-Tab move between the model list, via, effort, temp and top-p. Arrows choose or change. Enter applies. `via` (which upstream serves the model) is for OpenRouter only. |
+| `/providers` | Up/Down move. Enter or `k` sets a key, and Enter on a plan signs in again; `x` clears it, `a` adds an endpoint, `d` removes or signs out (`y` confirms), `l` signs in. In the endpoint form, Tab moves, Left/Right change the protocol, Ctrl-S saves. |
+| `/login` | Up/Down choose the account, Left/Right the method, Enter signs in. `y` copies the address or code. |
+| `/resume` | Up/Down, PgUp/PgDn, Home/End. Enter opens, `d` ends one that is still running, without asking. |
+| `/rewind` | The same list keys. Enter rewinds. |
+
+## What is on the screen
+
+The status line, under the transcript, shows from left to right: how long the current step has taken, nothing at rest; what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage. `shell silent` means that nothing comes from a shell in a container or on another machine.
+
+`/legend` explains the marks and colours in the transcript.
+
+## Vi keys
+
+The person starts with `exarch --vi` to edit the prompt with a subset of vi keys, beginning in insert mode. While the agent works, Esc stops it and does not leave insert mode. `exarch attach --vi` has them too.
+
+## What the window cannot do
+
+It cannot search the transcript, jump to its start or end with one key, or select it with the keyboard. Keys cannot be rebound, and there is no theme setting.

@@ -40,6 +40,29 @@ pub(super) struct Spec {
     command: fn(&str) -> Command,
 }
 
+impl Spec {
+    /// Its name, its argument and its aliases.
+    fn label(&self) -> String {
+        let mut label = self.name.to_string();
+        if let Arg::Optional(hint) | Arg::Required(hint) = self.arg {
+            let _ = write!(label, " {hint}");
+        }
+        if !self.aliases.is_empty() {
+            let _ = write!(label, " ({})", self.aliases.join(", "));
+        }
+        label
+    }
+}
+
+/// The slash commands as a Markdown list.
+#[cfg(test)]
+pub(crate) fn listed() -> String {
+    COMMANDS.iter().fold(String::new(), |mut list, c| {
+        let _ = writeln!(list, "- `{}`: {}", c.label(), c.help);
+        list
+    })
+}
+
 /// The name asked for a new agent, if one is.
 fn named(argument: &str) -> Option<String> {
     (!argument.is_empty()).then(|| argument.to_owned())
@@ -73,21 +96,21 @@ const COMMANDS: &[Spec] = &[
         name: "/clear",
         aliases: &[],
         arg: Arg::No,
-        help: "Forget the conversation and clear the screen.",
+        help: "Begin afresh: the conversation, the shell and this agent's helpers go.",
         command: |_| Command::Agent(AgentCommand::Clear),
     },
     Spec {
         name: "/copy",
         aliases: &[],
         arg: Arg::No,
-        help: "Copy the latest reply to the clipboard.",
+        help: "Copy the reply that the transcript ends with.",
         command: |_| Command::Copy,
     },
     Spec {
         name: "/export",
         aliases: &[],
         arg: Arg::Required("<path>"),
-        help: "Write the user view to a file.",
+        help: "Write this tab's transcript to a new text file.",
         command: |a| Command::Export(a.to_owned()),
     },
     Spec {
@@ -122,28 +145,28 @@ const COMMANDS: &[Spec] = &[
         name: "/new",
         aliases: &[],
         arg: Arg::Optional("[name]"),
-        help: "Open a new, empty session.",
+        help: "Start another agent, which knows nothing; Tab reaches it.",
         command: |a| Command::Agent(AgentCommand::New { name: named(a) }),
     },
     Spec {
         name: "/branch",
         aliases: &[],
         arg: Arg::Optional("[name]"),
-        help: "Open a new session with this tab's context (fresh shell).",
+        help: "Start another agent with this one's conversation and a fresh shell.",
         command: |a| Command::Agent(AgentCommand::Branch { name: named(a) }),
     },
     Spec {
         name: "/close",
         aliases: &[],
         arg: Arg::No,
-        help: "End this session for good: --resume will not reopen it.",
+        help: "End this agent and its helpers for good: --resume will not reopen them.",
         command: |_| Command::Agent(AgentCommand::Close),
     },
     Spec {
         name: "/focus",
         aliases: &[],
         arg: Arg::Required("<name>"),
-        help: "Attach to a live agent by name.",
+        help: "Show the tab of a live agent.",
         command: |a| Command::Focus(a.to_owned()),
     },
     Spec {
@@ -164,7 +187,7 @@ const COMMANDS: &[Spec] = &[
         name: "/resources",
         aliases: &[],
         arg: Arg::No,
-        help: "Show the agent's resource probes: workers, inbox, log, disk.",
+        help: "Show what the agent holds: workers, bindings, inbox, log, disk.",
         command: |_| Command::Resources,
     },
     Spec {
@@ -338,18 +361,9 @@ pub(super) fn resolve_export_path(arg: &str, cwd: &ral_core::path::CwdPath) -> P
 pub(super) fn cmd_help(app: &mut App) {
     let rows = COMMANDS
         .iter()
-        .map(|c| {
-            let mut label = c.name.to_string();
-            if let Arg::Optional(hint) | Arg::Required(hint) = c.arg {
-                let _ = write!(label, " {hint}");
-            }
-            if !c.aliases.is_empty() {
-                let _ = write!(label, " ({})", c.aliases.join(", "));
-            }
-            Field {
-                label,
-                value: FieldVal::inline(vec![Span::plain(c.help)]),
-            }
+        .map(|c| Field {
+            label: c.label(),
+            value: FieldVal::inline(vec![Span::plain(c.help)]),
         })
         .collect();
     let card = Card(vec![Mark::heading("commands"), Mark::Fields { rows }]);

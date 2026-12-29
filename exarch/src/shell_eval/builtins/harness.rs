@@ -36,11 +36,17 @@ exarch-config [file: `project | `global, text: <Str>, rationale: <Str>]  \
 `text` is the whole new file, so read the old one first (.exarch/config.ral here, \
 ~/.config/exarch/config.ral) and keep what is in it. The person is shown the lines that change, \
 what exarch says that they do, and your rationale: one or two sentences on what you lack and what \
-for. The global file holds no command, no `~` and no `xdg:`.
+for. A text for the global file calls no command, not even `env`, and has no `~` and no `xdg:` in \
+it; the words of a place's `run` are data and may stand there. `skill exarch-settings` has the words \
+of a config file, and `skill exarch-sandbox` those of a permission.
 
 It returns at once. Say in a sentence what you asked for, and end your turn: the answer comes as a \
-message, and a yes holds from your next command. One question waits at a time; another takes its \
-place. Ask for the least that will do, and never again for what was refused.";
+message, and a yes holds from your next command, but for idle times, which count from the next start. One question waits at a time; another takes its \
+place. Ask for the least that will do, and never again for what was refused.
+
+Only an agent that answers to the person may ask, in a window, with its shells on this computer: a \
+helper replies to its parent, and elsewhere you say which line to add. A text has at most 64 KiB, a \
+rationale 1000 bytes.";
 
 /// The model's argument as first-order data, the only kind that crosses.
 pub(super) fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
@@ -392,7 +398,8 @@ Start a child
     ]
 
 All five fields are required. name must be unique among live agents, 1–24 ASCII
-letters, digits, hyphens, or underscores. start returns immediately; a notice
+letters, digits, hyphens, or underscores. Agents nest three deep below the one
+that answers to the human; how many each starts is not limited. start returns immediately; a notice
 arrives when the child replies or ends. Do not poll for completion.
 
 Both types inherit a snapshot of your bindings, cwd, and environment, but not
@@ -400,7 +407,7 @@ live job handles. Files remain shared. Later bindings in either shell do not
 update the other shell.
 
 - `amnemon starts without your conversation. Pass the task and binding names.
-- `mnemon inherits your conversation and its cache, then receives the new prompt.
+- `mnemon inherits your conversation before this turn, then receives the new prompt.
 
 Raw prompts keep references such as $plan literal. The child reads the binding;
 there is no need to interpolate or copy its contents into the prompt. Bound
@@ -413,7 +420,7 @@ grant adds a restriction to your authority; it cannot grant anything you lack:
 - `inherit keeps your authority.
 - `confined permits working-tree and scratch I/O and local tooling, offline and without the GPU.
 - `read-only permits project reads; writes are limited to scratch; no GPU.
-- `edit-only permits project edits, without build tooling or the GPU.
+- `edit-only permits project edits with system and editing tools; no git, no toolchains, no GPU.
 - `reasonable permits everyday development tooling, the GPU included.
 - `restrict R accepts a capability record as in grant [...] { ... }. A named
   profile takes no environment variable from you; a record may: env: [].
@@ -540,7 +547,8 @@ for descendants, parked with a reply, and parked without one. idle-s counts
 seconds since parking, zero while busy; elapsed-s counts seconds since birth.
 Use list to recover names or inspect the tree, not as a completion poll.
 
-Every operation except list and read returns [live: Int, replied: Int]. live
+listen returns what exarch-schedules `list does; every other operation but list
+and read returns [live: Int, replied: Int]. live
 counts other live agents in your tree; replied counts direct children holding
 a reply. Reading does not decrement replied, so it is not an unread count.
 
@@ -686,7 +694,7 @@ whether a person spoke there.",
     let offers = mcp-list 'https://mcp.example.com/mcp'
     map { |t| $t[name] } $offers[tools]
 
-A server is its address, https:// anywhere or http:// on this computer; nothing is declared. Where it needs a token, a person saves one with `exarch login ADDRESS`, for https:// alone. In a grant, net: [`mcp ADDRESS] allows calls to that server and no other network: programs stay offline. Foreground only: inside spawn { … }, par or a pipeline it errors.",
+A server is its address, https:// anywhere or http:// on this computer; where it needs none, nothing is declared. A token is saved by a person, and used where a config file allows the server: `skill exarch-mcp`. In a grant, net: [`mcp ADDRESS] allows calls to that server and no other network: programs stay offline. Foreground only: inside spawn { … }, par or a pipeline it errors.",
         BuiltinBody::Static(builtin_mcp_list),
     ),
     BuiltinEntry::new(
