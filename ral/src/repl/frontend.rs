@@ -14,6 +14,8 @@ use ral_core::syntax::parser::needs_continuation;
 use std::io;
 
 use super::prompt::PromptText;
+#[cfg(unix)]
+use super::session::claim_terminal;
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum ReadOutcome {
@@ -65,9 +67,13 @@ fn failed(error: &io::Error) -> ReadOutcome {
             );
             ReadOutcome::Again
         }
-        // The terminal has gone: the status of a SIGHUP, whichever is heard first.
+        // A read from the background, or a terminal that has gone: the status of
+        // a SIGHUP, whichever is heard first.
         #[cfg(unix)]
-        _ if error.raw_os_error() == Some(libc::EIO) => ReadOutcome::End(143),
+        _ if error.raw_os_error() == Some(libc::EIO) => match claim_terminal() {
+            Ok(()) => ReadOutcome::Again,
+            Err(_) => ReadOutcome::End(143),
+        },
         _ => {
             terminal::cmd_error("ral", &error.to_string());
             ReadOutcome::End(OWN_FAILURE.get())

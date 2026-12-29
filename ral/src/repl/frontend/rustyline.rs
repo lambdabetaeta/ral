@@ -24,6 +24,8 @@ use super::super::complete::{RalHelper, painted};
 use super::super::cursor::{erase_drawn, partial_line_marker};
 use super::super::host::ReplHost;
 use super::super::prompt::PromptText;
+#[cfg(unix)]
+use super::super::session::in_its_first_group;
 use super::{Frontend, ReadOutcome, entered, failed};
 use crate::protocol::EDITOR_HOOK;
 use keys::{Key, Pressed};
@@ -120,7 +122,7 @@ impl RustylineFrontend {
         let initial = (left.as_str(), line.right.as_str());
         let read = || self.rl.readline_with_initial(&shown, initial);
         #[cfg(unix)]
-        let read = || self.wake.reading(read);
+        let read = || self.wake.reading(|| stopping_in_background(read));
         self.host.above.reading(read, |read| {
             let pressed = self.pressed.lock_ignore_poison().take();
             let text = match read {
@@ -166,6 +168,22 @@ impl RustylineFrontend {
             ReadOutcome::Again
         })
     }
+}
+
+/// Run `read` with SIGTTOU at its default, so that the editor, from the
+/// background, stops before it sets the terminal's modes: not where only
+/// `claim_terminal` stops the group that the shell above knows.
+#[cfg(unix)]
+fn stopping_in_background<T>(read: impl FnOnce() -> T) -> T {
+    use ral_core::process::{Disposition, install};
+    if !in_its_first_group() {
+        return read();
+    }
+    let sigttou = |to| install(libc::SIGTTOU, to).expect("SIGTTOU is catchable");
+    sigttou(Disposition::Default);
+    let read = read();
+    sigttou(Disposition::Ignore);
+    read
 }
 
 /// After a Ctrl-C: what was to be edited or said stays.

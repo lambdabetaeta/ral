@@ -8,7 +8,11 @@ use ral_core::io::terminal::{self, InteractiveMode, TerminalState};
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
 use rustyline::config::BellStyle;
+#[cfg(unix)]
+use std::io::IsTerminal as _;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::OnceLock;
 
 use super::super::frontend::{Frontend, MinimalFrontend, RustylineFrontend};
 use super::super::history::History;
@@ -43,11 +47,11 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
     {
         use ral_core::process::{Disposition, install};
         // Ignore SIGTTOU before the claim, whose `tcsetpgrp` runs from a
-        // group not yet in the foreground; SIGTTIN must stop the shell
-        // until after, since the claim parks it there.
+        // group not yet in the foreground.
         install(libc::SIGTTOU, Disposition::Ignore)?;
-        install(libc::SIGTTIN, Disposition::Default)?;
-        let claim = claim_terminal().unwrap_or_else(|msg| {
+        if std::io::stdin().is_terminal()
+            && let Err(msg) = claim_terminal()
+        {
             // A REPL that can't claim its tty is awkward (job control
             // won't work, ^C delivery may misroute) but not fatal — many
             // unusual terminal setups (nested shell-in-pipe, container
@@ -56,8 +60,7 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
             terminal::shell_warning(&format!(
                 "ral: could not claim terminal: {msg}; job control may misbehave"
             ));
-            TerminalClaim::default()
-        });
+        }
         // The non-escalating interrupt rather than SIG_IGN: a no-op between
         // commands, and a cancel of the foreground scope — whence the
         // pipeline's own teardown — during a run.
@@ -72,13 +75,12 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
         install(libc::SIGTSTP, Disposition::Ignore)?;
         install(libc::SIGTTIN, Disposition::Ignore)?;
         install(libc::SIGPIPE, Disposition::Ignore)?;
-        Ok(claim)
     }
     #[cfg(windows)]
     {
         ral_core::process::install_interrupt_handler();
-        Ok(TerminalClaim::default())
     }
+    Ok(TerminalClaim)
 }
 
 /// Hear SIGINT though the parent blocked it: every thread and child takes this
@@ -102,27 +104,23 @@ fn unblock_interrupt() -> std::io::Result<()> {
 /// in and handed back to it on drop.  Without the handback a parent that does
 /// no job control — `vim`'s `:sh`, `su` — is left in the background, and
 /// stops on its next terminal read.
-#[derive(Default)]
-pub(super) struct TerminalClaim {
-    /// The group left behind; `None` when the shell already led its own.
-    #[cfg(unix)]
-    left: Option<rustix::process::Pid>,
-}
+pub(super) struct TerminalClaim;
+
+/// The group that ral left for one of its own.
+#[cfg(unix)]
+static LEFT: OnceLock<rustix::process::Pid> = OnceLock::new();
 
 #[cfg(unix)]
 impl Drop for TerminalClaim {
     fn drop(&mut self) {
-        if let Some(group) = self.left {
+        if let Some(&group) = LEFT.get() {
             let _ = rustix::termios::tcsetpgrp(rustix::stdio::stdin(), group);
         }
     }
 }
 
-/// Ensure the shell is the foreground process-group leader of its controlling terminal.
-///
-/// Wait until the shell is in the foreground, then become the leader of a new
-/// process group and claim the terminal via `tcsetpgrp`.  No-op (returns `Ok`)
-/// if stdin is not a tty.
+/// Make ral the leader of the terminal's foreground group, at the start and after a read from
+/// the background; stdin is a terminal.
 ///
 /// SIGTTOU is ignored by the time we arrive, so a bare `tcsetpgrp` would
 /// succeed from a *background* group too — which is the bug: `ral &` launched
@@ -130,27 +128,32 @@ impl Drop for TerminalClaim {
 /// current job, and the two would then fight for keystrokes.  Instead we
 /// follow the standard job-control init protocol: while another group owns the
 /// terminal, stop ourselves with SIGTTIN and only proceed once the user (or the
-/// parent shell) has foregrounded us.  SIGTTIN must be at its default
-/// disposition for the stop to take effect; `setup_signals` ignores it only
-/// after this returns.
+/// parent shell) has foregrounded us.  SIGTTIN is at its default disposition
+/// for that, and ignored once this succeeds.
+///
+/// We stop in the group that we were started in: the shell above knows no
+/// other, and brings no other to the front.
 ///
 /// `setpgid` is skipped when pgid already equals pid — that covers both the
 /// trivial no-op case and a session leader, on which `setpgid` returns EPERM.
-/// Otherwise the group left is recorded, for the claim to hand back.
 ///
-/// Failure of either `setpgid` or `tcsetpgrp` is reported as the underlying
-/// `errno` message; callers decide whether to abort or carry on degraded.
+/// Failure is reported as the underlying `errno` message; callers decide
+/// whether to end or carry on degraded.
 #[cfg(unix)]
-fn claim_terminal() -> Result<TerminalClaim, String> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        return Ok(TerminalClaim::default());
-    }
+pub(in crate::repl) fn claim_terminal() -> Result<(), String> {
+    use ral_core::process::{Disposition, install};
+    let sigttin = |to| install(libc::SIGTTIN, to).map_err(|e| format!("SIGTTIN: {e}"));
+    let setpgid =
+        |group| rustix::process::setpgid(None, group).map_err(|e| format!("setpgid: {e}"));
     let stdin = rustix::stdio::stdin();
+    sigttin(Disposition::Default)?;
+    if let Some(&left) = LEFT.get() {
+        setpgid(Some(left))?;
+    }
     // Park ourselves out of the parent's way until foregrounded.  Each
     // SIGTTIN stops the whole group; when resumed we re-check, since the
-    // foreground may have changed again.  A bounded number of parks: a
-    // terminal whose foreground group is gone would stop us for ever.
+    // foreground may have changed again.  A bounded number of parks: an
+    // orphaned group is not stopped, and would spin.
     let group = rustix::process::getpgrp();
     let mut parks = 0..64;
     while rustix::termios::tcgetpgrp(stdin).map_err(|e| format!("tcgetpgrp: {e}"))? != group {
@@ -160,16 +163,22 @@ fn claim_terminal() -> Result<TerminalClaim, String> {
         )?;
         rustix::process::kill_current_process_group(rustix::process::Signal::TTIN)
             .map_err(|e| format!("kill(SIGTTIN): {e}"))?;
+        // It may be another thread that takes the signal, and stops this one.
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let pid = rustix::process::getpid();
-    let left = if group == pid {
-        None
-    } else {
-        rustix::process::setpgid(None, None).map_err(|e| format!("setpgid: {e}"))?;
-        Some(group)
-    };
+    if group != pid {
+        setpgid(None)?;
+        let _ = LEFT.set(group);
+    }
     rustix::termios::tcsetpgrp(stdin, pid).map_err(|e| format!("tcsetpgrp: {e}"))?;
-    Ok(TerminalClaim { left })
+    sigttin(Disposition::Ignore)
+}
+
+/// Whether the shell above knows ral's own group, and so sees it stop.
+#[cfg(unix)]
+pub(in crate::repl) fn in_its_first_group() -> bool {
+    LEFT.get().is_none()
 }
 
 /// Save terminal state and install a panic hook that restores it and writes a crash log.

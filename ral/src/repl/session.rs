@@ -10,6 +10,9 @@
 
 mod boot;
 
+#[cfg(unix)]
+pub(super) use boot::{claim_terminal, in_its_first_group};
+
 use ral_core::carrier::{IdentityTransport, Transport};
 use ral_core::errln;
 use ral_core::io::terminal::TerminalState;

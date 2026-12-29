@@ -469,6 +469,57 @@ fn a_loan_that_ends_behind_a_shell_leaves_it_the_terminal() {
     }
 }
 
+/// ral, stopped at its prompt and left in the background, waits there: the
+/// shell above keeps the terminal, and `fg` gives ral a line. A ral that a script
+/// started waits in the script's group, which is all that the shell knows.
+#[test]
+fn a_prompt_in_the_background_waits_for_the_foreground() {
+    let ral = ral_command().get_program().to_str().unwrap().to_owned();
+    for (mode, how) in [
+        ("minimal", "exec"),
+        ("minimal", ""),
+        ("full", "exec"),
+        ("full", ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shell = under_sh(dir.path(), "PS1=idle exec bash --norc --noprofile -i", "");
+        shell.send_line(&format!(
+            "TERM=xterm RAL_INTERACTIVE_MODE={mode} \
+             sh -c 'echo $$ > job; {how} \"{ral}\" -i --norc; :'"
+        ));
+        let up = shell.wait_until(WAIT, |t| t.contains('❯'));
+        assert!(up, "{mode}, {how}: {}", shell.text());
+        let job = std::fs::read_to_string(dir.path().join("job")).unwrap();
+        let job: libc::pid_t = job.trim().parse().unwrap();
+        assert_eq!(shell.foreground_pgid() == Some(job), how == "exec");
+        // SAFETY: the test's own job.
+        unsafe { libc::kill(-job, libc::SIGSTOP) };
+        let stopped = shell.wait_until(WAIT, |t| t.contains("Stopped"));
+        assert!(stopped, "{mode}, {how}: {}", shell.text());
+        shell.send_line("bg");
+        // What is typed for the shell wakes ral's read too, which stops ral
+        // again unless the shell was quicker to take it.
+        let waits = (0..40).any(|_| {
+            shell.send_line(":");
+            shell.wait_until(Duration::from_millis(200), |t| {
+                t.matches("Stopped").count() >= 2
+            })
+        });
+        assert!(waits, "{mode}, {how}: {}", shell.text());
+        shell.send_line("echo behind$((6*7))");
+        let works = shell.wait_until(WAIT, |t| t.contains("behind42"));
+        assert!(works, "{mode}, {how}: {}", shell.text());
+        let prompts = shell.text().matches('❯').count();
+        shell.send_line("fg");
+        let drawn = shell.wait_until(WAIT, |t| t.matches('❯').count() > prompts);
+        assert!(drawn, "{mode}, {how}: {}", shell.text());
+        shell.send_line("echo in-front");
+        let took = shell.wait_until(WAIT, |t| printed(t, "in-front"));
+        let text = shell.finish();
+        assert!(took, "{mode}, {how}: {text}");
+    }
+}
+
 /// No shell has taken the terminal where a command leaves a group of its own in
 /// front, nor where ral is stopped and continued unseen: ral has it again.
 #[test]

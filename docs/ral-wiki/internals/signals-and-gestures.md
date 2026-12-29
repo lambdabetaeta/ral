@@ -37,7 +37,7 @@ What each host does with an ambient cause:
 
 `TERMINAL_CANCEL_SIGNALS` maps SIGINT to `Interrupted`, SIGQUIT to `Aborted`, and SIGHUP to `Terminated`. The shutdown handler defaults to session termination for SIGTERM; `terminal_cancel_cause` uses only the terminal mapping when interpreting reports from a foreground group.
 
-- **ral REPL (Unix):** SIGINT `Interrupt`; SIGQUIT `Abort`; SIGTERM and SIGHUP `Shutdown`; SIGTSTP, SIGTTIN and SIGPIPE `Ignore`. The shell is never stopped itself, and a stop reaching one of its children is the reaper's to answer ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
+- **ral REPL (Unix):** SIGINT `Interrupt`; SIGQUIT `Abort`; SIGTERM and SIGHUP `Shutdown`; SIGTSTP, SIGTTIN and SIGPIPE `Ignore`. The shell is never stopped itself, save that a prompt read from the background waits, stopped by SIGTTIN or by the SIGTTOU that the line editor leaves at its default, until the terminal is ral's again; ral waits in the group it was started in, the only one that the shell above brings to the front; and a stop reaching one of its children is the reaper's to answer ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
 - **ral batch:** `Shutdown` on SIGINT, SIGQUIT, SIGTERM and SIGHUP.
 - **exarch:** batch's table, then SIGINT replaced by `Interrupt`, so a stray SIGINT cancels the exchange and cannot kill exarch; SIGQUIT ends the fleet.
 - **Windows:** batch's console handler counts events as the ladder does; the REPL's handler is non-escalating; exarch's handler claims Ctrl-C and Ctrl-Break first and reports them handled.
