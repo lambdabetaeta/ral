@@ -33,7 +33,7 @@ mod stamp;
 mod tests;
 
 use acl::{
-    AceType, OICI_ACE_FLAGS, Target, appcontainer_already_grants, apply_explicit_ace,
+    AceType, OICI_ACE_FLAGS, Security, Target, appcontainer_already_grants, apply_explicit_ace,
     apply_mandatory_label_ace, explicit_ace_for_sid, low_integrity_label_present,
 };
 pub(crate) use deny::{ContainerAccess, ensure_unreachable};
@@ -177,6 +177,8 @@ pub(crate) fn ensure_frozen_grant(
 ) -> Result<(), DaclError> {
     cancelled(cancel)?;
     let target = pin.target();
+    // Before the label too, so that a refused object is left as it was.
+    Security::permissions(target)?;
     let inheritable = kind.inherits()
         && target
             .is_dir()

@@ -180,6 +180,17 @@ impl Security {
         Self::held(target.handle, target.path, kind)
     }
 
+    /// The DACL, refused where the object has none, be it NULL or not present:
+    /// Windows then lets everyone do everything, and a list merged from nothing
+    /// would hold our entry alone. An empty list is not null.
+    pub(super) fn permissions(target: Target<'_>) -> Result<Self, DaclError> {
+        let security = Self::of(target, AclKind::Dacl)?;
+        if security.acl.is_null() {
+            return Err(DaclFailure::NoPermissionList(shown(target.path)).into());
+        }
+        Ok(security)
+    }
+
     pub(super) fn held(
         handle: &OwnedHandle,
         path: &Path,
@@ -369,10 +380,9 @@ pub(super) fn apply_explicit_ace(
         Trustee: trustee_for(&sid),
     };
 
-    let security = Security::of(target, AclKind::Dacl)?;
+    let security = Security::permissions(target)?;
     let mut new_dacl: *mut ACL = std::ptr::null_mut();
-    // SAFETY: `ea` outlives the call; `existing_dacl` came from the query
-    // above, and null there means "no prior DACL", which the callee accepts.
+    // SAFETY: `ea` and the queried list outlive the call.
     let rc = unsafe { SetEntriesInAclW(1, &raw const ea, security.acl, &raw mut new_dacl) };
     if rc != ERROR_SUCCESS {
         return Err(win32_err(path, DaclOperation::SetEntriesInAcl, rc));

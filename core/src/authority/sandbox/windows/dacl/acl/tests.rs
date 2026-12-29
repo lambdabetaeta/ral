@@ -4,7 +4,7 @@
 // Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::super::GrantKind;
-use super::super::tests::{pin, real, with_scoped_state_dir};
+use super::super::tests::{grant, labelled, pin, real, with_scoped_state_dir};
 use super::*;
 #[test]
 fn sid_parse_rejects_empty_and_oversized() {
@@ -47,5 +47,34 @@ fn everyone_read_rights_do_not_replace_an_appcontainer_grant() {
             pin.target(),
             super::super::RO_MASK
         ));
+    });
+}
+
+#[test]
+fn a_folder_with_no_permission_list_is_refused_and_left_as_it_was() {
+    with_scoped_state_dir(|| {
+        let td = tempfile::tempdir().unwrap();
+        let folder = real(td.path());
+        let held = pin(&folder, GrantKind::ReadWrite).unwrap().unwrap();
+        assert_eq!(
+            set_security(
+                held.target(),
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            ERROR_SUCCESS
+        );
+        let before = Security::of(held.target(), AclKind::Dacl).unwrap();
+        assert!(before.acl.is_null() && !labelled(&folder));
+        let cancel =
+            crate::process::cancel::Scope::clone(&crate::process::cancel::SessionScope::default());
+        let refused = grant(&folder, "S-1-15-3-1024-1", GrantKind::ReadWrite, &cancel);
+        assert!(matches!(
+            refused,
+            Err(DaclError::Failed(DaclFailure::NoPermissionList(_)))
+        ));
+        let after = Security::of(held.target(), AclKind::Dacl).unwrap();
+        assert!(after.acl.is_null() && !labelled(&folder));
     });
 }

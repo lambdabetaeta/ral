@@ -576,6 +576,10 @@ pub enum DaclFailure {
         at: String,
         target_kind: RedirectedTargetKind,
     },
+    #[error(
+        "'{0}' has no permission list, so Windows lets everyone do everything with it; adding the sandbox's entry would make a list of that entry alone and shut everyone else out, you included"
+    )]
+    NoPermissionList(String),
     #[error("WRITE_DAC denied on '{path}' during {operation}: {cause}")]
     WriteDacDenied {
         path: String,
@@ -1278,6 +1282,9 @@ impl DaclFailure {
         match self {
             Self::NotLocal(_) => vec!["Grant a folder on a local disk.".into()],
             Self::Redirected { target_kind, .. } => target_kind.advice(),
+            Self::NoPermissionList(path) => vec![format!(
+                "Give it one (`icacls \"{path}\" /reset` puts there what it inherits from its folder), or leave it out of the grant, as you must on a FAT or exFAT drive, which keeps no permission lists."
+            )],
             Self::Reachable { .. } => {
                 vec!["Remove that access from it, or drop the exclusion.".into()]
             }
