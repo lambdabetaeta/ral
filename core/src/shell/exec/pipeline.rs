@@ -12,7 +12,7 @@ mod stage;
 mod thread;
 
 use crate::ir::Comp;
-use crate::process::{LoanSource, TargetGroup, TerminalGuard, TerminalInput};
+use crate::process::{LoanSource, StageTerminal, TargetGroup, TerminalGuard, TerminalInput};
 use crate::shell::runtime::{Break, Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -43,14 +43,14 @@ pub(crate) fn run(
 
     let (tx, rx) = std::sync::mpsc::channel();
 
-    let (group, terminal, input, loan_source) = match shell.target_group(mooring) {
+    let (group, guard, input, terminal) = match shell.target_group(mooring) {
         TargetGroup::Stage(membership) => {
-            let loan_source = membership.loan_source();
+            let terminal = membership.terminal().clone();
             (
                 PipelineGroup::joining(membership),
                 TerminalGuard::default(),
                 TerminalInput::Readable,
-                loan_source,
+                terminal,
             )
         }
         TargetGroup::Session {
@@ -58,8 +58,6 @@ pub(crate) fn run(
             interactive,
             ..
         } => {
-            // Where `Placement::command` would give a lone command no terminal.
-            let withheld = permit.is_none() && !interactive;
             // Readable input requires handover to succeed before launch.
             let input = if permit.is_some() {
                 TerminalInput::Readable
@@ -69,14 +67,19 @@ pub(crate) fn run(
             let loan_source = permit.map(|permit| permit.loan_source());
             // Capture terminal modes before spawning the anchor.
             let snapshot = loan_source.clone().map(LoanSource::capture);
-            let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot, withheld)?;
-            // Grants only narrow: every stage is confined, or a free one may read.
-            let loan_source = loan_source.filter(|_| shell.confines());
-            (group, terminal, input, loan_source)
+            let (group, guard) = PipelineGroup::prepare(tx.clone(), snapshot)?;
+            let terminal = match loan_source {
+                // Grants only narrow: every stage is confined, or a free one may read.
+                Some(loan) if shell.confines() => StageTerminal::Loan(loan),
+                // Where `Placement::command` would give a lone command no terminal.
+                None if !interactive => StageTerminal::withheld(),
+                Some(_) | None => StageTerminal::Shared,
+            };
+            (group, guard, input, terminal)
         }
     };
 
-    let mut collect = CollectState::new(rx, &group, terminal, shell.scope.clone(), mooring);
+    let mut collect = CollectState::new(rx, &group, guard, shell.scope.clone(), mooring);
     let mut pipeline = PipelineLaunch {
         mooring,
         shell,
@@ -84,7 +87,7 @@ pub(crate) fn run(
         eval,
         group: &group,
         input,
-        loan_source,
+        terminal,
     };
     let launched = launch(stages, launches, &mut pipeline, &mut collect, &tx);
     // Let the channel close when the last producer drops its sender.
@@ -223,7 +226,7 @@ mod tests {
             shell.scope = scope;
             let mooring = Mooring::adrift();
             let (tx, rx) = mpsc::channel();
-            let (group, _) = PipelineGroup::prepare(tx, None, false).expect("owner anchor");
+            let (group, _) = PipelineGroup::prepare(tx, None).expect("owner anchor");
             let terminal = TerminalGuard::default();
             let collect = CollectState::new(rx, &group, terminal, shell.scope.clone(), &mooring);
             let command = crate::shell::exec::command::tests::joined_startup_report(
@@ -294,7 +297,7 @@ mod tests {
             let mut shell = crate::test_helper::core_shell();
             let mooring = Mooring::adrift();
             let (tx, rx) = std::sync::mpsc::channel();
-            let (group, _) = PipelineGroup::prepare(tx.clone(), None, false).expect("anchor");
+            let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor");
             let terminal = crate::process::TerminalGuard::default();
             let mut collect =
                 CollectState::new(rx, &group, terminal, shell.scope.clone(), &mooring);

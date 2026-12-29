@@ -81,13 +81,8 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
         let _ = asked.send(Event::Ended);
     })
     .map_err(|e| e.to_string())?;
-    // First: an engine that nothing reaps must not exist.
-    let (started, engine) = mpsc::channel();
-    let childless = reap(engine, events.clone())
-        .map_err(|e| format!("could not start the engine's reaper: {e}"))?;
-    let (near, engine) = engine_process(restrict, &scratch)
+    let (near, childless) = engine_process(restrict, &scratch, events.clone())
         .map_err(|e| format!("could not start the engine: {e}"))?;
-    let _ = started.send(engine);
     let sent = relay(&near, &greeting, input, output, &events);
     // An engine that no frame has reached lives on no connection but this one.
     if sent.is_ok() && event.recv_timeout(SETTLE) == Ok(Event::Begun) {
@@ -140,8 +135,15 @@ fn unprepared(error: &io::Error) -> String {
     )
 }
 
-/// Start an engine that leads a session of its own, and hold the other end of its socket.
-fn engine_process(restrict: &[PathBuf], scratch: &str) -> io::Result<(UnixStream, Pid)> {
+/// Start an engine that leads a session of its own, hold the other end of its socket, and reap
+/// every child as it ends, for orphans under the engine are this process's. The engine's exit is
+/// an event, and is said on what is returned, which closes once there is no child: an orphan's
+/// next parent is this process, a subreaper, so no child left means no descendant left.
+fn engine_process(
+    restrict: &[PathBuf],
+    scratch: &str,
+    events: mpsc::Sender<Event>,
+) -> io::Result<(UnixStream, mpsc::Receiver<()>)> {
     let (near, far) = cloexec_socketpair()?;
     let exe = std::env::current_exe()?;
     let mut command = site!(Silent::PlaceEngine, Command::new(exe));
@@ -170,8 +172,26 @@ fn engine_process(restrict: &[PathBuf], scratch: &str) -> io::Result<(UnixStream
             Ok(())
         });
     }
+    // Before the engine: one that nothing reaps must not exist.
+    let (started, engine) = mpsc::channel();
+    let (exited, childless) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let Ok(engine) = engine.recv() else {
+            return;
+        };
+        loop {
+            match wait(WaitOptions::empty()) {
+                Ok(Some((pid, _))) if pid == engine => {
+                    let _ = (exited.send(()), events.send(Event::Ended));
+                }
+                Err(Errno::CHILD) => return,
+                _ => {}
+            }
+        }
+    })?;
     let child = ral_core::process::spawn(&mut command)?;
-    Ok((near, Pid::from_child(&child)))
+    let _ = started.send(Pid::from_child(&child));
+    Ok((near, childless))
 }
 
 /// Events the keeper waits for.
@@ -210,32 +230,6 @@ fn relay(
         let _ = outward.send(Event::Ended);
     })?;
     Ok(sent)
-}
-
-/// Reap every child as it ends, for orphans under the engine are this process's. The engine's
-/// exit is an event, and is said on what is returned, which closes once there is no child: an
-/// orphan's next parent is this process, a subreaper, so no child left means no descendant left.
-/// It waits for the engine's number; a channel closed without one means there is no engine.
-fn reap(
-    engine: mpsc::Receiver<Pid>,
-    events: mpsc::Sender<Event>,
-) -> io::Result<mpsc::Receiver<()>> {
-    let (exited, childless) = mpsc::channel();
-    std::thread::Builder::new().spawn(move || {
-        let Ok(engine) = engine.recv() else {
-            return;
-        };
-        loop {
-            match wait(WaitOptions::empty()) {
-                Ok(Some((pid, _))) if pid == engine => {
-                    let _ = (exited.send(()), events.send(Event::Ended));
-                }
-                Err(Errno::CHILD) => return,
-                _ => {}
-            }
-        }
-    })?;
-    Ok(childless)
 }
 
 /// Kill children until there are none. It does not give up: only an end is an answer.

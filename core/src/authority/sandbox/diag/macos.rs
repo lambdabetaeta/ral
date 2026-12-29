@@ -145,13 +145,8 @@ fn collect_output(cmd: &mut Command) -> Option<String> {
         watch.kill();
     }
     let outcome = rx.recv();
-    // Disarm before reaping: the watch pins the PID.
-    let timed_out = if let Some(claimed) = deadline.disarm() {
-        claimed.wait();
-        true
-    } else {
-        false
-    };
+    // A claimed callback kills only a watch still here, whose PID is thus pinned.
+    let timed_out = !deadline.disarm();
     let watch = watch
         .lock_ignore_poison()
         .take()

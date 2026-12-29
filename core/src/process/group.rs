@@ -225,17 +225,14 @@ impl Placement {
         match self {
             Self::Foreground(snapshot) => Some(snapshot),
             Self::Join(Membership {
-                loan_source, group, ..
-            }) => {
+                terminal: StageTerminal::Loan(loan_source),
+                group,
+                ..
+            }) if rustix::termios::tcgetpgrp(&loan_source.terminal.input) == Ok(group.as_pid()) => {
                 // A shell may have taken the terminal from the group since.
-                let held = |loan_source: &LoanSource| {
-                    rustix::termios::tcgetpgrp(&loan_source.terminal.input)
-                };
-                let loan_source =
-                    loan_source.filter(|loan_source| held(loan_source) == Ok(group.as_pid()));
-                loan_source.map(LoanSource::capture)
+                Some(loan_source.capture())
             }
-            Self::Inherit(_) | Self::NewSession => None,
+            Self::Join(_) | Self::Inherit(_) | Self::NewSession => None,
         }
     }
 
@@ -249,12 +246,15 @@ impl Placement {
             Self::Foreground(_) => Step::NewLeader,
             Self::NewSession => Step::NewSession,
             #[cfg(unix)]
-            Self::Join(Membership {
-                group,
-                terminal_withheld: Some(terminal),
-                ..
-            }) => Step::JoinWithheld(*group, Arc::clone(terminal)),
-            Self::Join(membership) => Step::Join(membership.group().to_owned()),
+            Self::Join(m) => Step::Join(
+                m.group,
+                match &m.terminal {
+                    StageTerminal::Withheld(tty) => Some(Arc::clone(tty)),
+                    StageTerminal::Shared | StageTerminal::Loan(_) => None,
+                },
+            ),
+            #[cfg(windows)]
+            Self::Join(m) => Step::Join(m.group.clone()),
         }
     }
 }
@@ -274,23 +274,44 @@ pub(super) enum Step {
     #[cfg(unix)]
     Foreground(Arc<crate::io::terminal::ControllingTerminal>),
     NewSession,
-    Join(Joined),
-    /// Join, then give up the controlling terminal.
+    /// Join a group, giving up the controlling terminal if one is carried.
     #[cfg(unix)]
-    JoinWithheld(Joined, Arc<crate::io::terminal::ControllingTerminal>),
+    Join(
+        Joined,
+        Option<Arc<crate::io::terminal::ControllingTerminal>>,
+    ),
+    #[cfg(windows)]
+    Join(Joined),
 }
 
 impl Step {
     /// Whether a failed birth must kill the child's whole fresh group.
     pub(super) const fn leads(&self) -> bool {
-        match self {
-            Self::Inherit | Self::Join(_) => false,
-            #[cfg(unix)]
-            Self::JoinWithheld(..) => false,
-            #[cfg(unix)]
-            Self::Foreground(_) => true,
-            Self::NewLeader | Self::NewSession => true,
+        !matches!(self, Self::Inherit | Self::Join(..))
+    }
+}
+
+/// What a pipeline stage does with the controlling terminal.
+#[derive(Clone, Debug)]
+pub(crate) enum StageTerminal {
+    Shared,
+    /// Every program gives it up: unlent, it would be stopped at its first
+    /// read, resumed, and read again for ever.
+    #[cfg(unix)]
+    Withheld(Arc<crate::io::terminal::ControllingTerminal>),
+    /// The last stage's alone, and only where every stage is confined: a program
+    /// in the group would lose its keys to it.
+    Loan(LoanSource),
+}
+
+impl StageTerminal {
+    /// Opened by ral: a program's limit on open files may refuse its own.
+    pub(crate) fn withheld() -> Self {
+        #[cfg(unix)]
+        if let Ok(tty) = crate::io::terminal::ControllingTerminal::open() {
+            return Self::Withheld(Arc::new(tty));
         }
+        Self::Shared
     }
 }
 
@@ -300,13 +321,7 @@ impl Step {
 pub(crate) struct Membership {
     group: Joined,
     stage: Scope,
-    /// The last stage's alone, and only where every stage is confined: a program
-    /// in the group would lose its keys to it.
-    loan_source: Option<LoanSource>,
-    /// The terminal that every program of the group gives up: unlent, it
-    /// would be stopped at its first read, resumed, and read again for ever.
-    #[cfg(unix)]
-    terminal_withheld: Option<Arc<crate::io::terminal::ControllingTerminal>>,
+    terminal: StageTerminal,
 }
 
 impl Membership {
@@ -314,32 +329,16 @@ impl Membership {
         Self {
             group,
             stage,
-            loan_source: None,
-            #[cfg(unix)]
-            terminal_withheld: None,
+            terminal: StageTerminal::Shared,
         }
     }
 
-    #[cfg(unix)]
-    pub(crate) fn with_terminal_withheld(
-        self,
-        terminal_withheld: Option<Arc<crate::io::terminal::ControllingTerminal>>,
-    ) -> Self {
-        Self {
-            terminal_withheld,
-            ..self
-        }
+    pub(crate) fn with_terminal(self, terminal: StageTerminal) -> Self {
+        Self { terminal, ..self }
     }
 
-    pub(crate) fn with_loan_source(self, loan_source: Option<LoanSource>) -> Self {
-        Self {
-            loan_source,
-            ..self
-        }
-    }
-
-    pub(crate) fn loan_source(&self) -> Option<LoanSource> {
-        self.loan_source.clone()
+    pub(crate) const fn terminal(&self) -> &StageTerminal {
+        &self.terminal
     }
 
     pub(crate) const fn group(&self) -> &Joined {

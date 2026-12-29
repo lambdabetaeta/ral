@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn prepared_group() -> PipelineGroup {
-        PipelineGroup::prepare(std::sync::mpsc::channel().0, None, false)
+        PipelineGroup::prepare(std::sync::mpsc::channel().0, None)
             .expect("anchor spawns")
             .0
     }
@@ -272,7 +272,7 @@ mod tests {
             eval,
             group: &prepared_group(),
             input: crate::process::TerminalInput::Withheld,
-            loan_source: None,
+            terminal: crate::process::StageTerminal::Shared,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let sender = StageSender { ix: 0, tx };

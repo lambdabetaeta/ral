@@ -14,9 +14,8 @@ use crate::syntax::{
     on_term_stack,
 };
 use crate::ty::{Scheme, SiteCell};
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
@@ -40,12 +39,9 @@ pub struct Occ(Arc<[Name]>);
 
 impl Occ {
     pub(crate) fn of(shape: &(impl Mentions + ?Sized)) -> Self {
-        let mut free = FreeNames::default();
+        let mut free = BTreeSet::new();
         shape.mentions(&mut free);
-        let mut refs = free.met;
-        refs.sort_unstable();
-        refs.dedup();
-        Self(refs.into_iter().cloned().collect())
+        Self(free.into_iter().cloned().collect())
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -61,54 +57,41 @@ impl Occ {
     }
 }
 
-/// The free names met so far, and how many enclosing binders bind each name.
-#[derive(Default)]
-pub(crate) struct FreeNames<'a> {
-    met: Vec<&'a Name>,
-    bound: FxHashMap<&'a Name, usize>,
-}
-
-impl<'a> FreeNames<'a> {
-    fn meet(&mut self, name: &'a Name) {
-        if self.bound.get(name).is_none_or(|&binders| binders == 0) {
-            self.met.push(name);
-        }
-    }
-
-    fn under(&mut self, names: &[&'a Name], body: impl FnOnce(&mut Self)) {
-        for &name in names {
-            *self.bound.entry(name).or_default() += 1;
-        }
-        body(self);
-        for &name in names {
-            *self.bound.entry(name).or_default() -= 1;
-        }
+/// Run `body` over `out`, then drop any of `names` that were not already free.
+fn under<'a>(
+    out: &mut BTreeSet<&'a Name>,
+    names: impl IntoIterator<Item = &'a Name>,
+    body: impl FnOnce(&mut BTreeSet<&'a Name>),
+) {
+    let fresh: Vec<_> = names.into_iter().filter(|n| !out.contains(n)).collect();
+    body(out);
+    for name in fresh {
+        out.remove(name);
     }
 }
 
 /// A shape that names occur in: its free ones, in taken branches or not. A
 /// nested [`Node`] answers from its cached [`Occ`].
 pub(crate) trait Mentions {
-    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>);
+    fn mentions<'a>(&'a self, out: &mut BTreeSet<&'a Name>);
 }
 
 impl Mentions for Comp {
-    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
+    fn mentions<'a>(&'a self, out: &mut BTreeSet<&'a Name>) {
         Part::Comp(self).mentions(out);
     }
 }
 
 impl Mentions for Arc<Comp> {
-    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
+    fn mentions<'a>(&'a self, out: &mut BTreeSet<&'a Name>) {
         self.as_ref().mentions(out);
     }
 }
 
 /// Every member's, under all their names: the group is one unit.
 impl Mentions for Box<[(Name, Arc<Comp>)]> {
-    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
-        let names: Vec<_> = self.iter().map(|(name, _)| name).collect();
-        out.under(&names, |out| {
+    fn mentions<'a>(&'a self, out: &mut BTreeSet<&'a Name>) {
+        under(out, self.iter().map(|(name, _)| name), |out| {
             for (_name, member) in self {
                 member.mentions(out);
             }
@@ -117,7 +100,7 @@ impl Mentions for Box<[(Name, Arc<Comp>)]> {
 }
 
 impl Mentions for Fields {
-    fn mentions<'a>(&'a self, out: &mut FreeNames<'a>) {
+    fn mentions<'a>(&'a self, out: &mut BTreeSet<&'a Name>) {
         for (_key, value) in self.iter() {
             Part::Val(&value.item).mentions(out);
         }
@@ -427,13 +410,13 @@ impl Toplevel {
     /// Every name any phrase can reference — the phrase-level analogue of
     /// [`Mentions`], for the same lease ledger.
     pub(crate) fn referenced_names(&self) -> Vec<&str> {
-        let mut out = FreeNames::default();
+        let mut out = BTreeSet::new();
         for phrase in &self.phrases {
             match &phrase.item {
                 Phrase::Define { comp, .. } | Phrase::Run(comp) => comp.mentions(&mut out),
             }
         }
-        out.met.into_iter().map(AsRef::as_ref).collect()
+        out.into_iter().map(AsRef::as_ref).collect()
     }
 }
 
@@ -1023,16 +1006,18 @@ impl<'a> Part<'a> {
         }
     }
 
-    fn mentions(self, out: &mut FreeNames<'a>) {
+    fn mentions(self, out: &mut BTreeSet<&'a Name>) {
         match self {
-            Self::Val(Val::Variable(name)) | Self::Head(CommandWord::Name(name)) => out.meet(name),
-            Self::Thunk(node) => node.occ().names().for_each(|name| out.meet(name)),
-            Self::Group(node) => node.occ().names().for_each(|name| out.meet(name)),
-            Self::Fields(node) => node.occ().names().for_each(|name| out.meet(name)),
+            Self::Val(Val::Variable(name)) | Self::Head(CommandWord::Name(name)) => {
+                out.insert(name);
+            }
+            Self::Thunk(node) => out.extend(node.occ().names()),
+            Self::Group(node) => out.extend(node.occ().names()),
+            Self::Fields(node) => out.extend(node.occ().names()),
             Self::Comp(Spanned {
                 item: CompKind::Lam { param, body },
                 span: _,
-            }) => on_term_stack(|| out.under(&[param], |out| Part::Comp(body).mentions(out))),
+            }) => on_term_stack(|| under(out, [param], |out| Part::Comp(body).mentions(out))),
             Self::Comp(Spanned {
                 item:
                     CompKind::Bind {
@@ -1043,7 +1028,7 @@ impl<'a> Part<'a> {
                 span: _,
             }) => on_term_stack(|| {
                 Part::Comp(comp).mentions(out);
-                out.under(&pattern.names(), |out| Part::Comp(rest).mentions(out));
+                under(out, pattern.names(), |out| Part::Comp(rest).mentions(out));
             }),
             // A linked module is closed under the prelude, not the importer.
             Self::Unit(_)

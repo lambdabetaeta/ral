@@ -13,26 +13,20 @@ impl Step {
     /// # Errors
     /// Returns `Err` if `setpgid` / `setsid` fails; `Inherit` makes no syscall.
     fn apply(&self) -> std::io::Result<()> {
-        // `setsid` returns the new sid and `setpgid` 0; both fail with `-1`.
-        let rc = unsafe {
-            match self {
-                Self::Inherit => 0,
-                Self::NewLeader | Self::Foreground(_) => libc::setpgid(0, 0),
-                Self::NewSession => libc::setsid(),
-                Self::Join(group) | Self::JoinWithheld(group, _) => {
-                    libc::setpgid(0, group.as_raw())
+        match self {
+            Self::Inherit => {}
+            Self::NewLeader | Self::Foreground(_) => rustix::process::setpgid(None, None)?,
+            Self::NewSession => drop(rustix::process::setsid()?),
+            Self::Join(group, withheld) => {
+                rustix::process::setpgid(None, Some(group.as_pid()))?;
+                // The caller leads no session, so the terminal is taken from it
+                // and what it starts, and from no other process. Refused, it is
+                // the caller's no more: a hangup has taken it.
+                if let Some(terminal) = withheld {
+                    // SAFETY: TIOCNOTTY takes no argument.
+                    unsafe { libc::ioctl(terminal.input.as_raw_fd(), libc::TIOCNOTTY) };
                 }
             }
-        };
-        if rc == -1 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // The caller leads no session, so the terminal is taken from it and
-        // what it starts, and from no other process. Refused, it is the
-        // caller's no more: a hangup has taken it.
-        if let Self::JoinWithheld(_, terminal) = self {
-            // SAFETY: TIOCNOTTY takes no argument.
-            unsafe { libc::ioctl(terminal.input.as_raw_fd(), libc::TIOCNOTTY) };
         }
         Ok(())
     }
@@ -106,7 +100,7 @@ where
     use crate::fact::PrepareStep;
     use crate::process::launch::setup::Context;
     let group = evidence.check(Context::Prepare(match step {
-        Step::Join(group) | Step::JoinWithheld(group, _) => {
+        Step::Join(group, _) => {
             PrepareStep::JoinGroup(u64::from(group.as_raw().unsigned_abs()).into())
         }
         _ => PrepareStep::Group,
@@ -141,7 +135,7 @@ where
             let pid = Pid::from_child(&child);
             let _ = rustix::process::setpgid(Some(pid), Some(pid));
         }
-        Step::Join(group) | Step::JoinWithheld(group, _) => {
+        Step::Join(group, _) => {
             let _ = rustix::process::setpgid(Some(Pid::from_child(&child)), Some(group.as_pid()));
         }
         Step::Inherit | Step::NewSession => {}
@@ -308,7 +302,7 @@ mod tests {
         let nobody = Pgid::from_raw(i32::MAX).expect("positive");
         let err = spawn_with_pgid(
             &mut std::process::Command::new("/bin/sh"),
-            &Step::Join(nobody),
+            &Step::Join(nobody, None),
         )
         .expect_err("a group nobody leads cannot be joined");
         assert!(
@@ -394,7 +388,7 @@ mod tests {
         };
         let mut lead = spawn_with_pgid(&mut sleeper(), &Step::NewLeader).expect("leader");
         let group = Pgid::from_raw(lead.id().cast_signed()).expect("a pid is positive");
-        let mut member = spawn_with_pgid(&mut sleeper(), &Step::Join(group)).expect("member");
+        let mut member = spawn_with_pgid(&mut sleeper(), &Step::Join(group, None)).expect("member");
         let mut inheriting = spawn_with_pgid(&mut sleeper(), &Step::Inherit).expect("inherit");
         assert_eq!(unsafe { libc::getpgid(group.as_raw()) }, group.as_raw());
         assert_eq!(

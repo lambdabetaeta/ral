@@ -8,24 +8,13 @@ use std::time::{Duration, Instant};
 
 use crate::sync::{CondvarExt as _, LockExt as _};
 
-/// The state a [`Deadline`] and its [`Scheduled`] entry share: `armed` is
-/// cleared by a disarm, `fired` signalled once a claimed action has landed.
-#[derive(Clone)]
-struct Entry {
-    armed: Arc<AtomicBool>,
-    fired: Landed,
-}
-
 /// A scheduled action ordered by earliest `when` first in the max-heap.
 /// A disarmed entry is skipped when due.
 struct Scheduled {
     when: Instant,
     run: Box<dyn FnOnce() + Send>,
-    entry: Entry,
+    armed: Arc<AtomicBool>,
 }
-
-/// Set and notified by the daemon once a claimed action has run.
-type Landed = Arc<(Mutex<bool>, Condvar)>;
 
 impl PartialEq for Scheduled {
     fn eq(&self, other: &Self) -> bool {
@@ -47,31 +36,25 @@ impl PartialOrd for Scheduled {
     }
 }
 
-/// The shared schedule: the daemon drains it, `arm` feeds it, and the
-/// [`Condvar`] cuts the daemon's sleep short when a fresh entry may be sooner
-/// than the deadline it is sleeping toward.
-struct Daemon {
-    schedule: Mutex<Schedule>,
-    wake: Condvar,
-}
-
 struct Schedule {
     heap: BinaryHeap<Scheduled>,
     /// Whether the daemon's thread runs.
     runs: bool,
 }
 
-static DAEMON: Daemon = Daemon {
-    schedule: Mutex::new(Schedule {
+/// The shared schedule: the daemon drains it, `arm` feeds it, and the
+/// [`Condvar`] wakes the daemon when a fresh entry may beat its current sleep.
+static SCHEDULE: (Mutex<Schedule>, Condvar) = (
+    Mutex::new(Schedule {
         heap: BinaryHeap::new(),
         runs: false,
     }),
-    wake: Condvar::new(),
-};
+    Condvar::new(),
+);
 
 /// The deadline thread, running.
 #[derive(Clone, Copy)]
-pub struct Deadlines(&'static Daemon);
+pub struct Deadlines(());
 
 impl Deadlines {
     /// Start the thread, once; a refusal is tried again on the next call.
@@ -79,15 +62,15 @@ impl Deadlines {
     /// # Errors
     /// The system refused the thread.
     pub fn start() -> io::Result<Self> {
-        let mut schedule = DAEMON.schedule.lock_ignore_poison();
+        let mut schedule = SCHEDULE.0.lock_ignore_poison();
         if !schedule.runs {
             std::thread::Builder::new()
                 .name("ral-deadline".into())
-                .spawn(|| daemon_loop(&DAEMON))?;
+                .spawn(daemon_loop)?;
             schedule.runs = true;
         }
         drop(schedule);
-        Ok(Self(&DAEMON))
+        Ok(Self(()))
     }
 
     /// Invoke `run` once `after` has elapsed from now.
@@ -99,18 +82,15 @@ impl Deadlines {
         let Some(when) = Instant::now().checked_add(after) else {
             return Deadline(None);
         };
-        let entry = Entry {
-            armed: Arc::new(AtomicBool::new(true)),
-            fired: Landed::default(),
-        };
-        self.0.schedule.lock_ignore_poison().heap.push(Scheduled {
+        let armed = Arc::new(AtomicBool::new(true));
+        SCHEDULE.0.lock_ignore_poison().heap.push(Scheduled {
             when,
             run: Box::new(run),
-            entry: entry.clone(),
+            armed: Arc::clone(&armed),
         });
         // This entry may beat the deadline the daemon is sleeping toward.
-        self.0.wake.notify_one();
-        Deadline(Some(entry))
+        SCHEDULE.1.notify_one();
+        Deadline(Some(armed))
     }
 }
 
@@ -119,7 +99,7 @@ impl Deadlines {
 /// Dropping the handle disarms an unclaimed entry. Use [`Deadline::keep`]
 /// to leave the deadline armed.
 #[must_use]
-pub struct Deadline(Option<Entry>);
+pub struct Deadline(Option<Arc<AtomicBool>>);
 
 impl Deadline {
     /// Leave the deadline armed after consuming its handle. The scheduler
@@ -128,66 +108,43 @@ impl Deadline {
         self.0.take();
     }
 
-    /// Return `None` if disarmed, or `Some` if the deadline thread already
-    /// claimed the action.
-    pub fn disarm(mut self) -> Option<FiringWait> {
-        let Entry { armed, fired } = self.0.take()?;
-        let disarmed = armed.swap(false, Ordering::AcqRel);
-        (!disarmed).then_some(FiringWait(fired))
-    }
-}
-
-/// A firing the daemon claimed before it could be disarmed.
-pub struct FiringWait(Landed);
-
-impl FiringWait {
-    /// Block until the claimed action finishes. Do not call from a deadline action.
-    pub fn wait(self) {
-        let (landed, cv) = &*self.0;
-        drop(cv.wait_while_ignore_poison(landed.lock_ignore_poison(), |done| !*done));
+    /// Disarm the deadline; `false` if the deadline thread already claimed it.
+    pub fn disarm(mut self) -> bool {
+        self.0
+            .take()
+            .is_none_or(|armed| armed.swap(false, Ordering::AcqRel))
     }
 }
 
 impl Drop for Deadline {
     fn drop(&mut self) {
-        if let Some(entry) = self.0.take() {
-            entry.armed.store(false, Ordering::Release);
+        if let Some(armed) = self.0.take() {
+            armed.store(false, Ordering::Release);
         }
     }
 }
 
 /// Recheck the heap after every wake: the next deadline may have changed.
-fn daemon_loop(daemon: &Daemon) {
-    let mut schedule = daemon.schedule.lock_ignore_poison();
+fn daemon_loop() {
+    let (lock, wake) = &SCHEDULE;
+    let mut schedule = lock.lock_ignore_poison();
     loop {
-        match schedule.heap.peek() {
-            None => {
-                schedule = daemon.wake.wait_ignore_poison(schedule);
-            }
-            Some(next) => {
-                let now = Instant::now();
-                if next.when <= now {
-                    let due = schedule.heap.pop().expect("peeked entry vanished");
-                    // Never run an entry's effect while holding the schedule:
-                    // a `Run` closure may re-arm, which locks this same heap.
-                    drop(schedule);
-                    if due.entry.armed.swap(false, Ordering::AcqRel) {
-                        (due.run)();
-                        let (landed, cv) = &*due.entry.fired;
-                        *landed.lock_ignore_poison() = true;
-                        cv.notify_all();
-                    }
-                    schedule = daemon.schedule.lock_ignore_poison();
-                } else {
-                    // Saturating: `now` may have overtaken `when` since the peek.
-                    let remaining = next.when.saturating_duration_since(now);
-                    schedule = daemon
-                        .wake
-                        .wait_timeout_ignore_poison(schedule, remaining)
-                        .0;
-                }
-            }
+        let Some(next) = schedule.heap.peek() else {
+            schedule = wake.wait_ignore_poison(schedule);
+            continue;
+        };
+        let remaining = next.when.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            schedule = wake.wait_timeout_ignore_poison(schedule, remaining).0;
+            continue;
         }
+        let due = schedule.heap.pop().expect("peeked entry vanished");
+        // A callback may re-arm, which locks this same schedule.
+        drop(schedule);
+        if due.armed.swap(false, Ordering::AcqRel) {
+            (due.run)();
+        }
+        schedule = lock.lock_ignore_poison();
     }
 }
 
@@ -215,34 +172,23 @@ mod tests {
         arm(4 * SOON, "later").keep();
         arm(2 * SOON, "sooner").keep();
         drop(arm(SOON, "dropped"));
-        assert!(arm(SOON, "disarmed").disarm().is_none());
+        assert!(arm(SOON, "disarmed").disarm());
         for name in ["sooner", "later"] {
             assert_eq!(fired.recv_timeout(NEVER_RETURNS), Ok(name));
         }
     }
 
-    /// A disarm too late to stop its action can wait for it to finish.
     #[test]
     fn a_claimed_deadline_is_reported() {
         let (entered, claimed) = channel();
-        let (release, released) = channel::<()>();
-        let done = Arc::new(AtomicBool::new(false));
-        let finished = Arc::clone(&done);
-        let deadline = daemon().arm(SOON, move || {
-            entered.send(()).unwrap();
-            released.recv().unwrap();
-            finished.store(true, Ordering::Release);
-        });
+        let deadline = daemon().arm(SOON, move || entered.send(()).unwrap());
         claimed.recv_timeout(NEVER_RETURNS).unwrap();
-        let claimed = deadline.disarm().expect("the daemon has claimed it");
-        release.send(()).unwrap();
-        claimed.wait();
-        assert!(done.load(Ordering::Acquire));
+        assert!(!deadline.disarm());
     }
 
     #[test]
     fn a_deadline_past_the_clocks_range_never_fires() {
-        assert!(daemon().arm(Duration::MAX, || ()).disarm().is_none());
+        assert!(daemon().arm(Duration::MAX, || ()).disarm());
     }
 
     /// A callback can re-arm itself without deadlocking on the heap lock.

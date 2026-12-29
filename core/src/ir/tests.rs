@@ -253,17 +253,13 @@ fn every_form_survives_the_baked_encoding() {
 #[test]
 fn a_form_mentions_exactly_the_names_it_references() {
     for form in every_variant() {
-        let mut free = FreeNames::default();
-        form.mentions(&mut free);
-        let mut found = free.met;
-        found.sort_unstable();
         let text = serde_json::to_string(&form).unwrap();
         let mut written: Vec<Name> = (text.split('"'))
             .filter(|word| word.starts_with("r_"))
             .map(Name::from)
             .collect();
         written.sort_unstable();
-        assert!(found.into_iter().eq(&written), "{text}");
+        assert!(Occ::of(&form).names().eq(&written), "{text}");
     }
 }
 

@@ -12,7 +12,7 @@ use crate::authority::policy::Admitted;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
-use crate::process::{LoanSource, Membership, Ownership, Placement, Scope, TerminalInput};
+use crate::process::{Membership, Ownership, Placement, Scope, StageTerminal, TerminalInput};
 use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, Value};
 use crate::source::Span;
 use std::sync::Arc;
@@ -45,16 +45,18 @@ pub(super) struct PipelineLaunch<'a> {
     pub(super) group: &'a PipelineGroup,
     /// Terminal input policy fixed before launching stages.
     pub(super) input: TerminalInput,
-    /// Lends the last stage a private terminal; no other may read one.
-    pub(super) loan_source: Option<LoanSource>,
+    /// What the stages do with the terminal; a loan is the last one's alone.
+    pub(super) terminal: StageTerminal,
 }
 
 impl PipelineLaunch<'_> {
     /// The membership of the stage writing to `stdout`, under its `scope`.
     pub(super) fn membership(&self, scope: &Scope, stdout: &ByteOut) -> Membership {
-        let last = matches!(stdout, ByteOut::Parent);
-        let loan_source = self.loan_source.as_ref().filter(|_| last).cloned();
-        self.group.membership(scope).with_loan_source(loan_source)
+        let terminal = match (&self.terminal, stdout) {
+            (StageTerminal::Loan(_), ByteOut::Downstream { .. }) => StageTerminal::Shared,
+            (terminal, _) => terminal.clone(),
+        };
+        self.group.membership(scope).with_terminal(terminal)
     }
 }
 

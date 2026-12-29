@@ -54,7 +54,7 @@ pub(crate) use cancel::{
 
 pub use child::ChildHandle;
 pub use group::Pgid;
-pub(crate) use group::{Group, GroupHandle, LeaderGroup, Membership, Placement};
+pub(crate) use group::{Group, GroupHandle, LeaderGroup, Membership, Placement, StageTerminal};
 #[cfg(unix)]
 pub use limits::ChildLimit;
 pub use limits::ChildLimits;

@@ -344,31 +344,38 @@ struct Vertex {
     until: Option<Instant>,
 }
 
-impl Vertex {
-    /// This node's own strike: its cause, and since when.
-    fn struck(&self) -> Option<(u8, Instant)> {
-        let flag = self.flag.load(Ordering::Acquire);
-        // `cancelled_at` is set before the flag's release store, so a nonzero
-        // flag always has its instant.
-        let flagged = (flag != 0).then(|| {
-            let at = self.cancelled_at.get();
-            (flag, *at.expect("a struck node has its instant"))
-        });
-        let Some(until) = self.until.filter(|&until| now() >= until) else {
-            return flagged;
-        };
-        let timed = CancelCause::TimedOut as u8;
-        Some(flagged.map_or((timed, until), |(cause, at)| {
-            (cause.max(timed), at.min(until))
-        }))
+/// The joined cause, the outermost node attaining it, and the earliest strike.
+struct EffectiveCancel<'a> {
+    cause: CancelCause,
+    node: &'a Arc<Vertex>,
+    since: Instant,
+}
+
+fn join<'a>(
+    a: Option<EffectiveCancel<'a>>,
+    b: Option<EffectiveCancel<'a>>,
+) -> Option<EffectiveCancel<'a>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(EffectiveCancel {
+            since: a.since.min(b.since),
+            ..if a.cause >= b.cause { a } else { b }
+        }),
+        (a, b) => a.or(b),
     }
 }
 
-/// The joined cause, the outermost node attaining it, and the earliest strike.
-struct EffectiveCancel<'a> {
-    cause: u8,
-    node: &'a Arc<Vertex>,
-    since: Instant,
+/// This node's own strike.
+fn struck(node: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
+    let hit = |cause, since| EffectiveCancel { cause, node, since };
+    let flag = CancelCause::from_repr(node.flag.load(Ordering::Acquire)).map(|cause| {
+        // `cancelled_at` is set before the flag's release store.
+        let at = node.cancelled_at.get();
+        hit(cause, *at.expect("a struck node has its instant"))
+    });
+    let timed = (node.until)
+        .filter(|&until| now() >= until)
+        .map(|until| hit(CancelCause::TimedOut, until));
+    join(flag, timed)
 }
 
 fn now() -> Instant {
@@ -421,29 +428,16 @@ impl Drop for TestClock {
 fn resolve(scope: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
     let ancestry = || std::iter::successors(Some(scope), |n| n.parent.as_ref());
     // An unstruck chain is clear whatever its shields.
-    if ancestry().all(|n| n.struck().is_none()) {
+    if ancestry().all(|n| struck(n).is_none()) {
         return None;
     }
-    let chain: Vec<&Arc<Vertex>> = ancestry().collect();
+    let chain: Vec<_> = ancestry().collect();
     chain.iter().rev().fold(None, |above, &node| {
-        let above = above.filter(|j: &EffectiveCancel<'_>| {
-            node.shield.is_none_or(|grace| {
-                j.cause >= CancelCause::Aborted as u8 || now() >= j.since + grace
-            })
+        let above = above.filter(|j| {
+            node.shield
+                .is_none_or(|grace| j.cause >= CancelCause::Aborted || now() >= j.since + grace)
         });
-        match (above, node.struck()) {
-            (Some(above), Some((own, at))) if above.cause >= own => Some(EffectiveCancel {
-                since: above.since.min(at),
-                ..above
-            }),
-            (Some(above), Some((cause, at))) => Some(EffectiveCancel {
-                cause,
-                node,
-                since: above.since.min(at),
-            }),
-            (Some(above), None) => Some(above),
-            (None, own) => own.map(|(cause, since)| EffectiveCancel { cause, node, since }),
-        }
+        join(above, struck(node))
     })
 }
 
@@ -512,7 +506,7 @@ impl Scope {
     /// The strongest cause in force and the node that attained it.
     pub(crate) fn in_force(&self) -> Option<Cancellation> {
         resolve(&self.0).map(|j| Cancellation {
-            cause: CancelCause::from_repr(j.cause).expect("a nonzero flag is a cause"),
+            cause: j.cause,
             owner: ScopeId(Arc::clone(j.node)),
         })
     }
