@@ -4,18 +4,23 @@
 
 use std::ffi::c_void;
 use std::fs::File;
+use std::io;
 use std::mem::transmute;
 use std::ptr::null_mut;
 use std::sync::LazyLock;
 
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenIsAppContainer};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows_sys::Win32::System::Threading::OpenProcessToken;
 use windows_sys::core::{HRESULT, s, w};
 
+use super::{invalid, prepare_io};
+use crate::error::Error;
 use crate::fact::{
-    LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, UnavailableFailure,
+    LaunchFailure, PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, UnavailableFailure,
     UnsupportedConfinement,
 };
 use crate::path::{Dir, Installing};
@@ -105,6 +110,34 @@ impl PathSandbox {
 
     pub(in crate::process) fn environment(&self) -> &HANDLE {
         &self.environment
+    }
+}
+
+/// That Windows made `process` in a sandbox. Nothing documents what a later
+/// Windows does with the attribute, so what became of it is looked at.
+pub(super) fn ensure_inside(process: HANDLE) -> Result<(), Error> {
+    let step = PrepareStep::SecurityEnvironment;
+    let (mut token, mut inside, mut length) = (null_mut(), 0u32, 0);
+    // SAFETY: `process` is open, the class answers one `u32`, and the rest are locals.
+    let (asked, error) = unsafe {
+        let asked = OpenProcessToken(process, TOKEN_QUERY, &raw mut token) != 0
+            && GetTokenInformation(
+                token,
+                TokenIsAppContainer,
+                (&raw mut inside).cast(),
+                4,
+                &raw mut length,
+            ) != 0;
+        let error = io::Error::last_os_error();
+        if !token.is_null() {
+            CloseHandle(token);
+        }
+        (asked, error)
+    };
+    match (asked, inside) {
+        (false, _) => Err(prepare_io(step, &error)),
+        (true, 0) => Err(invalid(step, PrepareInvalid::Unconfined)),
+        _ => Ok(()),
     }
 }
 

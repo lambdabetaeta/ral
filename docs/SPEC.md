@@ -5002,32 +5002,33 @@ ral confines each program by Windows 11's sandbox by path (`CreateProcessSecurit
 **The list.** At every place that the grant names, given or denied, and at the program's image, the list says what ral's rules give there: writable, readable or denied. Windows obeys the longest listed path that covers a name. Beside what the list gives:
 
 - the read floor is `%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%ProgramData%\Microsoft\VisualStudio`, where the Rust toolchain looks for the linker;
-- a file whose own rights admit every sandbox (Windows' own, installed programs, what somebody opened to Store apps) is readable unless denied;
+- a file whose own rights admit every sandbox (Windows' own, installed programs, what somebody opened to Store apps) is open as far as those rights go, unless denied;
 - the variables that the user has saved with `setx` or in the system's settings are readable: keep no secret there.
 
 **Denials.**
 
-- Where the folder of a denied path is missing, the first missing name on the way is denied instead, and no program can make it. New files can be made beside a denied one.
+- Where the folder of a denied path is missing, the first name on the way that is no folder is denied instead: no program can make it, and a file of that name is as little opened. New files can be made beside a denied one.
 - A denied link is denied with what it leads to at the launch, a denied short (8.3) name with the long one, and a denied file by all its hard links. A link that vanishes while ral reads them refuses the launch.
 
 **What is held.** From before the list is made until the last program of the launch has ended, ral holds every given folder or file, and, wherever something denied lies in a given place, the folder that holds it and a denied folder itself, each with all folders above it. So while a command runs:
 
 - a granted folder, or one above something denied, cannot be renamed, moved or deleted;
-- a granted single file cannot be replaced, so an editor that saves by renaming fails on it;
+- a granted single file, and the program's own, cannot be replaced, so an editor that saves by renaming fails on it;
 - the program cannot delete a granted folder that lies in another writable one.
 
 **The end.** Every confined program has a job of its own. When the program ends, whatever it left running is ended, and only then are the folders let go and the end reported. If Windows does not report the job empty within five seconds, ral says so and holds them until ral itself ends.
 
-**Other limits of a program.** The clipboard cannot be read. The network is open or shut as a whole. The GPU cannot be withheld. Windows has no path-based executable filter, so an admitted program may run any other it can see. A program can make no hard link and no junction.
+**Other limits of a program.** The clipboard cannot be read. The network is open or shut as a whole. The GPU cannot be withheld. Windows has no path-based executable filter, so an admitted program may run any other it can see. A program can make no hard link and no junction, and meets no server that runs on this computer outside its sandbox (`localhost`).
 
 **Refused.** A launch is refused for: a place on a network share, a removable drive, a volume without a letter or a drive made by `subst`; a place that is now a link or junction; a place that another program is moving; a denial of the program's own image; and a grant of every path, as under any grant that only denies files (exarch's `dangerous` with such a denial from `--extend` or `--restrict`). ral's own check still judges.
 
 **What is not held.**
 
-- Nothing checks at a launch that nothing denied is in reach: Windows enforces the list.
+- Nothing checks at a launch that nothing denied is in reach: Windows enforces the list. ral checks only that Windows made the program in a sandbox, and ends it before it runs if not.
 - If ral is killed, Windows closes its handles in no promised order, so for an instant a folder may be free while the program still runs.
-- A denied file that somebody moves to a new name during a command is not followed.
+- A denied file that somebody else moves during a command is not followed: where its new name lies in a given place, the program can open it there.
 - A hard link made during a command is seen by the next launch.
 - A file denied for writing alone is not asked for its hard links where no writable place meets it.
 - In a folder set to tell upper from lower case, a grant of `Foo` may admit `foo`.
-- WebDAV has not been measured.
+- Windows shares its console with the program, which can write on the screen and read keys meant for ral.
+- Not measured: WebDAV, WSL, Windows' services that act for a program (COM), a OneDrive file that is not on the disk, and volumes without permission lists (FAT, exFAT).

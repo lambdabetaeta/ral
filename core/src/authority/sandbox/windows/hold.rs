@@ -114,7 +114,10 @@ fn given(place: &RealPath) -> Result<Option<Pin>, PlaceFailure> {
     if place.is_root() {
         return Ok(Some((folder, None)));
     }
-    match entry(&folder, place)?.filter(|_| at == *place) {
+    if at != *place {
+        return Ok(None);
+    }
+    match entry(&folder, place)? {
         None => Ok(None),
         Some(object) if object.trace().kind() == Some(Kind::Symlink) => {
             let at = shown(place.as_path());

@@ -14,7 +14,7 @@ anchors: [confine, Policy, hold, Held, PathSandbox, ConfinedJob]
 
 1. **Hold.** `hold` finds every given place and every place where something denied lies, and opens what must not move.
 2. **List.** `Policy` turns what was found into the list ([[invariants/a-listed-path-says-what-ral-says-there|a-listed-path-says-what-ral-says-there]]).
-3. **Put in force.** `PathSandbox` (`core/src/process/launch/windows/sandbox.rs`) hands the list to `CreateProcessSecurityEnvironment` and keeps the handles; the launch creates the program in it.
+3. **Put in force.** `PathSandbox` (`core/src/process/launch/windows/sandbox.rs`) hands the list to `CreateProcessSecurityEnvironment` and keeps the handles; the launch creates the program in it, and before it runs asks its token whether it is in a sandbox at all; if not, ral ends it and refuses.
 
 The program gets a job of its own (`ConfinedJob`). When it ends, whatever it left running is ended, then the handles are let go, then the end is reported ([[invariants/held-folders-outlive-the-job|held-folders-outlive-the-job]]).
 
@@ -22,7 +22,7 @@ The program gets a job of its own (`ConfinedJob`). When it ends, whatever it lef
 
 - **Three words**, writable, readable and denied, at every given place, every denied one and the program's image. Windows obeys the longest listed path that covers a name.
 - **Paths are written `\\?\`**, without which Windows drops one of over 260 characters.
-- **What the list does not name** is closed, but for files whose own rights admit every sandbox: Windows' own, installed programs', and what somebody opened to Store apps. A denial closes those too. A grant that leaves the files unrestricted names no place, so its programs rest on those rights.
+- **What the list does not name** is closed, but as far as a file's own rights admit every sandbox: Windows' own, installed programs', and what somebody opened to Store apps. A denial closes those too. A grant that leaves the files unrestricted names no place, so its programs rest on those rights.
 - **The network** is open or shut as a whole, and the clipboard cannot be read.
 
 ## What is held

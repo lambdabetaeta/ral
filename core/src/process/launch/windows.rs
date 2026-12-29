@@ -258,23 +258,26 @@ struct Created {
 }
 
 impl Created {
-    /// Put the suspended child in `jobs`, each within the one before, then
-    /// let it run; killed if either fails.
+    /// Put the suspended child in `jobs`, each within the one before, see that it
+    /// is confined if it must be, then let it run; killed if any of it fails.
     fn enter(&self, jobs: &[HANDLE]) -> Result<(), Unstarted> {
-        let fail = |step| {
-            let error = io::Error::last_os_error();
+        let refuse = |error| {
             unsafe {
                 windows_sys::Win32::System::Threading::TerminateProcess(
                     self.process.as_raw_handle(),
                     1,
                 );
             }
-            Unstarted::Refused(prepare_io(step, &error))
+            Unstarted::Refused(error)
         };
+        let fail = |step| refuse(prepare_io(step, &io::Error::last_os_error()));
         for &job in jobs {
             if unsafe { AssignProcessToJobObject(job, self.process.as_raw_handle()) } == 0 {
                 return Err(fail(PrepareStep::AssignJob));
             }
+        }
+        if self.confined.is_some() {
+            sandbox::ensure_inside(self.process.as_raw_handle()).map_err(refuse)?;
         }
         if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
             return Err(fail(PrepareStep::ResumeThread));

@@ -244,6 +244,8 @@ pub enum PrepareInvalid {
         "the name a program is run under on Windows cannot be empty or contain `\"`, which has no escape there"
     )]
     ArgumentZero,
+    #[error("Windows made the program outside every sandbox, so ral ended it before it ran")]
+    Unconfined,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -516,7 +518,7 @@ pub enum PlaceFailure {
     )]
     Renamed { named: String, found: String },
     #[error(
-        "'{0}' must stay where it is while the program runs, since the grant denies something there, but another program is moving it, or holds it open so that it can"
+        "'{0}' must stay where it is while a confined program runs, but another program is moving it, or holds it open in a way that ral cannot share"
     )]
     Moving(String),
     #[error("cannot tell what lies at '{at}', which the grant names: {cause}")]

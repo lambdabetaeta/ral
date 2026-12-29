@@ -402,12 +402,12 @@ the model API.  Each tool call is evaluated as a top-level turn under
 the profile's caps.  The interpreter stays in process and checks every
 effect it performs itself; each external program it spawns is confined
 by the platform sandbox (Seatbelt on macOS, bwrap with Landlock and
-seccomp on Linux, a per-command AppContainer LowBox token on Windows),
+seccomp on Linux, and on Windows 11 its own sandbox by path),
 which enforces the same file, network and, on macOS and Linux,
 executable restrictions on whatever that program does after spawn.
-On Windows each granted path carries an ACE for a capability SID
-derived from that path, which the child's token holds only when the
-grant admits it, and ``deny: [net: [`any]]`` withholds the network capability
-SIDs so a denied command cannot open a socket at all.
+On Windows each launch hands the system a list of the places that the
+grant opens and denies, and writes nothing on your files. That needs
+Windows 11 24H2 with the updates of August 2026; an older Windows, and
+Windows Server, refuse every confined command.
 
 Treat Exarch as a development tool, not a hardened jail.

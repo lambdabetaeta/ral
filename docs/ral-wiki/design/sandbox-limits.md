@@ -57,12 +57,13 @@ What the sandbox does not hold:
 - **There is no kernel exec layer.** Exec is enforced in process alone, and an exec-only restriction projects nothing.
 - **`gpu: withheld` confines nothing.** The sandbox cannot withhold the GPU; the grant shown to the agent says it is in reach.
 - **The network is open or shut as a whole.**
-- **Files whose own rights admit every sandbox** (Windows' own, installed programs, what somebody opened to Store apps) are readable unless denied.
+- **Files whose own rights admit every sandbox** (Windows' own, installed programs, what somebody opened to Store apps) are open as far as those rights go, unless denied.
 - **The variables that the user has saved are readable under every grant**, in `HKCU\Environment`, where `setx` and the system's settings put them, so keep no secret there.
-- **Windows is trusted.** Nothing proves at a launch that nothing denied is in reach: a closed component of Windows enforces the list, and tests on Windows 11 try to break out at every push.
-- **WebDAV is unmeasured.**
+- **Windows is trusted.** Nothing proves at a launch that nothing denied is in reach: a closed component of Windows enforces the list, and tests on Windows 11 try to break out at every push. ral asks Windows whether it can deny a path, not whether it still does so as it did, and sees of each program only that it was made in a sandbox.
+- **Windows shares its console** with a confined program, which can write on the person's screen and read keys meant for ral. Whether it can type there is not known.
+- **Not measured:** WebDAV, WSL, Windows' services that act for a program (COM), a OneDrive file that is not on the disk, and volumes without permission lists (FAT, exFAT).
 - **If ral is killed,** Windows closes its handles in no promised order, so for an instant a folder may be free while the program still runs. In 40 tries nothing got out.
-- **A denied file that somebody moves** to a new name during a command is not followed.
+- **A denied file that somebody else moves** during a command is not followed: where its new name lies in a given place, the program can open it there.
 - **A hard link made during a command** is seen by the next launch.
 - **A file denied for writing alone** is not asked for its hard links where no writable place meets it.
 - **In a folder set to tell upper from lower case** a grant of `Foo` may admit `foo`.
@@ -70,13 +71,14 @@ What the sandbox does not hold:
 What the person notices while a command runs:
 
 - A granted folder, or one above something denied, cannot be renamed, moved or deleted.
-- A granted single file cannot be replaced, so an editor that saves by renaming fails on it.
+- A granted single file cannot be replaced, so an editor that saves by renaming fails on it. Nor can the running program's own file, so a program that updates itself fails.
 - A program cannot delete a granted folder that lies in another writable one.
 
 What does not work in the sandbox:
 
 - **No program may list the folders above the project.** So `cargo new` fails at `.git` unless given `--vcs none`, and on a Dev Drive (ReFS) git cannot find its folder in a project that lies beneath another folder. ral does not open them: it would show the agent every name there.
-- **A program can make no hard link and no junction.**
+- **A program can make no hard link and no junction.** Cargo copies instead, and rustc may warn of it.
+- **A program meets no server that runs on this computer outside its sandbox** (`localhost`), whether or not the network is open.
 - **A rename relative to a folder handle fails,** so Zig does not build.
 - **`std::fs::canonicalize` fails on a Dev Drive.**
 - **The clipboard cannot be read.**

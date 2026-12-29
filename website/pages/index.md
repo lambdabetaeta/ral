@@ -197,7 +197,7 @@ $ cat project/out/app
 compiled
 ```
 
-ral checks what it does itself, such as opening a redirect, and the operating system confines the programs that it starts: with bubblewrap, Landlock and seccomp on Linux, Seatbelt on macOS, and an AppContainer on Windows. On Windows nothing restricts which programs a started program may run, and on every system a grant bounds only the commands that run under it: a file that they leave behind, such as a git hook, runs unconfined when you later use it. The [sandbox's limits](wiki/design/sandbox-limits.html) are listed in one place.
+ral checks what it does itself, such as opening a redirect, and the operating system confines the programs that it starts: with bubblewrap, Landlock and seccomp on Linux, Seatbelt on macOS, and the sandbox of Windows 11, which needs the updates of August 2026; an older Windows refuses to run a program under a grant. On Windows nothing restricts which programs a started program may run, and on every system a grant bounds only the commands that run under it: a file that they leave behind, such as a git hook, runs unconfined when you later use it. The [sandbox's limits](wiki/design/sandbox-limits.html) are listed in one place.
 
 ## exarch and synod
 
