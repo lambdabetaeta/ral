@@ -598,7 +598,7 @@ fn told(of: ConfigFile, was: &Config, now: &Config, folder: &CwdPath) -> Vec<Str
             ),
             (Some(was), Some(now)) => format!(
                 "moves the provider `{name}` to {now}, from {was}. Its conversations go there too \
-                 at their next resume, and so does {var}, if it is set."
+                 at their next resume, and so does {var} from the next start, if it is set."
             ),
         }
     }));

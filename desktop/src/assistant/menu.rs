@@ -80,17 +80,17 @@ mod tests {
     use exarch::provider::identity::{self, Account};
     use exarch::provider::models::{ListedModel, ProviderEndpoint};
 
-    /// Lists a model for `anthropic` alone.
-    struct Anthropic;
+    /// Lists a model for `first` alone.
+    struct First;
 
-    impl ModelSource for Anthropic {
+    impl ModelSource for First {
         fn list(
             &self,
             account: &Account,
             _: &Credential,
             _: &Admission,
         ) -> Result<Vec<ListedModel>, String> {
-            if account.id.as_str() == "anthropic" {
+            if account.id.as_str() == "first" {
                 Ok(vec![ListedModel::bare("model-a")])
             } else {
                 Err("network down".into())
@@ -110,7 +110,7 @@ mod tests {
     fn holding() -> Arc<Mutex<CredentialStore>> {
         let adapter = identity::adapter_for_protocol("completions", "test").unwrap();
         // Declared, so each has a credential from the start.
-        let services = ["anthropic", "deepseek"].map(|name| {
+        let services = ["first", "second"].map(|name| {
             let name = identity::ServiceName::declared(name).unwrap();
             identity::Service::declared(name, "http://localhost/", adapter).unwrap()
         });
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(menu.providers.len(), 2);
         assert!(menu.providers.iter().all(loading));
 
-        let catalog = Arc::new(ModelCatalog::memo_only(Anthropic));
+        let catalog = Arc::new(ModelCatalog::memo_only(First));
         let menu = refresh_menu(&store, &catalog);
         let [listed, failed] = &menu.providers[..] else {
             panic!("a choice for each account")

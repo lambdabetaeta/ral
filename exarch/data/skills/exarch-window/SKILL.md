@@ -53,7 +53,7 @@ This is the terminal window. The desktop app has buttons instead.
 - `/quit (/exit)`: Dissolve the exarchate; `--resume` restores it.
 
 - Before a model is chosen, only `/help`, `/legend`, `/model`, `/login`, `/providers`, `/limits`, `/resume` and `/quit` work. A message sent then comes back into the prompt box once a model is chosen.
-- A message that begins with an unknown `/word` is refused. Put a word before a path: `read /tmp/notes.txt`, not `/tmp/notes.txt`.
+- A message that begins with an unknown `/word` is refused. One that begins with a path, such as `/tmp/notes.txt`, is sent.
 - Several windows may be open on one exarchate (one exarch process with its agents). `/model` and `/limits` work in each; `/login` and `/providers` only on the computer where it runs, `/resume` in none that `exarch attach` opened.
 - A command that takes no argument, followed by words, is not a command: `/copy the file` is sent to the agent as a message.
 

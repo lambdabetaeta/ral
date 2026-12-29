@@ -117,9 +117,8 @@ fn entry(account: &Account, available: &[Account]) -> AccountRow {
 /// product's own business.
 ///
 /// # Errors
-/// Returns a plain sentence if the name is empty, colon-bearing, or
-/// control-bearing ([`ServiceName::declared`]), if it is taken by a built-in, if the address does
-/// not look like one, or if `protocol` names no adapter.
+/// Returns a plain sentence if [`ServiceName::declared`] or [`Service::declared`] refuses it, or if
+/// `protocol` names no adapter.
 pub fn declare_endpoint(
     name: &str,
     endpoint: &str,
@@ -127,17 +126,8 @@ pub fn declare_endpoint(
     label: &str,
 ) -> Result<Service, String> {
     let name = ServiceName::declared(name.trim())?;
-    if identity::built_in(&name).is_some() {
-        return Err(format!("There is already a service called {name}."));
-    }
     let adapter = identity::adapter_for_protocol(protocol, label)?;
-    Service::declared(name, endpoint, adapter).ok_or_else(|| {
-        let endpoint = endpoint.trim();
-        format!(
-            "'{endpoint}' does not look like an address: should it begin with https://, or hold no \
-             user name?"
-        )
-    })
+    Service::declared(name, endpoint, adapter)
 }
 
 /// A typed-in key as it will be kept, or a question about what was pasted.
@@ -188,11 +178,11 @@ mod tests {
             let error = declare_endpoint(
                 service.name.as_str(),
                 "https://example.invalid/v1/",
-                "openai",
+                "responses",
                 "settings",
             )
             .unwrap_err();
-            assert!(error.contains("already a service"), "{error}");
+            assert!(error.contains("built-in service"), "{error}");
         }
     }
 }

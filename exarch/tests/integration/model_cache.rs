@@ -70,7 +70,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let launch = |accounts: &[Account]| ModelCatalog::new(source.clone(), EXARCH, accounts);
             let fetches = || source.0.load(Ordering::Relaxed);
 
-            let first = account("anthropic");
+            let first = account("near");
             assert_eq!(
                 launch(slice::from_ref(&first)).listing(
                     &first,
@@ -82,36 +82,33 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             assert_eq!(fetches(), 1);
 
             // The next launch remembers nothing, so a hit is the file's doing.
-            let next = account("anthropic");
+            let next = account("near");
             let session = launch(slice::from_ref(&next));
             assert_eq!(next.listing(), Some(listed()));
 
             // A second account lands beside the first rather than over it.
-            let late = account("deepseek");
+            let late = account("far");
             session
                 .listing(&late, ListingNeed::AnyFresh, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 2);
             let mut file = read_cache();
-            for name in ["anthropic", "deepseek"] {
+            for name in ["near", "far"] {
                 let kept = &file["providers"][name]["models"];
                 assert_eq!(*kept, serde_json::to_value(listed()).unwrap());
             }
 
             // The file is read at launch: a later credential gets nothing of it.
             session
-                .listing(&account("deepseek"), ListingNeed::AnyFresh, &unrecorded())
+                .listing(&account("far"), ListingNeed::AnyFresh, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 3);
 
             // Aged past its time to live, the entry is fetched and stamped anew.
-            let stale = file["providers"]["anthropic"]["fetched_at"]
-                .as_u64()
-                .unwrap()
-                - 7 * 3600;
-            file["providers"]["anthropic"]["fetched_at"] = stale.into();
+            let stale = file["providers"]["near"]["fetched_at"].as_u64().unwrap() - 7 * 3600;
+            file["providers"]["near"]["fetched_at"] = stale.into();
             std::fs::write(&path, file.to_string()).unwrap();
-            let later = account("anthropic");
+            let later = account("near");
             let session = launch(slice::from_ref(&later));
             assert_eq!(later.listing(), Some(listed()), "shown however old");
 
@@ -128,11 +125,11 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
                 Ok(listed())
             );
             assert_eq!(fetches(), 4);
-            let stamp = &read_cache()["providers"]["anthropic"]["fetched_at"];
+            let stamp = &read_cache()["providers"]["near"]["fetched_at"];
             assert!(stamp.as_u64().unwrap() > stale);
 
             // Declared again elsewhere, the name gets nothing of the old address.
-            let mut moved = account("anthropic");
+            let mut moved = account("near");
             moved.service.endpoint = "http://elsewhere.example/v1/".into();
             let session = launch(slice::from_ref(&moved));
             assert_eq!(moved.listing(), None);

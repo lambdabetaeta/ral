@@ -153,6 +153,7 @@ Coming back:
           
           `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in a `config.ral`, or else 7
           days. Work, a waiting message, a booked wakeup or a background command is something to do.
+          Not with `--headless`, nor with `--prompt` but for `--detach`: those end with the reply.
 
 Without a window:
       --file <FILE>

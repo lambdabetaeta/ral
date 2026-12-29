@@ -8,7 +8,7 @@
 
 ## The subjects
 
-Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`, `env`. Leaving a subject out of `allow` is the meet identity `t`, never an implicit denial; a key that is present names its subject, with an empty list too.
+Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`, `env`. Leaving a subject out of `allow` is the meet identity `t`, never an implicit denial; a key that is present names its subject, with an empty list too. Each list of `allow` takes `` `any `` but `env`: a variable may be a secret, so it is held back until it is named.
 
 - **The files are one subject**, `read` and `write` together, lists of places. So ``allow: [read: [`cwd .]]`` writes nothing: were `write` its own subject, it would leave writing everywhere, and so, since writing reads, reading everywhere.
 - **The programs**, `run`: a list of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments. They are apart from the files, or a grant about files would stop every program.

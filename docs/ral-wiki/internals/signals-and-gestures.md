@@ -77,6 +77,7 @@ What each host does with an ambient cause:
 | gesture | situation | effect |
 |---|---|---|
 | Ctrl-C, Esc | TUI, the window has seen an open job of the focused agent | asks the run to stop that job and take back its queued human text, which returns to the draft; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
+| Ctrl-Shift-C, Cmd-C, Ctrl-Insert | TUI | copies the selection of the prompt box; with none, nothing |
 | Ctrl-C | TUI, focused tab has no open job | nothing; `/quit` ends the exarchate, and `/detach` the window alone |
 | Esc | TUI, focused tab has no open job | an edit key for the prompt |
 | Ctrl-C, Ctrl-D, Esc | TUI overlay | closes the overlay; no job stop |

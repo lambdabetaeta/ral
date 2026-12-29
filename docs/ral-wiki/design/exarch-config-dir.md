@@ -13,7 +13,7 @@
 | said | joined | when both speak |
 |---|---|---|
 | `allow`, `deny` | union, as extensions join ([[design/grant\|grant]]) | a `deny` in either beats an `allow` in either |
-| `providers`, `places` | union of names | the same twice is one; two different things of one name contradict, and the refusal says both |
+| `providers`, `places` | union of names | the same twice is one; two different things of one name contradict, and so do two providers whose names give one key variable for two addresses; the refusal says both |
 | `agent-idle`, `exarchate-idle` | each a limit ([[design/window\|window]]) | the smaller; `never` is no limit |
 
 - What has no such reading is not in the file: the model is the last one chosen in the folder, and `--base` is typed. A project cannot lift a global denial, nor send a global provider's name elsewhere.

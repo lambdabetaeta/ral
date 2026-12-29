@@ -77,7 +77,7 @@ pub struct Side {
     pub run: Option<Vec<Item<Target>>>,
     #[datum(optional)]
     pub net: Option<Vec<Item<Server>>>,
-    /// Variables of the host; `any` is what silence means, and is not written.
+    /// Variables of the host; `any` is what silence means, and [`Grant::decode`] refuses it.
     #[datum(optional)]
     pub env: Option<Vec<Item<VarName>>>,
     #[datum(optional)]
@@ -148,6 +148,14 @@ impl Datum for Grant {
         if let Some(at) = net.position(|item| matches!(item, Item::One(_))) {
             let refused = unknown_tag("mcp", &["any"]).index(at.into());
             return Err(refused.field("net").field("deny"));
+        }
+        // A variable may be a secret, so each is named.
+        for (key, side) in [("allow", &allow), ("deny", &deny)] {
+            let mut env = side.env.iter().flatten();
+            if let Some(at) = env.position(|item| matches!(item, Item::Any)) {
+                VarName::<String>::decode(&AnyWord::Any.encode())
+                    .map_err(|why| why.index(at.into()).field("env").field(key))?;
+            }
         }
         Ok(Self { allow, deny })
     }
@@ -369,7 +377,7 @@ mod tests {
                     // A denial names no server.
                     net: drawn(rng, if any { &servers } else { &[] }, true),
                     // No common name, which a denial may not hold.
-                    env: drawn(rng, &["A".into(), "B".into()], any),
+                    env: drawn(rng, &["A".into(), "B".into()], false),
                     gpu: whole(rng),
                     editor: drawn(rng, EditorVerb::VARIANTS, true),
                     shell: drawn(rng, ShellVerb::VARIANTS, true),
@@ -456,6 +464,19 @@ mod tests {
             matches!(*why.cause, DecodeCause::UnknownTag { .. }),
             "{why:?}"
         );
+    }
+
+    #[test]
+    fn a_variable_is_listed_by_its_name_alone() {
+        let any = Side {
+            env: Some(vec![Item::Any]),
+            ..Side::default()
+        };
+        for (allow, deny) in [(any.clone(), Side::default()), (Side::default(), any)] {
+            let grant = Grant { allow, deny };
+            let why = Grant::decode(&grant.encode()).unwrap_err();
+            assert!(matches!(*why.cause, DecodeCause::Shape { .. }), "{why:?}");
+        }
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub(crate) mod vm;
 pub mod vm;
 pub mod window;
 
-use clap::{CommandFactory, FromArgMatches};
+use clap::CommandFactory;
 use product::Product;
 use ral_core::own::OwnDir;
 use std::path::Path;
@@ -157,7 +157,7 @@ const SERVE: &str = "--serve";
 /// Run the command line for `product`. Returns the exit code, any failure already reported.
 pub fn run(product: &'static Product) -> u8 {
     let matches = cli::Cli::command().get_matches();
-    let c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
+    let c = cli::Cli::of(&matches).unwrap_or_else(|why| why.exit());
     // A served exarchate's starter names the program when it prints the failure.
     let served = c.serve;
     provider::move_credentials();

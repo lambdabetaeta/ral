@@ -62,6 +62,7 @@ return [
 - `protocol` is `completions` (OpenAI chat completions), `responses` (OpenAI Responses) or `anthropic`.
 - The address is `http` or `https`, with no user name or password.
 - The key is read, at the start, from `NAME_API_KEY` (here `WORK_API_KEY`): the name in capitals, with `_` for anything but a letter or digit. Else it is the key saved by `/providers`. With neither, requests go without a key.
+- A variable belongs to one address: a name that would read a built-in service's (`Anthropic`, `opencode`), or that of another endpoint, is refused.
 
 `/providers` can add such an endpoint too, for every folder, and remove the ones it added.
 

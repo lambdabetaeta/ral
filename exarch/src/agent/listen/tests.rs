@@ -359,7 +359,7 @@ fn a_booking_leaves_no_subject_unsaid_and_takes_only_given_variables() {
             booked("['SECRET']"),
             "SECRET, which the grants here do not give",
         ),
-        (booked("[`any]"), "by name"),
+        (booked("[`any]"), "a string"),
     ] {
         let listen = format!(
             "grant [allow: [env: []]] {{ exarch-agents `listen [server: \

@@ -88,7 +88,7 @@ pub(super) type Job = Box<dyn FnOnce(&mut App, &CommandCtx<'_>) + Send>;
 /// An overlay's input, its chords already resolved.
 pub(super) enum Input {
     Key(KeyCode),
-    /// Ctrl-C, Ctrl-D, or Esc: every overlay's one cancel chord.
+    /// [`stop_key`], Ctrl-D, or Esc: every overlay's one cancel chord.
     Cancel,
     /// Ctrl-S: the save chord of an overlay that holds a form.
     Save,
@@ -99,7 +99,7 @@ pub(super) enum Input {
 /// Ctrl-C, Ctrl-D, Esc → `Cancel`; Ctrl-S → `Save`; any other chorded character
 /// nothing; anything else its code.
 pub(super) fn input_of(k: &KeyEvent) -> Input {
-    if ctrl_key(k, 'c') || ctrl_key(k, 'd') || k.code == KeyCode::Esc {
+    if stop_key(k) || ctrl_key(k, 'd') || k.code == KeyCode::Esc {
         return Input::Cancel;
     }
     if ctrl_key(k, 's') {
@@ -117,10 +117,15 @@ pub fn ctrl_key(k: &KeyEvent, c: char) -> bool {
         && k.modifiers.contains(KeyModifiers::CONTROL)
 }
 
+/// Ctrl-C. With Shift it only copies.
+fn stop_key(k: &KeyEvent) -> bool {
+    ctrl_key(k, 'c') && !k.modifiers.contains(KeyModifiers::SHIFT)
+}
+
+/// A chord that copies and does nothing else.
 fn copy_key(k: &KeyEvent) -> bool {
     match k.code {
         KeyCode::Char(c) if c.eq_ignore_ascii_case(&'c') => [
-            KeyModifiers::CONTROL,
             KeyModifiers::SUPER,
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
         ]
@@ -150,7 +155,7 @@ pub enum KeyAction {
     Submit,
     /// Esc — cancels, but an open overlay may claim it first to dismiss itself.
     Cancel,
-    /// Ctrl-C — Stop; inside an overlay it closes the overlay instead.
+    /// [`stop_key`] — Stop; inside an overlay it closes the overlay instead.
     Stop,
 }
 
@@ -159,7 +164,7 @@ pub enum KeyAction {
 /// else edits.  The modal overlays bypass this and read their chord from
 /// [`input_of`].
 pub(super) fn key_action(k: &KeyEvent, enter_submits: bool) -> KeyAction {
-    if ctrl_key(k, 'c') {
+    if stop_key(k) {
         return KeyAction::Stop;
     }
     if k.code == KeyCode::Esc {
@@ -669,11 +674,17 @@ impl App {
     }
 
     /// Route one key press — the loop drops releases — to its one owner, in
-    /// order: overlay, selection copy, matrix, search, popup, chords, draft.
+    /// order: copy chord, overlay, selection copy, matrix, search, popup, chords, draft.
     pub(super) fn key(&mut self, k: KeyEvent, ctx: &CommandCtx<'_>) -> Option<Handoff> {
         self.reconcile_input_focus();
         self.release_prompt_drag();
         let prefix = self.prefix.take();
+        if copy_key(&k) {
+            if self.overlay.is_none() {
+                self.copy_prompt_selection();
+            }
+            return None;
+        }
         if self.overlay.is_some() {
             return self.overlay_input(&input_of(&k), ctx);
         }
@@ -684,7 +695,7 @@ impl App {
             proposal::open(self);
             return None;
         }
-        if copy_key(&k) && self.copy_prompt_selection() {
+        if stop_key(&k) && self.copy_prompt_selection() {
             return None;
         }
         let can_edit = self.is_steerable();

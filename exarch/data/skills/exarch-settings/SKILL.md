@@ -18,7 +18,7 @@ This is a whole `config.ral`: it lets agents read one more folder, and ends a he
 |------|--------------|-----------------------|--------|
 | `allow` | what agents may do besides the default | both are added | `skill exarch-sandbox`; for MCP servers, `skill exarch-mcp` |
 | `deny` | what agents may not do | a `deny` in either beats an `allow` in either | `skill exarch-sandbox` |
-| `providers` | endpoints of the person's own | all hold; two different ones of one name stop the launch | `skill exarch-models` |
+| `providers` | endpoints of the person's own | all hold; two different ones of one name, or two that would send one key to two addresses, stop the launch | `skill exarch-models` |
 | `places` | machines for `--at` | as for `providers` | `skill exarch-places` |
 | `agent-idle` | how long a helper may rest | the shorter holds | `skill exarch-running` |
 | `exarchate-idle` | how long an unwatched, idle exarch process lasts | the shorter holds | `skill exarch-running` |

@@ -365,14 +365,20 @@ impl Writing<'_> {
 
         self.account_store.rekeep(|kept| {
             // In a config file too, which may say something else of it.
-            if self.account_store.settings()?.providers.contains_key(name) {
+            let said = self.account_store.settings()?;
+            if said.providers.contains_key(name) {
                 return Err(format!("There is already a service called {name}."));
             }
             let declared = Endpoint {
                 endpoint: service.endpoint.clone(),
                 protocol: protocol.into(),
             };
-            kept.settings.providers.insert(name.into(), declared);
+            let more = Settings {
+                providers: [(name.to_owned(), declared)].into(),
+                ..Settings::default()
+            };
+            said.join(more.clone())?;
+            kept.settings.providers.extend(more.providers);
             Ok(())
         })?;
         // Declared now, whatever the vault says.

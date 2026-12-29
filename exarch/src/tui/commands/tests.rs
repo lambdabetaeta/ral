@@ -23,7 +23,15 @@ fn unrecognized_command_flags_only_a_slash_typo() {
         Some("/bad_command")
     );
     assert_eq!(unrecognized_command("/copy this"), None);
-    assert_eq!(unrecognized_command("just a prompt"), None);
+    for text in [
+        "just a prompt",
+        "/home/x/y.rs is broken",
+        "/y.rs is broken",
+        "// is a comment",
+        "/ is nearly full",
+    ] {
+        assert_eq!(unrecognized_command(text), None, "{text}");
+    }
 }
 
 /// `/export` writes a new file only; the one already there is left alone.

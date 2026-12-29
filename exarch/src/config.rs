@@ -11,8 +11,8 @@ use crate::bus::IdleLimit;
 use crate::mcp::Address;
 use crate::place::Place;
 use crate::policy::CapabilityFile;
-use crate::provider::identity::adapter_for_protocol;
-use crate::provider::{Service, ServiceName, built_in};
+use crate::provider::identity::{adapter_for_protocol, key_var};
+use crate::provider::{Service, ServiceName};
 use ral_core::authority::grant::value::{Grant, Item, Server};
 use ral_core::authority::policy::Layer;
 use ral_core::data::FOValue;
@@ -110,12 +110,28 @@ impl Settings {
     /// What both say together.
     ///
     /// # Errors
-    /// A name of which they say two different things.
+    /// A name of which they say two different things, or two providers that would send one key to
+    /// two addresses.
     pub fn join(self, other: Self) -> Result<Self, String> {
         // `Never` is the greatest, so the smaller limit is the minimum.
         let smaller = |a: Option<IdleLimit>, b| a.into_iter().chain(b).min();
+        let providers = union("provider", self.providers, other.providers)?;
+        let mut keyed = BTreeMap::new();
+        for (name, said) in &providers {
+            let var = key_var(&ServiceName::declared(name)?);
+            if let Some((one, held)) = keyed.insert(var.clone(), (name, said))
+                && held.endpoint != said.endpoint
+            {
+                return Err(format!(
+                    "the key in {var} would go to two addresses, since the providers '{}' and \
+                     '{}' both read it",
+                    printable(one),
+                    printable(name)
+                ));
+            }
+        }
         Ok(Self {
-            providers: union("provider", self.providers, other.providers)?,
+            providers,
             places: union("place", self.places, other.places)?,
             agent_idle: smaller(self.agent_idle, other.agent_idle),
             exarchate_idle: smaller(self.exarchate_idle, other.exarchate_idle),
@@ -172,8 +188,14 @@ fn union<T: PartialEq + fmt::Display>(
 /// The settings of all `files`, each with where it stands.
 ///
 /// # Errors
-/// Two of them contradict each other.
+/// Two of them contradict each other, or one, not read by [`read`] now, declares what is no service.
 pub(crate) fn joined(files: &[(String, &Settings)]) -> Result<Settings, String> {
+    for (at, says) in files {
+        for (name, endpoint) in &says.providers {
+            (endpoint.service(name))
+                .map_err(|why| format!("{at}: provider '{}': {why}", printable(name)))?;
+        }
+    }
     let all = (files.iter()).try_fold(Settings::default(), |all, (_, says)| {
         all.join((*says).clone())
     });
@@ -483,15 +505,8 @@ impl Endpoint {
     /// The service `name` that this declares.
     pub(crate) fn service(&self, name: &str) -> Result<Service, String> {
         let name = ServiceName::declared(name).map_err(|why| printable(&why))?;
-        if built_in(&name).is_some() {
-            return Err("this is a built-in service, whose name no other can have".into());
-        }
         let adapter = adapter_for_protocol(&self.protocol, "'protocol'")?;
-        Service::declared(name, &self.endpoint, adapter).ok_or_else(|| {
-            "'endpoint' must be an address that begins with http:// or https:// and holds no user \
-             name. What was written is not shown, in case it is a key"
-                .into()
-        })
+        Service::declared(name, &self.endpoint, adapter)
     }
 }
 
@@ -555,6 +570,27 @@ mod tests {
             assert_eq!(join(&a, &a), Some(a.clone()));
             assert_eq!(join(&a, &Settings::default()), Some(a));
         }
+    }
+
+    #[test]
+    fn no_two_addresses_have_one_key_variable() {
+        let at = |name: &str, end: &str| {
+            read(&format!(
+                "return [providers: ['{name}': [endpoint: '{end}', protocol: 'responses']]]"
+            ))
+        };
+        for name in ["anthropic", "Anthropic", "OPENAI", "opencode", "dashscope"] {
+            let why = at(name, "https://a/").unwrap_err();
+            assert!(why.contains(name) && why.contains("built-in"), "{why}");
+        }
+        let settings = |name, end| at(name, end).unwrap().settings;
+        let work = settings("my-work", "https://a/");
+        let both = |other: &Settings| joined(&[("F".into(), &work), ("G".into(), other)]);
+        let why = both(&settings("My_Work", "https://b/")).unwrap_err();
+        for part in ["'my-work'", "'My_Work'", "MY_WORK_API_KEY", "F, G"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(both(&settings("My_Work", "https://a/")).is_ok());
     }
 
     #[test]

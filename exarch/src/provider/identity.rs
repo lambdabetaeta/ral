@@ -355,22 +355,48 @@ impl Service {
 
     /// An endpoint the user declared: metered, unrouted, and unmetered by any
     /// readout. Its address is spelled as it is dialled, so that no look-alike
-    /// is shown. `None` for one that names no `http` scheme, or holds a user
-    /// name, for the caller to refuse in its own words.
-    pub fn declared(name: ServiceName, endpoint: &str, adapter: AdapterKind) -> Option<Self> {
-        let endpoint = Url::parse(endpoint).ok().filter(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.username().is_empty()
-                && url.password().is_none()
-        })?;
+    /// is shown.
+    ///
+    /// # Errors
+    /// A name that is a built-in service's, or whose key would be; an address with
+    /// no `http` scheme, or with a user name. Neither is quoted.
+    pub fn declared(
+        name: ServiceName,
+        endpoint: &str,
+        adapter: AdapterKind,
+    ) -> Result<Self, String> {
+        let auth = Auth::Key(key_var(&name));
+        if let Some(owner) = (built_in_services().into_iter())
+            .find(|service| service.name == name || service.auth == auth)
+        {
+            return Err(if owner.name == name {
+                "this is a built-in service, whose name no other can have".into()
+            } else {
+                format!(
+                    "a key for this name is read from {}, which is that of the built-in service \
+                     {}: choose another name",
+                    key_var(&name),
+                    owner.name
+                )
+            });
+        }
+        let endpoint = (Url::parse(endpoint).ok())
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+            .ok_or(
+                "'endpoint' must be an address that begins with http:// or https:// and holds no \
+                 user name. What was written is not shown, in case it is a key",
+            )?;
         // Paths are joined onto it as text.
         let slash = if endpoint.as_str().ends_with('/') {
             ""
         } else {
             "/"
         };
-        let auth = Auth::Key(key_var(&name));
-        Some(Self {
+        Ok(Self {
             name,
             endpoint: format!("{endpoint}{slash}"),
             model_protocol: ModelProtocol::Fixed(adapter),

@@ -176,15 +176,10 @@ fn resolved(parts: &[Part], resolver: &GrantResolver) -> Result<Layer, Error> {
         files,
         run: allowed.join(denied(&rewritable)?),
         powers: union(parts, |grant| {
-            entries(
-                ["deny", "env"],
-                grant.deny.env.as_deref(),
-                Some(&()),
-                |name| {
-                    let common = || grant_error(GrantFailure::CommonDenied(name.0.clone()));
-                    (!is_common(name)).then_some([()]).ok_or_else(common)
-                },
-            )?;
+            entries(["deny", "env"], grant.deny.env.as_deref(), None, |name| {
+                let common = || grant_error(GrantFailure::CommonDenied(name.0.clone()));
+                (!is_common(name)).then_some([()]).ok_or_else(common)
+            })?;
             Ok(grant.powers())
         })?,
     };

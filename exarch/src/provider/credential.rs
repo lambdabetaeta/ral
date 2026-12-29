@@ -18,7 +18,7 @@
 
 use crate::provider::ProviderError;
 use crate::provider::account_reading::AccountReading;
-use crate::provider::identity::{self, Account, AccountId, Auth, Service};
+use crate::provider::identity::{self, Account, Auth, Service, ServiceName};
 #[cfg(test)]
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
@@ -281,8 +281,9 @@ impl Account {
 #[derive(Default)]
 pub struct CredentialStore {
     accounts: Vec<Account>,
-    /// The environment's keys, which can be read only once.
-    environment: BTreeMap<AccountId, Secret>,
+    /// The environment's keys, which can be read only once, each for its service at the address that
+    /// it then had.
+    environment: BTreeMap<(ServiceName, String), Secret>,
     /// How many readings were begun. Only the latest is taken on.
     readings: u64,
 }
@@ -310,7 +311,9 @@ impl CredentialStore {
             {
                 scrub.insert(var.clone());
                 if let Some(key) = Secret::key(&raw) {
-                    store.environment.insert(account.id.clone(), key.clone());
+                    store
+                        .environment
+                        .insert(addressed(&account.service), key.clone());
                     account.access.layers().environment = Some(Credential::of(Kind::Key(key)));
                 }
             }
@@ -429,7 +432,7 @@ impl CredentialStore {
                 if reading < layers.since {
                     continue;
                 }
-                if let Some(key) = self.environment.get(&account.id) {
+                if let Some(key) = self.environment.get(&addressed(&account.service)) {
                     let key = || Credential::of(Kind::Key(key.clone()));
                     (layers.environment).get_or_insert_with(key);
                 }
@@ -451,6 +454,11 @@ impl CredentialStore {
         }
         latest
     }
+}
+
+/// What a key of `service` is for.
+fn addressed(service: &Service) -> (ServiceName, String) {
+    (service.name.clone(), service.endpoint.clone())
 }
 
 /// `fresh`, each with the [`AccountCredentials`] that it had among those `held`, where the rest lose theirs.
@@ -505,7 +513,7 @@ mod tests {
     use crate::failure::CredentialCause;
     use crate::provider::fixture::{self, Peer, greet, token};
     use crate::provider::{Admission, Pool};
-    use identity::Login;
+    use identity::{AccountId, Login};
     use ral_core::own::{OwnDir, TestDir};
     use ral_core::process::{CancelCause, SessionScope};
 
@@ -620,7 +628,7 @@ mod tests {
             for declared in [&[][..], std::slice::from_ref(&service)] {
                 let mut store = CredentialStore::default();
                 if let Some(key) = environment {
-                    (store.environment).insert(AccountId::of_service(&service.name), key.into());
+                    (store.environment).insert(addressed(&service), key.into());
                 }
                 store.read(std::slice::from_ref(&service), Vec::new());
                 let held = known(&store, "local").clone();
@@ -635,17 +643,22 @@ mod tests {
     }
 
     #[test]
-    fn the_environments_key_outlives_a_change_of_its_services_declaration() {
+    fn the_environments_key_stays_with_the_address_that_it_was_read_for() {
         let service = Account::declared("local").service;
         let mut moved = service.clone();
         moved.endpoint.push_str("v2/");
         let mut store = CredentialStore::of(std::slice::from_ref(&service));
         let held = known(&store, "local").clone();
-        (store.environment).insert(held.id.clone(), "from-env".into());
-        for declared in [&[service][..], &[], &[moved]] {
+        (store.environment).insert(addressed(&service), "from-env".into());
+        for (declared, key) in [
+            (&[service.clone()][..], Some("from-env")),
+            (&[], None),
+            (&[moved], Some(NO_AUTH_PLACEHOLDER)),
+            (&[service], Some("from-env")),
+        ] {
             store.read(declared, Vec::new());
             let now = store.known().find(|a| a.id == held.id).and_then(sent);
-            assert_eq!(now.as_deref(), declared.first().map(|_| "from-env"));
+            assert_eq!(now.as_deref(), key);
         }
         assert_eq!(sent(&held), None);
     }
@@ -657,7 +670,7 @@ mod tests {
         let mut moved = service.clone();
         moved.endpoint.push_str("v2/");
         let mut store = CredentialStore::default();
-        (store.environment).insert(AccountId::of_service(&service.name), "from-env".into());
+        (store.environment).insert(addressed(&service), "from-env".into());
         let mut credential = |service: &Service| {
             store.read(std::slice::from_ref(service), Vec::new());
             let account = store.known().find(|a| a.service == *service);

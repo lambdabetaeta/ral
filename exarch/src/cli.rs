@@ -8,8 +8,9 @@ use crate::place;
 use crate::prompt::EditScheme;
 use crate::record::ShellLocation;
 use crate::site::{Silent, site};
+use clap::error::ErrorKind;
 use clap::parser::ValueSource;
-use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
+use clap::{ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches as _, Parser, Subcommand};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _, Read as _};
@@ -275,7 +276,8 @@ pub struct Launch {
     /// How long an exarchate lasts with no window and nothing to do.
     ///
     /// `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in a `config.ral`, or else 7 days.
-    /// Work, a waiting message, a booked wakeup or a background command is something to do.
+    /// Work, a waiting message, a booked wakeup or a background command is something to do. Not
+    /// with `--headless`, nor with `--prompt` but for `--detach`: those end with the reply.
     #[arg(long, value_name = "DURATION", help_heading = BACK)]
     pub exarchate_idle: Option<IdleLimit>,
 
@@ -325,6 +327,24 @@ impl Launch {
 }
 
 impl Cli {
+    /// The command line that `matches` holds.
+    ///
+    /// # Errors
+    /// It is refused for what clap cannot be told: `--prompt` is without a window or, with
+    /// `--detach`, begins what outlives it.
+    pub(crate) fn of(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let cli = Self::from_arg_matches(matches)?;
+        if cli.is_headless() && cli.launch.exarchate_idle.is_some() {
+            return Err(Self::command().error(
+                ErrorKind::ArgumentConflict,
+                "the argument '--exarchate-idle <DURATION>' says how long an exarchate waits for a \
+                 window; without '--detach', '--prompt' and '--headless' begin one that ends with \
+                 its reply",
+            ));
+        }
+        Ok(cli)
+    }
+
     /// Whether this invocation uses the one-shot frontend.
     pub(crate) fn is_headless(&self) -> bool {
         !self.detach && (self.headless || self.prompt.is_some())
@@ -609,13 +629,14 @@ mod tests {
     use super::{Cli, Command};
     use crate::bus::IdleLimit;
     use crate::provider::identity::Login;
-    use clap::{CommandFactory, Parser};
+    use clap::CommandFactory;
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::Duration;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once(&"exarch").chain(args))
+        let line = std::iter::once(&"exarch").chain(args);
+        Cli::of(&Cli::command().try_get_matches_from(line)?)
     }
 
     #[test]
@@ -658,6 +679,8 @@ mod tests {
             &["--vm", "--restrict", "policy.ral"],
             &["--at", "box", "--vm"],
             &["--at", "box", "--restrict", "policy.ral"],
+            &["--prompt", "do it", "--exarchate-idle", "1h"],
+            &["--headless", "--file", "task.md", "--exarchate-idle", "1h"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
@@ -673,7 +696,8 @@ mod tests {
 
     #[test]
     fn a_detached_exarchate_takes_the_flags_of_a_launch_and_none_of_a_window() {
-        let cli = parse(&["--detach", "--resume", "--at", "jail", "--prompt", "do it"]).unwrap();
+        let detached = ["--detach", "--resume", "--at", "jail", "--prompt", "do it"];
+        let cli = parse(&[&detached[..], &["--exarchate-idle", "1h"]].concat()).unwrap();
         assert!(cli.detach && !cli.is_headless() && cli.launch.resume.is_some());
         for args in [
             &["--detach", "--headless"][..],

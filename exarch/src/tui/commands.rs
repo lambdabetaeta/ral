@@ -287,24 +287,24 @@ pub(super) fn lookup_command(trimmed: &str) -> Option<(&'static Spec, &str)> {
     Some((spec, rest))
 }
 
-/// Whether `line` is still a bare command token: a `/` and the characters a
-/// command name is spelled with.  A space ends the token, and with it the
-/// popup — what follows is an argument, which the registry cannot complete.
-fn composing_command(line: &str) -> bool {
-    line.strip_prefix('/').is_some_and(|rest| {
+/// Whether `word` has a command's form: a `/` and the characters a command name
+/// is spelled with, so a path of two steps or a file with a dot is none.
+fn is_command_word(word: &str) -> bool {
+    word.strip_prefix('/').is_some_and(|rest| {
         rest.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     })
 }
 
 /// Command names and aliases that fuzzy-match `line`, best first. A bare `/` matches all names.
+/// A space ends the popup: what follows is an argument, which the registry cannot complete.
 ///
 /// An alias stands for itself — accepting one from `/ex` yields `/exit`, not
 /// the `/quit` it routes to — and the trailing argument rides the display
 /// alone, so the user types the space that separates it from the command.
 /// The registry's `help` line rides the detail column, likewise never spliced.
 pub(super) fn command_candidates(line: &str) -> Vec<Candidate> {
-    if !composing_command(line) {
+    if !is_command_word(line) {
         return Vec::new();
     }
     let tokens = COMMANDS.iter().flat_map(|spec| {
@@ -339,12 +339,12 @@ pub(super) fn split_head(trimmed: &str) -> (&str, &str) {
     }
 }
 
-/// The head token when it starts with `/` and names no command — a typo like
+/// The head token when it has a command's form and names none — a typo like
 /// `/bogus`, unlike `/copy this`, whose trailing text makes it a deliberate
 /// fall-through to the model.
 pub(super) fn unrecognized_command(trimmed: &str) -> Option<&str> {
     let head = trimmed.split_whitespace().next()?;
-    (head.starts_with('/') && by_token(head).is_none()).then_some(head)
+    (head != "/" && is_command_word(head) && by_token(head).is_none()).then_some(head)
 }
 
 /// Resolve a typed `/export` path, which no shell read: expand a `~`/`xdg:` head, then anchor a

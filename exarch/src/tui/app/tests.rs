@@ -1023,6 +1023,39 @@ fn every_copy_alias_keeps_a_failed_selection_and_never_interrupts() {
 }
 
 #[test]
+fn a_copy_chord_with_nothing_to_copy_does_nothing() {
+    let (mut app, _served, mut root) = app();
+    let exchange = open_exchange(&mut app, &mut root);
+    app.prompt_state.set_prompt("a draft");
+    let copies = [
+        (
+            KeyCode::Char('C'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+        (KeyCode::Char('c'), KeyModifiers::SUPER),
+        (KeyCode::Insert, KeyModifiers::CONTROL),
+    ];
+    let press = |app: &mut App| {
+        for (code, modifiers) in copies {
+            app.key(KeyEvent::new(code, modifiers), &ctx());
+        }
+    };
+    press(&mut app);
+    settle(&mut app, root.id());
+    assert!(!exchange.is_cancelled());
+    assert_eq!(app.prompt_state.prompt_text(), "a draft");
+    super::super::login::login(&mut app);
+    press(&mut app);
+    settle(&mut app, root.id());
+    assert!(app.overlay.is_some() && !exchange.is_cancelled());
+    ctrl(&mut app, 'c');
+    assert!(app.overlay.is_none());
+    ctrl(&mut app, 'c');
+    settle(&mut app, root.id());
+    assert!(exchange.is_cancelled());
+}
+
+#[test]
 fn a_copy_needs_the_prompts_focus_and_a_click_on_its_selection() {
     let (mut app, _served, mut root) = app();
     let exchange = open_exchange(&mut app, &mut root);
