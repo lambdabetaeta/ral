@@ -1590,12 +1590,12 @@ mod tests {
     #[test]
     fn a_refused_map_entry_is_located_at_its_operand() {
         use crate::ir::Prim;
-        use crate::syntax::Elem;
+        use crate::syntax::Keyed;
         let mut shell = core_shell();
         let file = shell.install_script_context(&SourceOrigin::named("<map>"), "0123456789");
         let span = Some(Span::new(file, 2, 6));
         let bad = || Spanned::with_span(span, Val::Int(1));
-        for entry in [Elem::Single((bad(), bad())), Elem::Spread(bad())] {
+        for entry in [Keyed::Entry(bad(), bad()), Keyed::Spread(bad())] {
             let map = CompKind::Prim(Prim::Map(Box::new([entry])));
             let located = error(eval(map, &mut shell)).provenance.unwrap();
             assert_eq!(located.at().map(|at| at.span), span);

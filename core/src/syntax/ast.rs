@@ -7,7 +7,7 @@
 use crate::data::Finite;
 use crate::path::Abbrev;
 use crate::source::Spanned;
-use crate::syntax::{BinaryOp, Elem, Entry, Pattern, Redirect, has_stack, on_term_stack};
+use crate::syntax::{BinaryOp, Elem, Keyed, Pattern, Redirect, has_stack, on_term_stack};
 use std::borrow::Cow;
 
 /// Unquoted word, which is its own text.
@@ -100,7 +100,7 @@ pub enum Ast<'a> {
         fields: Vec<(Spanned<Cow<'a, str>>, Spanned<Self>)>,
     },
     /// `[:]`, `[:, key: val]`, `[$k: val]`: the keys are data.
-    Map(Vec<Entry<Spanned<Self>, Spanned<Self>>>),
+    Map(Vec<Keyed<Spanned<Self>, Spanned<Self>>>),
     /// `"hello $name"`, one segment per literal fragment or `$…` insertion.
     Interpolation(Vec<Spanned<Self>>),
     /// `` `label `` or `` `label payload ``, where the payload is the next

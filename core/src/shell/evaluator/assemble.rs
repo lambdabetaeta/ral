@@ -4,7 +4,7 @@ use crate::fact::{EvalFailure, ValueShape};
 use crate::ir::Val;
 use crate::shell::runtime::{Break, Env, Error, Settled, Shell, Signature, Value, View};
 use crate::source::Spanned;
-use crate::syntax::{Elem, Entry, Name};
+use crate::syntax::{Elem, Keyed, Name};
 use std::collections::HashSet;
 
 /// Evaluated left to right; `[head, ...$tail]` conses directly and spreads share persistent nodes.
@@ -49,7 +49,7 @@ pub(super) fn eval_update(
 /// Entries are laid down left to right, a later one replacing an earlier; all
 /// operands run before a repeated written key is refused.
 pub(super) fn eval_map(
-    entries: &[Entry<Spanned<Val>, Spanned<Val>>],
+    entries: &[Keyed<Spanned<Val>, Spanned<Val>>],
     env: &Env,
     shell: &Shell,
 ) -> Settled<Value> {
@@ -62,7 +62,7 @@ pub(super) fn eval_map(
     let mut map = imbl::OrdMap::new();
     for entry in entries {
         match entry {
-            Elem::Single((key, value)) => {
+            Keyed::Entry(key, value) => {
                 let formed = close(key)?;
                 let View::String(label) = formed.view() else {
                     return Err(Break::from(formed.expected("map", ValueShape::String))
@@ -74,7 +74,7 @@ pub(super) fn eval_map(
                 }
                 map.insert(label, close(value)?);
             }
-            Elem::Spread(value) => {
+            Keyed::Spread(value) => {
                 map = close(value)?
                     .as_map("spread")
                     .map_err(|error| Break::from(error).locate("map", value.span, shell))?

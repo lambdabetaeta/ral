@@ -1,26 +1,28 @@
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
-/// What a bracket or an argv lists: one element, or `...x`, whose elements stand there.
+/// What a list or an argv lists: one element, or `...x`, whose elements stand there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
-pub enum Elem<T, S = T> {
+pub enum Elem<T> {
     Single(T),
-    Spread(S),
+    Spread(T),
 }
 
-/// A key and its value, or `...x`, another collection's entries.
-pub type Entry<K, V> = Elem<(K, V), V>;
+/// What a record or a map lists: a key and its value, or `...x`, another's entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
+pub enum Keyed<K, V> {
+    Entry(K, V),
+    Spread(V),
+}
 
-impl<T, S> Elem<T, S> {
+impl<T> Elem<T> {
     pub(crate) fn single(&self) -> Option<&T> {
         match self {
             Self::Single(v) => Some(v),
             Self::Spread(_) => None,
         }
     }
-}
 
-impl<T> Elem<T> {
     /// The slot's value, whichever form it takes.
     pub(crate) fn slot(&self) -> &T {
         match self {

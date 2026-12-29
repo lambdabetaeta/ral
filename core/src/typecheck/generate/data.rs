@@ -3,7 +3,7 @@
 use super::{Generator, gives_at, written};
 use crate::ir::{CommandWord, Fields, FieldsNode, Key, Prim, UpdateFields, Val};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::{ArithOp, BinaryOp, Elem, Entry, Name, Redirects};
+use crate::syntax::{ArithOp, BinaryOp, Elem, Keyed, Name, Redirects};
 use crate::ty::{Head, Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
 use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
@@ -101,12 +101,12 @@ impl Generator {
         (self.u.map(elem), FieldsNode::new(nodes))
     }
 
-    fn map(&mut self, entries: &[Entry<Spanned<Val>, Spanned<Val>>]) -> (TyId, Prim) {
+    fn map(&mut self, entries: &[Keyed<Spanned<Val>, Spanned<Val>>]) -> (TyId, Prim) {
         let elem = self.u.fresh_ty();
         let nodes: Vec<_> = entries
             .iter()
             .map(|entry| match entry {
-                Elem::Single((key, value)) => {
+                Keyed::Entry(key, value) => {
                     let (key_ty, key_node) = self.field_val(key);
                     self.with_span(key.span, |this| {
                         let string = this.u.string();
@@ -116,15 +116,15 @@ impl Generator {
                     self.with_span(value.span, |this| {
                         this.equate(value_ty, elem, &Reason::MapElem);
                     });
-                    Elem::Single((key_node, value_node))
+                    Keyed::Entry(key_node, value_node)
                 }
-                Elem::Spread(value) => {
+                Keyed::Spread(value) => {
                     let (spread_ty, value_node) = self.field_val(value);
                     self.with_span(value.span, |this| {
                         let map_ty = this.u.map(elem);
                         this.equate(spread_ty, map_ty, &Reason::MapSpread);
                     });
-                    Elem::Spread(value_node)
+                    Keyed::Spread(value_node)
                 }
             })
             .collect();

@@ -10,7 +10,7 @@ use crate::fact::DecodeFailure;
 use crate::path::Abbrev;
 use crate::source::{Source, SourceOrigin, Span, Spanned};
 use crate::syntax::{
-    BinaryOp, Elem, Entry, Name, Pattern, Redirects, StderrTarget, StdinSource, has_stack,
+    BinaryOp, Elem, Keyed, Name, Pattern, Redirects, StderrTarget, StdinSource, has_stack,
     on_term_stack,
 };
 use crate::ty::{Scheme, SiteCell};
@@ -571,7 +571,7 @@ pub enum Prim {
         fields: UpdateFields,
     },
     List(Box<[Elem<Spanned<Val>>]>),
-    Map(Box<[Entry<Spanned<Val>, Spanned<Val>>]>),
+    Map(Box<[Keyed<Spanned<Val>, Spanned<Val>>]>),
 }
 
 /// One arm of a [`CompKind::Case`]: a tag and a computation `Aᵢ → C` of its
@@ -929,11 +929,11 @@ impl<'a> Part<'a> {
             Prim::List(elems) => Self::elems(elems, &at, see),
             Prim::Map(entries) => entries.iter().enumerate().try_for_each(|(i, entry)| {
                 match (entry, at.index(i).within(entry)) {
-                    (Elem::Single((key, value)), at) => {
+                    (Keyed::Entry(key, value), at) => {
                         Self::spanned(key, &at.index(0), see)?;
                         Self::spanned(value, &at.index(1), see)
                     }
-                    (Elem::Spread(value), at) => Self::spanned(value, &at, see),
+                    (Keyed::Spread(value), at) => Self::spanned(value, &at, see),
                 }
             }),
         }

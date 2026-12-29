@@ -18,7 +18,7 @@ use crate::syntax::ast::{
 use crate::syntax::lexer::{self, LexError, LexErrorKind, Lexeme, Operator, StringPart, Token};
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
-    ArithOp, BinaryOp, CONTROL_OPERATORS, Elem, Entry, FieldPattern, Pattern, Redirect, Redirects,
+    ArithOp, BinaryOp, CONTROL_OPERATORS, Elem, FieldPattern, Keyed, Pattern, Redirect, Redirects,
     StdinSource, WriteMode,
 };
 use crate::text::{plural, which};
@@ -2335,8 +2335,8 @@ fn unkeyed_entry(at: Option<Span>) -> ParseError {
 /// own kind along list < record < map, so no item meets a kind already ruled out.
 enum Literal<'s> {
     List(Vec<Elem<Spanned<Ast<'s>>>>),
-    Record(Vec<Entry<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>),
-    Map(Vec<Entry<Spanned<Ast<'s>>, Spanned<Ast<'s>>>>),
+    Record(Vec<Keyed<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>),
+    Map(Vec<Keyed<Spanned<Ast<'s>>, Spanned<Ast<'s>>>>),
 }
 
 impl<'s> Literal<'s> {
@@ -2348,26 +2348,26 @@ impl<'s> Literal<'s> {
                 let items = std::mem::take(elems)
                     .into_iter()
                     .map(|elem| match elem {
-                        Elem::Spread(a) => Ok(Elem::Spread(a)),
+                        Elem::Spread(a) => Ok(Keyed::Spread(a)),
                         Elem::Single(a) => Err(unkeyed_entry(a.span)),
                     })
                     .collect::<Result<_, _>>()?;
                 return Self::Record(items).push(entry);
             }
-            (Self::Record(items), CollectionItem::Spread(a)) => items.push(Elem::Spread(a)),
+            (Self::Record(items), CollectionItem::Spread(a)) => items.push(Keyed::Spread(a)),
             (
                 Self::Record(items),
                 CollectionItem::Entry {
                     key: MapKeyForm::Label(key),
                     value,
                 },
-            ) => items.push(Elem::Single((key, value))),
+            ) => items.push(Keyed::Entry(key, value)),
             (Self::Record(items), entry @ CollectionItem::Entry { .. }) => {
                 let entries = std::mem::take(items)
                     .into_iter()
                     .map(|item| match item {
-                        Elem::Spread(a) => Elem::Spread(a),
-                        Elem::Single((key, value)) => Elem::Single((key.map(Ast::Literal), value)),
+                        Keyed::Spread(a) => Keyed::Spread(a),
+                        Keyed::Entry(key, value) => Keyed::Entry(key.map(Ast::Literal), value),
                     })
                     .collect();
                 return Self::Map(entries).push(entry);
@@ -2375,9 +2375,9 @@ impl<'s> Literal<'s> {
             (Self::Record(_) | Self::Map(_), CollectionItem::Elem(a)) => {
                 return Err(unkeyed_entry(a.span));
             }
-            (Self::Map(entries), CollectionItem::Spread(a)) => entries.push(Elem::Spread(a)),
+            (Self::Map(entries), CollectionItem::Spread(a)) => entries.push(Keyed::Spread(a)),
             (Self::Map(entries), CollectionItem::Entry { key, value }) => {
-                entries.push(Elem::Single((key.into_ast(), value)));
+                entries.push(Keyed::Entry(key.into_ast(), value));
             }
         }
         Ok(self)
@@ -2398,15 +2398,15 @@ impl<'s> Literal<'s> {
 /// A record literal permits at most one spread, before all written fields:
 /// `[...$r, k: v]` updates the base record.
 fn record_literal<'s>(
-    entries: Vec<Entry<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>,
+    entries: Vec<Keyed<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>,
 ) -> Result<Ast<'s>, ParseError> {
     let mut base: Option<(bool, Spanned<Ast<'s>>)> = None;
     let mut fields = Vec::new();
     for entry in entries {
         match entry {
-            Elem::Single(field) => fields.push(field),
-            Elem::Spread(a) if base.is_none() => base = Some((fields.is_empty(), a)),
-            Elem::Spread(second) => {
+            Keyed::Entry(key, value) => fields.push((key, value)),
+            Keyed::Spread(a) if base.is_none() => base = Some((fields.is_empty(), a)),
+            Keyed::Spread(second) => {
                 return Err(ParseError::new(
                     second.span,
                     "a record can be written over one other record, not two",

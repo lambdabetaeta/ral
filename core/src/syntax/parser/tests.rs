@@ -1,6 +1,6 @@
 use super::*;
 use crate::syntax::ast::{Options, ScopeAst};
-use crate::syntax::{Elem, NESTING_DEPTH_LIMIT, nesting_too_deep_message};
+use crate::syntax::{Elem, Keyed, NESTING_DEPTH_LIMIT, nesting_too_deep_message};
 
 // ── Trees, written as s-expressions ─────────────────────────────────
 
@@ -132,10 +132,10 @@ fn shape(ast: &Ast<'_>) -> String {
         Ast::Map(entries) => format!(
             "[:{}]",
             each(entries, "", |e| match e {
-                Elem::Single((key, value)) => {
+                Keyed::Entry(key, value) => {
                     format!(", {}: {}", shape(&key.item), shape(&value.item))
                 }
-                Elem::Spread(a) => format!(", ...{}", shape(&a.item)),
+                Keyed::Spread(a) => format!(", ...{}", shape(&a.item)),
             })
         ),
         Ast::Interpolation(parts) => format!("(str {})", each(parts, " ", |p| shape(&p.item))),

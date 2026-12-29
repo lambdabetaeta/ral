@@ -1,6 +1,8 @@
 use super::*;
 use crate::path::{Abbrev, Base};
-use crate::syntax::{ArithOp, BinaryOp, Elem, Redirects, StderrTarget, StdinSource, WriteMode};
+use crate::syntax::{
+    ArithOp, BinaryOp, Elem, Keyed, Redirects, StderrTarget, StdinSource, WriteMode,
+};
 
 #[test]
 fn synthetic_names_are_outside_the_identifier_alphabet() {
@@ -103,8 +105,8 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         },
         Prim::Map(
             [
-                Elem::Single((svar("r_map_key"), svar("r_map_value"))),
-                Elem::Spread(svar("r_map_spread")),
+                Keyed::Entry(svar("r_map_key"), svar("r_map_value")),
+                Keyed::Spread(svar("r_map_spread")),
             ]
             .into(),
         ),

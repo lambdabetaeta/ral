@@ -13,7 +13,7 @@ pub(crate) mod quote;
 mod redirect;
 mod report;
 
-pub use elem::{Elem, Entry};
+pub use elem::{Elem, Keyed};
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
 pub use quote::{

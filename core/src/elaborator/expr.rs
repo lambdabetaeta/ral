@@ -1,7 +1,7 @@
 use super::branches::Junction;
 use super::{
-    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Elem, Idle, Name, Pattern, Redirect,
-    Redirects, ScopeAst, Span, Spanned, UsePath, Val, WithSpan, Word, forces_nothing,
+    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Elem, Idle, Keyed, Name, Pattern,
+    Redirect, Redirects, ScopeAst, Span, Spanned, UsePath, Val, WithSpan, Word, forces_nothing,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -302,11 +302,15 @@ impl<'s, E> Elaborator<'_, E> {
             Ast::Map(entries) => {
                 let literals: Vec<_> = entries
                     .iter()
-                    .map(|e| {
-                        e.single().and_then(|(key, value)| match &key.item {
-                            Ast::Literal(written) => Some((written.as_ref(), key.span, value)),
-                            _ => None,
-                        })
+                    .map(|e| match e {
+                        Keyed::Entry(
+                            Spanned {
+                                item: Ast::Literal(key),
+                                span,
+                            },
+                            value,
+                        ) => Some((key.as_ref(), *span, value)),
+                        _ => None,
                     })
                     .collect();
                 self.refuse_repeats(
@@ -322,11 +326,11 @@ impl<'s, E> Elaborator<'_, E> {
                         entries
                             .iter()
                             .map(|e| match e {
-                                Elem::Single((key, value)) => Elem::Single((
+                                Keyed::Entry(key, value) => Keyed::Entry(
                                     self.spanned_val(key, binds),
                                     self.spanned_val(value, binds),
-                                )),
-                                Elem::Spread(a) => Elem::Spread(self.spanned_val(a, binds)),
+                                ),
+                                Keyed::Spread(a) => Keyed::Spread(self.spanned_val(a, binds)),
                             })
                             .collect(),
                     )),
