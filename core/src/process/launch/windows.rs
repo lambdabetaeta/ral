@@ -25,6 +25,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
@@ -278,25 +281,18 @@ fn spawn_inner(
     suspended: bool,
     confined: Option<ConfinedJob>,
 ) -> Result<Created, Unstarted> {
-    let stdin = ChildStdio::lower(launch.stdin, Stream::Stdin)
-        .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stdin), &e))?;
-    let stdout = ChildStdio::lower(launch.stdout, Stream::Stdout)
-        .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stdout), &e))?;
+    let lower = |spec, stream| {
+        ChildStdio::lower(spec, stream).map_err(|e| prepare_io(PrepareStep::Stream(stream), &e))
+    };
+    let stdin = lower(launch.stdin, StandardStream::Stdin)?;
+    let stdout = lower(launch.stdout, StandardStream::Stdout)?;
     let stderr = if launch.stderr_to_stdout {
         drop(launch.stderr);
         // stdout owns this handle until CreateProcessW returns. The
         // inheritance list below admits the shared handle only once.
-        ChildStdio {
-            child: stdout.child,
-            #[cfg(test)]
-            parent_stdout: None,
-            #[cfg(test)]
-            parent_stderr: None,
-            _owned_child: None,
-        }
+        ChildStdio::borrowed(stdout.child)
     } else {
-        ChildStdio::lower(launch.stderr, Stream::Stderr)
-            .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stderr), &e))?
+        lower(launch.stderr, StandardStream::Stderr)?
     };
 
     let mut inherited = vec![stdin.child, stdout.child, stderr.child];
@@ -400,9 +396,9 @@ fn spawn_inner(
         pid: pi.dwProcessId,
         confined,
         #[cfg(test)]
-        stdout: stdout.parent_stdout,
+        stdout: stdout.parent,
         #[cfg(test)]
-        stderr: stderr.parent_stderr,
+        stderr: stderr.parent,
     })
 }
 
@@ -417,135 +413,66 @@ fn reject_batch(program: &OsStr) -> Result<(), Error> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Stream {
-    Stdin,
-    Stdout,
-    Stderr,
-}
-
 struct ChildStdio {
     child: HANDLE,
+    /// Kept until the child has it.
+    _owned: Option<OwnedHandle>,
     #[cfg(test)]
-    parent_stdout: Option<std::fs::File>,
-    #[cfg(test)]
-    parent_stderr: Option<std::fs::File>,
-    _owned_child: Option<OwnedHandle>,
+    parent: Option<std::fs::File>,
 }
 
 impl ChildStdio {
-    fn lower(spec: StdioSpec, stream: Stream) -> io::Result<Self> {
+    fn borrowed(child: HANDLE) -> Self {
+        Self {
+            child,
+            _owned: None,
+            #[cfg(test)]
+            parent: None,
+        }
+    }
+
+    fn owned(handle: OwnedHandle) -> Self {
+        Self {
+            child: handle.as_raw_handle() as HANDLE,
+            _owned: Some(handle),
+            #[cfg(test)]
+            parent: None,
+        }
+    }
+
+    fn lower(spec: StdioSpec, stream: StandardStream) -> io::Result<Self> {
         match spec {
             StdioSpec::Inherit => {
-                let handle = match stream {
-                    Stream::Stdin => unsafe {
-                        windows_sys::Win32::System::Console::GetStdHandle(
-                            windows_sys::Win32::System::Console::STD_INPUT_HANDLE,
-                        )
-                    },
-                    Stream::Stdout => unsafe {
-                        windows_sys::Win32::System::Console::GetStdHandle(
-                            windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE,
-                        )
-                    },
-                    Stream::Stderr => unsafe {
-                        windows_sys::Win32::System::Console::GetStdHandle(
-                            windows_sys::Win32::System::Console::STD_ERROR_HANDLE,
-                        )
-                    },
+                let which = match stream {
+                    StandardStream::Stdin => STD_INPUT_HANDLE,
+                    StandardStream::Stdout => STD_OUTPUT_HANDLE,
+                    StandardStream::Stderr => STD_ERROR_HANDLE,
                 };
+                let handle = unsafe { GetStdHandle(which) };
                 if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                    return Self::null();
+                    return Self::lower(StdioSpec::Null, stream);
                 }
-                Ok(Self {
-                    child: handle,
-                    #[cfg(test)]
-                    parent_stdout: None,
-                    #[cfg(test)]
-                    parent_stderr: None,
-                    _owned_child: None,
-                })
+                Ok(Self::borrowed(handle))
             }
-            StdioSpec::Null => Self::null(),
+            StdioSpec::Null => Ok(Self::owned(crate::path::open_discard()?.into())),
             #[cfg(test)]
-            StdioSpec::Piped => Self::piped(stream),
-            StdioSpec::Owned(handle) => {
-                let raw = handle.as_raw_handle() as HANDLE;
+            StdioSpec::Piped => {
+                let (reader, writer) = crate::process::cloexec_pipe()?;
+                let (child, parent) = match stream {
+                    StandardStream::Stdin => (OwnedHandle::from(reader), None),
+                    StandardStream::Stdout | StandardStream::Stderr => (
+                        OwnedHandle::from(writer),
+                        Some(std::fs::File::from(OwnedHandle::from(reader))),
+                    ),
+                };
                 Ok(Self {
-                    child: raw,
-                    #[cfg(test)]
-                    parent_stdout: None,
-                    #[cfg(test)]
-                    parent_stderr: None,
-                    _owned_child: Some(handle),
+                    parent,
+                    ..Self::owned(child)
                 })
             }
+            StdioSpec::Owned(handle) => Ok(Self::owned(handle)),
         }
     }
-
-    fn null() -> io::Result<Self> {
-        let handle = OwnedHandle::from(crate::path::open_discard()?);
-        let raw = handle.as_raw_handle() as HANDLE;
-        Ok(Self {
-            child: raw,
-            #[cfg(test)]
-            parent_stdout: None,
-            #[cfg(test)]
-            parent_stderr: None,
-            _owned_child: Some(handle),
-        })
-    }
-
-    #[cfg(test)]
-    fn piped(stream: Stream) -> io::Result<Self> {
-        let (reader, writer) = crate::process::cloexec_pipe()?;
-        match stream {
-            Stream::Stdin => {
-                let raw = reader.as_raw_handle() as HANDLE;
-                Ok(Self {
-                    child: raw,
-                    parent_stdout: None,
-                    parent_stderr: None,
-                    _owned_child: Some(pipe_reader_to_owned(reader)),
-                })
-            }
-            Stream::Stdout => {
-                let raw = writer.as_raw_handle() as HANDLE;
-                let parent = pipe_reader_to_file(reader);
-                Ok(Self {
-                    child: raw,
-                    parent_stdout: Some(parent),
-                    parent_stderr: None,
-                    _owned_child: Some(pipe_writer_to_owned(writer)),
-                })
-            }
-            Stream::Stderr => {
-                let raw = writer.as_raw_handle() as HANDLE;
-                let parent = pipe_reader_to_file(reader);
-                Ok(Self {
-                    child: raw,
-                    parent_stdout: None,
-                    parent_stderr: Some(parent),
-                    _owned_child: Some(pipe_writer_to_owned(writer)),
-                })
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn pipe_reader_to_owned(reader: os_pipe::PipeReader) -> OwnedHandle {
-    OwnedHandle::from(reader)
-}
-
-#[cfg(test)]
-fn pipe_writer_to_owned(writer: os_pipe::PipeWriter) -> OwnedHandle {
-    OwnedHandle::from(writer)
-}
-
-#[cfg(test)]
-fn pipe_reader_to_file(reader: os_pipe::PipeReader) -> std::fs::File {
-    std::fs::File::from(OwnedHandle::from(reader))
 }
 
 struct AttributeList<'a> {
