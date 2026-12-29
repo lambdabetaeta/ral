@@ -115,67 +115,29 @@ pub fn wait(child: std::process::Child) -> std::io::Result<std::process::ExitSta
     }
 }
 
-#[cfg(unix)]
-fn drain_pipe(pipe: Option<impl std::io::Read>) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    if let Some(mut pipe) = pipe {
-        std::io::Read::read_to_end(&mut pipe, &mut buf)?;
-    }
-    Ok(buf)
-}
-
-/// Drain stdout and stderr concurrently with [`wait`] so neither a full pipe
-/// nor a stopped child holding its pipes open can deadlock.
-#[cfg(unix)]
-fn wait_with_output(mut child: std::process::Child) -> std::io::Result<std::process::Output> {
-    fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
-        match handle.join() {
-            Ok(value) => value,
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
-    }
-    drop(child.stdin.take());
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (status, stdout, stderr) = std::thread::scope(|scope| {
-        let out = scope.spawn(move || drain_pipe(stdout));
-        let err = scope.spawn(move || drain_pipe(stderr));
-        let status = wait(child);
-        (status, join(out), join(err))
-    });
-    Ok(std::process::Output {
-        status: status?,
-        stdout: stdout?,
-        stderr: stderr?,
-    })
-}
-
 /// `Command::output`, with the wait for exit outside the fork lock: stdout
 /// and stderr captured, stdin closed, as `output` itself sets them up.
 ///
 /// # Errors
-/// Returns `spawn`'s error, or the child's own wait error.
+/// Returns the reaper's or `spawn`'s error, or the child's own wait error.
 pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = spawn(cmd)?;
+    // The reaper resumes a stopped child, so the drain and the wait end.
     #[cfg(unix)]
-    {
-        wait_with_output(child)
-    }
-    #[cfg(not(unix))]
-    {
-        child.wait_with_output()
-    }
+    super::reaper::ensure_installed()?;
+    spawn(cmd)?.wait_with_output()
 }
 
 /// `Command::status`, with the wait for exit outside the fork lock.
 ///
 /// # Errors
-/// Returns `spawn`'s error, or the child's own wait error.
+/// Returns the reaper's or `spawn`'s error, or the child's own wait error.
 pub fn status(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    super::reaper::ensure_installed()?;
     wait(spawn(cmd)?)
 }
 

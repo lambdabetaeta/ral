@@ -62,7 +62,7 @@ fn resume(
     assert_eq!(dir.read(RECORD).unwrap(), before, "planning does not write");
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
-    let run = Run::new(recovered.log, &SessionScope::default());
+    let run = Run::new(recovered.log, &SessionScope::default()).expect("a run");
     let disk = scanned(dir);
     for (id, context) in recovered.contexts {
         assert_eq!(*disk.replay.control(id), run.control(id));

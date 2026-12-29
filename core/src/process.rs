@@ -40,7 +40,7 @@ pub(crate) use terminal::{
     TerminalPermit, TerminalSnapshot,
 };
 
-pub use deadline::{Deadline, arm_callback, arm_lifetime};
+pub use deadline::{Deadline, Deadlines};
 pub use first_failure::FirstFailure;
 pub(crate) use reaper::Watch;
 
@@ -70,6 +70,8 @@ pub use spawn_lock::{cloexec_pipe, output, spawn, status, wait};
 pub(crate) use fork::{Forked, fork, reap};
 #[cfg(unix)]
 use group::SpawnError;
+#[cfg(unix)]
+pub(crate) use reaper::ensure_installed;
 #[cfg(unix)]
 pub use signal::{Disposition, install, install_handlers};
 #[cfg(unix)]

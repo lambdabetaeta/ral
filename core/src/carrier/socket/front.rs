@@ -127,7 +127,7 @@ impl SocketTransport {
     ///
     /// # Errors
     /// Returns `Err` if the stream cannot be duplicated into separate read
-    /// and write handles.
+    /// and write handles, or the threads that serve them cannot be started.
     pub fn adopt(stream: impl Into<channel::Stream>, liveness: Liveness) -> io::Result<Self> {
         let reader = channel::Channel::from_stream(stream);
         let writer = reader.try_clone()?;
@@ -145,16 +145,18 @@ impl SocketTransport {
             line.disconnect(Disconnect::Lost(ConnectionFailure::Closed(no_deadline(&e))));
         }
         let (reading, deferred) = (Arc::clone(&line), Arc::clone(&endpoint.deferred_sink));
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let _end = RecordEnd(&reading);
             if let Some(cause) = read_from(&reading, reader, &deferred) {
                 reading.disconnect(cause);
             }
-        });
-        let writing = Arc::clone(&line);
-        std::thread::spawn(move || writing.write_to(writer));
+        })?;
+        // Dropping it on the next refusal shuts the stream, which ends the reader.
+        let transport = Self { endpoint, line };
+        let writing = Arc::clone(&transport.line);
+        std::thread::Builder::new().spawn(move || writing.write_to(writer))?;
 
-        Ok(Self { endpoint, line })
+        Ok(transport)
     }
 
     /// Tell `watch` whether the engine is silent, and from then on whenever it falls silent or

@@ -246,7 +246,7 @@ pub(super) fn scripted_child() {
         .unwrap()
         .dir(&name)
         .unwrap();
-    crate::boot::face_process_signals(&TerminalState::default());
+    crate::boot::face_process_signals(&TerminalState::default()).expect("face signals");
     // Barred, a root takes no seed; set before any owner starts, the bar is
     // there first. It lasts until the child ends.
     let (host, _bar) = match action {

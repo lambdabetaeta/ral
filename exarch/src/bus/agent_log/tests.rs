@@ -126,7 +126,7 @@ fn recover_with(
     let recovery = plan(tree, admitted, options, &outcomes, None, None).unwrap();
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
-    let run = Run::new(recovered.log, &SessionScope::default());
+    let run = Run::new(recovered.log, &SessionScope::default()).expect("a run");
     (run, recovered.contexts, seeds)
 }
 

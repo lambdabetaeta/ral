@@ -68,7 +68,7 @@ impl Host {
 
     #[cfg(test)]
     pub(crate) fn claim(fleet: Arc<Fleet>) -> Self {
-        let signals = crate::signals::face(&fleet.log);
+        let signals = crate::signals::face(&fleet.log).expect("face");
         Self {
             signals: Some(signals),
             fleet,
@@ -247,7 +247,7 @@ impl Launch {
         let (prepared, draft, seeds) =
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
         let recovered = draft.publish().map_err(|error| unwritten(error, before))?;
-        Ok(Self::assemble(prepared, recovered, seeds))
+        Self::assemble(prepared, recovered, seeds)
     }
 
     fn resumption(
@@ -276,7 +276,7 @@ impl Launch {
             .commit()
             .map_err(|error| unwritten(error, before))?;
         crate::crash::hit(crate::crash::Point::ResumeSynced);
-        Ok(Self::assemble(prepared, recovered, seeds))
+        Self::assemble(prepared, recovered, seeds)
     }
 
     /// Start a run over the written log, and assemble its owners.
@@ -284,18 +284,20 @@ impl Launch {
         prepared: PreparedRun,
         Recovered { log, contexts }: Recovered,
         staged: Vec<(AgentId, PostId)>,
-    ) -> Self {
-        let run = Run::new(log, prepared.root_scope());
+    ) -> io::Result<Self> {
+        let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
+        let failed = |error| launch_error(error, fate, Vec::new());
+        let run = Run::new(log, prepared.root_scope()).map_err(failed)?;
         // Faced before any owner exists. A shutdown already raised is replayed.
-        let signals = crate::signals::face(&run);
+        let signals = crate::signals::face(&run).map_err(failed)?;
         let resumed = prepared.resumed();
         let assembled = prepared.assemble(run, contexts);
-        Self {
+        Ok(Self {
             assembled,
             signals,
             resumed,
             staged,
-        }
+        })
     }
 
     /// Start the owners.

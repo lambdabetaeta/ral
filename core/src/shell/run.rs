@@ -9,7 +9,7 @@ use crate::diagnostic::Rejection;
 use crate::fact::{IoOperation, IoSubject, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
 use crate::process::domain::Session;
-use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
+use crate::process::{Scope, ScopeNode};
 use crate::protocol::{Program, Run};
 use crate::shell::concurrency::{WorkerGroupOwner, WorkerParent, gathered};
 use crate::shell::runtime::{
@@ -212,10 +212,12 @@ impl Shell {
     /// Resolve the run's [`Program`] and hand it to the framed scaffold, with
     /// this run's foreground frame minted under `under`.
     fn dispatch(&mut self, under: &Scope, mut req: RunRequest<'_>) -> RunReport {
-        // Arm before compiling; clearing signal escalation leaves the deadline
-        // armed. Nested runs inherit cancellation from their parent scope.
-        let foreground = under.child();
-        let wall = req.run.wall.map(|d| arm_lifetime(foreground.clone(), d));
+        // The wall counts from before compiling. Nested runs inherit
+        // cancellation from their parent scope.
+        let foreground = match req.run.wall {
+            Some(wall) => under.child_for(wall),
+            None => under.child(),
+        };
 
         match req.run.program {
             Program::Source(ref src) | Program::Check(ref src) => {
@@ -252,7 +254,7 @@ impl Shell {
                     self.session.bindings.renew(top.referenced_names());
                 }
 
-                self.run_built(req, foreground, wall, root, compact, |m, s| {
+                self.run_built(req, foreground, root, compact, |m, s| {
                     crate::shell::evaluator::run_phrases(
                         &top,
                         s.env.clone(),
@@ -297,10 +299,9 @@ impl Shell {
                         .map_err(|brk| brk.map_error(|e| e.with_context(label)))
                 };
                 if hook.policy.aside {
-                    return self
-                        .beside(|aside| aside.run_built(req, foreground, wall, root, None, body));
+                    return self.beside(|aside| aside.run_built(req, foreground, root, None, body));
                 }
-                self.run_built(req, foreground, wall, root, None, body)
+                self.run_built(req, foreground, root, None, body)
             }
         }
     }
@@ -311,7 +312,6 @@ impl Shell {
         &mut self,
         req: RunRequest<'_>,
         foreground: ScopeNode,
-        wall: Option<Deadline>,
         root: Provenance<Span>,
         compact: Option<Weak<SourceText>>,
         body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
@@ -369,7 +369,7 @@ impl Shell {
             stdout,
             stderr,
         };
-        let ending = run_framed(&mooring, self, next, run.last, wall, root, body);
+        let ending = run_framed(&mooring, self, next, run.last, root, body);
 
         RunReport::Ran {
             ending,
@@ -472,7 +472,6 @@ fn run_framed(
     shell: &mut Shell,
     next: Io,
     last: bool,
-    wall: Option<Deadline>,
     root: Provenance<Span>,
     body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
 ) -> End {
@@ -483,7 +482,7 @@ fn run_framed(
     // A trail opened by this run reports the deputy prefixes of the stack it runs under.
     shell.audit_deputy_prefixes();
     let ending = shell.base(&mooring.home, |shell| {
-        let result = if last {
+        if last {
             gathered(
                 WorkerGroupOwner::Gather,
                 &mooring.home,
@@ -493,13 +492,7 @@ fn run_framed(
             )
         } else {
             body(mooring, shell)
-        };
-        // Disarm the deadline and await an already claimed firing before the
-        // closing poll reads the final cause.
-        if let Some(claimed) = wall.and_then(Deadline::disarm) {
-            claimed.wait();
         }
-        result
     });
 
     // Emit notices for settled source runs before restoring streams so they

@@ -1,13 +1,13 @@
 //! SIGCHLD wakes the reaper through an async-signal-safe self-pipe write.
-//! The reaper scans registered pids: it consumes stops and sends SIGCONT,
-//! then observes exits with `WNOWAIT` to keep each pid pinned until reap.
+//! The reaper resumes every stopped child with SIGCONT, watched or not, then
+//! observes watched exits with `WNOWAIT` to keep each pid pinned until reap.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as NixSignal, sigaction};
 use rustix::process::{Pid as RawPid, WaitId, WaitIdOptions, WaitIdStatus};
@@ -21,30 +21,38 @@ use crate::sync::LockExt as _;
 type Poster = Box<dyn FnOnce(WaitOutcome) + Send>;
 
 /// A `None` value is an exit posted but not yet reaped.
-static SUBS: OnceLock<Mutex<HashMap<u32, Option<Poster>>>> = OnceLock::new();
+static SUBS: Mutex<BTreeMap<u32, Option<Poster>>> = Mutex::new(BTreeMap::new());
 static WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
-/// Install the SIGCHLD handler and start the reaper on the first call.
-pub(crate) fn ensure_installed() {
-    subs();
-}
-
-fn subs() -> &'static Mutex<HashMap<u32, Option<Poster>>> {
-    SUBS.get_or_init(|| {
-        let (reader, writer) = cloexec_pipe().expect("create reaper self-pipe");
+/// Install the SIGCHLD handler and start the reaper, once; a refusal is tried
+/// again on the next call.
+///
+/// # Errors
+/// The self-pipe, the handler or the reaper's thread was refused.
+pub(crate) fn ensure_installed() -> io::Result<()> {
+    static RUNS: Mutex<bool> = Mutex::new(false);
+    let mut runs = RUNS.lock_ignore_poison();
+    if !*runs {
+        let (reader, writer) = cloexec_pipe()?;
         // A full nonblocking pipe already has a pending wake.
-        rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)
-            .expect("set reaper pipe write end nonblocking");
+        rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)?;
+        install_sigchld()?;
+        std::thread::Builder::new()
+            .name("ral-reaper".into())
+            .spawn(move || run_with_restart(reader))?;
         WAKE_WRITE_FD.store(writer.as_raw_fd(), Ordering::Release);
         // The signal handler can write this fd for the process lifetime.
         std::mem::forget(writer);
-        install_sigchld();
-        spawn_reaper_thread(reader);
-        Mutex::new(HashMap::new())
-    })
+        // XNU may have left an earlier exit's signal with a thread that blocks
+        // it. The reaper reads this byte only once it has unblocked SIGCHLD.
+        wake();
+        *runs = true;
+    }
+    drop(runs);
+    Ok(())
 }
 
-fn install_sigchld() {
+fn install_sigchld() -> io::Result<()> {
     let action = SigAction::new(
         SigHandler::Handler(sigchld_handler),
         SaFlags::empty(),
@@ -52,7 +60,8 @@ fn install_sigchld() {
     );
     // SA_NOCLDSTOP absent: a stop must reach the handler too.  SA_RESTART
     // absent as in every ral disposition: a cut call retries `EINTR` itself.
-    unsafe { sigaction(NixSignal::SIGCHLD, &action) }.expect("install SIGCHLD handler");
+    unsafe { sigaction(NixSignal::SIGCHLD, &action) }?;
+    Ok(())
 }
 
 /// Async-signal-safe: one relaxed load and one `write(2)`, ignoring both the
@@ -76,19 +85,10 @@ pub(crate) fn kick() {
     wake();
 }
 
-fn spawn_reaper_thread(reader: os_pipe::PipeReader) {
-    std::thread::Builder::new()
-        .name("ral-reaper".into())
-        .spawn(move || run_with_restart(reader))
-        .expect("spawn reaper thread");
-}
-
 /// Restart after a scan panic. Abort if the wake pipe read fails.
 fn run_with_restart(mut reader: os_pipe::PipeReader) -> ! {
     // ral's parent may have left it blocked in every thread.
     let _ = SigSet::from(NixSignal::SIGCHLD).thread_unblock();
-    // XNU may have left an earlier exit's signal with a thread that blocks it.
-    wake();
     let failure = loop {
         let run = std::panic::AssertUnwindSafe(|| reaper_loop(&mut reader));
         if let Ok(failure) = std::panic::catch_unwind(run) {
@@ -117,13 +117,38 @@ fn reaper_loop(reader: &mut os_pipe::PipeReader) -> io::Error {
 }
 
 fn scan_all() {
-    let mut table = subs().lock_ignore_poison();
+    let mut table = SUBS.lock_ignore_poison();
+    resume_a_stopped_child();
     for (&pid, slot) in table.iter_mut() {
         scan_one(pid, slot);
     }
     drop(table);
     // Last: a kick may have coalesced with a pid's own wake.
     crate::process::cancel::scan_ambient();
+}
+
+/// Resume one stopped child, watched or not: one stopped before its `execve`
+/// is known to nobody, and std's spawn waits for it without end.
+fn resume_a_stopped_child() {
+    // SAFETY: zeroed is a valid `siginfo_t`, and `waitid` writes only into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let asked = unsafe {
+        libc::waitid(
+            libc::P_ALL,
+            0,
+            &raw mut info,
+            libc::WSTOPPED | libc::WNOHANG,
+        )
+    };
+    // SAFETY: `info` is zeroed or `waitid`'s own, a child's either way.
+    if asked == 0
+        && let Some(child) = RawPid::from_raw(unsafe { info.si_pid() })
+    {
+        crate::process::fork::resume_stopped(child);
+        // Signals coalesce, so more may be stopped. One per scan, that a child
+        // which stops for ever does not keep the scan from the exits.
+        wake();
+    }
 }
 
 fn scan_one(pid: u32, slot: &mut Option<Poster>) {
@@ -133,25 +158,11 @@ fn scan_one(pid: u32, slot: &mut Option<Poster>) {
     let Some(target) = RawPid::from_raw(pid.cast_signed()) else {
         return;
     };
-    if poll_stop(target) {
-        // Unsubscription takes this lock before reaping can release the pid.
-        crate::process::fork::resume_stopped(target);
-    }
     if let Some(outcome) = poll_exit(target)
         && let Some(poster) = slot.take()
     {
         poster(outcome);
     }
-}
-
-fn poll_stop(target: RawPid) -> bool {
-    matches!(
-        rustix::process::waitid(
-            WaitId::Pid(target),
-            WaitIdOptions::STOPPED | WaitIdOptions::NOHANG
-        ),
-        Ok(Some(_))
-    )
 }
 
 fn poll_exit(target: RawPid) -> Option<WaitOutcome> {
@@ -179,18 +190,21 @@ fn outcome_from_waitid(status: WaitIdStatus) -> WaitOutcome {
 // ── Public API ───────────────────────────────────────────────────────────
 
 /// Deliver `pid`'s exit to `tx`, shaped by `f`, exactly once.
+///
+/// # Panics
+/// The reaper does not run: whoever makes a child starts it first.
 pub(crate) fn watch<E: Send + 'static>(
     pid: u32,
     tx: Sender<E>,
     f: impl FnOnce(WaitOutcome) -> E + Send + 'static,
 ) -> Watch {
-    ensure_installed();
+    ensure_installed().expect("every child's maker starts the reaper first");
     let poster: Poster = Box::new(move |outcome| {
         let _ = tx.send(f(outcome));
     });
-    let mut table = subs().lock_ignore_poison();
+    let mut table = SUBS.lock_ignore_poison();
     let slot = table.entry(pid).or_insert(Some(poster));
-    // A stop or exit before registration may already have woken the reaper.
+    // An exit before registration may already have woken the reaper.
     scan_one(pid, slot);
     drop(table);
     Watch { pid }
@@ -251,7 +265,7 @@ impl Drop for Watch {
 }
 
 fn finish(pid: u32) -> io::Result<()> {
-    subs().lock_ignore_poison().remove(&pid);
+    SUBS.lock_ignore_poison().remove(&pid);
     blocking_reap(pid)
 }
 
@@ -288,7 +302,7 @@ mod tests {
     /// The SIGCHLD handler is installed without `SA_RESTART`.
     #[test]
     fn sigchld_restarts_nothing() {
-        ensure_installed();
+        ensure_installed().expect("start the reaper");
         // SAFETY: zeroed is a valid `sigaction`, and a null action only reads.
         let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
         assert_eq!(
@@ -414,6 +428,30 @@ mod tests {
             WaitOutcome::Exited(0)
         );
         watch.reap().expect("reap");
+    }
+
+    /// std's spawn waits for the `execve`, which a child stopped before it
+    /// never reaches unresumed.
+    #[test]
+    fn a_child_stopped_before_its_execve_is_resumed() {
+        use std::os::unix::process::CommandExt as _;
+
+        let (done, ended) = channel();
+        std::thread::spawn(move || {
+            let mut cmd = std::process::Command::new("true");
+            // SAFETY: `getpid` and `kill` are async-signal-safe.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::kill(libc::getpid(), libc::SIGSTOP);
+                    Ok(())
+                });
+            }
+            let _ = done.send(crate::process::status(&mut cmd));
+        });
+        let status = ended
+            .recv_timeout(crate::test_helper::NEVER_RETURNS)
+            .expect("the spawn returns");
+        assert!(status.expect("status").success());
     }
 
     /// `crate::process::reap` resumes an unwatched stopped child (both in

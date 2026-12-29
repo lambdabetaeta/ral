@@ -525,11 +525,11 @@ impl CollectState {
         self.live_threads().next().is_some()
     }
 
-    /// Sweep abandoned edges before waiting. Check the deadline and scope
-    /// between receive slices; report causes stronger than `teardown`.
+    /// Before each receive slice sweep abandoned edges, a refused sentinel's
+    /// again, and check the deadline and scope; report causes stronger than `teardown`.
     fn recv(&self, deadline: Option<Instant>) -> Option<Event> {
-        self.sweep_edges();
         loop {
+            self.sweep_edges();
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return None;
             }

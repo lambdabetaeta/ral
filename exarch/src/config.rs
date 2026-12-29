@@ -21,7 +21,7 @@ use ral_core::fact::{DecodeCause, DecodeFailure, Projection};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::UserFile;
 use ral_core::path::{CwdPath, RemotePath, XdgKind, shown};
-use ral_core::process::{RootCause, arm_callback};
+use ral_core::process::{Deadlines, RootCause};
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
@@ -314,6 +314,10 @@ pub(crate) fn evaluate_trusted(
     cwd: &CwdPath,
     words: impl FnOnce(&LoadError) -> String,
 ) -> Result<Value, String> {
+    let patience = (run != Run::Starting)
+        .then(Deadlines::start)
+        .transpose()
+        .map_err(|e| format!("{label} cannot load: {e}"))?;
     let terminal = TerminalState::default();
     let runtime = match run {
         Run::Starting | Run::Proposed => ral_core::Builtins::default().runtime(terminal),
@@ -327,8 +331,8 @@ pub(crate) fn evaluate_trusted(
         .map_err(|e| format!("{label} cannot load: {e}"))?;
     let over = shell.cancel_handle();
     let late = over.clone();
-    let _armed = (run != Run::Starting)
-        .then(|| arm_callback(PATIENCE, move || late.cancel(RootCause::Terminated)));
+    let _armed = patience
+        .map(|deadlines| deadlines.arm(PATIENCE, move || late.cancel(RootCause::Terminated)));
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     shell

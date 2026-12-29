@@ -87,13 +87,16 @@ fn set(sig: libc::c_int, action: libc::sighandler_t) -> io::Result<()> {
 /// [`Disposition::Shutdown`] on SIGINT, SIGQUIT, SIGTERM and SIGHUP, with the
 /// reaper armed: a batch host's whole disposition table.
 ///
+/// # Errors
+/// The reaper could not be started.
+///
 /// # Panics
 /// If one of the four cannot be caught, which no Unix allows.
-pub fn install_handlers() {
+pub fn install_handlers() -> io::Result<()> {
     for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
         install(sig, Disposition::Shutdown).expect("the four signals are catchable");
     }
-    crate::process::reaper::ensure_installed();
+    crate::process::reaper::ensure_installed()
 }
 
 // ── Handlers ───────────────────────────────────────────────────────────────

@@ -10,7 +10,10 @@ use crate::process::outcome::Signal;
 
 // ── Signal handler installation ────────────────────────────────────────────
 
-pub fn install_handlers() {
+/// # Errors
+/// None: the console handler's refusal is left to the default disposition.
+#[allow(clippy::unnecessary_wraps, reason = "Unix's can fail")]
+pub fn install_handlers() -> std::io::Result<()> {
     // Windows invokes handlers newest first; exarch's later handler claims Ctrl-C.
     let _ = ctrlc::set_handler(|| {
         if ESCALATION.fetch_add(1, Ordering::Relaxed) >= 2 {
@@ -23,6 +26,7 @@ pub fn install_handlers() {
         }
         request_interrupt();
     });
+    Ok(())
 }
 
 /// Install the interactive handler without escalation. The editor handles idle

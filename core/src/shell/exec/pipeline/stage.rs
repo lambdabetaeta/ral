@@ -118,15 +118,17 @@ impl StageHandle {
         }
     }
 
-    /// Start the sentinel once. With `cut`, mark the edge dead before it
-    /// snapshots pending bytes so the sink's post-write check covers that race.
+    /// Start the sentinel once; a refused one is tried at the next call. With
+    /// `cut`, mark the edge dead before it snapshots pending bytes so the
+    /// sink's post-write check covers that race.
     pub(super) fn listen(&self, cut: bool) {
         if let Some(held) = &self.held {
             if cut {
                 held.edge.mark_dead();
             }
-            if !held.listening.replace(true) {
-                sentinel::listen(&held.reader, self.sender.clone());
+            if !held.listening.get() {
+                let started = sentinel::listen(&held.reader, self.sender.clone());
+                held.listening.set(started.is_ok());
             }
         }
     }

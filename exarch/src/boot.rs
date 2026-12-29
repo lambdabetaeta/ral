@@ -18,16 +18,21 @@ use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::{Runtime, Shell};
 use std::convert::Infallible;
+use std::io;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 /// The process-level signal ceremony, once at each entry point that hosts an
 /// identity engine: exarch's cancel chain layers over ral's handlers.
-pub fn face_process_signals(terminal: &TerminalState) {
+///
+/// # Errors
+/// The reaper could not be started.
+pub fn face_process_signals(terminal: &TerminalState) -> io::Result<()> {
     ral_core::process::clear();
-    ral_core::process::install_handlers();
+    ral_core::process::install_handlers()?;
     crate::signals::install();
     terminal.seat();
+    Ok(())
 }
 
 /// Say `word` on stderr, unless what this returns is dropped soon.

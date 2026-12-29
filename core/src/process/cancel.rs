@@ -188,12 +188,12 @@ static LISTENERS: Mutex<Vec<(u64, Listener)>> = Mutex::new(Vec::new());
 /// the guard's dropping owner.
 ///
 /// # Errors
-/// If the forwarding thread cannot be spawned.
+/// If the reaper or the forwarding thread cannot be started.
 pub fn forward_ambient(
     forward: impl Fn(Ambient) + Send + 'static,
 ) -> std::io::Result<AmbientForward> {
     #[cfg(unix)]
-    super::reaper::ensure_installed();
+    super::reaper::ensure_installed()?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -340,6 +340,28 @@ struct Vertex {
     parent: Option<Arc<Self>>,
     /// `Some(grace)` on a cleanup's node: masked for `grace` from the strike.
     shield: Option<Duration>,
+    /// Past this instant the node is struck with `TimedOut`, as at it.
+    until: Option<Instant>,
+}
+
+impl Vertex {
+    /// This node's own strike: its cause, and since when.
+    fn struck(&self) -> Option<(u8, Instant)> {
+        let flag = self.flag.load(Ordering::Acquire);
+        // `cancelled_at` is set before the flag's release store, so a nonzero
+        // flag always has its instant.
+        let flagged = (flag != 0).then(|| {
+            let at = self.cancelled_at.get();
+            (flag, *at.expect("a struck node has its instant"))
+        });
+        let Some(until) = self.until.filter(|&until| now() >= until) else {
+            return flagged;
+        };
+        let timed = CancelCause::TimedOut as u8;
+        Some(flagged.map_or((timed, until), |(cause, at)| {
+            (cause.max(timed), at.min(until))
+        }))
+    }
 }
 
 /// The joined cause, the outermost node attaining it, and the earliest strike.
@@ -399,7 +421,7 @@ impl Drop for TestClock {
 fn resolve(scope: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
     let ancestry = || std::iter::successors(Some(scope), |n| n.parent.as_ref());
     // An unstruck chain is clear whatever its shields.
-    if ancestry().all(|n| n.flag.load(Ordering::Acquire) == 0) {
+    if ancestry().all(|n| n.struck().is_none()) {
         return None;
     }
     let chain: Vec<&Arc<Vertex>> = ancestry().collect();
@@ -409,46 +431,37 @@ fn resolve(scope: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
                 j.cause >= CancelCause::Aborted as u8 || now() >= j.since + grace
             })
         });
-        let own = node.flag.load(Ordering::Acquire);
-        // `cancelled_at` is set before the flag's release store, so a nonzero flag
-        // always has its instant.
-        let at = (own != 0).then(|| {
-            *node
-                .cancelled_at
-                .get()
-                .expect("a struck node has its instant")
-        });
-        match (above, at) {
-            (Some(above), Some(at)) if above.cause >= own => Some(EffectiveCancel {
+        match (above, node.struck()) {
+            (Some(above), Some((own, at))) if above.cause >= own => Some(EffectiveCancel {
                 since: above.since.min(at),
                 ..above
             }),
-            (Some(above), Some(at)) => Some(EffectiveCancel {
-                cause: own,
+            (Some(above), Some((cause, at))) => Some(EffectiveCancel {
+                cause,
                 node,
                 since: above.since.min(at),
             }),
             (Some(above), None) => Some(above),
-            (None, Some(at)) => Some(EffectiveCancel {
-                cause: own,
-                node,
-                since: at,
-            }),
-            (None, None) => None,
+            (None, own) => own.map(|(cause, since)| EffectiveCancel { cause, node, since }),
         }
     })
 }
 
-fn mint(parent: Option<&Arc<Vertex>>, shield: Option<Duration>) -> Arc<Vertex> {
+fn mint(
+    parent: Option<&Arc<Vertex>>,
+    shield: Option<Duration>,
+    until: Option<Instant>,
+) -> Arc<Vertex> {
     Arc::new(Vertex {
         flag: AtomicU8::new(0),
         cancelled_at: OnceLock::new(),
         parent: parent.cloned(),
         shield,
+        until,
     })
 }
 
-/// A read-only view of cancellation along a scope chain. Each node's recorded
+/// A read-only view of cancellation along a scope chain. Each node's
 /// cause can only increase in the [`CancelCause`] order.
 #[derive(Debug, Clone)]
 pub struct Scope(Arc<Vertex>);
@@ -456,7 +469,13 @@ pub struct Scope(Arc<Vertex>);
 impl Scope {
     /// A node nested under this scope; writing it touches only itself.
     pub fn child(&self) -> ScopeNode {
-        ScopeNode(Self(mint(Some(&self.0), None)))
+        ScopeNode(Self(mint(Some(&self.0), None, None)))
+    }
+
+    /// A child that is timed out once `limit` has passed.
+    pub fn child_for(&self, limit: Duration) -> ScopeNode {
+        let until = now().checked_add(limit);
+        ScopeNode(Self(mint(Some(&self.0), None, until)))
     }
 
     /// A cleanup's scope: masked against every ancestor cause below `Aborted`
@@ -468,6 +487,7 @@ impl Scope {
         Self(mint(
             Some(&self.0),
             Some(enclosing.map_or(grace, |e| e.min(grace))),
+            None,
         ))
     }
 
@@ -530,7 +550,7 @@ pub struct SessionScope(ScopeNode);
 impl SessionScope {
     /// Mint a fresh session root.
     pub(crate) fn new() -> Self {
-        Self(ScopeNode(Scope(mint(None, None))))
+        Self(ScopeNode(Scope(mint(None, None, None))))
     }
 
     /// Record `cause` on the root, reaching the foreground run and every
@@ -723,6 +743,35 @@ mod tests {
                 assert_eq!(spent.cause(), Some(cause), "{second:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_limited_scope_times_out_at_its_limit_and_joins_its_parent() {
+        use CancelCause::{Aborted, Interrupted, TimedOut};
+        let start = Instant::now();
+        let _clock = TestClock::enter(start);
+        let parent = SessionScope::default().child();
+        let timed = parent.child_for(GRACE);
+        let endless = parent.child_for(Duration::MAX);
+        assert_eq!(timed.cause(), None);
+        TestClock::advance(2 * GRACE);
+        assert_eq!(
+            timed.poll(),
+            Err(Cancellation {
+                cause: TimedOut,
+                owner: timed.id()
+            })
+        );
+        assert_eq!(endless.cause(), None);
+        assert_eq!(
+            resolve(&timed.0.0).map(|joined| joined.since),
+            Some(start + GRACE)
+        );
+        parent.cancel(Interrupted);
+        assert_eq!(timed.cause(), Some(TimedOut));
+        assert_eq!(endless.cause(), Some(Interrupted));
+        parent.cancel(Aborted);
+        assert_eq!(timed.cause(), Some(Aborted));
     }
 
     #[test]

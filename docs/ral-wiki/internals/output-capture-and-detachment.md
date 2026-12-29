@@ -1,7 +1,7 @@
 ---
-verified_at_commit: b75811581
+verified_at_commit: 99206dd03
 verified_at_date: 2026-12-29
-anchors: [Connection, Drains::join_under, Drains::finish_cut, Drains::hand_off, pending_bytes, drained, install_terminal, arm_lifetime, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain, Shell::keep, Shell::narrow]
+anchors: [Connection, Drains::join_under, Drains::finish_cut, Drains::hand_off, pending_bytes, drained, install_terminal, child_for, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain, Shell::keep, Shell::narrow]
 ---
 
 # Output capture and detachment
@@ -32,7 +32,7 @@ A drain serves one distinct destination through the pipe it owns before spawn ([
 
 A server holds stdout open for its whole life, so its drain never sees EOF and the foreground blocks.
 
-- **The release is the foreground wall.** The run request carries a wall, armed on the foreground scope as a disarmable entry on the shared deadline scheduler (`arm_lifetime`); on expiry the child's collector, which reads the scope every slice, tears the group down. exarch arms its call wall at 60 s by default (`CALL_TIMEOUT_SECS`), overridable per call by `timeout_secs`.
+- **The release is the foreground wall.** The run request carries a wall, the time limit of the foreground scope (`Scope::child_for`); past it the child's collector, which reads the scope every slice, tears the group down. exarch arms its call wall at 60 s by default (`CALL_TIMEOUT_SECS`), overridable per call by `timeout_secs`.
 - A headless exarch external leads a session of its own, so the teardown's `SIGTERM` and then `SIGKILL` reach the whole group, grandchildren included, and the call returns at the wall with status 124 ([[internals/cancellation|cancellation]]). What the group said on its way down is in the pipes, and is delivered.
 - A process that left the group (`setsid -f`) keeps its copy of the write end. The wall, or Ctrl-C, still returns the call: the drain takes what the pipe holds and closes its reader. On a host the process lives on, unhunted, and its next write fails; in a guest it is in the command's cgroup and dies with it.
 - A command with no group of its own (an external inside a pipeline's ral-written stage, say) has no group for the collector to kill: what its descendants say after it has gone is not waited for once cancelled.

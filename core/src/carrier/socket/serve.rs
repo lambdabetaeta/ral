@@ -14,8 +14,8 @@ use crate::engine::{DispatchEventSender, Engine, EngineDefinition, surface};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
-    ConnectionFault, FrameFailure, OWN_FAILURE, ProbeFailure, ProtocolFailure, ProtocolOperation,
-    ProtocolPeer, ProtocolPhase,
+    ConnectionFault, FrameFailure, IoOperation, IoSubject, OWN_FAILURE, ProbeFailure,
+    ProtocolFailure, ProtocolOperation, ProtocolPeer, ProtocolPhase,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{self, WriteError};
@@ -385,12 +385,6 @@ fn engine_session(
         }
     };
 
-    engine_send(
-        &writer,
-        &channel_fault,
-        Frame::Session(SessionEvent::Attached),
-    );
-
     // Keep the scopes on the reader thread for controls and teardown.
     let scopes = engine.scopes().clone();
     let busy = Arc::new(AtomicBool::new(false));
@@ -409,7 +403,7 @@ fn engine_session(
             writer: writer.clone(),
             fault: channel_fault.clone(),
         });
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let mut engine = engine;
             while let Ok((claim, item)) = run_rx.recv() {
                 let id = claim.id;
@@ -442,6 +436,22 @@ fn engine_session(
             }
         })
     };
+    let worker = match worker {
+        Ok(worker) => worker,
+        Err(e) => {
+            return refuse(Error::io(
+                IoOperation::StartThread,
+                IoSubject::Thread("engine worker".into()),
+                &e,
+            ));
+        }
+    };
+
+    engine_send(
+        &writer,
+        &channel_fault,
+        Frame::Session(SessionEvent::Attached),
+    );
 
     // Refuse a busy request before opening a scope for it.
     let admit = |id: DispatchId, probing: bool| {

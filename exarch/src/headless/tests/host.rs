@@ -42,9 +42,11 @@ fn blocking_root() -> Agent {
 
 /// End `root` should the frontend hang.
 fn watch(root: AgentAddress) -> impl Drop {
-    ral_core::process::arm_callback(WAIT, move || {
-        root.run().exit_root(root.id(), Cause::Cancelled);
-    })
+    ral_core::process::Deadlines::start()
+        .expect("deadlines")
+        .arm(WAIT, move || {
+            root.run().exit_root(root.id(), Cause::Cancelled);
+        })
 }
 
 #[test]

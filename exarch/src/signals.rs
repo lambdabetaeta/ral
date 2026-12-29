@@ -31,11 +31,17 @@
 
 use crate::bus::Run;
 use ral_core::process::{Ambient, AmbientForward, RootCause, SessionScope};
+use std::io;
 use std::sync::Arc;
+
+/// Why a command that cannot hear the process's signals ends.
+pub(crate) fn unheard(why: impl std::fmt::Display) -> String {
+    format!("could not listen for this process's signals: {why}")
+}
 
 /// Forward this process's signals to every live root of `run` for as long as
 /// the guard lives: an interrupt stops each root, a shutdown ends the run.
-pub(crate) fn face(run: &Arc<Run>) -> AmbientForward {
+pub(crate) fn face(run: &Arc<Run>) -> io::Result<AmbientForward> {
     let run = Arc::clone(run);
     ral_core::process::forward_ambient(move |ambient| match ambient {
         Ambient::Interrupt => {
@@ -45,11 +51,10 @@ pub(crate) fn face(run: &Arc<Run>) -> AmbientForward {
         }
         Ambient::Root(cause) => run.exit_run(cause),
     })
-    .expect("signals must reach the run")
 }
 
 /// A scope that this process's signals stop, for a wait that no run hears of.
-pub(crate) fn stop() -> (SessionScope, AmbientForward) {
+pub(crate) fn stop() -> io::Result<(SessionScope, AmbientForward)> {
     let stop = SessionScope::default();
     let heard = stop.clone();
     let forward = ral_core::process::forward_ambient(move |ambient| {
@@ -57,9 +62,8 @@ pub(crate) fn stop() -> (SessionScope, AmbientForward) {
             Ambient::Interrupt => RootCause::Cancelled,
             Ambient::Root(cause) => cause,
         });
-    })
-    .expect("signals must reach the wait");
-    (stop, forward)
+    })?;
+    Ok((stop, forward))
 }
 
 /// Give SIGINT ral's non-escalating `Interrupt`, leaving SIGQUIT, SIGTERM and
@@ -169,15 +173,16 @@ mod tests {
         ral_core::process::clear();
         // A raw ral install models any clobber before the exarch session
         // constructor runs.
-        ral_core::process::install_handlers();
-        crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
+        ral_core::process::install_handlers().expect("handlers");
+        crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default())
+            .expect("face signals");
         let fleet = crate::agent::fleet::Fleet::for_test();
         let mut trunk = test_agent(&fleet, "trunk", None).expect("a fresh trunk");
         trunk.say("open an exchange").unwrap();
         let (_, exchange) =
             take_job(&mut trunk.mailbox).expect("the queued prompt must mint an exchange");
         trunk.say("queued human text").unwrap();
-        let _signals = face(&fleet.log);
+        let _signals = face(&fleet.log).expect("face");
 
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0, "raise SIGINT");
         assert!(

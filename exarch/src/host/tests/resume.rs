@@ -221,7 +221,8 @@ fn stopped_resume_child() {
         shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
-    crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
+    crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default())
+        .expect("face signals");
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0, "raise SIGTERM");
     let error = Host::resume(
         launch_config(&run),

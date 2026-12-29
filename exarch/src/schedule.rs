@@ -23,7 +23,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 use ral_core::data::datum::{Datum, UnsignedInt};
 use ral_core::fact::NumberFault;
-use ral_core::process::{Deadline, Scope, arm_callback};
+use ral_core::process::{Deadline, Scope};
 use ral_core::ty::Typed;
 use std::collections::HashMap;
 use std::io;
@@ -643,7 +643,7 @@ impl ScheduleRegistry {
             .min(WALL_CHECK);
         // A timer must not keep the run alive.
         let (who, run) = (Arc::clone(address.who()), Arc::downgrade(address.run()));
-        arm_callback(delay, move || {
+        address.run().deadlines.arm(delay, move || {
             if let Some(run) = run.upgrade() {
                 AgentAddress::new(who, run).ring(label, id);
             }
@@ -1318,10 +1318,12 @@ mod tests {
         book(&mut registry, &mailbox, soon, "callback").unwrap();
         let before = commit_count(&log);
         let address = mailbox.address().clone();
-        let _bound = arm_callback(SYNC_TIMEOUT, {
-            let address = address.clone();
-            move || drop(address.as_owner().close(Cause::Ended, None))
-        });
+        let _bound = ral_core::process::Deadlines::start()
+            .expect("deadlines")
+            .arm(SYNC_TIMEOUT, {
+                let address = address.clone();
+                move || drop(address.as_owner().close(Cause::Ended, None))
+            });
         assert!(matches!(mailbox.next(), Next::Fired));
         assert_eq!(commit_count(&log), before);
         assert_eq!(address.queued_posts(), []);
@@ -1354,9 +1356,11 @@ mod tests {
         });
         assert_eq!(commit_count(&log), before);
         assert_eq!(address.queued_posts(), []);
-        let _bound = arm_callback(SYNC_TIMEOUT, move || {
-            drop(address.as_owner().close(Cause::Ended, None));
-        });
+        let _bound = ral_core::process::Deadlines::start()
+            .expect("deadlines")
+            .arm(SYNC_TIMEOUT, move || {
+                drop(address.as_owner().close(Cause::Ended, None));
+            });
         assert!(matches!(mailbox.next(), Next::Fired));
         fire(&mut registry, &mailbox, now);
         assert_eq!(commit_count(&log), before + 1);

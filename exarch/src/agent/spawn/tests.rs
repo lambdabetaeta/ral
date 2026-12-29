@@ -30,8 +30,9 @@ fn calls(session: &mut Agent, sources: &[&str]) {
 fn next(parent: &mut Agent) -> Next<'_> {
     let run = parent.fleet.log.clone();
     let root = parent.id();
-    let _timeout =
-        ral_core::process::arm_callback(WAIT, move || run.exit_root(root, Cause::Cancelled));
+    let _timeout = ral_core::process::Deadlines::start()
+        .expect("deadlines")
+        .arm(WAIT, move || run.exit_root(root, Cause::Cancelled));
     parent.mailbox.next()
 }
 

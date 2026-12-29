@@ -127,7 +127,10 @@ pub(crate) fn run_source(
             return own_failure();
         }
     };
-    ral_core::process::install_handlers();
+    if let Err(e) = ral_core::process::install_handlers() {
+        errln!("ral: could not start the thread that hears signals and ended children: {e}");
+        return own_failure();
+    }
     // Seeds the ANSI color gate, so `_ansi-ok` and the prelude ansi-*
     // constants work in batch too.
     let (_, terminal) = probe_terminal(false);
@@ -164,7 +167,7 @@ pub(crate) fn run_source(
     let _signals = match transport.control().forward_signals() {
         Ok(signals) => signals,
         Err(e) => {
-            errln!("ral: {e}");
+            errln!("ral: could not start the thread that hears signals: {e}");
             return own_failure();
         }
     };

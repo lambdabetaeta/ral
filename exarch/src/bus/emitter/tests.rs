@@ -236,7 +236,7 @@ fn reopening_uses_the_scanned_handles_and_cursor() {
     let cursor = tree.replay.written();
     let draft = Draft::new(tree.replay, 0);
     let log = draft.install(tree.file).log;
-    let run = Run::new(log, &scope);
+    let run = Run::new(log, &scope).expect("a run");
     run.certify(cursor.commit).unwrap();
     let next = run
         .emitter(ROOT)

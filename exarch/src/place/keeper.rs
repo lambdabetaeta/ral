@@ -81,9 +81,13 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
         let _ = asked.send(Event::Ended);
     })
     .map_err(|e| e.to_string())?;
+    // First: an engine that nothing reaps must not exist.
+    let (started, engine) = mpsc::channel();
+    let childless = reap(engine, events.clone())
+        .map_err(|e| format!("could not start the engine's reaper: {e}"))?;
     let (near, engine) = engine_process(restrict, &scratch)
         .map_err(|e| format!("could not start the engine: {e}"))?;
-    let childless = reap(engine, events.clone());
+    let _ = started.send(engine);
     let sent = relay(&near, &greeting, input, output, &events);
     // An engine that no frame has reached lives on no connection but this one.
     if sent.is_ok() && event.recv_timeout(SETTLE) == Ok(Event::Begun) {
@@ -192,28 +196,35 @@ fn relay(
     output.write_all(greeting)?;
     let (inward, outward) = (events.clone(), events.clone());
     let (sending, sent) = mpsc::channel();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         let mut first = [0];
         if input.read_exact(&mut first).is_ok() && to.write_all(&first).is_ok() {
             let _ = inward.send(Event::Begun);
             carry(input, to);
         }
         let _ = inward.send(Event::Ended);
-    });
-    std::thread::spawn(move || {
+    })?;
+    std::thread::Builder::new().spawn(move || {
         let _sending: mpsc::Sender<()> = sending;
         carry(from, output);
         let _ = outward.send(Event::Ended);
-    });
+    })?;
     Ok(sent)
 }
 
 /// Reap every child as it ends, for orphans under the engine are this process's. The engine's
 /// exit is an event, and is said on what is returned, which closes once there is no child: an
 /// orphan's next parent is this process, a subreaper, so no child left means no descendant left.
-fn reap(engine: Pid, events: mpsc::Sender<Event>) -> mpsc::Receiver<()> {
+/// It waits for the engine's number; a channel closed without one means there is no engine.
+fn reap(
+    engine: mpsc::Receiver<Pid>,
+    events: mpsc::Sender<Event>,
+) -> io::Result<mpsc::Receiver<()>> {
     let (exited, childless) = mpsc::channel();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
+        let Ok(engine) = engine.recv() else {
+            return;
+        };
         loop {
             match wait(WaitOptions::empty()) {
                 Ok(Some((pid, _))) if pid == engine => {
@@ -223,8 +234,8 @@ fn reap(engine: Pid, events: mpsc::Sender<Event>) -> mpsc::Receiver<()> {
                 _ => {}
             }
         }
-    });
-    childless
+    })?;
+    Ok(childless)
 }
 
 /// Kill children until there are none. It does not give up: only an end is an answer.

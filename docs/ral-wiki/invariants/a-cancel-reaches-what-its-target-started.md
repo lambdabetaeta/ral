@@ -11,7 +11,7 @@
 ## Where
 
 - `WorkerParent::owning` and `WorkerParent::loose` (`core/src/shell/concurrency/group.rs`); `spawn_child` (`core/src/shell/concurrency/birth.rs`).
-- The run's wall is `arm_lifetime` over the run's foreground scope (`core/src/process/deadline.rs`, armed in `core/src/shell/run.rs`); `SessionScope` is the session root (`core/src/process/cancel.rs`).
+- The run's wall is the limit of the run's foreground scope (`Scope::child_for` in `core/src/process/cancel.rs`, used in `core/src/shell/run.rs`); `SessionScope` is the session root (`core/src/process/cancel.rs`).
 - Tests: `cancelling_a_worker_cancels_its_children`, `a_session_worker_outlives_its_run_but_not_its_session`, `a_gathers_child_ends_with_the_run`, `a_stopped_waiter_takes_no_result` (`core/src/shell/builtins/concurrency/tests.rs`); `the_wall_names_the_workers_that_survived_it` (`exarch/src/agent/shell/tests.rs`).
 
 ## See also

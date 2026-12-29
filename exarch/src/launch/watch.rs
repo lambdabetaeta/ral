@@ -58,7 +58,7 @@ pub(super) fn windowed(
     }
     // Until here a signal ends the process.
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-    boot::face_process_signals(&terminal);
+    boot::face_process_signals(&terminal).map_err(crate::signals::unheard)?;
     let (mut picked, mut unsent) = (None::<Box<PickByName>>, Vec::new());
     loop {
         let window = match next_window {
@@ -138,7 +138,7 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
         // From here a terminal that closes ends the window, and not the process before it has
         // kept the draft.
         let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-        boot::face_process_signals(&terminal);
+        boot::face_process_signals(&terminal).map_err(crate::signals::unheard)?;
         tui::enter()
     };
     // One that is lost before anything is shown ends with that.

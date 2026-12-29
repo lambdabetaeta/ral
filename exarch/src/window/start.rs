@@ -105,7 +105,7 @@ pub fn begin(
 
 /// The first window on an exarchate started by `flags`. A signal ends the wait for its greeting.
 pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Window, String> {
-    let (stop, _signals) = signals::stop();
+    let (stop, _signals) = signals::stop().map_err(signals::unheard)?;
     let _slow = boot::unless_soon("still waiting for the exarchate to begin".into());
     let ends = start(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
     boot::unless_stopped(&stop, move || Window::on(ends, None))

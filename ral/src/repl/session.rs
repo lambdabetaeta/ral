@@ -79,7 +79,7 @@ impl Session {
             })?,
         );
         let signals = transport.control().forward_signals().map_err(|e| {
-            errln!("ral: {e}");
+            errln!("ral: could not start the thread that hears signals: {e}");
             own_failure()
         })?;
         let host = ReplHost::new();

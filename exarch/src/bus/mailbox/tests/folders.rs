@@ -138,7 +138,9 @@ fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
         Ok(())
     });
     let watchdog = address.clone();
-    let _timeout = ral_core::process::arm_callback(WAIT, move || cut(&watchdog));
+    let _timeout = ral_core::process::Deadlines::start()
+        .expect("deadlines")
+        .arm(WAIT, move || cut(&watchdog));
     let boundaries = journal.sync_count();
     assert!(matches!(root.next(), Next::Ended));
     assert_eq!(address.queued_posts(), [post]);

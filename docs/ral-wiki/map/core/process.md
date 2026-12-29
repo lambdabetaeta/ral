@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b75811581
+generated_at_commit: 99206dd03
 generated_at_date: 2026-12-29
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -16,7 +16,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
   - `launch/setup.rs` — the pre-exec hook's parent-owned context.
   - `launch/windows.rs` and `launch/windows_args.rs` (Windows) — the raw `CreateProcessW` boundary; `launch/windows/sandbox.rs` — `PathSandbox`, a list of paths in force with the handles that keep the places, and the one caller of `CreateProcessSecurityEnvironment`.
 - `fork.rs` (Unix) — a bare `fork` for a child that runs ral's own code, `reap`, and `resume_stopped`.
-- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` wraps `Command::spawn`. `wait`, `output` and `status` resume stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
+- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` wraps `Command::spawn`. `wait` resumes a stopped child on Unix, and `output` and `status` start the reaper, which resumes theirs ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `report.rs` (Unix) — the launch report socket: `StartupReporter` and `ExitReporter` write from the trampoline; `ReportReader` reads in the parent ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 - `limits.rs`, `limits/fork_brake.rs` — a grant's child budget, applied before the child runs ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]).
 - `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`), `Identity` (`Work`, or `Root` for an install, [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]), `Entry::enter_steps` and `enter_layer`; it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-is-layered|core-is-layered]]).
@@ -30,14 +30,14 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 - `group.rs`, `group/` — `Pgid` (a label that signals nothing), `GroupHandle` and `LeaderGroup` (the capabilities that signal), `Group` (`Wrapped` holds the payload group), `Membership`, `Placement`. `group/pidfd.rs` (Linux) holds a payload group by pidfd; `group/windows.rs` is a Job Object, and `ConfinedJob` the job of one confined program; `group/unix.rs` is the `pre_exec` placement ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
 - `child.rs` — `ChildHandle` and `into_watch`, the one road to the reaper ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
-- `reaper.rs`, `reaper/unix.rs`, `reaper/windows.rs` — the process-wide watcher and `Watch`; the Windows watch waits on the child's own process handle, and the Unix reaper aborts the process if its wake pipe fails ([[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
+- `reaper.rs`, `reaper/unix.rs`, `reaper/windows.rs` — the process-wide watcher and `Watch`, the Unix one resuming every stopped child and started by `ensure_installed` before any launch; the Windows watch waits on the child's own process handle, and the Unix reaper aborts the process if its wake pipe fails ([[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `outcome.rs` — `Signal` and `WaitOutcome`; `cancelled_by` names the cause a death carries ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).
 
 ## Cancellation and signals
 
-- `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope`, `CancelCause`, `Cancellation`, `forward_ambient`; the waits, `wait_ended` and the count of endings (`note_ending`, `endings`, `sleep_past`). Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
+- `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope`, `CancelCause`, `Cancellation`, `forward_ambient`; `Scope::child_for`, a scope that is timed out; the waits, `wait_ended` and the count of endings (`note_ending`, `endings`, `sleep_past`). Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
 - `signal.rs`, `signal/unix.rs`, `signal/windows.rs` — platform handlers that only raise ambient causes, the escalation ladder, and `signal_before_kill`, `signals_of` ([[internals/signals-and-gestures|signals-and-gestures]], [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
-- `deadline.rs` — one daemon over a heap of armed deadlines: `arm_lifetime`, `arm_callback`, `Deadline`; `Scope::child_for`, a scope that is timed out.
+- `deadline.rs` — one daemon over a heap of armed callbacks: `Deadlines` (the thread, running; `start` may be refused, `arm` cannot), `Deadline`. A scope's time limit is not here: it is read, in `cancel.rs`.
 - `first_failure.rs` — `FirstFailure<T>` latches once and cancels a bound `SessionScope` (`bind_root`).
 
 ## Terminal

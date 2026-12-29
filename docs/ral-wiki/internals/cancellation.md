@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 62cdb3b3b
-verified_at_date: 2026-12-26
+verified_at_commit: 99206dd03
+verified_at_date: 2026-12-29
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, Interrupter::interrupt, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::cut_open, Run::exit_run]
 ---
 
@@ -26,7 +26,7 @@ The causes escalate in one order, `CancelCause`:
 | `ReaderGone` | 1 | a write at an abandoned pipeline edge | the pipeline collector or the stage's managed pipe sink |
 | `Interrupted` | 2 | the foreground was asked to stop | Ctrl-C, Esc, a batch SIGINT |
 | `Cancelled` | 3 | a targeted teardown | `cancel`, a `race` loser, a gather's halt, a host's life ending |
-| `TimedOut` | 4 | a wall-clock ceiling expired | `process::deadline` |
+| `TimedOut` | 4 | a wall-clock ceiling expired | a node's limit (`Scope::child_for`) |
 | `Terminated` | 5 | the session was asked to end | SIGTERM, SIGHUP; also a collector tearing down unobserved stages |
 | `Aborted` | 6 | the session root is being reaped | Ctrl-`\` |
 
@@ -42,7 +42,7 @@ Every node descends from a session's `SessionScope`, which hands out no node of 
 
 **A stop has one owner, not necessarily one source of strikes.**
 
-- Shutdown strikes the root, the host interrupts the dispatch node, and the wall and terminal reports strike the run's node.
+- Shutdown strikes the root, the host interrupts the dispatch node, and terminal reports strike the run's node, as does its wall, which is the node's own limit.
 - `cancel`, a `race` loss, the owning frame's halt and session teardown can strike a worker.
 - A collector strikes its stage nodes and delegates only the local `ReaderGone` strike to a stage's pipe sink. This delegates neither consumption of the stop nor authority to signal a child.
 
@@ -71,7 +71,7 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 - the machine's loop, once before each computation, and before a builtin's body, so any loop of ral calls is preemptible and a call opens no redirect under a stop ([[internals/evaluator-machine|the machine]]);
 - the native loops in `fold-lines` and `range` ([[invariants/an-iterating-builtin-polls-per-element|iteration polls]]);
 - pipeline launch, before each stage's spawn;
-- a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is disarmed first, and a firing already claimed is waited for, so nothing fires after this poll. A run's node is read as well once its source is compiled: a stop then in force outranks a check's answer and a refusal, and the program does not start.
+- a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is a limit on its node, so this poll reads it like any strike. A run's node is read as well once its source is compiled: a stop then in force outranks a check's answer and a refusal, and the program does not start.
 
 Returning a value is not a poll boundary: delivering a returned value to a frame polls nothing, and a successful acquiring guard restores its scope and installs release before its body's first poll.
 

@@ -604,6 +604,13 @@ fn fork<T>(
     ) -> Result<T, crate::process::SpawnError>,
 ) -> Result<T, Unstarted> {
     use crate::process::SpawnError::{Exec, Prepare, Setup};
+    crate::process::ensure_installed().map_err(|e| {
+        Unstarted::Refused(Error::io(
+            crate::fact::IoOperation::StartThread,
+            crate::fact::IoSubject::Thread("child reaper".into()),
+            &e,
+        ))
+    })?;
     let mut evidence = evidence;
     let forked = spawn(&mut cmd, &mut evidence);
     let subject = crate::fact::LaunchImageSubject::File(crate::path::shown(cmd.get_program()));

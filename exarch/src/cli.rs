@@ -571,8 +571,8 @@ pub(crate) fn read_secret(prompt: &str) -> Result<String, String> {
     let failed = |error: io::Error| format!("could not read the line: {error}");
     let line = if io::stdin().is_terminal() {
         // A signal ends the wait and not the process, which has the terminal to restore.
-        ral_core::process::install_handlers();
-        let (stop, _signals) = crate::signals::stop();
+        ral_core::process::install_handlers().map_err(failed)?;
+        let (stop, _signals) = crate::signals::stop().map_err(failed)?;
         ral_core::err!("{prompt}");
         enable_raw_mode().map_err(failed)?;
         let line = crate::boot::unless_stopped(&stop, secret_line);

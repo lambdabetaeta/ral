@@ -112,7 +112,7 @@ fn log_show(elapsed: Duration) -> Command {
 }
 
 fn collect_output(cmd: &mut Command) -> Option<String> {
-    use crate::process::{ChildHandle, WaitOutcome, deadline::arm_callback};
+    use crate::process::{ChildHandle, Deadlines, WaitOutcome};
     use crate::sync::LockExt as _;
     use std::io::Read as _;
     use std::process::Stdio;
@@ -122,6 +122,8 @@ fn collect_output(cmd: &mut Command) -> Option<String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    let deadlines = Deadlines::start().ok()?;
+    crate::process::ensure_installed().ok()?;
     let mut child = ChildHandle::from_std(crate::process::spawn(cmd).ok()?);
     let stdout = child
         .take_stdout()
@@ -131,7 +133,7 @@ fn collect_output(cmd: &mut Command) -> Option<String> {
         child.into_watch(tx, std::convert::identity),
     )));
     let timer_watch = watch.clone();
-    let deadline = arm_callback(Duration::from_secs(2), move || {
+    let deadline = deadlines.arm(Duration::from_secs(2), move || {
         if let Some(watch) = timer_watch.lock_ignore_poison().as_ref() {
             watch.kill();
         }

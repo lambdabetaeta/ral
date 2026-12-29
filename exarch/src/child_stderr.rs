@@ -26,7 +26,7 @@ impl StderrCapture {
         let said = Arc::new(Mutex::new(Vec::new()));
         let (open, done) = mpsc::channel();
         let kept = Arc::clone(&said);
-        std::thread::spawn(move || {
+        let draining = std::thread::Builder::new().spawn(move || {
             let _open: mpsc::Sender<()> = open;
             let mut buffer = [0; ROOM];
             while let Ok(n @ 1..) = stderr.read(&mut buffer) {
@@ -36,6 +36,11 @@ impl StderrCapture {
                 kept.drain(..excess);
             }
         });
+        if let Err(refused) = draining {
+            let _ = child.kill();
+            let _ = ral_core::process::wait(child);
+            return Err(refused);
+        }
         let kept = Self {
             said,
             done: Mutex::new(done),

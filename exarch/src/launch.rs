@@ -317,7 +317,7 @@ fn launch(
     c.exarchate_idle = c.exarchate_idle.or(settings.exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     if location != ShellLocation::Machine {
-        boot::face_process_signals(&terminal);
+        boot::face_process_signals(&terminal).map_err(signals::unheard)?;
     }
     let config = granted(product, &account_store.stated()?)?;
     let process = Process::take(product, mode, swept, account_store)?;
@@ -497,7 +497,7 @@ impl Process {
         swept: CredentialStore,
         account_store: AccountStore,
     ) -> Result<Self, String> {
-        let stop = signals::stop();
+        let stop = signals::stop().map_err(signals::unheard)?;
         let starter = matches!(mode, Frontend::Served { .. })
             .then(|| window::start::aside(stop.0.clone()))
             .transpose()
@@ -1209,7 +1209,7 @@ fn run_vm(
     let hypervisor = vm_manager::detect(media, machines.path().to_owned())
         .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
     // Until here a signal ends the process.
-    boot::face_process_signals(&terminal);
+    boot::face_process_signals(&terminal).map_err(signals::unheard)?;
     let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &folder, mode)?;
     let host_folders: Vec<_> = folders.iter().map(|had| had.share().folder).collect();
     let system = (product.prompt)(&|| {
@@ -1341,7 +1341,7 @@ mod tests {
         Process {
             product: &crate::product::EXARCH_PRODUCT,
             stores: ProviderStores::offline_for_test(CredentialStore::default()),
-            stop: crate::signals::stop(),
+            stop: crate::signals::stop().expect("hear signals"),
             starter: std::cell::Cell::default(),
             mcp_servers: BTreeSet::new(),
             account_store: crate::product::EXARCH_PRODUCT.account_store(),
@@ -1573,7 +1573,7 @@ mod tests {
                 uncleared: None,
                 process: &process,
             }
-            .config(&crate::signals::stop().0);
+            .config(&crate::signals::stop().expect("hear signals").0);
             let engine = LaunchEngine::for_test(scratch);
             let provider = Arc::new(Provider::scripted("test-model", Script::new()));
             Host::start(

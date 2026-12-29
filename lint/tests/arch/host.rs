@@ -2,19 +2,17 @@
 //!
 //! [[invariants/ral-core-is-synchronous]] makes the run entry
 //! (`Shell::run`) / `RunRequest` / `RunReport` the only host-facing
-//! evaluation boundary. These scans hold three lexical consequences:
+//! evaluation boundary. These scans hold two lexical consequences:
 //!
 //!   - `ral_core` names no async runtime — tokio never enters core; the boundary
 //!     is a synchronous `EventSink` taking a `Value`, and the host owns its
 //!     concurrency model.
-//!   - host crates (`ral`, `exarch`) name no `arm_lifetime` — a host states a
-//!     wall clock in its `RunRequest` and core arms the process lifetime
-//!     from it, so no host reaches past it into core's reaper to time a
-//!     run by hand.
 //!   - `ral_core` names no host builtin or `$EXARCH_` variable — host builtins
 //!     live in `ral` and `exarch` and attach their own hints via
 //!     `Error::with_hint`, so core never string-matches a host builtin name or
 //!     host environment variable.
+//!
+//! A third holds `core` and the place keeper to spawns that can be refused.
 //!
 //! This test file lives under `lint/tests/`, outside every scanned `src/`
 //! tree, so it never matches itself.
@@ -88,14 +86,46 @@ fn ral_core_names_no_async_runtime() {
     assert_absent("core", &["tokio", "spawn_blocking"]);
 }
 
-/// Hosts are request suppliers: they build a `RunRequest`, call the run entry,
-/// and render a `RunReport`. A run's wall clock rides the request, and the
-/// core arms the process lifetime from it — so `arm_lifetime`, which core
-/// exports for its own use, must never be reached from a host.
+/// A spawn that cannot be refused panics where the system has no thread to
+/// give, so `ral_core` and the place keeper use one that answers.
 #[test]
-fn hosts_do_not_arm_process_lifetimes() {
-    for host in ["ral", "exarch", "desktop", "synod", "exarch-gui"] {
-        assert_absent(host, &["arm_lifetime"]);
+fn core_and_the_keeper_never_panic_for_want_of_a_thread() {
+    let root = workspace_root();
+    let mut sites = Vec::new();
+    for (crate_name, under) in [("core", "core/src"), ("exarch", "exarch/src/place")] {
+        for ProductionFile { path, ast, .. } in crate_production_files(&root.join(crate_name)) {
+            if !path.starts_with(root.join(under)) {
+                continue;
+            }
+            let mut lines = Vec::new();
+            thread_spawn_lines(ast.into_token_stream(), &mut lines);
+            let shown = shown_path(&root, &path);
+            sites.extend(lines.iter().map(|line| format!("  {shown}:{line}")));
+        }
+    }
+    assert!(
+        sites.is_empty(),
+        "use `std::thread::Builder::spawn`: `thread::spawn` panics where the system has no \
+         thread to give:\n{}",
+        sites.join("\n"),
+    );
+}
+
+/// The 1-based line of every `thread::spawn` in `tokens`.
+fn thread_spawn_lines(tokens: TokenStream, out: &mut Vec<usize>) {
+    let tts: Vec<TokenTree> = tokens.into_iter().collect();
+    for (i, tt) in tts.iter().enumerate() {
+        match tt {
+            TokenTree::Ident(id)
+                if id == "thread"
+                    && is_colon2(&tts, i + 1)
+                    && matches!(tts.get(i + 3), Some(TokenTree::Ident(f)) if f == "spawn") =>
+            {
+                out.push(id.span().start().line);
+            }
+            TokenTree::Group(g) => thread_spawn_lines(g.stream(), out),
+            _ => {}
+        }
     }
 }
 
