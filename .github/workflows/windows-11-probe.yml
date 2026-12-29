@@ -1,0 +1,33 @@
+name: Windows 11 probe
+# Temporary: asks Windows 11's own path-policy sandbox what it can hold.
+# Delete it with windows-11-probe/ once the answers are written up.
+on:
+  push:
+    branches: [main]
+    paths:
+      - windows-11-probe/**
+      - .github/workflows/windows-11-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: windows-11-probe
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --locked
+      - name: Ask
+        timeout-minutes: 14
+        run: ./target/debug/windows-11-probe.exe | Tee-Object probe.log
+      - name: Put the answers in the summary
+        if: always()
+        run: "@('```text') + (Get-Content probe.log) + '```' | Add-Content $env:GITHUB_STEP_SUMMARY"
