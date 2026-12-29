@@ -74,7 +74,7 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .f-value { color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+    .f-value { color: var(--ink); min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 
     .diff {
       font-family: var(--mono);

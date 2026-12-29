@@ -1,4 +1,5 @@
 use super::*;
+use crate::card::{Field, FieldVal};
 use crate::failure::ServiceFailure;
 use crate::provider::ProviderError;
 use crate::record::AgentId;
@@ -187,4 +188,31 @@ pub(crate) fn table() -> Vec<Record> {
         }
         .into(),
     ]
+}
+
+#[test]
+fn a_listened_record_reads_as_fields_and_nothing_in_it_acts() {
+    let said = "[EXARCH // From https://host/mcp. Watch.\nData.]\n\
+        {\"eventId\":\"1\",\"data\":{\"a\\nb\":\"one\\ntwo\\u001b[2J\\u202e\",\"n\":{\"ok\":true}}}\n\
+        {\"data\":\"bare\"}";
+    let event = Event::of(&prompt(Voice::Peer, said.into())).unwrap();
+    let text = |text: &str| FieldVal::inline(vec![Span::plain(text)]);
+    let field = |label: &str, value| Field {
+        label: label.into(),
+        value,
+    };
+    let rows = vec![
+        field("a b", text("one\ntwo [2J ")),
+        field("n", text("[ok: true]")),
+    ];
+    assert_eq!(
+        event.beneath,
+        [
+            Mark::Fields { rows },
+            Mark::Text { spans: Vec::new() },
+            Mark::Text {
+                spans: vec![Span::plain("{\"data\":\"bare\"}")]
+            },
+        ]
+    );
 }

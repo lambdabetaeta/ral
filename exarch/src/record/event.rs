@@ -5,10 +5,62 @@
 use super::fault::{self, Remedy};
 use super::mail::{read_events, read_message, read_wakeup};
 use super::{EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
-use crate::card::{self, DrawnObservation, Mark, Role, Span};
+use crate::card::{self, DrawnObservation, Field, FieldVal, Mark, Role, Span};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
+use ral_core::data::FOValue;
+use ral_core::data::json::{JsonDocument, user};
+use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::fact::Done;
+use ral_core::syntax::is_hidden;
 use std::time::Duration;
+
+/// How a value within a listened event is printed.
+const PRINT: PrintParams = PrintParams {
+    max_width: 80,
+    max_string: 0,
+    max_depth: 8,
+    min_quote_hashes: 0,
+    quote_bytes: false,
+    max_bytes: 16 * 1024,
+};
+
+/// `text`, a stranger's, with nothing but `\n` that moves the cursor or reorders the line.
+fn inert(text: &str) -> String {
+    text.replace(|c| c == '\t' || is_hidden(c), " ")
+}
+
+/// An event a listener heard, as the fields of its `data`; without any, the line it came as.
+fn heard(line: &str) -> Mark {
+    let value = JsonDocument::parse(line.as_bytes())
+        .ok()
+        .and_then(|json| user::read(json.root()).ok());
+    let data = match &value {
+        Some(FOValue::Map { entries }) => entries.iter().rfind(|(key, _)| key == "data"),
+        _ => None,
+    };
+    let entries = match data {
+        Some((_, FOValue::Map { entries })) if !entries.is_empty() => entries,
+        _ => {
+            let spans = vec![Span::plain(inert(line))];
+            return Mark::Text { spans };
+        }
+    };
+    let field = |(key, value): &(String, FOValue)| {
+        let text = if let FOValue::String { value } = value {
+            value.clone()
+        } else {
+            pretty_print(value, &PRINT)
+        };
+        Field {
+            // A label is not wrapped, so it is one short line.
+            label: inert(key).replace('\n', " ").chars().take(32).collect(),
+            value: FieldVal::inline(vec![Span::plain(inert(&text))]),
+        }
+    };
+    Mark::Fields {
+        rows: entries.iter().map(field).collect(),
+    }
+}
 
 /// An event's source or failure status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,10 +190,19 @@ impl Event {
         })
     }
 
-    /// A message or a wakeup, read back; one that cannot be is shown whole.
+    /// A message, a wakeup or a listener's events, read back; one that cannot be is shown whole.
     fn arrived(text: &str, voice: Voice) -> Option<Self> {
         let (verb, read) = match voice {
-            Voice::Peer => ("message", read_message(text).or_else(|| read_events(text))),
+            Voice::Peer => {
+                if let Some((server, events)) = read_events(text) {
+                    let mut event = Self::new(Sign::Back, "message", Some(server), "");
+                    let blank = || Mark::Text { spans: Vec::new() };
+                    let parted = events.lines().flat_map(|line| [blank(), heard(line)]);
+                    event.beneath = parted.skip(1).collect();
+                    return Some(event);
+                }
+                ("message", read_message(text))
+            }
             Voice::Wakeup => ("wakeup", read_wakeup(text)),
             Voice::Human | Voice::Relay => return None,
         };

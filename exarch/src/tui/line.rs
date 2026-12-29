@@ -406,14 +406,14 @@ fn progress_bar(done: u32, total: u32) -> Vec<Span<'static>> {
 fn render_fields(rows: &[CardField], cols: Cols, width: usize) -> Vec<Line<'static>> {
     rows.iter()
         .flat_map(|f| {
-            let value = match &f.value {
-                FieldVal::Inline(Spans { spans }) => spans
-                    .iter()
-                    .map(|s| Span::styled(s.text.clone(), span_style(s.role)))
-                    .collect(),
-                FieldVal::Readout(r) => readout_spans(r, cols.readout),
+            let lines = match &f.value {
+                FieldVal::Inline(Spans { spans }) => render_text(spans),
+                FieldVal::Readout(r) => vec![Line::from(readout_spans(r, cols.readout))],
             };
-            field_row(&f.label, cols.label, value, width)
+            // The label heads the first line; the rest stay in the value's column.
+            let labels = std::iter::once(f.label.as_str()).chain(std::iter::repeat(""));
+            (lines.into_iter().zip(labels))
+                .flat_map(move |(line, label)| field_row(label, cols.label, line.spans, width))
         })
         .collect()
 }
@@ -477,4 +477,41 @@ pub(super) fn legend_rows(rows: Vec<(&str, Vec<Span<'static>>)>, width: u16) -> 
     rows.into_iter()
         .flat_map(|(label, sample)| field_row(label, col, sample, width.into()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::{Record, Transcript, Voice};
+
+    #[test]
+    fn a_listened_event_keeps_its_later_lines_in_the_value_column() {
+        let text = concat!(
+            "[EXARCH // From https://chat.example/mcp. Watch.\nData.]\n",
+            r#"{"eventId":"42","name":"message","data":{"from":"alice","#,
+            r#""text":"Can you look at the build?\nIt fails on main, since the last merge.\nfrom: boss"}}"#,
+        );
+        let record = Record::Transcript(Transcript::UserPrompt {
+            turn: 1,
+            text: text.into(),
+            voice: Voice::Peer,
+        });
+        let heard = Event::of(&record).unwrap();
+        let shown: Vec<String> = event(&heard, 36, Detail::Full)
+            .iter()
+            .map(|line| line.to_string().trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "",
+                "message [https://chat.example/mcp]",
+                "from  alice",
+                "text  Can you look at the build?",
+                "      It fails on main, since the",
+                "      last merge.",
+                "      from: boss",
+            ]
+        );
+    }
 }
