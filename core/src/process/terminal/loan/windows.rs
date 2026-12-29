@@ -9,7 +9,7 @@ use windows_sys::Win32::System::Console::{
 };
 
 use crate::io::terminal::ControllingTerminal;
-use crate::process::LeaderGroup;
+use crate::process::{LeaderGroup, Pgid};
 
 #[derive(Debug)]
 pub(super) struct Saved {
@@ -65,6 +65,10 @@ impl Saved {
     )]
     pub(super) fn hand_over(&self, _leader: LeaderGroup<'_>) -> io::Result<()> {
         Ok(())
+    }
+
+    pub(super) const fn lent(self, _group: Pgid) -> Self {
+        self
     }
 }
 

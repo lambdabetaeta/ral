@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 6601860dc
-verified_at_date: 2026-12-25
+verified_at_commit: 6c80b6314
+verified_at_date: 2026-12-29
 anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_interrupt, request_root_cancel, ControlSender::hear, interrupt_epoch, TERMINAL_CANCEL_SIGNALS, terminal_cancel_cause]
 ---
 
@@ -26,7 +26,7 @@ What each host does with an ambient cause:
 
 ## Dispositions
 
-`install(sig, Disposition)` is the only way a disposition changes; it first snapshots the inherited `SIG_IGN`s once, so children get them back (the nohup rule). Between fork and `execve` a child holds a handler on SIGTSTP that does nothing, since a child stopped there would leave ral waiting for the spawn; `execve` drops it. SIGWINCH is never named: crossterm owns it.
+`install(sig, Disposition)` is the only way a disposition changes; it first snapshots the inherited `SIG_IGN`s once, so children get them back (the nohup rule). Between fork and `execve` a child holds a handler on SIGTSTP that does nothing, since a child stopped there would leave ral waiting for the spawn; `execve` drops it. From the first loan of the terminal on, a handler, set through `catch`, counts SIGCONTs and does nothing else ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]). SIGWINCH is never named: crossterm owns it.
 
 | `Disposition` | effect |
 |---|---|

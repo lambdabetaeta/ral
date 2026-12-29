@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep};
 #[cfg(unix)]
 use crate::fact::{LauncherFailure, LauncherRole, OsFailure};
-use crate::process::{GroupHandle, LeaderGroup};
+use crate::process::{GroupHandle, LeaderGroup, Pgid};
 #[cfg(unix)]
 pub(crate) mod setup;
 #[cfg(unix)]
@@ -732,7 +732,7 @@ impl Launch {
         step: &crate::process::group::Step,
         request: R,
         scope: &crate::process::Scope,
-        land: impl FnOnce(R, Option<GroupHandle>) -> (G, crate::process::TerminalGuard),
+        land: impl FnOnce(R, Pgid, Option<GroupHandle>) -> (G, crate::process::TerminalGuard),
     ) -> Result<Spawned<G>, Unstarted> {
         // std holds an unfinished line of stdout, which the program must not write past.
         let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -750,7 +750,11 @@ impl Launch {
             }
             return Err(why);
         }
-        let (group, terminal) = land(request, unlanded.payload.clone());
+        let (group, terminal) = land(
+            request,
+            Pgid::of_child(unlanded.child.id()),
+            unlanded.payload.clone(),
+        );
         unlanded.landed();
         Ok(Spawned {
             child,

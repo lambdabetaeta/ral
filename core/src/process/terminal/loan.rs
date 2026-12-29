@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::keys::KeyWatcher;
 use crate::io::terminal::ControllingTerminal;
 use crate::process::cancel::{CancelCause, ScopeNode};
-use crate::process::{LeaderGroup, Signal};
+use crate::process::{LeaderGroup, Pgid, Signal};
 
 #[cfg(unix)]
 #[path = "loan/unix.rs"]
@@ -32,7 +32,7 @@ impl TerminalSnapshot {
     )]
     pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalGuard, (Self, io::Error)> {
         match self.saved.hand_over(leader) {
-            Ok(()) => Ok(self.lent()),
+            Ok(()) => Ok(self.lent(leader.label())),
             Err(error) => Err((self, error)),
         }
     }
@@ -60,11 +60,11 @@ impl TerminalSnapshot {
         self.saved.is_private()
     }
 
-    /// The child runs, and holds the foreground already or a private terminal.
-    pub(crate) fn lent(self) -> TerminalGuard {
-        #[cfg(unix)]
-        self.saved.carry_keys();
-        TerminalGuard(Some(Box::new((self.key_watcher, Some(self.saved)))))
+    /// The child that leads `group` runs, and holds the foreground already or a
+    /// private terminal.
+    pub(crate) fn lent(self, group: Pgid) -> TerminalGuard {
+        let saved = self.saved.lent(group);
+        TerminalGuard(Some(Box::new((self.key_watcher, Some(saved)))))
     }
 }
 

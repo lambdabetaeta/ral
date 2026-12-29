@@ -409,6 +409,100 @@ fn under_sh(dir: &Path, line: &str, script: &str) -> PtySession {
     PtySession::spawn_command(sh)
 }
 
+/// A shell that takes the terminal during a loan keeps it when the loan ends and
+/// later commands run: for its next job, if ral has stopped, and for itself, if
+/// what it waited for has died.
+#[test]
+fn a_loan_that_ends_behind_a_shell_leaves_it_the_terminal() {
+    use rustix::termios::LocalModes;
+    let ral = ral_command().get_program().to_str().unwrap().to_owned();
+    for (line, stops) in [
+        (format!("'{ral}' script.ral"), true),
+        (format!("sh -c \"'{ral}' script.ral; :\""), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shell = under_sh(
+            dir.path(),
+            "PS1=idle exec bash --norc --noprofile -i",
+            "sh -c #'echo $PPID > ral; echo up$((6*7)); until [ -e go ]; do sleep 0.02; done'#\n\
+             sh -c #'echo next$((6*7)); exec sleep 0.3'#\n\
+             sh -c #'exec sleep 0.3'#\n\
+             ^touch over",
+        );
+        shell.send_line(&line);
+        let up = shell.wait_until(WAIT, |t| t.contains("up42"));
+        assert!(up, "{}", shell.text());
+        assert_ne!(shell.foreground_pgid(), Some(shell.pid()));
+        let ral = std::fs::read_to_string(dir.path().join("ral")).unwrap();
+        // SAFETY: the test's own job, which its first process leads.
+        unsafe {
+            let job = libc::getpgid(ral.trim().parse().unwrap());
+            libc::kill(
+                if stops { -job } else { job },
+                if stops { libc::SIGSTOP } else { libc::SIGKILL },
+            );
+        }
+        let told = if stops { "Stopped" } else { "Killed" };
+        let told = shell.wait_until(WAIT, |t| t.contains(told));
+        assert!(told, "{}", shell.text());
+        shell.send_line(if stops {
+            "bg; sh -c 'stty -icanon; echo behind$((6*7)); exec sleep 5'"
+        } else {
+            "echo behind$((6*7))"
+        });
+        let behind = shell.wait_until(WAIT, |t| t.contains("behind42"));
+        assert!(behind, "{}", shell.text());
+        let front = shell.foreground_pgid();
+        assert_eq!(front == Some(shell.pid()), !stops);
+        // The job's modes or the line editor's, which ral's own would undo.
+        let held = |shell: &PtySession| {
+            shell.foreground_pgid() == front
+                && !shell.termios().local_modes.contains(LocalModes::ICANON)
+        };
+        assert!(shell.poll_until(WAIT, held), "{}", shell.text());
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        let over = || dir.path().join("over").exists();
+        shell.poll_until(WAIT, |shell| !held(shell) || over());
+        let kept = held(&shell) && over();
+        let text = shell.finish();
+        assert!(kept && text.contains("next42"), "{text}");
+    }
+}
+
+/// No shell has taken the terminal where a command leaves a group of its own in
+/// front, nor where ral is stopped and continued unseen: ral has it again.
+#[test]
+fn a_terminal_that_no_shell_took_is_rals_again() {
+    const LEAVE: &str = r#"use POSIX qw(setpgid tcsetpgrp); $SIG{TTOU} = "IGNORE";
+        my $job = fork; if (!$job) { setpgid(0, 0); sleep 5; exit }
+        setpgid($job, $job); tcsetpgrp(0, $job) or die; print "up", 6 * 7, "\n";"#;
+    const WAITS: &str =
+        "sh -c #'stty -echo; echo up$((6*7)); until [ -e go ]; do sleep 0.02; done'#";
+    for (line, stopped) in [
+        ("^perl leave.pl", false),
+        (WAITS, true),
+        (&format!("{WAITS} | ^cat"), true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("leave.pl"), LEAVE).unwrap();
+        at_a_prompt_and_in_a_script(dir.path(), line, |mut session, interactive| {
+            let up = session.wait_until(WAIT, |t| t.contains("up42"));
+            assert!(up, "{line}: {}", session.text());
+            if stopped {
+                use rustix::process::{WaitId, WaitIdOptions, waitid};
+                session.signal(libc::SIGSTOP);
+                let ral = WaitId::Pid(rustix::process::Pid::from_raw(session.pid()).unwrap());
+                waitid(ral, WaitIdOptions::STOPPED).unwrap();
+                session.signal(libc::SIGCONT);
+            }
+            std::fs::write(dir.path().join("go"), "").unwrap();
+            let returned = returned(&mut session, interactive);
+            assert!(returned, "{line}, {interactive}: {}", session.finish());
+            let _ = std::fs::remove_file(dir.path().join("go"));
+        });
+    }
+}
+
 /// stdin being data takes nothing from the terminal: a ral that leads its group
 /// lends it, restores its modes, and asks there, whatever stderr is.
 #[test]

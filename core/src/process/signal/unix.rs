@@ -144,6 +144,7 @@ const MANAGED_SIGNALS: &[libc::c_int] = &[
     libc::SIGTTIN,
     libc::SIGTTOU,
     libc::SIGHUP,
+    libc::SIGCONT,
 ];
 
 /// Bitmask of the signals that were `SIG_IGN` when ral started, indexed by

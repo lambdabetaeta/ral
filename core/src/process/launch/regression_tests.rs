@@ -258,8 +258,9 @@ fn a_failed_birth_releases_its_request_only_after_reaping() {
     let birth = std::thread::spawn(move || {
         let step = crate::process::group::Step::NewLeader;
         let scope = SessionScope::default().child();
-        let landed =
-            |_, _| -> ((), crate::process::TerminalGuard) { panic!("a refused birth never lands") };
+        let landed = |_, _, _| -> ((), crate::process::TerminalGuard) {
+            panic!("a refused birth never lands")
+        };
         let birth = Launch::trampolined(cmd, report).born(&step, request, &scope, landed);
         birth.err().expect("the report refuses")
     });

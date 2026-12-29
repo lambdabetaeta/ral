@@ -201,7 +201,8 @@ impl Connected {
                 #[cfg(target_os = "macos")]
                 let mut spawned = launch.spawn(Placement::NewSession, scope)?;
                 if let Some(loan) = placement.loan() {
-                    spawned.terminal = loan.lent();
+                    spawned.terminal =
+                        loan.lent(crate::process::Pgid::of_child(spawned.child.id()));
                 }
                 Ok(spawned)
             }

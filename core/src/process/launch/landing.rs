@@ -3,7 +3,7 @@
 use super::{Launch, Spawned, Unstarted};
 
 use crate::process::group::Step;
-use crate::process::{Group, Placement, Scope, TerminalGuard};
+use crate::process::{Group, Pgid, Placement, Scope, TerminalGuard};
 
 impl Launch {
     /// Spawn under the requested placement. A program takes the terminal it is
@@ -18,27 +18,29 @@ impl Launch {
         scope: &Scope,
     ) -> Result<Spawned<Group>, Unstarted> {
         let step = placement.step();
-        self.born(&step, placement, scope, |placement, _| placement.land())
+        self.born(&step, placement, scope, |placement, child, _| {
+            placement.land(child)
+        })
     }
 
     /// A child leading a fresh group in ral's own session, which its
     /// unreaped child pins.
     pub(crate) fn spawn_leader(self, scope: &Scope) -> Result<Spawned<()>, Unstarted> {
-        self.born(&Step::NewLeader, (), scope, |(), _| {
+        self.born(&Step::NewLeader, (), scope, |(), _, _| {
             ((), TerminalGuard::default())
         })
     }
 }
 
 impl Placement {
-    fn land(self) -> (Group, TerminalGuard) {
+    fn land(self, child: Pgid) -> (Group, TerminalGuard) {
         let group = match self {
             Self::Inherit(key_watcher) => {
                 return (Group::Shares, TerminalGuard::shared(key_watcher));
             }
             Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
-            Self::Foreground(snapshot) => return (Group::Owns, snapshot.lent()),
+            Self::Foreground(snapshot) => return (Group::Owns, snapshot.lent(child)),
         };
         (group, TerminalGuard::default())
     }

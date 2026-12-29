@@ -135,7 +135,7 @@ impl WrappedLaunch {
             "a surrendered wrapper transfers no group: spawn it detached"
         );
         self.launch
-            .born(&Step::NewLeader, (), scope, |(), payload| {
+            .born(&Step::NewLeader, (), scope, |(), _, payload| {
                 let payload = payload.expect("a kept wrapper transfers its group before startup");
                 (Group::Wrapped(payload), TerminalGuard::default())
             })

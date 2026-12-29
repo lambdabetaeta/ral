@@ -31,7 +31,8 @@ fn reclaim_reports_the_final_terminal_signal() {
             for last in [None, Some(interrupt())] {
                 let home = SessionScope::default().child();
                 let stand_in = tempfile::tempfile().expect("a stand-in");
-                let terminal = capture_terminal(stand_in, &home).lent();
+                let terminal =
+                    capture_terminal(stand_in, &home).lent(Pgid::of_child(std::process::id()));
                 assert_eq!(terminal.reported_cause(), None);
                 assert_eq!(home.cause(), None);
                 terminal.reclaim(last);

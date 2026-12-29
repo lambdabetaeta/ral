@@ -37,7 +37,10 @@ pub(in super::super) fn assumed_terminal(
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home)
         .expect("permit");
-    permit.loan_source().capture().lent()
+    permit
+        .loan_source()
+        .capture()
+        .lent(crate::process::Pgid::of_child(std::process::id()))
 }
 
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {

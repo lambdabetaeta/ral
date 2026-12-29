@@ -2,7 +2,8 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 
 use nix::sys::signal::{SigSet, SigmaskHow};
 use rustix::io::Errno;
@@ -11,7 +12,8 @@ use rustix::termios::{OptionalActions, Termios};
 
 use super::super::private::Relay;
 use crate::io::terminal::ControllingTerminal;
-use crate::process::{LeaderGroup, Signal};
+use crate::process::signal::catch;
+use crate::process::{LeaderGroup, Pgid, Signal};
 
 #[derive(Debug)]
 pub(super) struct Saved {
@@ -20,16 +22,36 @@ pub(super) struct Saved {
     termios: Option<Termios>,
     /// Of the private terminal lent in this one's place.
     relay: Option<Relay>,
+    /// The command's group, if it was lent the foreground.
+    lent: Option<Pid>,
+    /// [`continued`] at the capture.
+    continued: u32,
+}
+
+/// How often ral has been continued, from the first call on. A shell takes the
+/// terminal from a job only when the job has stopped.
+fn continued() -> u32 {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    static CAUGHT: Once = Once::new();
+    extern "C" fn count(_: libc::c_int) {
+        COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    CAUGHT.call_once(|| catch(libc::SIGCONT, count).expect("SIGCONT is catchable"));
+    COUNT.load(Ordering::Relaxed)
 }
 
 impl Saved {
     pub(super) fn capture(terminal: Arc<ControllingTerminal>) -> Self {
+        // Counted first: a shell may take the terminal as the rest is read.
+        let continued = continued();
         // Modes are saved even where the foreground cannot be read.
         Self {
             foreground: rustix::termios::tcgetpgrp(&terminal.input).ok(),
             termios: rustix::termios::tcgetattr(&terminal.input).ok(),
             terminal,
             relay: None,
+            lent: None,
+            continued,
         }
     }
 
@@ -47,16 +69,19 @@ impl Saved {
         self.relay.is_some()
     }
 
-    /// The command runs: ral, in front, carries it the keys. A pipeline's anchor
-    /// gives way until the drop.
-    pub(super) fn carry_keys(&self) {
+    /// The command runs, in the foreground by `group`, or ral, in front, carries it
+    /// the keys: a pipeline's anchor gives way until the drop.
+    pub(super) fn lent(mut self, group: Pgid) -> Self {
         if let Some(relay) = &self.relay {
             let held = rustix::termios::tcgetpgrp(&self.terminal.input).ok();
             if held == self.foreground {
                 let _ = claim(&self.terminal);
             }
             relay.carry_keys();
+        } else {
+            self.lent = Some(group.as_pid());
         }
+        self
     }
 
     pub(super) fn terminal(&self) -> Arc<ControllingTerminal> {
@@ -82,8 +107,14 @@ pub(in crate::process) fn claim(terminal: &ControllingTerminal) -> io::Result<()
 
 impl Drop for Saved {
     fn drop(&mut self) {
-        // During a private loan ral is in front, or else a shell has taken the terminal.
-        if self.relay.take().is_some() && !self.terminal.in_foreground() {
+        let private = self.relay.take().is_some();
+        let shells = |group| {
+            private || rustix::process::getsid(None) == Ok(group) || continued() != self.continued
+        };
+        // A third group in front is a shell's, or one that the command left there.
+        if rustix::termios::tcgetpgrp(&self.terminal.input).is_ok_and(|group| {
+            group != rustix::process::getpgrp() && Some(group) != self.lent && shells(group)
+        }) {
             return;
         }
         let _sigttou = SigttouBlock::new();
