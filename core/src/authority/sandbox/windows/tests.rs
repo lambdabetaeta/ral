@@ -157,7 +157,9 @@ fn doing(ground: &Ground, acts: &str) -> Launch {
     let cwd = CwdPath::new(std::env::var_os("SystemRoot").unwrap().into()).unwrap();
     let mut launch = Launch::new(std::env::current_exe().unwrap());
     launch.args(arguments("child"));
-    launch.situate(&env.for_child(&cwd, false)).unwrap();
+    launch
+        .situate(&env.for_child(&cwd, &crate::authority::policy::GrantStack::root()))
+        .unwrap();
     launch.stdin(StdioSpec::Null).stderr(StdioSpec::Null);
     launch
 }

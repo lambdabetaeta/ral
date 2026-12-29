@@ -4,6 +4,7 @@ use crate::authority::grant::value::{Grant, Server};
 use crate::authority::policy::{Flag, GrantStack, Layer, Privilege};
 use crate::authority::sandbox;
 use crate::data::datum::Datum;
+use crate::environ::EnvVars;
 
 pub use crate::fact::{WorkerRow, WorkerState};
 pub use crate::process::domain::RetainedCgroupRow;
@@ -22,11 +23,13 @@ pub struct Grants {
     /// every-program allowance or beneath a directory the program can write
     /// remains ral's alone (see `docs/ral-wiki/design/sandbox-limits.md`).
     pub exec_spawn_only: bool,
+    /// The names of the answering host's variables that the layers hold back.
+    pub not_given: Vec<String>,
 }
 
 impl Grants {
     /// `stack` as this host answers for it.
-    pub fn of(stack: &GrantStack) -> Self {
+    pub fn of(stack: &GrantStack, env: &EnvVars) -> Self {
         Self {
             layers: stack
                 .layers()
@@ -35,6 +38,7 @@ impl Grants {
                 .collect(),
             gpu_unheld: stack.gpu_withheld() && !sandbox::WITHHOLDS_GPU,
             exec_spawn_only: !stack.exec_is_top() && !sandbox::EXEC_ENFORCED,
+            not_given: env.not_given(stack),
         }
     }
 
@@ -117,7 +121,7 @@ mod tests {
         let runs = runs.resolve_extension("test", &resolver).unwrap();
         let runs = crate::authority::policy::Layer::root().extend(runs);
         assert!(!every_verb.is_restrictive() && !runs.is_restrictive());
-        let grants = Grants::of(&stack([every_verb, runs.clone()]));
+        let grants = Grants::of(&stack([every_verb, runs.clone()]), &EnvVars::new());
         assert_eq!(grants.layers, [runs.written()]);
     }
 
@@ -136,7 +140,7 @@ mod tests {
         });
         let stack = stack([layer]);
         assert!(!stack.exec_is_top());
-        let grants = Grants::of(&stack);
+        let grants = Grants::of(&stack, &EnvVars::new());
         assert!(grants.layers[0].allow.run.is_none());
         assert_eq!(grants.exec_spawn_only, !sandbox::EXEC_ENFORCED);
     }
@@ -150,6 +154,7 @@ mod tests {
             },
             ..Grant::default()
         })]);
-        assert_eq!(Grants::of(&stack).gpu_unheld, !sandbox::WITHHOLDS_GPU);
+        let grants = Grants::of(&stack, &EnvVars::new());
+        assert_eq!(grants.gpu_unheld, !sandbox::WITHHOLDS_GPU);
     }
 }

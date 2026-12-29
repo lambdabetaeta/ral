@@ -13,7 +13,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 19;
+pub(crate) const SHAPE: u32 = 20;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";

@@ -1,7 +1,7 @@
 //! What a sandbox is made of, read from the command line's files and recorded by value.
 
 use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
-use ral_core::authority::grant::value::Grant;
+use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
@@ -47,7 +47,8 @@ pub struct CapabilityFile {
 }
 
 impl CapabilityFile {
-    /// Each of `files`, which `flag` names from the folder `here`.
+    /// Each of `files`, which `flag` names from the folder `here`. A grant is told to
+    /// the model, so its file sees the common variables alone.
     ///
     /// # Errors
     /// One that cannot be read, or states no grant.
@@ -59,6 +60,14 @@ impl CapabilityFile {
             let mut shell = ral_core::Builtins::default()
                 .shell(TerminalState::default(), here.clone())
                 .map_err(|e| e.with_context("the capability loader cannot start"))?;
+            let common = Grant {
+                allow: Side {
+                    env: listed([]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            };
+            shell.push_session_capabilities(common.resolve(flag, &shell.grant_resolver())?);
             let grant = load(flag, || {
                 load_capabilities_from_path(&Mooring::adrift(), &mut shell, &path)
             })?;
@@ -118,6 +127,26 @@ mod tests {
         assert_eq!(
             got.hints().iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
             ["situational first", "situational second"]
+        );
+    }
+
+    #[test]
+    fn a_capability_file_reads_no_variable_that_only_it_would_show() {
+        ral_core::isolated!(
+            a_capability_file_reads_no_variable_that_only_it_would_show,
+            || {
+                const NAME: &str = "EXARCH_TEST_HELD";
+                // SAFETY: the only test of its process, before any engine starts.
+                unsafe { std::env::set_var(NAME, "hunter2") };
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("more.ral");
+                let source = format!("return [allow: [env: [!{{env}}[{NAME}]]]]");
+                std::fs::write(&file, source).unwrap();
+                let here = ral_core::test_helper::process_cwd();
+                let refused = CapabilityFile::all(&[file], "--extend", &here).unwrap_err();
+                let told = refused.plain();
+                assert!(told.contains(NAME) && !told.contains("hunter2"), "{told}");
+            }
         );
     }
 

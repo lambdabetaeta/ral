@@ -221,6 +221,10 @@ restricts. The file's allowances and exclusions join the base's before any
   specific the allowance is: an exact file or a deeper directory inside an
   excluded directory does not run, and neither does a carrier or the dynamic
   linker;
+- `env` is the exception to the next point: the grant that exarch starts from
+  says `env: []`, so a variable outside the common set (SPEC §12.6a) is given
+  only where `allow: [env: [NAME]]` names it. The file that says so is told to the
+  model, and sees the common set alone;
 - a subject that the base's `allow` does not name stays unrestricted, less
   what either denies:
   `--base dangerous --extend git.exarch.ral` stays unrestricted, apart from

@@ -579,10 +579,17 @@ fn root_session(ceiling: Grant) -> FreshSession {
     )
 }
 
-/// `HOME` lies in the scratch here, so no tool's home is moved.
+/// `HOME` lies in the scratch here, so no tool's home is moved. The proxy, which the guest sets
+/// too, is sent since what a session is sent no grant holds back.
 pub(crate) fn root_env() -> EnvVars {
-    EnvVars::from_pairs([(SCRATCH_VAR, guest_abi::layout::SCRATCH)])
-        .expect("scratch names no reserved variable")
+    let proxy = &*format!("http://{}", guest_abi::ports::PROXY);
+    let scratch = guest_abi::layout::SCRATCH;
+    let sent = [
+        (SCRATCH_VAR, scratch),
+        ("HTTPS_PROXY", proxy),
+        ("https_proxy", proxy),
+    ];
+    EnvVars::from_pairs(sent).expect("none is a reserved variable")
 }
 
 /// Boots `app`'s machine, whose tunnels `policy` judges into `app`'s network audit ledger.
@@ -834,6 +841,14 @@ mod tests {
         let host = std::net::TcpStream::connect(listener.local_addr()?)?;
         let (guest, _peer) = listener.accept()?;
         Ok((guest, std::os::windows::io::OwnedSocket::from(host)))
+    }
+
+    #[test]
+    fn a_guests_session_is_sent_the_proxies_that_a_grant_would_hold_back() {
+        let env = root_env();
+        for name in ["HTTPS_PROXY", "https_proxy"] {
+            assert!(env.get(name).is_some(), "{name}");
+        }
     }
 
     /// Its `n`th engine dial announces `Serial(n)`; guest init answers every

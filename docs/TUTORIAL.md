@@ -864,7 +864,7 @@ command runs there, not where the handler was installed.
     }
 
 A grant has two sides, `allow:` and `deny:`, over the same subjects: the files
-(`read` and `write`), the programs (`run`), `net`, `gpu`, `editor` and `shell`.
+(`read` and `write`), the programs (`run`), `net`, `gpu`, `editor`, `shell` and `env`.
 `allow` is complete about each subject that it names and silent about the
 others, which stay as they were; `deny` only takes away.
 
@@ -881,7 +881,9 @@ others, which stay as they were; `deny` only takes away.
   MCP servers, `` net: [`mcp 'https://…'] ``, and programs then stay offline;
 - `editor:` and `shell:` list verbs, for example `` shell: [`chdir] ``.
   `` `detach `` is a `shell` verb: it permits work that outlives the session,
-  so an `allow: [shell: …]` without it refuses that work.
+  so an `allow: [shell: …]` without it refuses that work;
+- `env:` lists variables by name, `allow: [env: [GITHUB_TOKEN]]`. Those that
+  say where things are, such as `PATH` and `HOME`, are always given.
 
 `` `any `` in a list of `allow` is every file, program or verb. So a grant can
 also name only what it takes away, and `` grant [deny: [run: [`name rm]]] `` runs

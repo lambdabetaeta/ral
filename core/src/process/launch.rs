@@ -276,8 +276,7 @@ impl Launch {
         passable(env)?;
         #[cfg(unix)]
         if self.launcher.is_some() {
-            self.cmd.env_clear();
-            return Ok(self);
+            return Ok(self.without_env());
         }
         for key in env.unset() {
             self.env_remove(key);
@@ -300,6 +299,12 @@ impl Launch {
     ) -> &mut Self {
         self.cmd.env_clear().envs(env);
         self.current_dir("/".as_ref())
+    }
+
+    /// Give a process of ral's own, which needs none, no variable.
+    pub(crate) fn without_env(&mut self) -> &mut Self {
+        self.cmd.env_clear();
+        self
     }
 
     pub fn new(program: impl AsRef<OsStr>) -> Self {
@@ -776,6 +781,8 @@ mod identity_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::{Launch, Unstarted};
+    use crate::authority::grant::value::{Grant, Side, listed};
+    use crate::authority::policy::GrantStack;
     use crate::environ::EnvVars;
     use crate::fact::FailureCode as _;
     use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep};
@@ -802,7 +809,8 @@ mod tests {
         ] {
             let env = EnvVars::from_pairs([(key, value)]).unwrap();
             let mut launch = Launch::new("/bin/true");
-            let error = launch.situate(&env.for_child(&cwd, false)).err().unwrap();
+            let grants = GrantStack::root();
+            let error = launch.situate(&env.for_child(&cwd, &grants)).err().unwrap();
             assert_eq!(error.failure_code(), crate::fact::OWN_FAILURE);
             assert_eq!(
                 refusal(Some(Unstarted::Refused(error))),
@@ -815,15 +823,21 @@ mod tests {
     }
 
     #[test]
-    fn a_withheld_variable_that_the_shell_sets_reaches_its_child() {
-        const NAME: &str = "RAL_LAUNCH_TEST_WITHHELD";
+    fn a_variable_that_the_shell_sets_reaches_its_child_although_the_hosts_is_not_given() {
+        const NAME: &str = "RAL_LAUNCH_TEST_HELD";
         crate::host::test_support::with_var(NAME, Some("host"), || {
-            crate::host::withhold(NAME);
             let cwd = crate::test_helper::process_cwd();
+            let grants = crate::test_helper::stack([crate::test_helper::layer(Grant {
+                allow: Side {
+                    env: listed([]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            })]);
             for (set, had) in [(None, None), (Some("mine"), Some("mine"))] {
                 let env = EnvVars::from_pairs(set.map(|value| (NAME, value))).unwrap();
                 let mut launch = Launch::new("/bin/true");
-                launch.situate(&env.for_child(&cwd, false)).unwrap();
+                launch.situate(&env.for_child(&cwd, &grants)).unwrap();
                 let mut told = launch.cmd.get_envs();
                 let (_, value) = told.find(|(name, _)| *name == NAME).unwrap();
                 assert_eq!(value, had.map(std::ffi::OsStr::new));

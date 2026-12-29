@@ -740,6 +740,23 @@ mod tests {
     }
 
     #[test]
+    fn a_config_that_reads_a_variable_that_is_not_given_is_told_its_name() {
+        ral_core::isolated!(
+            a_config_that_reads_a_variable_that_is_not_given_is_told_its_name,
+            || {
+                // SAFETY: the only test of its process, before any engine starts.
+                unsafe { std::env::set_var("EXARCH_TEST_HELD", "hunter2") };
+                let error = parse("return [agent-idle: !{env}[EXARCH_TEST_HELD]]").unwrap_err();
+                assert!(
+                    error.contains("'EXARCH_TEST_HELD' is set outside"),
+                    "{error}"
+                );
+                assert!(!error.contains("hunter2"), "{error}");
+            }
+        );
+    }
+
+    #[test]
     fn the_idle_settings_are_read_outlive_a_rewrite_and_are_no_services() {
         let declared = read("return [agent-idle: 'never', exarchate-idle: '48h']").unwrap();
         let two_days = IdleLimit::After(std::time::Duration::from_hours(48));

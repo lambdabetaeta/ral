@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 5449d8d42
-generated_at_date: 2026-12-28
+generated_at_commit: 6c80b6314
+generated_at_date: 2026-12-29
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -28,13 +28,13 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 ## Loading and profiles: `policy/`
 
 - `load.rs`: `CapabilityFile::all` runs `ral_core::shell::load::profile::load_capabilities_from_path` on each file, in a shell of its own and under the flag that named the file, preserving full `LoadError::plain()` compiler diagnostics on failure; an `exit` or stop inside a profile becomes `crate::failure::PolicyFailure::EscapedLoad`.
-- `profile.rs` embeds the six profiles (`include_str!` of `exarch/data/*.exarch.ral`); `Profile` lists them loosest first. `parse_profile` reports `PolicyFailure::UnknownProfile` for an unknown name. `profile_grant` evaluates a profile to a written `Grant` in a shell at the filesystem root; it is the guest ceiling under `--vm` and in exarch-gui.
+- `profile.rs` embeds the six profiles (`include_str!` of `exarch/data/*.exarch.ral`); `Profile` lists them loosest first. `parse_profile` reports `PolicyFailure::UnknownProfile` for an unknown name. `written` evaluates a profile to a `Grant` in a shell at the filesystem root; `profile_grant`, from which every exarchate starts, adds `env: []` to all but `dangerous`, and is the guest ceiling under `--vm` and in exarch-gui.
 - What each profile grants is stated in `exarch/PROFILES.md` and in `exarch/data/{dangerous,reasonable,edit-only,read-only,minimal,confined}.exarch.ral`; `exarch/examples/git.exarch.ral` is the canonical `--extend`.
 - `policy/golden/default-boot-grant.md` pins the boot grant the prompt prints ([[map/exarch|exarch]], [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 
 ## Spawned children
 
-- `resolve_profile(profile_name, resolver)` is exarch's `ProfileResolver`, installed as the `EngineDefinition`'s `resolve_profile`; it resolves a profile against the child's cwd and scratch.
+- `resolve_profile(profile_name, resolver)` is exarch's `ProfileResolver`, installed as the `EngineDefinition`'s `resolve_profile`; it resolves a profile, silent on `env`, against the child's cwd and scratch.
 - A spawn's grant is one layer: `SpawnGrant::resolve` (`core/src/shell/grant/spawn.rs`) maps `Inherit` to the neutral layer, `Profile(name)` to the profile resolver and `Restrict(grant)` to `Grant::resolve`.
 - `enquiry.rs::Grant::decode` admits `` `inherit ``, the names `spawn_profiles` yields (`Profile::spawnable` excludes `dangerous` and `minimal`) and `` `restrict R `` with `R` a map.
 - `agent/enquiry/agents.rs` makes the child engine at the parent's location with `Origin::Child`; core's `Shell::child_of` pushes the layer with `SpawnGrant::push_onto` ([[map/core/transport|transport]]).

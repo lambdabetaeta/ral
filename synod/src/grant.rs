@@ -19,6 +19,7 @@ pub fn vm_ceiling() -> Grant {
             read: listed(places()),
             write: listed(places()),
             editor: listed([]),
+            env: listed([]),
             ..Side::default()
         },
         deny: Side {
@@ -118,7 +119,8 @@ mod tests {
             &Grants {
                 gpu_unheld: false,
                 exec_spawn_only: false,
-                ..Grants::of(&stack)
+                not_given: Vec::new(),
+                ..Grants::of(&stack, &EnvVars::new())
             },
         );
     }

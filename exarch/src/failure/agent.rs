@@ -33,6 +33,8 @@ pub(crate) enum AgentFailure {
     AtRest,
     /// Asked by an agent that events woke.
     Woken,
+    /// What is wrong with the grant of a `` `listen ``.
+    Booking(String),
     ReplyPending(String),
     ReplyAbsent(String),
     ReplyStopped(String),
@@ -197,6 +199,7 @@ impl AgentFailure {
                 parent.escape_debug()
             ),
             Self::NoReturnRecipient => "you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn".into(),
+            Self::Booking(fault) => format!("`listen is refused: {fault}"),
             Self::AtRest => "until the next message only `exarch-context` is answered".into(),
             Self::Woken => "events woke you, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-agents `reply: keep what you found in your reply".into(),
             Self::ReplyPending(name) => format!(
@@ -229,6 +232,9 @@ impl AgentFailure {
 
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
+            Self::Booking(_) => vec![
+                "write for example: grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]]".into(),
+            ],
             Self::NoFuel => vec![
                 "you may still stop a descendant's exchange or dismiss one of your own helpers"
                     .into(),

@@ -8,7 +8,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The startup metadata matrix.  Hue is spent only where it names something:
 /// paths carry Path, a `dangerous` profile alarms, quantities stay plain ink.
-pub(crate) fn session_card(s: &SessionInfo<'_>) -> Card {
+pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
     let mut rows = vec![
         meta_field("version", vec![CardSpan::new(Role::Strong, VERSION)]),
         meta_field(
@@ -65,6 +65,10 @@ pub(crate) fn session_card(s: &SessionInfo<'_>) -> Card {
         sys_val.push(CardSpan::new(Role::Path, join_paths(s.system_files)));
     }
     rows.push(meta_field("system prompt", sys_val));
+    if !not_given.is_empty() {
+        let names = CardSpan::plain(not_given.join(", "));
+        rows.push(meta_field("not given", vec![names]));
+    }
 
     Card(vec![Mark::Fields { rows }])
 }

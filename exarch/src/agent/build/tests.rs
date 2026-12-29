@@ -233,7 +233,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     .unwrap();
     assert_eq!(
         parent.engine().read(None, |t| t.grants()).unwrap(),
-        Grants::of(&grants)
+        Grants::of(&grants, &ral_core::environ::EnvVars::new())
     );
     let c = format!(
         "`restrict [allow: [read: [`cwd ., `absolute '{}'], run: [`absolute '{}']]]",
@@ -259,7 +259,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     }));
     assert_eq!(
         child.engine().read(None, |t| t.grants()).unwrap(),
-        Grants::of(&grants)
+        Grants::of(&grants, &ral_core::environ::EnvVars::new())
     );
     assert!(
         view_text(&mut child, &b)
@@ -277,7 +277,43 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     }));
     assert_eq!(
         grandchild.engine().read(None, |t| t.grants()).unwrap(),
-        Grants::of(&grants)
+        Grants::of(&grants, &ral_core::environ::EnvVars::new())
+    );
+}
+
+#[test]
+fn a_shell_and_its_helpers_see_the_named_variable_and_no_other() {
+    use ral_core::authority::grant::value::{Grant, Side, listed};
+    ral_core::isolated!(
+        a_shell_and_its_helpers_see_the_named_variable_and_no_other,
+        || {
+            // SAFETY: the only test of its process, before any engine starts.
+            unsafe {
+                std::env::set_var("EXARCH_NAMED", "1");
+                std::env::set_var("EXARCH_UNNAMED", "1");
+            }
+            let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+                allow: Side {
+                    env: listed(["EXARCH_NAMED".into()]),
+                    ..Side::default()
+                },
+                ..Grant::default()
+            })]);
+            let root = Agent::for_test_with(TestLaunch {
+                grants,
+                ..TestLaunch::new("system")
+            })
+            .unwrap();
+            let narrowed = marshalled_child(&root, "narrowed", "`read-only");
+            let heir = marshalled_child(&root, "heir", "`inherit");
+            for agent in [&root, &narrowed, &heir] {
+                let seen = |name: &'static str| {
+                    agent.engine().read(None, move |t| t.env_var(name)).unwrap()
+                };
+                assert_eq!(seen("EXARCH_NAMED").as_deref(), Some("1"));
+                assert_eq!(seen("EXARCH_UNNAMED"), None);
+            }
+        }
     );
 }
 

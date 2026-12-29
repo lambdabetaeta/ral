@@ -414,6 +414,10 @@ the sandbox is the trust boundary.\n\n"
         GRANT_LEGEND.trim_end(),
         layers.join("\n")
     );
+    if !grants.not_given.is_empty() {
+        let names = grants.not_given.join("`, `");
+        let _ = writeln!(s, "Set outside, but not given: `{names}`");
+    }
     if grants.gpu_unheld {
         s.push_str(
             "This platform cannot withhold the GPU: `` deny: [gpu: [`any]] `` leaves it in reach.\n",
@@ -509,6 +513,7 @@ mod tests {
             layers: vec![layer],
             gpu_unheld,
             exec_spawn_only,
+            not_given: Vec::new(),
         };
         Grants::decode(&grants.encode()).expect("the answer decodes where it crossed to")
     }

@@ -321,7 +321,9 @@ fn read_in_own_sandbox(path: &str) -> io::Result<String> {
     let cwd = CwdPath::new(std::env::var_os("SystemRoot").unwrap().into()).unwrap();
     let mut launch = Launch::new(own);
     launch.args(arguments("child")).confine(sandbox);
-    launch.situate(&env.for_child(&cwd, false)).unwrap();
+    launch
+        .situate(&env.for_child(&cwd, &crate::authority::policy::GrantStack::root()))
+        .unwrap();
     launch.stdin(StdioSpec::Null).stderr(StdioSpec::Null);
     launch.stdout(StdioSpec::Piped);
     let child =

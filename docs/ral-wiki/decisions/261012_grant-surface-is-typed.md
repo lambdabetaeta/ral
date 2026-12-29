@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 76f689f41
-verified_at_date: 2026-12-27
+verified_at_commit: 6c80b6314
+verified_at_date: 2026-12-29
 anchors: [Grant, Side, Item, Grant::filled, Grant::resolve, WrittenPath, PathBase, Selector, GrantResolver::walked, read_grant, decode_capability_map, EditorVerb, ShellVerb]
 ---
 
@@ -41,7 +41,7 @@ grant [
 ```
 
 - **`allow` is complete about each subject that it names and silent about the others; `deny` only ever takes away, and wins.** A subject that `allow` leaves out is `` `any ``. So a grant that only denies means what it says, and an extension differs in one way: a subject that it leaves out gains nothing.
-- **Both sides have the same keys**, those of `Side`: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`. `read` and `write` are one subject, the files. A key that is present names its subject, with an empty list too.
+- **Both sides have the same keys**, those of `Side`: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`, `env`. `read` and `write` are one subject, the files. A key that is present names its subject, with an empty list too.
 - **`run` is a verb beside `read` and `write`**, and like writing it reads.
 - **`` `any `` is every subject of a list and names no place.** It is refused in `deny` for files and programs, as the root is.
 - **Every place is tagged, and every anchor tag takes a subpath.** Lists are homogeneous and a tag has one payload type, so ``[`cwd, '/tmp']`` and ``[`cwd, `cwd build]`` cannot typecheck. That, not taste, forces `.` for the anchor itself and a tag on every path. A tag's payload is greedy, so `dir`'s payload is a tagged value written as is: `` `dir `cwd tools ``.
@@ -54,6 +54,7 @@ grant [
 - **Nested tables are records, as a profile is.** A map, `[:]` included, is refused statically, and so is `allow: []`, which could be misread as allowing nothing.
 - **`net` and `gpu` are lists whose one entry is `` `any ``.** The two sides keep one shape. `net: true` is not a spelling. A bare tag carries `()`, so `` `any () `` is `` `any ``.
 - **`editor` and `shell` are verb lists** (`read | write | tui`, `chdir | detach`). A verb is permitted only where every layer allows it and none denies it; extension joins both sides by union, so a base that denies a verb withholds it for good ([[design/authority-tables|authority-tables]]).
+- **`env` lists names as plain strings**, being all of one kind, so there is nothing for a tag to tell apart. `` `any `` cannot be written there; silence means it.
 - **No spelling widens.** Values restrict or are neutral.
 - **The checker holds each written value to the vocabulary** and names the tags on offer; `Grant::decode` still judges the shape of every grant received as data, and the freeze every spelling, so one codec and one freeze serve the inline form, a profile, a grant received over the protocol and the `Grant` a host writes itself ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - **A key no table declares is an unknown key**, offered the nearest declared key, whatever it once meant.

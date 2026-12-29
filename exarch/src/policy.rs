@@ -303,11 +303,16 @@ pub fn for_workspace(
 /// Resolve a built-in profile where the child stands, but for the overlay, so that no scoped
 /// `HOME`, `XDG_*` or tool variable moves a name's meaning.
 ///
+/// It is silent on `env`, so a helper keeps its parent's variables.
+///
 /// # Errors
 /// The profile is unknown or its grant cannot be resolved.
 pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Layer, Error> {
     let resolver = at.unscoped().with_cwd_rewritable()?;
-    resolve(parse_profile(profile_name)?, None, &resolver)
+    let mut grant = profile_grant(parse_profile(profile_name)?)?;
+    grant.allow.env = None;
+    let prefix = format!("capability file <built-in:{profile_name}>");
+    grant.resolve(&prefix, &resolver)
 }
 
 /// Deny `hidden` outright and `kept` for writing; fail the layer if any path cannot be resolved,
@@ -580,7 +585,7 @@ mod tests {
             restrict: vec![],
         };
         let stack = compose(&resolver, &sandbox, &[credential], Some(own)).unwrap();
-        let grants = Grants::of(&stack);
+        let grants = Grants::of(&stack, &EnvVars::new());
         crate::prompt::pin_grant_section(
             Path::new(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -590,6 +595,7 @@ mod tests {
                 layers: grants.layers.into_iter().map(pinnable).collect(),
                 gpu_unheld: false,
                 exec_spawn_only: false,
+                not_given: Vec::new(),
             },
         );
     }

@@ -8,13 +8,14 @@
 
 ## The subjects
 
-Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`. Leaving a subject out of `allow` is the meet identity `t`, never an implicit denial; a key that is present names its subject, with an empty list too.
+Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`, `env`. Leaving a subject out of `allow` is the meet identity `t`, never an implicit denial; a key that is present names its subject, with an empty list too.
 
 - **The files are one subject**, `read` and `write` together, lists of places. So ``allow: [read: [`cwd .]]`` writes nothing: were `write` its own subject, it would leave writing everywhere, and so, since writing reads, reading everywhere.
 - **The programs**, `run`: a list of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments. They are apart from the files, or a grant about files would stop every program.
 - **`net`** and **`gpu`** hold `` `any `` or nothing. ral dispatches no network or GPU operation, so for programs each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
 - **`net`** may also name, in `allow`, single MCP servers (``[`mcp 'https://…']``), which `` `any `` contains. The host makes that call itself and asks the shell first; programs stay offline. In `deny` no server is named, since a program would reach it all the same.
 - **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged as a read alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile. A grant that does not name it permits it, as with every other subject; were `detach` to need naming, it would be the one subject on which silence refuses.
+- **`env`**: names of the variables that ral was started with (SPEC §12.6a). The common set is support, as the dynamic linker is for files: every grant gives it and no `deny` takes it, since ral needs it. What a script sets itself is not judged, or `within [env: …]` inside a grant would be hidden from the program that it is set for.
 
 **What is allowed is closed under what it needs, what is denied under what needs it.** Writing and running need reading. So `allow: [write: …]` lets its places be read, and `deny: [read: …]` also stops writing and running there; `deny: [write: …]` stops writing alone, and `deny: [run: …]` running alone.
 
@@ -25,6 +26,8 @@ Restricting one subject restricts no other: ``grant [allow: [read: [...]]] { …
 ## Roles
 
 **Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by at most one extension (`--extend`); every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
+
+- exarch's starting grant says `env: []`, so silence about `env` is never every variable there: an extension names what is given, and a base or helper profile takes away files and programs, not the named variables. A grant is told to the model, so the file of an extension or restriction sees the common set alone.
 
 - An extension never removes authority; only an exclusion does ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]). `--base dangerous --extend git.exarch.ral` is every request less the file's exclusions, not "only `git`".
 

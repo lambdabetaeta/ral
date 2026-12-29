@@ -8,6 +8,7 @@ use crate::data::datum::{
     unknown_tag, untag,
 };
 use crate::data::print::{PrintParams, pretty_print};
+use crate::environ::VarName;
 use crate::fact::DecodeFailure;
 use std::collections::BTreeSet;
 
@@ -76,6 +77,9 @@ pub struct Side {
     pub run: Option<Vec<Item<Target>>>,
     #[datum(optional)]
     pub net: Option<Vec<Item<Server>>>,
+    /// Variables of the host; `any` is what silence means, and is not written.
+    #[datum(optional)]
+    pub env: Option<Vec<Item<VarName>>>,
     #[datum(optional)]
     pub gpu: Option<Vec<AnyWord>>,
     #[datum(optional)]
@@ -106,10 +110,21 @@ impl Grant {
         }
         allow.run.get_or_insert_with(any);
         allow.net.get_or_insert_with(any);
+        allow.env.get_or_insert_with(any);
         allow.gpu.get_or_insert_with(|| vec![AnyWord::Any]);
         allow.editor.get_or_insert_with(any);
         allow.shell.get_or_insert_with(any);
         grant
+    }
+
+    /// The subjects that [`Self::filled`] fills in, `allow` being silent about them.
+    pub fn unsaid(&self) -> Vec<String> {
+        let said = self.allow.clone().encode();
+        let FOValue::Map { entries } = self.filled().allow.encode() else {
+            unreachable!("a side encodes to a record")
+        };
+        let subjects = entries.into_iter().map(|(subject, _)| subject);
+        (subjects.filter(|subject| said.field(subject).is_none())).collect()
     }
 }
 
@@ -248,7 +263,7 @@ mod tests {
     use crate::authority::grant::toolchains::Toolchain;
     use crate::authority::policy::{EditorVerb, Layer, ShellVerb};
     use crate::environ::EnvVars;
-    use crate::fact::DecodeCause;
+    use crate::fact::{DecodeCause, GrantFailure, InvalidCause, Reason};
     use crate::test_helper::{Tree, absolute};
     use strum::VariantArray;
 
@@ -353,6 +368,8 @@ mod tests {
                     run: drawn(rng, &targets(&dirs[skip..]), any),
                     // A denial names no server.
                     net: drawn(rng, if any { &servers } else { &[] }, true),
+                    // No common name, which a denial may not hold.
+                    env: drawn(rng, &["A".into(), "B".into()], any),
                     gpu: whole(rng),
                     editor: drawn(rng, EditorVerb::VARIANTS, true),
                     shell: drawn(rng, ShellVerb::VARIANTS, true),
@@ -438,6 +455,25 @@ mod tests {
         assert!(
             matches!(*why.cause, DecodeCause::UnknownTag { .. }),
             "{why:?}"
+        );
+    }
+
+    #[test]
+    fn a_denied_variable_restricts_and_a_common_one_cannot_be_denied() {
+        let host = Host::new();
+        let deny = |name: &str| Grant {
+            deny: Side {
+                env: listed([name.into()]),
+                ..Side::default()
+            },
+            ..Grant::default()
+        };
+        assert!(host.resolve(&deny("X")).is_restrictive());
+        let refused = deny("HOME").resolve("test", &host.resolver).unwrap_err();
+        let cause = InvalidCause::Grant(GrantFailure::CommonDenied("HOME".into()));
+        assert!(
+            matches!(&refused.reason, Reason::Invalid(f) if f.detail.cause == cause),
+            "{refused}"
         );
     }
 

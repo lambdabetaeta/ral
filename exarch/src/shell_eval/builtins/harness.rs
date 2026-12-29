@@ -4,19 +4,22 @@ use crate::enquiry::{
     AgentsRequest, ContextRequest, Family, GrepScope, Launch, McpCall, PinsRequest, Request,
     SchedulesRequest, Start, Word,
 };
+use crate::failure::{AgentFailure, ExarchFailure};
 use crate::mcp::{self, Address};
 use crate::record::{RecordedGist, Span};
 use crate::schedule::ScheduleInfo;
-use ral_core::authority::grant::value::Server;
+use ral_core::authority::grant::value::{Item, Server};
 use ral_core::authority::policy::Flag;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
+use ral_core::environ::VarName;
 use ral_core::error::Error;
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Projection, ProtocolData,
     ProtocolFailure, Reason,
 };
+use ral_core::shell::grant::SpawnGrant;
 use ral_core::shell::runtime::{Mooring, Settled, no_enquiry_handler};
 use ral_core::ty::Site;
 use ral_core::ty::{Binders, Kind, Row, RowVar, Ty, Typed as _, closed_record, open_variant};
@@ -42,7 +45,7 @@ pub(super) fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
 fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Option<&'static str> {
     const INHERIT_HINT: &str =
         "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
-    const RESTRICT_HINT: &str = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, gpu, editor, shell";
+    const RESTRICT_HINT: &str = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, env, gpu, editor, shell";
     if kind != ProtocolData::Request || operation != AGENTS {
         return None;
     }
@@ -54,7 +57,7 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
     else {
         return None;
     };
-    if !matches!(start.as_str(), "start" | "listen") || grant != "grant" {
+    if start != "start" || grant != "grant" {
         return None;
     }
     match (rest, cause.cause.as_ref()) {
@@ -159,11 +162,33 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value
         Word::Listen(Launch { grant, spec: watch }) => {
             let server = Server::Mcp(watch.server.to_string());
             shell.check(Flag::Server(server), "exarch-agents `listen")?;
+            bookable(&grant.0, shell)?;
             let grants = shell.grants_under(&grant.0, crate::policy::resolve_profile)?;
             let request = Request::Agents(AgentsRequest::Listen((watch, grants)));
             ask(AGENTS, request, mooring, shell)
         }
     }
+}
+
+/// Strangers write what a woken agent reads, so its grant leaves nothing for a later one to widen.
+fn bookable(grant: &SpawnGrant, shell: &Shell) -> Result<(), Error> {
+    let fault = match grant {
+        SpawnGrant::Restrict(grant) => match &*grant.unsaid().join(", ") {
+            "" => (grant.allow.env.iter().flatten()).find_map(|item| match item {
+                Item::Any => Some("`env` lists `any; list variables by name".into()),
+                Item::One(VarName(name)) => (!shell.gives_env(name)).then(|| {
+                    format!("`env` lists {name}, which the grants here do not give; take it out")
+                }),
+            }),
+            unsaid => Some(format!(
+                "`allow` is silent about {unsaid}; name each, if only as []"
+            )),
+        },
+        _ => Some("`inherit and a named profile are not written out".into()),
+    };
+    let Some(fault) = fault else { return Ok(()) };
+    let refused = ExarchFailure::Agent(AgentFailure::Booking(fault));
+    Err(Error::new(Reason::host(&refused)))
 }
 
 /// The server that `verb` was given, where the grant lets this shell call it: judged here, since a
@@ -372,7 +397,8 @@ grant adds a restriction to your authority; it cannot grant anything you lack:
 - `read-only permits project reads; writes are limited to scratch; no GPU.
 - `edit-only permits project edits, without build tooling or the GPU.
 - `reasonable permits everyday development tooling, the GPU included.
-- `restrict R accepts a capability record as in grant [...] { ... }.
+- `restrict R accepts a capability record as in grant [...] { ... }. A named
+  profile takes no environment variable from you; a record may: env: [].
 
 Set non-overlapping write grants for concurrent editors. For example, this
 permits project reads and writes only under src/solver/, within your authority:
@@ -391,7 +417,7 @@ were, so neither example narrows what may run. read and write are one subject:
 naming either allows only listed writes. deny only takes away, and wins; to keep
 all as it was but writes in one folder: deny: [write: [`cwd #'tests/'#]].
 Programs allowed by name, path, or directory also become readable, subject to
-enclosing grants and to deny. Both sides take read, write, run, net, gpu,
+enclosing grants and to deny. Both sides take read, write, run, net, env, gpu,
 editor, and shell; explain grant gives their shapes.
 
 model is `inherit, your own model, or `role #'name'#, a model the human bound to that name at
@@ -430,7 +456,7 @@ Listen for the events of an MCP server
     exarch-agents `listen [
       server: $server, event: 'issues.changed', arguments: [repo: 'o/r'],
       every: '1h', name: 'issues', model: `inherit,
-      grant: `restrict [allow: [read: [], write: [], run: [], net: [`mcp $server]]],
+      grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]],
       prompt: 'Say in two sentences what changed, and whether somebody waits for an answer.'
     ]
 
@@ -441,7 +467,7 @@ starts an agent called name on them: once in every at most, a minute or longer,
 with ten events at most.
 
 That agent begins afresh, without your bindings or conversation, on a model and
-under a grant settled now. Strangers may have written what it reads: give it no
+under a grant settled now, whose allow names every subject, if only as []. Strangers may have written what it reads: give it no
 more than it needs. It may look, list, call and reply, but not start, message or
 schedule, and it gives 25 answers until you or the human speak to it. Its reply
 wakes nobody: read it by name. Only the newest agent of a name is kept, and an

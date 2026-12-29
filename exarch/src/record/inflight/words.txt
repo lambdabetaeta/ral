@@ -187,3 +187,5 @@ hint: this session can record nothing more; its record keeps everything before t
 exarch: agent: message to "hunter" was queued, but recording failed; it may already have been read: run ended because record 'log' sync failed: permission denied
 hint: the message was queued and may already have been read; do not automatically resend it
 hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
+exarch: agent: `listen is refused: `allow` is silent about env
+hint: write for example: grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]]

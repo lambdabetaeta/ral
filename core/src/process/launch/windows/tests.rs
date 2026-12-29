@@ -40,7 +40,7 @@ fn a_refused_variable_is_named_and_its_secret_value_is_not() {
         ("A=B", "value", key("A=B"), PrepareInvalid::VariableName),
         ("=C:", "value", key("=C:"), PrepareInvalid::VariableName),
     ] {
-        let edits = [(env_key(OsStr::new(name)), EnvEdit::Set(secret.into()))].into();
+        let edits = [(VarName(name.into()), EnvEdit::Set(secret.into()))].into();
         let error = environment_block([], edits).unwrap_err();
         assert_eq!(error.step, step);
         assert_eq!(error.cause, PrepareCause::Invalid(cause));
@@ -50,7 +50,7 @@ fn a_refused_variable_is_named_and_its_secret_value_is_not() {
 #[test]
 fn the_systems_own_entries_reach_the_child() {
     let host = [("=C:", r"C:\work"), ("A", "a")].map(|(k, v)| (k.into(), v.into()));
-    let edits = [(env_key(OsStr::new("B")), EnvEdit::Set("b".into()))].into();
+    let edits = [(VarName("B".into()), EnvEdit::Set("b".into()))].into();
     let block = String::from_utf16(&environment_block(host, edits).unwrap()).unwrap();
     assert_eq!(block, "=C:=C:\\work\0A=a\0B=b\0\0");
 }

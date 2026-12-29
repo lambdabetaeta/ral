@@ -50,7 +50,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
             .encode(),
         Probe::CompletionNames => completion_names(shell).encode(),
         Probe::PathEntries(dir) => fs::entries(shell, dir).encode(),
-        Probe::Grants => Grants::of(&shell.dynamic_env.grants).encode(),
+        Probe::Grants => Grants::of(&shell.dynamic_env.grants, shell.env_overrides()).encode(),
         Probe::RetainedCgroups => domain::session()
             .map_or_else(Vec::new, Session::retained_cgroups)
             .encode(),

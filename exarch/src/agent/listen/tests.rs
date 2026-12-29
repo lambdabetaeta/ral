@@ -315,6 +315,41 @@ fn what_was_heard_first_since_the_last_waking_stands() {
     assert!(take().is_err());
 }
 
+/// A grant that names every subject, `env` as given.
+fn booked(env: &str) -> String {
+    format!(
+        "`restrict [allow: [read: [], run: [], net: [`any], gpu: [], editor: [], shell: [], \
+         env: {env}]]"
+    )
+}
+
+#[test]
+fn a_booking_leaves_no_subject_unsaid_and_takes_only_given_variables() {
+    let mut agent = listener([]);
+    let home = agent.address().home().clone();
+    for (grant, why) in [
+        ("`inherit".into(), "not written out"),
+        ("`read-only".into(), "not written out"),
+        (
+            "`restrict [allow: [run: []]]".into(),
+            "about editor, env, gpu, net, shell, write",
+        ),
+        (
+            booked("['SECRET']"),
+            "SECRET, which the grants here do not give",
+        ),
+        (booked("[`any]"), "by name"),
+    ] {
+        let listen = format!(
+            "grant [allow: [env: []]] {{ exarch-agents `listen [server: \
+             'https://mcp.example.com/mcp', event: 'issues.changed', arguments: [:], \
+             every: '1m', name: 'watch', model: `inherit, grant: {grant}, prompt: 'x'] }}"
+        );
+        let told = agent.ral(&home, &listen, 60).text;
+        assert!(told.contains(why), "{told}");
+    }
+}
+
 #[test]
 fn a_name_whose_last_agent_was_woken_and_rests_can_be_booked_again() {
     let peer = EXECUTOR.block_on(Peer::start());
@@ -331,8 +366,9 @@ fn a_name_whose_last_agent_was_woken_and_rests_can_be_booked_again() {
     result(&peer, r#"{"events":[],"cursor":"c0"}"#);
     let listen = format!(
         "exarch-agents `listen [server: '{}/mcp', event: 'issues.changed', arguments: [:], \
-         every: '1m', name: 'watch', model: `inherit, grant: `inherit, prompt: 'x']",
-        peer.url
+         every: '1m', name: 'watch', model: `inherit, grant: {}, prompt: 'x']",
+        peer.url,
+        booked("[]")
     );
     let home = agent.address().home().clone();
     let told = agent.ral(&home, &listen, 60).text;

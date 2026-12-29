@@ -550,7 +550,7 @@ mod typed_boundaries {
         let mut shell = shell();
         let inherit_hint =
             "`inherit is how you decline to narrow at all; a child cannot widen its parent's grant";
-        let restrict_hint = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, gpu, editor, shell";
+        let restrict_hint = "`restrict must carry a capability record of the same shape grant [...] takes: [allow: […], deny: […]], each side optional and over the keys read, write, run, net, env, gpu, editor, shell";
 
         for (grant, expected_hint) in [
             (tag("dangerous", None), Some(inherit_hint)),

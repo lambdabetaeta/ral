@@ -358,7 +358,8 @@ pub fn process_cwd() -> crate::path::CwdPath {
 /// The test process's own environment, for a confined program.
 #[cfg(all(test, unix))]
 pub(crate) fn environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    EnvVars::new().for_child(&process_cwd(), false).vars()
+    let root = crate::authority::policy::GrantStack::root();
+    EnvVars::new().for_child(&process_cwd(), &root).vars()
 }
 
 /// A shell at [`process_cwd`] without environment overrides or the prelude.

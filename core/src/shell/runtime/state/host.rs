@@ -241,9 +241,17 @@ impl Shell {
 
     /// Read an env var through the dynamic overlay, falling back to the host
     /// process environment — the overlay-on-process rule `within [env: …]`
-    /// obeys.  A host driving command completion reads `PATH` here.
+    /// obeys.  A host driving command completion reads `PATH` here.  A host
+    /// variable that the grants do not give reads as unset.
     pub fn env_var(&self, name: &str) -> Option<String> {
-        self.dynamic_env.env_overrides().get_or_host(name)
+        let env = self.dynamic_env.env_overrides();
+        let shown = env.get(name).is_some() || self.gives_env(name);
+        shown.then(|| env.get_or_host(name)).flatten()
+    }
+
+    /// Whether the grants in force give the host's variable `name`.
+    pub fn gives_env(&self, name: &str) -> bool {
+        self.dynamic_env.grants.gives(name.as_ref())
     }
 
     /// The dynamic overlay itself, for an overlay-aware host helper.

@@ -605,6 +605,7 @@ mod tests {
         shell.set_env_var("MAVEN_ARGS", "old").unwrap();
         scratch.install_into(&mut shell);
         for (name, value) in scratch.env().iter() {
+            let name = &*name.0;
             assert_eq!(
                 shell.env_var(name).as_deref(),
                 Some(value.as_str()),

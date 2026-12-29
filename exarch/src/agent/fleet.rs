@@ -27,6 +27,8 @@ pub(crate) struct Launch {
     pub(crate) policy: LaunchConfig,
     pub(crate) factory: Arc<dyn Factory>,
     pub(crate) scratch: Arc<str>,
+    /// The variables that the first engine holds back.
+    pub(crate) not_given: Vec<String>,
     pub(crate) recipe: Mutex<Recipe>,
     pub(crate) index: Arc<BuiltinIndex>,
     #[cfg(test)]
@@ -165,6 +167,7 @@ impl Fleet {
             ))
             .factory,
             scratch: Arc::from(""),
+            not_given: Vec::new(),
             recipe: Mutex::new(Recipe {
                 template: Arc::from(""),
                 engine: FreshSession::new(ral_core::path::EnginePath::Host(cwd.into_inner())),

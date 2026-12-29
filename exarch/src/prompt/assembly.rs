@@ -134,6 +134,7 @@ fn a_stack_without_layers_is_ambient_and_describes_none() {
         layers,
         gpu_unheld: false,
         exec_spawn_only: false,
+        not_given: Vec::new(),
     };
     let ambient = grant_section(&grants(Vec::new()));
     let empty = Grant::default();

@@ -350,7 +350,8 @@ fn refusals() -> String {
                 name: name(),
                 cause: lost(),
             },
-            F::QueuedUnsynced { .. } => return None,
+            F::QueuedUnsynced { .. } => F::Booking("`allow` is silent about env".into()),
+            F::Booking(_) => return None,
         })
     };
     successors(Some(F::NoFuel), after)

@@ -46,6 +46,12 @@ pub enum Denial {
     Offline { requested: String },
     #[error("path {requested:?} names the reserved DOS device {device:?}, not a filesystem object")]
     Device { requested: String, device: String },
+    #[error("'{name}' is set outside, and the grants here do not give it")]
+    Env {
+        name: String,
+        /// Some layer's `deny` lists it.
+        denied: bool,
+    },
 }
 
 fn unrun(requested: &str, cause: &Withholding<ExecExclusion>) -> String {
@@ -247,6 +253,7 @@ impl Denial {
             Self::Fs { cause, .. } => {
                 matches!(cause, FsRefusal::Withheld(Withholding::MissingAllowance(_)))
             }
+            Self::Env { denied, .. } => !denied,
             Self::Flag { .. } | Self::Offline { .. } | Self::Device { .. } => false,
         }
     }
@@ -310,7 +317,8 @@ impl Denial {
                 ]);
                 (Resource::Exec, fields)
             }
-            Self::Device { .. } => return None,
+            // Nothing was asked and refused.
+            Self::Device { .. } | Self::Env { .. } => return None,
         };
         Some(Check::new(resource, fields))
     }
@@ -371,6 +379,17 @@ impl Denial {
                     return Vec::new();
                 }
             },
+            Self::Env { name, denied } => {
+                return vec![if *denied {
+                    format!(
+                        "a `deny: [env: [{name}]]` takes it away, and no allowance gives it back"
+                    )
+                } else {
+                    format!(
+                        "the grant that an agent is begun with gives it, by `allow: [env: [{name}]]`: no grant within can"
+                    )
+                }];
+            }
             Self::Offline { .. } => {
                 "nothing inside can lift it: install outside the grant that withholds `net`, or ask whoever wrote it"
             }

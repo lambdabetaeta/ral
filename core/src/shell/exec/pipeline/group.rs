@@ -142,7 +142,8 @@ impl AnchorProcess {
         let mut report = {
             let (report, writer) = crate::process::cloexec_pipe()
                 .map_err(|e| anchor_error(crate::fact::IoOperation::CreateFile, e))?;
-            cmd.stdout(crate::process::StdioSpec::from_owned(writer));
+            cmd.without_env()
+                .stdout(crate::process::StdioSpec::from_owned(writer));
             report
         };
         #[cfg(windows)]
@@ -321,6 +322,7 @@ mod windows_tests {
 }
 
 #[cfg(all(test, unix))]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
     use crate::process::{CancelCause, SessionScope};
@@ -373,6 +375,15 @@ mod tests {
                 );
             },
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_anchor_holds_no_variable_that_a_stage_could_read_from_it() {
+        let group = prepared();
+        let leader = anchor(&group).joined().as_raw();
+        let held = std::fs::read(format!("/proc/{leader}/environ")).unwrap();
+        assert_eq!(held, b"");
     }
 
     #[test]

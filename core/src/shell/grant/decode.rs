@@ -249,6 +249,7 @@ mod tests {
             write: path(),
             run: listed([Target::Name(program.into())]),
             net: Some(vec![Item::Any]),
+            env: listed([]),
             gpu: Some(vec![AnyWord::Any]),
             editor: listed([]),
             shell: listed([]),

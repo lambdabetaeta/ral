@@ -36,6 +36,10 @@ pub(crate) trait Allows: Ord + Clone + Debug {
     /// holds everywhere contains: so it survives a meet only with a table that
     /// also holds everywhere, as the root prefix does.
     fn own(&self) -> Self::Subject<'_>;
+    /// Whether a join that holds `self` has no use for `other`.
+    fn absorbs(&self, _other: &Self) -> bool {
+        false
+    }
 }
 
 /// A negative scope: any spelling of a name.
@@ -173,6 +177,8 @@ impl<A: Allows, D: Denies<A>> Meet for Table<A, D> {
 impl<A: Allows, D: Denies<A>> Join for Table<A, D> {
     fn join(mut self, other: Self) -> Self {
         self.allows.extend(other.allows);
+        let all = self.allows.clone();
+        self.allows.retain(|a| !all.iter().any(|b| b.absorbs(a)));
         self.denies.extend(other.denies);
         self
     }
@@ -186,6 +192,7 @@ mod tests {
     use crate::authority::policy::exec::{ExecAllow, tests};
     use crate::authority::policy::fs::{FsAllow, FsRules};
     use crate::authority::policy::{Extent, GrantPath, Join, Meet};
+    use crate::authority::policy::{Flag, Privilege, ShellVerb, lattice::Privileges};
     use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
     use crate::test_helper::{real, trace};
     use std::path::{Path, PathBuf};
@@ -244,6 +251,32 @@ mod tests {
             assert_eq!(top.clone().meet(a.clone()), a, "{said}");
             assert_eq!(a.clone().join(Table::default()), a, "{said}");
         }
+    }
+
+    #[test]
+    fn the_privilege_meet_and_join_are_pointwise_on_evidence() {
+        let env = |name: &str| Privilege::Env(Some(name.into()));
+        let detach = Privilege::Verb(Flag::Shell(ShellVerb::Detach));
+        let all = [
+            Privilege::Net,
+            Privilege::Gpu,
+            detach,
+            Privilege::Env(None),
+            env("A"),
+            env("B"),
+        ];
+        let subjects: Vec<_> = all.iter().collect();
+        let top = Table::new(all[..4].iter().cloned(), []);
+        let random = |rng: &mut Rng| {
+            let mut draw = || -> Vec<_> {
+                let drawn = all.iter().filter(|_| rng.below(3) == 0);
+                drawn.cloned().collect()
+            };
+            // Joined to nothing, as a resolved table is.
+            let table: Privileges = Table::new(draw(), draw());
+            table.join(Table::default())
+        };
+        laws(Rng(0x2545_f491_4f6c_dd1d), &top, random, &subjects);
     }
 
     #[test]

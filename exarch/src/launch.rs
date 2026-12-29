@@ -14,7 +14,7 @@ use crate::provider::identity::Login;
 use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
 use crate::provider::{self, Choice, Provider, ProviderSource, ProviderStores, Tuning};
-use crate::record::{AgentId, PostId, Resumed, ShellLocation, recover};
+use crate::record::{AgentId, PostId, ShellLocation, recover};
 use crate::runs::Resume;
 use crate::window::{self, attach::Machine, serve::Finally};
 use crate::{
@@ -32,7 +32,7 @@ use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::File,
     io::{self, IsTerminal, PipeReader},
     path::Path,
@@ -707,6 +707,7 @@ impl PendingLaunch<'_> {
                         &host.directory(),
                         info,
                         selected.as_ref(),
+                        host.not_given(),
                         run,
                         format,
                     )
@@ -905,21 +906,6 @@ fn session_info<'a>(
     }
 }
 
-fn run_info(
-    info: &SessionInfo<'_>,
-    run: &OwnDir,
-    resumed: BTreeMap<AgentId, Resumed>,
-    alone: Option<String>,
-) -> window::messages::RunInfo {
-    window::messages::RunInfo {
-        folder: ral_core::path::shown(info.folder),
-        run: ral_core::path::shown(run.path()),
-        card: card::session::session_card(info),
-        resumed,
-        alone,
-    }
-}
-
 /// Start the window server for `host`'s run.
 fn hub(
     product: &'static Product,
@@ -929,7 +915,13 @@ fn hub(
     provider_source: &Arc<ProviderSource>,
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
-    let run_info = run_info(info, run, host.resumed().clone(), alone);
+    let run_info = window::messages::RunInfo {
+        folder: ral_core::path::shown(info.folder),
+        run: ral_core::path::shown(run.path()),
+        card: card::session::session_card(info, host.not_given()),
+        resumed: host.resumed().clone(),
+        alone,
+    };
     let provider_source = Arc::clone(provider_source);
     let reread = Arc::new(|store: &_| product.reread(store));
     window::serve::Hub::new(host.directory(), provider_source, run_info, reread)

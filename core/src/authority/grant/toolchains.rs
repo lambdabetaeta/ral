@@ -440,6 +440,14 @@ const WINDOWS_LISTED: &[Location] = {
     ]
 };
 
+/// Every variable by which the table, and the listed system reads, find a folder.
+pub(crate) fn variables() -> impl Iterator<Item = &'static str> {
+    (Toolchain::VARIANTS.iter().flat_map(|t| t.locations()))
+        .chain(LISTED)
+        .flat_map(|location| location.overrides)
+        .map(|over| over.var())
+}
+
 impl Override {
     fn var(self) -> &'static str {
         let (Self::Var(var, _) | Self::Head(var, _)) = self;

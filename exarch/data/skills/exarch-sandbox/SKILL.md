@@ -70,6 +70,7 @@ return [
     read:   [`home dotfiles/git],    # places readable
     write:  [`home builds],          # places writable (and so readable)
     run:    [`name rg, `dir `homebrew, `absolute /opt/tool/bin/tool],
+    env:    ['GITHUB_TOKEN'],        # variables passed on from outside
     editor: [`read],                 # line-editor verbs: `read `write `tui
     shell:  [`chdir],                # session verbs: `chdir `detach
   ],
@@ -90,6 +91,10 @@ Places, frozen at launch: `` `home SUB ``, `` `xdg-config SUB `` (likewise
 `` `absolute P ``. `.` is the anchor itself. Read environment variables with
 `env`. Prefer an anchored place to `absolute`, so the file travels between
 machines.
+
+`env` names variables that exarch was started with: none is given unless listed, as in
+`allow: [env: [NAME]]`, but for the common ones (`PATH`, `HOME` and the like). What a script
+sets with `within [env: …]`, or exarch itself, is not judged.
 
 What `run` takes: `` `name git `` (as `PATH` finds it at launch), `` `bundled ``
 (every tool built into ral, and no host file), a place naming one file,

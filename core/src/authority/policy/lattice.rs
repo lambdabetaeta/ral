@@ -6,11 +6,13 @@
 use super::exec::{ExecRules, nest};
 use super::fs::FsLayer;
 use super::table::{Allows, Denies, Table, Withheld};
-use crate::authority::grant::value::{AnyWord, Grant, Item, Server, Side, said};
+use crate::authority::grant::value::{AnyWord, Grant, Item, Server, Side, items, said};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
+use crate::environ::{VarName, is_common};
 use crate::fact::DecodeFailure;
 use crate::path::{Excluded, GrantSpelling, MatchedBy, RealPath, Subject, Trace};
+use std::ffi::OsStr;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 // ── Evidence and its operators ────────────────────────────────────────────
@@ -158,6 +160,8 @@ pub(crate) enum Privilege {
     /// The whole network, every server with it.
     Net,
     Gpu,
+    /// A variable of the host, `None` being every one.
+    Env(Option<VarName>),
     Verb(Flag),
 }
 
@@ -165,11 +169,19 @@ impl Allows for Privilege {
     type Subject<'a> = &'a Self;
 
     fn contains(&self, subject: &Self) -> bool {
-        self == subject || matches!((self, subject), (Self::Net, Self::Verb(Flag::Server(_))))
+        self == subject
+            || matches!(
+                (self, subject),
+                (Self::Net, Self::Verb(Flag::Server(_))) | (Self::Env(None), Self::Env(Some(_)))
+            )
     }
 
     fn own(&self) -> &Self {
         self
+    }
+
+    fn absorbs(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Env(None), Self::Env(Some(_))))
     }
 }
 
@@ -196,7 +208,12 @@ impl Side {
             Item::Any => Privilege::Net,
             Item::One(server) => Privilege::Verb(Flag::Server(server.clone())),
         });
-        net.chain(self.gpu.iter().flatten().map(|_| Privilege::Gpu))
+        let env = self.env.iter().flatten().map(|item| match item {
+            Item::Any => Privilege::Env(None),
+            Item::One(name) => Privilege::Env(Some(name.clone())),
+        });
+        net.chain(env)
+            .chain(self.gpu.iter().flatten().map(|_| Privilege::Gpu))
             .chain(editor.chain(shell).map(Privilege::Verb))
     }
 }
@@ -325,11 +342,12 @@ impl Layer {
         }
     }
 
-    /// True iff some subject does not denote `t`.
+    /// True iff some subject does not denote `t`; any denial restricts.
     pub fn is_restrictive(&self) -> bool {
         let every_power =
             (Self::root().powers.allows()).all(|power| self.powers.admits(power).is_ok());
-        !(self.files.is_top() && self.run.is_top() && every_power)
+        let denies = self.powers.denies().next().is_some();
+        !(self.files.is_top() && self.run.is_top() && every_power && !denies)
     }
 
     fn restricts_beyond_files(&self) -> bool {
@@ -360,6 +378,8 @@ impl Layer {
         });
         let net = net.unwrap_or_else(|| vec![Item::Any]);
         let net = said(net.into_iter().chain(servers).collect(), &[Item::Any]);
+        let env = said(variables(self.powers.allows()), &[Item::Any]);
+        let not_env = said(variables(self.powers.denies()), &[]);
         let [gpu, not_gpu] = self.words(&[(Privilege::Gpu, AnyWord::Any)]);
         let [editor, not_editor] = self.words(&every(Flag::Editor));
         let [shell, not_shell] = self.words(&every(Flag::Shell));
@@ -367,6 +387,7 @@ impl Layer {
             allow: Side {
                 run,
                 net,
+                env,
                 gpu,
                 editor,
                 shell,
@@ -375,6 +396,7 @@ impl Layer {
             deny: Side {
                 run: not_run,
                 net: not_net,
+                env: not_env,
                 gpu: not_gpu,
                 editor: not_editor,
                 shell: not_shell,
@@ -392,6 +414,14 @@ impl Layer {
         let (allow, deny) = (of(|e| e.positive), of(|e| e.negative));
         [(allow.len() < all.len()).then_some(allow), said(deny, &[])]
     }
+}
+
+/// The variables among `powers`, as a grant lists them.
+fn variables<'a>(powers: impl Iterator<Item = &'a Privilege>) -> Vec<Item<VarName>> {
+    items(powers.filter_map(|power| match power {
+        Privilege::Env(name) => Some(name.clone()),
+        _ => None,
+    }))
 }
 
 /// Every verb of a subject, as a power and as a grant lists it.
@@ -581,6 +611,13 @@ impl GrantStack {
         (self.chains().flatten())
             .take_while(|peers| peers.iter().any(|layer| everywhere(&layer)))
             .any(|peers| (peers.iter().filter(everywhere)).any(Layer::restricts_beyond_files))
+    }
+
+    /// Whether the host's variable `name` is shown under these layers: every
+    /// grant gives the common ones.
+    pub fn gives(&self, name: &OsStr) -> bool {
+        let name = VarName::from(&*String::from_utf8_lossy(name.as_encoded_bytes()));
+        is_common(&name) || self.withheld(&Privilege::Env(Some(name))).is_none()
     }
 
     /// Whether any layer withholds the network: one server allowed leaves programs offline.

@@ -63,16 +63,28 @@ struct Shown {
 
 fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    let sandbox = Sandbox::for_test("dangerous");
+    let info = SessionInfo {
+        system_size: 0,
+        system_files: &[],
+        sandbox: &sandbox,
+        folder: host.run_dir().path(),
+        at: None,
+    };
+    let not_given = ["A".into(), "B".into()];
+    let card = format!(
+        "{:?}",
+        crate::card::session::session_card(&info, &not_given)
+    );
+    assert!(
+        card.contains("not given") && card.contains("A, B"),
+        "{card}"
+    );
     let verdict = Headless::new(host.children()[0], seed, &mut out, &mut err, false).run(
         &host.directory(),
-        &SessionInfo {
-            system_size: 0,
-            system_files: &[],
-            sandbox: &Sandbox::for_test("dangerous"),
-            folder: host.run_dir().path(),
-            at: None,
-        },
+        &info,
         Some(Provider::scripted("test-model", Script::new()).selected()),
+        &not_given,
         host.run_dir(),
         format,
     );

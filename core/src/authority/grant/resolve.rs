@@ -8,6 +8,7 @@ use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsAllow, FsLayer, GrantPath, Join, Layer,
     Rewritable, Rule, Veto, refuse_led, replaceable,
 };
+use crate::environ::is_common;
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
@@ -118,7 +119,18 @@ fn resolved(parts: &[Part], resolver: &GrantResolver) -> Result<Layer, Error> {
     let mut layer = Layer {
         files,
         run: allowed.join(denied(&rewritable)?),
-        powers: union(parts, |grant| Ok(grant.powers()))?,
+        powers: union(parts, |grant| {
+            entries(
+                ["deny", "env"],
+                grant.deny.env.as_deref(),
+                Some(&()),
+                |name| {
+                    let common = || grant_error(GrantFailure::CommonDenied(name.0.clone()));
+                    (!is_common(name)).then_some([()]).ok_or_else(common)
+                },
+            )?;
+            Ok(grant.powers())
+        })?,
     };
     refuse_led(&layer, &rewritable).map_err(|(side, why)| {
         let whole: Vec<_> = parts.iter().map(|(prefix, _)| *prefix).collect();

@@ -190,12 +190,6 @@ impl AccountStore {
         // Each at once, since the next may hang.
         let declared = match self.declared() {
             Ok(declared) => {
-                // One declared since the launch may have its key in the environment still.
-                for service in &declared {
-                    if let Auth::Key(var) = &service.auth {
-                        ral_core::host::withhold(var);
-                    }
-                }
                 store().renew(reading, Some(&declared), None);
                 declared
             }
@@ -603,25 +597,6 @@ mod tests {
                 let _held = account_store.keychain.lock().unwrap();
                 let refusal = account_store.add("third", "old", "").unwrap_err();
                 assert!(refusal.contains("another program"), "{refusal}");
-            })
-        );
-    }
-
-    #[test]
-    fn the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells() {
-        ral_core::isolated!(
-            the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells,
-            || alone(|account_store| {
-                // SAFETY: as above.
-                unsafe { std::env::set_var("LOCAL_API_KEY", "sk-planted") };
-                let seen = || {
-                    let shell = ral_core::environ::EnvVars::new();
-                    shell.visible().any(|(name, _)| name == "LOCAL_API_KEY")
-                };
-                drop(account_store.swept().unwrap());
-                assert!(seen(), "it is no key yet");
-                account_store.add("local", "old", "").unwrap();
-                assert!(!seen());
             })
         );
     }

@@ -345,7 +345,7 @@ fn spawned(
 ) -> Spawned<Group> {
     let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
     let (cwd, env) = (crate::test_helper::process_cwd(), EnvVars::new());
-    let env = env.for_child(&cwd, true);
+    let env = env.for_child(&cwd, &crate::authority::policy::GrantStack::root());
     let mut launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
         .launch(&ProgramImage::of(program), &args, Ownership::Kept, &env)
         .expect("build confined launch");

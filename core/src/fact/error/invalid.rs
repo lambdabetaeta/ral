@@ -209,6 +209,10 @@ pub enum GrantFailure {
     RootExclusion(WrittenPath),
     #[error("`` `any `` holds every file and every program, so `deny` does not take it")]
     AnyExcluded,
+    #[error(
+        "'{0}' is one of the variables that every grant gives, since ral and most programs need it, so `deny` does not take it"
+    )]
+    CommonDenied(String),
     #[error("ral cannot resolve '{}', which the grant names: {cause}", .path.payload)]
     Unwalkable {
         #[datum("place")]
@@ -1054,6 +1058,7 @@ impl GrantFailure {
                 };
                 vec![hint]
             }
+            Self::CommonDenied(name) => vec![format!("take {name} out of `deny: [env: …]`")],
             Self::RootExclusion(_) | Self::AnyExcluded => vec![
                 "Name what to deny. A grant that opens no file says `allow: [read: []]`, one that writes none `` allow: [read: [`any]] ``, one that runs nothing `allow: [run: []]`; an extension only adds, so it cannot say so.".into(),
             ],

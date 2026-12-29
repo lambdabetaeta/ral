@@ -102,6 +102,7 @@ impl<'a> Headless<'a> {
         directory: &AgentDirectory,
         info: &SessionInfo<'_>,
         selected: Option<&ModelSelection>,
+        not_given: &[String],
         run_dir: &OwnDir,
         format: OutputFormat,
     ) -> Result<(), String> {
@@ -114,6 +115,10 @@ impl<'a> Headless<'a> {
                 "exarch: provider={} model={}{via} profile={}",
                 selected.account, selected.model, info.sandbox.base
             ));
+        }
+        if !not_given.is_empty() {
+            let names = not_given.join(", ");
+            self.note(format_args!("exarch: not given: {names}"));
         }
         let mut r = self.attend(directory);
         self.usage = directory.usage();

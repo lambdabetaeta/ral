@@ -391,8 +391,7 @@ pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Set
         Command::find(name, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
     command.state.map(drop)?;
     let overrides = shell.dynamic_env.env_overrides();
-    let confined = shell.has_active_capabilities();
-    let env = overrides.for_child(shell.dynamic_env.cwd(), confined);
+    let env = overrides.for_child(shell.dynamic_env.cwd(), &shell.dynamic_env.grants);
     crate::process::launch::passable(&env).map_err(Break::from)
 }
 
@@ -430,7 +429,7 @@ impl Command<Call<'_>> {
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
         let image = ProgramImage::from(admitted);
         let env = (shell.dynamic_env.env_overrides())
-            .for_child(shell.dynamic_env.cwd(), shell.has_active_capabilities());
+            .for_child(shell.dynamic_env.cwd(), &shell.dynamic_env.grants);
         let mut launch = confinement.launch(&image, &args, ownership, &env)?;
         launch.launch_mut().situate(&env)?;
         #[cfg(unix)]

@@ -58,7 +58,7 @@ Have an agent started whenever an MCP server tells of an event, such as a commen
     exarch-agents `listen [
       server: 'https://mcp.example.com/mcp', event: 'issues.changed', arguments: [repo: 'o/r'],
       every: '1h', name: 'issues', model: `inherit,
-      grant: `restrict [allow: [read: [], write: [], run: [], net: []]],
+      grant: `restrict [allow: [read: [], run: [], net: [], gpu: [], editor: [], shell: [], env: []]],
       prompt: 'Say what changed, and whether somebody waits for an answer.'
     ]
 

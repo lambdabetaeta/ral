@@ -6,6 +6,7 @@ pub use sandbox::in_sandbox;
 pub(crate) use sandbox::{PathSandbox, Pin};
 
 use super::{StdioSpec, UnplacedChild, Unstarted, prepare_io, refused, windows_args};
+use crate::environ::VarName;
 use crate::error::Error;
 use crate::fact::{
     LaunchFailure, PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, StandardStream,
@@ -41,7 +42,7 @@ pub(crate) struct Launch {
     program: OsString,
     arg0: Option<OsString>,
     args: Vec<OsString>,
-    env: std::collections::BTreeMap<EnvKey, EnvEdit>,
+    env: std::collections::BTreeMap<VarName<OsString>, EnvEdit>,
     cwd: Option<PathBuf>,
     stdin: StdioSpec,
     stdout: StdioSpec,
@@ -54,30 +55,6 @@ pub(crate) struct Launch {
     /// A grant's process budget, set on the child's Job Object while it is
     /// still suspended.
     pub(in crate::process) process_cap: bool,
-}
-
-#[derive(Eq)]
-struct EnvKey {
-    folded: Vec<u8>,
-    original: OsString,
-}
-
-impl PartialEq for EnvKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.folded == other.folded
-    }
-}
-
-impl PartialOrd for EnvKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for EnvKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.folded.cmp(&other.folded)
-    }
 }
 
 enum EnvEdit {
@@ -127,14 +104,15 @@ impl Launch {
 
     pub(super) fn env(&mut self, key: impl AsRef<OsStr>, val: impl AsRef<OsStr>) -> &mut Self {
         self.env.insert(
-            env_key(key.as_ref()),
+            VarName(key.as_ref().to_os_string()),
             EnvEdit::Set(val.as_ref().to_os_string()),
         );
         self
     }
 
     pub(super) fn env_remove(&mut self, key: impl AsRef<OsStr>) -> &mut Self {
-        self.env.insert(env_key(key.as_ref()), EnvEdit::Remove);
+        self.env
+            .insert(VarName(key.as_ref().to_os_string()), EnvEdit::Remove);
         self
     }
 
@@ -179,13 +157,6 @@ impl Launch {
         scope.poll()?;
         let child = spawn(self, step)?;
         Ok((child, None, |_: &mut UnplacedChild<'_>| Ok(())))
-    }
-}
-
-fn env_key(key: &OsStr) -> EnvKey {
-    EnvKey {
-        folded: key.as_encoded_bytes().to_ascii_uppercase(),
-        original: key.to_os_string(),
     }
 }
 
@@ -683,13 +654,13 @@ fn wide_null(s: &OsStr) -> Result<Vec<u16>, PrepareInvalid> {
 /// directory of each drive, pass through, but no edit may name one.
 fn environment_block(
     host: impl IntoIterator<Item = (OsString, OsString)>,
-    edits: std::collections::BTreeMap<EnvKey, EnvEdit>,
+    edits: std::collections::BTreeMap<VarName<OsString>, EnvEdit>,
 ) -> Result<Vec<u16>, PrepareFailure> {
-    let host = host.into_iter().map(|(k, v)| (env_key(&k), v));
-    let mut env: std::collections::BTreeMap<EnvKey, OsString> = host.collect();
+    let host = host.into_iter().map(|(k, v)| (VarName(k), v));
+    let mut env: std::collections::BTreeMap<VarName<OsString>, OsString> = host.collect();
     for (k, edit) in edits {
-        let shown = || crate::text::quote_native(&k.original);
-        variable_name(&k.original).map_err(|cause| PrepareFailure {
+        let shown = || crate::text::quote_native(&k.0);
+        variable_name(&k.0).map_err(|cause| PrepareFailure {
             step: PrepareStep::EnvironmentKey(shown()),
             cause: PrepareCause::Invalid(cause),
         })?;
@@ -708,7 +679,7 @@ fn environment_block(
     }
     let mut block = Vec::new();
     for (k, v) in env {
-        block.extend(k.original.encode_wide());
+        block.extend(k.0.encode_wide());
         block.push(u16::from(b'='));
         block.extend(v.encode_wide());
         block.push(0);

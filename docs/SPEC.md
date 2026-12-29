@@ -1621,7 +1621,7 @@ Setting the directory on entry to `within` is not a `cd`. So a `shell` list with
 within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] { build }
 ```
 
-An inner overlay shadows the same key in an outer one; other keys are inherited. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
+What the overlay is laid over is the host environment as far as the active grants give it (§12.6a). An inner overlay shadows the same key in an outer one; other keys are inherited. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
 
 The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. A program is started only with variables that it can be given. A name that is empty or holds `=` fails the launch, and so does a name or value that holds NUL. `temp-file` and `temp-dir` also fail, before they make anything, since removing what they make is a launch.
 
@@ -2013,7 +2013,7 @@ grant [
 }
 ```
 
-**A grant is a pair**: what it allows and what it denies, two tables over the same keys. Its *subjects* are the files (`read` and `write` together), the programs (`run`), `net`, `gpu`, `editor` and `shell`.
+**A grant is a pair**: what it allows and what it denies, two tables over the same keys. Its *subjects* are the files (`read` and `write` together), the programs (`run`), `net`, `gpu`, `editor`, `shell` and `env`, the variables that ral was started with.
 
 - `allow` is complete about each subject that it names and silent about the others. A grant leaves a subject that its `allow` does not name as it was, as if it had written `` `any `` there.
 - `deny` only takes away, and what it takes away no allowance gives back, however specific and in whichever layer.
@@ -2031,7 +2031,7 @@ The table gives the effect of some grants, each under no other grant. Under each
 
 A side left out says nothing, and `grant []` changes nothing.
 
-`` `any `` stands for every subject that its list can name: every file, program or verb, or the network or the GPU. It names no place.
+`` `any `` stands for every subject that its list can name: every file, program or verb, or the network or the GPU. It names no place. `env` alone does not write it (§12.6a).
 
 - Under `read` or `write` it absorbs any places listed beside it. For files it allows what `` `absolute / `` does.
 - Under `run`, a program named beside it is still named, and so is read (§12.3).
@@ -2066,7 +2066,7 @@ Rules: §19.8, §20.7. How the grant is held, by ral and by each system, is §28
 
 ### 12.1 Fields
 
-A grant takes `allow` and `deny`, each optional, and each of these takes `read`, `write`, `run`, `net`, `gpu`, `editor` and `shell`, each optional, under the rule for written options (§10.1). `[]` is the empty grant.
+A grant takes `allow` and `deny`, each optional, and each of these takes `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell` and `env`, each optional, under the rule for written options (§10.1). `[]` is the empty grant.
 
 | Key | What its list holds |
 | --- | --- |
@@ -2075,10 +2075,11 @@ A grant takes `allow` and `deny`, each optional, and each of these takes `read`,
 | `net` | `` `any ``, and in `allow` MCP servers (§12.5) |
 | `gpu` | `` `any `` alone |
 | `editor`, `shell` | verbs (§12.6) |
+| `env` | names of variables, plain strings (§12.6a) |
 
-Every list in `allow` takes `` `any `` too.
+Every list in `allow` but `env` takes `` `any `` too.
 
-The tags are types, not strings. A bare string where a place or target belongs, a misspelled tag, a tag with the wrong payload and `net: true` are refused statically (T0010, T0020), with the tags on offer and the nearest one named if within two edits. A computed value whose shape the checker cannot see is checked when the grant runs, and so are the keys of a grant received as data.
+The tags are types, not strings; only `env` lists strings. A bare string where a place or target belongs, a misspelled tag, a tag with the wrong payload and `net: true` are refused statically (T0010, T0020), with the tags on offer and the nearest one named if within two edits. A computed value whose shape the checker cannot see is checked when the grant runs, and so are the keys of a grant received as data.
 
 ### 12.2 Places
 
@@ -2327,9 +2328,26 @@ So a layer whose `allow: [shell: …]` omits `` `detach `` denies the birth anyw
 
 An `_ed-*` builtin needs the verb of every operation it performs, checked before its first effect; `_ed-state` needs both `` `read `` and `` `write ``, and `_ed-parse` and `_ed-hyperlink` need none. A plugin hook that is given the line (on a key, `buffer-change` or `complete`) is installed only in a session with both (§25.3).
 
+### 12.6a `env`
+
+`env` lists variables by name, as in `allow: [env: [GITHUB_TOKEN]]`. It judges the variables that ral was started with: one that the grants do not give is absent from `env`, from a program's environment and from what a host may ask of the shell. A grant that leaves `env` out of `allow` gives what was given before it. What a script sets with `within [env: …]` is passed on, so a grant does not take back a value that the script already holds. On Windows a name is the same whatever its case. Reading `!{env}[NAME]`, the name written out, for a variable that is set outside and not given says so, never the value. Nothing is asked and refused, so nothing goes to the trail.
+
+Every grant gives the *common set*, whose variables say where something is, who works or how to show text. A `deny` of one is refused when the grant runs.
+
+- `HOME`, `USER`, `LOGNAME`, `USERNAME`, `SHELL`, `PATH`, `PWD`, `OLDPWD`, `_`, `TERM`, `TERMINFO`, `TERMINFO_DIRS`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `TMUX`, `TMUX_PANE`, `STY`, `NO_COLOR`, `LANG`, `LANGUAGE`, `LOCALE_ARCHIVE`, `TZ`, `TMPDIR`, `TMP`, `TEMP`;
+- `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`, `LC_PAPER`, `LC_NAME`, `LC_ADDRESS`, `LC_TELEPHONE`, `LC_MEASUREMENT`, `LC_IDENTIFICATION`;
+- `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_BIN_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`;
+- `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NIX_SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `NO_PROXY`, `no_proxy`;
+- `SSH_AUTH_SOCK`, `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, whose sockets are reached only as far as §12.4 says;
+- `VIRTUAL_ENV`, `CONDA_PREFIX`, `PKG_CONFIG_PATH`, `PYTHONPATH`, `NODE_PATH`, `CLASSPATH`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`, `DEVELOPER_DIR`, `SDKROOT`, `EDITOR`, `VISUAL`;
+- Windows' own: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`, `PATHEXT`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`, `ALLUSERSPROFILE`, `PUBLIC`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `CommonProgramFiles`, `CommonProgramFiles(x86)`, `CommonProgramW6432`, `COMPUTERNAME`, `USERDOMAIN`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `PROCESSOR_ARCHITEW6432`, `PROCESSOR_IDENTIFIER`, `PROCESSOR_LEVEL`, `PROCESSOR_REVISION`, `OS`, `PSModulePath`, and on Windows the names that begin with `=`;
+- every variable by which a selector finds a folder (§12.3), such as `CARGO_HOME` or `JAVA_HOME`.
+
+While a grant restricts, the loader variables are still removed (§28.1).
+
 ### 12.7 Inheritance
 
-A spawned worker receives a snapshot of the whole dynamic context, the active grant stack included, and never observes a later widening in its creator. It may narrow its own, without effect on its creator. A pipeline stage runs under the same context. A launched program receives the OS-sandbox projection of the effective files, `net`, `gpu` and, where supported, `run` at the moment of launch (§28.1).
+A spawned worker receives a snapshot of the whole dynamic context, the active grant stack included, and never observes a later widening in its creator. It may narrow its own, without effect on its creator. A pipeline stage runs under the same context. A launched program receives the OS-sandbox projection of the effective files, `net`, `gpu` and, where supported, `run` at the moment of launch (§28.1), and the variables that `env` gives (§12.6a).
 
 ## 13. The trail
 
@@ -2569,7 +2587,7 @@ Names beginning with `_` are interfaces for the prelude and plugins. `help` hide
 | `nproc` | `Returns Int` | available parallelism, at least 1 |
 | `args` | `Returns [String]` | the program's arguments (§14.1) |
 
-Each is a computation: a `let` binds what it returns and `!{…}` splices it. Each is an ordinary native: a binding of the same name shadows it and `^env` runs the program. `env` merges the host environment with active `within` overlays (the inner one wins), and has no `PWD` or `OLDPWD` (§10.2). There is no status register: `try` hands over a failure's record (§7.1), and a run that returns exits 0 (§21.7).
+Each is a computation: a `let` binds what it returns and `!{…}` splices it. Each is an ordinary native: a binding of the same name shadows it and `^env` runs the program. `env` merges the host environment with active `within` overlays (the inner one wins), as far as the grants give it (§12.6a), and has no `PWD` or `OLDPWD` (§10.2). There is no status register: `try` hands over a failure's record (§7.1), and a run that returns exits 0 (§21.7).
 
 ### 15.3 Values and collections
 
@@ -3568,7 +3586,7 @@ The handle of `spawn` keeps the body's grade, and `await` and `race` give it bac
 
 The prelude's `each` runs a body of either grade and drops its value; the callbacks of `map`, `fold`, `filter`, `sort-list-by`, `cross`, `par` and the step of `fold-lines` require `p`.
 
-`Γ ⊢o O : grant` holds if each option has its type. `allow` and `deny` are written tables, each field optional: `read` and `write` are lists of places (§12.2), `run` of targets (§12.3), and `net`, `gpu`, `editor` and `shell` of tags (§12.5, §12.6). The elements of these lists are values of closed variants, each with `` `any `` among its tags.
+`Γ ⊢o O : grant` holds if each option has its type. `allow` and `deny` are written tables, each field optional: `read` and `write` are lists of places (§12.2), `run` of targets (§12.3), and `net`, `gpu`, `editor` and `shell` of tags (§12.5, §12.6). The elements of these lists are values of closed variants, each with `` `any `` among its tags. `env` is a list of `String` (§12.6a).
 
 ### 19.9 Calls
 
@@ -4656,8 +4674,11 @@ There are two enforcers. ral's own check judges what ral does itself, redirects,
 | `gpu` | nothing to withhold | device nodes hidden | **nobody** | Seatbelt | **nobody** |
 | `editor` | yes | | | | |
 | `shell`: `chdir`, `detach` | yes | | | | |
+| `env`: what ral hands on | yes | no sandbox needed | no sandbox needed | no sandbox needed | no sandbox needed |
 
 `editor` and `shell` govern ral's own verbs; a program's own `chdir` and its own forks are not theirs. ral builds for Linux, macOS and Windows only.
+
+`env` holds because ral builds the environment that it hands to a program. It does not hide a variable from a program that reads another process: on macOS any program of the same user can read the variables that any process was started with; on Linux a confined command sees no other process only where it has a pid namespace (§29.2), and ral opens nothing in `/proc` that no grant lists; on Windows what `setx` saved is open to all (§32.2).
 
 In a guest, a grant's files hold against a program in two ways only. A projected command and its descendants may *execute* only what both `run` and the read region admit. From Landlock ABI 9 they reach a pathname Unix socket bound outside the command only by the rule of §12.4 (§30.1). Nothing else holds what a grant says of files against a program. The guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
 
@@ -4667,9 +4688,9 @@ A withheld GPU in a guest is enforced by nobody: the jail adds nothing for it, a
 
 At each launch ral folds the grant stack into what the operating system is asked to hold: its files, `net`, `gpu` and, where the backend can, `run`. A grant that restricts only `run` is enough to build the sandbox where the backend can hold `run`, so on Linux and macOS a grant that narrows only which programs run is still held by the kernel. A guest jails every command, restricted or not.
 
-A stack *restricts* when some layer denotes less than everything: programs other than every program less nothing, files other than all written with no denial, a withheld network or GPU, or a verb withheld. A layer that restricts nothing (`[]`, a policy that denotes everything, or full `editor` and `shell` lists) changes no protection, and no judgment but what a nested grant reads by the programs it names (§12.3).
+A stack *restricts* when some layer denotes less than everything: programs other than every program less nothing, files other than all written with no denial, a withheld network or GPU, a verb withheld, or a variable withheld. A layer that restricts nothing (`[]`, a policy that denotes everything, or full `editor` and `shell` lists) changes no protection, and no judgment but what a nested grant reads by the programs it names (§12.3).
 
-While a restriction is active, the loader variables `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` and `DYLD_*` are removed from child environments. A grant filters nothing else. Confined Unix children also get resource limits; Windows confines a process tree with a Job Object.
+While a restriction is active, the loader variables `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` and `DYLD_*` are removed from child environments. Beyond these, a grant filters only what `env` withholds (§12.6a). Confined Unix children also get resource limits; Windows confines a process tree with a Job Object.
 
 ### 28.2 What both enforcers hold
 

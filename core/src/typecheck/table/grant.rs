@@ -36,11 +36,12 @@ const fn side(form: &'static str) -> Table {
     }
 }
 
-static SUBJECTS: [Key; 7] = [
+static SUBJECTS: [Key; 8] = [
     key("read", KeyRule::Tags(&PLACE)),
     key("write", KeyRule::Tags(&PLACE)),
     key("run", KeyRule::Tags(&PROGRAM)),
     key("net", KeyRule::Tags(&NET)),
+    key("env", KeyRule::At(|_| Ty::list(Ty::string()))),
     key("gpu", KeyRule::Tags(&GPU)),
     key("editor", KeyRule::Tags(&EDITOR)),
     key("shell", KeyRule::Tags(&SHELL)),

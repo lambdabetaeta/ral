@@ -72,7 +72,7 @@ impl Rejection {
     }
 }
 
-pub(crate) fn unquoted_line((line, col): (u32, u32), code: &str, what: &'static str) -> String {
+pub(crate) fn unquoted_line((line, col): (u32, u32), code: &str, what: &str) -> String {
     format!("line {line}, column {col}: [{code}] {what}")
 }
 

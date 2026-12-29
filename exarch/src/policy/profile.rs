@@ -12,7 +12,7 @@
 
 use crate::failure::{ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::GrantResolver;
-use ral_core::authority::grant::value::Grant;
+use ral_core::authority::grant::value::{Grant, listed};
 use ral_core::authority::policy::Layer;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -128,7 +128,8 @@ pub fn parse_profile(name: &str) -> Result<Profile, Error> {
     })
 }
 
-/// Evaluate `profile.source()` to its unresolved ceiling.
+/// The grant that an exarchate starts from: `profile.source()` evaluated, giving no
+/// variable but under `dangerous`, the lattice's top.
 ///
 /// A profile is closed: it names `cwd` only as a place the resolve resolves, so
 /// it evaluates in a shell standing at the filesystem root, whatever the
@@ -155,13 +156,17 @@ pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
             &origin,
         )
     });
-    loaded.map_err(|e| match e {
+    let mut grant = loaded.map_err(|e| match e {
         ral_core::shell::load::LoadError::Run(ral_core::shell::runtime::Break::Error(err)) => err,
         other => unreachable!(
             "built-in profile '{profile}' must compile and settle:\n{}",
             other.plain()
         ),
-    })
+    })?;
+    if profile != Profile::Dangerous {
+        grant.allow.env = listed([]);
+    }
+    Ok(grant)
 }
 
 /// Resolve `profile` and what extends it, `named` in errors, as one, every spelling walked
@@ -402,7 +407,7 @@ mod tests {
                 ("/far", crate::app::Scratch::remote_env(&shared_scratch)),
             ] {
                 let unset = XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""));
-                let sent = sent.iter().map(|(name, value)| (&**name, &**value));
+                let sent = sent.iter().map(|(name, value)| (&*name.0, &**value));
                 let env = std::iter::once(("HOME", home)).chain(unset).chain(sent);
                 let env = EnvVars::from_pairs(env).unwrap();
                 let scratch = env.get(crate::app::SCRATCH_VAR).map(str::to_owned);

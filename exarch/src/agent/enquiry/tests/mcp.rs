@@ -164,6 +164,9 @@ fn the_token_is_in_no_line_value_or_failure() {
 
 const HAS_EVENTS: &str = r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}"#;
 
+const BOOKED: &str =
+    "`restrict [allow: [read: [], run: [], net: [], gpu: [], editor: [], shell: [], env: []]]";
+
 fn listen(address: &str, grant: &str) -> String {
     listen_as("watch", address, grant)
 }
@@ -184,7 +187,6 @@ fn listening_is_booked_with_a_cursor_and_a_grant_and_what_is_refused_books_nothi
     );
     assert!(run(&mut agent, &withheld, 60).contains("denied"));
     assert_eq!(peer.waiting(), 0);
-    let grant = "`restrict [allow: [read: [], write: [], run: [], net: []]]";
     for (offered, booked) in [("other", false), ("changed", true)] {
         reply(&peer, HAS_EVENTS);
         reply(
@@ -194,7 +196,7 @@ fn listening_is_booked_with_a_cursor_and_a_grant_and_what_is_refused_books_nothi
         if booked {
             reply(&peer, r#"{"events":[],"cursor":"c0"}"#);
         }
-        let told = run(&mut agent, &listen(&address, grant), 60);
+        let told = run(&mut agent, &listen(&address, BOOKED), 60);
         assert_eq!(told.contains("event 'changed' at "), booked, "{told}");
     }
     let event = agent.address().inspect(|view| {
@@ -211,7 +213,7 @@ fn listening_is_booked_with_a_cursor_and_a_grant_and_what_is_refused_books_nothi
 fn a_name_that_no_birth_could_take_is_refused_before_the_server_is_asked() {
     let (mut agent, peer, address) = standing();
     let own = agent.address().name().to_owned();
-    let told = run(&mut agent, &listen_as(&own, &address, "`inherit"), 5);
+    let told = run(&mut agent, &listen_as(&own, &address, BOOKED), 5);
     assert!(told.contains("already bears the name"), "{told}");
     assert_eq!(peer.waiting(), 0);
     assert!(

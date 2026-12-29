@@ -6,7 +6,7 @@ use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
 use crate::diagnostic::{Rejection, unquoted_line};
 use crate::elaborator::UsePath;
 use crate::error::under_context;
-use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason};
+use crate::fact::{Denial, InvalidCause, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Node, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
 use crate::process::Scope;
@@ -98,8 +98,14 @@ impl LoadError {
         match self {
             Self::Compile { rejection, .. } => rejection.unquoted(),
             Self::Run(Break::Error(error)) => {
-                let what = match error.reason {
-                    Reason::Denied(_) => "what this does is denied by active grant",
+                let what = match &error.reason {
+                    Reason::Denied(why) => match &**why {
+                        // A variable's name that is set is no secret.
+                        Denial::Env { name, .. } => &format!(
+                            "'{name}' is set outside, and this file sees only the variables that every grant gives"
+                        ),
+                        _ => "what this does is denied by active grant",
+                    },
                     Reason::Raised(_) => "the file raised this failure itself",
                     _ => "evaluating this failed",
                 };
