@@ -6,7 +6,7 @@ use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{AgentLog, FollowUp, OfferedItem, OfferedItems};
-use crate::failure::{ContextFailure, EngineStep};
+use crate::failure::{AgentFailure, ContextFailure, EngineStep};
 use crate::provider::Pick;
 use crate::provider::state::{self, State};
 use crate::record::{
@@ -37,7 +37,7 @@ pub(super) fn take_front(
         Some(OfferedItem::Command(post, command)) => (*post, command),
         Some(OfferedItem::Model(_, pick)) => {
             let pick = pick.clone();
-            switch_model(offered, body, fleet, pick)?;
+            switch_model(offered, body, fleet, pick, within)?;
             return Ok(None);
         }
         Some(OfferedItem::Join(_)) => {
@@ -147,22 +147,27 @@ pub(super) fn take_front(
     Ok(None)
 }
 
-/// Take the front `/model`, which a client that cannot be built refuses.
+/// Take the front `/model`, which a client that cannot be built refuses, or a stop meanwhile.
 fn switch_model(
     offered: &mut OfferedItems<'_>,
     body: &mut Body,
     fleet: &Arc<Fleet>,
     pick: Pick,
+    within: &Scope,
 ) -> Result<(), Unavailable> {
     let Pick { choice, tuning } = pick;
     let policy = &fleet.launch.policy;
     let writer = body.log.emitter().clone();
     let admit: crate::provider::Admission =
         Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
-    match policy
+    let built = policy
         .provider_source
         .build(&choice, &tuning, policy.max_tokens, &admit)
-    {
+        .and_then(|client| match within.cause() {
+            Some(why) => Err(AgentFailure::NotStarted(why).to_string()),
+            None => Ok(client),
+        });
+    match built {
         Ok(client) => {
             let follow_up = FollowUp::Model(client.selected().clone());
             if let Some(line) = take(offered, &mut body.log, follow_up, Vec::new())? {

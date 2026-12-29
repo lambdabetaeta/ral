@@ -51,6 +51,14 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
 }
 
 fn take(session: &mut Agent, action: UserAction) -> (PostId, u64, Vec<Commit>) {
+    take_within(session, action, &SessionScope::default())
+}
+
+fn take_within(
+    session: &mut Agent,
+    action: UserAction,
+    within: &SessionScope,
+) -> (PostId, u64, Vec<Commit>) {
     let post = session.address().act(action).unwrap();
     let recorder = session.emitter();
     let posted = recorder.run().written().unwrap();
@@ -65,7 +73,7 @@ fn take(session: &mut Agent, action: UserAction) -> (PostId, u64, Vec<Commit>) {
             &mut session.body,
             &session.state,
             &session.fleet,
-            &SessionScope::default()
+            within
         )
         .unwrap()
         .is_none()
@@ -254,11 +262,19 @@ fn is_pick(selected: &crate::provider::ModelSelection, pick: &Pick) -> bool {
 
 #[test]
 fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success() {
-    for mint in [false, true] {
-        let mut session = minting(mint.then(Script::new).into_iter().collect(), None);
+    let unscripted = "this scripted session has no script left to mint switched-model";
+    let stopped = "stopped before it had started (cancelled)";
+    for refused in [Some(unscripted), Some(stopped), None] {
+        let scripted = refused != Some(unscripted);
+        let mut session = minting(scripted.then(Script::new).into_iter().collect(), None);
+        let within = SessionScope::default();
+        if refused == Some(stopped) {
+            within.cancel(RootCause::Cancelled);
+        }
         let pick = routed_pick();
         let old = session.body.client.selected().clone();
-        let (post, syncs, commits) = take(&mut session, UserAction::Model(pick.clone()));
+        let action = UserAction::Model(pick.clone());
+        let (post, syncs, commits) = take_within(&mut session, action, &within);
         let [commit] = commits.as_slice() else {
             panic!("one take line: {commits:?}");
         };
@@ -270,16 +286,16 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
         let recorded = session.address().inspect(|view| view.selected().clone());
         let recorded = recorded.unwrap();
         assert_eq!(&recorded, session.body.client.selected());
-        assert_eq!(syncs, u64::from(mint));
-        if mint {
+        assert_eq!(syncs, u64::from(refused.is_none()));
+        if let Some(why) = refused {
+            assert!(matches!(outcome, Record::Forensic(Forensic::Error { text })
+                if *text == format!("could not switch to switched-model: {why}")));
+            assert_eq!(recorded, old);
+        } else {
             assert!(
                 matches!(outcome, Record::Control(Control::ModelChanged { selected }) if *selected == recorded)
             );
             assert!(is_pick(&recorded, &pick));
-        } else {
-            assert!(matches!(outcome, Record::Forensic(Forensic::Error { text })
-                if text == "could not switch to switched-model: this scripted session has no script left to mint switched-model"));
-            assert_eq!(recorded, old);
         }
     }
 }
