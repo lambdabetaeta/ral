@@ -2,8 +2,8 @@ use super::*;
 use crate::provider::credential::CredentialStore;
 use crate::provider::fixture::{self, Peer};
 use crate::provider::identity::Login;
+use crate::provider::oauth;
 use crate::provider::oauth::store::TOKEN_FILE;
-use crate::provider::oauth::{self, grok};
 use crate::provider::unrecorded;
 use ral_core::own::TestDir;
 use tokio::task::JoinHandle;
@@ -65,7 +65,7 @@ where
 }
 
 async fn refresh_from(handle: &CredentialHandle, url: String) -> Result<(), CredentialFailure> {
-    let exchange = async move |current| grok::refresh_at(&fixture::client(), &url, &current).await;
+    let exchange = async move |current| oauth::renew(&fixture::client(), &url, &current).await;
     prepare(handle, SOON, exchange).await
 }
 

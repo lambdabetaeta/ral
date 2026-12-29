@@ -1,74 +1,18 @@
 use super::*;
-use std::cell::Cell;
-use std::net::TcpStream;
-use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
+const HOUR: Duration = Duration::from_hours(1);
+/// Nothing ends by time but what a test cuts short.
 const TEST_POLICY: Policy = Policy {
-    flow: Duration::from_secs(5),
-    request: Duration::from_millis(30),
-    response: Duration::from_millis(30),
-    poll: Duration::from_millis(1),
+    flow: HOUR,
+    request: HOUR,
+    response: HOUR,
     connections: 2,
     line_bytes: 2048,
 };
 const GOOD: &[u8] = b"GET /auth/callback?state=expected&code=good HTTP/1.1\r\n";
-
-/// A peer that sends the bytes `script` yields, takes none, and counts itself
-/// while it is open.
-struct Scripted<F> {
-    script: F,
-    open: Rc<Cell<usize>>,
-}
-
-impl<F> Scripted<F> {
-    fn new(open: &Rc<Cell<usize>>, script: F) -> Self {
-        open.set(open.get() + 1);
-        Self {
-            script,
-            open: Rc::clone(open),
-        }
-    }
-}
-
-impl<F> Drop for Scripted<F> {
-    fn drop(&mut self) {
-        self.open.set(self.open.get() - 1);
-    }
-}
-
-type Sent = std::io::Result<&'static [u8]>;
-
-impl<F: FnMut() -> Sent> Read for Scripted<F> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let sent = (self.script)()?;
-        let n = sent.len().min(buf.len());
-        buf[..n].copy_from_slice(&sent[..n]);
-        Ok(n)
-    }
-}
-
-impl<F> Write for Scripted<F> {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(ErrorKind::WouldBlock.into())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Runs a flow over the peers `arrive` yields, each a script.
-fn flow<F: FnMut() -> Sent>(
-    policy: Policy,
-    open: &Rc<Cell<usize>>,
-    mut arrive: impl FnMut() -> Option<F>,
-) -> CallbackResult {
-    let accept = || match arrive() {
-        Some(script) => Ok(Some(Scripted::new(open, script))),
-        None => Err(ErrorKind::WouldBlock.into()),
-    };
-    receive_from(accept, "expected", &AtomicBool::new(false), policy)
-}
 
 #[test]
 fn a_matching_callback_settles_the_flow_and_nothing_else_does() {
@@ -153,124 +97,151 @@ fn a_matching_callback_settles_the_flow_and_nothing_else_does() {
     assert!(parse_request(b"\xff\r\n", "expected").1.is_none());
 }
 
-#[test]
-fn a_connection_closes_at_its_end_an_overlong_line_or_its_deadline() {
-    let deadline = Instant::now();
-    let earlier = deadline.checked_sub(Duration::from_secs(1)).unwrap();
-    let closes = |now, script: &dyn Fn() -> Sent| {
-        let mut connection = Connection {
-            stream: Scripted::new(&Rc::default(), script),
-            deadline,
-            phase: Phase::Reading(Vec::new()),
-        };
-        let mut advance = || connection.advance(now, 8);
-        [advance(), advance()].map(|progress| matches!(progress, Progress::Closed))
-    };
-    assert_eq!(closes(earlier, &|| Ok(b"")), [true, true]);
-    assert_eq!(closes(earlier, &|| Ok(b"xxxx")), [false, true]);
-    assert_eq!(
-        closes(earlier, &|| Err(ErrorKind::WouldBlock.into())),
-        [false, false]
-    );
-    assert_eq!(closes(deadline, &|| Ok(b"x")), [true, true]);
+/// A flow on a port of its own.
+fn flow(
+    policy: Policy,
+    cancel: &Arc<AtomicBool>,
+) -> (std::net::SocketAddr, JoinHandle<CallbackResult>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let cancel = Arc::clone(cancel);
+    let flow =
+        tokio::spawn(async move { receive(listener, "expected".into(), &cancel, policy).await });
+    (address, flow)
 }
 
-/// Silent and trickling peers fill the flow, which takes no more until they
-/// expire; the callback that follows comes in fragments.
-#[test]
-fn connections_are_capped_and_their_expiry_makes_room() {
-    let open = Rc::new(Cell::new(0));
-    let mut arrived = 0;
-    let callback = flow(TEST_POLICY, &open, || {
-        arrived += 1;
-        assert!(open.get() <= 2, "over the cap");
-        let mut parts = [Ok(&GOOD[..30]), Err(()), Ok(&GOOD[30..])].into_iter();
-        let mut next = move || parts.next().unwrap_or(Err(()));
-        let script: Box<dyn FnMut() -> Sent> = match arrived {
-            1 => Box::new(|| Err(ErrorKind::WouldBlock.into())),
-            2 | 3 => Box::new(|| Ok(b"G")),
-            _ if open.get() == 0 => {
-                Box::new(move || next().map_err(|()| ErrorKind::WouldBlock.into()))
-            }
-            _ => return None,
-        };
-        Some(script)
-    });
-    assert_eq!(callback.unwrap().code, "good");
+async fn send(address: std::net::SocketAddr, bytes: &[u8]) -> TcpStream {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(bytes).await.unwrap();
+    stream
 }
 
-#[test]
-fn stray_traffic_does_not_extend_the_flow() {
+/// `work`, or a failure where it hangs.
+async fn ended<T>(work: impl Future<Output = T>) -> T {
+    let ended = timeout(Duration::from_mins(1), work).await;
+    ended.expect("it never ended")
+}
+
+/// What comes back before the connection closes, or is reset.
+async fn page(mut stream: TcpStream) -> String {
+    let mut page = String::new();
+    let _ = ended(stream.read_to_string(&mut page)).await;
+    page
+}
+
+#[tokio::test]
+async fn a_listener_answers_strays_and_the_callback_over_real_sockets() {
+    let (address, flow) = flow(TEST_POLICY, &Arc::default());
+    let stray = send(address, b"GET /favicon.ico HTTP/1.1\r\n").await;
+    assert!(page(stray).await.starts_with("HTTP/1.1 404"));
+    let mut callback = send(address, &GOOD[..30]).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    callback.write_all(&GOOD[30..]).await.unwrap();
+    assert!(page(callback).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(flow.await.unwrap().unwrap().code, "good");
+}
+
+#[tokio::test]
+async fn a_connection_closes_at_its_end_an_overlong_line_or_its_deadline() {
     let policy = Policy {
-        flow: Duration::from_millis(50),
+        line_bytes: 8,
         ..TEST_POLICY
     };
-    let open = Rc::default();
-    let stray = || Some(|| Ok(b"GET /favicon.ico HTTP/1.1\r\n".as_slice()));
-    let start = Instant::now();
-    let error = flow(policy, &open, stray).err().unwrap();
-    assert!(error.contains("timed out"), "{error}");
-    assert!(start.elapsed() < Duration::from_secs(1));
-}
+    let (address, untimed) = flow(policy, &Arc::default());
+    let mut half = send(address, b"GET").await;
+    half.shutdown().await.unwrap();
+    assert_eq!(page(half).await, "");
+    assert_eq!(page(send(address, b"xxxxxxxx").await).await, "");
+    untimed.abort();
 
-#[test]
-fn a_peer_that_never_takes_its_acknowledgement_cannot_lose_the_callback() {
-    let start = Instant::now();
-    let callback = flow(TEST_POLICY, &Rc::default(), || Some(|| Ok(GOOD)));
-    assert_eq!(callback.unwrap().code, "good");
-    assert!(start.elapsed() < TEST_POLICY.flow);
-}
-
-#[test]
-fn a_listener_answers_strays_and_the_callback_over_real_sockets() {
-    let listener = &TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let request = |line: &[u8]| {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream.write_all(line).unwrap();
-        let mut page = String::new();
-        // Closing over unread bytes may reset the connection.
-        let _ = stream.read_to_string(&mut page);
-        page
+    let policy = Policy {
+        request: Duration::from_millis(50),
+        ..policy
     };
-    let callback = std::thread::scope(|scope| {
-        // It wakes too late to write before the response's deadline.
-        let policy = Policy {
-            flow: TEST_POLICY.flow,
-            poll: 2 * POLICY.response,
-            ..POLICY
-        };
-        let flow =
-            scope.spawn(move || receive(listener, "expected", &AtomicBool::new(false), policy));
-        assert!(request(b"GET /favicon.ico HTTP/1.1\r\n").starts_with("HTTP/1.1 404"));
-        assert!(request(GOOD).starts_with("HTTP/1.1 200"));
-        flow.join().unwrap()
+    let start = Instant::now();
+    let (address, timed) = flow(policy, &Arc::default());
+    assert_eq!(page(send(address, b"x").await).await, "");
+    assert!(start.elapsed() >= policy.request);
+    timed.abort();
+}
+
+#[tokio::test]
+async fn connections_are_capped_and_one_that_ends_makes_room() {
+    let (address, flow) = flow(TEST_POLICY, &Arc::default());
+    let _silent = send(address, b"").await;
+    let mut partial = send(address, b"G").await;
+    let callback = send(address, GOOD).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!flow.is_finished(), "over the cap");
+    partial.shutdown().await.unwrap();
+    assert!(page(callback).await.contains("200 OK"));
+    assert_eq!(flow.await.unwrap().unwrap().code, "good");
+}
+
+/// Each stray comes well within the flow: were it extended, it would not end.
+#[tokio::test]
+async fn stray_traffic_does_not_extend_the_flow() {
+    let policy = Policy {
+        flow: Duration::from_millis(200),
+        ..TEST_POLICY
+    };
+    let (address, flow) = flow(policy, &Arc::default());
+    let strays = async {
+        loop {
+            // Refused once the flow is over.
+            if let Ok(mut stray) = TcpStream::connect(address).await {
+                let _ = stray.write_all(b"GET /favicon.ico HTTP/1.1\r\n").await;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let flow = ended(async {
+        tokio::select! {
+            flow = flow => flow.unwrap(),
+            () = strays => unreachable!("strays keep coming"),
+        }
     });
-    assert_eq!(callback.unwrap().code, "good");
+    let error = flow.await.err().unwrap();
+    assert!(error.contains("timed out"), "{error}");
 }
 
-#[test]
-fn cancelling_closes_open_connections_and_precedes_any_accept() {
-    let cancel = AtomicBool::new(false);
-    let open = Rc::new(Cell::new(0));
-    let mut accepted = 0;
-    let accept = || {
-        accepted += 1;
-        cancel.store(accepted == 2, Ordering::Relaxed);
-        Ok(Some(Scripted::new(&open, || {
-            Err(ErrorKind::WouldBlock.into()) as Sent
-        })))
+#[tokio::test]
+async fn a_callback_counts_though_its_answer_is_never_taken_but_not_once_cancelled() {
+    // Room for one byte, which is never read.
+    let (stream, _peer) = tokio::io::duplex(1);
+    let good = || {
+        Ok(Callback {
+            code: "good".into(),
+            client_id: None,
+        })
     };
-    let error = receive_from(accept, "expected", &cancel, TEST_POLICY).err();
+    let budget = Duration::from_millis(20);
+    let cancel = Arc::default();
+    let callback = ended(acknowledged(stream, good(), budget, &cancel)).await;
+    assert_eq!(callback.unwrap().code, "good");
+
+    cancel.store(true, Ordering::Relaxed);
+    let (stream, _peer) = tokio::io::duplex(1024);
+    let callback = acknowledged(stream, good(), budget, &cancel).await;
+    assert_eq!(callback.err().unwrap(), "sign-in cancelled");
+}
+
+#[tokio::test]
+async fn cancelling_closes_open_connections_and_precedes_any_accept() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (address, waiting) = flow(TEST_POLICY, &cancel);
+    let open = send(address, b"G").await;
+    cancel.store(true, Ordering::Relaxed);
+    let error = ended(waiting).await.unwrap().err();
     assert_eq!(error.unwrap(), "sign-in cancelled");
-    assert_eq!((accepted, open.get()), (2, 0));
-    let error = receive_from(
-        || -> std::io::Result<Option<TcpStream>> { panic!("accepted after cancelling") },
-        "expected",
-        &AtomicBool::new(true),
-        TEST_POLICY,
-    );
-    assert!(error.is_err());
+    assert_eq!(page(open).await, "");
+
+    // A callback that already waits is never accepted.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let queued = send(listener.local_addr().unwrap(), GOOD).await;
+    let cancelled = receive(listener, "expected".into(), &cancel, TEST_POLICY).await;
+    assert_eq!(cancelled.err().unwrap(), "sign-in cancelled");
+    assert_eq!(page(queued).await, "");
 }
 
 #[cfg(target_os = "linux")]

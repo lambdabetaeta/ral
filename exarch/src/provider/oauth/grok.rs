@@ -29,8 +29,8 @@
 // SOFTWARE.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, cancelled,
-    json_or_error, jwt_payload, remaining, revoke_at, submit_refresh, wait,
+    Grant, LoginPhase, OAuthToken, RefreshResponse, Revocation, cancelled, json_or_error,
+    jwt_payload, remaining, revoke_at, wait,
 };
 use crate::failure::RefreshFailure;
 use crate::failure::response;
@@ -41,10 +41,10 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::time::Instant;
 
-const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+pub(super) const CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
 const DEVICE_CODE_URL: &str = "https://auth.x.ai/oauth2/device/code";
-const TOKEN_URL: &str = "https://auth.x.ai/oauth2/token";
+pub(super) const TOKEN_URL: &str = "https://auth.x.ai/oauth2/token";
 const DISCOVERY_URL: &str = "https://auth.x.ai/.well-known/openid-configuration";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const EXPIRED: &str = "the device code expired; start the sign-in again";
@@ -271,7 +271,7 @@ struct IdClaims {
     email: Option<String>,
 }
 
-fn expires_at(expires_in: Option<u64>, now: u64) -> Result<u64, RefreshFailure> {
+pub(super) fn expires_at(expires_in: Option<u64>, now: u64) -> Result<u64, RefreshFailure> {
     let seconds = expires_in.unwrap_or(3600);
     if seconds == 0 {
         return Err(RefreshFailure::InvalidExpiry(seconds));
@@ -308,48 +308,16 @@ fn finalize(raw: RefreshResponse) -> Result<OAuthToken, String> {
     })
 }
 
-pub(super) async fn refresh(
-    client: &Client,
-    previous: &OAuthToken,
-) -> Result<OAuthToken, RefreshError> {
-    refresh_at(client, TOKEN_URL, previous).await
-}
-
-pub(super) async fn refresh_at(
-    client: &Client,
-    url: &str,
-    previous: &OAuthToken,
-) -> Result<OAuthToken, RefreshError> {
-    let request = client
-        .post(url)
-        .header(reqwest::header::ACCEPT, "application/json")
+pub(super) fn refresh_request(
+    post: reqwest::RequestBuilder,
+    refresh_token: &str,
+) -> reqwest::RequestBuilder {
+    post.header(reqwest::header::ACCEPT, "application/json")
         .form(&[
             ("grant_type", "refresh_token"),
             ("client_id", CLIENT_ID),
-            ("refresh_token", previous.refresh_token.expose()),
-        ]);
-    renewed(previous, submit_refresh(request, previous).await?).map_err(RefreshError::Ambiguous)
-}
-
-fn renewed(previous: &OAuthToken, raw: RefreshResponse) -> Result<OAuthToken, RefreshFailure> {
-    let raw = raw.usable()?;
-    let refresh_token = raw
-        .refresh_token
-        .unwrap_or_else(|| previous.refresh_token.clone());
-    let email = raw
-        .id_token
-        .as_ref()
-        .and_then(|token| jwt_payload::<IdClaims>(token.expose()).ok())
-        .and_then(|claims| claims.email)
-        .or_else(|| previous.email.clone());
-    Ok(OAuthToken {
-        access_token: raw.access_token,
-        refresh_token,
-        email,
-        expires_at: expires_at(raw.expires_in, crate::app::now_secs())?,
-        issued: previous.issued.clone(),
-        grant: Grant::Grok,
-    })
+            ("refresh_token", refresh_token),
+        ])
 }
 
 pub(super) async fn revoke(token: &OAuthToken) -> Result<Revocation, String> {
@@ -361,6 +329,7 @@ mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, client, jwt, token};
     use crate::provider::identity::Login;
+    use crate::provider::oauth::{RefreshError, renew, renewed};
     use serde_json::{Value, json};
     use std::sync::atomic::Ordering;
 
@@ -548,7 +517,7 @@ mod tests {
         let peer = Peer::replying([(200, json!({"access_token": ""}))]).await;
         let previous = token(Login::Grok, "subject", None);
         assert!(matches!(
-            refresh_at(&client(), &peer.url, &previous).await,
+            renew(&client(), &peer.url, &previous).await,
             Err(RefreshError::Ambiguous(RefreshFailure::EmptyToken(_)))
         ));
     }

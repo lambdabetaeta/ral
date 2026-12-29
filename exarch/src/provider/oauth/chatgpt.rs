@@ -1,17 +1,16 @@
 //! `OpenAI`'s devday token-sharing protocol, retaining its issued-client flow.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
-    json_or_error, jwt_payload, loopback::BrowserSignIn, revoke_at, submit_refresh,
+    Grant, LoginPhase, OAuthToken, Revocation, SignIn, json_or_error, jwt_payload,
+    loopback::BrowserSignIn, revoke_at,
 };
-use crate::failure::RefreshFailure;
 use crate::provider::credential::Secret;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 const AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/authorize";
-const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
+pub(super) const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const DISCOVERY_URL: &str = "https://auth.openai.com/.well-known/openid-configuration";
 /// The first-registration client; the callback answers with the issued one.
 const DYNAMIC_CLIENT: &str = "dynamic_agent_client";
@@ -207,48 +206,17 @@ fn finalize(granted: Granted) -> Result<OAuthToken, String> {
     })
 }
 
-pub(super) async fn refresh(
-    client: &reqwest::Client,
-    current: &OAuthToken,
+pub(super) fn refresh_request(
+    post: reqwest::RequestBuilder,
     client_id: &str,
-    id_token: &Secret,
-) -> Result<OAuthToken, RefreshError> {
-    let request = client.post(TOKEN_URL).form(&[
+    refresh_token: &str,
+) -> reqwest::RequestBuilder {
+    post.form(&[
         ("grant_type", "refresh_token"),
         ("client_id", client_id),
-        ("refresh_token", current.refresh_token.expose()),
+        ("refresh_token", refresh_token),
         ("resource", RESOURCE),
-    ]);
-    let resp = submit_refresh(request, current).await?;
-    renewed(current, client_id, id_token, resp).map_err(RefreshError::Ambiguous)
-}
-
-fn renewed(
-    current: &OAuthToken,
-    client_id: &str,
-    id_token: &Secret,
-    resp: RefreshResponse,
-) -> Result<OAuthToken, RefreshFailure> {
-    let resp = resp.usable()?;
-    let email = resp
-        .id_token
-        .as_ref()
-        .and_then(|jwt| jwt_payload::<IdClaims>(jwt.expose()).ok())
-        .and_then(|claims| claims.email)
-        .or_else(|| current.email.clone());
-    Ok(OAuthToken {
-        access_token: resp.access_token,
-        refresh_token: resp
-            .refresh_token
-            .unwrap_or_else(|| current.refresh_token.clone()),
-        email,
-        expires_at: crate::app::now_secs() + resp.expires_in.unwrap_or(3600),
-        issued: current.issued.clone(),
-        grant: Grant::Chatgpt {
-            id_token: resp.id_token.unwrap_or_else(|| id_token.clone()),
-            client_id: client_id.to_string(),
-        },
-    })
+    ])
 }
 
 pub(super) async fn revoke(token: &OAuthToken, client_id: &str) -> Result<Revocation, String> {
@@ -258,9 +226,10 @@ pub(super) async fn revoke(token: &OAuthToken, client_id: &str) -> Result<Revoca
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::RefreshFailure;
     use crate::provider::fixture::{jwt, token};
     use crate::provider::identity::Login;
-    use crate::provider::oauth::Method;
+    use crate::provider::oauth::{Method, renewed};
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -270,7 +239,7 @@ mod tests {
 
     fn renew(reply: serde_json::Value) -> Result<OAuthToken, RefreshFailure> {
         let response = serde_json::from_value(reply).unwrap();
-        renewed(&current(), "client", &"id".into(), response)
+        renewed(&current(), response)
     }
 
     #[test]

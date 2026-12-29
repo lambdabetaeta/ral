@@ -1,8 +1,5 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
-use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, loopback::BrowserSignIn, nonempty_token,
-    remaining, submit_refresh,
-};
+use super::{Grant, LoginPhase, OAuthToken, RefreshResponse, loopback::BrowserSignIn, remaining};
 use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::credential::Secret;
 use base64::Engine;
@@ -16,6 +13,7 @@ use tokio::time::Instant;
 pub(crate) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(crate) const ORIGINATOR: &str = "codex_cli_rs";
 const ISSUER: &str = "https://auth.openai.com";
+pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const SCOPE: &str = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 // Model visibility depends on minimal_client_version: never use exarch's version here.
 const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.180.0";
@@ -304,76 +302,57 @@ fn finalize(raw: RawTokens) -> Result<OAuthToken, String> {
 
 #[derive(Deserialize)]
 #[allow(clippy::struct_field_names)]
-struct RefreshResponse {
+pub(super) struct RefreshReply {
     access_token: Option<Secret>,
     refresh_token: Option<Secret>,
     id_token: Option<Secret>,
 }
 
-fn refresh_request(
-    client: &reqwest::Client,
-    issuer: &str,
-    current: &OAuthToken,
-) -> reqwest::RequestBuilder {
-    client.post(format!("{issuer}/oauth/token")).json(&serde_json::json!({
-        "client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": current.refresh_token.expose(),
-    }))
-}
-pub(super) async fn refresh(
-    client: &reqwest::Client,
-    current: &OAuthToken,
-    account_id: &str,
-    workspace: Option<&str>,
-    plan: Option<&str>,
-) -> Result<OAuthToken, RefreshError> {
-    let response = submit_refresh(refresh_request(client, ISSUER, current), current).await?;
-    renewed(current, account_id, workspace, plan, response).map_err(RefreshError::Ambiguous)
+impl TryFrom<RefreshReply> for RefreshResponse {
+    type Error = RefreshFailure;
+
+    /// Codex may omit any token, has a sentence for a missing access token, and
+    /// may send an empty ID token.
+    fn try_from(reply: RefreshReply) -> Result<Self, Self::Error> {
+        Ok(Self {
+            access_token: reply
+                .access_token
+                .ok_or(RefreshFailure::MissingToken(RefreshTokenField::Access))?,
+            refresh_token: reply.refresh_token,
+            id_token: reply.id_token.filter(|id| !id.expose().trim().is_empty()),
+            expires_in: None,
+        })
+    }
 }
 
-/// A claim the reply omits stays as it was.
-fn renewed(
-    current: &OAuthToken,
-    account_id: &str,
-    workspace: Option<&str>,
-    plan: Option<&str>,
-    response: RefreshResponse,
-) -> Result<OAuthToken, RefreshFailure> {
-    let access_token = response
-        .access_token
-        .ok_or(RefreshFailure::MissingToken(RefreshTokenField::Access))?;
-    nonempty_token(Some(&access_token), RefreshTokenField::Access)?;
-    nonempty_token(response.refresh_token.as_ref(), RefreshTokenField::Refresh)?;
-    let id_token = response.id_token.as_ref().map(Secret::expose);
+pub(super) fn refresh_request(
+    post: reqwest::RequestBuilder,
+    refresh_token: &str,
+) -> reqwest::RequestBuilder {
+    post.json(&serde_json::json!({
+        "client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": refresh_token,
+    }))
+}
+
+/// The expiry that a refresh reply brings; its ID token patches the workspace and plan.
+pub(super) fn patch(
+    reply: &RefreshResponse,
+    workspace: &mut Option<String>,
+    plan: &mut Option<String>,
+) -> u64 {
+    let id_token = reply.id_token.as_ref().map(Secret::expose);
     let claims = id_token.and_then(decode_claims);
     let auth = claims.as_ref().and_then(|c| c.auth.as_ref());
-    Ok(OAuthToken {
-        expires_at: expiry_secs(access_token.expose(), id_token),
-        access_token,
-        refresh_token: response
-            .refresh_token
-            .unwrap_or_else(|| current.refresh_token.clone()),
-        email: claims
-            .as_ref()
-            .and_then(|c| c.email.clone())
-            .or_else(|| current.email.clone()),
-        issued: current.issued.clone(),
-        grant: Grant::Codex {
-            account_id: account_id.to_string(),
-            workspace: claims
-                .as_ref()
-                .and_then(workspace_title)
-                .or_else(|| workspace.map(str::to_owned)),
-            plan: auth
-                .and_then(|a| a.chatgpt_plan_type.clone())
-                .or_else(|| plan.map(str::to_owned)),
-        },
-    })
+    *workspace = (claims.as_ref().and_then(workspace_title)).or_else(|| workspace.take());
+    *plan = (auth.and_then(|a| a.chatgpt_plan_type.clone())).or_else(|| plan.take());
+    expiry_secs(reply.access_token.expose(), id_token)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, client, jwt};
+    use crate::provider::oauth::renewed;
     use serde_json::{Value, json};
     use std::sync::atomic::Ordering;
 
@@ -437,8 +416,8 @@ mod tests {
     }
 
     fn renew(current: &OAuthToken, reply: Value) -> Result<OAuthToken, RefreshFailure> {
-        let response = serde_json::from_value(reply).unwrap();
-        renewed(current, "backend", Some("Acme"), Some("pro"), response)
+        let reply: RefreshReply = serde_json::from_value(reply).unwrap();
+        renewed(current, reply.try_into()?)
     }
 
     fn grant(workspace: &str, plan: &str) -> Grant {
@@ -496,6 +475,7 @@ mod tests {
         ] {
             assert_eq!(renew(&current, reply).unwrap_err(), failure);
         }
+        renew(&current, json!({"access_token": "new", "id_token": " "})).unwrap();
     }
 
     #[test]

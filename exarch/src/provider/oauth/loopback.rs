@@ -1,11 +1,15 @@
 //! Shared loopback callback listener and platform browser launchers.
 
 use crate::site::{Silent, site};
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 const CALLBACK_PATH: &str = "/auth/callback";
 
@@ -14,7 +18,6 @@ struct Policy {
     flow: Duration,
     request: Duration,
     response: Duration,
-    poll: Duration,
     connections: usize,
     line_bytes: usize,
 }
@@ -23,7 +26,6 @@ const POLICY: Policy = Policy {
     flow: Duration::from_mins(15),
     request: Duration::from_secs(2),
     response: Duration::from_millis(100),
-    poll: Duration::from_millis(50),
     connections: 8,
     line_bytes: 16 * 1024,
 };
@@ -82,11 +84,7 @@ impl BrowserSignIn {
             redirect,
             verifier,
         } = self;
-        let cancel = Arc::clone(cancel);
-        let callback =
-            tokio::task::spawn_blocking(move || receive(&listener, &state, &cancel, POLICY))
-                .await
-                .map_err(|e| format!("callback listener panicked: {e}"))??;
+        let callback = receive(listener, state.into(), cancel, POLICY).await?;
         Ok(Authorization {
             code: callback.code,
             client_id: callback.client_id,
@@ -162,178 +160,113 @@ struct Callback {
     client_id: Option<String>,
 }
 
-fn receive(
-    listener: &TcpListener,
-    expected_state: &str,
-    cancel: &AtomicBool,
+/// Serve connections until one brings the callback, or the flow ends.
+async fn receive(
+    listener: TcpListener,
+    state: Arc<str>,
+    cancel: &Arc<AtomicBool>,
     policy: Policy,
-) -> Result<Callback, String> {
-    listener
+) -> CallbackResult {
+    let listener = listener
         .set_nonblocking(true)
+        .and_then(|()| tokio::net::TcpListener::from_std(listener))
         .map_err(|e| format!("could not configure callback listener: {e}"))?;
-    receive_from(
-        || {
-            let (stream, _) = listener.accept()?;
-            Ok(stream.set_nonblocking(true).is_ok().then_some(stream))
-        },
-        expected_state,
-        cancel,
-        policy,
-    )
+    let (stream, result) = tokio::select! {
+        biased;
+        waited = super::wait(policy.flow, cancel) => {
+            waited?;
+            return Err("browser sign-in timed out; please try again".into());
+        }
+        settled = settle(&listener, &state, policy) => settled?,
+    };
+    acknowledged(stream, result, policy.response, cancel).await
 }
 
-/// [`receive`] over any source of connections: `accept` yields a waiting
-/// connection, `None` for one unfit to serve, or `WouldBlock` when none waits.
-fn receive_from<S: Read + Write>(
-    mut accept: impl FnMut() -> std::io::Result<Option<S>>,
-    expected_state: &str,
-    cancel: &AtomicBool,
+/// The first callback, with the connection that awaits its answer.
+async fn settle(
+    listener: &tokio::net::TcpListener,
+    state: &Arc<str>,
     policy: Policy,
-) -> Result<Callback, String> {
-    let deadline = Instant::now() + policy.flow;
-    let mut pending = Vec::new();
-    let mut settled = None;
+) -> Result<(TcpStream, CallbackResult), String> {
+    let mut connections = JoinSet::new();
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("sign-in cancelled".into());
-        }
-        if Instant::now() >= deadline {
-            return settled
-                .unwrap_or_else(|| Err("browser sign-in timed out; please try again".into()));
-        }
-        if settled.is_none() {
-            for _ in 0..policy.connections {
-                match accept() {
-                    Ok(Some(stream)) => {
-                        if pending.len() < policy.connections {
-                            pending.push(Connection {
-                                stream,
-                                deadline: (Instant::now() + policy.request).min(deadline),
-                                phase: Phase::Reading(Vec::new()),
-                            });
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+        tokio::select! {
+            biased;
+            Some(served) = connections.join_next() => {
+                if let Some(settled) =
+                    served.map_err(|e| format!("callback listener panicked: {e}"))?
+                {
+                    return Ok(settled);
+                }
+            }
+            // At the cap the next one waits in the backlog.
+            accepted = listener.accept(), if connections.len() < policy.connections => {
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    // Its peer left before it was taken.
+                    Err(e) if matches!(
+                        e.kind(),
+                        ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::Interrupted
+                    ) => continue,
                     Err(e) => return Err(format!("could not accept callback connection: {e}")),
-                }
+                };
+                connections.spawn(serve(stream, Arc::clone(state), policy));
             }
         }
-        for mut connection in std::mem::take(&mut pending) {
-            let now = Instant::now();
-            match connection.advance(now, policy.line_bytes) {
-                Progress::Closed => continue,
-                Progress::Pending => {}
-                Progress::Line(line) => {
-                    let (status, result) = parse_request(&line, expected_state);
-                    connection.respond(status, (now + policy.response).min(deadline));
-                    // Written now: after a late wake its deadline would have passed.
-                    let written = connection.advance(now, policy.line_bytes);
-                    let unsent = matches!(written, Progress::Pending).then_some(connection);
-                    if result.is_some() {
-                        // Once settled, only the acknowledgement may delay returning.
-                        settled = result;
-                        pending = Vec::from_iter(unsent);
-                        break;
-                    }
-                    pending.extend(unsent);
-                    continue;
-                }
-            }
-            pending.push(connection);
-        }
-        if pending.is_empty()
-            && let Some(result) = settled.take()
-        {
-            return result;
-        }
-        let next = pending.iter().map(|c| c.deadline).min().unwrap_or(deadline);
-        std::thread::sleep(
-            policy
-                .poll
-                .min(next.min(deadline).saturating_duration_since(Instant::now())),
-        );
     }
 }
 
-struct Connection<S> {
-    stream: S,
-    deadline: Instant,
-    phase: Phase,
-}
-
-enum Phase {
-    Reading(Vec<u8>),
-    Writing { response: Vec<u8>, sent: usize },
-}
-
-enum Progress {
-    Pending,
-    Closed,
-    Line(Vec<u8>),
-}
-
-impl<S: Read + Write> Connection<S> {
-    fn advance(&mut self, now: Instant, limit: usize) -> Progress {
-        if now >= self.deadline {
-            return Progress::Closed;
-        }
-        let error = match &mut self.phase {
-            Phase::Reading(line) => {
-                let mut bytes = [0; 1024];
-                let available = bytes.len().min(limit - line.len());
-                match self.stream.read(&mut bytes[..available]) {
-                    Ok(0) => return Progress::Closed,
-                    Ok(n) => {
-                        line.extend_from_slice(&bytes[..n]);
-                        if let Some(end) = line.iter().position(|&b| b == b'\n') {
-                            line.truncate(end + 1);
-                            return Progress::Line(std::mem::take(line));
-                        }
-                        if line.len() == limit {
-                            return Progress::Closed;
-                        }
-                        return Progress::Pending;
-                    }
-                    Err(e) => e,
-                }
-            }
-            Phase::Writing { response, sent } => match self.stream.write(&response[*sent..]) {
-                Ok(0) => return Progress::Closed,
-                Ok(n) => {
-                    *sent += n;
-                    return if *sent == response.len() {
-                        Progress::Closed
-                    } else {
-                        Progress::Pending
-                    };
-                }
-                Err(e) => e,
-            },
-        };
-        if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) {
-            Progress::Pending
-        } else {
-            Progress::Closed
-        }
+/// Answer a stray; hand a callback back unanswered.
+async fn serve(
+    mut stream: TcpStream,
+    state: Arc<str>,
+    policy: Policy,
+) -> Option<(TcpStream, CallbackResult)> {
+    let line = timeout(policy.request, request_line(&mut stream, policy.line_bytes))
+        .await
+        .ok()??;
+    let (status, settled) = parse_request(&line, &state);
+    if let Some(result) = settled {
+        return Some((stream, result));
     }
+    let _ = timeout(policy.response, answer(&mut stream, status)).await;
+    None
+}
 
-    fn respond(&mut self, status: &'static str, deadline: Instant) {
-        let body = if status == "200 OK" {
-            "Callback received. You can close this tab."
-        } else {
-            "This request was not accepted."
-        };
-        self.phase = Phase::Writing {
-            response: format!(
-                "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ).into_bytes(),
-            sent: 0,
-        };
-        self.deadline = deadline;
+/// The first line, if it ends within `limit` bytes.
+async fn request_line(stream: &mut TcpStream, limit: usize) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    let mut reader = tokio::io::BufReader::new(stream.take(limit as u64));
+    reader.read_until(b'\n', &mut line).await.ok()?;
+    line.ends_with(b"\n").then_some(line)
+}
+
+/// A callback counts before its answer is written, unless it came after a cancellation.
+async fn acknowledged(
+    mut stream: impl AsyncWrite + Unpin,
+    result: CallbackResult,
+    budget: Duration,
+    cancel: &Arc<AtomicBool>,
+) -> CallbackResult {
+    tokio::select! {
+        biased;
+        waited = super::wait(budget, cancel) => waited?,
+        _ = answer(&mut stream, "200 OK") => {}
     }
+    result
+}
+
+async fn answer(stream: &mut (impl AsyncWrite + Unpin), status: &str) -> std::io::Result<()> {
+    let body = if status == "200 OK" {
+        "Callback received. You can close this tab."
+    } else {
+        "This request was not accepted."
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).await
 }
 
 type CallbackResult = Result<Callback, String>;

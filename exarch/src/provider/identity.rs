@@ -486,6 +486,19 @@ pub fn label_in_service(account: &Account, among: &[Account]) -> String {
     tail(account, among).unwrap_or_else(|| account.service.name.as_str().to_string())
 }
 
+/// The accounts that a typed `name` answers to: the one whose id it is, else all
+/// whose label, as `exarch accounts` prints it, or service or handle it is.
+pub(crate) fn matching<'a>(name: &str, among: &'a [Account]) -> Vec<&'a Account> {
+    if let Some(exact) = among.iter().find(|account| account.id.as_str() == name) {
+        return vec![exact];
+    }
+    let answers = |account: &&Account| {
+        let names = [account.service.name.as_str(), &account.handle];
+        names.contains(&name) || label(account, among) == name
+    };
+    among.iter().filter(answers).collect()
+}
+
 /// Every account's label, comma-joined — the roster an error that must name
 /// the choices prints.
 pub fn roster(among: &[Account]) -> String {

@@ -30,7 +30,7 @@ genai      = "0.7.7"
 reqwest    = { version = "0.13", features = ["json", "form"] }
 rustls     = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 webpki-roots = "1"
-tokio      = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+tokio      = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 futures-util = { version = "0.3", default-features = false }
 clipboard  = { workspace = true }
 libc       = { workspace = true }
@@ -112,7 +112,7 @@ ral-core = { path = "../core" }
 
 [dev-dependencies]
 ral-core = { path = "../core", features = ["test-util"] }
-tokio = { version = "1", features = ["test-util", "net", "io-util", "sync"] }
+tokio = { version = "1", features = ["test-util"] }
 ctor = "1"
 fastrand = { workspace = true }
 tempfile = "3.27"

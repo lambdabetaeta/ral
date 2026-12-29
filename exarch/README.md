@@ -195,7 +195,10 @@ exarch accounts
 ```
 
 `exarch login openai-chatgpt <account>` renews an existing Chatgpt account;
-Codex/Grok use the same service-first grammar.
+Codex/Grok use the same service-first grammar. An account is named as
+`exarch accounts` lists it, with or without its service, by its account ID, or
+by its service where that has one account; `exarch logout <account>` reads it
+the same way.
 
 Chatgpt uses OpenAI's dynamic-client token-sharing browser route; Codex reuses
 the Codex CLI public client; Grok reuses pi's xAI public client. Public-client

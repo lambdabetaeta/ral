@@ -321,8 +321,8 @@ pub fn login(service: Login, account: Option<String>, device: bool) -> Result<()
     Ok(())
 }
 
-/// The `login` account among `tokens` whose id is exactly `id`; unlike a typed name, an
-/// id never falls back to another account's issue or handle.
+/// The `login` account among `tokens` whose id is exactly `id`: unlike a typed name, it
+/// never falls to an account by its label, service or handle.
 ///
 /// # Errors
 /// No such account remains, as when it was signed out elsewhere.
@@ -340,26 +340,19 @@ pub fn renewal_by_id(tokens: &[OAuthToken], login: Login, id: &str) -> Result<OA
 }
 
 fn renewal_target(tokens: &[OAuthToken], login: Login, name: &str) -> Result<OAuthToken, String> {
-    let matched = matching_indices(tokens, name, Some(login));
-    match matched.as_slice() {
-        [pos] => Ok(tokens[*pos].clone()),
-        [] => {
-            let available: Vec<_> = tokens
-                .iter()
-                .filter(|token| token.login() == login)
-                .map(to_account)
-                .collect();
-            Err(format!(
-                "no {} account matches '{name}' (signed in: {})",
-                login.service().name,
-                identity::roster(&available)
-            ))
-        }
-        many => Err(ambiguous(
-            name,
-            "sign in",
-            &many.iter().map(|&i| &tokens[i]).collect::<Vec<_>>(),
+    let of_service: Vec<_> = tokens
+        .iter()
+        .filter(|token| token.login() == login)
+        .map(to_account)
+        .collect();
+    match identity::matching(name, &of_service).as_slice() {
+        [one] => renewal_by_id(tokens, login, one.id.as_str()),
+        [] => Err(format!(
+            "no {} account matches '{name}' (signed in: {})",
+            login.service().name,
+            identity::roster(&of_service)
         )),
+        many => Err(ambiguous(name, "sign in", many)),
     }
 }
 
@@ -525,28 +518,6 @@ pub fn host_id() -> Result<String, String> {
     host_id_at(&state().map_err(|error| error.to_string())?)
 }
 
-/// Exact full ids win even when another account's handle spells that id.
-/// Renewal filters by service before performing either matching pass.
-fn matching_indices(tokens: &[OAuthToken], account: &str, login: Option<Login>) -> Vec<usize> {
-    let candidates = || {
-        tokens
-            .iter()
-            .enumerate()
-            .filter(move |(_, token)| login.is_none_or(|login| token.login() == login))
-    };
-    let exact: Vec<_> = candidates()
-        .filter(|(_, token)| account_id(token).as_str() == account)
-        .map(|(i, _)| i)
-        .collect();
-    if !exact.is_empty() {
-        return exact;
-    }
-    candidates()
-        .filter(|(_, token)| token.issued == account || token.handle() == account)
-        .map(|(i, _)| i)
-        .collect()
-}
-
 pub(in crate::provider) fn remove_at(
     state: &OwnDir,
     account: &str,
@@ -555,13 +526,13 @@ pub(in crate::provider) fn remove_at(
     session::transaction(state, move |lease| lease.remove(&account))
 }
 
-fn ambiguous(account: &str, action: &str, among: &[&OAuthToken]) -> String {
+fn ambiguous(account: &str, action: &str, among: &[&Account]) -> String {
     format!(
         "'{account}' is ambiguous: it names {} signed-in accounts; {action} by account id instead ({})",
         among.len(),
         among
             .iter()
-            .map(|token| account_id(token).to_string())
+            .map(|account| account.id.to_string())
             .collect::<Vec<_>>()
             .join(", ")
     )
@@ -684,21 +655,65 @@ async fn refresh(current: &OAuthToken) -> Result<OAuthToken, RefreshError> {
             &worded(&error).message,
         )))
     })?;
-    match &current.grant {
-        Grant::Chatgpt {
-            client_id,
-            id_token,
-        } => chatgpt::refresh(&client, current, client_id, id_token).await,
-        Grant::Codex {
-            account_id,
-            workspace,
-            plan,
-        } => {
-            let (workspace, plan) = (workspace.as_deref(), plan.as_deref());
-            codex::refresh(&client, current, account_id, workspace, plan).await
+    let url = match &current.grant {
+        Grant::Chatgpt { .. } => chatgpt::TOKEN_URL,
+        Grant::Codex { .. } => codex::TOKEN_URL,
+        Grant::Grok => grok::TOKEN_URL,
+    };
+    renew(&client, url, current).await
+}
+
+/// Exchange `current`'s refresh token at `url`.
+async fn renew(
+    client: &reqwest::Client,
+    url: &str,
+    current: &OAuthToken,
+) -> Result<OAuthToken, RefreshError> {
+    let post = client.post(url);
+    let token = current.refresh_token.expose();
+    let reply = match &current.grant {
+        Grant::Chatgpt { client_id, .. } => {
+            submit_refresh(chatgpt::refresh_request(post, client_id, token), current).await?
         }
-        Grant::Grok => grok::refresh(&client, current).await,
+        Grant::Codex { .. } => {
+            submit_refresh::<codex::RefreshReply>(codex::refresh_request(post, token), current)
+                .await?
+                .try_into()
+                .map_err(RefreshError::Ambiguous)?
+        }
+        Grant::Grok => submit_refresh(grok::refresh_request(post, token), current).await?,
+    };
+    renewed(current, reply).map_err(RefreshError::Ambiguous)
+}
+
+/// `current` as `reply` renews it: what a reply omits stays.
+fn renewed(current: &OAuthToken, reply: RefreshResponse) -> Result<OAuthToken, RefreshFailure> {
+    #[derive(Deserialize)]
+    struct Claims {
+        email: Option<String>,
     }
+    let reply = reply.usable()?;
+    let now = crate::app::now_secs();
+    let mut next = current.clone();
+    next.expires_at = match &mut next.grant {
+        Grant::Chatgpt { id_token, .. } => {
+            if let Some(hint) = &reply.id_token {
+                id_token.clone_from(hint);
+            }
+            now + reply.expires_in.unwrap_or(3600)
+        }
+        Grant::Codex {
+            workspace, plan, ..
+        } => codex::patch(&reply, workspace, plan),
+        Grant::Grok => grok::expires_at(reply.expires_in, now)?,
+    };
+    let claims = (reply.id_token).and_then(|jwt| jwt_payload::<Claims>(jwt.expose()).ok());
+    next.email = claims.and_then(|claims| claims.email).or(next.email);
+    next.access_token = reply.access_token;
+    if let Some(refresh_token) = reply.refresh_token {
+        next.refresh_token = refresh_token;
+    }
+    Ok(next)
 }
 
 /// Issuer discovery and revocation retain their independent ten-second bounds.
@@ -908,7 +923,7 @@ pub(super) async fn wait(duration: Duration, cancel: &Arc<AtomicBool>) -> Result
 mod tests {
     use super::store::{RawStore, RawStoredToken, TOKEN_FILE};
     use super::*;
-    use crate::provider::fixture::{Peer, token};
+    use crate::provider::fixture::{Peer, client, token};
     use ral_core::fact::{DecodeCause, DecodeFailure, JsonInputFailure, Projection};
     use ral_core::own::TestDir;
     use serde_json::{Value, json};
@@ -1005,16 +1020,20 @@ mod tests {
         for login in Login::ALL {
             save_one_at(&state, &token(login, "same", Some("same@work"))).unwrap();
         }
-        for name in ["same", "same@work"] {
-            let error = remove_at(&state, name).unwrap_err();
-            assert!(error.contains("ambiguous"), "{error}");
-            assert!(
-                Login::ALL
-                    .iter()
-                    .all(|login| error.contains(login.service().name.as_str()))
-            );
-        }
-        assert_eq!(load_all_at(&state).len(), 4);
+        let error = remove_at(&state, "same@work").unwrap_err();
+        assert!(error.contains("ambiguous"), "{error}");
+        assert!(
+            Login::ALL
+                .iter()
+                .all(|login| error.contains(login.service().name.as_str()))
+        );
+        // The issuer's bare id is no name.
+        assert_eq!(remove_at(&state, "same"), Ok(None));
+        // Nor does a service win over a handle that is spelled like it.
+        save_one_at(&state, &token(Login::Codex, "xai-grok", None)).unwrap();
+        let error = remove_at(&state, "xai-grok").unwrap_err();
+        assert!(error.contains("ambiguous"), "{error}");
+        assert_eq!(load_all_at(&state).len(), 5);
         let removed = remove_at(&state, "openai-chatgpt:same").unwrap().unwrap();
         assert_eq!(removed.login(), Login::Chatgpt);
         assert!(load_all_at(&state).contains(&grok));
@@ -1033,6 +1052,9 @@ mod tests {
             (Login::Chatgpt, "same@work", Ok(0)),
             (Login::Chatgpt, "openai-chatgpt:same", Ok(0)),
             (Login::Grok, "same@work", Ok(2)),
+            (Login::Grok, "xai-grok · same@work", Ok(2)),
+            (Login::Grok, "xai-grok", Ok(2)),
+            (Login::Grok, "same", Err("no xai-grok account")),
             (
                 Login::Grok,
                 "openai-chatgpt:same",
@@ -1049,6 +1071,38 @@ mod tests {
         let by_id = |tokens, id| renewal_by_id(tokens, Login::Chatgpt, id);
         assert_eq!(by_id(&tokens, "openai-chatgpt:same"), Ok(tokens[0].clone()));
         assert!(by_id(&tokens[1..], "openai-chatgpt:same").is_err());
+    }
+
+    #[tokio::test]
+    async fn each_grant_asks_for_its_renewal_as_its_issuer_reads_it() {
+        for login in Login::ALL {
+            let reply = json!({"access_token": "new", "refresh_token": "rotated"});
+            let mut peer = Peer::replying([(200, reply)]).await;
+            let current = token(login, "account", Some("a@work"));
+            let fresh = renew(&client(), &peer.url, &current).await.unwrap();
+            assert_eq!(fresh.access_token.expose(), "new");
+            assert_eq!(fresh.refresh_token.expose(), "rotated");
+            assert_eq!((fresh.email, fresh.grant), (current.email, current.grant));
+
+            let request = peer.request().await;
+            let sent = match login {
+                Login::Codex => serde_json::from_str(&request.body).unwrap(),
+                Login::Chatgpt | Login::Grok => request.form(),
+            };
+            let (client_id, resource) = match login {
+                Login::Chatgpt => ("client", Some(("resource", "https://api.openai.com/v1"))),
+                Login::Codex => (codex::CLIENT_ID, None),
+                Login::Grok => (grok::CLIENT_ID, None),
+            };
+            let expected = [
+                ("grant_type", "refresh_token"),
+                ("client_id", client_id),
+                ("refresh_token", "rt"),
+            ];
+            let expected = expected.into_iter().chain(resource);
+            let expected = expected.map(|(key, value)| (key.to_owned(), value.to_owned()));
+            assert_eq!(sent, expected.collect::<BTreeMap<_, _>>());
+        }
     }
 
     #[test]

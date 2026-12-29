@@ -12,7 +12,7 @@ use crate::failure::{
 };
 use crate::file_lock::FileLock;
 use crate::provider::credential::Secret;
-use crate::provider::identity::AccountId;
+use crate::provider::identity::{self, AccountId};
 use crate::provider::{Admission, EXECUTOR, Submission};
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
@@ -454,17 +454,14 @@ impl StoreLease {
 
     pub(super) fn remove(&self, account: &str) -> Result<Option<OAuthToken>, String> {
         let (host, mut tokens) = read_at(&self.store).map_err(|error| error.to_string())?;
-        let matched = super::matching_indices(&tokens, account, None);
-        let [pos] = matched[..] else {
-            return if matched.is_empty() {
-                Ok(None)
-            } else {
-                Err(super::ambiguous(
-                    account,
-                    "log out",
-                    &matched.iter().map(|&i| &tokens[i]).collect::<Vec<_>>(),
-                ))
-            };
+        let accounts: Vec<_> = tokens.iter().map(super::to_account).collect();
+        let id = match identity::matching(account, &accounts)[..] {
+            [] => return Ok(None),
+            [one] => &one.id,
+            ref many => return Err(super::ambiguous(account, "log out", many)),
+        };
+        let Some(pos) = tokens.iter().position(|token| account_id(token) == *id) else {
+            return Ok(None);
         };
         let removed = tokens.remove(pos);
         if tokens.is_empty() {

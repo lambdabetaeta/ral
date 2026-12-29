@@ -406,7 +406,8 @@ pub enum Command {
         /// The sign-in service (openai-chatgpt, openai-codex, xai-grok), or an MCP server's address.
         #[arg(value_name = "SERVICE|ADDRESS")]
         service: String,
-        /// An account to sign in again, by its email address or account ID.
+        /// The account to sign in again: as `exarch accounts` lists it, with or without its
+        /// service, its account ID, or the service again where it has one account.
         account: Option<String>,
         /// Use a device code instead of a browser (Codex and Grok only).
         #[arg(long)]
@@ -418,7 +419,8 @@ pub enum Command {
     /// neither, the one account signed in is signed out; where there are several, you are asked
     /// which.
     Logout {
-        /// The account to sign out, by its email address or account ID, or an MCP server's address.
+        /// The account to sign out: as `exarch accounts` lists it, with or without its service,
+        /// its account ID, or a service with one account. Or an MCP server's address.
         #[arg(value_name = "ACCOUNT|ADDRESS")]
         account: Option<String>,
         /// Sign out of every account of every service.

@@ -528,11 +528,7 @@ pub fn resolve_model_provider(
     }
 }
 
-/// Resolve an explicit `--provider` name: an account id, then a label as
-/// `exarch accounts` prints it, then a service name, then a handle.
-///
-/// That is the order a human is likely to type, and the order that lets a bare
-/// service name still mean something once it names several `ChatGPT` accounts.
+/// Resolve an explicit `--provider` name, as [`identity::matching`] reads it.
 ///
 /// # Errors
 /// Returns `Err` if no account is available, if `name` answers to none, or
@@ -542,28 +538,7 @@ pub fn resolve_pinned_provider(name: &str, available: &[Account]) -> Result<Acco
     if available.is_empty() {
         return Err(no_provider_error());
     }
-    if let Some(account) = available.iter().find(|account| account.id.as_str() == name) {
-        return Ok(account.clone());
-    }
-    if let Some(account) = available
-        .iter()
-        .find(|account| identity::label(account, available) == name)
-    {
-        return Ok(account.clone());
-    }
-    let by_service: Vec<&Account> = available
-        .iter()
-        .filter(|account| account.service.name.as_str() == name)
-        .collect();
-    let candidates = if by_service.is_empty() {
-        available
-            .iter()
-            .filter(|account| account.handle == name)
-            .collect::<Vec<_>>()
-    } else {
-        by_service
-    };
-    match candidates.as_slice() {
+    match identity::matching(name, available).as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(format!(
             "provider '{name}' is not available; pass one of these exactly as shown: {}; \
