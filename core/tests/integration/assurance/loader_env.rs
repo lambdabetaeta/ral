@@ -196,7 +196,8 @@ fn a_launcher_is_told_nothing_of_the_programs_environment() {
 #[test]
 fn a_confined_program_sees_the_environment_that_an_unconfined_one_sees() {
     let proof = ral_core::require_confinement!();
-    let bundled = cfg!(feature = "coreutils").then_some("printenv");
+    // On musl a test's binary serves no bundled tool; ral itself does.
+    let bundled = cfg!(all(feature = "coreutils", not(target_env = "musl"))).then_some("printenv");
     for program in std::iter::once("^/usr/bin/env").chain(bundled) {
         let seen = |grant: &str| {
             let out = run(
