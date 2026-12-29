@@ -23,6 +23,8 @@ mod windows;
 #[cfg(windows)]
 mod windows_args;
 #[cfg(windows)]
+pub use windows::in_sandbox;
+#[cfg(windows)]
 pub(crate) use windows::{Launch, PathSandbox, Pin, RawChild};
 
 #[cfg(unix)]

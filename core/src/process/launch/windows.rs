@@ -2,6 +2,7 @@
 //! before resuming the child.
 
 mod sandbox;
+pub use sandbox::in_sandbox;
 pub(crate) use sandbox::{PathSandbox, Pin};
 
 use super::{StdioSpec, UnplacedChild, Unstarted, prepare_io, refused, windows_args};
@@ -17,7 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle as _, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
@@ -277,7 +278,7 @@ impl Created {
             }
         }
         if self.confined.is_some() {
-            sandbox::ensure_inside(self.process.as_raw_handle()).map_err(refuse)?;
+            sandbox::ensure_inside(self.process.as_handle()).map_err(refuse)?;
         }
         if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
             return Err(fail(PrepareStep::ResumeThread));

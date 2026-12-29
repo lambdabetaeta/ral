@@ -111,6 +111,47 @@ impl Drop for Socket {
     }
 }
 
+/// Whether who connected is in a sandbox of Windows', and so no window of the person's. A
+/// grant that writes the folder opens the socket, though its permissions name the person alone.
+///
+/// # Errors
+/// It has ended, or may not be looked at.
+#[cfg(windows)]
+pub(super) fn from_a_sandbox(stream: &UnixStream) -> io::Result<bool> {
+    use std::os::windows::io::{AsHandle as _, AsRawSocket as _, FromRawHandle as _, OwnedHandle};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Networking::WinSock::{SIO_AF_UNIX_GETPEERPID, WSAIoctl};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let (mut pid, mut length) = (0u32, 0);
+    let socket = usize::try_from(stream.as_raw_socket()).map_err(io::Error::other)?;
+    // SAFETY: the socket is open, and the answer is one `u32`.
+    let failed = unsafe {
+        WSAIoctl(
+            socket,
+            SIO_AF_UNIX_GETPEERPID,
+            null(),
+            0,
+            (&raw mut pid).cast(),
+            4,
+            &raw mut length,
+            null_mut(),
+            None,
+        )
+    };
+    if failed != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a plain call; a fresh handle is then owned here.
+    let process = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(process)
+    };
+    ral_core::process::in_sandbox(process.as_handle())
+}
+
 /// Remove what a dead `run` of `app`, whose folder has gone, left where it listened.
 pub(crate) fn forget(app: App, run: &str) {
     if let Ok(Some(state)) = OwnDir::xdg_existing(app.name(), XdgKind::State)
@@ -471,20 +512,36 @@ mod tests {
         );
     }
 
-    /// Under a grant over the whole state home, sealed by exarch or not.
+    /// A grant over the whole state home opens the socket, whose permissions do not count then:
+    /// so exarch denies its folder, and hangs up on a program in a sandbox all the same.
     #[cfg(windows)]
     #[test]
-    fn no_confined_command_connects_to_the_socket() {
+    fn no_confined_command_speaks_through_the_socket() {
         use ral_core::authority::grant::freeze::GrantResolver;
         use ral_core::authority::grant::value::{Grant, Side, listed};
         use ral_core::test_helper::confinement::{self, Output, denied, probe};
         use ral_core::test_helper::{absolute, layer, stack};
 
-        ral_core::isolated!(no_confined_command_connects_to_the_socket, || {
+        ral_core::isolated!(no_confined_command_speaks_through_the_socket, || {
             let proof = ral_core::require_confinement!();
             let state = tempfile::tempdir().unwrap();
             let at = with_folder(state.path()).join(format!("{RUN}.sock"));
-            let _socket = Socket::bind(EXARCH, RUN).unwrap();
+            let socket = Socket::bind(EXARCH, RUN).unwrap();
+            // Asked at once, while who connected still runs.
+            let (met, meetings) = std::sync::mpsc::channel();
+            let listener = socket.listener().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let answer = stream.and_then(|stream| from_a_sandbox(&stream));
+                    if met.send(answer.map_err(|why| why.to_string())).is_err() {
+                        break;
+                    }
+                }
+            });
+            let met = || meetings.recv_timeout(Duration::from_secs(20)).unwrap();
+            let own = reach(EXARCH, RUN).unwrap();
+            assert_eq!(met(), Ok(false));
+            drop(own);
 
             let exe = std::env::current_exe().unwrap();
             let connect = probe::request(&["unix", at.to_str().unwrap()]);
@@ -494,6 +551,7 @@ mod tests {
                 .output()
                 .unwrap();
             let control = Output::from(ambient);
+            let _ = met();
 
             let everything = Grant {
                 allow: Side {
@@ -515,15 +573,18 @@ mod tests {
                     ral_core::path::shown(&exe)
                 )
             };
-            for grants in [granted, sealed] {
-                // These grants do launch the probe: what follows is not ral's refusal.
-                let ran = confinement::run(grants.clone(), &probing(&resolve));
-                confinement::admitted(&proof, &ran, "ok\n");
-                let out = confinement::run(grants, &probing(&connect));
-                denied(&proof, &control, &out, "ok\n");
-                // The probe ran, and it was the connection that the system refused.
-                assert!(out.stderr.contains("os error"), "{out:?}");
-            }
+            let reached = confinement::run(granted, &probing(&connect));
+            confinement::admitted(&proof, &reached, "ok\n");
+            let stranger = met();
+            assert_ne!(stranger, Ok(false), "taken for a window of the person's");
+            eprintln!("the exarchate says of a confined program: {stranger:?}");
+
+            // The seal does launch the probe: what follows is not ral's refusal.
+            let ran = confinement::run(sealed.clone(), &probing(&resolve));
+            confinement::admitted(&proof, &ran, "ok\n");
+            let out = confinement::run(sealed, &probing(&connect));
+            denied(&proof, &control, &out, "ok\n");
+            assert!(out.stderr.contains("os error"), "{out:?}");
         });
     }
 }

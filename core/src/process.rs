@@ -76,4 +76,6 @@ pub use signal::{Disposition, install, install_handlers};
 pub(crate) use signal::{cut_system_call, reset_child_signals};
 
 #[cfg(windows)]
+pub use launch::in_sandbox;
+#[cfg(windows)]
 pub use signal::{install_handlers, install_interrupt_handler};

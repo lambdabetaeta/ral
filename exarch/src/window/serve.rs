@@ -78,6 +78,12 @@ fn listen(handle: &Weak<HubHandle>, listener: &UnixListener) {
         let Some(handle) = handle.upgrade() else {
             return;
         };
+        #[cfg(windows)]
+        if let Ok((stream, _)) = &accepted
+            && !matches!(super::socket::from_a_sandbox(stream), Ok(false))
+        {
+            continue;
+        }
         let served = accepted.and_then(|(stream, _)| {
             let half = SocketStream::new(stream, None);
             thread::Builder::new().spawn(move || drop(handle.hub.serve(half.clone(), half, false)))

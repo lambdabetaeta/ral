@@ -365,7 +365,8 @@ machine is started, or the place reached, before the window opens.
 
 Nothing listens on a network: an exarchate has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but
-`dangerous` lets an agent's commands reach. On Windows `--detach`, `exarch attach`,
+`dangerous` lets an agent's commands reach. On Windows an exarchate also hangs up on
+any program in a sandbox. There `--detach`, `exarch attach`,
 `exarch list` and `exarch dissolve` work for this computer; `--at` does not yet.
 
 ## Prompt editing
