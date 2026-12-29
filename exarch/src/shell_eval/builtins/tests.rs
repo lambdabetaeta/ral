@@ -106,7 +106,10 @@ fn a_family_builtin_refuses_a_block_in_its_argument_statically() {
             Err(ral_core::compile::CompileError::Use { refusal, .. }) => {
                 panic!("{src:?} must not load a module, got: {refusal}")
             }
-            Err(ral_core::compile::CompileError::Stopped(stop)) => panic!("{src:?}: {stop}"),
+            Err(
+                e @ (ral_core::compile::CompileError::Stopped(_)
+                | ral_core::compile::CompileError::Thread(_)),
+            ) => panic!("{src:?}: {e}"),
         }
     };
     for refused in [

@@ -187,9 +187,11 @@ static LISTENERS: Mutex<Vec<(u64, Listener)>> = Mutex::new(Vec::new());
 /// The callback must not destroy its own guard or wait on resources held by
 /// the guard's dropping owner.
 ///
-/// # Panics
+/// # Errors
 /// If the forwarding thread cannot be spawned.
-pub fn forward_ambient(forward: impl Fn(Ambient) + Send + 'static) -> AmbientForward {
+pub fn forward_ambient(
+    forward: impl Fn(Ambient) + Send + 'static,
+) -> std::io::Result<AmbientForward> {
     #[cfg(unix)]
     super::reaper::ensure_installed();
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -197,8 +199,7 @@ pub fn forward_ambient(forward: impl Fn(Ambient) + Send + 'static) -> AmbientFor
     let (tx, rx) = std::sync::mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("ral-signals".into())
-        .spawn(move || rx.iter().for_each(forward))
-        .expect("spawn the signal forwarder");
+        .spawn(move || rx.iter().for_each(forward))?;
     let listener = Listener {
         interrupts_heard: INTERRUPTS.load(Ordering::Acquire),
         root_heard: 0,
@@ -206,10 +207,10 @@ pub fn forward_ambient(forward: impl Fn(Ambient) + Send + 'static) -> AmbientFor
     };
     LISTENERS.lock_ignore_poison().push((id, listener));
     scan_ambient();
-    AmbientForward {
+    Ok(AmbientForward {
         id,
         thread: Some(thread),
-    }
+    })
 }
 
 /// Pass each listener what was raised since it last heard; interrupts raised
@@ -777,10 +778,11 @@ mod tests {
             if ambient == Ambient::Interrupt {
                 entered_tx.send(()).unwrap();
                 released.recv_timeout(OWED).unwrap();
-                drop(forward_ambient(|_| {}));
+                drop(forward_ambient(|_| {}).unwrap());
             }
             heard_tx.send(ambient).unwrap();
-        });
+        })
+        .unwrap();
         let causes = [Ambient::Interrupt, Ambient::Root(RootCause::Terminated)];
         deliver_to_forwarder(&guard, &causes);
         entered.recv_timeout(OWED).expect("the callback is entered");
@@ -807,7 +809,8 @@ mod tests {
         let guard = forward_ambient(move |_| {
             assert_eq!(Arc::strong_count(&captured), 2);
             panic!("test callback panic");
-        });
+        })
+        .unwrap();
         deliver_to_forwarder(&guard, &[Ambient::Interrupt]);
         let dropped = std::thread::spawn(move || drop(guard)).join();
         assert!(dropped.is_ok(), "callback panic must not escape guard drop");
@@ -824,7 +827,8 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let guard = forward_ambient(move |ambient| {
                 let _ = tx.send(ambient);
-            });
+            })
+            .unwrap();
             (guard, rx)
         };
         let shutdown = Ambient::Root(RootCause::Terminated);

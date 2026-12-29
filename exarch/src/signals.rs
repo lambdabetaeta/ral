@@ -45,6 +45,7 @@ pub(crate) fn face(run: &Arc<Run>) -> AmbientForward {
         }
         Ambient::Root(cause) => run.exit_run(cause),
     })
+    .expect("signals must reach the run")
 }
 
 /// A scope that this process's signals stop, for a wait that no run hears of.
@@ -56,7 +57,8 @@ pub(crate) fn stop() -> (SessionScope, AmbientForward) {
             Ambient::Interrupt => RootCause::Cancelled,
             Ambient::Root(cause) => cause,
         });
-    });
+    })
+    .expect("signals must reach the wait");
     (stop, forward)
 }
 

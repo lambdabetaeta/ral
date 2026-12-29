@@ -102,7 +102,7 @@ fn a_forwarded_signal_reaches_the_run_in_flight() {
     for (raise, status, ended) in requests {
         let tmp = tempfile::tempdir().unwrap();
         let transport = at(tmp.path());
-        let signals = transport.control().forward_signals();
+        let signals = transport.control().forward_signals().unwrap();
         let within = SessionScope::default().child();
         let report = struck(tmp.path(), &transport, &within, raise);
         drop(signals);

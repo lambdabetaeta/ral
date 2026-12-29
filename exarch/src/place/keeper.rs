@@ -79,7 +79,8 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
     let asked = events.clone();
     let _signals = forward_ambient(move |_| {
         let _ = asked.send(Event::Ended);
-    });
+    })
+    .map_err(|e| e.to_string())?;
     let (near, engine) = engine_process(restrict, &scratch)
         .map_err(|e| format!("could not start the engine: {e}"))?;
     let childless = reap(engine, events.clone());

@@ -547,7 +547,10 @@ impl ControlSender {
     }
 
     /// Forward this process's signals to the session until the guard drops.
-    pub fn forward_signals(&self) -> crate::process::AmbientForward {
+    ///
+    /// # Errors
+    /// If the forwarding thread cannot be spawned.
+    pub fn forward_signals(&self) -> std::io::Result<crate::process::AmbientForward> {
         let sender = self.clone();
         crate::process::forward_ambient(move |ambient| sender.hear(ambient))
     }

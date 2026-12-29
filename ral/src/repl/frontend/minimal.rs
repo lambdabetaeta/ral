@@ -91,7 +91,7 @@ impl<'fd> LineReader<'fd> {
         let tell = std::os::fd::OwnedFd::from(tell);
         let forward = ral_core::process::forward_ambient(move |_| {
             let _ = rustix::io::write(&tell, &[0]);
-        });
+        })?;
         if interrupt_epoch() != epoch {
             return Err(io::ErrorKind::Interrupted.into());
         }

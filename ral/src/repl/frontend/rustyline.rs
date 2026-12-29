@@ -93,7 +93,7 @@ impl RustylineFrontend {
             pressed,
             queue: VecDeque::new(),
             #[cfg(unix)]
-            wake: wake::Wake::new(),
+            wake: wake::Wake::new()?,
         })
     }
 

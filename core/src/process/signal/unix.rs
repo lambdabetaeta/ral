@@ -290,7 +290,8 @@ mod tests {
         clear_root_request();
         let guard = crate::process::forward_ambient(move |ambient| {
             let _ = tx.send(ambient);
-        });
+        })
+        .unwrap();
         raise();
         let escalates = escalation_pending();
         crate::process::cancel::scan_ambient();

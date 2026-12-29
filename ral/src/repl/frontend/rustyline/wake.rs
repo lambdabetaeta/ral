@@ -17,7 +17,7 @@ pub(super) struct Wake {
 }
 
 impl Wake {
-    pub(super) fn new() -> Self {
+    pub(super) fn new() -> std::io::Result<Self> {
         let reader = Arc::new(Mutex::new(None));
         let struck = Arc::downgrade(&reader);
         let causes = forward_ambient(move |ambient| {
@@ -32,11 +32,11 @@ impl Wake {
                 drop(reader);
                 std::thread::sleep(Duration::from_millis(20));
             }
-        });
-        Self {
+        })?;
+        Ok(Self {
             reader,
             _causes: causes,
-        }
+        })
     }
 
     /// Run `read` on this thread, open to a strike.

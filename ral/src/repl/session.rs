@@ -75,7 +75,10 @@ impl Session {
                 own_failure()
             })?,
         );
-        let signals = transport.control().forward_signals();
+        let signals = transport.control().forward_signals().map_err(|e| {
+            errln!("ral: {e}");
+            own_failure()
+        })?;
         let host = ReplHost::new();
         transport.set_deferred_sink(host.clone());
 

@@ -172,7 +172,8 @@ fn editor_recovery_obeys_the_recursive_nesting_limit() {
             assert_eq!(lex_open(&closed).is_some(), depth == 64);
             assert_eq!(lex(&closed).is_ok(), depth == 64);
         }
-    });
+    })
+    .unwrap();
 }
 
 #[test]

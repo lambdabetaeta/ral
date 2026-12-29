@@ -2,10 +2,10 @@
 
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::{CancelCause, ScopeNode};
+use super::{CancelCause, Scope, ScopeNode};
 use crate::sync::{CondvarExt as _, LockExt as _};
 
 /// The state a [`Deadline`] and its [`Scheduled`] entry share: `armed` is
@@ -55,7 +55,17 @@ struct Daemon {
     wake: Condvar,
 }
 
-static DAEMON: LazyLock<Arc<Daemon>> = LazyLock::new(start_daemon);
+/// Where its thread could not start, the next deadline tries again.
+static DAEMON: OnceLock<Arc<Daemon>> = OnceLock::new();
+
+impl Scope {
+    /// A child that is timed out once `limit` has passed.
+    pub fn child_for(&self, limit: Duration) -> ScopeNode {
+        let node = self.child();
+        arm_lifetime(node.clone(), limit).keep();
+        node
+    }
+}
 
 /// Cancel `node` with [`CancelCause::TimedOut`] once `after` has elapsed from
 /// now.  A run's wall clock arms one of these over its foreground scope.
@@ -72,7 +82,7 @@ pub fn arm_callback(after: Duration, run: impl FnOnce() + Send + 'static) -> Dea
     let Some(when) = Instant::now().checked_add(after) else {
         return Deadline(None);
     };
-    let daemon = &*DAEMON;
+    let daemon = DAEMON.get_or_init(start_daemon);
     let entry = Entry {
         armed: Arc::new(AtomicBool::new(true)),
         fired: Landed::default(),
@@ -202,11 +212,14 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_lifetime_times_its_scope_out() {
-        let scope = SessionScope::default().child();
-        arm_lifetime(scope.clone(), SOON).keep();
-        let cause = crate::test_helper::eventually(NEVER_RETURNS, || scope.cause());
+    fn a_child_for_a_time_ends_at_its_limit_or_with_its_parent() {
+        let parent = SessionScope::default().child();
+        let (timed, long) = (parent.child_for(SOON), parent.child_for(Duration::MAX));
+        let cause = crate::test_helper::eventually(NEVER_RETURNS, || timed.cause());
         assert_eq!(cause, Some(CancelCause::TimedOut));
+        assert_eq!(long.cause(), None);
+        parent.cancel(CancelCause::Interrupted);
+        assert_eq!(long.cause(), Some(CancelCause::Interrupted));
     }
 
     /// A disarm too late to stop its action can wait for it to finish.

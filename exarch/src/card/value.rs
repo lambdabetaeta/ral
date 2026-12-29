@@ -14,6 +14,15 @@ pub(super) fn str_field(m: &FOValue, field: &str) -> Option<String> {
     m.field(field)?.as_str().map(str::to_owned)
 }
 
+/// Text to be read: a value of another shape is printed, not dropped.
+pub(super) fn text(v: &FOValue) -> String {
+    v.as_str().map_or_else(|| shown(v), str::to_owned)
+}
+
+pub(super) fn text_field(m: &FOValue, field: &str) -> Option<String> {
+    m.field(field).map(text)
+}
+
 /// A magnitude — a `Measure` bound, a hunk's start line — clamped into `u32`.
 pub(super) fn count_field(m: &FOValue, field: &str) -> Option<u32> {
     let n = m.field(field)?.as_int()?;

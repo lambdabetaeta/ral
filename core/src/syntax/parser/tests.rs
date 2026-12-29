@@ -1079,7 +1079,8 @@ fn the_nesting_cap_admits_its_limit_and_refuses_one_more() {
                 (_, kind) => panic!("{shape}: refused by the wrong guard: {kind:?}"),
             }
         }
-    });
+    })
+    .unwrap();
 }
 
 /// The heredoc refusal reads the word written, not what it elaborates to.

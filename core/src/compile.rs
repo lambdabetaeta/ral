@@ -3,7 +3,7 @@
 use crate::diagnostic::{Label, Rejection, Report};
 use crate::elaborator::{ElaborateError, Loader, Refusal, UsePath, elaborate};
 use crate::error::Error;
-use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
+use crate::fact::{IoKind, IoLeaf, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
 use crate::process::{Cancellation, Scope};
 use crate::source::{FileId, Source, SourceOrigin, Span};
@@ -19,8 +19,13 @@ pub enum CompileError {
     Parse(ParseError),
     Elaborate(Vec<ElaborateError>),
     Types(Vec<TypeError>),
-    Use { at: Span, refusal: UseRefusal },
+    Use {
+        at: Span,
+        refusal: UseRefusal,
+    },
     Stopped(Cancellation),
+    /// The check's own thread could not start.
+    Thread(Box<Error>),
 }
 
 impl From<ParseError> for CompileError {
@@ -139,6 +144,7 @@ impl std::fmt::Display for CompileError {
             Self::Parse(e) => write!(f, "{e}"),
             Self::Use { refusal, .. } => write!(f, "{refusal}"),
             Self::Stopped(stop) => write!(f, "the check was stopped: {stop}"),
+            Self::Thread(error) => f.write_str(&error.describe()),
             Self::Elaborate(errors) => {
                 let lines: Vec<String> = errors.iter().map(|e| e.item.message()).collect();
                 f.write_str(&lines.join("\n"))
@@ -167,9 +173,14 @@ impl CompileError {
                 };
                 (vec![report], nested)
             }
-            Self::Stopped(_) => {
+            Self::Stopped(_) | Self::Thread(_) => {
+                let code = if matches!(self, Self::Stopped(_)) {
+                    "U0006"
+                } else {
+                    "U0007"
+                };
                 let report = Report {
-                    code: "U0006",
+                    code,
                     message: self.to_string(),
                     at: None,
                     also: None,
@@ -191,17 +202,19 @@ const COMPILE_STACK: usize = 64 << 20;
 
 /// Run `f` on a thread with the front-end stack size.
 ///
+/// # Errors
+/// If the thread cannot be spawned.
+///
 /// # Panics
-/// If the thread cannot be spawned; a panic in `f` resumes here.
-pub fn on_compile_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+/// A panic in `f` resumes here.
+pub fn on_compile_stack<R: Send>(f: impl FnOnce() -> R + Send) -> std::io::Result<R> {
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name("compile".into())
             .stack_size(COMPILE_STACK)
-            .spawn_scoped(s, f)
-            .expect("spawn the compile thread")
+            .spawn_scoped(s, f)?
             .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .map_or_else(|panic| std::panic::resume_unwind(panic), Ok)
     })
 }
 
@@ -260,6 +273,10 @@ pub fn compile_and_typecheck(
             CompileError::Types(errors)
         })
     })
+    .map_err(|e| {
+        let subject = IoSubject::Thread("compile".into());
+        CompileError::Thread(Box::new(Error::io(IoOperation::StartThread, subject, &e)))
+    })?
 }
 
 #[cfg(test)]

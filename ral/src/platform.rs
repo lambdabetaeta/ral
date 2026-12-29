@@ -6,6 +6,7 @@
 //! other's module.  Both Unix and Windows env-var fallbacks are encoded
 //! explicitly.
 
+use ral_core::errln;
 use ral_core::io::terminal;
 use ral_core::io::terminal::{InteractiveMode, TerminalState};
 use ral_core::own::UserFile;
@@ -44,11 +45,16 @@ pub(crate) fn local_attach(definition: &str, terminal: TerminalState) -> Result<
 }
 
 /// Load exit-code hints: user override in data dir, else the bundled one.
-/// No data base, or an override that cannot be read, is no override.
+/// No data base is no override; one that cannot be read is told, and is none.
 pub(crate) fn load_exit_hints() -> ExitHints {
     let text = UserFile::xdg("ral", XdgKind::Data, "exit-hints.txt")
         .ok()
-        .and_then(|file| file.read().ok().flatten())
+        .and_then(|file| {
+            file.read().unwrap_or_else(|e| {
+                errln!("ral: the bundled exit hints are used: {e}");
+                None
+            })
+        })
         .unwrap_or_default();
     if text.is_empty() {
         ExitHints::bundled()

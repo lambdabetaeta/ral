@@ -372,13 +372,17 @@ fn engine_session(
     };
 
     // Handle engine shutdown signals here; dispatch interrupts arrive as controls.
-    let _signals = {
-        let scopes = engine.scopes().clone();
-        crate::process::forward_ambient(move |ambient| {
-            if let crate::process::Ambient::Root(cause) = ambient {
-                scopes.end(cause);
-            }
-        })
+    let scopes = engine.scopes().clone();
+    let _signals = match crate::process::forward_ambient(move |ambient| {
+        if let crate::process::Ambient::Root(cause) = ambient {
+            scopes.end(cause);
+        }
+    }) {
+        Ok(signals) => signals,
+        Err(e) => {
+            crate::errln!("engine: {e}");
+            return OWN_FAILURE.get();
+        }
     };
 
     engine_send(

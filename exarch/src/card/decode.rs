@@ -10,7 +10,7 @@ use ral_core::shell::runtime::WriteOutcome;
 
 use super::change::Change;
 use super::diff::{Diff, Hunk, Row, Seg, Tag};
-use super::value::{count_field, items, record, shown, str_field};
+use super::value::{count_field, items, record, shown, str_field, text, text_field};
 use super::{Card, Field, FieldVal, Mark, Measure, Readout, Span};
 
 /// Decode the value a kit handed to `surface` into a [`Card`].
@@ -115,15 +115,11 @@ fn decode_span(v: &FOValue) -> Span {
     match v {
         FOValue::Map { .. } => Span {
             role: str_field(v, "role").and_then(|role| role.parse().ok()),
-            text: str_field(v, "text").unwrap_or_default(),
-        },
-        FOValue::String { value } => Span {
-            role: None,
-            text: value.clone(),
+            text: text_field(v, "text").unwrap_or_default(),
         },
         other => Span {
             role: None,
-            text: shown(other),
+            text: text(other),
         },
     }
 }
@@ -133,13 +129,13 @@ fn decode_readout(m: &FOValue) -> Option<Readout> {
     Some(Readout {
         value: count_field(m, "value")?,
         max: count_field(m, "max"),
-        unit: str_field(m, "unit"),
+        unit: text_field(m, "unit"),
     })
 }
 
 fn decode_measure(m: &FOValue) -> Option<Measure> {
     Some(Measure {
-        label: str_field(m, "label").unwrap_or_default(),
+        label: text_field(m, "label").unwrap_or_default(),
         readout: decode_readout(m)?,
     })
 }
@@ -157,7 +153,7 @@ fn decode_field(v: &FOValue) -> Field {
             value: FieldVal::Inline(Vec::new()),
         };
     };
-    let label = str_field(m, "label").unwrap_or_default();
+    let label = text_field(m, "label").unwrap_or_default();
     let value = match m.field("value") {
         None => FieldVal::Inline(Vec::new()),
         Some(FOValue::Variant { label, payload }) if label == "text" => FieldVal::Inline(
@@ -228,7 +224,7 @@ fn decode_row(m: &FOValue) -> Row {
 fn decode_seg(m: &FOValue) -> Seg {
     Seg {
         emph: m.field("emph").and_then(FOValue::as_bool) == Some(true),
-        text: str_field(m, "text").unwrap_or_default(),
+        text: text_field(m, "text").unwrap_or_default(),
     }
 }
 

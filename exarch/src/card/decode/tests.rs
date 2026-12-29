@@ -64,6 +64,16 @@ fn raw_bytes_read_from_bytes_a_string_or_a_list_of_bytes() {
     assert_eq!(bytes_of(int(7)), b"");
 }
 
+/// A text that is no string is printed, not left blank.
+#[test]
+fn a_text_of_another_shape_is_shown() {
+    let span = map_value(vec![("text", int(7))]);
+    let Mark::Text { spans } = only(mark("text", vec![("spans", list(vec![span]))])) else {
+        panic!("a text mark");
+    };
+    assert!(matches!(spans.as_slice(), [Span { text, .. }] if text == "7"));
+}
+
 fn measure_of(fields: Vec<(&str, FOValue)>) -> Mark {
     only(mark("measure", fields))
 }

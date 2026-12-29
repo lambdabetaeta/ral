@@ -161,7 +161,13 @@ pub(crate) fn run_source(
             return own_failure();
         }
     };
-    let _signals = transport.control().forward_signals();
+    let _signals = match transport.control().forward_signals() {
+        Ok(signals) => signals,
+        Err(e) => {
+            errln!("ral: {e}");
+            return own_failure();
+        }
+    };
     transport.set_deferred_sink(Arc::new(Stdout));
     let run = |program, trail| Run {
         trail,

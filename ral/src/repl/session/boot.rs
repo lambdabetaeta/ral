@@ -232,7 +232,7 @@ fn write_crash_log(dir: Option<&OwnDir>, info: &std::panic::PanicHookInfo<'_>) {
         let (name, mut file) = dir
             .create_fresh(&format!("crash-{ts}-"), ".log", Visibility::Private)
             .ok()?;
-        let _ = file.write_all(format!("{info}\n\n{bt}").as_bytes());
+        file.write_all(format!("{info}\n\n{bt}").as_bytes()).ok()?;
         Some(dir.path().join(name))
     });
     let _ = match kept {
