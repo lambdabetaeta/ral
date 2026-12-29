@@ -76,23 +76,14 @@ pub(crate) fn rows_mark(rows: &[ProbeRow]) -> Mark {
                 Some(cap) => format!("{}/{}", row.current, cap),
                 None => row.current.to_string(),
             };
-            spans.push(Span {
-                role: None,
-                text: figure,
-            });
-            spans.push(Span {
-                role: Some(Role::Muted),
-                text: format!("  {}", row.policy),
-            });
+            spans.push(Span::plain(figure));
+            spans.push(Span::new(Role::Muted, format!("  {}", row.policy)));
             if let Some(note) = &row.note {
-                spans.push(Span {
-                    role: Some(Role::Muted),
-                    text: format!(" ({note})"),
-                });
+                spans.push(Span::new(Role::Muted, format!(" ({note})")));
             }
             Field {
                 label: row.name.clone(),
-                value: FieldVal::Inline(spans),
+                value: FieldVal::inline(spans),
             }
         })
         .collect();

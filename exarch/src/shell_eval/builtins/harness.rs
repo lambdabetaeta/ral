@@ -91,7 +91,7 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
     }
 }
 
-fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Error {
+pub(super) fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Error {
     let mut hints: Vec<String> = decode_hint(operation, kind, &cause)
         .map(str::to_owned)
         .into_iter()

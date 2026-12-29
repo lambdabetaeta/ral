@@ -88,7 +88,7 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
 fn meta_field(label: &str, value: Vec<CardSpan>) -> Field {
     Field {
         label: label.to_string(),
-        value: FieldVal::Inline(value),
+        value: FieldVal::inline(value),
     }
 }
 

@@ -13,7 +13,7 @@ use super::row::Row;
 use super::text::{fold_styled_lines, hang, span_run_width, truncate_spans, wrap_line};
 use crate::card::{
     Card, Field as CardField, FieldVal, Mark, Measure, Readout as CardReadout, Role,
-    Span as CardSpan,
+    Span as CardSpan, Spans,
 };
 use crate::provider;
 use crate::record::fault::Remedy;
@@ -117,7 +117,7 @@ pub(super) fn event(event: &Event, width: u16, at: Detail) -> Vec<Line<'static>>
 pub(super) fn folds(event: &Event) -> bool {
     event.sign == Sign::Out
         && matches!(event.beneath.first(), Some(Mark::Text { spans })
-            if spans.iter().all(|s| s.role != Some(Role::Path)))
+            if spans.iter().all(|s| s.role != Role::Path))
 }
 
 /// The rows beneath `event`'s head.
@@ -130,7 +130,7 @@ fn beneath(event: &Event, width: usize, at: Detail) -> Vec<Line<'static>> {
             continue;
         };
         let lines = match spans.as_slice() {
-            [code] if code.role == Some(Role::Code) => highlight_ral(&code.text),
+            [code] if code.role == Role::Code => highlight_ral(&code.text),
             _ => render_text(spans),
         };
         if at < Detail::Full && folds(event) {
@@ -177,7 +177,7 @@ impl Cols {
                 // A diff sets its line numbers in a gutter of its own,
                 // measured over its own hunks: that column belongs to the patch
                 // block, not to the card.  Prose and bytes place nothing.
-                Mark::Diff { .. } | Mark::Text { .. } | Mark::Raw { .. } => {}
+                Mark::Diff(_) | Mark::Text { .. } | Mark::Raw { .. } => {}
             }
         }
         cols
@@ -196,10 +196,10 @@ fn render_mark(mark: &Mark, cols: Cols, width: usize, at: Detail) -> Vec<Line<'s
             .collect(),
         Mark::Measure(m) => vec![render_measure(m, cols.readout)],
         Mark::Fields { rows } => render_fields(rows, cols, width),
-        Mark::Diff { path, diff } => super::diff::diff_body(path, diff, width, at),
+        Mark::Diff(file) => super::diff::diff_body(&file.path, &file.diff, width, at),
         // Bytes are an image, not an encoding: folding them would be a lie
         // about the payload, so a long row runs past the measure.
-        Mark::Raw { bytes } => render_raw(bytes),
+        Mark::Raw { bytes } => render_raw(&bytes.0),
     }
 }
 
@@ -407,7 +407,7 @@ fn render_fields(rows: &[CardField], cols: Cols, width: usize) -> Vec<Line<'stat
     rows.iter()
         .flat_map(|f| {
             let value = match &f.value {
-                FieldVal::Inline(spans) => spans
+                FieldVal::Inline(Spans { spans }) => spans
                     .iter()
                     .map(|s| Span::styled(s.text.clone(), span_style(s.role)))
                     .collect(),

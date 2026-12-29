@@ -1,6 +1,6 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use exarch::card::{Card, Diff, Field, Hunk, Mark, Measure, Span};
+use exarch::card::{Card, Diff, Field, FileDiff, Hunk, Mark, Measure, Span};
 use exarch::provider::accounts::{self, AccountRow};
 use exarch::record::fault::Remedy;
 use exarch::record::{AgentState, Brief, Event, FolderOutcome as Outcome, Proof};
@@ -382,7 +382,7 @@ pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
             Mark::Text { spans } => MarkDto::Text { spans },
             Mark::Measure(m) => MarkDto::Measure(m),
             Mark::Fields { rows } => MarkDto::Fields { rows },
-            Mark::Diff {
+            Mark::Diff(FileDiff {
                 path,
                 diff:
                     Diff {
@@ -390,14 +390,14 @@ pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
                         added,
                         removed,
                     },
-            } => MarkDto::Diff {
+            }) => MarkDto::Diff {
                 path,
                 hunks,
                 added,
                 removed,
             },
             Mark::Raw { bytes } => MarkDto::Raw {
-                text: String::from_utf8_lossy(&bytes).into_owned(),
+                text: String::from_utf8_lossy(&bytes.0).into_owned(),
             },
         })
         .collect()

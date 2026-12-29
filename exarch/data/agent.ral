@@ -76,20 +76,20 @@ let tasks-next-id = { |ts|
 let tasks-card = { |ts|
   let row = { |t|
     let chrome =
-      if    $[$t[status] == `done]    { [role: "ok",    word: "done"] }
-      elsif $[$t[status] == `doing]   { [role: "warn",  word: "doing"] }
-      elsif $[$t[status] == `blocked] { [role: "bad",   word: "blocked"] }
-      else                                { [role: "muted", word: "open"] }
+      if    $[$t[status] == `done]    { [role: `ok,    word: "done"] }
+      elsif $[$t[status] == `doing]   { [role: `warn,  word: "doing"] }
+      elsif $[$t[status] == `blocked] { [role: `bad,   word: "blocked"] }
+      else                                { [role: `muted, word: "open"] }
     let tag-str  = if !{is-empty $t[tags]}  { "" } else { " [!{intercalate "," $t[tags]}]" }
     let note-str = if $[$t[notes] == ""] { "" } else { " -- $t[notes]" }
     [label: "#$t[id]", value: `text [spans: [
       [role: $chrome[role], text: $chrome[word]],
-      [role: "", text: "  $t[desc]"],
-      [role: "", text: $tag-str],
-      [role: "", text: $note-str],
+      [role: `plain, text: "  $t[desc]"],
+      [role: `plain, text: $tag-str],
+      [role: `plain, text: $note-str],
     ]]]
   }
-  `card [`text [spans: [[role: "strong", text: "tasks"]]],
+  `card [`text [spans: [[role: `strong, text: "tasks"]]],
          `measure [label: "completed", value: !{length !{filter { |t| $[$t[status] == `done]} $ts}}, max: !{length $ts}],
          `fields [rows: !{map $row $ts}]]
 }
@@ -202,8 +202,8 @@ let exarch-tasks = { |cmd|
 
 let exarch-goal = { |cmd|
   case $cmd [
-    `set:   { |text| exarch-pins `set [key: "goal", body: `card [`text [spans: [[role: "strong", text: "goal"]]],
-                                                                  `text [spans: [[role: "", text: $text]]]]]; return () },
+    `set:   { |text| exarch-pins `set [key: "goal", body: `card [`text [spans: [[role: `strong, text: "goal"]]],
+                                                                  `text [spans: [[role: `plain, text: "$text"]]]]]; return () },
     `clear: { |_|    exarch-pins `clear "goal"; return () },
   ]
 }

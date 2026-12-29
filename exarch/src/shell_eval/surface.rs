@@ -1,16 +1,16 @@
 //! Record rows for surfaced values, streamed live or delivered by a worker.
 
 use crate::bus::Emitter;
-use crate::card::{
-    Change, DrawnObservation, printed_card, value_to_card, value_to_edit, value_to_skill,
-};
+use crate::card::{Card, Change, DrawnObservation, FileDiff, HostSurface, printed_card};
 use crate::record::{Forensic, SideRow, ViewEvent};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Worker;
-use ral_core::shell::runtime::{DoneEvent, Notice, Observation, Observed, no_enquiry_handler};
+use ral_core::shell::runtime::{
+    DoneEvent, Notice, Observation, Observed, WriteOutcome, no_enquiry_handler,
+};
 use std::collections::HashSet;
 
 /// The decoded facts the `surface` channel carries, before rendering.
@@ -56,13 +56,18 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
         } else {
             Decoded::Undrawn
         }
-    } else if let Some(change) = value_to_edit(ev) {
-        Decoded::Surface(Surface::Change(change))
-    } else if let Some(name) = value_to_skill(ev) {
-        Decoded::Surface(Surface::Skill(name))
+    } else if let Ok(surfaced) = HostSurface::decode(ev) {
+        Decoded::Surface(match surfaced {
+            HostSurface::Edit(FileDiff { path, diff }) => Surface::Change(Change {
+                path,
+                outcome: WriteOutcome::Committed,
+                diff: Some(diff),
+            }),
+            HostSurface::Skill(name) => Surface::Skill(name),
+        })
     } else if let Some(notice) = Notice::from_surface(ev) {
         Decoded::Surface(Surface::Notice(notice))
-    } else if let Some(card) = value_to_card(ev) {
+    } else if let Some(Ok(card)) = Card::read(ev) {
         Decoded::Surface(Surface::Card(card))
     } else if let Some(done) = DoneEvent::from_surface(ev) {
         Decoded::Surface(Surface::Done(done))

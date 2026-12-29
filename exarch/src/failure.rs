@@ -62,7 +62,7 @@ pub(crate) enum DecodeRefusal {
 pub(crate) enum CardFailure {
     NotCard(ActualValue),
     Empty,
-    TextForNumber(&'static str),
+    TextForNumber(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

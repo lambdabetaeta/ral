@@ -694,7 +694,7 @@ pub fn context_rows_card(rows: &[Row]) -> Card {
                 .map_or_else(String::new, |reach| format!("{reach} · "));
             Field {
                 label: group.head.to_string(),
-                value: FieldVal::Inline(vec![
+                value: FieldVal::inline(vec![
                     Span::plain(group.label),
                     Span::new(Ink::Muted, format!("  {reach}{} KB", group.bytes / 1024)),
                 ]),

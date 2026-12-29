@@ -1,5 +1,5 @@
 //! The render document the `surface` builtin carries: an ordered stack of marks
-//! a ral kit composes, decoded once by [`value_to_card`] and interpreted by
+//! a ral kit composes, read once from its ral value and interpreted by
 //! `tui::line::render_card`.
 //!
 //! Cards are open — compose marks in ral, zero Rust per card — but the mark
@@ -10,57 +10,42 @@
 //! magnitude, and the one table binding role to ink lives in the renderer, so
 //! magnitude can never reach hue.
 //!
-//! [`decode`] reads a kit's `` `card `` value into this model; [`diff`] and
-//! [`value`] are the substrates every decoder shares; [`observation`] composes
-//! cards from core's one observation vocabulary
+//! The declarations here and in [`diff`] are also how a card reads and writes as
+//! a ral value, [`codec`] saying what no declaration can; [`observation`]
+//! composes cards from core's one observation vocabulary
 //! (`ral_core::shell::runtime::Observed`), which core itself decodes; and [`change`]
 //! is what a write or an edit did to a file.
 
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 
 mod change;
-mod decode;
+mod codec;
 mod diff;
-mod done;
-mod encode;
 mod observation;
 pub(crate) mod resources;
 pub(crate) mod session;
 #[cfg(test)]
 pub(crate) mod testkit;
-mod value;
 
 pub use change::{Change, change_card};
 pub use diff::{Diff, Hunk, Row, Seg, Tag};
 
 pub(crate) use change::settled;
-pub(crate) use decode::{printed_card, value_to_card, value_to_edit, value_to_skill};
-pub(crate) use encode::{encode_card, encode_edit, encode_skill};
+pub(crate) use codec::{HostSurface, fault, printed_card};
 pub(crate) use observation::{DrawnObservation, Effect, capability_fields, observation_card};
 /// The listings a run's effects lay out as; `pub(crate)` because only the
 /// mirror groups, and it groups at render time.
 pub(crate) use observation::{Listing, exec_listing, greps_listing, reads_listing};
-pub(crate) use value::text_for_number;
-
-pub use done::elapsed_phrase;
 
 /// The closed nominal role set — the identity channel a [`Span`] may carry.
-/// An unrecognised tag degrades to plain ink rather than dropping the span.
-#[derive(
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Debug,
-    Serialize,
-    Deserialize,
-    strum::EnumString,
-    strum::IntoStaticStr,
-)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
 pub enum Role {
+    /// Plain ink, which the page and the log leave out.
+    #[default]
+    Plain,
     Path,
     Code,
     Ok,
@@ -70,29 +55,36 @@ pub enum Role {
     Strong,
 }
 
-/// A run of text optionally carrying a nominal [`Role`] — never a magnitude,
+impl Role {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if takes a reference"
+    )]
+    fn is_plain(&self) -> bool {
+        *self == Self::Plain
+    }
+}
+
+/// A run of text in a nominal [`Role`] — never a magnitude,
 /// which is [`Measure`]'s and [`Mark::Diff`]'s work.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role: Option<Role>,
+    #[serde(default, skip_serializing_if = "Role::is_plain")]
+    pub role: Role,
     pub text: String,
 }
 
 impl Span {
     pub(crate) fn new(role: Role, text: impl Into<String>) -> Self {
         Self {
-            role: Some(role),
+            role,
             text: text.into(),
         }
     }
 
     pub(crate) fn plain(text: impl Into<String>) -> Self {
-        Self {
-            role: None,
-            text: text.into(),
-        }
+        Self::new(Role::Plain, text)
     }
 }
 
@@ -101,13 +93,15 @@ impl Span {
 /// Bounded (`max` present) it renders as a proportional fill bar, unbounded as
 /// a `log2` size bar.  What labels it is the position it sits in — a
 /// [`Measure`]'s label, or a [`Field`]'s.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Readout {
     pub value: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[datum(optional)]
     pub max: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[datum(optional)]
     pub unit: Option<String>,
 }
 
@@ -137,47 +131,74 @@ pub struct Measure {
     pub readout: Readout,
 }
 
+/// Spans as a field of their own, a list to the page and the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
+#[serde(transparent)]
+pub struct Spans {
+    pub spans: Vec<Span>,
+}
+
 /// A [`Mark::Fields`] row's value: inline spans or a bare [`Readout`].  The row
 /// already carries the label, so the nested position cannot hold a second one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldVal {
-    Inline(Vec<Span>),
+    #[datum("text")]
+    Inline(Spans),
+    #[datum("measure")]
     Readout(Readout),
 }
 
 impl FieldVal {
+    pub fn inline(spans: Vec<Span>) -> Self {
+        Self::Inline(Spans { spans })
+    }
+
     /// The value's plain text — shared by [`summary_line`] and the headless
     /// stderr condenser in `exarch/src/headless.rs`.
     pub fn plain(&self) -> String {
         match self {
-            Self::Inline(spans) => spans.iter().map(|s| s.text.as_str()).collect(),
+            Self::Inline(Spans { spans }) => spans.iter().map(|s| s.text.as_str()).collect(),
             Self::Readout(r) => r.plain(),
         }
     }
 }
 
-/// One `(label, value)` row of a [`Mark::Fields`] matrix.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One `(label, value)` row of a [`Mark::Fields`] matrix.  A record, not a
+/// pair, because ral types a list homogeneously.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
     pub label: String,
     pub value: FieldVal,
 }
 
+/// A file's [`Diff`] beside its path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileDiff {
+    pub path: String,
+    pub diff: Diff,
+}
+
+/// Bytes, which a kit, having no byte literal, may write as a string or a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RawBytes(pub Vec<u8>);
+
 /// One mark on the plane — closed and small so the renderer is total, stacked
 /// openly into a [`Card`] in ral.
 ///
 /// A kit may surface every variant; `Raw` is pre-formed bytes appended
 /// verbatim.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mark {
     Text { spans: Vec<Span> },
     Measure(Measure),
     Fields { rows: Vec<Field> },
-    Diff { path: String, diff: Diff },
-    Raw { bytes: Vec<u8> },
+    Diff(FileDiff),
+    Raw { bytes: RawBytes },
 }
 
 impl Mark {
@@ -202,7 +223,7 @@ impl Card {
     /// True when the card carries a [`Mark::Diff`] — the only content that
     /// earns graded disclosure; anything else is chrome, rendered whole.
     pub(crate) fn has_diff(&self) -> bool {
-        self.0.iter().any(|m| matches!(m, Mark::Diff { .. }))
+        self.0.iter().any(|m| matches!(m, Mark::Diff(_)))
     }
 
     /// True when the card is one line of text, which a frame would only lift
@@ -218,7 +239,7 @@ impl Card {
         self.0
             .iter()
             .filter_map(|m| match m {
-                Mark::Diff { diff, .. } => Some(diff.lines()),
+                Mark::Diff(file) => Some(file.diff.lines()),
                 _ => None,
             })
             .reduce(u32::saturating_add)
@@ -250,7 +271,7 @@ pub(crate) fn summary_line(card: &Card) -> String {
                 &spans
                     .iter()
                     .map(|s| {
-                        if s.role == Some(Role::Strong) {
+                        if s.role == Role::Strong {
                             format!("{}: ", s.text)
                         } else {
                             s.text.clone()
@@ -264,8 +285,8 @@ pub(crate) fn summary_line(card: &Card) -> String {
                 .map(|f| format!("{} {}", f.label, f.value.plain()))
                 .collect::<Vec<_>>()
                 .join(", "),
-            Mark::Diff { path, .. } => format!("diff {path}"),
-            Mark::Raw { bytes } => one_spaced(&String::from_utf8_lossy(bytes)),
+            Mark::Diff(file) => format!("diff {}", file.path),
+            Mark::Raw { bytes } => one_spaced(&String::from_utf8_lossy(&bytes.0)),
         };
         if !part.is_empty() {
             parts.push(part);
@@ -326,7 +347,7 @@ mod tests {
                 rows: vec![
                     Field {
                         label: "a".into(),
-                        value: FieldVal::Inline(vec![Span::plain("1")]),
+                        value: FieldVal::inline(vec![Span::plain("1")]),
                     },
                     Field {
                         label: "b".into(),
@@ -338,16 +359,16 @@ mod tests {
                     },
                 ],
             },
-            Mark::Diff {
+            Mark::Diff(FileDiff {
                 path: "a.rs".into(),
                 diff: Diff {
                     hunks: vec![],
                     added: 0,
                     removed: 0,
                 },
-            },
+            }),
             Mark::Raw {
-                bytes: b"x \n y".to_vec(),
+                bytes: RawBytes(b"x \n y".to_vec()),
             },
         ]);
         let line = summary_line(&card);

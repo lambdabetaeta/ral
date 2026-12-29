@@ -2,7 +2,8 @@
 
 use super::super::PhysicalLine;
 use super::*;
-use crate::card::{self, Card, Change, Diff, Field, FieldVal, Hunk, Mark, Measure, Readout};
+use crate::card::{self, Card, Change, Diff, Field, FieldVal, FileDiff, Hunk, Mark, Measure};
+use crate::card::{RawBytes, Readout};
 use crate::card::{Row, Seg, Tag};
 use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
@@ -456,14 +457,14 @@ fn card() -> Card {
             readout: readout.clone(),
         }),
         Mark::Fields {
-            rows: [FieldVal::Inline(vec![]), FieldVal::Readout(readout)]
+            rows: [FieldVal::inline(vec![]), FieldVal::Readout(readout)]
                 .map(|value| Field {
                     label: "field".into(),
                     value,
                 })
                 .into(),
         },
-        Mark::Diff {
+        Mark::Diff(FileDiff {
             path: "file".into(),
             diff: Diff {
                 hunks: vec![Hunk {
@@ -478,9 +479,9 @@ fn card() -> Card {
                 added: 4,
                 removed: 1,
             },
-        },
+        }),
         Mark::Raw {
-            bytes: vec![0, 255],
+            bytes: RawBytes(vec![0, 255]),
         },
     ])
 }

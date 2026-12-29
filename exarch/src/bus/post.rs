@@ -173,7 +173,7 @@ pub(crate) fn surface_notice(done: Option<&DoneEvent>) -> String {
                  result. `workers` shows current status; an ID cannot recover a handle.",
                 done.id.0,
                 done.title,
-                crate::card::elapsed_phrase(Duration::from_millis(done.elapsed_ms)),
+                crate::clock::took(Duration::from_millis(done.elapsed_ms)),
             )
         },
     )

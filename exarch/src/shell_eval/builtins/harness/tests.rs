@@ -228,7 +228,7 @@ fn a_helper_reads_its_own_pins_and_not_its_parents() {
     report_of(
         &mut session,
         "pinner",
-        r#"exarch-pins `set [key: "note", body: `card ["hi there"]]
+        r#"exarch-pins `set [key: "note", body: `card [`text [spans: [[role: `plain, text: "hi there"]]]]]
            exarch-agents `reply [mine: !{exarch-pins `read "note"}, theirs: !{exarch-pins `read "tasks"}]
            exarch-tasks `add "child task""#,
     );
@@ -275,7 +275,7 @@ fn clearing_tasks_leaves_a_card_the_kit_does_not_know() {
     let mut session = trunk();
     ok(
         &mut session,
-        "exarch-pins `set [key: 'tasks', body: `card ['mine']]",
+        "exarch-pins `set [key: 'tasks', body: `card [`text [spans: [[role: `plain, text: 'mine']]]]]",
     );
     eval(&mut session, "exarch-tasks `clear");
     let read = ok(&mut session, "exarch-pins `read 'tasks'");
@@ -298,7 +298,7 @@ fn a_foreign_card_under_tasks_fails_the_kit_didactically() {
     let mut session = trunk();
     ok(
         &mut session,
-        r#"exarch-pins `set [key: "tasks", body: `card [`text [spans: [[text: "not task shaped"]]]]]"#,
+        r#"exarch-pins `set [key: "tasks", body: `card [`text [spans: [[role: `plain, text: "not task shaped"]]]]]"#,
     );
     let result = eval(&mut session, r#"exarch-tasks `add "x""#);
     assert_shows(

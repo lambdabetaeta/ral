@@ -248,7 +248,7 @@ fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
     let since = here(&agent.fleet.log);
     agent.ral(
         &SessionScope::default().child(),
-        r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "ship the reminder"]]]]"#,
+        r#"exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "ship the reminder"]]]]"#,
         5,
     );
     let script = Script::new()
@@ -302,7 +302,8 @@ fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     let (mut agent, _scratch) = Agent::socket_for_test(launch, factory);
-    let pin = r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "none"]]]]"#;
+    let pin =
+        r#"exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "none"]]]]"#;
     assert!(!agent.ral(&SessionScope::default().child(), pin, 5).failed);
     let script = Script::new().then(Reply::text("said"));
     set_provider(&mut agent, scripted("test-model", script));
@@ -531,7 +532,7 @@ fn an_agent_at_rest_can_only_enquire_of_its_context() {
             "only `exarch-context` is answered",
         ),
         (
-            "exarch-pins `set [key: 'x', body: `text [spans: [[text: 'y']]]]",
+            "exarch-pins `set [key: 'x', body: `text [spans: [[role: `plain, text: 'y']]]]",
             "only `exarch-context` is answered",
         ),
     ];
@@ -801,7 +802,8 @@ fn a_failure_is_followed_by_no_question() {
 
     let script = |_| Script::new().then(Reply::text("working")).then(failed());
     let mut carried = full(script);
-    let pin = "exarch-pins `set [key: 'goal', body: `text [spans: [[text: 'ship it']]]]";
+    let pin =
+        "exarch-pins `set [key: 'goal', body: `text [spans: [[role: `plain, text: 'ship it']]]]";
     let _ = carried.ral(&SessionScope::default().child(), pin, 5);
     let _ = human_exchange(&mut carried, "go");
     assert_eq!(requests(&carried), 2, "the pin carries it on");

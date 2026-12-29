@@ -1,5 +1,6 @@
 //! Time as exarch writes it for people.
 
+use jiff::fmt::friendly::{Designator, Spacing, SpanPrinter};
 use jiff::{Timestamp, tz::TimeZone};
 use std::time::Duration;
 
@@ -14,6 +15,15 @@ pub fn hms(secs: u64) -> String {
     } else {
         format!("{secs}s")
     }
+}
+
+/// How long something took, in prose: `47 secs`, `1 min 12 secs`, `1 hr 3 mins`.
+/// Whole seconds, balanced up to hours.
+pub fn took(elapsed: Duration) -> String {
+    static PRINTER: SpanPrinter = SpanPrinter::new()
+        .designator(Designator::Short)
+        .spacing(Spacing::BetweenUnitsAndDesignators);
+    PRINTER.unsigned_duration_to_string(&Duration::from_secs(elapsed.as_secs()))
 }
 
 /// An instant in the system time zone, as `Mon 14:05`.

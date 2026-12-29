@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::agent_directory::{Emitter, LiveStates, LiveUpdate, SentStates};
-use crate::card::Card;
+use crate::card::{Card, RawBytes};
 use crate::host::Host;
 use crate::policy::Sandbox;
 use crate::provider::Provider;
@@ -313,7 +313,7 @@ fn cards_and_faults_reach_stderr_and_fail_nothing() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
     let card = Card(vec![Mark::Raw {
-        bytes: b"a rendered surface".to_vec(),
+        bytes: RawBytes(b"a rendered surface".to_vec()),
     }]);
     h.commit(&row(ROOT, 1, Record::Display(ViewEvent::Card { card })));
     // A helper that began and ended between two looks.

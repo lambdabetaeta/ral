@@ -1,7 +1,7 @@
 //! The edits, `edit-hash` and `edit-replace`, and the line witnesses that they check.
 
 use super::{Eol, harness, invalid, read_text_file, rows_of};
-use crate::card::{Diff, encode_edit};
+use crate::card::{Diff, FileDiff, HostSurface};
 use crate::failure::{EditFailure, ExarchFailure, LiteralMiss};
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -244,7 +244,8 @@ pub(super) fn builtin_edit_hash(
 fn surface_edit(mooring: &Mooring, path: &str, old: &str, new: &str) {
     let diff = Diff::between(old, new);
     if !diff.hunks.is_empty() {
-        mooring.surface_data(encode_edit(path, &diff));
+        let path = path.to_owned();
+        mooring.surface_data(HostSurface::Edit(FileDiff { path, diff }).encode());
     }
 }
 

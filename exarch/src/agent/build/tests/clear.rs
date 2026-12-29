@@ -189,7 +189,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
 #[test]
 fn worker_delivery_groups_visible_records_without_syncing() {
     use crate::bus::PostDetail;
-    use crate::card::{Card, Mark};
+    use crate::card::{Card, Mark, RawBytes};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Done, DoneEvent, Observation, Observed, WorkerId};
@@ -209,10 +209,12 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     };
     let card = |bytes: &[u8]| {
         let bytes = bytes.to_vec();
-        Card(vec![Mark::Raw { bytes }])
+        Card(vec![Mark::Raw {
+            bytes: RawBytes(bytes),
+        }])
     };
     let bytes = |card: &Card| match card.marks() {
-        [Mark::Raw { bytes }] => bytes.clone(),
+        [Mark::Raw { bytes }] => bytes.0.clone(),
         other => panic!("one raw mark: {other:?}"),
     };
     crate::agent::engine::deferred_sink(agent.address(), 0)
@@ -402,7 +404,7 @@ fn seeded() -> Seeded {
         &SessionScope::default().child(),
         r#"let keep = 1
 spawn "blocker" { test-clear-block-forever }
-exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#,
+exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "keep this pin"]]]]"#,
         5,
     );
     assert!(!result.failed, "{}", result.text);
@@ -718,7 +720,7 @@ fn clear_resets_what_the_session_made_without_resetting_the_address() {
     let result = agent.ral(
         &SessionScope::default().child(),
         r#"let made = 1
-exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
+exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "old goal"]]]]"#,
         5,
     );
     assert!(!result.failed, "{}", result.text);

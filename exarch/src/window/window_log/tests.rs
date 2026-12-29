@@ -140,7 +140,7 @@ fn the_fold_says_what_the_live_run_says() {
     let (waiting, main_waits, main_goes_on) = held(Reply::text("waiting").input(11));
     let (stopped, stop_asked, let_stop) = held(Reply::stopped("partial"));
     let acts = [
-        "exarch-pins `set [key: 'k', body: `text [spans: [[text: 'y']]]]",
+        "exarch-pins `set [key: 'k', body: `text [spans: [[role: `plain, text: 'y']]]]",
         "exarch-schedules `add [trigger: `after '1h', label: 'x', prompt: 'y']",
         "exarch-agents `start [prompt: 'go', name: 'aide-1', type: `amnemon, \
          grant: `inherit, model: `role 'aide']",

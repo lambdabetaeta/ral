@@ -1,6 +1,6 @@
 //! The pins family of the enquiries.
 
-use crate::card::{Card, encode_card};
+use crate::card::Card;
 use crate::record::{LocalControl, Pins};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -27,16 +27,7 @@ impl Dispatch<'_> {
     }
 
     pub(super) fn pin_read(&self, key: &str) -> Result<FOValue, Error> {
-        self.pins(|pins| match pins.get(key) {
-            Some(card) => FOValue::Variant {
-                label: "some".into(),
-                payload: Some(encode_card(card).into()),
-            },
-            None => FOValue::Variant {
-                label: "none".into(),
-                payload: None,
-            },
-        })
+        self.pins(|pins| pins.get(key).map(|card| Card::clone(card)).encode())
     }
 
     pub(super) fn pin_list(&self) -> Result<FOValue, Error> {

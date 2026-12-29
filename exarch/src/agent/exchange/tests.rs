@@ -907,7 +907,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
             session.losses = crate::agent::MAX_CONSECUTIVE_LOSSES;
         }
         let kill = format!(
-            "killed: exarch-pins `set [key: \"mid\", body: `text [spans: [[text: \"kept\"]]]]\n\
+            "killed: exarch-pins `set [key: \"mid\", body: `text [spans: [[role: `plain, text: \"kept\"]]]]\n\
              /bin/sh -c '[ \"$PPID\" != \"{}\" ] && kill -9 \"$PPID\"'",
             std::process::id()
         );

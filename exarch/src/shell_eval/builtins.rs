@@ -2,19 +2,20 @@
 //! `ral-core` before any user or model source compiles. They are the agent's tools,
 //! which do not belong in core.
 
-use crate::card::{encode_skill, text_for_number};
+use crate::card::{HostSurface, fault};
 use crate::enquiry::{Give, Look, Request};
-use crate::failure::{CardFailure, DecodeRefusal, ExarchFailure, SkillFailure};
+use crate::failure::{ExarchFailure, SkillFailure};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
 use grep::regex::RegexMatcherBuilder;
 use grep::searcher::{BinaryDetection, SearcherBuilder, sinks::Lossy};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::{
     CodecFailure, Denial, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Projection,
-    Read, Reason, RegexCause, RegexFailure, Utf8Subject,
+    ProtocolData, Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
 use ral_core::io::{TEXT_LIMIT, read_whole};
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
@@ -704,7 +705,7 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
     let place = found.place();
     let body = skill::read_skill_body(&found)?;
     // Only once the body is in hand, so no load is claimed that did not happen.
-    mooring.surface_data(encode_skill(name));
+    mooring.surface_data(HostSurface::Skill(name.to_owned()).encode());
     Ok(Value::string(format!("// skill root: {place}\n\n{body}")))
 }
 
@@ -740,12 +741,12 @@ fn builtin_skill_list(_args: &[Value], _mooring: &Mooring, shell: &mut Shell) ->
 }
 
 /// `exarch-surface EVENT`: the core's surface, after refusing here, where the
-/// script can be told, a card that puts text where a number is wanted.
+/// script can be told, a card with something wrong in it.
 fn builtin_exarch_surface(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let event = FOValue::try_from(&args[0]).ok();
-    if let Some(field) = event.as_ref().and_then(text_for_number) {
-        let why = DecodeRefusal::Card(CardFailure::TextForNumber(field));
-        return Err(Error::new(Reason::host(&why)).into());
+    if let Some(why) = event.as_ref().and_then(fault) {
+        let refused = harness::decode_error("exarch-surface", ProtocolData::Request, why);
+        return Err(refused.into());
     }
     builtin_surface(args, mooring, shell)
 }
@@ -756,7 +757,7 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 13] = [
     BuiltinEntry::new(
         Cow::Borrowed("exarch-surface"),
         ral_core::typecheck::builtins::scheme::surface_op,
-        "exarch-surface <event>  — surface a card or event onto the rail: `card renders a card there. Register writes use only exarch-pins `set / `clear, not surface tags. A value of no known class is shown as its printing.",
+        "exarch-surface <event>  — surface a card or event onto the rail: `card renders a card there, and one with something wrong in it is refused with the field's name. Register writes use only exarch-pins `set / `clear, not surface tags. A value of no known class is shown as its printing.",
         BuiltinBody::Static(builtin_exarch_surface),
     ),
     BuiltinEntry::new(

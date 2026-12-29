@@ -348,7 +348,7 @@ pub(super) fn cmd_help(app: &mut App) {
             }
             Field {
                 label,
-                value: FieldVal::Inline(vec![Span::plain(c.help)]),
+                value: FieldVal::inline(vec![Span::plain(c.help)]),
             }
         })
         .collect();
@@ -506,7 +506,7 @@ fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
             max: Some(100),
             unit: Some("% used".into()),
         }),
-        Consumption::Spent { .. } => FieldVal::Inline(vec![Span::plain(a.figure_text())]),
+        Consumption::Spent { .. } => FieldVal::inline(vec![Span::plain(a.figure_text())]),
     };
     Field {
         label: a.label_at(now),

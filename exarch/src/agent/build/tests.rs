@@ -488,7 +488,7 @@ fn narrowed_socket_helper_replacement_syncs_forensic_before_reap_and_preserves_g
     close_exchange(&mut helper, "kept-question", "kept-answer");
     let pin = helper.ral(
         &SessionScope::default().child(),
-        r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "socket-pin"]]]]"#,
+        r#"exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "socket-pin"]]]]"#,
         5,
     );
     assert!(!pin.failed, "{}", pin.text);

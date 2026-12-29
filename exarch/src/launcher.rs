@@ -55,7 +55,7 @@ impl Launcher {
         let why = card::Span::plain(format!("{why}. {NO_MODEL}{wait}"));
         let model = card::Field {
             label: "model".into(),
-            value: card::FieldVal::Inline(vec![why]),
+            value: card::FieldVal::inline(vec![why]),
         };
         let window = Window::before(RunInfo {
             folder: ral_core::path::shown(&self.cwd),

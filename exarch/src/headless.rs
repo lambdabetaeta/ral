@@ -5,7 +5,7 @@
 
 use crate::SessionInfo;
 use crate::agent_directory::{AgentDirectory, LiveUpdate, SentStates, WORKER_PANIC_PREFIX};
-use crate::card::{self, Mark, Tag, observation_card};
+use crate::card::{self, FileDiff, Mark, Tag, observation_card};
 use crate::provider::{ModelSelection, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
@@ -346,7 +346,7 @@ fn card_stderr(marks: &[Mark]) -> Vec<String> {
                     out.push(format!("  {}: {value}", f.label));
                 }
             }
-            Mark::Diff { path, diff } => {
+            Mark::Diff(FileDiff { path, diff }) => {
                 out.push(format!("[diff: {path}]"));
                 for h in &diff.hunks {
                     for row in &h.rows {
@@ -363,7 +363,7 @@ fn card_stderr(marks: &[Mark]) -> Vec<String> {
                 }
             }
             Mark::Raw { bytes } => {
-                let text = String::from_utf8_lossy(bytes);
+                let text = String::from_utf8_lossy(&bytes.0);
                 out.extend(text.lines().map(|l| format!("  {l}")));
             }
         }

@@ -221,10 +221,10 @@ pub(super) fn desaturate(c: Color, t: f32) -> Color {
 }
 
 /// Cards name roles, never colours: every card hue lives here.
-fn role_style(role: Role) -> Style {
+pub(super) fn span_style(role: Role) -> Style {
     match role {
         Role::Path => Style::default().fg(CYAN),
-        Role::Code => Style::default().fg(Color::White),
+        Role::Plain | Role::Code => Style::default().fg(Color::White),
         Role::Ok => Style::default().fg(LIME).add_modifier(Modifier::BOLD),
         Role::Warn => Style::default().fg(ORANGE).add_modifier(Modifier::BOLD),
         Role::Bad => Style::default().fg(RED).add_modifier(Modifier::BOLD),
@@ -233,11 +233,6 @@ fn role_style(role: Role) -> Style {
             .fg(Color::White)
             .add_modifier(Modifier::BOLD),
     }
-}
-
-/// Roled spans bind through [`role_style`]; roleless ones take plain white ink.
-pub(super) fn span_style(role: Option<Role>) -> Style {
-    role.map_or_else(|| Style::default().fg(Color::White), role_style)
 }
 
 /// One card span in the ink its role binds.

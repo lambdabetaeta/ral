@@ -2,6 +2,7 @@
 //! run of [`Seg`]ments carrying the word-level emphasis `similar` picks out.
 //! [`Diff::between`] is the one place a pair of texts becomes this shape.
 
+use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, DiffTag, InlineChange, TextDiff};
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ fn tally(hunks: &[Hunk]) -> (u32, u32) {
 ///
 /// `old` and `new` are the 1-indexed lines of the first row before and after
 /// the edit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Hunk {
     pub old: u32,
@@ -47,7 +48,7 @@ impl Hunk {
 
 /// One run of a row's text, `emph` when it is the part that changed against
 /// the row's paired line — `similar`'s intra-line word diff.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Seg {
     pub emph: bool,
@@ -66,7 +67,7 @@ impl Seg {
 
 /// One row of a [`Hunk`]'s unified list, carrying its text as a run of
 /// [`Seg`]ments.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub tag: Tag,
@@ -74,19 +75,8 @@ pub struct Row {
 }
 
 /// Context, a removed line, or an inserted line.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    strum::EnumString,
-    strum::IntoStaticStr,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
 pub enum Tag {
     Context,
     Del,

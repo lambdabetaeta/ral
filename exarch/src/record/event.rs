@@ -5,7 +5,7 @@
 use super::fault::{self, Remedy};
 use super::mail::{read_message, read_wakeup};
 use super::{EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
-use crate::card::{self, DrawnObservation, Mark, Role, Span, elapsed_phrase};
+use crate::card::{self, DrawnObservation, Mark, Role, Span};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
 use ral_core::fact::Done;
 use std::time::Duration;
@@ -54,13 +54,10 @@ impl Event {
     /// The only place a head is put together.
     pub(super) fn new(sign: Sign, verb: &str, brackets: Option<&str>, words: &str) -> Self {
         let (verb_ink, words_ink) = match sign {
-            Sign::Fault => (Some(Role::Bad), None),
-            Sign::Out | Sign::Back | Sign::Note => (Some(Role::Muted), Some(Role::Muted)),
+            Sign::Fault => (Role::Bad, Role::Plain),
+            Sign::Out | Sign::Back | Sign::Note => (Role::Muted, Role::Muted),
         };
-        let mut head = vec![Span {
-            role: verb_ink,
-            text: verb.into(),
-        }];
+        let mut head = vec![Span::new(verb_ink, verb)];
         if let Some(name) = brackets.filter(|name| !name.is_empty()) {
             head.extend([
                 Span::plain(" "),
@@ -68,11 +65,7 @@ impl Event {
             ]);
         }
         if !words.is_empty() {
-            let words = Span {
-                role: words_ink,
-                text: words.into(),
-            };
-            head.extend([Span::plain(" "), words]);
+            head.extend([Span::plain(" "), Span::new(words_ink, words)]);
         }
         Self {
             sign,
@@ -83,12 +76,9 @@ impl Event {
     }
 
     /// `text` on the rows beneath, where there is any.
-    fn under(mut self, role: Option<Role>, text: &str) -> Self {
+    fn under(mut self, role: Role, text: &str) -> Self {
         if !text.is_empty() {
-            let spans = vec![Span {
-                role,
-                text: text.into(),
-            }];
+            let spans = vec![Span::new(role, text)];
             self.beneath.push(Mark::Text { spans });
         }
         self
@@ -153,15 +143,14 @@ impl Event {
             Voice::Human | Voice::Relay => return None,
         };
         let (name, words) = read.map_or((None, text), |(name, words)| (Some(name), words));
-        Some(Self::new(Sign::Back, verb, name, "").under(None, words))
+        Some(Self::new(Sign::Back, verb, name, "").under(Role::Plain, words))
     }
 
     /// A look has no name, so its brackets hold what came of it.
     fn act(act: EnquiryAction, subject: Option<&str>, outcome: &Result<String, String>) -> Self {
         let verb = act.verb();
         let looked = |sign, came: &str| {
-            Self::new(sign, verb, Some(came), "")
-                .under(Some(Role::Path), subject.unwrap_or_default())
+            Self::new(sign, verb, Some(came), "").under(Role::Path, subject.unwrap_or_default())
         };
         let bare = || Self::new(Sign::Out, verb, subject, "");
         match (act, outcome) {
@@ -169,9 +158,9 @@ impl Event {
             (_, Err(why)) => Self::new(Sign::Fault, verb, subject, &format!("refused: {why}")),
             (EnquiryAction::Look, Ok(shape)) => looked(Sign::Out, shape),
             (EnquiryAction::Spawn | EnquiryAction::Message | EnquiryAction::Config, Ok(said)) => {
-                bare().under(None, said)
+                bare().under(Role::Plain, said)
             }
-            (EnquiryAction::Reply, Ok(value)) => bare().under(Some(Role::Code), value),
+            (EnquiryAction::Reply, Ok(value)) => bare().under(Role::Code, value),
             (
                 EnquiryAction::New
                 | EnquiryAction::Branch
@@ -205,7 +194,7 @@ impl Event {
                 outcome,
                 elapsed_ms,
             } => {
-                let took = elapsed_phrase(Duration::from_millis(*elapsed_ms));
+                let took = crate::clock::took(Duration::from_millis(*elapsed_ms));
                 let (sign, words) = match outcome {
                     Status::Replied(()) => (Sign::Back, format!("replied after {took}")),
                     Status::Stopped => (Sign::Back, format!("stopped after {took}")),
@@ -225,7 +214,7 @@ impl Event {
                     Sign::Fault
                 };
                 let (how, detail) = outcome.parts();
-                let took = elapsed_phrase(Duration::from_millis(*elapsed_ms));
+                let took = crate::clock::took(Duration::from_millis(*elapsed_ms));
                 let detail = detail.map_or_default(|detail| format!(": {detail}"));
                 let words = format!("{how} after {took}{detail}");
                 Self::new(sign, "errand", Some(&format!("#{id} {title}")), &words)

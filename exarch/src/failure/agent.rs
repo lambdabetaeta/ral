@@ -114,7 +114,7 @@ impl<'de> Deserialize<'de> for Cause {
 }
 
 pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> String {
-    let took = crate::card::elapsed_phrase(elapsed);
+    let took = crate::clock::took(elapsed);
     match status {
         Status::Replied(_) => format!(
             "[agent '{name}' replied after {took}: run `` exarch-agents `read '{name}' `` to read it]"

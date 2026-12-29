@@ -5,7 +5,7 @@ use ral_core::shell::runtime::{Observed, WriteOutcome};
 use serde::{Deserialize, Serialize};
 
 use super::diff::Diff;
-use super::{Card, Mark, Role, Span};
+use super::{Card, FileDiff, Mark, Role, Span};
 
 /// One file mutation: where, how it settled, and — where both sides were
 /// known as text — the change itself.
@@ -76,10 +76,10 @@ pub fn change_card(change: &Change) -> Card {
         return Card(vec![heading()]);
     };
     let unsettled = (change.outcome != WriteOutcome::Committed).then(heading);
-    let diff = Mark::Diff {
+    let diff = Mark::Diff(FileDiff {
         path: change.path.clone(),
         diff: diff.clone(),
-    };
+    });
     Card(unsettled.into_iter().chain([diff]).collect())
 }
 

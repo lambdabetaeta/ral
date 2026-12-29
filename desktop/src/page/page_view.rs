@@ -260,7 +260,7 @@ fn spent(usage: &Usage) -> Option<DesktopEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exarch::card::{Change, Mark};
+    use exarch::card::{Change, Mark, RawBytes};
     use exarch::provider::ProviderError;
     use exarch::record::{Cause, Control, NonEmpty, Status};
     use ral_core::data::datum::Datum as _;
@@ -377,7 +377,7 @@ mod tests {
         };
         let card = ViewEvent::Card {
             card: Card(vec![Mark::Raw {
-                bytes: vec![0xff, 0xfe],
+                bytes: RawBytes(vec![0xff, 0xfe]),
             }]),
         };
         let refused = ViewEvent::HarnessCall {

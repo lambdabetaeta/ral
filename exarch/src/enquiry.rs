@@ -1,7 +1,7 @@
 //! Request codecs and answer validation for the exarch harness.
 
-use crate::card::{Card, encode_card, text_for_number, value_to_card};
-use crate::failure::{CardFailure, DecodeRefusal, check_name};
+use crate::card::Card;
+use crate::failure::{DecodeRefusal, check_name};
 use crate::mcp::{self, Address};
 use crate::record::{
     ConfigFile, Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn,
@@ -384,25 +384,6 @@ impl Family for PinsRequest {
 pub(crate) struct Pin {
     pub(crate) key: String,
     pub(crate) body: Card,
-}
-
-impl Datum for Card {
-    fn encode(self) -> FOValue {
-        encode_card(&self)
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let refused = |why| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Card(why)));
-        if let Some(field) = text_for_number(v) {
-            return Err(refused(CardFailure::TextForNumber(field)));
-        }
-        let card =
-            value_to_card(v).ok_or_else(|| refused(CardFailure::NotCard(ActualValue::of(v))))?;
-        if card.marks().is_empty() {
-            return Err(refused(CardFailure::Empty));
-        }
-        Ok(card)
-    }
 }
 
 // ── `exarch-config` ──────────────────────────────────────────────────────

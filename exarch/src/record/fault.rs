@@ -33,7 +33,7 @@ pub fn event(error: &ProviderError) -> Event {
 fn field(label: impl Into<String>, value: impl Into<String>) -> Field {
     Field {
         label: label.into(),
-        value: FieldVal::Inline(vec![Span::plain(value)]),
+        value: FieldVal::inline(vec![Span::plain(value)]),
     }
 }
 
