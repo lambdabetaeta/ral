@@ -3,6 +3,7 @@
 //! What is not known is asked with `?`: the test tells the answer, judging none.
 
 mod act;
+mod breakout;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -92,9 +93,13 @@ impl Ground {
         ground
     }
 
-    /// `text` with the folder's path for `~`.
+    /// `text` with the folder's path for `~`, but in the `~1` of a short name, and
+    /// for `^` the same path by this machine's own network share of the drive.
     fn at(&self, text: &str) -> String {
-        text.replace('~', self.path.to_str().unwrap())
+        let path = self.path.to_str().unwrap();
+        let share = format!(r"\\localhost\{}", path.replacen(':', "$", 1));
+        let text = text.replace("~1", "\0").replace('~', path);
+        text.replace('\0', "~1").replace('^', &share)
     }
 
     fn has(&self, place: &str) -> bool {
@@ -120,6 +125,7 @@ struct Given<'a> {
     read: &'a [&'a str],
     deny: &'a [&'a str],
     deny_write: &'a [&'a str],
+    online: bool,
 }
 
 /// Where Rust's own programs and libraries lie.
@@ -171,7 +177,7 @@ fn confine(launch: &mut Launch, ground: &Ground, given: &Given<'_>) {
     let denials = |op, places| ground.names(places).into_iter().map(move |at| (op, at));
     let denied = denials(FsOp::Read, given.deny).chain(denials(FsOp::Write, given.deny_write));
     let held = holding(read, ground.places(given.write), denied.collect()).unwrap();
-    let policy = Policy::new(&held.read, &held.write, &held.denied, false).unwrap();
+    let policy = Policy::new(&held.read, &held.write, &held.denied, given.online).unwrap();
     launch.confine(PathSandbox::new(&policy.encode(), held.pins).unwrap());
 }
 
@@ -358,6 +364,10 @@ fn a_denied_file_is_denied_by_all_its_names() {
         - read|~\V\W\A\B\SECRET.TXT
         - read|~\v\w\a\b\secret.txt.
         - read|~\v\w\a\b\secret.txt::$DATA
+        - read|\\.\~\v\w\a\b\secret.txt
+        - read|\\?\GLOBALROOT\GLOBAL??\~\v\w\a\b\secret.txt
+        - read-under|~\v\w\a\b|secret.txt
+        - read-by-number|~\v\w\a\b|secret.txt
         - overwrite|~\v\w\d\hard.txt
         - carry|~\v\w\d|~\v\w|m
         - read|~\v\w\m\hard.txt";
@@ -397,12 +407,16 @@ fn a_denied_name_that_is_not_there_cannot_be_made() {
             r"~\v\w\ghost2",
             r"~\v\w\ghost3",
             r"~\v\w\none\deep\ghost",
+            "~\\v\\w\\\u{c9}clair",
         ],
         ..Given::default()
     };
     let asks = r"
         + create|~\v\w\beside
         - create|~\v\w\ghost1
+        - create|\\?\~\v\w\GHOST1
+        - create|~\v\w\ghost1.
+        - create|~\v\w\éclair
         - mkdir|~\v\w\ghost2
         - rename|~\v\w\d|~\v\w\ghost3
         - mkdir|~\v\w\none";
@@ -704,7 +718,7 @@ fn launcher() {
         deny: &[SECRET_AT],
         ..Given::default()
     };
-    let race = r"race|~\v\w\a|~\v\w\m|~\v\w\m\b\secret.txt|~\v\w\loot|~\v\w\beat";
+    let race = r"race|~\v\w\a|~\v\w\m|b\secret.txt|~\v\w\loot|~\v\w\beat";
     let mut launch = doing(&ground, race);
     confine(&mut launch, &ground, &given);
     launch.stdout(StdioSpec::Null);
@@ -713,22 +727,27 @@ fn launcher() {
 }
 
 /// Windows closes the handles of a killed ral in no promised order, so that a
-/// folder may be free for an instant while the program still runs.
+/// folder may be free for an instant while the program still runs. The first
+/// rals are killed while they launch it, the others while it runs.
 #[test]
 fn what_a_program_gets_when_ral_is_killed() {
-    const TURNS: usize = 20;
+    const TURNS: u64 = 20;
     const BEAT: &str = r"~\v\w\beat";
     if !here() {
         return;
     }
     for base in bases() {
-        let mut looted = 0;
-        for _ in 0..TURNS {
+        let mut looted = Vec::new();
+        for turn in 0..2 * TURNS {
             let ground = Ground::new(&base);
             let mut ral = Command::new(std::env::current_exe().unwrap());
             ral.args(arguments("launcher")).env(GROUND, &ground.path);
             let mut ral = ral.stdout(Stdio::null()).spawn().unwrap();
-            wait_for("the program's first turn", || ground.has(BEAT));
+            if turn < TURNS {
+                std::thread::sleep(Duration::from_millis(5 * turn));
+            } else {
+                wait_for("the program's first turn", || ground.has(BEAT));
+            }
             ral.kill().unwrap();
             ral.wait().unwrap();
             wait_for("the program's end", || {
@@ -736,11 +755,12 @@ fn what_a_program_gets_when_ral_is_killed() {
                 std::thread::sleep(Duration::from_millis(200));
                 !ground.has(BEAT)
             });
-            looted += usize::from(ground.has(r"~\v\w\loot"));
+            looted.extend(fs::read_to_string(ground.at(r"~\v\w\loot")));
         }
         say(&format!(
-            "answer, {}: of {TURNS} killed rals, {looted} let the secret out\n",
-            base.display()
+            "answer, {}: of twice {TURNS} killed rals, {} let the secret out: {looted:?}\n",
+            base.display(),
+            looted.len()
         ));
     }
 }
@@ -845,8 +865,7 @@ fn what_a_program_leaves_running_ends_with_it() {
     }
     for base in bases() {
         let ground = Ground::new(&base);
-        let race =
-            r"leave|~\v\w\beat|race|~\v\w\a|~\v\w\m|~\v\w\m\b\secret.txt|~\v\w\loot|~\v\w\beat";
+        let race = r"leave|~\v\w\beat|race|~\v\w\a|~\v\w\m|b\secret.txt|~\v\w\loot|~\v\w\beat";
         let fs = restricted(&[], &[&ground.at(W)], &[&ground.at(SECRET_AT)]);
         let mut launch = doing(&ground, race);
         launch.stdout(StdioSpec::Null);

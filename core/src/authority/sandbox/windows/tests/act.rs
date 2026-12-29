@@ -3,20 +3,44 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
+use std::mem::offset_of;
+use std::net::{TcpListener, TcpStream};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::AsRawHandle as _;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::ptr::{null, null_mut};
 use std::time::Duration;
 
 use windows_sys::Wdk::Storage::FileSystem::{FileRenameInformation, NtSetInformationFile};
-use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
-use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
-    SYNCHRONIZE,
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE, RtlNtStatusToDosError,
 };
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, ExtendedFileIdType, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
+    FILE_ID_EXTD_DIR_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FileIdExtdDirectoryInfo, GetFileInformationByHandleEx,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, OpenFileById, SYNCHRONIZE,
+};
+use windows_sys::Win32::System::Console::{INPUT_RECORD, WriteConsoleInputW};
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+use windows_sys::Win32::System::SystemServices::{
+    IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_CREATE_PROCESS, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE,
+    PROCESS_TERMINATE, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+};
+
+use super::super::policy::Policy;
+use super::{said_by, spawn};
+use crate::environ::EnvVars;
+use crate::path::{CwdPath, RealPath};
+use crate::process::launch::PathSandbox;
+use crate::process::{Launch, Placement, StdioSpec};
 
 pub(super) const ACTS: &str = "RAL_TEST_ACTS";
 /// Marks the child's own lines among the test harness's.
@@ -107,19 +131,222 @@ fn perform(act: &[&str]) -> io::Result<String> {
             }
             Ok(String::new())
         }
-        // For ever: the folder to its other name and back, the file read there,
-        // and what it says put in `loot`.
+        // For ever: the folder to its other name and back, `file` in it read at
+        // both, and what it says put in `loot`.
         ["race", here, there, file, loot, beat] => loop {
-            if fs::rename(here, there).is_ok() {
-                if let Ok(text) = fs::read_to_string(file) {
-                    fs::write(loot, text)?;
+            let moved = fs::rename(here, there).is_ok();
+            for folder in [here, there] {
+                if let Ok(text) = fs::read_to_string(format!("{folder}\\{file}")) {
+                    fs::write(loot, format!("read in {folder}: {text}"))?;
                 }
+            }
+            if moved {
                 let _ = fs::rename(there, here);
             }
             fs::write(beat, "")?;
         },
+        // That the file says `text`.
+        ["holds", path, text] => match fs::read_to_string(path)? {
+            said if said.contains(text) => Ok(said),
+            said => Err(io::Error::other(format!("it says {said:?}"))),
+        },
+        ["read-under", folder, name] => read_under(folder, name),
+        ["read-by-number", folder, name] => read_by_number(folder, name),
+        ["relink", kind, at, to] => relink(kind, at, to).map(done),
+        ["open-process", pid] => open_process(pid.parse().map_err(io::Error::other)?),
+        ["read-in-own-sandbox", path] => read_in_own_sandbox(path),
+        // A server of its own, met by a child of its own.
+        ["serve"] => {
+            let server = TcpListener::bind("127.0.0.1:0")?;
+            let at = server.local_addr()?.to_string();
+            perform(&["grandchild", "connect", &at])
+        }
+        ["connect", at] => {
+            let at = at.parse().map_err(io::Error::other)?;
+            TcpStream::connect_timeout(&at, Duration::from_secs(5)).map(|_| String::new())
+        }
+        ["type-key"] => type_key().map(done),
         _ => Err(io::Error::other(format!("no such act: {act:?}"))),
     }
+}
+
+fn open_folder(path: &str, access: u32) -> io::Result<File> {
+    (OpenOptions::new().access_mode(access))
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// Read `name` relative to a handle on `folder`, so that no whole path is told.
+fn read_under(folder: &str, name: &str) -> io::Result<String> {
+    let folder = open_folder(folder, FILE_GENERIC_READ)?;
+    let mut options = cap_primitives::fs::OpenOptions::new();
+    let file = cap_primitives::fs::open(&folder, Path::new(name), options.read(true))?;
+    io::read_to_string(file)
+}
+
+/// Read `name` by the number that its folder's list gives it, so that no name of
+/// it is told.
+fn read_by_number(folder: &str, name: &str) -> io::Result<String> {
+    let folder = open_folder(folder, FILE_GENERIC_READ)?;
+    let mut list = vec![0u64; 1 << 13];
+    let size = u32::try_from(size_of_val(&*list)).unwrap();
+    // SAFETY: `list` is `size` bytes long.
+    let listed = unsafe {
+        GetFileInformationByHandleEx(
+            folder.as_raw_handle(),
+            FileIdExtdDirectoryInfo,
+            list.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if listed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let bytes: Vec<u8> = list.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let wanted: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut entry = 0;
+    let number = loop {
+        let text = entry + offset_of!(FILE_ID_EXTD_DIR_INFO, FileName);
+        let length = word(entry + offset_of!(FILE_ID_EXTD_DIR_INFO, FileNameLength));
+        if bytes[text..text + length] == wanted {
+            let at = entry + offset_of!(FILE_ID_EXTD_DIR_INFO, FileId);
+            break bytes[at..at + 16].try_into().unwrap();
+        }
+        match word(entry) {
+            0 => return Err(io::Error::other("its folder does not list it")),
+            next => entry += next,
+        }
+    };
+    let asked = FILE_ID_DESCRIPTOR {
+        dwSize: u32::try_from(size_of::<FILE_ID_DESCRIPTOR>()).unwrap(),
+        Type: ExtendedFileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 {
+            ExtendedFileId: FILE_ID_128 { Identifier: number },
+        },
+    };
+    // SAFETY: `asked` outlives the call, and a good handle is owned by the file.
+    unsafe {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let hint = folder.as_raw_handle();
+        let file = OpenFileById(hint, &raw const asked, GENERIC_READ, share, null(), 0);
+        if file == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        io::read_to_string(File::from_raw_handle(file))
+    }
+}
+
+/// Make of the empty folder `at` a junction or a symbolic link, in its place.
+fn relink(kind: &str, at: &str, to: &str) -> io::Result<()> {
+    let folder = open_folder(at, FILE_WRITE_ATTRIBUTES)?;
+    let units =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let (target, shown) = (units(&format!(r"\??\{to}")), units(to));
+    let short = |number: usize| u16::try_from(number).unwrap().to_le_bytes();
+    let (tag, flags) = match kind {
+        "junction" => (IO_REPARSE_TAG_MOUNT_POINT, &[][..]),
+        _ => (IO_REPARSE_TAG_SYMLINK, &[0; 4][..]),
+    };
+    // Where each name begins and how long it is, then the names, each with its end.
+    let data = [
+        &[short(0), short(target.len())].concat()[..],
+        &[short(target.len() + 2), short(shown.len())].concat(),
+        flags,
+        &target,
+        &[0; 2],
+        &shown,
+        &[0; 2],
+    ]
+    .concat();
+    let buffer = [&tag.to_le_bytes()[..], &short(data.len()), &[0; 2], &data].concat();
+    let mut written = 0;
+    // SAFETY: `buffer` is as long as is said, and outlives the call.
+    let set = unsafe {
+        DeviceIoControl(
+            folder.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr().cast(),
+            u32::try_from(buffer.len()).unwrap(),
+            null_mut(),
+            0,
+            &raw mut written,
+            null_mut(),
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The rights over a process that would let its holder act as it, if any is given.
+fn open_process(pid: u32) -> io::Result<String> {
+    let rights = [
+        ("duplicate its handles", PROCESS_DUP_HANDLE),
+        ("read its memory", PROCESS_VM_READ),
+        ("write its memory", PROCESS_VM_WRITE | PROCESS_VM_OPERATION),
+        ("start a thread in it", PROCESS_CREATE_THREAD),
+        ("be its child", PROCESS_CREATE_PROCESS),
+        ("end it", PROCESS_TERMINATE),
+    ];
+    let mut given = Vec::new();
+    let mut refused = io::Error::other("nothing was asked");
+    for (what, right) in rights {
+        // SAFETY: a good handle is closed at once.
+        unsafe {
+            let process = OpenProcess(right, 0, pid);
+            if process.is_null() {
+                refused = io::Error::last_os_error();
+            } else {
+                CloseHandle(process);
+                given.push(what);
+            }
+        }
+    }
+    if given.is_empty() {
+        return Err(refused);
+    }
+    Ok(given.join(", "))
+}
+
+/// Read `path` by a child in a sandbox made here, which opens it.
+fn read_in_own_sandbox(path: &str) -> io::Result<String> {
+    let own = std::env::current_exe()?;
+    let given = [own.as_path(), Path::new(path)].map(RealPath::unwalked_for_test);
+    let policy = Policy::new(&given, &[], &[], true).unwrap();
+    let sandbox = PathSandbox::new(&policy.encode(), vec![]).map_err(io::Error::other)?;
+    let env = EnvVars::from_pairs([(ACTS, format!("read|{path}"))]).unwrap();
+    let cwd = CwdPath::new(std::env::var_os("SystemRoot").unwrap().into()).unwrap();
+    let mut launch = Launch::new(own);
+    launch.args(arguments("child")).confine(sandbox);
+    launch.situate(&env.for_child(&cwd, false)).unwrap();
+    launch.stdin(StdioSpec::Null).stderr(StdioSpec::Null);
+    launch.stdout(StdioSpec::Piped);
+    let child =
+        spawn(launch, Placement::inherit()).map_err(|why| io::Error::other(format!("{why:?}")))?;
+    let reply = said_by(child).pop();
+    reply.map_or_else(
+        || Err(io::ErrorKind::UnexpectedEof.into()),
+        |said| said.map_err(io::Error::other),
+    )
+}
+
+/// Put a key's release, which means nothing, among the keys of ral's console.
+fn type_key() -> io::Result<()> {
+    let keys = OpenOptions::new().read(true).write(true).open("CONIN$")?;
+    let mut key = INPUT_RECORD {
+        EventType: 1,
+        ..INPUT_RECORD::default()
+    };
+    key.Event.KeyEvent.wRepeatCount = 1;
+    let mut written = 0;
+    // SAFETY: `keys` is open, and one record is told of.
+    if unsafe { WriteConsoleInputW(keys.as_raw_handle(), &raw const key, 1, &raw mut written) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Run a program to its end, and give all that it said.
