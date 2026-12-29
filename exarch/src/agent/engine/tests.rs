@@ -15,7 +15,8 @@ fn a_rejected_probe_disconnects_with_its_fault() {
 
     let probe = Probe::PathBytes("/scratch".into());
     let cause = ProbeFailure::Busy;
-    let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
+    let link = Link::Identity(Arc::new(crate::boot::test_transport()));
+    let engine = Engine::new(link, None).unwrap();
     let failure = engine
         .read::<()>(None, |_| {
             Err(ProbeError::Rejected {
@@ -49,7 +50,8 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     .with_hint("second");
     let fault = Fault::from(original.clone());
     let lost = Disconnect::Refused(fault);
-    let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
+    let link = Link::Identity(Arc::new(crate::boot::test_transport()));
+    let engine = Engine::new(link, None).unwrap();
     let lost = WaitError::Disconnected(lost);
     assert_eq!(
         engine.read::<()>(None, |_| Err(ProbeError::Unanswered(lost.clone()))),

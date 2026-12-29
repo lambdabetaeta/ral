@@ -42,10 +42,18 @@ impl Grants {
         }
     }
 
+    /// Whether every layer lets programs use the network.
+    pub fn online(&self) -> bool {
+        self.permits(&Privilege::Net)
+    }
+
     /// Whether every layer lets `server` be called.
     pub fn reaches(&self, server: Server) -> bool {
-        let power = Privilege::Verb(Flag::Server(server));
-        let permits = |layer: &Grant| layer.filled().powers().evidence(&power).permits();
+        self.permits(&Privilege::Verb(Flag::Server(server)))
+    }
+
+    fn permits(&self, power: &Privilege) -> bool {
+        let permits = |layer: &Grant| layer.filled().powers().evidence(power).permits();
         self.layers.iter().all(permits)
     }
 }

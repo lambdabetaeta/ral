@@ -331,6 +331,27 @@ fn a_helper_kept_off_the_network_is_offered_no_hosted_search() {
     }
 }
 
+/// A place's `--restrict` is beneath the session: neither the profile nor the record tells of it.
+#[cfg(unix)]
+#[test]
+fn no_hosted_search_where_the_engine_is_off_the_network_beneath_the_record() {
+    use ral_core::authority::grant::value::{Grant, Item, Side};
+    let offline = Grant {
+        deny: Side {
+            net: Some(vec![Item::Any]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    };
+    let cfg = TestLaunch {
+        grants: ral_core::test_helper::stack([ral_core::test_helper::layer(offline)]),
+        ..TestLaunch::new("system")
+    };
+    let (agent, _scratch) = Agent::socket_for_test(cfg, FakeFactory::new([Guest::Spawns]));
+    assert!(agent.body.log.grants().open().unwrap().is_empty());
+    assert!(!agent.may_search());
+}
+
 #[test]
 fn a_fork_inherits_from_memory_without_reading_the_record() {
     use crate::bus::{Command, ContextRead};

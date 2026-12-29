@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::agent::EngineLost;
-use crate::agent::engine::Engine;
+use crate::agent::engine::{Engine, Link};
 use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
 use crate::record::{RemoteEngine, ShellLocation};
@@ -82,10 +82,11 @@ impl Dialled {
             origin,
         });
         (transport.await_attached(within)).map_err(WaitError::into_disconnect)?;
-        Ok(Engine::Socket {
+        let link = Link::Socket {
             transport: Box::new(transport),
             reaper,
-        })
+        };
+        Engine::new(link, within).map_err(WaitError::into_disconnect)
     }
 }
 
@@ -128,10 +129,10 @@ impl LocalFactory {
 }
 
 impl Factory for LocalFactory {
-    fn make(&self, origin: Origin, _within: Option<&Scope>) -> Result<Engine, Disconnect> {
-        IdentityTransport::make(Arc::clone(&self.runtime), self.definition, origin)
-            .map(|transport| Engine::Identity(Arc::new(transport)))
-            .map_err(|refused| Disconnect::Refused(refused.into()))
+    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+        let transport = IdentityTransport::make(Arc::clone(&self.runtime), self.definition, origin)
+            .map_err(|refused| Disconnect::Refused(refused.into()))?;
+        Engine::new(Link::Identity(Arc::new(transport)), within).map_err(WaitError::into_disconnect)
     }
 
     fn location(&self) -> ShellLocation {

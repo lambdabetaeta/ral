@@ -78,9 +78,10 @@ impl PendingAgent {
         for (label, booking, schedule) in schedules.bookings() {
             if let Some(event) = &schedule.event {
                 // A resume may have narrowed them.
-                let grants = (self.engine.read(None, |t| t.grants()))
-                    .map_err(|why| unstarted(&why.into_disconnect(), self.agent.run_dir()))?;
-                let allowed = grants.reaches(Server::Mcp(event.server.to_string()));
+                let allowed = self
+                    .engine
+                    .grants()
+                    .reaches(Server::Mcp(event.server.to_string()));
                 let token = Arc::clone(&self.agent.fleet.launch.policy.mcp_token);
                 listen(&address, label.into(), booking, token, allowed);
             }
@@ -139,7 +140,7 @@ impl PreparedFleet {
         let grants = first
             .read(None, |t| t.recorded_grants())
             .map_err(|why| unstarted(&why.into_disconnect(), self.launch.run_dir()))?;
-        let root = PreparedAgent::new(&self.launch, who, first, provider, grants, None)
+        let root = PreparedAgent::new(&self.launch, who, first, provider, grants)
             .map_err(io::Error::other)?;
         Ok(super::recover::PreparedRun::start(self, root))
     }
@@ -237,7 +238,7 @@ fn prepare(
         None => fleet.launch.root(id, called, fleet.log.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called, woken),
     };
-    PreparedAgent::new(&fleet.launch, who, engine, provider, grants, within)
+    PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
 }
 
 /// The model that `body`'s agent chose for another.

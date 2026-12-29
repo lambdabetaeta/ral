@@ -12,7 +12,6 @@ use crate::agent::{Agent, Body, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::IdleLimit;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
-use crate::failure::EngineStep;
 use crate::mcp::{Address, McpToken};
 use crate::policy::Ceiling;
 use crate::provider::{ModelSelection, Provider, Toolset};
@@ -251,11 +250,8 @@ impl PreparedAgent {
         engine: Engine,
         provider: Arc<Provider>,
         grants: RecordedGrants,
-        within: Option<&Scope>,
     ) -> Result<Self, Error> {
-        let system = launch
-            .prompt_for(&launch.recipe().template, &engine, &who, within)
-            .map_err(|why| super::engine::failure(EngineStep::Starting, why.into_disconnect()))?;
+        let system = launch.prompt_for(&launch.recipe().template, &engine, &who);
         let (sender, thread) = park(who.id).map_err(|why| {
             Error::io(
                 ral_core::fact::IoOperation::StartThread,

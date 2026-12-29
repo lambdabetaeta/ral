@@ -6,7 +6,7 @@
 - The guest's only way out is one explicit proxy, found on its own loopback at `127.0.0.1:3128`, which answers `CONNECT` and nothing else. PID 1 listens there and carries each connection to the host on a vsock stream of its own. The guest has no other interface and no route, so a connection to any other address fails at once, and nothing answers DNS.
 - No command can open a vsock (seccomp refuses the family), and PID 1 dials no port but the gate's for a connection, so a command reaches the judge or nothing.
 - The guest is pointed at the proxy by `HTTPS_PROXY`, with `NO_PROXY` for loopback; plain `http://`, HTTP/3, QUIC, other ports and UDP have no path out.
-- Provider-side web search never crosses the gate; it is a separate policy bit. A grant that withholds the network withholds it too, an agent's own grant included (`Agent::may_search`); `--chat` keeps it.
+- Provider-side web search never crosses the gate; it is a separate policy bit. The engine's own grants answer: where any layer withholds the network, a place's `--restrict` and an agent's own grant included, it is not offered (`Agent::may_search`); `--chat` keeps it.
 
 ## The judgment
 

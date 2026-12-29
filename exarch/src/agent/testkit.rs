@@ -731,7 +731,7 @@ fn prepare_fixture(
         None => fleet.launch.root(id, called, fleet.log.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called, false),
     };
-    let prepared = PreparedAgent::new(&fleet.launch, who, engine, provider, grants, None)
+    let prepared = PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
         .map_err(|why| why.plain())?;
     Ok((name, prepared))
 }

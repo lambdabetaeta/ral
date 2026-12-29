@@ -290,14 +290,7 @@ impl Agent {
                 ));
             }
         };
-        let system = match launch.prompt_for(&recipe.template, &fresh, self.address().who(), None) {
-            Ok(system) => system,
-            Err(lost) => {
-                return RebindOutcome::Failed(format!(
-                    "the restarted shell could not report its grants: {lost}"
-                ));
-            }
-        };
+        let system = launch.prompt_for(&recipe.template, &fresh, self.address().who());
         let generation = match self.mailbox.rebound(system, &mut self.body.log) {
             Ok(generation) => generation,
             Err(Unavailable::Ended) => return self.ended(),

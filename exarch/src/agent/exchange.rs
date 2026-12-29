@@ -489,11 +489,11 @@ impl Agent {
         Ok(body.sent() < before)
     }
 
-    /// Whether the provider's web search is offered: not to a helper whose grant withholds the
+    /// Whether the provider's web search is offered: not where the engine's grants withhold the
     /// network.
     pub(super) fn may_search(&self) -> bool {
         self.fleet.launch.policy.search
-            && (self.body.log.grants().open()).is_ok_and(|held| !held.offline())
+            && (self.live_engine()).is_some_and(|engine| engine.grants().online())
     }
 
     /// A Claude refuses a thought signed under other tools than the request

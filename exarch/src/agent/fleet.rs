@@ -7,7 +7,6 @@ use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::nursery::{ChildThread, Nursery};
 use crate::bus::{AgentAddress, AgentIdentity, ReportsTo, Run};
 use crate::record::AgentId;
-use ral_core::carrier::WaitError;
 use ral_core::own::OwnDir;
 use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{FreshSession, Origin, RecordedGrants};
@@ -90,13 +89,12 @@ impl Launch {
         template: &str,
         engine: &Engine,
         who: &AgentIdentity,
-        within: Option<&Scope>,
-    ) -> Result<String, WaitError> {
+    ) -> String {
         let own = crate::prompt::with_grant(
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
-            &engine.read(within, |t| t.grants())?,
+            engine.grants(),
         );
-        Ok(if self.policy.tools.is_empty() {
+        if self.policy.tools.is_empty() {
             own
         } else {
             self.index.apply(
@@ -111,7 +109,7 @@ impl Launch {
                 },
                 &who.name,
             )
-        })
+        }
     }
 }
 

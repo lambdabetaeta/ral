@@ -188,7 +188,7 @@ pub(crate) fn preflight(
                     None => fleet.launch.root(id, called, &fleet.scope),
                     Some(above) => (fleet.launch).helper(above, id, called, node.lineage.woken()),
                 };
-                let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants, None)
+                let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants)
                     .map_err(|why| why.plain())?;
                 Ok((owner, due))
             });

@@ -12,6 +12,7 @@ use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason, WorkerRow};
 use ral_core::process::{CancelCause, Scope, SessionScope};
+use ral_core::protocol::probe::Grants;
 use ral_core::shell::runtime::DeferredSink;
 use std::sync::Arc;
 
@@ -36,7 +37,13 @@ pub(super) fn deferred_sink(address: &AgentAddress, generation: u64) -> Arc<dyn 
     })
 }
 
-pub(crate) enum Engine {
+/// An engine, known with the grants of its session.
+pub(crate) struct Engine {
+    link: Link,
+    grants: Grants,
+}
+
+pub(crate) enum Link {
     Identity(Arc<IdentityTransport>),
     Socket {
         transport: Box<SocketTransport>,
@@ -44,26 +51,66 @@ pub(crate) enum Engine {
     },
 }
 
-impl Engine {
-    #[cfg(test)]
-    pub(crate) fn identity(&self) -> &Arc<IdentityTransport> {
-        match self {
-            Self::Identity(transport) => transport,
-            Self::Socket { .. } => panic!("expected an identity engine"),
-        }
-    }
-
-    pub(crate) fn transport(&self) -> &dyn Transport {
+impl Link {
+    fn transport(&self) -> &dyn Transport {
         match self {
             Self::Identity(transport) => &**transport,
             Self::Socket { transport, .. } => &**transport,
         }
     }
+}
+
+/// What `probe` reads over `transport`, unless the engine is silent and `within` is cancelled.
+fn read<T>(
+    transport: &dyn Transport,
+    within: Option<&Scope>,
+    probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
+) -> Result<T, WaitError> {
+    let read = match within {
+        Some(within) => probe(&Stoppable { transport, within }),
+        None => probe(transport),
+    };
+    read.map_err(|e| match e {
+        ProbeError::Unanswered(why) => why,
+        ProbeError::Rejected { probe, cause } => {
+            let fault = ConnectionFault::ProbeRejected { probe, cause };
+            let fault = Disconnect::Lost(ConnectionFailure::Faulted(fault));
+            WaitError::Disconnected(transport.disconnect(fault))
+        }
+    })
+}
+
+impl Engine {
+    /// Asks the session's grants once, before any run: only a `grant` block changes them, and
+    /// only for its own extent.
+    ///
+    /// # Errors
+    /// The engine did not answer, or `within` stopped the wait.
+    pub(crate) fn new(link: Link, within: Option<&Scope>) -> Result<Self, WaitError> {
+        let grants = read(link.transport(), within, |t| t.grants())?;
+        Ok(Self { link, grants })
+    }
+
+    pub(crate) fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    #[cfg(test)]
+    pub(crate) fn identity(&self) -> &Arc<IdentityTransport> {
+        match &self.link {
+            Link::Identity(transport) => transport,
+            Link::Socket { .. } => panic!("expected an identity engine"),
+        }
+    }
+
+    pub(crate) fn transport(&self) -> &dyn Transport {
+        self.link.transport()
+    }
 
     pub(crate) fn install(&self, address: &AgentAddress, generation: u64) {
         self.transport()
             .set_deferred_sink(deferred_sink(address, generation));
-        if let Self::Socket { transport, .. } = self {
+        if let Link::Socket { transport, .. } = &self.link {
             let (id, run) = (address.id(), Arc::clone(address.run()));
             transport.watch_silence(move |silent| {
                 run.live().hear(id, Transient::ShellSilent(silent));
@@ -72,9 +119,9 @@ impl Engine {
     }
 
     pub(crate) fn remote(&self) -> Option<RemoteEngine> {
-        match self {
-            Self::Identity(_) => None,
-            Self::Socket { reaper, .. } => reaper.remote(),
+        match &self.link {
+            Link::Identity(_) => None,
+            Link::Socket { reaper, .. } => reaper.remote(),
         }
     }
 
@@ -82,25 +129,13 @@ impl Engine {
         self.transport().disconnect_cause()
     }
 
-    /// What `probe` reads, unless the engine is silent and `within` is cancelled.
+    /// [`read`] over this engine.
     pub(crate) fn read<T>(
         &self,
         within: Option<&Scope>,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
     ) -> Result<T, WaitError> {
-        let transport = self.transport();
-        let read = match within {
-            Some(within) => probe(&Stoppable { transport, within }),
-            None => probe(transport),
-        };
-        read.map_err(|e| match e {
-            ProbeError::Unanswered(why) => why,
-            ProbeError::Rejected { probe, cause } => {
-                let fault = ConnectionFault::ProbeRejected { probe, cause };
-                let fault = Disconnect::Lost(ConnectionFailure::Faulted(fault));
-                WaitError::Disconnected(transport.disconnect(fault))
-            }
-        })
+        read(self.transport(), within, probe)
     }
 
     /// The shell's workers, for what exarch asks unbidden: a silent shell is not waited for.
@@ -113,10 +148,10 @@ impl Engine {
     /// End this engine and certify that its supervised work has stopped. Over an engine that is
     /// silent, or lost, `within` stops the wait.
     pub(crate) fn end(&self, within: &Scope) -> Result<(), LocationError> {
-        match self {
-            Self::Identity(transport) => transport.end().map_err(LocationError::WorkersSurvived),
+        match &self.link {
+            Link::Identity(transport) => transport.end().map_err(LocationError::WorkersSurvived),
             // The reaper, not the session's goodbye, certifies the end.
-            Self::Socket { transport, reaper } => {
+            Link::Socket { transport, reaper } => {
                 let parted = transport.end(Some(within)).is_ok();
                 reaper.reap((!parted).then_some(within))
             }
