@@ -18,9 +18,10 @@ use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::test_helper::eventually;
 use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -93,15 +94,20 @@ fn scenario(script: Script) -> Scenario {
 }
 
 impl Scenario {
-    /// The exarchate in `run`, over the folder at `dir`; `held` is told of its scratch.
+    /// The exarchate in `run`, over the folder at `dir`; `held` is told where its scratch is,
+    /// and is kept until this thread ends.
     fn start(
         self,
         run: &OwnDir,
         dir: &Path,
-        held: &Sender<Weak<Scratch>>,
+        held: &Sender<PathBuf>,
     ) -> Result<(Host, OwnDir), String> {
         let scratch = Arc::new(Scratch::for_test(EXARCH, "attend").unwrap());
-        held.send(Arc::downgrade(&scratch)).unwrap();
+        // The scratch lies in a folder of its own, which its drop removes.
+        held.send(scratch.path().parent().unwrap().to_path_buf())
+            .unwrap();
+        thread_local!(static ENDS: OnceCell<Sender<PathBuf>> = const { OnceCell::new() });
+        ENDS.with(|ends| ends.set(held.clone())).unwrap();
         let workspace: Workspace = |_, folders, scratch, config| {
             for_workspace(Profile::Dangerous, folders, scratch, config).map_err(|e| e.plain())
         };
@@ -161,8 +167,15 @@ impl Scenario {
         let out = hear(&run, first, far, move || self.start(&own, &dir, &to), on);
         // One that is left still writes in the folder, which goes now.
         let scratch = held.recv().unwrap();
-        let over = || (scratch.strong_count() == 0).then_some(());
-        eventually(Duration::from_secs(10), over).expect("the exarchate ends");
+        let ended = held.recv_timeout(Duration::from_secs(10));
+        assert_eq!(
+            ended,
+            Err(RecvTimeoutError::Disconnected),
+            "the exarchate ends"
+        );
+        // An engine's thread may be the last to let it go.
+        let gone = || (!scratch.exists()).then_some(());
+        eventually(Duration::from_secs(10), gone).expect("the scratch is removed");
         out
     }
 }

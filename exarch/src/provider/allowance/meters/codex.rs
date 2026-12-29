@@ -24,10 +24,10 @@ pub(in crate::provider::allowance) fn read(
         );
     };
     engine.block_on(async {
-        cell.prepare(admit)
+        let token = cell
+            .prepare(admit)
             .await
             .map_err(|e| format!("refresh login: {}", e.describe()))?;
-        let token = cell.snapshot();
         let request = token
             .request_headers("application/json")
             .into_iter()

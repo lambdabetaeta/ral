@@ -186,6 +186,7 @@ fn finalize(granted: Granted) -> Result<OAuthToken, String> {
             raw.scope
         ));
     }
+    super::signed_in_with(&raw.access_token, &raw.refresh_token)?;
     let claims: IdClaims = jwt_payload(raw.id_token.expose())?;
     if claims.nonce.as_deref() != Some(nonce.as_str()) {
         return Err("the sign-in's ID token answers a different attempt; try again".to_string());

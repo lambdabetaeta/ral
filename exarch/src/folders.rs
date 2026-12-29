@@ -15,7 +15,6 @@ use crate::vm::{Mounts, SharedFolder};
 use ral_core::authority::grant::value::Side;
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, RemotePath, shown, whereabouts};
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, WithdrawalProof};
@@ -168,8 +167,8 @@ pub struct HostShells {
 }
 
 impl HostShells {
-    /// The sandbox of the shells over `shared` under all of `config`, where they start, and the
-    /// system prompt.
+    /// The sandbox of the shells over `shared`, in the order chosen, under all of `config`,
+    /// where they start, and the system prompt.
     pub(crate) fn grants_for<'a>(
         &self,
         product: &Product,
@@ -177,8 +176,8 @@ impl HostShells {
         config: &[CapabilityFile],
         shared: impl IntoIterator<Item = &'a SharedFolder>,
     ) -> Result<(GrantStack, CwdPath, String), String> {
-        let shared = shared.into_iter().map(|of| (&of.name, of.share()));
-        let folders: Vec<_> = (shared.collect::<BTreeMap<_, _>>().into_values())
+        let folders: Vec<_> = (shared.into_iter())
+            .map(SharedFolder::share)
             .map(|share| (share.folder, share.read_only))
             .collect();
         let (stack, cwd) = (self.workspace)(profile, &folders, &self.scratch, config)?;
@@ -544,6 +543,29 @@ mod tests {
         let outcome = shares.change(&asked, &mut |_, _, _, _| RebindOutcome::Rebound);
         assert!(matches!(outcome, FolderOutcome::Shared(0)), "{outcome:?}");
         assert!(!shares.brief(None).folders[0].read_only);
+    }
+
+    #[test]
+    fn the_shells_start_in_the_folder_chosen_first_and_not_the_first_by_name() {
+        let dir = workshop("chosen-order");
+        let folders: Vec<_> = ["b", "a"]
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::create_dir(&path).expect("fixture folder");
+                SharedFolder::for_test(&real(&path))
+            })
+            .into();
+        let here = HostShells {
+            workspace: |profile, folders, scratch, config| {
+                for_workspace(profile, folders, scratch, config).map_err(|e| e.plain())
+            },
+            scratch: Arc::new(Scratch::for_test(EXARCH, "chosen-order").expect("scratch")),
+            baseline: Baseline::default(),
+        };
+        let (_, cwd, _) = here
+            .grants_for(&EXARCH_PRODUCT, Profile::Reasonable, &[], &folders)
+            .expect("grants over two folders");
+        assert!(cwd.as_path().ends_with("b"), "{cwd:?}");
     }
 
     fn share(folder: &Path) -> FolderChange {

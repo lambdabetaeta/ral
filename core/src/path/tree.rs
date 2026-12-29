@@ -136,15 +136,6 @@ impl Walk {
             .same_file_system()
             .filter(move |name: &EntryName| !hidden || name.as_os_str() != OsStr::new(".git"))
     }
-}
-
-impl<F: Filter> Walk<F> {
-    /// Enter no directory deeper than `max`.
-    #[must_use]
-    pub fn max_depth(mut self, max: Option<usize>) -> Self {
-        self.max_depth = max;
-        self
-    }
 
     /// The walk, asking `filter` of each entry.
     pub fn filter<G: Filter>(self, filter: G) -> Walk<G> {
@@ -154,7 +145,7 @@ impl<F: Filter> Walk<F> {
             max_depth,
             same_file_system,
             follow_links,
-            filter: _,
+            filter: (),
         } = self;
         Walk {
             root,
@@ -164,6 +155,15 @@ impl<F: Filter> Walk<F> {
             same_file_system,
             follow_links,
         }
+    }
+}
+
+impl<F: Filter> Walk<F> {
+    /// Enter no directory deeper than `max`.
+    #[must_use]
+    pub fn max_depth(mut self, max: Option<usize>) -> Self {
+        self.max_depth = max;
+        self
     }
 
     /// Enter no mount beneath the root: no `/proc`, `/sys`, or `/dev`.

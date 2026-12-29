@@ -179,10 +179,10 @@ async fn list_login(
     cell: &oauth::CredentialHandle,
     admit: &Admission,
 ) -> Result<Vec<ListedModel>, String> {
-    cell.prepare(admit)
+    let token = cell
+        .prepare(admit)
         .await
         .map_err(|why| format!("could not refresh the login: {}", why.describe()))?;
-    let token = cell.snapshot();
     let endpoint = &account.service.endpoint;
     let request = match token.login() {
         Login::Chatgpt => http

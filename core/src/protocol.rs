@@ -88,13 +88,15 @@ impl RecordedGrants {
     /// [`ProtocolFailure::Decode`] under [`ProtocolData::RecordedGrants`] when
     /// the recorded grants are malformed or name another host's paths.
     pub fn open(&self) -> Result<GrantStack, Error> {
-        GrantStack::decode(&self.0).map_err(|cause| {
+        let mut stack = GrantStack::decode(&self.0).map_err(|cause| {
             Error::new(ProtocolFailure::Decode {
                 kind: ProtocolData::RecordedGrants,
                 operation: "attach".into(),
                 cause,
             })
-        })
+        })?;
+        stack.rehold();
+        Ok(stack)
     }
 }
 

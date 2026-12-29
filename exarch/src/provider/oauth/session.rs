@@ -145,17 +145,21 @@ impl CredentialHandle {
         self.0.state.lock_ignore_poison().credential.token().clone()
     }
 
-    /// What a request to `endpoint` presents, and the token in it; a signed-out
-    /// account has nothing.
-    pub(in crate::provider) fn auth_data(
-        &self,
-        endpoint: &str,
-    ) -> Result<(genai::resolver::AuthData, Secret), CredentialFailure> {
+    /// The token to present; a signed-out account has none.
+    fn live(&self) -> Result<OAuthToken, CredentialFailure> {
         let token = match &self.0.state.lock_ignore_poison().credential {
             CredentialState::Live(live) => Some(live.token().clone()),
             CredentialState::Retired(_) => None,
         };
-        let token = token.ok_or_else(|| self.failure(CredentialCause::Removed))?;
+        token.ok_or_else(|| self.failure(CredentialCause::Removed))
+    }
+
+    /// What a request to `endpoint` presents, and the token in it.
+    pub(in crate::provider) fn auth_data(
+        &self,
+        endpoint: &str,
+    ) -> Result<(genai::resolver::AuthData, Secret), CredentialFailure> {
+        let token = self.live()?;
         Ok((token.auth_data(endpoint), token.access_token))
     }
 
@@ -166,12 +170,17 @@ impl CredentialHandle {
         )
     }
 
-    /// Dropping a waiter cannot cancel a submitted rotating-token exchange.
-    pub(in crate::provider) async fn prepare(&self, admit: &Admission) -> Result<(), PrepareError> {
+    /// The token to present, fresh. Dropping a waiter cannot cancel a submitted
+    /// rotating-token exchange.
+    pub(in crate::provider) async fn prepare(
+        &self,
+        admit: &Admission,
+    ) -> Result<OAuthToken, PrepareError> {
         self.prepare_admitted(Instant::now() + DEADLINE, admit, async |current| {
             refresh(&current).await
         })
-        .await
+        .await?;
+        Ok(self.live()?)
     }
 
     /// `deadline` bounds the lease and the decision to submit, not the exchange.

@@ -134,9 +134,7 @@ impl Engine {
         shell.push_session_stack(ceiling);
         shell.session.ceiling_len = shell.dynamic_env.grants.len();
         if !session.recorded.is_empty() {
-            let mut recorded = session.recorded.open()?;
-            recorded.rehold();
-            shell.narrow_again(recorded)?;
+            shell.narrow_again(session.recorded.open()?)?;
         }
         Ok(Self::new(shell))
     }

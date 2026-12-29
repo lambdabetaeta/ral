@@ -597,6 +597,17 @@ impl RefreshResponse {
     }
 }
 
+/// Both tokens of a finished sign-in.
+fn signed_in_with(access: &Secret, refresh: &Secret) -> Result<(), String> {
+    if [access, refresh]
+        .iter()
+        .any(|token| token.expose().trim().is_empty())
+    {
+        return Err("the sign-in returned an empty access or refresh token; sign in again".into());
+    }
+    Ok(())
+}
+
 fn nonempty_token(token: Option<&Secret>, field: RefreshTokenField) -> Result<(), RefreshFailure> {
     match token {
         Some(token) if token.expose().trim().is_empty() => Err(RefreshFailure::EmptyToken(field)),

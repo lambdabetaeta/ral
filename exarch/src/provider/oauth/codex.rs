@@ -273,14 +273,7 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
     value.filter(|s| !s.trim().is_empty())
 }
 fn finalize(raw: RawTokens) -> Result<OAuthToken, String> {
-    if [&raw.access_token, &raw.refresh_token]
-        .iter()
-        .any(|token| nonempty(Some(token.expose())).is_none())
-    {
-        return Err(
-            "Codex sign-in returned an empty access or refresh token; sign in again".into(),
-        );
-    }
+    super::signed_in_with(&raw.access_token, &raw.refresh_token)?;
     let claims = decode_claims(raw.id_token.expose())
         .ok_or_else(|| "Codex sign-in returned an invalid ID token; sign in again".to_owned())?;
     let subject = nonempty(claims.sub.as_deref())

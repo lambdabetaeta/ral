@@ -2,6 +2,7 @@
 
 use crate::cli::Frontend;
 use crate::host::Stage;
+use crate::product::{EXARCH_PRODUCT, Product};
 use crate::provider::{self, Choice, ProviderSource, ProviderStores, Tuning};
 use crate::record::recover;
 use crate::window::{Window, attach, messages::RunInfo, start};
@@ -144,7 +145,7 @@ impl Launcher {
             detached: false,
             words_follow: false,
         };
-        let options = resume_options(served, None);
+        let options = resume_options(&EXARCH_PRODUCT, served, None);
         let (run, location) = (self.folder(name)?, self.launch.location());
         drop(app::RunLock::soon(&run));
         let claimed = runs::claim(app::EXARCH, run, options, &location)?;
@@ -158,7 +159,16 @@ impl Launcher {
     }
 }
 
-pub(crate) fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptions {
+/// The apps do not show that work is booked.
+pub(crate) fn resumes_on_reset(product: &Product, mode: Frontend) -> bool {
+    !mode.is_headless() && !product.shells.is_app()
+}
+
+pub(crate) fn resume_options(
+    product: &Product,
+    mode: Frontend,
+    stage: Option<&Stage>,
+) -> recover::ResumeOptions {
     recover::ResumeOptions {
         now: app::now_unix_ms(),
         headless: mode.is_headless(),
@@ -166,7 +176,7 @@ pub(crate) fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::
             let (kind, text) = s.seed();
             (kind, text.to_owned())
         }),
-        resume_on_reset: !mode.is_headless(),
+        resume_on_reset: resumes_on_reset(product, mode),
         shells: recover::OldShellStatus::Here,
     }
 }

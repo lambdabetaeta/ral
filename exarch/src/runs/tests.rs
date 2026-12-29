@@ -18,7 +18,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 fn options(c: &crate::cli::Cli, stage: Option<&Stage>) -> recover::ResumeOptions {
-    crate::launcher::resume_options(crate::cli::Frontend::of(c), stage)
+    crate::launcher::resume_options(
+        &crate::product::EXARCH_PRODUCT,
+        crate::cli::Frontend::of(c),
+        stage,
+    )
 }
 
 fn append_line(run: &OwnDir, line: &Line) {

@@ -182,7 +182,7 @@ impl Credential {
         tokio::select! {
             biased;
             () = super::retry::wait_for_cancel(cancel) => Err(ProviderError::Cancelled),
-            result = login.prepare(admit) => result.map_err(|why| match why {
+            result = login.prepare(admit) => result.map(drop).map_err(|why| match why {
                 oauth::PrepareError::Credential(why) => ProviderError::Credential(why),
                 oauth::PrepareError::Unavailable(why) => ProviderError::Unavailable(why),
             }),

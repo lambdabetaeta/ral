@@ -9,7 +9,7 @@ use crate::cli::{self, Frontend};
 use crate::config::Stated;
 use crate::failure::McpFailure;
 use crate::host::{Host, Stage};
-use crate::launcher::resume_options;
+use crate::launcher::{resume_options, resumes_on_reset};
 use crate::mcp::{Address, McpToken};
 use crate::product::{self, Product, Shells};
 use crate::provider::credential::CredentialStore;
@@ -260,7 +260,7 @@ fn launch(
     // Before the accounts are looked for, and without making anything.
     let resume = (c.resume.take())
         .map(|target| {
-            let mut options = resume_options(mode, stage.as_ref());
+            let mut options = resume_options(product, mode, stage.as_ref());
             if location == ShellLocation::Chat {
                 options.shells = recover::OldShellStatus::None;
             }
@@ -914,8 +914,7 @@ impl PendingLaunch<'_> {
             } else {
                 provider::Toolset::offered(c.thinking_tool)
             },
-            // The apps do not show that work is booked.
-            resume_on_reset: !headless && !self.process.product.shells.is_app(),
+            resume_on_reset: resumes_on_reset(self.process.product, self.mode),
             disk_warn_bytes: self.disk_warn_bytes,
             fuel: agent::SPAWN_FUEL,
             search: self.search,
