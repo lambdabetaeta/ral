@@ -130,7 +130,6 @@ impl Burst {
 #[derive(Debug)]
 pub struct Call {
     seq: Seq,
-    tool: String,
     cmd: String,
     intent: String,
     verdict: Option<Verdict>,
@@ -140,14 +139,6 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn id(&self) -> BlockId {
-        BlockId::new(self.seq)
-    }
-
-    pub fn tool(&self) -> &str {
-        &self.tool
-    }
-
     pub fn cmd(&self) -> &str {
         &self.cmd
     }
@@ -263,8 +254,7 @@ pub enum Delta {
 )]
 pub struct Blocks<S = ()> {
     blocks: VecDeque<Block<S>>,
-    /// Cumulative usage this session has billed, per the forensic usage trail
-    /// — one of the fidelity inputs this fold admits Forensic for.
+    /// Cumulative usage this session has billed, per the forensic usage trail.
     usage: Usage,
     /// The last turn's prompt size — the context gauge's numerator.
     last_input: u64,
@@ -296,8 +286,7 @@ impl<S: Default> Blocks<S> {
         self.blocks.iter_mut().map(|b| &mut b.slot)
     }
 
-    /// Cumulative usage billed so far, per the forensic usage trail — the
-    /// context-floor numerator a printer grades committed prose against.
+    /// Cumulative usage billed so far, per the forensic usage trail.
     pub fn usage(&self) -> Usage {
         self.usage
     }
@@ -553,10 +542,9 @@ impl<S: Default> Blocks<S> {
     fn step_display(&mut self, seq: Seq, d: ViewEvent) -> Delta {
         match d {
             ViewEvent::Thinking { text } => self.join(Member::Thinking(text)),
-            ViewEvent::ToolCall { tool, cmd, summary } => match summary {
+            ViewEvent::ToolCall { cmd, summary, .. } => match summary {
                 Some(intent) => self.join(Member::Call(Call {
                     seq,
-                    tool,
                     cmd,
                     intent,
                     verdict: None,

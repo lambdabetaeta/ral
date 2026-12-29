@@ -7,7 +7,6 @@ use ratatui::text::{Line, Span};
 
 use crate::card::Card;
 
-use super::fidelity::Fidelity;
 use super::gauge;
 use super::line;
 use super::md;
@@ -45,7 +44,7 @@ pub(super) fn opening(card: &Card, width: u16) -> Vec<Line<'static>> {
 }
 
 /// The `/legend` panel: every rail shape, agent hue, value step, stratum, bar
-/// and fidelity grade, drawn by the real builders rather than redescribed, so a
+/// and ink, drawn by the real builders rather than redescribed, so a
 /// palette or shape change shows up here with no edit.
 pub(super) fn legend_panel(width: u16) -> Vec<Line<'static>> {
     let head = |s: &str| {
@@ -141,9 +140,6 @@ pub(super) fn legend_panel(width: u16) -> Vec<Line<'static>> {
         ],
         width,
     ));
-    ls.push(Line::from(note(
-        "  one more field colour exists, the echo wash, glossed under fidelity",
-    )));
 
     ls.push(Line::default());
     ls.push(head("bars · length and texture"));
@@ -205,31 +201,16 @@ pub(super) fn legend_panel(width: u16) -> Vec<Line<'static>> {
     ));
 
     ls.push(Line::default());
-    ls.push(head("fidelity"));
+    ls.push(head("ink"));
     let prose = "An answer the model committed to the transcript.";
     let first =
         |lines: Vec<Line<'static>>| lines.into_iter().next().map_or_default(|line| line.spans);
-    let sample = |f: Fidelity| first(md::render_md(prose, width, 0, f));
-    let pressed = |context: u8| sample(Fidelity { context, echo: 0 });
     ls.extend(line::legend_rows(
-        vec![
-            ("sound", pressed(0)),
-            ("pressed", pressed(1)),
-            ("drained", pressed(2)),
-            ("distressed", pressed(3)),
-            (
-                "echoed",
-                sample(Fidelity {
-                    context: 0,
-                    echo: 2,
-                }),
-            ),
-            ("thinking", first(md::render_thinking(prose, width, 0))),
-        ],
+        vec![("thinking", first(md::render_thinking(prose, width, 0)))],
         width,
     ));
     ls.push(Line::from(note(
-        "  context pressure drains the ink by degrees; echoing the script just run washes the field behind it; thinking is drained always, being provisional",
+        "  thinking is drained always, being provisional",
     )));
 
     ls

@@ -21,7 +21,7 @@ Variables differ in what they can say.
 | magnitude (lines changed, tokens) | lightness | rail value step, the ctx% bar, the elapsed-wait bar |
 | magnitude | size | log2 bars on collapsed headers; one sparkline bar per call |
 | addition/deletion ratio | grain | a braille run on a diff header |
-| unreliability of prose | saturation, background | context pressure drains foreground saturation; an echo of the script just run washes the background; neither touches lightness |
+| deliberation | saturation, lightness | thinking prose is drained and dimmed; an answer is drawn at full ink |
 
 - **The rail is the keystone.** The left two columns of every block carry shape, hue and lightness at once, so the session's shape reads as a thumbnail. The human's prompt is the one block not tinted by an agent's hue.
 - **Position separates events from state.** The rail on the left is what happened; the pin register on the right edge is what is ([[design/pins|pins]]). The agents-by-turns matrix re-projects the same blocks: row hue is the agent, brightness is token spend relative to the heaviest spender.

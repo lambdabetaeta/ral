@@ -294,7 +294,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     child
         .append_assistant(assistant_with_tool("in-flight"), None, None)
         .unwrap();
-    let dispatch = child
+    let _ = child
         .record_line(NonEmpty {
             first: LocalTranscript::ToolDispatched {
                 id: "in-flight".into(),
@@ -310,7 +310,6 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
             )],
         })
         .unwrap();
-    let id = BlockId::new(dispatch.records().rest[0].locus().seq());
     let dir = root.context().run_dir();
     let (actor, helper) = (root.id(), child.id());
     let slices = root
@@ -360,7 +359,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
             }
         })
         .flat_map(Burst::calls)
-        .find(|call| call.id() == id)
+        .find(|call| call.intent() == "where")
         .unwrap();
     assert_eq!(call.verdict(), Some(Verdict::of("", true)));
 }

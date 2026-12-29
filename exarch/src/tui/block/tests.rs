@@ -6,13 +6,13 @@ use crate::record::{
     ViewEvent, Voice,
 };
 
-/// The first block a fold makes of `record`, with `note` beside it.
-fn noted(record: Record, note: BlockNote) -> Blocks<BlockState> {
+/// The first block a fold makes of `record`.
+fn block_of(record: Record) -> Blocks<BlockState> {
     let mut fold = Blocks::new();
     let at = Locus::placeholder(Seq::new(1, 0));
     let _ = fold.step(&Recorded::new(AgentId::new(0), at, 0, record));
     if let Some((kind, state)) = fold.slot_mut(0) {
-        *state = BlockState::new(kind, note, Detail::Full);
+        *state = BlockState::new(kind, Detail::Full);
     }
     fold
 }
@@ -111,10 +111,7 @@ fn an_acts_text_opens_on_its_dial() {
     assert_eq!((shut.lines().count(), open.lines().count()), (3, 5));
     assert!(!dial(Err(&long)).0);
 
-    let fold = noted(
-        act(EnquiryAction::Spawn, "hunter", Ok(&long)),
-        BlockNote::Bare,
-    );
+    let fold = block_of(act(EnquiryAction::Spawn, "hunter", Ok(&long)));
     let (kind, state) = (fold.blocks()[0].kind(), fold.blocks()[0].slot());
     let rows = state.log_rows(kind, AgentSlot(0)).rows;
     assert!(
@@ -148,11 +145,7 @@ fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
     let thinking = ViewEvent::Thinking {
         text: "first thought\n".into(),
     };
-    let note = BlockNote::Burst {
-        answer_chars: 0,
-        floors: HashMap::new(),
-    };
-    let group = noted(thinking.into(), note);
+    let group = block_of(thinking.into());
     let (kind, state) = (group.blocks()[0].kind(), group.blocks()[0].slot());
     let rows = |open| state.draw(kind, READ_W, AgentSlot(0), (open, 0)).rows;
     let committed = rows("").len();

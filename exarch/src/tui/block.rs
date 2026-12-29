@@ -14,7 +14,6 @@
 
 use super::banner;
 use super::dial::{Detail, Dial, Part};
-use super::fidelity::Fidelity;
 use super::group;
 use super::line;
 use super::md::{self, MD_INDENT};
@@ -23,11 +22,10 @@ use super::rail::{self, RailKind};
 use super::row::Row;
 use super::text::{self, is_blank};
 use crate::card::{self, Card, Change};
-use crate::record::{BlockId, BlockKind, Burst, Event, INVALID_INPUT, Sign};
+use crate::record::{BlockKind, Burst, Event, INVALID_INPUT, Sign};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 /// Unrecorded content rendered at the block's current width.
 #[derive(Clone)]
@@ -49,28 +47,19 @@ pub(super) enum Chrome {
 pub(super) enum BlockNote {
     #[default]
     Bare,
-    Prose(Fidelity),
-    /// The mass of the prose the deliberation became — the grain's
-    /// denominator, recorded after the burst it weighs — and each call's
-    /// context floor as it was made.
-    Burst {
-        answer_chars: u32,
-        floors: HashMap<BlockId, u8>,
-    },
+    /// The mass of the prose the deliberation became: the grain's
+    /// denominator, recorded after the burst it weighs.
+    Burst { answer_chars: u32 },
     /// An aside's whole content.
     Chrome(Chrome),
 }
 
 /// A block kind combined with its display note.
 enum Shape<'a> {
-    Prose {
-        src: &'a str,
-        fidelity: Fidelity,
-    },
+    Prose(&'a str),
     Burst {
         burst: &'a Burst,
         answer_chars: u32,
-        floors: Option<&'a HashMap<BlockId, u8>>,
     },
     /// Never folded into a run, and carrying no magnitude.
     Event(&'a Event),
@@ -98,27 +87,14 @@ impl<'a> Shape<'a> {
     fn of(kind: &'a BlockKind, note: &'a BlockNote) -> Self {
         use BlockKind as K;
         match kind {
-            K::Burst(burst) => {
-                let (answer_chars, floors) = match note {
-                    BlockNote::Burst {
-                        answer_chars,
-                        floors,
-                    } => (*answer_chars, Some(floors)),
-                    _ => (0, None),
-                };
-                Self::Burst {
-                    burst,
-                    answer_chars,
-                    floors,
-                }
-            }
-            K::Answer { text } => Self::Prose {
-                src: text,
-                fidelity: match note {
-                    BlockNote::Prose(fidelity) => *fidelity,
-                    _ => Fidelity::default(),
+            K::Burst(burst) => Self::Burst {
+                burst,
+                answer_chars: match note {
+                    BlockNote::Burst { answer_chars } => *answer_chars,
+                    _ => 0,
                 },
             },
+            K::Answer { text } => Self::Prose(text),
             K::Prompt {
                 arrival: Some(event),
                 ..
@@ -168,7 +144,7 @@ impl<'a> Shape<'a> {
     /// step reads it, so prose volume lightens the rail as a diff's does.
     fn magnitude(&self) -> Option<u32> {
         match self {
-            Self::Prose { src, .. } => Some(u32::try_from(src.lines().count()).unwrap_or(u32::MAX)),
+            Self::Prose(src) => Some(u32::try_from(src.lines().count()).unwrap_or(u32::MAX)),
             Self::Changes(changes) => Some(changes.iter().map(Change::lines).sum()),
             Self::Card { card, .. } => card.magnitude(),
             _ => None,
@@ -178,7 +154,7 @@ impl<'a> Shape<'a> {
     /// The rail-less body of a one-part block at `width`, graded by `at`.
     fn body(&self, width: u16, at: Detail) -> Vec<Line<'static>> {
         match self {
-            Self::Prose { src, fidelity } => md::render_md(src, width, MD_INDENT, *fidelity),
+            Self::Prose(src) => md::render_md(src, width, MD_INDENT),
             Self::Event(event) => line::event(event, width, at),
             // Opens on the one blank an unframed card opens on.
             Self::Changes(changes) => std::iter::once(Line::default())
@@ -217,7 +193,7 @@ impl<'a> Shape<'a> {
     /// rail.  A burst's two glyphs are set per part instead.
     fn rail_kind(&self) -> Option<RailKind> {
         match self {
-            Self::Prose { .. } => Some(RailKind::Markdown),
+            Self::Prose(_) => Some(RailKind::Markdown),
             // A summary-less query is a tool call still, shut.
             Self::Tool(_) => Some(RailKind::ToolCall(false)),
             Self::Event(event) => Some(RailKind::Event(event.sign)),
@@ -386,7 +362,11 @@ pub(super) struct BlockState {
 impl BlockState {
     /// The initial state of a block of `kind`, its deliberation born at
     /// `thinking`.
-    pub(super) fn new(kind: &BlockKind, note: BlockNote, thinking: Detail) -> Self {
+    pub(super) fn new(kind: &BlockKind, thinking: Detail) -> Self {
+        let note = match kind {
+            BlockKind::Burst(_) => BlockNote::Burst { answer_chars: 0 },
+            _ => BlockNote::Bare,
+        };
         let run = |at, floor| Some(Dial { at, floor });
         let dials = match kind {
             BlockKind::Burst(_) => [
@@ -415,19 +395,12 @@ impl BlockState {
     /// Weigh a burst's deliberation against the prose it became, reporting
     /// whether that moved it.
     pub(super) fn set_answer_chars(&mut self, chars: u32) -> bool {
-        let BlockNote::Burst { answer_chars, .. } = &mut self.note else {
+        let BlockNote::Burst { answer_chars } = &mut self.note else {
             return false;
         };
         let moved = *answer_chars != chars;
         *answer_chars = chars;
         moved
-    }
-
-    /// Stamp `call` with the context floor it was made under, once.
-    pub(super) fn stamp(&mut self, call: BlockId, floor: u8) {
-        if let BlockNote::Burst { floors, .. } = &mut self.note {
-            let _ = floors.entry(call).or_insert(floor);
-        }
     }
 
     /// `part`'s dial, `None` where the part has none — the one answer every
@@ -523,7 +496,6 @@ impl BlockState {
         if let Shape::Burst {
             burst,
             answer_chars,
-            floors,
         } = shape
         {
             let rung = |part: Part| {
@@ -538,10 +510,7 @@ impl BlockState {
                 rows.extend(Row::rail(body, Some(glyph)));
             }
             let split = rows.len();
-            let calls: Vec<_> = burst
-                .calls()
-                .map(|c| (c, floors.and_then(|f| f.get(&c.id()).copied()).unwrap_or(0)))
-                .collect();
+            let calls: Vec<_> = burst.calls().collect();
             if !calls.is_empty() {
                 let run = rung(Part::Run);
                 let body = group::body(&calls, run, content.into());
@@ -563,7 +532,7 @@ impl BlockState {
         // Prose is the one body that opens flush, so a lead answer would abut
         // the work above it; the screen folds this blank against any trailing
         // one, so the gap never doubles.
-        if matches!(shape, Shape::Prose { .. }) && !lines.first().is_some_and(is_blank) {
+        if matches!(shape, Shape::Prose(_)) && !lines.first().is_some_and(is_blank) {
             lines.insert(0, Line::default());
         }
         let glyph = shape

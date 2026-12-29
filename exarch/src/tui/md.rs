@@ -20,7 +20,6 @@ use syntect::parsing::SyntaxSet;
 use tui_math::MathRenderer;
 use unicode_width::UnicodeWidthStr;
 
-use super::fidelity::Fidelity;
 use super::highlight::highlight_ral;
 use super::palette::{CYAN, LIME, READ_W, SLATE, desaturate, mix};
 use super::text::{is_blank, wrap_line};
@@ -29,21 +28,17 @@ use super::text::{is_blank, wrap_line};
 /// voice off the chrome.  On screen it reads as `RAIL_W + MD_INDENT`.
 pub(super) const MD_INDENT: u16 = 2;
 
-/// The foreground assumed for uncoloured spans — the drain needs a hue to take.
+/// The foreground assumed for uncoloured spans: thinking's drain needs a hue to take.
 const BASE_FG: Color = Color::Rgb(208, 213, 224);
 
 /// Left inset for a display formula, setting the notation off from the prose.
 const MATH_INSET: usize = 2;
 
-/// The flat wash behind an echoed paragraph, one step deeper per echo level.
-/// Static across rows, so it reads as a flagged passage, not a render glitch.
-const ECHO_WASH: Color = Color::Rgb(46, 40, 54);
-
 // ── public entry points ──────────────────────────────────────────────────
 
 /// Render `text` to lines clamped to [`READ_W`] columns.  `indent` both shrinks
 /// the wrap budget and prefixes every non-blank line, insetting the prose.
-pub(super) fn render_md(text: &str, w: u16, indent: u16, fidelity: Fidelity) -> Vec<Line<'static>> {
+pub(super) fn render_md(text: &str, w: u16, indent: u16) -> Vec<Line<'static>> {
     let body_w = w.min(READ_W).saturating_sub(indent).max(1) as usize;
     let mut comp = Composer::new(body_w, indent as usize);
     let mut p = Parser::new_ext(text, gfm());
@@ -51,9 +46,7 @@ pub(super) fn render_md(text: &str, w: u16, indent: u16, fidelity: Fidelity) -> 
         comp.event(ev, &mut p);
     }
     // A paragraph break in the input keeps one blank at the tail.
-    let mut lines = comp.finish(text.ends_with("\n\n"));
-    modulate(&mut lines, fidelity);
-    lines
+    comp.finish(text.ends_with("\n\n"))
 }
 
 /// Saturation drained from thinking prose: scratch work, short of illegible.
@@ -61,9 +54,9 @@ const THINKING_DRAIN: f32 = 0.7;
 /// Dimming applied after the drain, so thinking drops in luminance too.
 const THINKING_DIM: f32 = 0.35;
 /// Render thinking prose, drained and dimmed so it never borrows the answer's
-/// authority — independent of [`Fidelity`], since thinking is always provisional.
+/// authority: thinking is always provisional.
 pub(super) fn render_thinking(text: &str, w: u16, indent: u16) -> Vec<Line<'static>> {
-    let mut lines = render_md(text, w, indent, Fidelity::default());
+    let mut lines = render_md(text, w, indent);
     for line in &mut lines {
         for span in &mut line.spans {
             let fg = desaturate(span.style.fg.unwrap_or(BASE_FG), THINKING_DRAIN);
@@ -71,47 +64,6 @@ pub(super) fn render_thinking(text: &str, w: u16, indent: u16) -> Vec<Line<'stat
         }
     }
     lines
-}
-
-/// Degrade every built span, code and tables included, so the ink tracks the
-/// passage's reliability — never through value, which carries magnitude on the rail.
-fn modulate(lines: &mut [Line<'static>], f: Fidelity) {
-    if f.context == 0 && f.echo == 0 {
-        return;
-    }
-    for line in lines.iter_mut() {
-        for span in &mut line.spans {
-            drain_span(span, f.context, f.echo);
-        }
-    }
-}
-
-/// Saturation drained per context level, toward luma-grey so legibility lives.
-/// The deepest step stands for every level past it: distress saturates.
-const DRAIN: [f32; 4] = [0.0, 0.45, 0.70, 0.90];
-
-/// Drain a span's foreground and, when the block echoes, wash the field behind
-/// it.  Shared by [`modulate`] and [`apply_context`]: prose and intent degrade alike.
-fn drain_span(span: &mut Span<'static>, context: u8, echo: u8) {
-    if span.content.trim().is_empty() {
-        return;
-    }
-    let drain = DRAIN[usize::from(context).min(DRAIN.len() - 1)];
-    if drain > 0.0 {
-        let fg = span.style.fg.unwrap_or(BASE_FG);
-        span.style.fg = Some(desaturate(fg, drain));
-    }
-    if echo > 0 {
-        span.style.bg = Some(mix(Color::Rgb(0, 0, 0), ECHO_WASH, f32::from(echo) / 2.0));
-    }
-}
-
-/// Degrade a ral group's intent line ([`super::group`]) by the turn's context
-/// floor — distress on the ink, never a bar's height.  An intent takes no wash.
-pub(super) fn apply_context(line: &mut Line<'static>, context: u8) {
-    for span in &mut line.spans {
-        drain_span(span, context, 0);
-    }
 }
 
 fn gfm() -> Options {

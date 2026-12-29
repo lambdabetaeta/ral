@@ -3,10 +3,8 @@
 //! The view fold opens a [`Call`] on its tool call and joins to it every
 //! effect it made — reads, greps, execs — even if a barrier intervenes.
 //! Effects are deduped as they arrive; a diff or a write is a barrier
-//! that ends the burst and renders as its own always-visible block.  Each
-//! call is read beside the context floor the frontend stamped it with as it
-//! was made.  This module renders the run's body at one of three [`Detail`]
-//! rungs:
+//! that ends the burst and renders as its own always-visible block.  This
+//! module renders the run's body at one of three [`Detail`] rungs:
 //!
 //! - `Tally` — one line counting the run's `|>` effects by verb.  A run is
 //!   the only object that reaches this floor, and only by being dialled
@@ -20,7 +18,6 @@ use std::fmt::Write;
 use super::dial::Detail;
 use super::gauge;
 use super::highlight::highlight_ral;
-use super::md;
 use super::palette::{self, CODE_BG, EFFECT_BG, RED, SLATE};
 use super::text::{self, wash, wrap_line};
 use crate::card::{self, Effect, Listing, Role, exec_listing, greps_listing, reads_listing};
@@ -143,17 +140,17 @@ fn bar_col(width: usize) -> usize {
 
 /// The run's summed result magnitudes — what the rail's value step encodes.
 /// `None` when no call carried a result, and the rail then renders at base hue.
-pub(super) fn aggregate_magnitude(calls: &[(&Call, u8)]) -> Option<u32> {
+pub(super) fn aggregate_magnitude(calls: &[&Call]) -> Option<u32> {
     calls
         .iter()
-        .filter_map(|(c, _)| magnitude(c))
+        .filter_map(|c| magnitude(c))
         .reduce(|a, b| a + b)
 }
 
 /// Render the run's rail-less body at `at`.  [`super::block`] sets the
 /// data-encoding rail on the first content row, exactly as for a single part.
-/// `calls` is in arrival order, each with its context floor, and never empty.
-pub(super) fn body(calls: &[(&Call, u8)], at: Detail, width: usize) -> Vec<Line<'static>> {
+/// `calls` is in arrival order and never empty.
+pub(super) fn body(calls: &[&Call], at: Detail, width: usize) -> Vec<Line<'static>> {
     match at {
         Detail::Tally => tally(calls, width),
         Detail::Summary => live_tip(calls, width),
@@ -163,23 +160,18 @@ pub(super) fn body(calls: &[(&Call, u8)], at: Detail, width: usize) -> Vec<Line<
 
 /// `Summary`: the tip call's intent on the head row — the row that wears
 /// the rail mark — the whole-run sparkline pinned right, then that call's effects.
-fn live_tip(calls: &[(&Call, u8)], width: usize) -> Vec<Line<'static>> {
+fn live_tip(calls: &[&Call], width: usize) -> Vec<Line<'static>> {
     // Anchor on the latest *settled* call, not `calls.last()`: a call still in
     // flight has no effects yet, so the tip would blank the previous call's
     // reads for a frame — a flicker.  The pending call still shows as its own
     // bar, so the count stays honest.
-    let &(tip, context) = calls
+    let tip = calls
         .iter()
         .rev()
-        .find(|(c, _)| c.verdict().is_some())
+        .find(|c| c.verdict().is_some())
         .unwrap_or_else(|| calls.last().expect("a run has at least one call"));
     let mut ls = vec![Line::default()];
-    ls.extend(pinned_intent(
-        tip.intent(),
-        context,
-        &sparkline(calls),
-        width,
-    ));
+    ls.extend(pinned_intent(tip.intent(), &sparkline(calls), width));
     // The effects open in the intent's own column, so each reads as belonging
     // to the call above it.
     ls.extend(
@@ -192,10 +184,10 @@ fn live_tip(calls: &[(&Call, u8)], width: usize) -> Vec<Line<'static>> {
 
 /// `Tally`: the run in one slate line — its calls counted as scripts, its `|>`
 /// effects summed by bucket and named by verb.
-fn tally(calls: &[(&Call, u8)], width: usize) -> Vec<Line<'static>> {
+fn tally(calls: &[&Call], width: usize) -> Vec<Line<'static>> {
     let (execs, reads, greps) = calls
         .iter()
-        .map(|(c, _)| buckets(c))
+        .map(|c| buckets(c))
         .fold((0, 0, 0), |(e, r, g), b| {
             (e + b.execs.len(), r + b.reads.len(), g + b.greps.len())
         });
@@ -233,14 +225,14 @@ fn count(n: usize, singular: &str, plural: &str) -> String {
 
 /// `Full`: every call as its own intent and right-aligned bar, its ral `cmd`
 /// below that, and its effects below that.
-fn full_list(calls: &[(&Call, u8)], width: usize) -> Vec<Line<'static>> {
+fn full_list(calls: &[&Call], width: usize) -> Vec<Line<'static>> {
     let body_w = inset_w(BODY_INDENT, width);
     let mut ls = vec![Line::default()];
-    for (i, &(call, context)) in calls.iter().enumerate() {
+    for (i, call) in calls.iter().enumerate() {
         if i > 0 {
             ls.push(Line::default());
         }
-        ls.extend(intent_row(call, context, width));
+        ls.extend(intent_row(call, width));
         ls.extend(source_rows(call, width));
         ls.extend(
             effect_rows(call, Detail::Full, body_w)
@@ -254,23 +246,17 @@ fn full_list(calls: &[(&Call, u8)], width: usize) -> Vec<Line<'static>> {
 /// One call's intent rows, with its bar pinned to the shared column.  Every
 /// intent opens flush in content space — the margin is the only indent, and the
 /// rail glyph the first call wears sits in it.
-fn intent_row(call: &Call, context: u8, width: usize) -> Vec<Line<'static>> {
-    pinned_intent(call.intent(), context, &bar(magnitude(call)), width)
+fn intent_row(call: &Call, width: usize) -> Vec<Line<'static>> {
+    pinned_intent(call.intent(), &bar(magnitude(call)), width)
 }
 
 /// Lay one intent out as a left text block with its `bars` pinned right, in
-/// content columns: the bars target [`bar_col`] directly.  The `context`
-/// floor drains a row's ink, never a bar's height.
-fn pinned_intent(
-    intent: &str,
-    context: u8,
-    bars: &Span<'static>,
-    width: usize,
-) -> Vec<Line<'static>> {
+/// content columns: the bars target [`bar_col`] directly.
+fn pinned_intent(intent: &str, bars: &Span<'static>, width: usize) -> Vec<Line<'static>> {
     let bars_left = (bar_col(width) + 1).saturating_sub(bars.width());
     let body_w = bars_left.saturating_sub(GAP).max(8);
     // The intent is work-narration, not the answer: SLATE sets it below the
-    // model's prose and gives the context drain a hue to desaturate.
+    // model's prose.
     let mut rows = wrap_line(
         &Line::from(Span::styled(intent.to_string(), Style::default().fg(SLATE))),
         body_w,
@@ -279,9 +265,6 @@ fn pinned_intent(
     rows[0]
         .spans
         .extend([Span::raw(" ".repeat(pad)), bars.clone()]);
-    for row in &mut rows {
-        md::apply_context(row, context);
-    }
     rows
 }
 
@@ -307,12 +290,12 @@ fn source_rows(call: &Call, width: usize) -> Vec<Line<'static>> {
 
 /// The whole-run sparkline: one [`gauge::spark_glyph`] per call in call order, as
 /// one slate span — a bar chart of how much each call moved.
-fn sparkline(calls: &[(&Call, u8)]) -> Span<'static> {
+fn sparkline(calls: &[&Call]) -> Span<'static> {
     let skip = calls.len().saturating_sub(MAX_SPARKLINE);
     let glyphs: String = calls
         .iter()
         .skip(skip)
-        .map(|(c, _)| gauge::spark_glyph(magnitude(c)))
+        .map(|c| gauge::spark_glyph(magnitude(c)))
         .collect();
     Span::styled(glyphs, Style::default().fg(SLATE))
 }

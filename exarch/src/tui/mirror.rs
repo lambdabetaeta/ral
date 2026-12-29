@@ -1,16 +1,13 @@
 //! The record-to-screen half of the scrollback: a [`Mirror`] steps the view
 //! fold and annotates each block as it lands with what only the stream around
-//! it can tell — prose's ink, a burst's grain and per-call context floors —
-//! in the block's own [`BlockState`].  Grouping and ownership are the
-//! fold's; the live scrollback and the `exarch export` renderer both read the
-//! fold's blocks through their faces.
+//! it can tell — a burst's grain — in the block's own [`BlockState`].  Grouping
+//! and ownership are the fold's; the live scrollback and the `exarch export`
+//! renderer both read the fold's blocks through their faces.
 
-use super::block::{BlockNote, BlockState, Chrome};
+use super::block::{BlockState, Chrome};
 use super::dial::Detail;
-use super::fidelity::Fidelity;
 use super::palette::AgentSlot;
-use crate::record::{Block, BlockKind, Blocks, Delta, Member, Record, Recorded};
-use std::collections::HashMap;
+use crate::record::{Block, BlockKind, Blocks, Delta, Record, Recorded};
 
 pub(super) struct Mirror {
     pub(super) fold: Blocks<BlockState>,
@@ -20,9 +17,6 @@ pub(super) struct Mirror {
     /// datum, which [`Self::set_thinking_level`] moves on every burst at once
     /// and every burst still to arrive is born at.
     pub(super) thinking: Detail,
-    /// The most recent `ral` script, which an answer's echo signal is read
-    /// against — a fact about the stream, accumulated as the calls land.
-    last_ral_cmd: Option<String>,
     /// The first block whose display state may have changed since the screen last
     /// took this mark ([`Self::take_stale`]); `usize::MAX` for none.
     stale: usize,
@@ -38,7 +32,6 @@ impl Mirror {
             fold: Blocks::new(),
             agent,
             thinking,
-            last_ral_cmd: None,
             stale: 0,
             touched: 0,
         }
@@ -69,7 +62,6 @@ impl Mirror {
             }
             Delta::Joined => {
                 self.touch(tail);
-                self.stamp(tail);
                 self.count(tail, |kind| match kind {
                     BlockKind::Changes { changes, .. } => {
                         changes.last().map_or(0, crate::card::Change::lines)
@@ -115,11 +107,7 @@ impl Mirror {
 
     /// A block no record holds yet, to draw at the tail.
     pub(super) fn fresh(&self, kind: BlockKind) -> (BlockKind, BlockState) {
-        let note = match &kind {
-            BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
-            _ => BlockNote::default(),
-        };
-        let state = BlockState::new(&kind, note, self.thinking);
+        let state = BlockState::new(&kind, self.thinking);
         (kind, state)
     }
 
@@ -131,43 +119,12 @@ impl Mirror {
 
     /// Annotate the block the fold just opened at `at`.
     fn opened(&mut self, at: usize) {
-        let Some(block) = self.fold.blocks().get(at) else {
+        let Some((kind, state)) = self.fold.slot_mut(at) else {
             return;
         };
-        let note = match block.kind() {
-            BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
-            BlockKind::Burst(_) => BlockNote::Burst {
-                answer_chars: 0,
-                floors: HashMap::new(),
-            },
-            _ => BlockNote::Bare,
-        };
-        let thinking = self.thinking;
-        if let Some((kind, state)) = self.fold.slot_mut(at) {
-            *state = BlockState::new(kind, note, thinking);
-        }
+        *state = BlockState::new(kind, self.thinking);
         self.touch(at);
-        self.stamp(at);
         self.grain(at);
-    }
-
-    /// Stamp a call that just landed at `at` with the context floor it
-    /// was made under; a `ral` one is also the script later prose is read
-    /// against.
-    fn stamp(&mut self, at: usize) {
-        let Some(BlockKind::Burst(burst)) = self.fold.blocks().get(at).map(Block::kind) else {
-            return;
-        };
-        let Some(Member::Call(call)) = burst.members().last() else {
-            return;
-        };
-        let (id, floor) = (call.id(), self.context_floor());
-        if call.tool() == "ral" {
-            self.last_ral_cmd = Some(call.cmd().to_owned());
-        }
-        if let Some((_, state)) = self.fold.slot_mut(at) {
-            state.stamp(id, floor);
-        }
     }
 
     /// Weigh the deliberation above prose at `at` against it: the
@@ -188,23 +145,5 @@ impl Mirror {
         {
             self.touch(above);
         }
-    }
-
-    /// The epistemic signal prose is stamped with: the turn's context
-    /// pressure, and how far this text merely restates the script it followed.
-    fn fidelity(&self, text: &str) -> Fidelity {
-        Fidelity {
-            context: self.context_floor(),
-            echo: self
-                .last_ral_cmd
-                .as_deref()
-                .map_or(0, |cmd| super::fidelity::echo_delta(text, cmd)),
-        }
-    }
-
-    /// The turn's degradation floor, graded against the last prompt's size.
-    /// Both terms are the fold's own: the model in force carries its window.
-    fn context_floor(&self) -> u8 {
-        super::fidelity::context_floor(self.fold.last_input(), self.fold.context_window())
     }
 }

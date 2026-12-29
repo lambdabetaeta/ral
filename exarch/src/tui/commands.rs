@@ -59,7 +59,7 @@ const COMMANDS: &[Spec] = &[
         name: "/legend",
         aliases: &[],
         arg: Arg::No,
-        help: "Decode the rail, bars, grain, and fidelity treatments.",
+        help: "Decode the rail, bars, grain, and inks.",
         command: |_| Command::Legend,
     },
     Spec {

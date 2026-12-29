@@ -254,7 +254,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
 #[test]
 fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_changed() {
     let mut live = batch();
-    let a = begin(&mut live, "a");
+    let _ = begin(&mut live, "a");
     drop(witness(&live, "a.txt"));
     live.complete_tool_call(result("a", FIRST_RESULT), false)
         .unwrap();
@@ -335,15 +335,14 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
                         read.path.as_str()
                     })
                     .collect::<Vec<_>>();
-                (call.id(), call.intent(), call.verdict(), reads)
+                (call.intent(), call.verdict(), reads)
             })
             .collect::<Vec<_>>();
         assert_eq!(
             calls,
             [
-                (a, "run a", Some(Verdict::of(FIRST_RESULT, false)), vec![]),
+                ("run a", Some(Verdict::of(FIRST_RESULT, false)), vec![]),
                 (
-                    b,
                     "run b",
                     Some(Verdict::of(interrupted, true)),
                     vec!["seen.txt", "later.txt"]

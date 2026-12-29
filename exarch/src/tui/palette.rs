@@ -167,8 +167,8 @@ pub(super) const fn content_w(width: u16) -> u16 {
 }
 
 /// Channel-wise lerp of `from` toward `to` by `t`, clamped to `0.0..=1.0` — the
-/// one definition of colour interpolation, which the value ramp, the fidelity
-/// drain in `super::md`, and the picker's effort ramp all route through. A
+/// one definition of colour interpolation, which the value ramp, thinking's
+/// dimming in `super::md`, and the picker's effort ramp all route through. A
 /// non-RGB `from` passes through unchanged; the palette is RGB, so only themed
 /// fallbacks take that path.
 pub(super) fn mix(from: Color, to: Color, t: f32) -> Color {
@@ -200,9 +200,9 @@ pub(super) fn lighten(c: Color, step: u8) -> Color {
 }
 
 /// Drain `c` toward the grey of its own Rec. 601 luma by `t`: hue goes, and
-/// lightness stays. Holding luminance is the point — this is the fidelity drain
-/// `super::md` applies, and it must not disturb the lightness channel magnitude
-/// rides, so a degraded passage stays as legible as a sound one.
+/// lightness stays. Holding luminance is the point: this is the drain
+/// `super::md` puts on thinking, and it must not disturb the lightness channel
+/// magnitude rides.
 pub(super) fn desaturate(c: Color, t: f32) -> Color {
     let Color::Rgb(r, g, b) = c else {
         return c;

@@ -14,7 +14,6 @@ mod commands;
 mod dial;
 mod diff;
 mod export;
-mod fidelity;
 mod gauge;
 mod gesture;
 mod group;

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn over_wide_span_keeps_its_tail() {
     let src = format!("prose `{}` more", "a".repeat(200));
-    let rows: Vec<String> = render_md(&src, 40, MD_INDENT, Fidelity::default())
+    let rows: Vec<String> = render_md(&src, 40, MD_INDENT)
         .iter()
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
         .collect();
