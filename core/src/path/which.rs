@@ -18,8 +18,8 @@ use super::lex::{anchor_on, fold_dots};
 #[cfg(windows)]
 use super::site::Silent;
 use super::{
-    CwdPath, DirFailureTrace, EntryName, LeafMode, LexicalPath, Located, Trace, failure_trace,
-    walk, walk_dir,
+    CwdPath, DirFailureTrace, EntryName, LeafMode, LexicalPath, Located, Trace, Walked,
+    failure_trace, walk, walk_dir,
 };
 #[cfg(windows)]
 use crate::site::site;
@@ -86,18 +86,25 @@ impl SearchPath {
         (self.0.iter()).flat_map(move |(dir, _)| entries(dir, names.clone()))
     }
 
-    /// The programs among the [`candidates`](Self::candidates). Each folder is listed once for all
-    /// names, and walked again only for one that it may hold: to ask each for all costs seconds on
-    /// Windows, where a name has a dozen spellings.
-    pub(crate) fn programs(&self, name: &str) -> impl Iterator<Item = (LexicalPath, Located)> {
+    /// The programs among the [`candidates`](Self::candidates), each as the walk that found it.
+    /// Each folder is listed once for all names, and walked again only for one that it may hold: to
+    /// ask each for all costs seconds on Windows, where a name has a dozen spellings.
+    pub(crate) fn programs<W: Walked>(&self, name: &str) -> impl Iterator<Item = (LexicalPath, W)> {
         let names = spellings(name);
         self.0.iter().flat_map(move |(dir, holds)| {
             let holds = holds.get_or_init(|| list(dir)).as_ref();
-            let may_hold = |name: &&EntryName| {
+            let may_hold = move |name: &EntryName| {
                 holds.is_none_or(|keys| keys.contains(name.collision_key().as_ref()))
             };
-            let names = names.iter().filter(may_hold).cloned().collect();
-            entries(dir, names).filter_map(Candidate::program)
+            let held = LazyCell::new(move || walk_dir(dir).ok());
+            names
+                .clone()
+                .into_iter()
+                .filter(may_hold)
+                .filter_map(move |name| {
+                    let program = W::program((*held).as_ref()?, &name)?;
+                    Some((spelled_in(dir, &name), program))
+                })
         })
     }
 }
@@ -111,6 +118,10 @@ fn list(dir: &LexicalPath) -> Holds {
     Some(names.map(|name| name.collision_key().into()).collect())
 }
 
+fn spelled_in(dir: &LexicalPath, name: &EntryName) -> LexicalPath {
+    LexicalPath::from_lexed(dir.as_path().join(name.as_os_str()))
+}
+
 /// The entries `names` of `dir`, which is walked once, and not at all for no name.
 fn entries(dir: &LexicalPath, names: Vec<EntryName>) -> impl Iterator<Item = Candidate> {
     let held = LazyCell::new(move || {
@@ -120,7 +131,7 @@ fn entries(dir: &LexicalPath, names: Vec<EntryName>) -> impl Iterator<Item = Can
         })
     });
     names.into_iter().map(move |name| {
-        let spelled = LexicalPath::from_lexed(dir.as_path().join(name.as_os_str()));
+        let spelled = spelled_in(dir, &name);
         let walked = match &*held {
             Ok(held) => (held.walk_on(&name, LeafMode::Follow)).map_err(|error| WalkFailure {
                 trace: held.failure_on(&name, &error).ok(),
@@ -279,6 +290,7 @@ mod windows_tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::path::Excluded;
     use std::os::unix::fs::PermissionsExt;
 
     fn cwd_at(dir: &Path) -> CwdPath {
@@ -416,7 +428,9 @@ mod tests {
         let path = SearchPath::of(path, None);
         let spelled = |(file, _)| file;
         for name in ["tool", "linked", "lost", "none"] {
-            let programs: Vec<_> = path.programs(name).map(spelled).collect();
+            let programs: Vec<_> = path.programs::<Trace>(name).map(|(file, _)| file).collect();
+            let excluded = path.programs::<Excluded>(name).map(|(file, _)| file);
+            assert_eq!(programs, Vec::from_iter(excluded), "{name}");
             let candidates = path.candidates(name).filter_map(Candidate::program);
             assert_eq!(programs, Vec::from_iter(candidates.map(spelled)), "{name}");
             let there = matches!(name, "tool" | "linked");
@@ -444,7 +458,7 @@ mod tests {
         let failed = path.candidates("tool").next().unwrap().walked.err();
         let trace = failed.unwrap().trace.unwrap();
         assert_eq!(trace.real().as_path(), real.join("gone/tool"));
-        assert_eq!(path.programs("linked").count(), 1);
+        assert_eq!(path.programs::<Trace>("linked").count(), 1);
     }
 
     /// A file that `locate` passes over as no program is a candidate.

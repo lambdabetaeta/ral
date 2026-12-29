@@ -900,6 +900,28 @@ pub(super) mod tests {
         );
     }
 
+    /// The walk that finds a name is the one kept: a walk of its whole spelling
+    /// would run out of links.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_found_past_the_links_of_one_walk_is_held() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(real.join("0")).unwrap();
+        std::fs::write(real.join("0/real"), "").unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(real.join("0/real"), mode).unwrap();
+        symlink("real", real.join("0/tool")).unwrap();
+        for hop in 1..=40 {
+            symlink((hop - 1).to_string(), real.join(hop.to_string())).unwrap();
+        }
+        let [allows, denies] = named("tool", utf8(&real.join("40")).unwrap());
+        assert_eq!(allows.0.allows().count(), 1, "{allows:?}");
+        let target = walked(real.join("0/real"));
+        assert_eq!(denies.0.evidence(program(&target)), DENY);
+    }
+
     /// A grant has no "here": a name found only on a relative `PATH` entry
     /// makes no file rule and keeps its veto.
     #[test]

@@ -4,7 +4,9 @@ use std::io;
 #[cfg(unix)]
 use std::sync::Arc;
 
-use super::object::resolve::{LeafMode, walk_excluded, walk_lenient};
+use super::names::EntryName;
+use super::object::Dir;
+use super::object::resolve::{LeafMode, excluded_program, walk_excluded, walk_lenient};
 #[cfg(unix)]
 use super::object::resolve::{Links, Mode, OnMissing, Standing, finish, standing};
 #[cfg(unix)]
@@ -185,6 +187,10 @@ pub trait Walked: Sized {
     /// [`walk_lenient`]'s, or [`walk_excluded`]'s.
     fn walk(spelling: &LexicalPath) -> io::Result<Self>;
 
+    /// The program at the entry `name` of `dir`, links followed; `None` where
+    /// there is none.
+    fn program(dir: &Dir, name: &EntryName) -> Option<Self>;
+
     /// Where an access to the spelling lands, for the refusals that judge it.
     fn followed(&self) -> &Trace;
 
@@ -200,6 +206,11 @@ impl Walked for Trace {
         walk_lenient(spelling, LeafMode::Follow)
     }
 
+    fn program(dir: &Dir, name: &EntryName) -> Option<Self> {
+        let found = dir.walk_on(name, LeafMode::Follow).ok()?;
+        found.holds_program().then(|| found.trace().clone())
+    }
+
     fn followed(&self) -> &Trace {
         self
     }
@@ -208,6 +219,10 @@ impl Walked for Trace {
 impl Walked for Excluded {
     fn walk(spelling: &LexicalPath) -> io::Result<Self> {
         walk_excluded(spelling)
+    }
+
+    fn program(dir: &Dir, name: &EntryName) -> Option<Self> {
+        excluded_program(dir, name)
     }
 
     /// The link's target, else the object at the name.

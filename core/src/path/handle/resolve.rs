@@ -221,15 +221,24 @@ fn beneath<A: Authority>(
     mode: LeafMode,
     missing: OnMissing,
 ) -> io::Result<Located> {
+    walker_beneath(dir, name, mode.into(), missing).run()
+}
+
+/// The walker of [`beneath`], before the name is taken.
+fn walker_beneath<A: Authority>(
+    dir: &Dir<A>,
+    name: &EntryName,
+    mode: Mode,
+    missing: OnMissing,
+) -> Walker<impl FnMut(&Vetted<'_>) -> bool> {
     Walker::new(
         Cursor::beneath(dir),
         VecDeque::from([Name::Entry(name.clone(), Origin::Spelled)]),
-        mode.into(),
+        mode,
         missing,
         Links::Splice,
         |_| true,
     )
-    .run()
 }
 
 impl<A: Vouched> Dir<A> {
@@ -908,24 +917,47 @@ pub(in crate::path::handle) fn walk_dir_failed(rp: &LexicalPath) -> io::Result<(
     Ok((walker.conclude(ended)?.trace, cut))
 }
 
-/// A grant exclusion: the spelling walked leniently without following its
-/// last component, and where that is a link, the target read through the
-/// link's own handle and walked, following links, from the directory the
-/// walk left the cursor in; the spelling is never walked a second time.  Each
-/// leaf is held by the walk's own handle, the link before its target is
-/// read, so what the link named is what the held link names.
+/// A grant exclusion: the spelling walked without following its last
+/// component, and where that is a link, its target too ([`unfollowed`]).
 ///
 /// # Errors
 /// What ends no steps, as [`walk_lenient`]'s, and `PermissionDenied` at a
 /// folder that may not be searched.
 pub(crate) fn walk_excluded(rp: &LexicalPath) -> io::Result<Excluded> {
-    let mut walker = start(
+    let walker = start(
         rp.as_path(),
         Mode::NoFollow,
         OnMissing::Seen,
         Links::Splice,
         |_| true,
     )?;
+    unfollowed(walker).map(excluded)
+}
+
+/// [`walk_excluded`] of the entry `name` of `dir`, where a program is at its end.
+pub(in crate::path::handle) fn excluded_program(dir: &Dir, name: &EntryName) -> Option<Excluded> {
+    let walker = walker_beneath(dir, name, Mode::NoFollow, OnMissing::Fail);
+    let (link, end) = unfollowed(walker).ok()?;
+    end.holds_program().then(|| excluded((link, end)))
+}
+
+fn excluded((link, end): (Option<ExclusionEvidence>, Located)) -> Excluded {
+    let end = end.into_exclusion_evidence();
+    match link {
+        Some(named) => Excluded::new(named, Some(end)),
+        None => Excluded::new(end, None),
+    }
+}
+
+/// The link at the walker's last name, held, if one is there, and where the
+/// walk ends.  The target is read through the link's own handle and walked,
+/// following links, from the directory the walk left the cursor in; the
+/// spelling is never walked a second time.  Each leaf is held by the walk's
+/// own handle, the link before its target is read, so what the link named is
+/// what the held link names.
+fn unfollowed<V: FnMut(&Vetted<'_>) -> bool>(
+    mut walker: Walker<V>,
+) -> io::Result<(Option<ExclusionEvidence>, Located)> {
     match walker.advance()? {
         Ended::Leaf(child) if child.step.kind == Kind::Symlink => {
             let step = child.step.clone();
@@ -944,19 +976,14 @@ pub(crate) fn walk_excluded(rp: &LexicalPath) -> io::Result<Excluded> {
                     ControlFlow::Break(ended) => walker.conclude(ended)?,
                 },
             };
-            Ok(Excluded::new(
-                ExclusionEvidence::new(
-                    named,
-                    #[cfg(unix)]
-                    Some(link.file),
-                ),
-                Some(target.into_exclusion_evidence()),
-            ))
+            let named = ExclusionEvidence::new(
+                named,
+                #[cfg(unix)]
+                Some(link.file),
+            );
+            Ok((Some(named), target))
         }
-        ended => Ok(Excluded::new(
-            walker.conclude(ended)?.into_exclusion_evidence(),
-            None,
-        )),
+        ended => Ok((None, walker.conclude(ended)?)),
     }
 }
 

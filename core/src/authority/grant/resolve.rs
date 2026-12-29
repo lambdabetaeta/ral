@@ -1,7 +1,7 @@
 //! How a grant becomes the layer that it denotes.
 
 use super::freeze::{
-    GrantResolver, PathBase, Placed, Selector, WrittenPath, grant_error, root_program,
+    GrantResolver, PathBase, Placed, Selector, WrittenPath, grant_error, root_program, spelling,
 };
 use super::paths::Polar;
 use super::toolchains::{LIBRARIES, Toolchain};
@@ -14,8 +14,7 @@ use crate::environ::is_common;
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
-    self, Abbrev, Excluded, GrantSpelling, Kind, LexicalPath, PathRules, SearchPath, Trace,
-    has_drive, names_a_path_for,
+    Abbrev, Excluded, Kind, PathRules, SearchPath, Trace, has_drive, names_a_path_for,
 };
 
 /// A grant, after its prefix in errors.
@@ -323,10 +322,7 @@ pub(crate) trait Keyed: Polar {
     const EVERY_FOUND: bool;
     /// A bare name: the tool bundled under it and the files the `PATH` found,
     /// never the root; for an exclusion the veto on the name everywhere.
-    ///
-    /// # Errors
-    /// What the polarity refuses of a found file.
-    fn name(name: &str, bundled: bool, found: Vec<GrantPath<Self>>) -> Result<Vec<Rule>, Error>;
+    fn name(name: &str, bundled: bool, found: Vec<GrantPath<Self>>) -> Vec<Rule>;
 }
 
 impl Keyed for Trace {
@@ -348,7 +344,7 @@ impl Keyed for Trace {
 
     const EVERY_FOUND: bool = false;
 
-    fn name(name: &str, bundled: bool, found: Vec<GrantPath<Self>>) -> Result<Vec<Rule>, Error> {
+    fn name(name: &str, bundled: bool, found: Vec<GrantPath<Self>>) -> Vec<Rule> {
         let tool = bundled.then(|| Rule::Allow(ExecAllow::Tool(name.into())));
         let files = found.into_iter().map(|path| {
             Rule::Allow(ExecAllow::File {
@@ -356,7 +352,7 @@ impl Keyed for Trace {
                 found_as: Some(name.into()),
             })
         });
-        Ok(tool.into_iter().chain(files).collect())
+        tool.into_iter().chain(files).collect()
     }
 }
 
@@ -375,11 +371,10 @@ impl Keyed for Excluded {
 
     const EVERY_FOUND: bool = true;
 
-    fn name(name: &str, _: bool, found: Vec<GrantPath<Self>>) -> Result<Vec<Rule>, Error> {
-        let veto = ExecDeny::Name(Veto::of(name));
-        let files = (found.into_iter()).map(|path| Self::grant(path).map(ExecDeny::File));
-        (files.chain([Ok(veto)]))
-            .map(|deny| Ok(Rule::Deny(Box::new(deny?))))
+    fn name(name: &str, _: bool, found: Vec<GrantPath<Self>>) -> Vec<Rule> {
+        let files = found.into_iter().map(ExecDeny::File);
+        (files.chain([ExecDeny::Name(Veto::of(name))]))
+            .map(|deny| Rule::Deny(Box::new(deny)))
             .collect()
     }
 }
@@ -390,38 +385,32 @@ impl Keyed for Excluded {
 /// Exclusions veto the bare name even when nothing is found.
 ///
 /// # Errors
-/// A found file that no grant can hold (not UTF-8) or whose walk fails, named.
+/// A found file that no grant can hold (not UTF-8), named.
 pub(crate) fn name_rules<W: Keyed>(
     name: &str,
     path: &SearchPath,
     unix_available: bool,
     rewritable: &Rewritable,
 ) -> Result<Vec<Rule>, Error> {
-    let mut found: Vec<LexicalPath> = Vec::new();
-    for (spelled, program) in path.programs(name) {
-        let route = (program.trace().passed().iter()).chain([program.real()]);
+    let mut found: Vec<GrantPath<W>> = Vec::new();
+    for (hit, real) in path.programs::<W>(name) {
+        let walked = real.followed();
+        let route = (walked.passed().iter()).chain([walked.real()]);
         let led = replaceable(route, &rewritable.by_any).is_some();
         if !led || W::EVERY_FOUND && found.is_empty() {
-            found.push(spelled);
+            let written = spelling(hit.as_path()).map_err(|why| {
+                why.with_context(format!(
+                    "{} is found at '{}' on the PATH",
+                    crate::text::code(&format!("`name {name}")),
+                    hit.shown(),
+                ))
+            })?;
+            found.push(GrantPath { written, real });
             if !W::EVERY_FOUND {
                 break;
             }
         }
     }
-    let held = |hit: LexicalPath| {
-        let spelled = GrantSpelling::from_path(hit.as_path()).map_err(|why| {
-            Error::invalid(
-                "grant",
-                crate::fact::InvalidCause::Path(crate::fact::PathFailure::from(&why)),
-            )
-            .with_context(format!(
-                "{} is found at '{}' on the PATH",
-                crate::text::code(&format!("`name {name}")),
-                path::shown(hit.as_path()),
-            ))
-        })?;
-        GrantPath::<W>::walked(spelled)
-    };
-    let found = found.into_iter().map(held).collect::<Result<_, _>>()?;
-    W::name(name, crate::uutils::bundled(name, unix_available), found)
+    let bundled = crate::uutils::bundled(name, unix_available);
+    Ok(W::name(name, bundled, found))
 }

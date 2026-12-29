@@ -732,7 +732,7 @@ fn join_sub(base: impl AsRef<Path>, sub: &str) -> Result<GrantSpelling, Error> {
     spelling(base.as_ref().join(sub))
 }
 
-fn spelling(path: impl AsRef<Path>) -> Result<GrantSpelling, Error> {
+pub(super) fn spelling(path: impl AsRef<Path>) -> Result<GrantSpelling, Error> {
     GrantSpelling::from_path(path.as_ref())
         .map_err(|error| Error::invalid("grant", InvalidCause::Path(PathFailure::from(&error))))
 }
