@@ -93,8 +93,12 @@ pub enum Ast<'a> {
     Unit,
     /// `[a, b, c]`
     List(Vec<Elem<Spanned<Self>>>),
-    /// `[key: val, key: val]` — every key a static label.
-    Record(Vec<Entry<Spanned<Cow<'a, str>>, Spanned<Self>>>),
+    /// `[key: val, …]`, every key a label; `[...base, key: val]` is another
+    /// record with these fields laid over it.
+    Record {
+        base: Option<Box<Spanned<Self>>>,
+        fields: Vec<(Spanned<Cow<'a, str>>, Spanned<Self>)>,
+    },
     /// `[:]`, `[:, key: val]`, `[$k: val]`: the keys are data.
     Map(Vec<Entry<Spanned<Self>, Spanned<Self>>>),
     /// `"hello $name"`, one segment per literal fragment or `$…` insertion.
@@ -154,7 +158,7 @@ impl Ast<'_> {
             | Self::Lambda { .. }
             | Self::Unit
             | Self::List(_)
-            | Self::Record(_)
+            | Self::Record { .. }
             | Self::Map(_)
             | Self::Interpolation(_)
             | Self::Tag { .. }

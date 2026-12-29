@@ -290,37 +290,27 @@ impl<'s, E> Elaborator<'_, E> {
                 }
             }
 
-            Ast::Record(entries) => {
+            Ast::Record { base, fields } => {
                 self.refuse_repeats(
-                    entries
-                        .iter()
-                        .filter_map(Elem::single)
-                        .map(|(key, _)| (key.item.as_ref(), key.span)),
+                    fields.iter().map(|(key, _)| (key.item.as_ref(), key.span)),
                     |label, first| ElaborateErrorKind::DuplicateField { label, first },
                 );
-                let plain: Option<Vec<_>> = entries
-                    .iter()
-                    .map(Elem::single)
-                    .map(|e| e.map(|(key, value)| (key.item.as_ref(), value)))
-                    .collect();
-                if let Some(items) = plain {
-                    let fields = self.fields(items, binds);
-                    comp!(self, CompKind::Return(Val::record(fields)))
-                } else {
-                    let Some((Elem::Spread(base), fields)) = entries.split_first() else {
-                        unreachable!("a record update starts with its base")
-                    };
-                    let base = self.spanned_val(base, binds);
-                    let fields = fields
-                        .iter()
-                        .map(|entry| {
-                            let Elem::Single((key, value)) = entry else {
-                                unreachable!("a record update has one base")
-                            };
-                            (key.item.as_ref().into(), self.spanned_val(value, binds))
-                        })
-                        .collect();
-                    comp!(self, CompKind::Prim(Prim::Update { base, fields }))
+                match base {
+                    None => {
+                        let items = fields.iter().map(|(key, value)| (key.item.as_ref(), value));
+                        let fields = self.fields(items, binds);
+                        comp!(self, CompKind::Return(Val::record(fields)))
+                    }
+                    Some(base) => {
+                        let base = self.spanned_val(base, binds);
+                        let fields = fields
+                            .iter()
+                            .map(|(key, value)| {
+                                (key.item.as_ref().into(), self.spanned_val(value, binds))
+                            })
+                            .collect();
+                        comp!(self, CompKind::Prim(Prim::Update { base, fields }))
+                    }
                 }
             }
 

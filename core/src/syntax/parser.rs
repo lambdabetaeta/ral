@@ -2413,30 +2413,34 @@ impl<'s> Literal<'s> {
 fn record_literal<'s>(
     entries: Vec<Entry<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>,
 ) -> Result<Ast<'s>, ParseError> {
-    let mut spreads = entries.iter().enumerate().filter_map(|(i, e)| match e {
-        Elem::Spread(a) => Some((i, a)),
-        Elem::Single(_) => None,
-    });
-    let first = spreads.next();
-    if let Some((_, second)) = spreads.next() {
-        return Err(ParseError::new(
-            second.span,
-            "a record can be written over one other record, not two",
-        )
-        .with_hint(
-            "write out the fields you need from this one, as in \
-             `[...$base, y: $other[y]]`, or merge them in a block",
-        ));
+    let mut base: Option<(bool, Spanned<Ast<'s>>)> = None;
+    let mut fields = Vec::new();
+    for entry in entries {
+        match entry {
+            Elem::Single(field) => fields.push(field),
+            Elem::Spread(a) if base.is_none() => base = Some((fields.is_empty(), a)),
+            Elem::Spread(second) => {
+                return Err(ParseError::new(
+                    second.span,
+                    "a record can be written over one other record, not two",
+                )
+                .with_hint(
+                    "write out the fields you need from this one, as in \
+                     `[...$base, y: $other[y]]`, or merge them in a block",
+                ));
+            }
+        }
     }
-    if let Some((i, spread)) = first
-        && i > 0
-    {
+    if let Some((false, spread)) = &base {
         return Err(
             ParseError::new(spread.span, "a record's spread comes first")
                 .with_hint("move it before the fields: `[...$r, k: v]`"),
         );
     }
-    Ok(Ast::Record(entries))
+    Ok(Ast::Record {
+        base: base.map(|(_, a)| Box::new(a)),
+        fields,
+    })
 }
 
 fn constant_string<'s, 't>(parts: &'t [Spanned<StringPart<'s>>]) -> Option<&'t Cow<'s, str>> {

@@ -1,7 +1,6 @@
 use super::*;
 use crate::path::{Abbrev, Base};
-use crate::syntax::Elem;
-use crate::syntax::{ArithOp, BinaryOp, Redirects, StderrTarget, StdinSource, WriteMode};
+use crate::syntax::{ArithOp, BinaryOp, Elem, Redirects, StderrTarget, StdinSource, WriteMode};
 
 #[test]
 fn synthetic_names_are_outside_the_identifier_alphabet() {

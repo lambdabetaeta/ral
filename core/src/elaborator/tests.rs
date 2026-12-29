@@ -1,7 +1,6 @@
 use super::*;
 use crate::ir::{Fields, Prim};
-use crate::syntax::Elem;
-use crate::syntax::parser::parse;
+use crate::syntax::{Elem, parser::parse};
 use std::convert::Infallible;
 use std::fmt::Write as _;
 

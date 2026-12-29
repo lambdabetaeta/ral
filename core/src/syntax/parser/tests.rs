@@ -122,13 +122,13 @@ fn shape(ast: &Ast<'_>) -> String {
                 Elem::Spread(a) => format!("...{}", shape(&a.item)),
             })
         ),
-        Ast::Record(entries) => format!(
-            "[{}]",
-            each(entries, ", ", |e| match e {
-                Elem::Single((key, value)) => format!("{}: {}", key.item, shape(&value.item)),
-                Elem::Spread(a) => format!("...{}", shape(&a.item)),
-            })
-        ),
+        Ast::Record { base, fields } => {
+            let base = base.iter().map(|a| format!("...{}", shape(&a.item)));
+            let fields = fields
+                .iter()
+                .map(|(key, value)| format!("{}: {}", key.item, shape(&value.item)));
+            format!("[{}]", base.chain(fields).collect::<Vec<_>>().join(", "))
+        }
         Ast::Map(entries) => format!(
             "[:{}]",
             each(entries, "", |e| match e {
