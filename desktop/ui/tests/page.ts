@@ -19,11 +19,8 @@ export function element(): any {
   });
 }
 
-const elements = new Map<string, ReturnType<typeof element>>();
-export function $(id: string) {
-  if (!elements.has(id)) elements.set(id, element());
-  return elements.get(id);
-}
+const html = Deno.readTextFileSync(new URL("../index.html", import.meta.url));
+const elements = Array.from(html.matchAll(/ id="([^"]+)"/g), ([, id]) => Object.assign(element(), { id }));
 
 /** What the shell was asked, the latest last. */
 // deno-lint-ignore no-explicit-any
@@ -35,13 +32,14 @@ export let say: (payload: unknown) => void;
 
 Object.assign(globalThis, {
   document: {
-    getElementById: $,
+    querySelectorAll: () => elements,
     createElement: element,
     querySelector: () => null,
     addEventListener() {},
   },
   Option: element,
-  marked: { setOptions() {} },
+  marked: { use() {} },
+  DOMPurify: { addHook() {} },
   requestAnimationFrame() {},
   __TAURI__: {
     core: {
@@ -59,3 +57,6 @@ Object.assign(globalThis, {
     },
   },
 });
+
+// deno-lint-ignore no-explicit-any
+export const $ = (await import("../js/dom.js")).$ as (id: string) => any;

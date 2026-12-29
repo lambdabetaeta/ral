@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 899474346
+generated_at_commit: e2c8ec8eb
 generated_at_date: 2026-12-29
 covers_paths: [desktop/]
 ---
@@ -47,6 +47,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 - `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`, where `page.ts` stands in for the page and the shell).
 - `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `conversations.js`, `projector.js`, `pictures.js` (the strip of pictures in the box), `folders.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js`, `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
+- **An answer's own HTML is prose and nothing else.** `math.js` admits by a list the tags and attributes that Markdown needs (`PROSE`): none names an element, takes input, or has a class or a style. `$` (`dom.js`) knows the app's elements as they stood in `index.html`, so nothing drawn later can stand for one. Pictures from elsewhere are not fetched, by the page's own policy (`tauri.conf.json`).
 - `conversations.js` draws the column beside every screen but the failed one: the app's conversations (open one, Close, Remove, "Keep open for"), read again on focus, once a minute and at any attempt's opening, job or end, only the latest answer drawn. Below it is a heading for each place, asked when it is opened (`askPlace`); `keyOf` names what lives there. `conversation.js` holds the one attempt in the window: a new draft or another row leaves the one before, which goes on by itself; only Close ends it.
 
 ## Rules

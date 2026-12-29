@@ -1,5 +1,5 @@
-// Chat prose uses GFM and treats a lone newline as a line break.
-marked.setOptions({ gfm: true, breaks: true });
+// Chat prose uses GFM and treats a lone newline as a line break; a task's box is a sign, not a control.
+marked.use({ gfm: true, breaks: true, renderer: { checkbox: ({ checked }) => checked ? "☑ " : "☐ " } });
 
 // Strip source sentinels before inserting our own; model text must never forge a formula slot.
 const SENTINEL_OPEN = "";
@@ -13,24 +13,32 @@ const MATH_PAIRS = [
   { open: "\\(", close: "\\)", display: false },
 ];
 
-// Lift math before markdown, scrub the completed tree last; never serialize and reparse it.
+// Lift math before markdown, scrub the tree, then set the formulae; never serialize and reparse it.
 /** @returns {DocumentFragment} */
 export function renderAssistantMarkdown(src) {
   const { prose, formulae } = liftMath(src);
   // Template content is inert while the unscrubbed tree is assembled.
   const tree = document.createElement("template");
   tree.innerHTML = marked.parse(prose);
-  if (formulae.length) fillMath(tree.content, formulae);
-  return DOMPurify.sanitize(tree.content, SCRUB);
+  const nodes = DOMPurify.sanitize(tree.content, PROSE);
+  if (formulae.length) fillMath(nodes, formulae);
+  return nodes;
 }
 
-// Preserve KaTeX accessibility markup; forbid transcript navigation and app-wide styles.
-const SCRUB = Object.freeze({
+// What GFM writes, and the few tags it leaves to HTML. None names an element, takes input, or styles one.
+const PROSE = Object.freeze({
   RETURN_DOM_FRAGMENT: true,
-  ADD_TAGS: ["semantics", "annotation"],
-  ADD_ATTR: ["columnalign", "columnspacing"],
-  FORBID_TAGS: ["form", "area", "map", "base", "meta", "style"],
-  FORBID_ATTR: ["formaction", "action", "target"],
+  ALLOWED_TAGS: ["p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "code", "ul", "ol", "li",
+    "table", "thead", "tbody", "tr", "th", "td", "a", "img", "em", "strong", "del", "b", "i", "u", "s", "sub", "sup",
+    "kbd", "mark", "small", "div", "span", "details", "summary"],
+  ALLOWED_ATTR: ["href", "title", "src", "alt", "align", "start", "colspan", "rowspan", "open", "class"],
+  ALLOW_ARIA_ATTR: false,
+  ALLOW_DATA_ATTR: false,
+});
+
+// The one class that prose has is the language of a fence.
+DOMPurify.addHook("uponSanitizeAttribute", (el, attr) => {
+  if (attr.attrName === "class") attr.keepAttr = el.localName === "code" && /^language-\S+$/.test(attr.attrValue);
 });
 
 function liftMath(source) {
@@ -195,7 +203,7 @@ function typesetFormula(formula) {
   return nodes ? nodes.cloneNode(true) : null;
 }
 
-// KaTeX trust stays off, and its generated nodes still pass through the final scrub.
+// KaTeX builds nodes, never HTML; with trust off, none of them is a link, an image or named by the source.
 function katexNodes(formula) {
   const holder = document.createElement("span");
   try {

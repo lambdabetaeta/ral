@@ -1,5 +1,7 @@
+// Held before anything is drawn, so no id that is drawn later can stand for the app's own.
+const held = new Map(Array.from(document.querySelectorAll("[id]"), (el) => [el.id, el]));
 /** @type {(id: string) => HTMLElement} */
-export const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+export const $ = (id) => /** @type {HTMLElement} */ (held.get(id));
 export const screens = {
   splash: $("screen-splash"),
   conversation: $("screen-conversation"),

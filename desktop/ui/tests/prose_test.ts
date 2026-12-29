@@ -1,8 +1,10 @@
 /// <reference lib="deno.ns" />
 
+import "./page.ts";
+
 /** A block to a line, for want of the vendored parser, whose types do not check. */
 const lexer = (text: string) => (text.match(/[^\n]+\n*/g) ?? []).map((raw) => ({ type: "paragraph", raw }));
-Object.assign(globalThis, { document: { getElementById: () => new EventTarget() }, marked: { lexer, setOptions() {} } });
+Object.assign(marked, { lexer });
 const { settleAt } = await import("../js/prose.js");
 
 Deno.test("half a line settles nothing: a number may yet be the next item of the list before it", () => {

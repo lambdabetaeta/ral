@@ -63,4 +63,4 @@ authors published them to npm, each beside its licence.
 2. Update the table above and regenerate the sums:
    `find . -type f ! -name README.md ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort -f | xargs sha256sum -b > SHA256SUMS`
 3. Check the page still renders prose, code and mathematics, and that
-   `DOMPurify`'s `SCRUB` configuration in `js/math.js` still behaves as before.
+   `PROSE` in `js/math.js` still admits what it lists and nothing else.

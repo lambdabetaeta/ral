@@ -72,7 +72,7 @@ docs: site wiki
 [working-directory('desktop/ui')]
 ui: _bindings
     deno check --unstable-sloppy-imports js/*.js tests/*.ts
-    deno test --no-check --unstable-sloppy-imports tests/
+    deno test --no-check --unstable-sloppy-imports --allow-read tests/
 
 # Test the editor grammars against their fixtures (needs tree-sitter and node).
 [unix]

@@ -832,9 +832,8 @@ $("stop").addEventListener("click", stop);
 $("send").addEventListener("click", submit);
 document.addEventListener("keydown", (e) => {
   // Under a dialog, Esc is the dialog's.
-  if (e.key !== "Escape" || !screens.conversation.classList.contains("active") || document.querySelector("dialog[open]")) {
-    return;
-  }
+  const { open } = /** @type {HTMLDialogElement} */ ($("accounts"));
+  if (e.key !== "Escape" || open || !screens.conversation.classList.contains("active")) return;
   if (addMenu.open) {
     e.preventDefault();
     addMenu.open = false;
