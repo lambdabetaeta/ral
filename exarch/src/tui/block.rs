@@ -330,18 +330,24 @@ pub(super) enum BlockSpacing {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum RowAbove {
     Blank,
-    /// A script or an event, which events and one-line cards join.
-    Work,
+    Script,
+    Event,
     Other,
 }
 
 impl RowAbove {
     /// The transcript's collapse rule, read by the screen, the live tail and
     /// the export alike: a block's opening blanks collapse against a blank row,
-    /// and an event's or a one-line card's against work too.
+    /// an event's against another event, and a one-line card's against either
+    /// that or a script.
     pub(super) fn collapse(self, spacing: BlockSpacing, rows: &[Row]) -> &[Row] {
-        let joins = matches!(spacing, BlockSpacing::Event | BlockSpacing::Line);
-        if self == Self::Blank || joins && self == Self::Work {
+        let joins = matches!(
+            (self, spacing),
+            (Self::Blank, _)
+                | (Self::Event, BlockSpacing::Event)
+                | (Self::Script | Self::Event, BlockSpacing::Line)
+        );
+        if joins {
             &rows[rows.iter().take_while(|r| r.is_blank()).count()..]
         } else {
             rows
@@ -353,7 +359,8 @@ impl RowAbove {
     pub(super) fn foot(spacing: BlockSpacing, rows: &[Row]) -> Option<Self> {
         rows.last().map(|last| match spacing {
             _ if last.is_blank() => Self::Blank,
-            BlockSpacing::Script | BlockSpacing::Event => Self::Work,
+            BlockSpacing::Script => Self::Script,
+            BlockSpacing::Event => Self::Event,
             BlockSpacing::Apart | BlockSpacing::Line => Self::Other,
         })
     }

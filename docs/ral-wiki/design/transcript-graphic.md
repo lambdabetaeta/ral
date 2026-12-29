@@ -56,7 +56,7 @@ Variables differ in what they can say.
 - Beneath stand what was said (a `spawn`, a `message`, a `reply`), what arrives (a message or a wakeup, without the header the model reads), a path, or the fields of a provider failure. A remedy, where there is one, is worded by each reader.
 - **An event is computed from its record on reading, and never stored.** What a reader does it decides from the record, never from an event, and no text for the model is made from one.
 - **An event carries no magnitude**, since a length of text would rank nothing: a four-word `message` can redirect an agent, while a long prompt may spawn one that does nothing, so its rail sits at the unlightened agent hue.
-- An event takes no blank row above it where a script or another event stands.
+- Consecutive events stand together, with no blank row between them; a blank row parts them from a script above or below.
 
 An *act* changes the world outside the turn, where an observation only reads it; each enquiry verb is one, and loading a skill is not. **An act that the enquiry handler attempts is an event, done or refused**: a refusal keeps its verb, under `╳`, with `refused:` and the reason. The model's copy of a refusal is the raise. What fails before the attempt, such as an argument that does not decode, raises to the model alone.
 
