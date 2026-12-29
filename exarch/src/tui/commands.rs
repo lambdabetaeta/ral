@@ -517,7 +517,7 @@ pub(super) fn limits_card(readings: &[(String, Result<Vec<Allowance>, String>)])
 fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
     let value = match a.used {
         Consumption::Fraction(_) => FieldVal::Readout(Readout {
-            value: a.percent().unwrap_or_default(),
+            value: a.percent().unwrap_or_default().into(),
             max: Some(100),
             unit: Some("% used".into()),
         }),

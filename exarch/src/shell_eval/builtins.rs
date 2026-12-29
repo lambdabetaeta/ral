@@ -756,8 +756,7 @@ A card is a list of marks, drawn from top to bottom:
   `strong, which makes a heading, `ok, `warn, `bad, `muted, `path or `code. A number is
   written as text: "$n".
 - `measure [label: <Str>, value: <Int>, max: <Int>, unit: <Str>] is a bar: value against
-  max, or, without max, the size on a log2 scale. max and unit may be left out. A number
-  is from 0 to 4294967295.
+  max, or, without max, the size on a log2 scale. max and unit may be left out.
 - `fields [rows: [[label: <Str>, value: <mark>], ...]] is a table. Each value is a `text,
   or a `measure without its label; one table has values of one kind.
 - `raw [bytes: <Str or Bytes>] is printed as it stands, for output that has its own ink.

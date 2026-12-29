@@ -10,7 +10,7 @@ fn refusal(v: &FOValue) -> String {
     fault(v).expect("a refusal").to_string()
 }
 
-fn every_mark(max: Option<u32>, unit: Option<&str>) -> Card {
+fn every_mark(max: Option<i64>, unit: Option<&str>) -> Card {
     let readout = Readout {
         value: 7,
         max,
@@ -58,7 +58,10 @@ fn every_mark(max: Option<u32>, unit: Option<&str>) -> Card {
 
 #[test]
 fn every_mark_reads_back_as_written() {
-    for card in [every_mark(Some(12), Some("kb")), every_mark(None, None)] {
+    for card in [
+        every_mark(Some(5_000_000_000), Some("bytes")),
+        every_mark(None, None),
+    ] {
         assert_eq!(Card::decode(&card.clone().encode()), Ok(card));
     }
 }

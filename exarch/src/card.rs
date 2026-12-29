@@ -96,10 +96,10 @@ impl Span {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub struct Readout {
-    pub value: u32,
+    pub value: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[datum(optional)]
-    pub max: Option<u32>,
+    pub max: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[datum(optional)]
     pub unit: Option<String>,

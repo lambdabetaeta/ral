@@ -453,8 +453,8 @@ fn card() -> Card {
         }],
     };
     let readout = Readout {
-        value: u32::MAX,
-        max: Some(u32::MAX),
+        value: i64::MAX,
+        max: Some(i64::MAX),
         unit: Some("bytes".into()),
     };
     Card(vec![

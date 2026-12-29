@@ -374,28 +374,22 @@ fn readout_spans(r: &CardReadout, col: Col) -> Vec<Span<'static>> {
     ];
     match r.max {
         Some(max) => spans.extend(progress_bar(r.value, max)),
-        None => spans.push(size_bar(r.value)),
+        None => spans.push(size_bar(u32::try_from(r.value.max(0)).unwrap_or(u32::MAX))),
     }
     spans
 }
 
-/// A proportional `██████░░░░` fill of `done/total`.  `total == 0` reads as no
-/// progress rather than a divide by zero.
-fn progress_bar(done: u32, total: u32) -> Vec<Span<'static>> {
-    const W: u32 = 10;
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "value already clamped to W via min"
-    )]
-    let filled = if total == 0 {
-        0
-    } else {
-        ((u64::from(done) * u64::from(W)) / u64::from(total)).min(u64::from(W)) as u32
-    };
+/// A proportional `██████░░░░` fill of `done/total`, empty where `total` is no size.
+fn progress_bar(done: i64, total: i64) -> Vec<Span<'static>> {
+    const W: u8 = 10;
+    let [done, total] = [done, total].map(i128::from);
+    let filled = (1..=W)
+        .filter(|&cell| total > 0 && done * i128::from(W) >= total * i128::from(cell))
+        .count();
     vec![
-        Span::styled("█".repeat(filled as usize), Style::default().fg(LIME)),
+        Span::styled("█".repeat(filled), Style::default().fg(LIME)),
         Span::styled(
-            "░".repeat((W - filled) as usize),
+            "░".repeat(usize::from(W) - filled),
             Style::default().fg(SLATE).add_modifier(Modifier::DIM),
         ),
     ]

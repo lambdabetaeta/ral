@@ -22,11 +22,16 @@ class FakeElement {
 }
 Object.assign(globalThis, { document: { createElement: () => new FakeElement() } });
 
-Deno.test("a bar with max 0 is empty, and one with no max is logarithmic", () => {
-  for (const [max, width, text] of [[0, "0%", "3/0"], [4, "75%", "3/4"], [null, "6.25%", "3"]] as const) {
-    const measure = { mark: "measure", label: "done", readout: { value: 3, max, unit: null } };
+Deno.test("a bar with no size is empty, and one with no max is logarithmic", () => {
+  for (const [value, max, width, text] of [
+    [3, 0, "0%", "3/0"],
+    [3, 4, "75%", "3/4"],
+    [3, null, "6.25%", "3"],
+    [-3, null, "0%", "-3"],
+  ] as const) {
+    const measure = { mark: "measure", label: "done", readout: { value, max, unit: null } };
     const card = renderMarkCard([measure] as never) as unknown as FakeElement;
     const drawn = [card.of("meter-fill")[0].style.width, card.of("measure-readout")[0].textContent];
-    if (`${drawn}` !== `${[width, text]}`) throw new Error(`of ${max}: ${drawn}`);
+    if (`${drawn}` !== `${[width, text]}`) throw new Error(`${value} of ${max}: ${drawn}`);
   }
 });

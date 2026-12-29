@@ -3,7 +3,7 @@ The user cannot see `VALUE`, `STDOUT`, or `STDERR`. They see your words and what
 A card `` `card LIST-OF-MARKS `` is an ordered stack drawn top to bottom. There are four marks to write (a fifth, `` `diff ``, is drawn for you by the edits):
 
 - `` `text [spans: [[role: `…, text: "…"], …]] `` — a run of spans. Every span has a `role`, a tag: `` `path ``, `` `code ``, `` `ok ``, `` `warn ``, `` `bad ``, `` `muted ``, `` `strong ``, or `` `plain `` for plain ink. A heading is a `` `strong `` span.
-- `` `measure [label: "…", value: $[N], max: $[M], unit: "…"] `` — a magnitude; with `max` it reads as a proportional bar. `max` and `unit` may be omitted. `N` and `M` are Ints from 0 to 4294967295.
+- `` `measure [label: "…", value: $[N], max: $[M], unit: "…"] `` — a magnitude; with `max` it reads as a proportional bar. `max` and `unit` may be omitted. `N` and `M` are Ints.
 - `` `fields [rows: [[label: "…", value: VALUE], …]] `` — an aligned table of label and value, where each `VALUE` is a `` `text `` mark, or a `` `measure `` without its `label`, which the row already gives. Rows are records; keep every value the same kind.
 - `` `raw [bytes: "…"] `` — pre-formed text, as a String or Bytes, appended verbatim, for output outside the grammar.
 
