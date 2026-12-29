@@ -160,12 +160,16 @@ fn jq() -> Target {
 }
 
 #[test]
-fn a_linked_folder_on_path_is_refused() {
-    let world = World::new();
-    world.link("work/.venv/bin", "secret");
-    let resolver = world.resolver(&["work/.venv/bin"]);
-    let grant = building(vec![select("path")]);
-    world.refused(&grant, &resolver, "work/.venv/bin", "secret");
+fn a_linked_folder_that_a_selector_names_is_refused() {
+    for (link, path, selector) in [
+        ("work/.venv/bin", &["work/.venv/bin"][..], "path"),
+        ("work/.cargo/bin", &[], "cargo"),
+    ] {
+        let world = World::new();
+        world.link(link, "secret");
+        let grant = building(vec![select(selector)]);
+        world.refused(&grant, &world.resolver(path), link, "secret");
+    }
 }
 
 #[test]
@@ -182,15 +186,6 @@ fn a_linked_place_is_refused_whoever_reads_it() {
             world.refused(&grant, &resolver, "work/data", "secret");
         }
     }
-}
-
-#[test]
-fn a_linked_folder_of_a_toolchain_is_refused() {
-    let world = World::new();
-    world.link("work/.cargo/bin", "secret");
-    let grant = building(vec![select("cargo")]);
-    let resolver = world.resolver(&[]);
-    world.refused(&grant, &resolver, "work/.cargo/bin", "secret");
 }
 
 #[test]

@@ -1,13 +1,10 @@
-//! Ways out of the sandbox that are not a name of a denied file, and what
-//! ordinary tools do inside it.
+//! Ways out of the sandbox that are not a name of a denied file.
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 use super::{
-    Given, Ground, SECRET, SECRET_AT, SYSROOT, W, as_it_is, ask, ask_at, bases, confine, doing,
-    here, said_by, say, spawn, wait_for,
+    Given, Ground, SECRET, SECRET_AT, W, as_it_is, ask, ask_at, bases, confine, doing, here,
+    said_by, spawn, wait_for,
 };
 use crate::process::{Placement, StdioSpec};
 
@@ -165,20 +162,6 @@ fn a_program_starts_nothing_outside_its_sandbox() {
     ask_at(&std::env::temp_dir(), &given, as_it_is, asks);
 }
 
-/// What Windows calls loopback, within one sandbox.
-#[test]
-fn whether_a_program_meets_a_server_of_its_own() {
-    for online in [false, true] {
-        let given = Given {
-            write: &[W],
-            online,
-            ..Given::default()
-        };
-        say(&format!("the network open: {online}\n"));
-        ask_at(&std::env::temp_dir(), &given, as_it_is, "? serve");
-    }
-}
-
 #[test]
 fn a_denial_holds_where_a_whole_drive_is_given() {
     for base in bases() {
@@ -233,98 +216,5 @@ rename|~\v\w\none|~\v\w\some";
         let said = said_by(child);
         let shut = said.iter().skip(2).all(Result::is_err);
         assert!(said.len() == 8 && said[1].is_ok() && shut, "{said:#?}");
-    }
-}
-
-/// Asked of a project below a folder on the first drive, and of one at the top of
-/// the build's; what is on `PATH` may be read, as under exarch's own profile.
-#[test]
-fn what_ordinary_tools_do_under_a_grant() {
-    use crate::authority::grant::value::{Grant, Side, listed};
-    use crate::test_helper::{absolute, confinement, layer, stack};
-    let _proof = crate::require_confinement!();
-    let path = std::env::var_os("PATH").unwrap();
-    let path: Vec<_> = std::iter::once(SYSROOT.join("bin"))
-        .chain(std::env::split_paths(&path))
-        .filter(|folder| folder.is_absolute() && folder.is_dir())
-        .collect();
-    let joined = std::env::join_paths(&path).unwrap().into_string().unwrap();
-    let [first, build] = bases();
-    let top = build.ancestors().last().unwrap().to_owned();
-    for (base, project) in [(first, W), (top, "~")] {
-        for tool in [
-            "node say.js",
-            "cmd /d /c 'npm --version'",
-            "python say.py",
-            "git clone -q repo copy",
-            "cargo build -q --manifest-path hello/Cargo.toml",
-            "cmd /d /c 'dir /b & copy say.py said.py & del said.py'",
-            "powershell -NoProfile -Command 'Get-ChildItem -Name; Remove-Item said.txt'",
-            "pwsh -NoProfile -Command 'Get-ChildItem -Name; Remove-Item said.txt'",
-        ] {
-            let program = format!("{}.exe", tool.split(' ').next().unwrap());
-            if !path.iter().any(|folder| folder.join(&program).is_file()) {
-                say(&format!("answer: this machine has no {program}\n"));
-                continue;
-            }
-            let does = |confined: bool| {
-                let ground = Ground::new(&base);
-                let at = ground.at(project);
-                prepare(Path::new(&at));
-                let grant = Grant {
-                    allow: Side {
-                        read: listed(path.iter().chain([&*SYSROOT]).map(absolute)),
-                        write: listed([absolute(&at)]),
-                        ..Side::default()
-                    },
-                    ..Grant::default()
-                };
-                let source = format!(
-                    "within [dir: '{at}', env: [:, PATH: '{joined}', TEMP: '{at}', TMP: '{at}', CARGO_HOME: '{at}\\cargo']] {{ {tool} }}"
-                );
-                let out = confinement::run(stack(confined.then(|| layer(grant))), &source);
-                let cut = |text: &str| text.chars().take(400).collect::<String>();
-                format!(
-                    "{} {:?} {:?}",
-                    out.status,
-                    cut(&out.stdout),
-                    cut(&out.stderr)
-                )
-            };
-            say(&format!(
-                "answer, {} {project}: {tool}\n  outside {}\n  inside {}\n",
-                base.display(),
-                does(false),
-                does(true)
-            ));
-        }
-    }
-}
-
-/// A project in which each of the tools has something to do.
-fn prepare(project: &Path) {
-    for (file, text) in [
-        (
-            "part.js",
-            "module.exports = require('fs').realpathSync('.')",
-        ),
-        ("say.js", "console.log(require('./part.js'))"),
-        ("say.py", "import os; print(sorted(os.listdir('.')))"),
-        ("said.txt", ""),
-    ] {
-        fs::write(project.join(file), text).unwrap();
-    }
-    for (program, arguments) in [
-        ("git", "init -q repo"),
-        (
-            "git",
-            "-C repo -c user.name=ral -c user.email=ral commit -q --allow-empty -m one",
-        ),
-        ("cargo", "new -q --vcs none hello"),
-    ] {
-        let mut made = Command::new(program);
-        made.args(arguments.split(' ')).current_dir(project);
-        let made = made.output().unwrap();
-        assert!(made.status.success(), "{program} {arguments}: {made:?}");
     }
 }

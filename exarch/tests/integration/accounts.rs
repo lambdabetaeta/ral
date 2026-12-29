@@ -2,7 +2,7 @@
 
 use crate::model::{keep_endpoint, soon};
 use crate::scripted_home::{FAKE, ScriptedHome, quit};
-use crate::window::Pane;
+use crate::window::{ESC, Pane};
 
 /// Remove the endpoint `fake`, the last account, above the two rows that add one, when the
 /// sign-ins can be read no more.
@@ -21,7 +21,7 @@ fn remove(here: &ScriptedHome, window: &Pane) {
     window.shows("y/n");
     window.press("y");
     window.shows("removed");
-    window.press("\x1b");
+    window.press(ESC);
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn an_endpoint_removed_in_any_window_is_used_no_more() {
         let window = if attached { &other } else { &first };
         remove(&here, window);
         window.enter("quince");
-        window.shows("credential");
+        window.shows("no longer has a credential");
         assert!(!here.model.heard().contains("quince"), "{attached}");
         other.enter("/detach");
         let _ = other.ended();
@@ -77,7 +77,8 @@ fn a_window_without_an_agent_says_what_it_could_not_read() {
     let kept = here.home.path().join(".local/state/exarch/kept.json");
     std::fs::write(kept, "[").unwrap();
     window.enter("/model");
-    window.shows("scripted");
+    window.shows("second");
+    // Bare, as most terminals send it; no key follows.
     window.press("\x1b");
     window.shows("stay as");
 }

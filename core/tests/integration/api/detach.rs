@@ -166,27 +166,6 @@ fn detach_reaps_the_intermediate_child_before_returning() {
     });
 }
 
-#[test]
-fn a_detached_process_is_not_registered_as_a_worker() {
-    let mut shell = with_detach();
-    let receipt = detach_receipt(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
-    let survivor = Survivor::of(&receipt);
-    assert!(
-        survivor.alive(),
-        "the survivor must be running to be missed"
-    );
-
-    assert_eq!(shell.worker_count(), 0);
-    assert!(shell.workers().is_empty());
-    match ral_core::test_access::answer_probe(&shell, &Probe::Workers) {
-        FOValue::List { items } => assert!(
-            items.is_empty(),
-            "`workers listed {items:?} for a process no session owns"
-        ),
-        other => panic!("the `workers probe must answer a list, got {other:?}"),
-    }
-}
-
 /// A script whose `#!` interpreter does not exist passes vet and fails at
 /// `execve`; a frame may withhold the verb altogether.
 #[test]

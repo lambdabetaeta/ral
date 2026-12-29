@@ -10,7 +10,7 @@
 ## Where
 
 - `opening` (`exarch/src/record/recover.rs`), `opening_mail` (`exarch/src/record/decision/build.rs`), `Mail::reopen` (`exarch/src/record/mail.rs`) and `Host::{resume, activate}` (`exarch/src/host.rs`).
-- Witnesses: `a_lent_but_untaken_seed_is_imported_not_dispatched_on_unseeded_resume` and `a_mid_batch_cut_keeps_the_complete_call_and_distinguishes_the_dispatched_one` (`exarch/src/host/tests/crash.rs`).
+- Witnesses: `a_seed_taken_but_not_committed_is_imported_not_dispatched_on_unseeded_resume` and `a_mid_batch_cut_keeps_the_complete_call_and_distinguishes_the_dispatched_one` (`exarch/src/host/tests/crash.rs`).
 
 ## See also
 

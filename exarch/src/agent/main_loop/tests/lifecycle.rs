@@ -92,6 +92,7 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
     let closed = closed.expect("idle expiry closed the helper");
     parent.emitter().assert_synced_through(closed);
     assert_eq!(handle.home().cause(), Some(CancelCause::TimedOut));
+    assert!(parent.address().is_live());
 }
 
 #[test]

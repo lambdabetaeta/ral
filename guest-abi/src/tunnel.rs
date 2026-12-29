@@ -30,7 +30,7 @@ pub use rustix::fd::OwnedFd;
 const END: u16 = 0;
 const GONE: u16 = u16::MAX;
 const DATA: usize = 16 * 1024;
-const GRACE: Duration = Duration::from_secs(5);
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How often a wait asks whether it is still wanted.
 const LOOK: Duration = Duration::from_millis(500);
 /// After a poll that said ready in vain: Windows may say so for as long as the peer has ended.

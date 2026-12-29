@@ -165,235 +165,140 @@ mod tests {
         ])
     }
 
+    /// The heads refused with each status, and with each reason where it is a promise.
     #[test]
-    fn a_valid_connect_with_a_matching_host_is_admitted() {
-        let c = decode(&connect("example.com:443", "example.com:443"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(c.host.as_str(), "example.com");
-    }
-
-    #[test]
-    fn non_connect_methods_are_refused_with_405() {
-        for method in [
+    fn bad_heads_are_refused() {
+        let to_itself = |target: &str| connect(target, target);
+        let to_example = |target: &str| connect(target, "example.com:443");
+        let from_host = |host: &str| connect("example.com:443", host);
+        let old = |hosts: &[&str]| head(&[&["CONNECT example.com:443 HTTP/1.0"], hosts].concat());
+        let methods = [
             "GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH", "TRACE", "connect",
+        ];
+        let many = "\r\nX: v".repeat(32);
+        let long = format!("example.com\r\nX-Pad: {}", "a".repeat(HEAD_MAX));
+        for (status, reason, heads) in [
+            (
+                405,
+                None,
+                (methods.iter())
+                    .map(|method| {
+                        let line = format!("{method} example.com:443 HTTP/1.1");
+                        head(&[&line, "Host: example.com"])
+                    })
+                    .collect(),
+            ),
+            (
+                403,
+                Some("IP literal target refused"),
+                ["169.254.169.254:443", "[::1]:443"].map(to_itself).to_vec(),
+            ),
+            (
+                403,
+                Some("userinfo not accepted in CONNECT target"),
+                vec![connect(
+                    "archive.ubuntu.com@169.254.169.254:443",
+                    "169.254.169.254:443",
+                )],
+            ),
+            (
+                403,
+                None,
+                [
+                    "example.com",
+                    "example.com:8443",
+                    "under_score.example:443",
+                    "example.com.:443",
+                ]
+                .map(to_itself)
+                .to_vec(),
+            ),
+            (
+                400,
+                None,
+                [
+                    "https://example.com/:443",
+                    "/index.html",
+                    "example.com:443#frag",
+                    "example.com:44\x013",
+                ]
+                .map(to_example)
+                .to_vec(),
+            ),
+            (
+                400,
+                Some("missing Host header"),
+                vec![head(&["CONNECT example.com:443 HTTP/1.1"])],
+            ),
+            (
+                400,
+                Some("repeated Host header"),
+                vec![
+                    from_host("example.com:443\r\nHost: example.com:443"),
+                    old(&["Host: example.com", "Host: example.com"]),
+                ],
+            ),
+            (
+                400,
+                Some("Host header disagrees with target"),
+                vec![
+                    from_host("other.example:443"),
+                    old(&["Host: other.example"]),
+                ],
+            ),
+            (
+                400,
+                None,
+                vec![
+                    from_host("example.com:8443"),
+                    b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.\xff\r\n\r\n".to_vec(),
+                    from_host(&format!("example.com{many}")),
+                ],
+            ),
+            (
+                400,
+                Some("surplus bytes after CONNECT head"),
+                vec![[&from_host("example.com:443"), &b"extra bytes"[..]].concat()],
+            ),
+            (431, None, vec![from_host(&long), vec![b'a'; HEAD_MAX + 1]]),
         ] {
-            let buf = head(&[
-                &format!("{method} example.com:443 HTTP/1.1"),
-                "Host: example.com",
-            ]);
-            assert_eq!(decode(&buf).unwrap_err().status, 405, "{method}");
+            for head in heads {
+                let said = String::from_utf8_lossy(&head);
+                let refused = decode(&head).expect_err(&said);
+                assert_eq!(refused.status, status, "{said}");
+                assert!(
+                    reason.is_none_or(|why| refused.reason == why),
+                    "{refused:?}: {said}"
+                );
+            }
         }
     }
 
     #[test]
-    fn a_missing_host_header_is_refused() {
-        let buf = head(&["CONNECT example.com:443 HTTP/1.1"]);
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 400);
-        assert_eq!(e.reason, "missing Host header");
-    }
-
-    #[test]
-    fn a_repeated_host_header_is_refused() {
-        let buf = head(&[
-            "CONNECT example.com:443 HTTP/1.1",
-            "Host: example.com:443",
-            "Host: example.com:443",
-        ]);
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 400);
-        assert_eq!(e.reason, "repeated Host header");
-    }
-
-    #[test]
-    fn a_disagreeing_host_header_is_refused() {
-        let buf = connect("example.com:443", "other.example:443");
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 400);
-        assert_eq!(e.reason, "Host header disagrees with target");
-    }
-
-    #[test]
-    fn a_missing_port_is_refused() {
-        let buf = connect("example.com", "example.com");
-        assert_eq!(decode(&buf).unwrap_err().status, 403);
-    }
-
-    #[test]
-    fn a_non_443_port_is_refused() {
-        let buf = connect("example.com:8443", "example.com:8443");
-        assert_eq!(decode(&buf).unwrap_err().status, 403);
-    }
-
-    #[test]
-    fn an_ipv4_literal_target_is_refused() {
-        let buf = connect("169.254.169.254:443", "169.254.169.254:443");
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 403);
-        assert_eq!(e.reason, "IP literal target refused");
-    }
-
-    #[test]
-    fn a_bracketed_ipv6_literal_target_is_refused() {
-        let buf = connect("[::1]:443", "[::1]:443");
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 403);
-        assert_eq!(e.reason, "IP literal target refused");
-    }
-
-    #[test]
-    fn userinfo_confusion_fails_on_the_userinfo_check_not_a_later_one() {
-        let buf = connect(
-            "archive.ubuntu.com@169.254.169.254:443",
-            "169.254.169.254:443",
-        );
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 403);
-        assert_eq!(e.reason, "userinfo not accepted in CONNECT target");
-    }
-
-    #[test]
-    fn malformed_targets_are_refused_with_400() {
-        for target in [
-            "https://example.com/:443",
-            "/index.html",
-            "example.com:443#frag",
-            "example.com:44\x013",
+    fn good_heads_are_admitted_and_name_their_host() {
+        for head in [
+            connect("example.com:443", "example.com:443"),
+            connect("example.com:443", "example.com"),
+            connect("example.com:443", "  example.com:443  "),
+            connect("ExAmPlE.CoM:443", "ExAmPlE.CoM:443"),
+            head(&[
+                "CONNECT example.com:443 HTTP/1.1",
+                "Host: example.com:443",
+                "User-Agent: curl/8.0",
+                "Proxy-Connection: Keep-Alive",
+            ]),
+            head(&["CONNECT example.com:443 HTTP/1.0"]),
+            head(&["CONNECT example.com:443 HTTP/1.0", "Host: example.com:443"]),
         ] {
-            let buf = connect(target, "example.com:443");
-            assert_eq!(decode(&buf).unwrap_err().status, 400, "{target:?}");
+            let said = String::from_utf8_lossy(&head);
+            let admitted = decode(&head).expect(&said).expect(&said);
+            assert_eq!(admitted.host.as_str(), "example.com", "{said}");
         }
     }
 
     #[test]
     fn a_partial_head_returns_ok_none() {
-        let buf = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example".to_vec();
-        assert_eq!(decode(&buf), Ok(None));
-    }
-
-    #[test]
-    fn an_overlong_incomplete_head_is_refused() {
-        let buf = vec![b'a'; HEAD_MAX + 1];
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 431);
-    }
-
-    #[test]
-    fn a_head_with_a_surplus_body_is_refused() {
-        let mut buf = connect("example.com:443", "example.com:443");
-        buf.extend_from_slice(b"extra bytes after the head");
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 400);
-        assert_eq!(e.reason, "surplus bytes after CONNECT head");
-    }
-
-    #[test]
-    fn mixed_case_hostnames_normalize_to_the_same_host() {
-        let a = decode(&connect("ExAmPlE.CoM:443", "ExAmPlE.CoM:443"))
-            .unwrap()
-            .unwrap();
-        let b = decode(&connect("example.com:443", "example.com:443"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(a.host, b.host);
-    }
-
-    #[test]
-    fn a_host_header_without_an_explicit_port_matches() {
-        let c = decode(&connect("example.com:443", "example.com"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(c.host.as_str(), "example.com");
-    }
-
-    #[test]
-    fn user_agent_and_proxy_connection_are_ignored_not_refused() {
-        let buf = head(&[
-            "CONNECT example.com:443 HTTP/1.1",
-            "Host: example.com:443",
-            "User-Agent: curl/8.0",
-            "Proxy-Connection: Keep-Alive",
-        ]);
-        assert!(decode(&buf).unwrap().is_some());
-    }
-
-    #[test]
-    fn http_1_0_is_admitted_with_no_host_header_or_an_agreeing_one() {
-        for lines in [
-            &["CONNECT example.com:443 HTTP/1.0"][..],
-            &["CONNECT example.com:443 HTTP/1.0", "Host: example.com:443"],
-        ] {
-            let c = decode(&head(lines)).unwrap().unwrap();
-            assert_eq!(c.host.as_str(), "example.com");
-        }
-    }
-
-    #[test]
-    fn http_1_0_refuses_a_disagreeing_or_repeated_host_header() {
-        for (hosts, reason) in [
-            (
-                &["Host: other.example"][..],
-                "Host header disagrees with target",
-            ),
-            (
-                &["Host: example.com", "Host: example.com"],
-                "repeated Host header",
-            ),
-        ] {
-            let lines = [&["CONNECT example.com:443 HTTP/1.0"], hosts].concat();
-            let e = decode(&head(&lines)).unwrap_err();
-            assert_eq!((e.status, e.reason.as_ref()), (400, reason));
-        }
-    }
-
-    #[test]
-    fn more_than_32_headers_are_refused_with_400() {
-        let mut lines = vec![
-            "CONNECT example.com:443 HTTP/1.1".to_string(),
-            "Host: example.com".to_string(),
-        ];
-        lines.extend((0..32).map(|i| format!("X-{i}: v")));
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(decode(&head(&lines)).unwrap_err().status, 400);
-    }
-
-    #[test]
-    fn a_complete_head_over_the_cap_is_refused_with_431() {
-        let pad = format!("X-Pad: {}", "a".repeat(HEAD_MAX));
-        let buf = head(&[
-            "CONNECT example.com:443 HTTP/1.1",
-            "Host: example.com",
-            &pad,
-        ]);
-        assert_eq!(decode(&buf).unwrap_err().status, 431);
-    }
-
-    #[test]
-    fn a_non_utf8_host_header_is_refused_with_400() {
-        let buf = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.\xff\r\n\r\n";
-        assert_eq!(decode(buf).unwrap_err().status, 400);
-    }
-
-    #[test]
-    fn a_host_header_on_another_port_is_refused() {
-        let buf = connect("example.com:443", "example.com:8443");
-        assert_eq!(decode(&buf).unwrap_err().status, 400);
-    }
-
-    #[test]
-    fn whitespace_around_the_host_header_is_trimmed() {
-        let c = decode(&connect("example.com:443", "  example.com:443  "))
-            .unwrap()
-            .unwrap();
-        assert_eq!(c.host.as_str(), "example.com");
-    }
-
-    #[test]
-    fn hosts_failing_the_policy_shape_are_refused_with_403() {
-        for target in ["under_score.example:443", "example.com.:443"] {
-            let buf = connect(target, target);
-            assert_eq!(decode(&buf).unwrap_err().status, 403, "{target}");
-        }
+        let buf = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example";
+        assert_eq!(decode(buf), Ok(None));
     }
 }

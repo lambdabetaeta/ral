@@ -521,20 +521,7 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
 
 #[test]
 fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
-    let mut agent = testkit::trunk(false);
-    let id = agent.id();
-    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
-    let provider_source = Arc::new(ProviderSource::scripted([]));
-    let run_info = RunInfo::for_test(BTreeMap::new());
-    let hub = Hub::new(
-        directory,
-        provider_source,
-        run_info,
-        Arc::new(|_| crate::account_store::StoreErrors::new()),
-    );
-    hub.host(|dial| {
-        let mut window = Window::open(dial).unwrap();
-        assert_eq!(born(&mut window), id);
+    over_agent(|agent, _, mut window, id| {
         window.post(id, "go");
         let _ = until(&mut window, |window, _| {
             window.log().recallable(id) == ["go"]
@@ -571,25 +558,14 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
 
 #[test]
 fn pictures_come_back_whole_from_a_recall_a_stop_and_a_refusal() {
-    let mut agent = testkit::trunk(false);
-    let id = agent.id();
-    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
-    let hub = Hub::new(
-        directory,
-        Arc::new(ProviderSource::scripted([])),
-        RunInfo::for_test(BTreeMap::new()),
-        Arc::new(|_| crate::account_store::StoreErrors::new()),
-    );
-    let messages = |window: &mut Window| {
-        let events = until(window, |_, event| matches!(event, WindowEvent::Back { .. }));
-        match events.into_iter().next_back() {
-            Some(WindowEvent::Back { messages, .. }) => messages,
-            _ => unreachable!("waited for it"),
-        }
-    };
-    hub.host(|dial| {
-        let mut window = Window::open(dial).unwrap();
-        assert_eq!(born(&mut window), id);
+    over_agent(|agent, _, mut window, id| {
+        let messages = |window: &mut Window| {
+            let events = until(window, |_, event| matches!(event, WindowEvent::Back { .. }));
+            match events.into_iter().next_back() {
+                Some(WindowEvent::Back { messages, .. }) => messages,
+                _ => unreachable!("waited for it"),
+            }
+        };
         window.post(id, "go");
         let _ = until(&mut window, |window, _| {
             window.log().recallable(id) == ["go"]
@@ -1037,20 +1013,7 @@ fn a_failed_start_says_why_and_one_given_up_is_ended() {
 
 #[test]
 fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
-    let agent = testkit::trunk(false);
-    let id = agent.id();
-    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
-    let provider_source = Arc::new(ProviderSource::scripted([]));
-    let run_info = RunInfo::for_test(BTreeMap::new());
-    let hub = Hub::new(
-        directory,
-        provider_source,
-        run_info,
-        Arc::new(|_| crate::account_store::StoreErrors::new()),
-    );
-    hub.host(|dial| {
-        let mut window = Window::open(dial).unwrap();
-        assert_eq!(born(&mut window), id);
+    over_agent(|_, _, mut window, id| {
         window.post(id, "go");
         assert_eq!(window.waiting(id), ["go"]);
         assert!(window.moving(id) && !window.rewinding(id));

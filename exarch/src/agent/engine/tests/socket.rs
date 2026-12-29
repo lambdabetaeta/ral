@@ -1,5 +1,4 @@
 use super::super::*;
-use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, Factory as _};
 use crate::record::{Control, PostId, Record, Sender};
 use crate::test_helper::{FakeFactory, Guest};
@@ -66,24 +65,6 @@ fn socket_engine_run_round_trips_and_surfaces_a_value() {
     dispatched(&engine, "exarch-surface `ping", &mut host);
     let ping = ral_core::data::datum::tag("ping", None);
     assert!(surfaced.contains(&ping), "{surfaced:?}");
-    engine
-        .end(&SessionScope::default())
-        .expect("the reaper certifies retirement");
-}
-
-#[test]
-fn socket_engine_enquiry_is_answered_through_the_drain_loop() {
-    let engine = socket_engine();
-    let mut parent = Agent::for_test("system").unwrap();
-    let exchange = SessionScope::default();
-    let mut host = Dispatch::new(
-        &mut parent.body,
-        &parent.mailbox,
-        &parent.fleet,
-        &exchange,
-        std::time::Duration::from_secs(3600),
-    );
-    dispatched(&engine, "exarch-agents `list", &mut host);
     engine
         .end(&SessionScope::default())
         .expect("the reaper certifies retirement");

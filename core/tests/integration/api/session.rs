@@ -86,26 +86,6 @@ fn within_dir_restores_the_cell_on_exit() {
     assert_eq!(shell.cwd(), before);
 }
 
-/// A session `let` shadows the command of the same name, in every binder:
-/// plain, recursive, and destructuring.
-#[cfg(unix)]
-#[test]
-fn session_scope_let_shadows_a_path_command() {
-    for (src, want) in [
-        ("let cat = $[1]\nreturn $cat", 1),
-        (
-            "let cat = { |x| if $[$x <= 0] { return $[0] } else { cat $[$x - 1] } }\ncat $[3]",
-            0,
-        ),
-        ("let [cat, other] = $[[1, 2]]\nreturn $[$cat + $other]", 3),
-    ] {
-        let mut shell = fresh_shell();
-        shell.set_env_var("PATH", "/bin:/usr/bin").unwrap();
-        let value = top_level(&mut shell, src).unwrap();
-        assert_eq!(value, Value::int(want), "{src}");
-    }
-}
-
 /// A handler masks itself while its body runs, and is unmasked though the
 /// body panics: exarch resumes with the same `Shell` after catching one.
 #[test]

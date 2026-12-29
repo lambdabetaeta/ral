@@ -1,11 +1,15 @@
 # A binding shadows a command of the same name, wherever it lives on
-# PATH; `^name` still reaches the command.
+# PATH; `^name` still reaches the command. A recursive block's bare name is
+# itself.
 
 let cat = { echo mine }
 cat
 
 let [dd, other] = $[[1, 2]]
 echo $[$dd + $other]
+
+let tr = { |x| if $[$x <= 0] { return $[0] } else { tr $[$x - 1] } }
+echo !{tr $[3]}
 
 let shown = ^cat < /dev/null
 echo "external: $shown"

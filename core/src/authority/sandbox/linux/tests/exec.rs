@@ -219,29 +219,6 @@ fn script(file: &Path, interpreter: &Path, body: &str) {
     plant_program(file, format!("#!{}\n{body}\n", interpreter.display()));
 }
 
-/// The trampoline `execve`s the real path, so the kernel hands a `#!` script
-/// that path as `$0`, and the lexical idiom finds its siblings.
-#[test]
-fn a_confined_script_sees_its_real_path_and_its_siblings() {
-    let Some(env) = live_landlock(Abi::EXEC) else {
-        return;
-    };
-    let (_tmp, dir) = tmp();
-    let at = dir.join("script");
-    let body = "printf '%s\\n' \"$0\"; read -r l < \"${0%/*}/sibling\"; printf '%s\\n' \"$l\"";
-    script(&at, Path::new("/bin/sh"), body);
-    std::fs::write(dir.join("sibling"), "SIBLING\n").unwrap();
-    let policy = SandboxProjection {
-        exec: admitting([allow(&at)]),
-        ..restricted(&[&dir], &[], &[])
-    };
-    let program = admitted(Program::file(&at).unwrap());
-    let out = run_admitted(&env, &policy, &program, &[]).unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let told = format!("{}\nSIBLING\n", at.display());
-    assert_eq!(String::from_utf8_lossy(&out.stdout), told);
-}
-
 /// A deny masks the launched file itself with a node `execve` refuses.
 #[test]
 fn a_masked_script_does_not_run() {

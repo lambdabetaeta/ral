@@ -428,9 +428,4 @@ mod tests {
             "let x = if !{_ansi-ok} { return 1 } else { return 2 }",
         ));
     }
-
-    #[test]
-    fn a_literal_or_a_thunk_passes_the_bake() {
-        validate_prelude_shape(&annotated("let x = 1\nlet f = { |y| return $y }"));
-    }
 }

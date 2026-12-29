@@ -56,7 +56,7 @@ mod tests {
     #[cfg(unix)]
     use crate::authority::policy::{Baseline, EditorVerb, ExecDenial, Program, Withheld};
     use crate::authority::policy::{
-        ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Rewritable, Rule, Veto,
+        ExecAllow, ExecDeny, ExecRules, Extent, FsLayer, FsOp, GrantPath, Rewritable, Rule, Veto,
     };
     use crate::environ::EnvVars;
     use crate::fact::Reason;
@@ -448,13 +448,27 @@ mod tests {
         assert_eq!(layer.run.0.allows().count(), 0);
     }
 
-    /// The root allowed is everywhere, on every host; denied, by its name or
-    /// through a link, it is refused, as it would exclude every path.
+    /// The root allowed is everywhere, on every host, made with no walk; denied,
+    /// by its name or through a link, it is refused, as it would exclude every
+    /// path.
     #[test]
     fn the_root_is_everywhere_and_no_exclusion() {
         let root = || tagged("absolute", "/");
         let everywhere = GrantPath::everywhere();
+        let before = crate::test_access::walk_steps();
         let layer = decode(&on("allow", "read", [root()])).unwrap();
+        assert_eq!(crate::test_access::walk_steps(), before);
+        #[cfg(unix)]
+        {
+            drop(located("/"));
+            let after = crate::test_access::walk_steps();
+            assert!(after > before, "control: a walk of `/` is counted");
+        }
+        let reads: Vec<_> = (layer.files.allows(FsOp::Read))
+            .filter_map(FsAllow::stated)
+            .map(|prefix| &prefix.real)
+            .collect();
+        assert_eq!(reads, [&Extent::default()]);
         assert!(
             layer
                 .files

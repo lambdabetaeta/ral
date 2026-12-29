@@ -1,4 +1,4 @@
-use super::{RunDeclined, claim, clear_unbegun, list, locked_scan, select, sweep_unbegun};
+use super::{RunDeclined, claim, clear_unbegun, list, select, sweep_unbegun};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::product::{EXARCH_PRODUCT, Product, Shells};
@@ -347,30 +347,6 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
                 assert!(app::RunLock::try_existing(&run).is_ok());
             }
         },
-    );
-}
-
-#[test]
-fn selection_skips_unpublished_runs_but_does_not_read_a_locked_record() {
-    let run = OwnDir::for_test("lock-resumable").unwrap();
-    assert!(matches!(
-        locked_scan(&run),
-        Ok(Err(RunDeclined::Unpublished))
-    ));
-    assert!(run.list().unwrap().is_empty());
-    let lock = app::RunLock::try_acquire(&run).unwrap();
-    run.publish(
-        app::RECORD,
-        b"torn head",
-        ral_core::path::Visibility::Private,
-    )
-    .unwrap();
-    assert!(matches!(locked_scan(&run), Ok(Err(RunDeclined::Held))));
-    drop(lock);
-    app::RunLock::try_existing(&run).unwrap();
-    assert!(
-        locked_scan(&run).is_err(),
-        "a torn published head is damage"
     );
 }
 

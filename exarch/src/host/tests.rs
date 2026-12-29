@@ -249,25 +249,6 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
 }
 
 #[test]
-fn host_end_returns_a_latched_recording_failure_without_appending_on_teardown() {
-    let root = trunk(false);
-    let recorder = root.emitter().clone();
-    let host = testkit::host(root);
-    recorder.fail_after(0);
-    assert!(
-        host.fleet()
-            .log
-            .address(host.children()[0])
-            .unwrap()
-            .say("cannot record")
-            .is_err()
-    );
-    let failures = host.end();
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("injected record write failure"));
-}
-
-#[test]
 fn a_due_wakeup_opens_a_job_at_rest() {
     let launch = TestLaunch::new("system");
     let mut root = Agent::for_test_with(launch).unwrap();

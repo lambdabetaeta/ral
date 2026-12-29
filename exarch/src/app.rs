@@ -34,6 +34,9 @@ pub(crate) const STDERR_LOG: &str = "stderr.log";
 /// Console log for a served exarchate's stdout.
 pub(crate) const STDOUT_LOG: &str = "stdout.log";
 
+/// How long an exarch that is ending has to let its run's lock go.
+const MOMENT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
 pub(crate) struct RunLock {
     _lock: FileLock,
@@ -56,7 +59,7 @@ impl RunLock {
     /// As [`Self::try_existing`], but an exarch that is just ending has a moment to let it go.
     pub(crate) fn soon(run: &OwnDir) -> io::Result<Self> {
         let lock = run.open_update(RUN_LOCK)?;
-        Self::taken(run, FileLock::within(Duration::from_secs(5), lock))
+        Self::taken(run, FileLock::within(MOMENT, lock))
     }
 
     fn acquire(run: &OwnDir, lock: File) -> io::Result<Self> {

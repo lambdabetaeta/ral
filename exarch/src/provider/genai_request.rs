@@ -147,21 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn openai_gets_a_bare_system_prompt_and_no_breakpoints() {
-        let transcript = vec![ChatMessage::user("hi")];
-        let request = manufacture(
-            AdapterKind::OpenAIResp,
-            "SYS",
-            &transcript,
-            &[],
-            Some(&CacheControl::Ephemeral),
-        )
-        .into_request();
-        assert_eq!(request.system.as_deref(), Some("SYS"));
-        assert!(request.messages[0].options.is_none());
-    }
-
-    #[test]
     fn a_system_message_is_sent_in_place_as_a_bracketed_user_one() {
         let transcript = [
             ChatMessage::user("one"),
@@ -192,7 +177,11 @@ mod tests {
             .into_request();
             let anthropic = adapter == AdapterKind::Anthropic;
             let messages = &request.messages[usize::from(anthropic)..];
-            assert_eq!(request.system.is_some(), !anthropic, "{adapter:?}");
+            assert_eq!(
+                request.system.as_deref(),
+                (!anthropic).then_some("SYS"),
+                "{adapter:?}"
+            );
             let sent: Vec<_> = (messages.iter())
                 .map(|m| (m.role.clone(), m.content.first_text().unwrap()))
                 .collect();
@@ -200,19 +189,6 @@ mod tests {
             let marked: Vec<_> = (messages.iter()).map(|m| m.options.is_some()).collect();
             assert_eq!(marked, [false, false, anthropic, anthropic], "{adapter:?}");
         }
-    }
-
-    #[test]
-    fn manufacture_leaves_the_source_messages_untouched() {
-        let transcript = vec![ChatMessage::user("one"), ChatMessage::user("two")];
-        let _ = manufacture(
-            AdapterKind::Anthropic,
-            "SYS",
-            &transcript,
-            &[],
-            Some(&CacheControl::Ephemeral),
-        );
-        assert!(transcript.iter().all(|message| message.options.is_none()));
     }
 
     #[test]

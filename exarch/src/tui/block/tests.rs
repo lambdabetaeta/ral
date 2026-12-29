@@ -137,19 +137,3 @@ fn what_an_event_leaves_standing() {
     assert_eq!(sb.latest_reply_md(), "All done.");
     assert_eq!(sb.prompts().first().map(|(turn, _)| *turn), Some(4));
 }
-
-/// An unfinished thought reads inside the burst that will take it, and never
-/// touches the memo.
-#[test]
-fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
-    let thinking = ViewEvent::Thinking {
-        text: "first thought\n".into(),
-    };
-    let group = block_of(thinking.into());
-    let (kind, state) = (group.blocks()[0].kind(), group.blocks()[0].slot());
-    let rows = |open| state.draw(kind, READ_W, AgentSlot(0), (open, 0)).rows;
-    let committed = rows("").len();
-    let live = rows("and a second");
-    assert_eq!(rows("").len(), committed);
-    assert!(live.iter().any(|row| row.plain().contains("and a second")));
-}

@@ -340,11 +340,12 @@ fn a_key_the_lent_command_handles_does_not_stop_the_line() {
     );
     assert!(session.wait_until(WAIT, |t| t.contains("set42")));
     session.send([CTRL_C]);
-    let caught = session.wait_until(WAIT, |t| t.contains("caught42"));
-    // The key ends a `read` it finds waiting; one it preceded wants a line.
+    // The key ends a `read` it finds waiting; one it only just preceded is caught at the line.
     session.send_line("");
-    let ran_on = session.wait_until(WAIT, |t| t.contains("alive42") && printed(t, "2468"));
-    assert!(caught && ran_on, "{}", session.finish());
+    let ran_on = session.wait_until(WAIT, |t| {
+        t.contains("caught42") && t.contains("alive42") && printed(t, "2468")
+    });
+    assert!(ran_on, "{}", session.finish());
 }
 
 /// Ctrl-C on a captured command reaches its group alone: a worker spawned

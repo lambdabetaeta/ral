@@ -13,7 +13,7 @@ A script's meaning must not depend on its host. A binding that is legal on one m
 - `Resolution::of` (`core/src/shell/exec/resolve.rs`) looks the name up in the lexical environment, then the handler stack, and only then answers `Resolution::Program`; a `CommandWord::Program` is one outright.
 - The elaborator's `is_bound` lowers a bound head to application of the forced binding, not to a command, so the decision is made before any host state exists (`core/src/elaborator.rs`).
 - Running a binding that holds a value as a program is the type error T0072 `HeadBoundToValue`, whose hint offers `^name`, and `^$name` where the value is text; it never consults `PATH`.
-- Pinned by `session_scope_let_shadows_a_path_command` (`core/tests/integration/api/session.rs`): a plain, a recursive and a destructuring `let` each shadow `cat`.
+- Pinned by `tests/run/unix/binding-shadows-command.ral`: plain, recursive and destructuring `let`s shadow commands.
 
 ## See also
 

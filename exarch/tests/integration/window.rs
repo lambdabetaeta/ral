@@ -4,6 +4,7 @@
 use crate::model::{Model, declare, keep_endpoint, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
 use crate::starting::Home;
+use ral_core::test_helper::eventually;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process, setsid};
 use rustix::{fs, process, pty, termios};
@@ -16,6 +17,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -155,12 +157,17 @@ impl Machines {
     }
 }
 
+/// The Esc key in a form with an end: a bare one is told from the start of a longer key by time.
+pub(crate) const ESC: &str = "\x1b[27u";
+
 /// A window on a terminal of its own.
 pub(crate) struct Pane {
     pub(crate) child: Child,
     /// The terminal, which closes when this goes.
     pub(crate) keys: Option<Arc<File>>,
     shown: Arc<Mutex<Vec<u8>>>,
+    /// Ends once no process has the terminal open.
+    reader: JoinHandle<()>,
 }
 
 impl Pane {
@@ -200,7 +207,7 @@ impl Pane {
         let shown = Arc::<Mutex<Vec<u8>>>::default();
         let terminal = Arc::downgrade(&master);
         let kept = Arc::clone(&shown);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             let mut buffer = vec![0; 1 << 16];
             while let Some(terminal) = terminal.upgrade() {
                 let mut asked = [PollFd::new(&*terminal, PollFlags::IN)];
@@ -225,6 +232,7 @@ impl Pane {
             child,
             keys: Some(master),
             shown,
+            reader,
         }
     }
 
@@ -233,7 +241,12 @@ impl Pane {
     }
 
     pub(crate) fn screen(&self) -> String {
-        String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+        self.drawn(0)
+    }
+
+    /// What was drawn after the first `before` bytes.
+    fn drawn(&self, before: usize) -> String {
+        String::from_utf8_lossy(&self.shown.lock().unwrap()[before..]).into_owned()
     }
 
     /// Wait until `word` has been drawn.
@@ -241,24 +254,30 @@ impl Pane {
         soon(word, || self.screen().contains(word).then_some(()));
     }
 
-    /// Press `keys`, slowly enough that they are no paste.
     pub(crate) fn press(&self, keys: &str) {
-        std::thread::sleep(Duration::from_millis(300));
         let mut terminal = &**self.keys.as_ref().unwrap();
         terminal.write_all(keys.as_bytes()).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
     }
 
+    /// Enter `line` as a bracketed paste, whose end tells the Enter after it from its text however
+    /// late both are read.
     pub(crate) fn enter(&self, line: &str) {
-        self.press(line);
-        self.press("\r");
+        self.press(&format!("\x1b[200~{line}\x1b[201~\r"));
+    }
+
+    /// Press `keys`, and wait until `word`, which the screen may have had before, is drawn anew.
+    pub(crate) fn press_for(&self, keys: &str, word: &str) {
+        let before = self.shown.lock().unwrap().len();
+        self.press(keys);
+        soon(word, || self.drawn(before).contains(word).then_some(()));
     }
 
     /// The end of the window: whether it went well, and all that it has shown.
     pub(crate) fn ended(&mut self) -> (bool, String) {
         let status = soon("end of the window", || self.child.try_wait().unwrap());
-        // Its last words may still be on their way.
-        std::thread::sleep(Duration::from_millis(200));
+        // Its last words may still be on their way, and a process that it left may have the terminal.
+        let read = || self.reader.is_finished().then_some(());
+        let _ = eventually(Duration::from_millis(200), read);
         (status.success(), self.screen())
     }
 }
@@ -312,8 +331,8 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     // Both stop it; the queued words go to one of them.
     let mut two = there.attach(&["work"]);
     two.shows("marmalade");
-    one.press("\x1b");
-    two.press("\x1b");
+    one.press(ESC);
+    two.press(ESC);
     let withdrawn = || {
         let record = there.record();
         record
@@ -324,9 +343,12 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     soon("Stop", || (withdrawn() == 1).then_some(()));
     let left = || running(&["sleep", "6543"]).is_empty().then_some(());
     soon("end of the command", left);
-    one.press("\r");
-    two.press("\r");
-    there.posted("marmalade", 2);
+    // Enter does nothing in the box that the words did not come back to, nor before they do.
+    soon("the words again", || {
+        one.press("\r");
+        two.press("\r");
+        (there.posts("marmalade") == 2).then_some(())
+    });
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!((there.posts("marmalade"), withdrawn()), (2, 1));
 
@@ -439,7 +461,7 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     keep_endpoint(&there.ssh.home(), "newcomer", &there.model);
     lose_link(&cut);
     cut.shows("newcomer");
-    cut.press("\x1b");
+    cut.press(ESC);
     let back = format!("exarch attach {run} --at there");
     let history = there
         .lap
@@ -450,7 +472,7 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     // A terminal that closes leaves the run too, and the draft here.
     let mut closed = there.attach(&[&run]);
     closed.shows("heard");
-    closed.press("thyme");
+    closed.press_for("thyme", "thyme");
     // The reading thread has the other handle, which the end of the window ends.
     kill_process(closed.pid(), Signal::HUP).unwrap();
     closed.keys = None;
@@ -468,7 +490,7 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     assert!(there.runs().contains(&run));
 
     // One whose exarchate is no more ends, and keeps the draft.
-    cut.press("chervil");
+    cut.press_for("chervil", "chervil");
     end(std::slice::from_ref(&run));
     let (well, screen) = cut.ended();
     let gone = format!("no exarchate {run} answers");

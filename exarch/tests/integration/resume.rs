@@ -71,8 +71,7 @@ fn a_resumed_one_has_the_sandbox_that_it_last_had_unless_a_base_is_typed() {
 
     // The window it is resumed from is `dangerous`.
     let window = here.menu();
-    window.press("\r");
-    window.shows("marmalade");
+    window.press_for("\r", "marmalade");
     assert!(!here.plants(&window, "parsley"));
     quit(window);
 
@@ -368,8 +367,7 @@ fn a_window_goes_from_one_to_another_and_the_one_left_goes_on() {
     let mut window = here.talk("parsley");
     window.enter("/resume");
     window.shows("marmalade");
-    window.press("\r");
-    window.shows("marmalade");
+    window.press_for("\r", "marmalade");
     window.enter("thyme");
     soon("thyme", || {
         let log = std::fs::read_to_string(here.saying("marmalade").join("record.jsonl")).unwrap();
@@ -443,7 +441,9 @@ fn without_a_window_too_the_last_used_is_resumed_and_no_older_one_while_that_liv
     window.shows("answer2");
     quit(window);
     let begun = said(here.done(&["--base", "dangerous", "--detach", "--resume"]));
-    quit(Pane::open(&mut here.exarch(&["attach"])));
+    let window = Pane::open(&mut here.exarch(&["attach"]));
+    window.shows("answer2");
+    quit(window);
     let name = older.file_name().unwrap().to_str().unwrap();
     assert!(begun.contains(name), "{begun}");
 }

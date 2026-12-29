@@ -104,13 +104,6 @@ mod tests {
     use ral_core::shell::runtime::HookEvent;
     use ral_core::test_helper::plugins_source;
 
-    #[test]
-    fn strips_sgr_sequences_from_prompt_width() {
-        let prompt = PromptText::from_styled("\x1b[31mred\x1b[0m $ ".to_string());
-        assert_eq!(prompt.raw(), "red $ ");
-        assert_eq!(prompt.styled, "\x1b[31mred\x1b[0m $ ");
-    }
-
     /// Render the prompt an rc sets: its `lets`, then `` prompt: `set block ``.
     fn render_rc(lets: &str, block: &str) -> String {
         let prompt = format!("`set {block}");

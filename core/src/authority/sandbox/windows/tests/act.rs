@@ -4,7 +4,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::mem::offset_of;
-use std::net::{TcpListener, TcpStream};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
@@ -155,16 +154,6 @@ fn perform(act: &[&str]) -> io::Result<String> {
         ["relink", kind, at, to] => relink(kind, at, to).map(done),
         ["open-process", pid] => open_process(pid.parse().map_err(io::Error::other)?),
         ["read-in-own-sandbox", path] => read_in_own_sandbox(path),
-        // A server of its own, met by a child of its own.
-        ["serve"] => {
-            let server = TcpListener::bind("127.0.0.1:0")?;
-            let at = server.local_addr()?.to_string();
-            perform(&["grandchild", "connect", &at])
-        }
-        ["connect", at] => {
-            let at = at.parse().map_err(io::Error::other)?;
-            TcpStream::connect_timeout(&at, Duration::from_secs(5)).map(|_| String::new())
-        }
         ["meet-socket", path] => uds_windows::UnixStream::connect(path).map(|_| String::new()),
         ["type-key"] => type_key().map(done),
         _ => Err(io::Error::other(format!("no such act: {act:?}"))),

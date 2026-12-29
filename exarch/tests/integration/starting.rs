@@ -953,6 +953,8 @@ fn dissolve_stops_one_at_work() {
     let run = starter.greeted();
     starter.post("marmalade");
     starter.until("sleep 60");
+    // It would wait for a window that does not leave.
+    starter.close();
     assert_eq!(dissolve(&home, &name(&run)).as_deref(), Ok(DISSOLVED));
     assert!(starter.ended());
 }

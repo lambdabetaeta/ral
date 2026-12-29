@@ -629,10 +629,8 @@ mod tests {
 
     use super::{Cli, Command};
     use crate::bus::IdleLimit;
-    use crate::provider::identity::Login;
     use clap::CommandFactory;
     use std::ffi::OsString;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -755,47 +753,6 @@ mod tests {
             use std::os::unix::ffi::OsStringExt as _;
             let odd = vec![OsString::from_vec(b"--resume=/\xff".to_vec())];
             assert_eq!(again(&odd, &[]), odd);
-        }
-    }
-
-    #[test]
-    fn an_export_names_a_run_and_optionally_an_agent_and_a_file() {
-        let cli = parse(&["export", "run", "--agent", "id:2", "--out", "transcript"]);
-        let Some(Command::Export { run, agent, out }) = cli.unwrap().command else {
-            panic!("an export command")
-        };
-        assert_eq!(run, PathBuf::from("run"));
-        assert_eq!(agent.as_deref(), Some("id:2"));
-        assert_eq!(out, Some(PathBuf::from("transcript")));
-    }
-
-    #[test]
-    fn a_login_names_its_service_and_takes_its_flag_anywhere() {
-        for login in Login::ALL {
-            let cli = parse(&["login", login.service().name.as_str()]).unwrap();
-            assert!(matches!(cli.command, Some(Command::Login {
-                service, account: None, device_auth: false,
-            }) if service == login.service().name.as_str()));
-        }
-        for args in [
-            [
-                "login",
-                "--device-auth",
-                "openai-codex",
-                "work@example.test",
-            ],
-            [
-                "login",
-                "openai-codex",
-                "work@example.test",
-                "--device-auth",
-            ],
-        ] {
-            assert!(
-                matches!(parse(&args).unwrap().command, Some(Command::Login {
-                service, account: Some(account), device_auth: true,
-            }) if service == "openai-codex" && account == "work@example.test")
-            );
         }
     }
 

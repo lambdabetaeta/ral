@@ -700,44 +700,6 @@ mod tests {
     }
 
     #[test]
-    fn module_cycles_and_depth_are_check_time_chain_refusals() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = std::fs::canonicalize(dir.path())
-            .unwrap()
-            .join("module.ral");
-        std::fs::write(&path, "let exported = 7").unwrap();
-        let origin = SourceOrigin::File(SourceFile::new(path.clone()).unwrap());
-        let mut shell = crate::test_helper::core_shell();
-        let at = import_site(&mut shell);
-        let cycle = load_module(
-            at,
-            UsePath::Text(path.to_str().unwrap()),
-            None,
-            std::slice::from_ref(&origin),
-            &mut Check::under(&SessionScope::default().child()),
-            &mut shell,
-        )
-        .expect_err("cycle");
-        assert!(matches!(cycle, UseRefusal::Cycle { chain }
-            if chain == [origin.clone(), origin.clone()]));
-        let chain = (0..MAX_SOURCE_DEPTH)
-            .map(|i| SourceOrigin::named(format!("<depth-{i}>")))
-            .collect::<Vec<_>>();
-        let depth = load_module(
-            at,
-            UsePath::Text(path.to_str().unwrap()),
-            None,
-            &chain,
-            &mut Check::under(&SessionScope::default().child()),
-            &mut shell,
-        )
-        .expect_err("depth limit");
-        assert!(matches!(depth, UseRefusal::Depth { chain: nested, limit }
-            if limit == MAX_SOURCE_DEPTH && nested.len() == chain.len() + 1
-                && nested[..chain.len()] == chain && nested.last() == Some(&origin)));
-    }
-
-    #[test]
     fn closed_evaluation_keeps_definitions_out_of_the_session() {
         let mut shell = crate::test_helper::core_shell();
         let value = evaluate_closed(

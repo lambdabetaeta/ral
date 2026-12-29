@@ -2,7 +2,9 @@
 
 use super::exec::tests::Rng;
 use super::exec::{ExecRules, Subject};
+#[cfg(unix)]
 use super::fs::FsAllow;
+use super::fs::region;
 use super::*;
 use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
 use crate::authority::grant::value::{AnyWord, Grant, Item, Server, Side, Target, listed};
@@ -197,33 +199,6 @@ fn two_spellings_of_one_place_are_one_exec_key() {
     assert_eq!(layer.run.0.allows().count(), 1, "{layer:?}");
 }
 
-/// The root spelling is the allowance everywhere on every host, made with no
-/// walk; as an exclusion it is refused.
-#[test]
-fn the_root_key_resolves_with_no_walk() {
-    use crate::test_access::walk_steps;
-    let ctx = test_ctx("/h");
-    let on = |side: &str| {
-        let root = Value::list(vec![tagged("absolute", "/")]);
-        let value = map(vec![(side, map(vec![("read", root)]))]);
-        decode_capability_map(&value, "test", &ctx)
-    };
-    let before = walk_steps();
-    let read = on("allow").unwrap();
-    assert_eq!(walk_steps(), before);
-    let reads: Vec<_> = (read.files.allows(FsOp::Read))
-        .filter_map(FsAllow::stated)
-        .map(|prefix| &prefix.real)
-        .collect();
-    assert_eq!(reads, [&Extent::default()]);
-    assert!(on("deny").is_err());
-    #[cfg(unix)]
-    {
-        drop(test_helper::located("/"));
-        assert!(walk_steps() > before, "control: a walk of `/` is counted");
-    }
-}
-
 // ── Activation ────────────────────────────────────────────────────────────
 
 /// Activation reads denotations: a layer whose every subject denotes `t`
@@ -365,6 +340,8 @@ struct Universe {
     _tmp: tempfile::TempDir,
     dirs: Vec<String>,
     files: Vec<(String, Trace)>,
+    /// Finds `ls` and `cat` in a folder of its own: the host's `PATH` takes milliseconds to list.
+    resolver: GrantResolver,
 }
 
 impl Universe {
@@ -372,7 +349,15 @@ impl Universe {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = ["/a/", "/a/b/", "/z/", "/Z/"];
         let files = ["/a/x", "/a/b/x", "/a/b/c/x", "/z/x", "/q/x", "/Z/x"];
-        let tree = Tree::lay(tmp.path(), dirs.into_iter().chain(files));
+        let programs = ["ls", "cat"].map(|n| format!("/bin/{n}{}", std::env::consts::EXE_SUFFIX));
+        let laid = dirs.into_iter().chain(files);
+        let tree = Tree::lay(tmp.path(), laid.chain(programs.iter().map(String::as_str)));
+        #[cfg(unix)]
+        for program in &programs {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(tree.path(program), mode).unwrap();
+        }
+        let env = EnvVars::from_pairs([("PATH", &*tree.at("/bin"))]).unwrap();
         let objects = |spelled: &[&str]| {
             let mut seen = BTreeSet::new();
             (spelled.iter())
@@ -383,6 +368,7 @@ impl Universe {
         Self {
             dirs: objects(&dirs).into_iter().map(|(dir, _)| dir).collect(),
             files: objects(&files),
+            resolver: GrantResolver::at(env, test_helper::process_cwd()),
             _tmp: tmp,
         }
     }
@@ -444,14 +430,28 @@ impl Universe {
     fn layer(&self, rng: &mut Rng) -> Layer {
         let grant = self.written(rng);
         if grant.allow.run.is_some() && one_in(rng, 4) {
-            layer(with_every(grant))
+            self.resolved(&with_every(grant))
         } else {
-            layer(grant)
+            self.resolved(&grant)
         }
+    }
+
+    fn resolved(&self, grant: &Grant) -> Layer {
+        grant.resolve("test", &self.resolver).unwrap()
     }
 
     fn stack(&self, rng: &mut Rng) -> GrantStack {
         test_helper::stack((0..=rng.below(3)).map(|_| self.layer(rng)))
+    }
+
+    /// Whether `stack` admits `op` on each file, by the region that it folds for one, folded once
+    /// for all.
+    fn admitted(&self, stack: &GrantStack, op: FsOp) -> Vec<bool> {
+        let region = region(stack, op, &Baseline::default());
+        let admits = |(_, access): &(String, Trace)| region.admits(path::Subject::Access(access));
+        (self.files.iter())
+            .map(|file| admits(file).is_ok())
+            .collect()
     }
 }
 
@@ -650,12 +650,12 @@ fn law_10_restriction_attenuates() {
 #[test]
 fn a_nested_layer_or_an_added_denial_opens_no_socket() {
     let (u, mut rng) = (Universe::lay(), Rng(0x0f1e_2d3c_4b5a_6978));
-    let baseline = Baseline::default();
     let opened = |stack: &GrantStack| -> Vec<bool> {
-        let open = |(_, access): &(String, Trace)| {
-            !stack.shuts_sockets() && stack.write(&baseline, access).is_ok()
-        };
-        u.files.iter().map(open).collect()
+        if stack.shuts_sockets() {
+            vec![false; u.files.len()]
+        } else {
+            u.admitted(stack, FsOp::Write)
+        }
     };
     let within = |inner: &GrantStack, outer: &GrantStack| {
         let (few, many) = (opened(inner), opened(outer));
@@ -671,7 +671,7 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
         }
         grant.deny.net = one_in(rng, 4).then(|| vec![Item::Any]);
         grant.deny.gpu = whole(rng);
-        test_helper::layer(grant)
+        u.resolved(&grant)
     };
     let mut fewer = 0;
     for _ in 0..10 * ROUNDS {
@@ -712,16 +712,13 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
 #[test]
 fn peers_mean_the_meet_of_each_alone() {
     let (u, mut rng) = (Universe::lay(), Rng(0x1234_8765_0fed_cba9));
-    let verdicts = |stack: &GrantStack| -> Vec<[bool; 3]> {
-        let baseline = Baseline::default();
-        let judge = |(f, access): &(String, Trace)| {
-            [
-                stack.admit(&baseline, file(f)).is_ok(),
-                stack.read(&baseline, access).is_ok(),
-                stack.write(&baseline, access).is_ok(),
-            ]
-        };
-        u.files.iter().map(judge).collect()
+    let verdicts = |stack: &GrantStack| -> [Vec<bool>; 3] {
+        let runs = |(f, _): &(String, Trace)| stack.admit(&Baseline::default(), file(f)).is_ok();
+        [
+            u.files.iter().map(runs).collect(),
+            u.admitted(stack, FsOp::Read),
+            u.admitted(stack, FsOp::Write),
+        ]
     };
     for _ in 0..ROUNDS {
         let beneath = u.stack(&mut rng);

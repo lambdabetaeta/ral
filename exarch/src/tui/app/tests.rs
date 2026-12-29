@@ -666,37 +666,37 @@ fn copy(text: &str, finished: bool) -> Effect {
     Effect::Copy { text, finished }
 }
 
-/// Copy each text in turn to a terminal that carries `CARRIES` bytes.
-fn copied_to_a_small_terminal(texts: &[&str]) -> App {
-    const CARRIES: usize = 4;
-    let mut root = Agent::for_test("system").unwrap();
-    let (mut app, _served) = app_of(&root);
-    answered(&mut app, &mut root);
-    app.copy_sink = Some(Box::new(|text| {
-        Ok(if text.len() > CARRIES {
-            clipboard::CopyExtent::Tail(CARRIES)
-        } else {
-            clipboard::CopyExtent::Whole
-        })
-    }));
-    for text in texts {
-        app.apply(copy(text, true));
-        until(&mut app, |app| app.pending_copy.is_none());
-    }
-    app
-}
-
 fn long_copy() -> std::path::PathBuf {
     let state = crate::app::EXARCH.xdg_dir(ral_core::path::XdgKind::State);
     state.unwrap().join("copy.txt")
 }
 
 #[test]
-fn a_copy_too_long_for_the_terminal_is_saved_whole() {
-    let test = "tui::app::tests::a_copy_too_long_for_the_terminal_is_saved_whole";
+fn a_copy_that_fits_the_terminal_leaves_no_file_and_a_longer_one_is_saved_whole() {
+    let test = "tui::app::tests::a_copy_that_fits_the_terminal_leaves_no_file_and_a_longer_one_is_saved_whole";
     crate::tests::with_xdg_home(test, |_| {
-        let app = copied_to_a_small_terminal(&["first long", "the second\n"]);
+        const CARRIES: usize = 4;
+        let mut root = Agent::for_test("system").unwrap();
+        let (mut app, _served) = app_of(&root);
+        answered(&mut app, &mut root);
+        app.copy_sink = Some(Box::new(|text| {
+            Ok(if text.len() > CARRIES {
+                clipboard::CopyExtent::Tail(CARRIES)
+            } else {
+                clipboard::CopyExtent::Whole
+            })
+        }));
+        let copy_through = |app: &mut App, text| {
+            app.apply(copy(text, true));
+            until(app, |app| app.pending_copy.is_none());
+        };
         let file = long_copy();
+        copy_through(&mut app, "tiny");
+        assert!(!file.exists());
+        assert!(matches!(app.gesture.toast(), Some(Toast::Copied(4))));
+        for text in ["first long", "the second\n"] {
+            copy_through(&mut app, text);
+        }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "the second\n");
         assert!(matches!(
             app.gesture.toast(),
@@ -709,31 +709,6 @@ fn a_copy_too_long_for_the_terminal_is_saved_whole() {
             assert_eq!(mode(&file).mode() & 0o777, 0o600);
             assert_eq!(mode(file.parent().unwrap()).mode() & 0o777, 0o700);
         }
-    });
-}
-
-#[test]
-fn a_copy_that_fits_the_terminal_leaves_no_file() {
-    let test = "tui::app::tests::a_copy_that_fits_the_terminal_leaves_no_file";
-    crate::tests::with_xdg_home(test, |_| {
-        let app = copied_to_a_small_terminal(&["tiny"]);
-        assert!(!long_copy().exists());
-        assert!(matches!(app.gesture.toast(), Some(Toast::Copied(4))));
-    });
-}
-
-#[test]
-fn a_long_copy_that_cannot_be_saved_says_so() {
-    let test = "tui::app::tests::a_long_copy_that_cannot_be_saved_says_so";
-    crate::tests::with_xdg_home(test, |_| {
-        std::fs::create_dir_all(long_copy()).unwrap();
-        let mut app = copied_to_a_small_terminal(&["too long"]);
-        assert!(matches!(app.gesture.toast(), Some(Toast::Tail(4, None))));
-        let id = app.tabs.focused();
-        let sb = app.tabs.scrollback_mut(id).unwrap();
-        let lines = sb.render_window(400, 100, ("", "")).lines;
-        let shown: String = lines.iter().map(Row::plain).collect();
-        assert!(shown.contains("could not save the whole copy"), "{shown}");
     });
 }
 
@@ -757,6 +732,7 @@ fn a_failure_to_save_a_copy_is_told_in_the_tab_it_came_from() {
         app.tabs.set_focus(child);
         release.send(()).unwrap();
         until(&mut app, |app| app.pending_copy.is_none());
+        assert!(matches!(app.gesture.toast(), Some(Toast::Tail(4, None))));
         let told = "could not save the whole copy";
         assert!(text(&mut app, root.id()).contains(told));
         assert!(!text(&mut app, child).contains(told));

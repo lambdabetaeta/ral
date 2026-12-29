@@ -36,7 +36,7 @@ pub(crate) enum StopAttempt {
 }
 
 /// The bytes of surface posts that may wait to be read; past them only endings are kept.
-const UNREAD_SURFACE: usize = 64 * 1024 * 1024;
+pub(super) const UNREAD_SURFACE: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 
 /// Each post counts this many bytes in addition to its rows.
 const POST_WEIGHT: usize = 1024;

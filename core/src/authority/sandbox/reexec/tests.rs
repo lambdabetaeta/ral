@@ -10,16 +10,10 @@ fn pinned_file(dir: &std::path::Path) -> (std::path::PathBuf, Pinned) {
 }
 
 #[test]
-fn an_unchanged_pin_verifies() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let (_, pin) = pinned_file(dir.path());
-    assert!(pin.verify().is_ok());
-}
-
-#[test]
 fn a_pin_swapped_by_rename_no_longer_verifies() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (path, pin) = pinned_file(dir.path());
+    assert!(pin.verify().is_ok());
     let impostor = dir.path().join("impostor");
     std::fs::write(&impostor, "impostor").unwrap();
     std::fs::rename(&impostor, &path).unwrap();

@@ -3,7 +3,7 @@
 use crate::model::{Model, declare, keep_catalog, soon};
 use crate::place::{EXARCH, log_in, rows, running};
 use crate::starting::Home;
-use crate::window::{Pane, at_home, said};
+use crate::window::{ESC, Pane, at_home, said};
 use rustix::process::{Signal, kill_process};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -102,7 +102,7 @@ impl ScriptedHome {
 
     /// The box holds `text` if what is typed after it is kept with it, as an unsent draft is.
     fn holds(&self, mut pane: Pane, text: &str) {
-        pane.press("-jam");
+        pane.press_for("-jam", "-jam");
         kill_process(pane.pid(), Signal::TERM).unwrap();
         let _ = pane.ended();
         let history = self
@@ -131,7 +131,7 @@ fn a_message_waits_for_a_model_and_is_back_in_the_box_once_there_is_one() {
     }
     window.enter("/login");
     window.shows("SIGN");
-    window.press("\x1b");
+    window.press(ESC);
     window.enter("/model");
     window.shows("scripted");
     window.press("\r");
@@ -173,7 +173,7 @@ fn a_window_left_without_a_word_leaves_nothing() {
         |pane| pane.keys = None,
         |pane| {
             pane.enter("/model");
-            pane.shows("scripted");
+            pane.shows("second");
             pane.press("\r");
             pane.shows("fake/scripted");
             pane.enter("/quit");
@@ -277,6 +277,9 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
         let mut window = here.open(&[&FAKE[..], &["--at", "there"]].concat());
         window.shows("Reaching");
         if says == "stopped" {
+            soon("the link", || {
+                (!running(&["sleep", "6789"]).is_empty()).then_some(())
+            });
             window.press("\x03");
         }
         let (well, screen) = window.ended();

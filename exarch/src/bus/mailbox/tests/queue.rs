@@ -55,34 +55,6 @@ fn a_seed_occupies_its_own_slot_and_is_not_recallable() {
 }
 
 #[test]
-fn a_repair_fences_surface_delivery_without_withdrawing_human_input() {
-    let (_dir, mut root) = mailbox();
-    let address = root.address().clone();
-    address.post_surface(0, None, Vec::new());
-    assert_eq!(depth(&root, Source::Surface), 1);
-    let human = address.say("keep").unwrap();
-    let (_, generation) = root.fence(rows("engine replacing")).unwrap().unwrap();
-    assert_eq!(address.queued_posts(), [human]);
-    address.post_surface(0, None, Vec::new());
-    assert_eq!(address.queued_posts(), [human]);
-    address.post_surface(generation, None, Vec::new());
-    assert_eq!(depth(&root, Source::Surface), 1);
-    assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Human, text, .. }, _) if text == "keep")
-    );
-    assert!(matches!(
-        take(&mut root).0,
-        (
-            Post {
-                sender: Sender::Surface,
-                ..
-            },
-            None
-        )
-    ));
-}
-
-#[test]
 fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     let (dir, journal, mut root) = journaled("clear-cell");
     let address = root.address().clone();
@@ -157,7 +129,11 @@ fn unread_surfaces_are_bounded_but_never_an_ending() {
         outcome: Done::Ok(()),
     };
     // With nothing unread, a delivery over the limit is kept whole.
-    address.post_surface(0, None, row("x".repeat(64 << 20)));
+    address.post_surface(
+        0,
+        None,
+        row("x".repeat(crate::bus::mailbox::ops::UNREAD_SURFACE)),
+    );
     address.post_surface(0, None, small());
     address.post_surface(0, None, small());
     address.post_surface(0, Some(done.clone()), small());

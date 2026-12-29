@@ -9,7 +9,7 @@ Each polarity takes the identity whose error is a refusal. An exclusion that und
 ## Where
 
 - `Excluded::matches` compares under the collision key (`collision_fold`, `starts_with_collision`), `RealPath::contains` as stored (`core/src/path/identity.rs`).
-- Pinned by `collision_key_merges_what_some_filesystem_merges` and `collision_folds_components_and_stored_does_not` (`core/src/path/identity.rs`), `an_exclusion_holds_every_spelling_and_an_allow_its_own` (`core/src/authority/policy/exec.rs`) and `an_exclusion_withholds_every_spelling_of_its_name` (`core/src/authority/sandbox/carve/tests.rs`).
+- Pinned by `collision_key_merges_what_some_filesystem_merges` and `collision_folds_components_and_stored_does_not` (`core/src/path/identity.rs`), and by `an_exclusion_holds_every_spelling_and_an_allow_its_own` (`core/src/authority/policy/exec.rs`) and `an_exclusion_holds_every_spelling_and_an_allowance_only_its_own` (`core/src/authority/policy/fs.rs`).
 
 ## See also
 

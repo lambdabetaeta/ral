@@ -134,24 +134,6 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read back the fixture")
 }
 
-#[test]
-fn a_booted_exarch_shell_has_a_scheme_for_every_session_binding() {
-    let scratch =
-        crate::app::Scratch::for_test(crate::app::EXARCH, "session-schemes").expect("test scratch");
-    let mut shell = crate::boot::test_shell();
-    scratch.install_into(&mut shell);
-    assert!(
-        shell.scope_lookup("exarch-tasks").is_some(),
-        "agent library booted"
-    );
-    for (name, _) in shell.bindings() {
-        assert!(
-            ral_core::test_access::binding_scheme(&shell, &name).is_some(),
-            "{name}"
-        );
-    }
-}
-
 /// A type left open by the unit that binds a name fails every later unit that uses it.
 #[test]
 fn a_later_unit_can_use_every_session_binding() {

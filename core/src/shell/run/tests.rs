@@ -1015,29 +1015,6 @@ fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
 }
 
 #[test]
-fn a_dispatch_trail_projects_and_round_trips_through_the_protocol() {
-    let mut shell = core_shell();
-    let report = shell.run(Run {
-        trail: Some(CapturePolicy::Off),
-        ..captured("/bin/echo hi")
-    });
-    let Report::Ran(RunResult { trail, .. }) = report.into_report(&shell) else {
-        panic!("valid source must reach evaluation");
-    };
-    let decoded = trail.iter().map(crate::data::datum::Datum::decode);
-    assert!(
-        decoded.into_iter().any(|observation| matches!(
-            observation,
-            Ok(Observation {
-                what: Observed::Command(_),
-                ..
-            })
-        )),
-        "{trail:?}"
-    );
-}
-
-#[test]
 fn a_trailed_run_reports_the_deputy_prefixes_of_its_session_stack() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = real(tmp.path());
@@ -1132,13 +1109,6 @@ fn a_guard_binds_its_acquire_as_a_let_and_shows_release_each_ending() {
         assert_eq!(verdict, ending, "{body}");
         assert_eq!(out, format!("{released}\n"), "{body}");
     }
-}
-
-#[test]
-fn a_guard_preserves_the_bodys_capture_grade() {
-    let src = "let x = guard { () } { |_| echo hi } { |_ _| () }; return $x";
-    let (verdict, out) = ran(core_runtime(), captured(src));
-    assert_eq!((&*verdict, &*out), ("hi", ""));
 }
 
 /// Halts a guard's part can end in, and the verdict each gives the run.

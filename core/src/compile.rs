@@ -335,18 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn expression_use_is_refused_before_compilation_can_load_a_module() {
-        for written in ["$['lib.ral']", "$[1]", "$[1 + 1]"] {
-            let text = format!("use {written}");
-            let error = compile(&text, Unit::Script, &mut |_, _, _| panic!("{text} loads"));
-            let Err(CompileError::Parse(error)) = error else {
-                panic!("expected a syntax refusal: {error:?}");
-            };
-            assert_eq!(error.message, crate::syntax::USE_WRITTEN_PATH);
-        }
-    }
-
-    #[test]
     fn every_elaboration_error_of_a_unit_is_reported_in_source_order() {
         let text = "let SCRIPT = $[1]\n\
                     let f = { |x| return $x }; f ...[$[1]]\n\

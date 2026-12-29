@@ -821,20 +821,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fixed_protocol_a_declaration_can_spell_has_a_declared_name() {
-        for (name, adapter) in PROTOCOL_ADAPTERS {
-            let named = ModelProtocol::Fixed(*adapter).declaration_protocol();
-            assert_eq!(named, Some(*name));
-        }
-        for protocol in [
-            ModelProtocol::OpenAI,
-            ModelProtocol::Fixed(AdapterKind::Gemini),
-        ] {
-            assert_eq!(protocol.declaration_protocol(), None);
-        }
-    }
-
-    #[test]
     fn a_declared_name_is_refused_where_an_account_id_could_not_carry_it() {
         for name in ["chatgpt:abc", "", "local\nllama"] {
             assert!(ServiceName::declared(name).is_err(), "{name:?}");

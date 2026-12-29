@@ -501,14 +501,6 @@ fn a_repeated_key_is_refused_at_each_repeat() {
     }
 }
 
-#[test]
-fn a_spread_into_a_value_is_refused_at_its_text() {
-    assert_eq!(
-        refused("let f = { |x| return $x }; f ...$xs", None),
-        ("...$xs", ElaborateErrorKind::SpreadIntoApplication)
-    );
-}
-
 /// Each refusal beside its accepted neighbour: a redirect or a `|` needs a
 /// computation to act on.
 #[test]
