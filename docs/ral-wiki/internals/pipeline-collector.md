@@ -12,11 +12,12 @@ Every external, in a pipeline or alone, is waited by one collector. A standalone
 
 ## One channel of events
 
-Every lifecycle edge arrives as one `Event` on one channel. `Event` has five variants:
+Every lifecycle edge arrives as one `Event` on one channel. `Event` has six variants:
 
 - `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch. Filing it (`file_external_end`) consumes a wrapped stage's payload group and kills what the stage left there, the moment at which a private pid namespace would have ended it and so before the terminal returns or a drain is joined; what a guest's domain holds is spared for the session to adopt.
 - `Returned(ix, observation)`: a thread stage's own report, sent as its last act or, if it unwinds, by its `SettleOnDrop` as an unreported panic. No stage index can go silent.
 - `Wrote(ix)`: the sentinel read a byte past its snapshot on an abandoned edge.
+- `Refused(error)`: an abandoned edge got no sentinel, outside a teardown. Its writer might block for ever, so `step` keeps the error for `fold` and answers `CancelAll { Cancelled }`. Only `recv` mints it. During a teardown a refusal is passed over: the waits are bounded and end in a kill.
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
 - `AnchorDied` (Unix): the anchor's death. The signals that it swallows are no events: their reader strikes the run's node.
 

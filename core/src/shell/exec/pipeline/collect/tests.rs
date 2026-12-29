@@ -536,8 +536,33 @@ fn edged_thread() -> (
 #[test]
 fn a_sweep_marks_an_abandoned_edge_dead() {
     let (state, _tx, edge, _writer) = edged_thread();
-    state.sweep_edges();
+    state.sweep_edges().expect("a sentinel");
     assert!(edge.is_dead());
+}
+
+/// The writer might block for ever.  A limit on processes refuses the thread,
+/// but binds no root.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_sentinel_ends_the_pipeline_with_its_error() {
+    use rustix::process::{Resource, Rlimit, getrlimit, getuid, setrlimit};
+    crate::isolated!(a_refused_sentinel_ends_the_pipeline_with_its_error, || {
+        if getuid().is_root() {
+            return;
+        }
+        let (mut state, tx, _edge, _writer) = edged_thread();
+        tx.send(returned(0, Ok(()))).expect("queue");
+        let limit = getrlimit(Resource::Nproc);
+        let none = Rlimit {
+            current: Some(0),
+            ..limit
+        };
+        setrlimit(Resource::Nproc, none).expect("no more threads");
+        state.drive();
+        setrlimit(Resource::Nproc, limit).expect("the limit again");
+        let said = told(fold_of(state));
+        assert!(said.contains("pipeline sentinel"), "{said}");
+    });
 }
 
 /// The write is larger than the pipe's buffer, so it lands only if read.

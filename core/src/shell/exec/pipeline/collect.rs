@@ -314,6 +314,8 @@ pub(super) enum Event {
     Wrote(usize),
     /// A scope cause stronger than the current teardown cause.
     Cancelled(CancelCause),
+    /// An abandoned edge got no sentinel, so its writer may block for ever.
+    Refused(std::io::Error),
     /// Unexpected anchor death triggers teardown unless it is already underway.
     #[cfg(unix)]
     AnchorDied,
@@ -440,6 +442,8 @@ pub(super) struct CollectState {
     cleanup_grace: Duration,
     /// The strongest cause already applied to live stages.
     teardown: Option<CancelCause>,
+    /// Why the collector ended the pipeline itself.
+    refused: Option<Break>,
 }
 
 impl CollectState {
@@ -460,6 +464,7 @@ impl CollectState {
             scope,
             cleanup_grace: mooring.cleanup_grace,
             teardown: None,
+            refused: None,
         }
     }
 
@@ -486,6 +491,7 @@ impl CollectState {
             scope: shell.scope.clone(),
             cleanup_grace: Duration::ZERO,
             teardown: None,
+            refused: None,
         };
         state.push(StageHandle::new(StageKind::External(stage), None, sender));
         state
@@ -504,6 +510,7 @@ impl CollectState {
             scope: Scope::clone(&crate::process::SessionScope::default().child()),
             cleanup_grace: Duration::ZERO,
             teardown: None,
+            refused: None,
         };
         (state, tx)
     }
@@ -525,11 +532,16 @@ impl CollectState {
         self.live_threads().next().is_some()
     }
 
-    /// Before each receive slice sweep abandoned edges, a refused sentinel's
-    /// again, and check the deadline and scope; report causes stronger than `teardown`.
+    /// Sweep abandoned edges before waiting. Check the deadline and scope
+    /// between receive slices; report causes stronger than `teardown`. A
+    /// teardown's waits are bounded and end in a kill, so it needs no sentinel.
     fn recv(&self, deadline: Option<Instant>) -> Option<Event> {
+        if let Err(why) = self.sweep_edges()
+            && self.teardown.is_none()
+        {
+            return Some(Event::Refused(why));
+        }
         loop {
-            self.sweep_edges();
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return None;
             }
@@ -578,11 +590,12 @@ impl CollectState {
 
     /// Start sentinels on abandoned edges. During teardown they drain without
     /// marking the edges dead.
-    fn sweep_edges(&self) {
+    fn sweep_edges(&self) -> std::io::Result<()> {
         let cut = self.teardown.is_none();
-        for writer in self.abandoned().filter_map(|ix| self.stages[ix].as_ref()) {
-            writer.listen(cut);
-        }
+        self.abandoned()
+            .filter_map(|ix| self.stages[ix].as_ref())
+            .map(|writer| writer.listen(cut))
+            .fold(Ok(()), Result::and)
     }
 
     fn run(&mut self, effect: Effect) {
@@ -764,7 +777,7 @@ impl CollectState {
         shell: &mut Shell,
     ) -> Settled<Value> {
         let observed = std::mem::take(&mut self.observed);
-        let mut verdict = unstarted;
+        let mut verdict = unstarted.or_else(|| self.refused.take());
         let mut panic: Option<String> = None;
         let mut last = Value::UNIT;
         for end in observed {
@@ -949,6 +962,13 @@ pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
         Event::Returned(ix, obs) => state.file(ix, |h| h.file_thread_end(obs)),
         Event::Wrote(ix) => state.stages[ix].is_some().then_some(Effect::KillStage(ix)),
         Event::Cancelled(cause) => Some(Effect::CancelAll { cause }),
+        Event::Refused(why) => {
+            let subject = IoSubject::Thread("pipeline sentinel".into());
+            state.refused = Some(Error::io(IoOperation::StartThread, subject, &why).into());
+            Some(Effect::CancelAll {
+                cause: CancelCause::Cancelled,
+            })
+        }
         #[cfg(unix)]
         Event::AnchorDied => state.teardown.is_none().then_some(Effect::CancelAll {
             cause: CancelCause::Terminated,

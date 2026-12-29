@@ -37,7 +37,7 @@ anchors: [scan_one, Placement::input, PendingWrite, WaitOutcome]
 
 ## Where
 
-- `core/src/process/reaper/unix.rs`: `resume_a_stopped_child`; `core/src/process/fork.rs`: `reap`, `resume_stopped`.
+- `core/src/process/reaper/unix.rs`: `resume_stopped_children`; `core/src/process/fork.rs`: `reap`, `resume_stopped`.
 - `core/src/shell/exec/pipeline/anchor.rs`: the anchor's ignored signals.
 - `core/src/process/terminal/job_control.rs`: `Placement::input`.
 - `core/src/shell/exec/redirect.rs`: `PendingWrite`.

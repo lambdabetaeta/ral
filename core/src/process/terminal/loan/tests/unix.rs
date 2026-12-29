@@ -136,30 +136,18 @@ fn lending_the_terminal_resumes_a_group_stopped_before_the_loan() {
         "process::terminal::loan::tests::unix::lending_the_terminal_resumes_a_group_stopped_before_the_loan",
         Mode::Controlling,
         |pty| {
-            use rustix::process::{WaitId, WaitIdOptions, waitid};
-            use std::time::{Duration, Instant};
-
             let home = SessionScope::default().child();
             let snapshot = capture_terminal(pty.slave().try_clone().unwrap(), &home);
             let terminal;
+            // The one stopped is a grandchild, whose stop no wait of ral's can
+            // take, so that the loan alone resumes it.
             let (mut child, mut checkpoint) = ModeChild::spawn(
                 pty,
-                "set -e; (kill -STOP 0; printf R) & wait; IFS= read -r release <&1",
+                "set -e; sh -c 'kill -STOP $$; printf R' & \
+                 until ps -o stat= -p $! | grep -q T; do :; done; printf S; \
+                 wait; IFS= read -r release <&1",
             );
-            let deadline = Instant::now() + terminal::WAIT;
-            loop {
-                if waitid(
-                    WaitId::Pid(child.group().label().as_pid()),
-                    WaitIdOptions::STOPPED | WaitIdOptions::NOHANG,
-                )
-                .unwrap()
-                .is_some()
-                {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "child group never stopped");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            checkpoint.expect(b'S').unwrap();
             terminal = snapshot
                 .lend(child.group())
                 .unwrap_or_else(|(_, error)| panic!("terminal loan refused: {error}"));

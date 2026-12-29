@@ -36,13 +36,14 @@ pub(crate) fn ensure_installed() -> io::Result<()> {
         let (reader, writer) = cloexec_pipe()?;
         // A full nonblocking pipe already has a pending wake.
         rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)?;
-        install_sigchld()?;
         std::thread::Builder::new()
             .name("ral-reaper".into())
             .spawn(move || run_with_restart(reader))?;
         WAKE_WRITE_FD.store(writer.as_raw_fd(), Ordering::Release);
         // The signal handler can write this fd for the process lifetime.
         std::mem::forget(writer);
+        // Last, so that a refused thread leaves the disposition alone.
+        install_sigchld()?;
         // XNU may have left an earlier exit's signal with a thread that blocks
         // it. The reaper reads this byte only once it has unblocked SIGCHLD.
         wake();
@@ -118,7 +119,7 @@ fn reaper_loop(reader: &mut os_pipe::PipeReader) -> io::Error {
 
 fn scan_all() {
     let mut table = SUBS.lock_ignore_poison();
-    resume_a_stopped_child();
+    resume_stopped_children();
     for (&pid, slot) in table.iter_mut() {
         scan_one(pid, slot);
     }
@@ -127,9 +128,23 @@ fn scan_all() {
     crate::process::cancel::scan_ambient();
 }
 
-/// Resume one stopped child, watched or not: one stopped before its `execve`
-/// is known to nobody, and std's spawn waits for it without end.
-fn resume_a_stopped_child() {
+/// Resume every stopped child, watched or not: one stopped before its `execve`
+/// is known to nobody, and std's spawn waits for it without end.  Every stop is
+/// taken before any child runs again, so that one which stops for ever keeps no
+/// other waiting.
+#[expect(
+    clippy::needless_collect,
+    reason = "every stop is taken before the first resume"
+)]
+fn resume_stopped_children() {
+    let stopped: Vec<RawPid> = std::iter::from_fn(take_a_stop).collect();
+    stopped
+        .into_iter()
+        .for_each(crate::process::fork::resume_stopped);
+}
+
+/// A child's stop, which no later call names again.
+fn take_a_stop() -> Option<RawPid> {
     // SAFETY: zeroed is a valid `siginfo_t`, and `waitid` writes only into it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let asked = unsafe {
@@ -141,14 +156,7 @@ fn resume_a_stopped_child() {
         )
     };
     // SAFETY: `info` is zeroed or `waitid`'s own, a child's either way.
-    if asked == 0
-        && let Some(child) = RawPid::from_raw(unsafe { info.si_pid() })
-    {
-        crate::process::fork::resume_stopped(child);
-        // Signals coalesce, so more may be stopped. One per scan, that a child
-        // which stops for ever does not keep the scan from the exits.
-        wake();
-    }
+    RawPid::from_raw(unsafe { info.si_pid() }).filter(|_| asked == 0)
 }
 
 fn scan_one(pid: u32, slot: &mut Option<Poster>) {

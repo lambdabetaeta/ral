@@ -118,19 +118,22 @@ impl StageHandle {
         }
     }
 
-    /// Start the sentinel once; a refused one is tried at the next call. With
-    /// `cut`, mark the edge dead before it snapshots pending bytes so the
-    /// sink's post-write check covers that race.
-    pub(super) fn listen(&self, cut: bool) {
+    /// Start the sentinel once. With `cut`, mark the edge dead before it
+    /// snapshots pending bytes so the sink's post-write check covers that race.
+    ///
+    /// # Errors
+    /// The system refused the sentinel its thread.
+    pub(super) fn listen(&self, cut: bool) -> std::io::Result<()> {
         if let Some(held) = &self.held {
             if cut {
                 held.edge.mark_dead();
             }
             if !held.listening.get() {
-                let started = sentinel::listen(&held.reader, self.sender.clone());
-                held.listening.set(started.is_ok());
+                sentinel::listen(&held.reader, self.sender.clone())?;
+                held.listening.set(true);
             }
         }
+        Ok(())
     }
 
     /// Reap only after the live slot is cleared and can no longer signal this
