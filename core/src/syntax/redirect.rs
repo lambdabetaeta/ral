@@ -19,7 +19,7 @@ pub enum WriteMode {
 }
 
 /// What `<` or `<<` feeds standard input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
 pub enum StdinSource<T> {
     /// `< path`.
     File(T),
@@ -30,7 +30,7 @@ pub enum StdinSource<T> {
 /// An I/O redirect onto one of ral's three streams.
 ///
 /// The operand `T` is a parsed word, elaborated value, or evaluated string.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Redirect<T> {
     Stdin(StdinSource<T>),
     Stdout(WriteMode, T),

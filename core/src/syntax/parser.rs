@@ -16,9 +16,7 @@ use crate::syntax::ast::{
     Ast, CaseArm, Head, IfBranch, IndexKey, ListElem, MapEntry, Operand, Options, RecordEntry,
     ScopeAst, Stmt, Word,
 };
-use crate::syntax::lexer::{
-    self, LexError, LexErrorKind, Lexeme, Operator, RedirectOp, StringPart, Token,
-};
+use crate::syntax::lexer::{self, LexError, LexErrorKind, Lexeme, Operator, StringPart, Token};
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
     ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
@@ -1588,34 +1586,37 @@ impl<'s, 't> Parser<'s, 't> {
     /// which values name a file, as `> $paths[log]` does.
     fn parse_redirect(&mut self) -> Result<Redirect<Ast<'s>>, ParseError> {
         let op_span = self.span();
-        match *self.peek() {
-            Token::StderrToStdout => {
-                self.advance();
+        let Token::Redirect(op) = *self.peek() else {
+            return Err(self.error("expected a redirect"));
+        };
+        self.advance();
+        let wants = match op {
+            Redirect::StderrToStdout => {
                 self.end_unit(op_span)?;
-                Ok(Redirect::StderrToStdout)
+                return Ok(Redirect::StderrToStdout);
             }
-            Token::Redirect(op) => {
-                self.advance();
-                if self.at_cmd_end() || self.at_redirect() {
-                    return Err(ParseError::new(Some(op_span), redirect_needs_a_target(op)));
-                }
-                let bare = matches!(self.peek(), Token::Word(_));
-                let (target_span, target) = self.capture_span(Self::parse_atom)?;
-                let redirect = redirect_word(op, target);
-                if bare && let Redirect::Stdin(StdinSource::Here(here)) = &redirect {
-                    let message = match here {
-                        Ast::Word(Word::Path(_) | Word::Abbrev(_)) => {
-                            "`<<` feeds a string to stdin, not a file: \
-                             to read a file into stdin, use `< path`"
-                        }
-                        _ => crate::syntax::NO_HEREDOCS,
-                    };
-                    return Err(ParseError::new(Some(target_span), message));
-                }
-                Ok(redirect)
-            }
-            _ => Err(self.error("expected a redirect")),
+            Redirect::Stdout(..) | Redirect::Stderr(..) => "a file to write to",
+            Redirect::Stdin(StdinSource::File(())) => "a file to read",
+            Redirect::Stdin(StdinSource::Here(())) => "a string to feed",
+        };
+        if self.at_cmd_end() || self.at_redirect() {
+            let message = format!("`{}` needs {wants}", op.spelling());
+            return Err(ParseError::new(Some(op_span), message));
         }
+        let bare = matches!(self.peek(), Token::Word(_));
+        let (target_span, target) = self.capture_span(Self::parse_atom)?;
+        let redirect = op.map(|()| target);
+        if bare && let Redirect::Stdin(StdinSource::Here(here)) = &redirect {
+            let message = match here {
+                Ast::Word(Word::Path(_) | Word::Abbrev(_)) => {
+                    "`<<` feeds a string to stdin, not a file: \
+                     to read a file into stdin, use `< path`"
+                }
+                _ => crate::syntax::NO_HEREDOCS,
+            };
+            return Err(ParseError::new(Some(target_span), message));
+        }
+        Ok(redirect)
     }
 
     /// One redirect, its stream added to the stage's `bound` ones; a clash is
@@ -1632,7 +1633,7 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     fn at_redirect(&self) -> bool {
-        matches!(self.peek(), Token::Redirect(_) | Token::StderrToStdout)
+        matches!(self.peek(), Token::Redirect(_))
     }
 
     /// arg = atom | '...' atom
@@ -2243,26 +2244,6 @@ impl<'s, 't> Parser<'s, 't> {
     }
 }
 
-/// Attach the operand to its stream.
-fn redirect_word<T>(op: RedirectOp, word: T) -> Redirect<T> {
-    match op {
-        RedirectOp::Read => Redirect::Stdin(StdinSource::File(word)),
-        RedirectOp::HereString => Redirect::Stdin(StdinSource::Here(word)),
-        RedirectOp::Stdout(mode) => Redirect::Stdout(mode, word),
-        RedirectOp::Stderr(mode) => Redirect::Stderr(mode, word),
-    }
-}
-
-/// What a word-taking redirect is missing when nothing follows it.
-fn redirect_needs_a_target(op: RedirectOp) -> String {
-    let wants = match op {
-        RedirectOp::Stdout(_) | RedirectOp::Stderr(_) => "a file to write to",
-        RedirectOp::Read => "a file to read",
-        RedirectOp::HereString => "a string to feed",
-    };
-    format!("`{op}` needs {wants}")
-}
-
 /// The number that `numeral` spells, at `at`.
 fn number<'s>(numeral: &str, at: Span) -> Result<Ast<'s>, ParseError> {
     let int = numeral::shape(numeral) == Some(Shape::Int);
@@ -2522,11 +2503,7 @@ fn word_connective<'s>(found: &Token<'s>) -> Option<(&'s str, &'static str)> {
 /// What may follow a command's first word: an argument, or what hands its
 /// result on.
 fn continues_command(tok: &Token<'_>) -> bool {
-    is_atom_start(tok)
-        || matches!(
-            tok,
-            Token::Pipe | Token::Question | Token::Redirect(_) | Token::StderrToStdout
-        )
+    is_atom_start(tok) || matches!(tok, Token::Pipe | Token::Question | Token::Redirect(_))
 }
 
 /// The plain words that are values at the head of a statement.
@@ -2539,7 +2516,9 @@ fn is_operator(tok: &Token<'_>) -> bool {
     matches!(
         tok,
         Token::Word(Word::Plain("+" | "-" | "*" | "%" | "==") | Word::Path("/"))
-            | Token::Redirect(RedirectOp::Read | RedirectOp::Stdout(WriteMode::Write))
+            | Token::Redirect(
+                Redirect::Stdin(StdinSource::File(())) | Redirect::Stdout(WriteMode::Write, ())
+            )
     )
 }
 

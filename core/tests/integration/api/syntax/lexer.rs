@@ -1,11 +1,9 @@
 //! Progress, original-source spans, and strict/editor agreement.
 
 use ral_core::source::{FileId, Span, Spanned};
-use ral_core::syntax::WriteMode;
-use ral_core::syntax::lexer::{
-    LexErrorKind, Lexeme, RedirectOp, StringForm, StringPart, Token, lex, lex_open,
-};
+use ral_core::syntax::lexer::{LexErrorKind, Lexeme, StringForm, StringPart, Token, lex, lex_open};
 use ral_core::syntax::parser::{needs_continuation, parse};
+use ral_core::syntax::{Redirect, StdinSource, WriteMode};
 use std::{borrow::Cow, ops::Range};
 
 fn checked_span(source: &str, span: Span, parent: &Range<usize>) -> Range<usize> {
@@ -257,17 +255,18 @@ fn short_source_exhaustively_preserves_the_contract() {
 
 #[test]
 fn redirects_have_exactly_the_eight_spellings() {
-    use RedirectOp::{HereString, Read, Stderr, Stdout};
+    use Redirect::{Stderr, StderrToStdout, Stdin, Stdout};
+    use StdinSource::{File, Here};
     use WriteMode::{Append, Stream, Write};
     for (source, expected) in [
-        ("< f", Token::Redirect(Read)),
-        ("<< 's'", Token::Redirect(HereString)),
-        ("> f", Token::Redirect(Stdout(Write))),
-        (">> f", Token::Redirect(Stdout(Append))),
-        (">~ f", Token::Redirect(Stdout(Stream))),
-        ("2> f", Token::Redirect(Stderr(Stream))),
-        ("2>> f", Token::Redirect(Stderr(Append))),
-        ("2>&1", Token::StderrToStdout),
+        ("< f", Token::Redirect(Stdin(File(())))),
+        ("<< 's'", Token::Redirect(Stdin(Here(())))),
+        ("> f", Token::Redirect(Stdout(Write, ()))),
+        (">> f", Token::Redirect(Stdout(Append, ()))),
+        (">~ f", Token::Redirect(Stdout(Stream, ()))),
+        ("2> f", Token::Redirect(Stderr(Stream, ()))),
+        ("2>> f", Token::Redirect(Stderr(Append, ()))),
+        ("2>&1", Token::Redirect(StderrToStdout)),
     ] {
         assert_eq!(lex(source).unwrap()[0].token, expected, "{source:?}");
         check_contract(source);

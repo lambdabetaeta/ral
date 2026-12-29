@@ -18,7 +18,7 @@ use crate::path::{PathRules, names_a_path_for};
 use crate::source::{FileId, Span, Spanned};
 use crate::syntax::ast::Word;
 use crate::syntax::numeral;
-use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp, WriteMode};
+use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp, Redirect, StdinSource, WriteMode};
 use std::{borrow::Cow, fmt};
 
 /// The identifier alphabet, `[a-zA-Z_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?`: the
@@ -195,10 +195,7 @@ pub enum Token<'s> {
     Newline,
     /// Separator run containing a `;` — never crossed by continuation.
     Semi,
-    /// A redirect operator that takes a word.
-    Redirect(RedirectOp),
-    /// `2>&1`.
-    StderrToStdout,
+    Redirect(Redirect<()>),
     Eof,
 }
 
@@ -221,45 +218,27 @@ impl fmt::Display for Operator {
     }
 }
 
-/// Word-taking redirects; only output streams admit a write mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RedirectOp {
-    Read,
-    HereString,
-    Stdout(WriteMode),
-    Stderr(WriteMode),
-}
-
 /// Every redirect spelling ral accepts, and the token each lexes to.
-const REDIRECTS: [(&str, Token<'static>); 8] = [
-    ("<", Token::Redirect(RedirectOp::Read)),
-    ("<<", Token::Redirect(RedirectOp::HereString)),
-    (">", Token::Redirect(RedirectOp::Stdout(WriteMode::Write))),
-    (">>", Token::Redirect(RedirectOp::Stdout(WriteMode::Append))),
-    (">~", Token::Redirect(RedirectOp::Stdout(WriteMode::Stream))),
+const REDIRECTS: [(&str, Redirect<()>); 8] = [
+    ("<", Redirect::Stdin(StdinSource::File(()))),
+    ("<<", Redirect::Stdin(StdinSource::Here(()))),
+    (">", Redirect::Stdout(WriteMode::Write, ())),
+    (">>", Redirect::Stdout(WriteMode::Append, ())),
+    (">~", Redirect::Stdout(WriteMode::Stream, ())),
     // Standard error streams: staging diagnostics for an atomic commit would
     // withhold them until the frame settles.
-    ("2>", Token::Redirect(RedirectOp::Stderr(WriteMode::Stream))),
-    (
-        "2>>",
-        Token::Redirect(RedirectOp::Stderr(WriteMode::Append)),
-    ),
-    ("2>&1", Token::StderrToStdout),
+    ("2>", Redirect::Stderr(WriteMode::Stream, ())),
+    ("2>>", Redirect::Stderr(WriteMode::Append, ())),
+    ("2>&1", Redirect::StderrToStdout),
 ];
 
-impl Token<'_> {
-    /// The spelling of a redirect token; the table has one for each.
-    fn redirect_spelling(&self) -> &'static str {
+impl Redirect<()> {
+    /// The spelling of a redirect; the table has one for each.
+    pub(crate) fn spelling(self) -> &'static str {
         REDIRECTS
             .iter()
-            .find_map(|(spelling, token)| (token == self).then_some(*spelling))
-            .expect("not a redirect token")
-    }
-}
-
-impl fmt::Display for RedirectOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(Token::Redirect(*self).redirect_spelling())
+            .find_map(|&(spelling, op)| (op == self).then_some(spelling))
+            .expect("every redirect is spelled")
     }
 }
 
@@ -285,9 +264,7 @@ impl fmt::Display for Token<'_> {
             } => return write!(f, "`$({name})`"),
             Self::Expr(_) => "`$[…]`",
             Self::Op(op) => return write!(f, "`{op}`"),
-            Self::Redirect(_) | Self::StderrToStdout => {
-                return write!(f, "`{}`", self.redirect_spelling());
-            }
+            Self::Redirect(op) => return write!(f, "`{}`", op.spelling()),
             Self::Caret => "`^`",
             Self::Pipe => "`|`",
             Self::Question => "`?`",
@@ -1425,7 +1402,7 @@ impl<'a> Lexer<'a> {
         let spelling = &self.source[start..self.pos];
         REDIRECTS
             .iter()
-            .find_map(|(accepted, token)| (*accepted == spelling).then(|| token.clone()))
+            .find_map(|&(accepted, op)| (accepted == spelling).then_some(Token::Redirect(op)))
             .ok_or_else(|| Self::error(self.finish(span), Self::redirect_refusal(spelling)))
     }
 
@@ -1489,7 +1466,7 @@ fn ends_unit(token: &Token<'_>) -> bool {
             | Token::RBrace
             | Token::RBracket
             | Token::RParen
-            | Token::StderrToStdout
+            | Token::Redirect(Redirect::StderrToStdout)
     )
 }
 
