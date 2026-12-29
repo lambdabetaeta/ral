@@ -1033,7 +1033,7 @@ impl<'s, 't> Parser<'s, 't> {
         self.advance(); // consume the closing `|`
         let body = self.parse_program()?;
         self.expect(&Token::RBrace)?;
-        Ok(Ast::Lambda {
+        Ok(Ast::Block {
             params: vec![Spanned::new(param_span, param)],
             body,
         })
@@ -1916,8 +1916,8 @@ impl<'s, 't> Parser<'s, 't> {
                  write `{ |x|` and break the line after it",
             ));
         }
+        let mut params = Vec::new();
         if self.eat(&Token::Pipe) {
-            let mut params: Vec<Spanned<Pattern>> = Vec::new();
             while self.peek() != &Token::Pipe {
                 if self.at_stmt_end() {
                     return Err(self.error("expected `|` to close the parameter list: `{ |x| … }`"));
@@ -1931,14 +1931,10 @@ impl<'s, 't> Parser<'s, 't> {
                     self.error("lambda requires at least one parameter: use { } for thunks")
                 );
             }
-            let body = self.parse_program()?;
-            self.expect(&Token::RBrace)?;
-            Ok(Ast::Lambda { params, body })
-        } else {
-            let body = self.parse_program()?;
-            self.expect(&Token::RBrace)?;
-            Ok(Ast::Block(body))
         }
+        let body = self.parse_program()?;
+        self.expect(&Token::RBrace)?;
+        Ok(Ast::Block { params, body })
     }
 
     /// Written keys make a record; a computed key or `[:,` makes a map.

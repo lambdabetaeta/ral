@@ -66,7 +66,7 @@ impl<'s, E> Elaborator<'_, E> {
             CompKind::Return(val) if hoisted.is_empty() => Some(std::mem::replace(val, Val::Unit)),
             _ => {
                 let forced = matches!(&arm.item, Ast::Force(inner)
-                    if matches!(inner.item, Ast::Block(_) | Ast::Lambda { .. }));
+                    if matches!(inner.item, Ast::Block { .. }));
                 self.refuse(
                     arm.span.or(self.current_span),
                     ElaborateErrorKind::ArmWouldRun { forced },

@@ -109,8 +109,8 @@ fn shape(ast: &Ast<'_>) -> String {
         },
         Ast::Pipeline(stages) => format!("({})", each(stages, " | ", |s| shape(&s.item))),
         Ast::Chain(parts) => format!("({})", each(parts, " ? ", |s| shape(&s.item))),
-        Ast::Block(body) => format!("{{{}}}", stmts(body)),
-        Ast::Lambda { params, body } => format!(
+        Ast::Block { params, body } if params.is_empty() => format!("{{{}}}", stmts(body)),
+        Ast::Block { params, body } => format!(
             "{{|{}| {}}}",
             each(params, " ", |p| p.item.to_string()),
             stmts(body)

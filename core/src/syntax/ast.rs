@@ -81,10 +81,8 @@ pub enum Ast<'a> {
     Pipeline(Vec<Stmt<'a>>),
     /// `cmd1 ? cmd2 ? cmd3`
     Chain(Vec<Spanned<Self>>),
-    /// `{ … }`
-    Block(Vec<Stmt<'a>>),
-    /// `{ |p q| … }`, of one parameter or more.
-    Lambda {
+    /// `{ … }`, or `{ |p q| … }`.
+    Block {
         params: Vec<Spanned<Pattern>>,
         body: Vec<Stmt<'a>>,
     },
@@ -154,8 +152,7 @@ impl Ast<'_> {
             | Self::Literal(_)
             | Self::Variable(_)
             | Self::Return(_)
-            | Self::Block(_)
-            | Self::Lambda { .. }
+            | Self::Block { .. }
             | Self::Unit
             | Self::List(_)
             | Self::Record { .. }
@@ -185,7 +182,7 @@ impl Ast<'_> {
 /// the scrutinee carries it.
 ///
 /// The *set* of alternatives is syntax; an alternative's body is a function of
-/// the payload.  So `body` is the arm's own `{ |p| … }` — an [`Ast::Lambda`] —
+/// the payload.  So `body` is the arm's own `{ |p| … }` — an [`Ast::Block`] —
 /// or a name holding one; elaboration refuses any other atom that would run
 /// before the `case` chose.
 #[derive(Debug, Clone, PartialEq)]

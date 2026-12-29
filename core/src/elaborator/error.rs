@@ -56,7 +56,7 @@ impl Idle {
     pub(super) fn of(written: &Ast<'_>, piped: bool, to_file: bool) -> Self {
         match written {
             Ast::Return(Some(value)) => Self::of(&value.item, piped, to_file),
-            Ast::Block(_) | Ast::Lambda { .. } => Self::Block,
+            Ast::Block { .. } => Self::Block,
             Ast::Variable(_) | Ast::Index { .. } => Self::Variable,
             Ast::Unit | Ast::Return(None) if to_file => Self::Empty,
             Ast::Literal(text) if to_file && text.is_empty() => Self::Empty,

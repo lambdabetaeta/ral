@@ -50,7 +50,7 @@ impl<'s, E> Elaborator<'_, E> {
         }
     }
 
-    fn elab_lambda(&mut self, params: &[Spanned<Pattern>], body: &[Stmt<'s>]) -> Comp {
+    fn elab_block(&mut self, params: &[Spanned<Pattern>], body: &[Stmt<'s>]) -> Comp {
         let body = self.with_new_scope(|this| {
             for param in params {
                 this.bind_pattern(param);
@@ -115,12 +115,7 @@ impl<'s, E> Elaborator<'_, E> {
                 comp!(self, CompKind::Return(v))
             }
 
-            Ast::Block(body) => {
-                let body_comp = self.with_new_scope(|this| this.stmts_nested(body));
-                comp!(self, CompKind::Return(Val::thunk(Arc::new(body_comp))))
-            }
-
-            Ast::Lambda { params, body } => self.elab_lambda(params, body),
+            Ast::Block { params, body } => self.elab_block(params, body),
 
             Ast::Force(value) => self.with_span(value.span, |this| {
                 comp!(this, CompKind::Force(this.to_val(&value.item, binds)))

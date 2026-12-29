@@ -21,7 +21,7 @@ impl<'a, 's> Def<'a, 's> {
         let Pattern::Name(name) = &pattern.item else {
             return None;
         };
-        matches!(value.item, Ast::Block(_) | Ast::Lambda { .. }).then(|| Self {
+        matches!(value.item, Ast::Block { .. }).then(|| Self {
             span: stmt.span,
             name: Spanned::with_span(pattern.span, name),
             value,
