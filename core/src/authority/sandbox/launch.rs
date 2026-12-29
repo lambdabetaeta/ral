@@ -515,7 +515,7 @@ pub(super) fn wrapped(
         &projection.fs,
         View::Wrapper {
             shown: &shown,
-            writes: fs.lists().map(|lists| lists.write.as_slice()),
+            lists: fs.lists(),
         },
         wrapper.host.landlock,
         &mut fds,

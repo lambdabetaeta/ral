@@ -24,14 +24,14 @@ use std::collections::BTreeSet;
 /// an exclusion with the objects its walk held and the least op it takes away.
 /// `A` names an allowance and `X` an exclusion: [`FsAllow`] and `GrantPath<Excluded>` as folded, `Object` and
 /// `Rendered` as rendered.  `P` holds the pins: `()` until rendered, so a
-/// folded projection cannot carry any.
+/// folded projection cannot carry any.  `W` is `Written` once rendered.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
+pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = (), W = Vec<A>> {
     /// The live read region: authored reads and writes, the run places, the
     /// live support and the [`Baseline`].
     pub(crate) read: Vec<A>,
     /// The live write prefixes.  Only prefixes: a place is never written.
-    pub(crate) write: Vec<A>,
+    pub(crate) write: W,
     pub(crate) deny: Vec<(FsOp, X)>,
     /// Whether no outside socket is opened, even where a write would open it
     /// ([`GrantStack::shuts_sockets`]).
@@ -48,11 +48,11 @@ pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
 /// Empty under any naming: rules over no paths, the shape a backend falls back
 /// to at the unrestricted top.  Hand-written because the derive would demand
 /// `A: Default`.
-impl<A, X, P: Default> Default for FsLists<A, X, P> {
+impl<A, X, P: Default, W: Default> Default for FsLists<A, X, P, W> {
     fn default() -> Self {
         Self {
             read: Vec::new(),
-            write: Vec::new(),
+            write: W::default(),
             deny: Vec::new(),
             sockets_shut: false,
             pinned_dirs: P::default(),
@@ -62,7 +62,7 @@ impl<A, X, P: Default> Default for FsLists<A, X, P> {
     }
 }
 
-impl<A, X, P> FsLists<A, X, P> {
+impl<A, X, P, W> FsLists<A, X, P, W> {
     /// The exclusions that take `op` away.
     #[cfg(any(unix, test))]
     pub(crate) fn denied(&self, op: FsOp) -> impl Iterator<Item = &X> {
@@ -126,15 +126,15 @@ impl FsLists {
 /// the other extreme: fs was attenuated to nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-util"), derive(Default))]
-pub enum FsProjection<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
+pub enum FsProjection<A = FsAllow, X = GrantPath<Excluded>, P = (), W = Vec<A>> {
     #[cfg_attr(any(test, feature = "test-util"), default)]
     Unrestricted,
-    Restricted(FsLists<A, X, P>),
+    Restricted(FsLists<A, X, P, W>),
 }
 
-impl<A, X, P> FsProjection<A, X, P> {
+impl<A, X, P, W> FsProjection<A, X, P, W> {
     /// The lists when restricted, `None` at the unrestricted top.
-    pub(crate) fn lists(&self) -> Option<&FsLists<A, X, P>> {
+    pub(crate) fn lists(&self) -> Option<&FsLists<A, X, P, W>> {
         match self {
             Self::Unrestricted => None,
             Self::Restricted(r) => Some(r),
@@ -144,9 +144,32 @@ impl<A, X, P> FsProjection<A, X, P> {
 
 /// The filesystem projection with every name rendered and its pins derived.
 #[cfg(unix)]
-pub(crate) type RenderedFs = FsProjection<Object, Rendered, Vec<Rendered>>;
+pub(crate) type RenderedFs = FsProjection<Object, Rendered, Vec<Rendered>, Written>;
 #[cfg(unix)]
-pub(crate) type RenderedLists = FsLists<Object, Rendered, Vec<Rendered>>;
+pub(crate) type RenderedLists = FsLists<Object, Rendered, Vec<Rendered>, Written>;
+
+/// The rendered places given for writing, before what is denied within them.
+/// Whether programs may write somewhere, `RenderedLists::writes` alone says.
+#[cfg(unix)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Written(Vec<Object>);
+
+#[cfg(unix)]
+impl Written {
+    /// For a backend that lays each out, and the denials over them.
+    pub(super) fn laid(&self) -> &[Object] {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl RenderedLists {
+    /// Whether programs may write at `at`: a written place holds it, and no denial does.
+    pub(super) fn writes(&self, at: &RealPath) -> bool {
+        (self.write.0.iter().flat_map(Object::names)).any(|w| w.holds_position(at))
+            && !self.denied(FsOp::Write).any(|d| d.holds_position(at))
+    }
+}
 
 #[cfg(unix)]
 impl FsProjection {
@@ -187,7 +210,7 @@ impl FsProjection {
         Ok(RenderedFs::Restricted(FsLists {
             read: objects(&lists.read)?,
             pinned_dirs: pinned_dirs(every(), &prefixes)?,
-            write: objects(&lists.write)?,
+            write: Written(objects(&lists.write)?),
             deny,
             sockets_shut: lists.sockets_shut,
             #[cfg(target_os = "linux")]

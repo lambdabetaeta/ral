@@ -237,7 +237,7 @@ impl MountPlan {
             });
         };
         let mut names: Vec<_> = binds(&lists.read, FsOp::Read)
-            .chain(binds(&lists.write, FsOp::Write))
+            .chain(binds(lists.write.laid(), FsOp::Write))
             .collect();
         names.sort();
         names.dedup();
@@ -523,10 +523,7 @@ fn denied_at(name: &Rendered, lists: &RenderedLists) -> Result<Option<Trace>, Pr
         Standing::Absent => return Ok(None),
         Standing::Closed(folder) => folder,
     };
-    let mut written = lists.write.iter().flat_map(Object::names);
-    if !written.any(|at| at.holds_position(&closed))
-        || (lists.denied(FsOp::Read)).any(|at| at.holds_position(&closed))
-    {
+    if !lists.writes(&closed) {
         return Ok(None);
     }
     if let Some(folder) = open_dir_nofollow(&closed).map_err(ProjectionFailure::Open)?

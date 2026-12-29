@@ -2,8 +2,8 @@ use super::*;
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extent, FsAllow, FsOp, GrantPath, Rule,
 };
-use crate::authority::sandbox::FsLists;
-use crate::path::{Excluded, GrantSpelling, Trace, render_objects, render_real, utf8};
+use crate::authority::sandbox::{FsLists, RenderedLists};
+use crate::path::{Excluded, GrantSpelling, Trace, render_real, utf8};
 use crate::test_helper::{Tree, real, trace};
 use rustix::fs::FileType;
 use std::path::{Path, PathBuf};
@@ -24,10 +24,7 @@ fn unmasked() -> MountPlan {
 }
 
 fn wrapper_view(shown: &MountPlan) -> View<'_> {
-    View::Wrapper {
-        shown,
-        writes: None,
-    }
+    View::Wrapper { shown, lists: None }
 }
 
 fn host_plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Scoped)>, Error> {
@@ -528,27 +525,38 @@ fn a_name_veto_walks_where_the_payload_cannot_write() {
     let table = table_of(&[rule(d.real(), true, true), veto("n")]);
     assert!(!admits_every(&table));
     let out = trace(d.real().as_path().join("out"));
-    let alias = GrantSpelling::from_path(d.real().as_path()).unwrap();
-    let writes = |place, spelling| render_objects([(place, spelling, &[][..])]).unwrap();
-    for (aliases, writable) in [
-        (Some(vec![]), false),
-        (Some(writes(out.real(), None)), false),
-        (Some(writes(d.real(), None)), true),
-        (Some(writes(out.real(), Some(&alias))), true),
-        (None, true),
+    let write = |real: &Trace, written: &RealPath| {
+        let written = GrantSpelling::from_path(written.as_path()).unwrap();
+        let real = Extent::from(real);
+        FsAllow::Prefix(GrantPath { written, real })
+    };
+    let restricted = |write| {
+        FsProjection::Restricted(FsLists {
+            write,
+            ..FsLists::default()
+        })
+    };
+    for (fs, writable) in [
+        (restricted(vec![]), false),
+        (restricted(vec![write(&out, out.real())]), false),
+        (restricted(vec![write(d.trace(), d.real())]), true),
+        (restricted(vec![write(&out, d.real())]), true),
+        (FsProjection::Unrestricted, true),
     ] {
+        let rendered = fs.rendered().unwrap();
         let view = View::Wrapper {
             shown: &shown,
-            writes: aliases.as_deref(),
+            lists: rendered.lists(),
         };
         assert_eq!(view.may_write(&d).unwrap(), writable);
         assert_eq!(vetoes_walk(&table, view)(&d).unwrap(), !writable);
     }
+    let none = RenderedLists::default();
     for allow in [any(), root_dir()] {
         let every = table_of(&[allow, veto("n")]);
         let view = View::Wrapper {
             shown: &shown,
-            writes: Some(&[]),
+            lists: Some(&none),
         };
         assert!(admits_every(&every));
         assert!(!vetoes_walk(&every, view)(&d).unwrap());

@@ -758,3 +758,19 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
     };
     assert!(why.to_string().contains(&format!("fd {at}")), "{why}");
 }
+
+/// A write denial makes a written folder unwritable, so its vetoed names are searched.
+#[test]
+fn a_veto_holds_in_a_written_folder_that_is_denied_for_writing() {
+    let Some(env) = live_landlock(Abi::EXEC) else {
+        return;
+    };
+    let (_tmp, project) = tmp();
+    let [tool, ok] = programs(&project, ["/bin/tool", "/bin/ok"]);
+    let bin = project.join("bin");
+    let policy = SandboxProjection {
+        exec: admitting([allow(&bin), veto("tool")]),
+        ..writing_but(&[], &[&project], &[&bin])
+    };
+    assert_succeeds(&env, &policy, [(&tool, false), (&ok, true)]);
+}

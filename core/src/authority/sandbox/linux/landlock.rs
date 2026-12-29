@@ -17,15 +17,14 @@ use super::super::warrant::{FdPlan, FdSlot};
 use super::MountPlan;
 use super::mount_plan::{leaf_fd, open_dir_nofollow, open_nofollow};
 use crate::authority::policy::{ExecDeny, FsOp, KernelRules, Subject};
-use crate::authority::sandbox::{ExecProjection, FsProjection};
+use crate::authority::sandbox::{ExecProjection, FsProjection, RenderedLists};
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::fact::{
     KernelFeatureFailure, LaunchFailure, OsFailure, ParcelRole, RulesetFailure, UnavailableFailure,
 };
 use crate::path::{
-    Dir, ExclusionEvidence, Installing, Kind, LeafMode, Located, Object, ObjectId, RealPath,
-    mutable_by,
+    Dir, ExclusionEvidence, Installing, Kind, LeafMode, Located, ObjectId, RealPath, mutable_by,
 };
 use crate::process::landlock::{Rights, Ruleset, Scoped};
 use crate::site::{Silent, site};
@@ -237,8 +236,8 @@ pub(crate) enum View<'a> {
     /// A bwrap envelope: its bind roots and scratch masks.
     Wrapper {
         shown: &'a MountPlan,
-        /// Rendered writes and their aliases; `None` for unrestricted fs.
-        writes: Option<&'a [Object]>,
+        /// The rendered fs lists; `None` for unrestricted fs.
+        lists: Option<&'a RenderedLists>,
     },
     /// A guest's own tree from `/`, masking nothing.
     #[cfg(seccomp)]
@@ -264,13 +263,9 @@ impl View<'_> {
 
     fn may_write(self, d: &Dir<Installing>) -> io::Result<bool> {
         if let Self::Wrapper {
-            writes: Some(writes),
-            ..
+            lists: Some(lists), ..
         } = self
-            && !writes
-                .iter()
-                .flat_map(Object::names)
-                .any(|w| w.holds_position(d.real()))
+            && !lists.writes(d.real())
         {
             return Ok(false);
         }

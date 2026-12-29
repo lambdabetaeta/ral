@@ -179,7 +179,7 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
     let own_ancestors = rendered_ancestors(&own);
     // A child may write what a prefix's own name holds, and so could put a link there.
     let written: Vec<&Rendered> = (fs.lists().into_iter())
-        .flat_map(|lists| &lists.write)
+        .flat_map(|lists| lists.write.laid())
         .flat_map(Object::names)
         .collect();
     let frozen = (pinned.iter().chain(&own_ancestors)).chain(written.iter().copied());
@@ -214,7 +214,7 @@ fn emit_pins<'a>(pins: &mut Vec<String>, dirs: impl IntoIterator<Item = &'a Rend
 /// those directories.  The read region carries what exec runs and what a
 /// launch needs beyond it, so exec's own clauses read nothing.
 fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
-    let objects = || lists.read.iter().chain(&lists.write);
+    let objects = || lists.read.iter().chain(lists.write.laid());
     // Each write prefix is among `read` too.
     let mut readable: Vec<&Rendered> = objects().flat_map(Object::names).collect();
     readable.sort();
@@ -233,7 +233,7 @@ fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
     for path in &readable {
         lines.push(Clause::allow("file-read*", Filter::Subpath(path)).to_string());
     }
-    for prefix in lists.write.iter().flat_map(Object::names) {
+    for prefix in lists.write.laid().iter().flat_map(Object::names) {
         lines.push(Clause::allow("file-write*", Filter::Subpath(prefix)).to_string());
         if !lists.sockets_shut {
             lines.extend(socket_clauses(true, prefix));
