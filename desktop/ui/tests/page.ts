@@ -1,0 +1,61 @@
+// The page as far as its modules touch it, for tests that import this before them.
+
+/** An element that keeps what is set and who listens; all else that is asked of it does nothing. */
+// deno-lint-ignore no-explicit-any
+export function element(): any {
+  const heard: Record<string, (event?: unknown) => void> = {};
+  const own: Record<string | symbol, unknown> = {
+    value: "",
+    open: false,
+    heard,
+    addEventListener: (type: string, call: () => void) => heard[type] = call,
+    contains: () => false,
+    querySelectorAll: () => [],
+  };
+  return new Proxy(function () {}, {
+    get: (_, name) => own[name] ??= element(),
+    set: (_, name, value) => (own[name] = value, true),
+    apply: () => undefined,
+  });
+}
+
+const elements = new Map<string, ReturnType<typeof element>>();
+export function $(id: string) {
+  if (!elements.has(id)) elements.set(id, element());
+  return elements.get(id);
+}
+
+/** What the shell was asked, the latest last. */
+// deno-lint-ignore no-explicit-any
+export const asked: [string, any][] = [];
+/** By command; else nothing. */
+export const answers: Record<string, unknown> = {};
+/** Say an event to the page. */
+export let say: (payload: unknown) => void;
+
+Object.assign(globalThis, {
+  document: {
+    getElementById: $,
+    createElement: element,
+    querySelector: () => null,
+    addEventListener() {},
+  },
+  Option: element,
+  marked: { setOptions() {} },
+  requestAnimationFrame() {},
+  __TAURI__: {
+    core: {
+      invoke(command: string, args: unknown) {
+        asked.push([command, args]);
+        return Promise.resolve(answers[command] ?? []);
+      },
+      convertFileSrc: () => "",
+    },
+    event: {
+      listen(name: string, call: (event: unknown) => void) {
+        if (name === "desktop:conversation-event") say = (payload) => call({ payload });
+        return Promise.resolve(() => {});
+      },
+    },
+  },
+});

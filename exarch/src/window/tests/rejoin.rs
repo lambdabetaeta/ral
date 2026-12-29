@@ -442,6 +442,24 @@ fn without_a_link_nothing_is_sent_and_each_act_is_told_so() {
 }
 
 #[test]
+fn what_a_recall_without_an_answer_may_have_taken_is_in_doubt_whoever_sent_it() {
+    let host = testkit::host(testkit::trunk(false));
+    hub(&host).host(|dial| {
+        let [mut before, mut window] = [(); 2].map(|()| Window::open(dial).unwrap());
+        let main = born(&mut window);
+        before.post(main, "sent before".into());
+        let _ = until(&mut window, |window, _| {
+            window.log().recallable(main) == ["sent before"]
+        });
+        window.recall(main);
+        window.cut_off();
+        let (unborne, unsure, others) = window.into_unlogged(main);
+        assert_eq!((unborne, unsure), (vec![], vec!["sent before".to_owned()]));
+        assert_eq!(others, ["taking queued prompts back"]);
+    });
+}
+
+#[test]
 fn an_opening_heals_before_all_of_the_log_is_read_and_tells_of_a_dial_that_failed() {
     let host = testkit::host(testkit::trunk(false));
     let hub = hub(&host);

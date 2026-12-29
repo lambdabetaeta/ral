@@ -129,10 +129,14 @@ fn numbers(text: &str) -> Vec<u32> {
         .collect()
 }
 
-fn words_back(out: &Outcome) -> Vec<u32> {
-    let backs = out.backs().into_iter();
-    let backs = backs.flat_map(|texts| serde_json::from_value::<Vec<String>>(texts).unwrap());
-    numbers(&backs.collect::<Vec<_>>().join(" "))
+/// The words that came back, first those that the agent has surely not read, then the others.
+fn words_back(out: &Outcome) -> [Vec<u32>; 2] {
+    [false, true].map(|unsure| {
+        let backs = out.of("back").into_iter();
+        let backs = backs.filter(|back| (back["why"] == driver::UNSURE) == unsure);
+        let texts = backs.flat_map(|back| back["texts"].as_array().unwrap());
+        (texts.flat_map(|text| numbers(text.as_str().unwrap()))).collect()
+    })
 }
 
 #[test]
@@ -168,7 +172,7 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         });
         let said = asking.join().unwrap();
         let read = words(&out.log, &["user_prompt", "steering"]);
-        let back = words_back(&out);
+        let back = words_back(&out).concat();
         let why = format!("seed {seed}, said {said:?}, read {read:?}, back {back:?}");
         assert!(said.is_ok(), "it stalled: {why}");
         assert!(read.is_sorted(), "read out of order: {why}");
@@ -197,9 +201,9 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
     }
 }
 
-/// Of words that the cut left in doubt some may be in the log too, but none is nowhere.
+/// Of words that came back as in doubt some may be in the log too, but none is nowhere.
 #[test]
-fn whatever_line_the_link_is_cut_after_no_word_is_lost() {
+fn whatever_line_the_link_is_cut_after_no_word_is_lost_or_doubled_unsaid() {
     let runs = std::env::var("RANDOM_RUNS").map_or(20, |runs| runs.parse().unwrap());
     for seed in 1..=runs {
         let mut dice = SeededRng(seed * 0x9E37_79B9 + 1);
@@ -229,7 +233,7 @@ fn whatever_line_the_link_is_cut_after_no_word_is_lost() {
             }
         });
         let said = asking.join().unwrap();
-        let back = words_back(&out);
+        let [unread, unsure] = words_back(&out);
         // What a Recall or a Stop withdrew is read by nobody.
         let withdrawn = out.log.rfind("\"withdrawn\":{").unwrap_or(0);
         let mut found = words(&out.log, &["user_prompt", "steering"]);
@@ -237,12 +241,12 @@ fn whatever_line_the_link_is_cut_after_no_word_is_lost() {
             .find('\n')
             .map_or(0, |end| withdrawn + end + 1);
         found.extend(words(&out.log[since..], &["posted"]));
-        let lost: Vec<_> = (1..=said)
-            .filter(|word| !back.contains(word) && !found.contains(word))
+        let wrong: Vec<_> = (1..=said)
+            .filter(|word| unread.contains(word) == found.contains(word) && !unsure.contains(word))
             .collect();
         assert!(
-            lost.is_empty(),
-            "seed {seed}: {lost:?} of {said}, {:?}\n{}",
+            wrong.is_empty(),
+            "seed {seed}, lost or doubled: {wrong:?} of {said}, {:?}\n{}",
             out.updates,
             out.log
         );

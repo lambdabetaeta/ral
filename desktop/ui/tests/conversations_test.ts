@@ -1,30 +1,9 @@
 /// <reference lib="deno.ns" />
 
 import type { SharedFolderDto } from "../js/bindings/SharedFolderDto.ts";
+import { asked, type element } from "./page.ts";
+import { heading, keepChoices, keyOf, when } from "../js/conversations.js";
 import { chipNote, chips } from "../js/folders.js";
-
-// conversations.js reaches the page through dom.js and core.js, which look elements up on load.
-const element = () => ({
-  open: false,
-  heard: {} as Record<string, () => void>,
-  addEventListener(type: string, call: () => void) {
-    this.heard[type] = call;
-  },
-  setAttribute() {},
-  append() {},
-  contains: () => false,
-  replaceChildren() {},
-});
-const asked: string[] = [];
-const invoke = (command: string) => {
-  asked.push(command);
-  return Promise.resolve([]);
-};
-Object.assign(globalThis, {
-  document: { getElementById: element, createElement: element },
-  __TAURI__: { core: { invoke, convertFileSrc: () => "" }, event: {} },
-});
-const { heading, keepChoices, keyOf, when } = await import("../js/conversations.js");
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -67,5 +46,5 @@ Deno.test("a place is asked only when its heading is opened", () => {
   equal(asked, []);
   details.open = true;
   details.heard.toggle();
-  equal(asked, ["list_elsewhere"]);
+  equal(asked, [["list_elsewhere", { place: "box" }]]);
 });

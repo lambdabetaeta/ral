@@ -538,10 +538,10 @@ impl App {
         if self.tabs.lingering(id) {
             return;
         }
-        let Some(update) = self.with_scrollback(id, |sb| sb.commit(commit)) else {
+        let Some(sb) = self.tabs.scrollback_mut(id) else {
             return;
         };
-        match update {
+        match sb.commit(commit) {
             Update::Quiet => return,
             Update::Rewound => {}
             Update::Epoch => self.tabs.retire_subtree(id),
@@ -619,17 +619,10 @@ impl App {
         self.push_chrome(id, Chrome::Framed(card));
     }
 
-    /// Hand the session's scrollback to `f`, if it has a tab.
-    fn with_scrollback<R>(
-        &mut self,
-        id: AgentId,
-        f: impl FnOnce(&mut Scrollback) -> R,
-    ) -> Option<R> {
-        self.tabs.scrollback_mut(id).map(f)
-    }
-
     pub(super) fn push_chrome(&mut self, id: AgentId, chrome: Chrome) {
-        self.with_scrollback(id, |sb| sb.push_chrome(chrome));
+        if let Some(sb) = self.tabs.scrollback_mut(id) {
+            sb.push_chrome(chrome);
+        }
     }
 
     /// A dim view-local note — a slash legend, a clipboard ack. Drawn, not

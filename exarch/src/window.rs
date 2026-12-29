@@ -253,11 +253,6 @@ impl Opening {
         })
     }
 
-    /// The place of its exarchate, if that is on another machine.
-    pub fn place(&self) -> Option<&str> {
-        self.redial.as_ref().map(|redial| redial.place.as_str())
-    }
-
     /// The window, or why there is none; this again while neither is known.
     ///
     /// # Errors
@@ -567,10 +562,10 @@ impl Window {
         }
     }
 
-    /// Of a window that hears no more, its own prompts for `agent` that may not be in the log for
-    /// good: those that it saw no line bear, and those that a line not certified bears or took back,
-    /// or that a Stop or recall without an answer may have. Third, what else it sent for `agent` and
-    /// saw no line bear.
+    /// Of a window that hears no more, its own prompts for `agent` that it saw no line bear; then
+    /// the prompts in doubt, its own that a line not certified bears, those that one took back, and
+    /// all that a Stop or recall without an answer may have taken; and what else it sent for `agent`
+    /// and saw no line bear.
     #[must_use]
     pub fn into_unlogged(mut self, agent: AgentId) -> (Vec<String>, Vec<String>, Vec<String>) {
         let (mut unborne, mut others, mut taking_back) = (Vec::new(), Vec::new(), false);
@@ -585,7 +580,7 @@ impl Window {
         taking_back &= !matches!(self.stream, Stream::Ended);
         let mut unsure = self.actions.uncertified();
         let in_doubt =
-            |post| self.actions.posted(agent, post) && (taking_back || !self.certified(post.get()));
+            |post| taking_back || self.actions.posted(agent, post) && !self.certified(post.get());
         unsure.extend(self.log.recallable_of(agent, in_doubt));
         (unborne, unsure, others)
     }

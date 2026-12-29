@@ -53,6 +53,16 @@ pub(crate) fn words_in(incoming: &Receiver<InboxMessage>) -> Vec<String> {
         .collect()
 }
 
+/// Where the exarchate lives.
+pub(crate) enum Location {
+    Here(RuntimeMode),
+    /// `run` is its name there.
+    Elsewhere {
+        place: String,
+        run: String,
+    },
+}
+
 /// How a conversation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End {
@@ -77,11 +87,11 @@ impl End {
 pub(crate) fn converse(
     begin: impl FnOnce() -> Result<Opening, String>,
     desktop: &'static DesktopApp,
-    mode: RuntimeMode,
+    location: Location,
     incoming: &Receiver<InboxMessage>,
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
-    let mut page = ConversationDriver::new(publish, desktop, mode);
+    let mut page = ConversationDriver::new(publish, desktop, location);
     // Asserted: after a panic the page only says so, quits the exarchate and gives words back.
     let run = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         page.begin(begin());

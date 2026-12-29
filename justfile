@@ -68,8 +68,8 @@ docs: site wiki
 # Type-check desktop's renderer against the TypeScript its Rust types export.
 [working-directory('desktop/ui')]
 ui: _bindings
-    deno check --unstable-sloppy-imports js/*.js
-    deno test --unstable-sloppy-imports tests/
+    deno check --unstable-sloppy-imports js/*.js tests/*.ts
+    deno test --no-check --unstable-sloppy-imports tests/
 
 # Test the editor grammars against their fixtures (needs tree-sitter and node).
 [unix]

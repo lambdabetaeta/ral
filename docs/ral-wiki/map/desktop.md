@@ -13,7 +13,7 @@ The layers depend downward only: page messages < assistant < page narration and 
 ## Desktop app
 
 - `lib.rs` exports `DesktopApp` and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
-- `desktop_app.rs`: `DesktopApp` holds a `Product` ([[map/exarch|exarch]]) and desktop settings: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`, `places`. It also defines `RuntimeMode` and `StartOptions`.
+- `desktop_app.rs`: `DesktopApp` holds a `Product` ([[map/exarch|exarch]]) and desktop settings: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`. It also defines `RuntimeMode` and `StartOptions`.
 - `bundle.just`: the build and bundle recipes of both apps, imported by each one's `mod.just`.
 
 ## Page messages
@@ -24,7 +24,7 @@ The layers depend downward only: page messages < assistant < page narration and 
 
 - `assistant/accounts.rs`: `list`; `menu.rs`: the page's model menu, of the cached listings or, by `menu_of`, of what an exarchate elsewhere answered.
 - `assistant/starting.rs`: `begin`, the dialog's choices as the flags of `exarch::window::begin`.
-- `assistant/attend.rs`: `Request`, `InboxMessage`, `End` and `converse`, one conversation to its end on a thread of its own. `attend/driver.rs`: `ConversationDriver` holds what is `Starting`, `Drawing` or `OpenWindow`, the picture, what waits, and the `Location`, here or a place; it never blocks on work.
+- `assistant/attend.rs`: `Request`, `InboxMessage`, `Location`, `End` and `converse`, one conversation to its end on a thread of its own. `attend/driver.rs`: `ConversationDriver` holds what is `Starting`, `Drawing` or `OpenWindow`, the picture, what waits, and the `Location`, here or a place; it never blocks on work.
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].
 
@@ -44,7 +44,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## UI
 
-- `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`).
+- `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`, where `page.ts` stands in for the page and the shell).
 - `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `conversations.js`, `projector.js`, `folders.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js`, `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
 - `conversations.js` draws the column beside every screen but the failed one: the app's conversations (open one, Close, Remove, "Keep open for"), read again on focus, once a minute and at any attempt's opening, job or end, only the latest answer drawn. Below it is a heading for each place, asked when it is opened (`askPlace`); `keyOf` names what lives there. `conversation.js` holds the one attempt in the window: a new draft or another row leaves the one before, which goes on by itself; only Close ends it.
 

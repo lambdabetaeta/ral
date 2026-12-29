@@ -49,6 +49,4 @@ pub struct DesktopApp {
     /// The profiles offered, the first by default; empty when the product sets its own grants.
     pub profiles: &'static [Profile],
     pub logins: &'static [Login],
-    /// Whether it opens exarchates of the places in `config.ral`.
-    pub places: bool,
 }

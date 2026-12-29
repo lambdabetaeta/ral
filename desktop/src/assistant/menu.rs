@@ -2,7 +2,6 @@ use crate::page::messages::{ModelChoice, ModelMenu, Models, ProviderChoice};
 use exarch::provider::{
     self,
     credential::CredentialStore,
-    identity::Account,
     listing::{ModelsState, fetch_lists},
     models::{ModelCatalog, ModelSource},
     pricing,
@@ -15,7 +14,7 @@ use std::sync::{Arc, Mutex};
 /// Uses listings already known; a miss stays Loading until refresh.
 pub(crate) fn menu(store: &Mutex<CredentialStore>) -> ModelMenu {
     let available = store.lock_ignore_poison().available();
-    menu_from(&available, &BTreeMap::new())
+    menu_of(AccountModels::known(&available))
 }
 
 /// Never hold the store lock during network waits.
@@ -27,16 +26,12 @@ where
     S: ModelSource + Send + Sync + 'static,
 {
     let asked = store.lock_ignore_poison().available();
-    let failed = fetch_lists(&asked, catalog)
+    let failed: BTreeMap<_, _> = fetch_lists(&asked, catalog)
         .filter_map(|(id, result)| Some((id.as_str().to_owned(), result.err()?)))
         .collect();
     // Read again: an account removed during the wait is not brought back.
     let available = store.lock_ignore_poison().available();
-    menu_from(&available, &failed)
-}
-
-fn menu_from(available: &[Account], failed: &BTreeMap<String, String>) -> ModelMenu {
-    let mut accounts = AccountModels::known(available);
+    let mut accounts = AccountModels::known(&available);
     for account in &mut accounts {
         if let (ModelsState::Loading, Some(why)) = (&account.models, failed.get(&account.id)) {
             account.models = ModelsState::Failed(why.clone());
@@ -82,7 +77,7 @@ mod tests {
     use super::*;
     use exarch::provider::Admission;
     use exarch::provider::credential::Credential;
-    use exarch::provider::identity;
+    use exarch::provider::identity::{self, Account};
     use exarch::provider::models::{ListedModel, ProviderEndpoint};
 
     /// Lists a model for `anthropic` alone.
@@ -173,7 +168,7 @@ mod tests {
     fn a_menu_loads_until_a_refresh_lists_or_says_why_not() {
         let store = holding();
         let accounts = store.lock_ignore_poison().available();
-        let menu = menu_from(&accounts, &BTreeMap::new());
+        let menu = menu(&store);
         let loading = |choice: &ProviderChoice| matches!(choice.models, Models::Loading);
         assert_eq!(menu.providers.len(), 2);
         assert!(menu.providers.iter().all(loading));

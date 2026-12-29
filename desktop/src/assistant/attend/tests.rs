@@ -20,7 +20,7 @@ use ral_core::test_helper::eventually;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -93,9 +93,15 @@ fn scenario(script: Script) -> Scenario {
 }
 
 impl Scenario {
-    /// The exarchate in `run`, over the folder at `dir`.
-    fn start(self, run: &OwnDir, dir: &Path) -> Result<(Host, OwnDir), String> {
+    /// The exarchate in `run`, over the folder at `dir`; `held` is told of its scratch.
+    fn start(
+        self,
+        run: &OwnDir,
+        dir: &Path,
+        held: &Sender<Weak<Scratch>>,
+    ) -> Result<(Host, OwnDir), String> {
         let scratch = Arc::new(Scratch::for_test(EXARCH, "attend").unwrap());
+        held.send(Arc::downgrade(&scratch)).unwrap();
         let workspace: Workspace = |_, folders, scratch| {
             for_workspace(Profile::Dangerous, folders, scratch).map_err(|e| e.plain())
         };
@@ -150,7 +156,13 @@ impl Scenario {
         let first = std::mem::take(&mut self.first);
         let far = self.far.take();
         let (dir, own) = (shop.path().to_path_buf(), run.clone());
-        hear(&run, first, far, move || self.start(&own, &dir), on)
+        let (to, held) = mpsc::channel();
+        let out = hear(&run, first, far, move || self.start(&own, &dir, &to), on);
+        // One that is left still writes in the folder, which goes now.
+        let scratch = held.recv().unwrap();
+        let over = || (scratch.strong_count() == 0).then_some(());
+        eventually(Duration::from_secs(10), over).expect("the exarchate ends");
+        out
     }
 }
 
@@ -169,13 +181,18 @@ fn hear(
     let mut updates = Vec::new();
     let news = page.clone();
     let notify = move || drop(news.send(InboxMessage::WindowEvent));
-    let opening = match far {
-        Some(far) => scripted_elsewhere(start, notify, far.last, far.said),
-        None => scripted(start, notify),
+    let (opening, location) = match far {
+        Some(far) => {
+            let run = ral_core::path::basename(run.path().to_str().unwrap()).to_owned();
+            let place = "box".into();
+            let opening = scripted_elsewhere(start, notify, far.last, far.said);
+            (opening, Location::Elsewhere { place, run })
+        }
+        None => (scripted(start, notify), Location::Here(RuntimeMode::Host)),
     };
     let opening = opening.map_err(|why| why.to_string());
     let begin = || opening;
-    let end = converse(begin, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
+    let end = converse(begin, &WORKSPACE, location, &heard, |update| {
         let update = serde_json::to_value(update).unwrap();
         on(&update, &page);
         updates.push(update);
@@ -905,9 +922,15 @@ fn a_panic_as_it_is_started_says_so_and_words_still_come_back() {
     ask(&page, send("a"));
     let mut said = String::new();
     let starting = || panic!("no thread");
-    let end = converse(starting, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
-        said += &serde_json::to_string(&update).unwrap();
-    });
+    let end = converse(
+        starting,
+        &WORKSPACE,
+        Location::Here(RuntimeMode::Host),
+        &heard,
+        |update| {
+            said += &serde_json::to_string(&update).unwrap();
+        },
+    );
     assert!(said.contains("driver stopped unexpectedly"), "{said}");
     assert_eq!((end, words_in(&heard)), (End::Failed, vec!["a".into()]));
 }
@@ -1058,14 +1081,15 @@ fn one_that_is_left_at_work_keeps_what_it_was_told_and_gives_back_what_it_was_no
     let mut left = false;
     let out = scenario(Script::new().then(first))
         .asking([send("first")])
-        .run("attend-left", |update, page| {
+        .run("attend-left", move |update, page| {
+            // Until the window has gone.
+            let _go = &go;
             if update["type"] == "job_began" && !std::mem::replace(&mut left, true) {
                 ask(page, send("second"));
                 ask(page, Request::Leave);
                 ask(page, send("third"));
             }
         });
-    drop(go);
     assert_eq!(out.end, End::Left);
     assert_eq!(out.backs(), [json!(["third"])]);
     assert_eq!(out.whys(), [""; 0]);
@@ -1141,7 +1165,7 @@ fn one_elsewhere_with_another_session_is_left_before_any_words_are_sent() {
     let (far, said) = Far::until(|_| false);
     scenario.far = Some(far);
     let out = scenario.run("attend-two", |_, _| {});
-    let typed = ["exarch attach 'ral-test-attend-two", " --at 'box'"];
+    let typed = ["exarch attach ral-test-attend-two", " --at 'box'"];
     let told = typed.iter().all(|words| out.says(words));
     assert!(told, "{:?}", out.updates);
     assert_eq!((out.end, out.backs()), (End::Failed, vec![json!(["x"])]));
@@ -1202,8 +1226,8 @@ fn words_that_wait_behind_a_certification_come_back_though_the_link_is_cut() {
     });
     scenario.far = Some(far);
     let (begun, beginning) = mpsc::channel();
-    let (_later, held) = mpsc::channel::<()>();
-    let (mut go, mut hold, mut left) = (Some(go), Some((begun, settling, held)), false);
+    let (later, held) = mpsc::channel::<()>();
+    let (mut go, mut hold, mut later) = (Some(go), Some((begun, settling, held)), Some(later));
     let out = scenario.run("attend-behind-cut", |update, page| {
         match update["type"].as_str().unwrap() {
             "job_began" => ask(page, send("x")),
@@ -1229,7 +1253,7 @@ fn words_that_wait_behind_a_certification_come_back_though_the_link_is_cut() {
                 beginning.recv().unwrap();
                 drop(go.take());
             }
-            "link" if !std::mem::replace(&mut left, true) => ask(page, Request::Leave),
+            "link" if later.take().is_some() => ask(page, Request::Leave),
             _ => {}
         }
     });

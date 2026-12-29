@@ -79,7 +79,9 @@ let left = null;
 /** Unsent text for each inactive conversation, by its key. The draft uses the empty one. */
 /** @type {Map<string, string>} */
 const boxes = new Map();
-/** Which conversation an attempt is on. @type {Map<string, string>} */
+/** Why words came back to a box whose conversation was not open, to be said once it is. @type {Map<string, string[]>} */
+const whys = new Map();
+/** The key of the conversation that an attempt is on, once it has one. @type {Map<string, string>} */
 const runs = new Map();
 /** Of the conversation in the window, if it is elsewhere: why there is no link, and what its own accounts offer.
  * @type {{ place: string, away: string | null, menu: import("./bindings/ModelMenu.ts").ModelMenu | null } | null} */
@@ -408,27 +410,31 @@ onConversationEvent(({ attempt, update }) => {
   if (update.type === "ended") setTimeout(refreshList, 500);
   // Words are the user's, whichever attempt gives them back.
   if (update.type === "back") {
-    const key = runs.get(attempt);
-    const before = key !== undefined && key !== inHand;
-    if (before && update.texts.length) {
-      boxes.set(key, joined(update.texts, boxes.get(key) ?? ""));
-      addNotice("A message is back in the box of its conversation.");
-    } else if (update.texts.length) restoreToComposer(update.texts);
-    if (update.why !== null) addSystemMessage((before ? "In the conversation before: " : "") + update.why);
+    const { texts, why } = update;
+    const key = keyOfAttempt(attempt);
+    if (texts.length) giveBack(key, texts);
+    if (why !== null) {
+      addSystemMessage((boxShows(key) ? "" : "In the conversation before: ") + why);
+      if (texts.length && !(boxShows(key) && assistant.phase === "ready")) whys.set(key, [...whys.get(key) ?? [], why]);
+    }
     return;
   }
   if (attempt === left) return heardLeft(update);
   if (!acceptsUpdate(assistant, attempt)) return;
   switch (update.type) {
-    case "opening":
+    case "opening": {
       if (!transition({ attempt, type: "opening" })) break;
-      // The path of one elsewhere says nothing here.
-      if (!elsewhere) runs.set(attempt, update.run);
-      hold(elsewhere ? inHand : update.run);
+      // A new one has no key until now.
+      const key = inHand ?? update.run;
+      runs.set(attempt, key);
+      hold(key);
       syncConfirmedChoice(update.opening);
       // A past transcript ends calm.
       if (!busy()) settleJob();
+      whys.get(key)?.forEach(addSystemMessage);
+      whys.delete(key);
       break;
+    }
     case "model_changed":
       syncConfirmedChoice(update.opening);
       break;
@@ -686,13 +692,13 @@ async function submit() {
   field.value = "";
   const attempt = picked ? await startDraft(picked) : assistant.attempt;
   if (attempt === null) {
-    restoreToComposer([text]);
+    giveBack("", [text]);
     return;
   }
   try {
     await sendMessage(attempt, text);
   } catch (err) {
-    restoreToComposer([text]);
+    giveBack(keyOfAttempt(attempt), [text]);
     if (assistant.attempt === attempt) addSystemMessage(String(err));
   }
 }
@@ -705,6 +711,19 @@ function restoreToComposer(prompts) {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   field.value = joined(prompts, field.value);
   field.focus();
+}
+
+/** Of one that never opened it is the draft's. @param {string} attempt */
+const keyOfAttempt = (attempt) => runs.get(attempt) ?? "";
+
+/** Whether the message box is the one of `key`. @param {string} key */
+const boxShows = (key) => key === (inHand ?? "");
+
+/** Puts words back in the box of `key`. @param {string} key @param {string[]} texts */
+function giveBack(key, texts) {
+  if (boxShows(key)) return restoreToComposer(texts);
+  boxes.set(key, joined(texts, boxes.get(key) ?? ""));
+  addNotice("A message is back in the box that it was written in.");
 }
 
 function stop() {

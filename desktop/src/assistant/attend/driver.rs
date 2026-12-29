@@ -1,9 +1,9 @@
 //! Owns the window on the exarchate, the picture and what waits. Hears the user's asks and the
 //! window's news; says `ConversationUpdate`s to the page.
 
-use super::{End, FINISHED, InboxMessage, Request};
+use super::{End, FINISHED, InboxMessage, Location, Request};
 use crate::assistant::menu;
-use crate::desktop_app::{DesktopApp, RuntimeMode};
+use crate::desktop_app::DesktopApp;
 use crate::page::messages::{
     ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, FolderRequestId, JobId,
     SharedFolderDto, shared_folders,
@@ -14,7 +14,6 @@ use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
 use exarch::window::{
     AccountAnswer, AccountQuestion, ContextRewrite, Opening, Window, WindowEvent,
 };
-use ral_core::path::basename;
 use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
@@ -39,20 +38,14 @@ const NOT_TOLD: &str = "This conversation was not told to end: there is no link.
                         one, open it again from the list and end it.";
 const UNREADY: &str = "The assistant is still starting up; try switching models once it is ready.";
 const UNREAD: &str = "The assistant ended before it had read this message.";
-const UNSURE: &str = "The conversation broke off, so whether the assistant has read this message \
-                      cannot be confirmed. Review what happened before you send it again.";
+pub(super) const UNSURE: &str = "The conversation broke off, so whether the assistant has read \
+                                 this message cannot be confirmed. Review what happened before \
+                                 you send it again.";
 
 const KILLED: &str = "The assistant was just ending, or was stopped while it started, perhaps for \
                       want of memory, or because this program was updated meanwhile. Open the \
                       conversation again; if that does not help, close other programs, or open \
                       this one anew. Then send your message again.";
-
-/// Where the exarchate lives.
-enum Location {
-    Here(RuntimeMode),
-    /// At this place.
-    Elsewhere(String),
-}
 
 /// Of an exarchate that is gone, or whose shells are; elsewhere also `why`.
 fn stopped(live: &OpenWindow, location: &Location, why: &str) -> String {
@@ -62,7 +55,7 @@ fn stopped(live: &OpenWindow, location: &Location, why: &str) -> String {
             "The assistant stopped, so this conversation cannot go on here. Open it again from \
              the list. (details in {run})"
         ),
-        Location::Elsewhere(place) => format!(
+        Location::Elsewhere { place, .. } => format!(
             "{why}\nIf {place} no longer lists the conversation, go on with it by typing there: \
              exarch --resume {}",
             quoted_any(run)
@@ -119,11 +112,11 @@ pub(super) struct ConversationDriver<P> {
 }
 
 impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
-    pub(super) fn new(publish: P, desktop: &'static DesktopApp, mode: RuntimeMode) -> Self {
+    pub(super) fn new(publish: P, desktop: &'static DesktopApp, location: Location) -> Self {
         Self {
             publish,
             desktop,
-            location: Location::Here(mode),
+            location,
             run: DriverPhase::Ended,
             ending: None,
             held: Vec::new(),
@@ -139,12 +132,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
 
     pub(super) fn begin(&mut self, begun: Result<Opening, String>) {
         match begun {
-            Ok(opening) => {
-                if let Some(place) = opening.place() {
-                    self.location = Location::Elsewhere(place.to_owned());
-                }
-                self.run = DriverPhase::Starting(Box::new(opening));
-            }
+            Ok(opening) => self.run = DriverPhase::Starting(Box::new(opening)),
             Err(why) => self.fail_to_start(why),
         }
     }
@@ -235,7 +223,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     }
 
     const fn elsewhere(&self) -> bool {
-        matches!(self.location, Location::Elsewhere(_))
+        matches!(self.location, Location::Elsewhere { .. })
     }
 
     fn unlinked(&mut self) -> bool {
@@ -464,10 +452,10 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
 
     /// The page shows the first agent alone, so one elsewhere that needs more is left.
     fn leave_to_a_terminal(&mut self) {
-        if let (Location::Elsewhere(place), DriverPhase::Live(live)) = (&self.location, &self.run)
+        if let (Location::Elsewhere { place, run }, DriverPhase::Live(live)) =
+            (&self.location, &self.run)
             && !live.window.log().only_root(ROOT)
         {
-            let run = quoted_any(basename(live.window.run()));
             self.fail(format!(
                 "This app shows the first session alone, and here that one is closed or has \
                  another beside it. In a terminal, type: exarch attach {run} --at {}",
@@ -524,7 +512,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             | WindowEvent::Answer(..)
             | WindowEvent::Resumed(..) => {}
             WindowEvent::Ended => {
-                if let Location::Elsewhere(_) = self.location {
+                if let Location::Elsewhere { .. } = self.location {
                     let why = stopped(live, &self.location, "This conversation was closed.");
                     self.fail(why);
                 }
@@ -539,7 +527,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             WindowEvent::Lost(why) => {
                 let why = stopped(live, &self.location, &why);
                 if self.ending == Some(End::ByUser)
-                    && let Location::Elsewhere(place) = &self.location
+                    && let Location::Elsewhere { place, .. } = &self.location
                 {
                     let why = format!(
                         "The link went before the conversation said that it had ended. Whether \

@@ -4,7 +4,7 @@ use ral_core::path::{shown, spelled, walk_dir};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::state::{Accounts, CurrentConversation, Handle};
-use crate::assistant::attend::{self, End, InboxMessage, Request};
+use crate::assistant::attend::{self, End, InboxMessage, Location, Request};
 use crate::assistant::starting;
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
@@ -12,6 +12,7 @@ use crate::page::messages::{
     FolderChange, FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap,
     ProductCapabilities, Profile, SignInServiceInfo,
 };
+use exarch::app::EXARCH;
 use exarch::product::Shells;
 use exarch::provider::{ProviderStores, Tuning, oauth};
 use exarch::runs;
@@ -139,9 +140,7 @@ pub(crate) fn bootstrap(desktop: State<'_, &'static DesktopApp>) -> ProductBoots
             runtime_choice: !matches!(product.shells, Shells::MachineOnly),
         },
         // A file that cannot be read has stopped the accounts, which say why.
-        places: (desktop.places.then(window::places))
-            .and_then(Result::ok)
-            .unwrap_or_default(),
+        places: (with_places(&desktop).and_then(|()| window::places())).unwrap_or_default(),
     }
 }
 
@@ -182,14 +181,15 @@ pub(crate) fn start_conversation(
     options: StartOptions,
     attempt: String,
 ) -> Result<(), String> {
-    converse(app, options.runtime, attempt, move |stores, notify| {
+    let location = Location::Here(options.runtime);
+    converse(app, location, attempt, move |stores, notify| {
         starting::begin(options, &folders, stores, choice, notify)
     })
 }
 
-/// A page is not to make a product without places dial one.
+/// The places are exarch's own, so another app's page is not to have one dialled.
 fn with_places(desktop: &DesktopApp) -> Result<(), String> {
-    (desktop.places.then_some(()))
+    ((desktop.product.app == EXARCH).then_some(()))
         .ok_or_else(|| format!("{} opens no conversation elsewhere.", desktop.product.name))
 }
 
@@ -215,25 +215,27 @@ pub(crate) fn open_conversation(
     options: StartOptions,
     attempt: String,
 ) -> Result<(), String> {
-    if place.is_some() {
-        with_places(&desktop)?;
-    }
-    let machine = options.runtime == RuntimeMode::Vm;
-    converse(
-        app,
-        options.runtime,
-        attempt,
-        move |stores, notify| match place {
-            Some(place) => window::reach(&place, &run, notify),
-            None => window::reopen(&run, machine, &stores.store, notify),
-        },
-    )
+    let Some(place) = place else {
+        let machine = options.runtime == RuntimeMode::Vm;
+        let location = Location::Here(options.runtime);
+        return converse(app, location, attempt, move |stores, notify| {
+            window::reopen(&run, machine, &stores.store, notify)
+        });
+    };
+    with_places(&desktop)?;
+    let location = Location::Elsewhere {
+        place: place.clone(),
+        run: run.clone(),
+    };
+    converse(app, location, attempt, move |_, notify| {
+        window::reach(&place, &run, notify)
+    })
 }
 
 /// Give the slot to a conversation with what `begin` opens, on a thread of its own.
 fn converse(
     app: AppHandle,
-    runtime: RuntimeMode,
+    location: Location,
     attempt: String,
     begin: impl FnOnce(&ProviderStores, Box<dyn Fn() + Send + Sync>) -> Result<Opening, String>
     + Send
@@ -262,7 +264,7 @@ fn converse(
         let notify = move || drop(page.send(InboxMessage::WindowEvent));
         let publish = |update| emitter.emit(update);
         let begin = || begin(&stores, Box::new(notify));
-        let end = attend::converse(begin, desktop, runtime, &incoming, publish);
+        let end = attend::converse(begin, desktop, location, &incoming, publish);
         emitter.ended(end, &incoming);
     });
     Ok(())
