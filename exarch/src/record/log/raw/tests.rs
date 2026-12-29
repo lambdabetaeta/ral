@@ -908,6 +908,10 @@ fn a_refused_line_names_the_path_and_the_rule() {
             r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "server", "command""#,
         ),
         (
+            control(r#"{"posted":{"sender":{"command":{"other":{"rewind":"3"}}},"text":""}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": tag "command": tag "other": tag "rewind": expected JSON number, got string"#,
+        ),
+        (
             control(r#"{"taken":{"posts":[]}}"#),
             r#"field "line": tag "local": field "rows": element 0: tag "control": tag "taken": field "posts": expected at least one element, got none"#,
         ),

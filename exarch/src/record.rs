@@ -429,7 +429,6 @@ impl fmt::Display for AgentCommand {
 pub enum Verb {
     /// Its choice is not logged here.
     Model,
-    #[serde(untagged)]
     Other(AgentCommand),
 }
 

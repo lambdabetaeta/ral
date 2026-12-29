@@ -94,9 +94,8 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
         && shape != SHAPE
     {
         return Err(broken(format!(
-            "it was begun by another version of this program, which alone can open or end it. Once \
-             it has ended, by itself or by that version, this one can open it again (shape {shape}, \
-             here {SHAPE})"
+            "it was begun by another version of this program, which alone can open or end it (shape \
+             {shape}, here {SHAPE})"
         )));
     }
     match parse_incoming(line)? {
