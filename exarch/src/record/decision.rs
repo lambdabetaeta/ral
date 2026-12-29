@@ -8,9 +8,9 @@ pub(super) mod build;
 
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow, Mail, Memory,
-    NonEmpty, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow,
-    Started, Status, Transcript, Verb,
+    AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow,
+    Mail, Memory, NonEmpty, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
+    SideRow, Started, Status, Transcript, Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -834,9 +834,14 @@ impl LineEffect {
                     .mail()
                     .post(*command)
                     .map(|post| &post.sender);
-                let ((BirthKind::Branch { .. }, Some(Sender::Command(Verb::Branch { name })))
-                | (BirthKind::New { .. }, Some(Sender::Command(Verb::New { name })))) =
-                    (kind, pending)
+                let ((
+                    BirthKind::Branch { .. },
+                    Some(Sender::Command(Verb::Other(AgentCommand::Branch { name }))),
+                )
+                | (
+                    BirthKind::New { .. },
+                    Some(Sender::Command(Verb::Other(AgentCommand::New { name }))),
+                )) = (kind, pending)
                 else {
                     return Err(pre.refuse(format!(
                         "birth: field `command` is {}, which is not the pending command that births this agent",
@@ -940,7 +945,7 @@ impl LineEffect {
                     !matches!(
                         mail.post(id),
                         Some(Post {
-                            sender: Sender::Command(Verb::Close),
+                            sender: Sender::Command(Verb::Other(AgentCommand::Close)),
                             ..
                         })
                     )
@@ -990,7 +995,7 @@ impl LineEffect {
                 if !matches!(
                     mail.post(*command),
                     Some(Post {
-                        sender: Sender::Command(Verb::Clear),
+                        sender: Sender::Command(Verb::Other(AgentCommand::Clear)),
                         ..
                     })
                 ) {

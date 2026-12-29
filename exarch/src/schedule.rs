@@ -687,13 +687,11 @@ mod tests {
         drain_one, here, host, ral_call, rows, scripted, set_provider, take_job, take_task, trunk,
         until_lines,
     };
-    use crate::bus::{
-        AgentIdentity, AgentLog, AgentMailbox, Command, ContextRewrite, Next, PostDetail, ReportsTo,
-    };
+    use crate::bus::{AgentIdentity, AgentLog, AgentMailbox, Next, PostDetail, ReportsTo};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
-        AgentId, AgentState, Cause, Commit, Control, Cursor, Forensic, JobId, Post, Record,
-        SeedKind, Sender, Status, Transcript, Voice,
+        AgentCommand, AgentId, AgentState, Cause, Commit, Control, Cursor, Forensic, JobId, Post,
+        Record, SeedKind, Sender, Status, Transcript, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;
@@ -998,9 +996,7 @@ mod tests {
             let address = mailbox.address().clone();
             if clear {
                 let post = address
-                    .act(UserAction::Command(Command::ContextRewrite(
-                        ContextRewrite::Clear,
-                    )))
+                    .act(UserAction::Command(AgentCommand::Clear))
                     .unwrap();
                 let Next::Command { mut offered, .. } = mailbox.next() else {
                     panic!("expected the clear command")

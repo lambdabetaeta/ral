@@ -6,8 +6,8 @@ use crate::provider::scripted::Script;
 use crate::provider::{Provider, Tuning};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
-    Birth, BirthKind, BlockId, Cause, Control, Decision, Forensic, Hit, Life, Lineage,
-    LocalControl, LocalPost, LocalSender, Memory, ModelSelection, NodeKind, Post, PostId,
+    AgentCommand, Birth, BirthKind, BlockId, Cause, Control, Decision, Forensic, Hit, Life,
+    Lineage, LocalControl, LocalPost, LocalSender, Memory, ModelSelection, NodeKind, Post, PostId,
     QuiesceReason, Record, Recorded, RepairBudget, ScheduleOrigin, SeedKind, Sender, Span, Speaker,
     Status, ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, ViewEvent,
     Voice, commit_line,
@@ -150,7 +150,7 @@ fn clear_root(log: &mut AgentLog) {
             id,
             rows_of(
                 NonEmpty::one(LocalControl::Posted(LocalPost {
-                    sender: LocalSender::Command(Verb::Clear),
+                    sender: LocalSender::Command(Verb::Other(AgentCommand::Clear)),
                     text: "/clear".into(),
                 })),
                 [],

@@ -4,8 +4,7 @@ use super::*;
 use crate::agent::testkit::{here, human_child, marshalled_child};
 use crate::bus::UserAction;
 use crate::bus::run_commits;
-use crate::bus::{Command, ContextRewrite};
-use crate::record::{FolderChange, Memory, RecordedFolder};
+use crate::record::{AgentCommand, FolderChange, Memory, RecordedFolder};
 
 fn told(session: &Agent) -> Vec<String> {
     let texts = records(session)
@@ -35,7 +34,7 @@ fn listing(session: &Agent, text: &str, folders: Vec<RecordedFolder>) {
     };
     let post = session
         .address()
-        .act(UserAction::Command(Command::Folder(change)));
+        .act(UserAction::Command(AgentCommand::Folder(change)));
     let brief = crate::record::Brief {
         brief: text.into(),
         folders,
@@ -130,15 +129,11 @@ fn it_is_said_again_after_a_clear() {
     run_script(&mut session, Script::new().then(Reply::text("ok")));
     let address = session.address().clone();
     address
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Clear,
-        )))
+        .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
     address.say("two").unwrap();
     address
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Close,
-        )))
+        .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     // The agent's end must not take the log with it.
     let fleet = session.fleet.clone();

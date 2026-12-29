@@ -2,6 +2,7 @@ use super::wakeups::park;
 use super::*;
 use crate::bus::Declined;
 use crate::bus::UserAction;
+use crate::record::AgentCommand;
 
 fn last(journal: &Recorder) -> u64 {
     journal.run().written().unwrap().commit
@@ -23,9 +24,7 @@ fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
     journal.assert_synced_through(last(&journal));
     witness();
     address
-        .act(UserAction::Command(Command::ContextRead(
-            ContextRead::Resources,
-        )))
+        .act(UserAction::Command(AgentCommand::Resources))
         .unwrap();
     journal.assert_synced_through(last(&journal));
     witness();
@@ -33,7 +32,7 @@ fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
     journal.assert_synced_through(last(&journal));
     assert!(matches!(
         next_command(&mut mailbox),
-        Command::ContextRead(ContextRead::Resources)
+        AgentCommand::Resources
     ));
     let exchange = start(&mut mailbox);
     address.say("withdraw").unwrap();

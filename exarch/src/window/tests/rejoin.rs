@@ -1,7 +1,7 @@
 //! A window whose link is cut, and which dials again.
 
 use super::*;
-use crate::record::{JobId, Recorded, Token};
+use crate::record::{AgentCommand, JobId, Recorded, Token};
 use crate::window::away::Redial;
 use crate::window::messages::{NumberedAction, SentAction, ToRun};
 use crate::window::socket::{Reading, SocketStream, UnixStream};
@@ -166,7 +166,7 @@ fn what_was_lost_together_comes_back_in_its_order_and_a_command_is_named() {
     let (mut window, _late) = cut_once(&hub(&host), [hello(), usize::MAX]);
     let main = born(&mut window);
     window.post(main, "one".into());
-    window.read(main, ContextRead::Context);
+    window.command(main, AgentCommand::Context);
     window.post(main, "two".into());
     // By now nothing can be written, which the window has not heard yet.
     thread::sleep(Duration::from_millis(50));
@@ -260,8 +260,8 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
         match dice.below(12) {
             0 => window.recall(main),
             1 => window.stop(main),
-            2 => window.read(main, ContextRead::Context),
-            3 if act > ACTS / 2 => window.rewrite(side, ContextRewrite::Close),
+            2 => window.command(main, AgentCommand::Context),
+            3 if act > ACTS / 2 => window.command(side, AgentCommand::Close),
             to => {
                 words.push(format!("<{act}>"));
                 let agent = if to == 4 { side } else { main };
@@ -428,7 +428,7 @@ fn without_a_link_nothing_is_sent_and_each_act_is_told_so() {
         SentAction::Post("words".into()),
         SentAction::Stop(Some(JobId::from(1))),
         SentAction::Recall,
-        SentAction::ContextRewrite(ContextRewrite::Clear),
+        SentAction::Command(AgentCommand::Clear),
     ] {
         let words = matches!(action, SentAction::Post(_));
         window.send(main, action);
@@ -519,7 +519,7 @@ fn who_ends_while_the_link_is_lost_is_heard_to_the_last_line() {
     let side = open_session(&mut other, main, "side");
     assert_eq!(born(&mut window), side);
     window.lose(&io::Error::other("cut by hand"));
-    other.rewrite(side, ContextRewrite::Close);
+    other.command(side, AgentCommand::Close);
     let gone = |_: &Window, event: &WindowEvent| matches!(event, WindowEvent::Gone(who, _) if *who == side);
     let _ = until(&mut other, gone);
     let heard = until(&mut window, gone);

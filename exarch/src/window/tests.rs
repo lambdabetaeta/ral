@@ -17,10 +17,9 @@ use crate::provider::{
 };
 use crate::record::recover::{self, OldShellStatus};
 use crate::record::{
-    AgentId, AgentState, Cause, Commit, Control, Cursor, FolderChange, Forensic, Memory, RECORD,
-    Record, SeedKind, Survivors, Transcript, Transient, ViewEvent, Voice,
+    AgentCommand, AgentId, AgentState, Cause, Commit, Control, Cursor, FolderChange, Forensic,
+    RECORD, Record, SeedKind, Survivors, Transcript, Transient, ViewEvent, Voice,
 };
-use crate::window::{ContextRead, ContextRewrite};
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
@@ -91,8 +90,7 @@ fn backs(events: &[WindowEvent]) -> Vec<(AgentId, Vec<String>, bool)> {
 
 fn open_session(window: &mut Window, from: AgentId, name: &str) -> AgentId {
     let name = Some(name.into());
-    let memory = Memory::Amnemon;
-    window.read(from, ContextRead::Open { memory, name });
+    window.command(from, AgentCommand::New { name });
     born(window)
 }
 
@@ -281,7 +279,7 @@ fn a_window_types_stops_recalls_and_quits() {
         window.post(side, "busy".into());
         close_asked.recv_timeout(WAIT).unwrap();
         let _ = born(&mut other);
-        other.rewrite(side, ContextRewrite::Close);
+        other.command(side, AgentCommand::Close);
         let _ = until(&mut other, |other, _| {
             other.log().queued(side) == ["/close"]
         });
@@ -289,8 +287,7 @@ fn a_window_types_stops_recalls_and_quits() {
         let _ = until(&mut window, |window, _| {
             window.log().queued(side) == ["/close", "too late"]
         });
-        let memory = Memory::Amnemon;
-        window.read(side, ContextRead::Open { memory, name: None });
+        window.command(side, AgentCommand::New { name: None });
         let _ = until(&mut window, |window, _| {
             window.log().queued(side).len() == 3
         });
@@ -374,7 +371,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resume
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
         let kept = open_session(&mut window, main, "kept");
-        window.rewrite(shut, ContextRewrite::Close);
+        window.command(shut, AgentCommand::Close);
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
@@ -428,7 +425,7 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
         let kept = open_session(&mut window, main, "kept");
-        window.rewrite(shut, ContextRewrite::Close);
+        window.command(shut, AgentCommand::Close);
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
@@ -611,7 +608,7 @@ fn a_switch_is_not_saved_over_a_later_lines() {
         let main = born(&mut window);
         window.model(main, named(&account, "other-model", None));
         // Taken after the switch is done with.
-        window.read(main, ContextRead::Context);
+        window.command(main, AgentCommand::Context);
         let _ = until(&mut window, |_, event| {
             matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
                 matches!(row.value(), Record::Display(ViewEvent::Context { .. }))
@@ -996,7 +993,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
         assert!(window.moving(id) && !window.rewinding(id));
         let _ = until(&mut window, |window, _| !window.moving(id));
         assert_eq!(window.waiting(id), ["go"]);
-        window.rewrite(id, ContextRewrite::Rewind(1));
+        window.command(id, AgentCommand::Rewind(1));
         assert!(window.moving(id) && window.rewinding(id));
         let _ = until(&mut window, |window, _| !window.moving(id));
         assert!(window.rewinding(id));
@@ -1054,15 +1051,15 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         let changed = |row: &Record| {
             matches!(row, Record::Control(Control::Briefed(brief)) if brief.outcome.is_some())
         };
-        windows[0].rewrite(main, ContextRewrite::Rewind(2));
+        windows[0].command(main, AgentCommand::Rewind(2));
         let withdraw = FolderChange::Withdraw {
             folder: 0,
             survivors: Survivors::Stop,
         };
-        windows[1].folder(main, withdraw);
+        windows[1].command(main, AgentCommand::Folder(withdraw));
         let both = asked(&mut windows, &[rewound, changed]);
         assert_eq!(both, [[true, false], [false, true]]);
-        windows[1].rewrite(main, ContextRewrite::Rewind(1));
+        windows[1].command(main, AgentCommand::Rewind(1));
         assert_eq!(asked(&mut windows, &[rewound]), [[false], [true]]);
         windows[0].quit();
     });

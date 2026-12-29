@@ -117,17 +117,13 @@ impl Host {
     /// The first one takes no action.
     #[cfg(any(test, feature = "test-util"))]
     pub fn open_another(&self) {
-        use crate::agent_directory::{ActionId, Command, ContextRead, UserAction};
-        use crate::record::{AgentId, Memory, Token};
-        let open = ContextRead::Open {
-            memory: Memory::Amnemon,
-            name: None,
-        };
+        use crate::agent_directory::{ActionId, UserAction};
+        use crate::record::{AgentCommand, AgentId, Token};
         let id = ActionId {
             window: Token::mint().unwrap(),
             action: 1,
         };
-        let open = UserAction::Command(Command::ContextRead(open));
+        let open = UserAction::Command(AgentCommand::New { name: None });
         let line = self.directory().act(id, AgentId::new(0), open);
         assert!(line.is_ok_and(|line| line.is_some()));
     }

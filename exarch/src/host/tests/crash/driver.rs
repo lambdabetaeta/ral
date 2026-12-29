@@ -8,8 +8,8 @@ use crate::host::{Host, Launch, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ProviderSource, Toolset};
 use crate::record::{
-    Cause, Control, FolderOutcome, Forensic, Post, RECORD, Record, ScheduleOrigin, Sender, SideRow,
-    Status, Survivors, recover,
+    AgentCommand, Cause, Control, FolderOutcome, Forensic, Post, RECORD, Record, ScheduleOrigin,
+    Sender, SideRow, Status, Survivors, recover,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
@@ -290,11 +290,7 @@ pub(super) fn scripted_child() {
                 .log
                 .address(ROOT)
                 .unwrap()
-                .act(UserAction::Command(
-                    crate::agent_directory::Command::ContextRewrite(
-                        crate::agent_directory::ContextRewrite::Clear,
-                    ),
-                ))
+                .act(UserAction::Command(AgentCommand::Clear))
                 .unwrap();
             drop(bar);
             await_control(&host, |control| matches!(control, Control::Cleared));

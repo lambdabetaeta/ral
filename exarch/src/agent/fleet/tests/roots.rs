@@ -2,8 +2,8 @@ use super::*;
 use crate::agent::nursery::ChildThread;
 use crate::agent::testkit::{here, only_commit, seen, torn_down, until_died};
 use crate::bus::UserAction;
-use crate::bus::{Command, ContextRewrite, WORKER_PANIC_PREFIX};
-use crate::record::{AgentId, Control, PostId, Record, Unavailable};
+use crate::bus::WORKER_PANIC_PREFIX;
+use crate::record::{AgentCommand, AgentId, Control, PostId, Record, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
 use ral_core::sync::LockExt;
 use ral_core::test_helper::eventually;
@@ -127,9 +127,7 @@ fn a_launched_root_announces_birth_input_and_death() {
     recorder.assert_synced_through(posted.number());
     crate::agent::spawn::launch_test(root).unwrap();
     handle
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Close,
-        )))
+        .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     let (_, failures) = until_died(&fleet.log, id);
     let told = || {

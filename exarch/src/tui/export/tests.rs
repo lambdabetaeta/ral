@@ -1,8 +1,9 @@
 use super::*;
 use crate::app::RunLock;
 use crate::record::{
-    Authored, Decision, Line, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript,
-    ModelSelection, NonEmpty, PostId, Started, Verb, ViewEvent, Voice, commit_line,
+    AgentCommand, Authored, Decision, Line, LocalControl, LocalPost, LocalRow, LocalSender,
+    LocalTranscript, ModelSelection, NonEmpty, PostId, Started, Verb, ViewEvent, Voice,
+    commit_line,
 };
 use crate::tui::app::tests::app_of;
 use ral_core::own::{OwnDir, TestDir};
@@ -80,7 +81,7 @@ fn conversation(run: &OwnDir) {
         &mut file,
         &local(
             LocalControl::Posted(LocalPost {
-                sender: LocalSender::Command(Verb::Clear),
+                sender: LocalSender::Command(Verb::Other(AgentCommand::Clear)),
                 text: "/clear".into(),
             })
             .into(),

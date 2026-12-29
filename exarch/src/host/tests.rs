@@ -7,13 +7,13 @@ use super::*;
 use crate::agent::nursery::ChildThread;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{Command, ContextRead, ContextRewrite, SentStates};
+use crate::bus::SentStates;
 use crate::bus::{Declined, UserAction};
 use crate::provider::Usage;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
-    AgentId, Commit, Control, Cursor, Forensic, Memory, Record, Sender, Survivors, Transcript,
-    Voice,
+    AgentCommand, AgentId, Commit, Control, Cursor, Forensic, Record, Sender, Survivors,
+    Transcript, Voice,
 };
 use ral_core::process::SessionScope;
 use std::sync::mpsc;
@@ -88,12 +88,7 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
         .log
         .address(main)
         .unwrap()
-        .act(UserAction::Command(Command::ContextRead(
-            ContextRead::Open {
-                memory: Memory::Amnemon,
-                name: None,
-            },
-        )))
+        .act(UserAction::Command(AgentCommand::New { name: None }))
         .unwrap();
     let child = await_born(host, &known);
     let child = host.fleet().log.address(child).unwrap();
@@ -117,9 +112,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
         .log
         .address(first.id())
         .unwrap()
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Close,
-        )))
+        .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     let _ = testkit::until_died(&fleet.log, first.id());
     assert!(!first.is_live());
@@ -328,9 +321,7 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         ),
     );
     root.address()
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Clear,
-        )))
+        .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
     root.address().say("human text").unwrap();
     let helper = testkit::launch_child(&mut root, child, None);
@@ -617,9 +608,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
         .log
         .address(helper.id())
         .unwrap()
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Close,
-        )))
+        .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
@@ -639,10 +628,7 @@ fn rebind_engine_on_ended_root_returns_ended() {
     let (root, told) = with_folder_host(TestLaunch::new("system"));
     let host = testkit::host(root);
     let root = root_of(&host);
-    root.act(UserAction::Command(Command::ContextRewrite(
-        ContextRewrite::Close,
-    )))
-    .unwrap();
+    root.act(UserAction::Command(AgentCommand::Close)).unwrap();
     let deadline = Instant::now() + WAIT;
     while root.is_live() {
         assert!(Instant::now() < deadline, "root did not finish closing");

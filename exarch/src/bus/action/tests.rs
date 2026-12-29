@@ -49,7 +49,7 @@ fn what_a_window_sent_before_it_came_back_is_void() {
             Record::Control(Control::Posted(_))
         ]
     ));
-    let context = || UserAction::Command(Command::ContextRead(crate::bus::ContextRead::Context));
+    let context = || UserAction::Command(AgentCommand::Context);
     taken(&agent, &agents, 3, context());
     // The second is of a stream that was given up, and is heard last.
     for sent in [5, 4] {
@@ -119,7 +119,7 @@ fn a_refused_action_writes_nothing() {
     ));
     assert!(matches!(refused(UserAction::Recall), Declined::Nothing));
     agent.fleet.log.exit_root(id, Cause::Cancelled);
-    let command = UserAction::Command(Command::ContextRead(crate::bus::ContextRead::Context));
+    let command = UserAction::Command(AgentCommand::Context);
     for action in [
         post(),
         command,
@@ -137,7 +137,7 @@ fn a_failed_run_answers_as_failed_after_its_owners_are_gone() {
     drop(agent);
     assert!(matches!(address.say("late"), Err(Declined::Ended(_))));
     drop(emitter.fail(std::io::Error::other("injected")));
-    let command = UserAction::Command(Command::ContextRewrite(crate::bus::ContextRewrite::Clear));
+    let command = UserAction::Command(AgentCommand::Clear);
     for action in [
         post(),
         command,

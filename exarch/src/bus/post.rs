@@ -1,10 +1,9 @@
 //! Commands, outcomes and model notices.
 
 use crate::mcp::Polled;
-use crate::record::{Cause, Memory, Sender, Verb};
+use crate::record::{AgentCommand, Cause, Sender, Verb};
 use genai::chat::StopReason;
 use ral_core::shell::runtime::DoneEvent;
-use serde::{Deserialize, Serialize};
 use std::{fmt, time::Duration};
 
 /// What a look for a booking brought: events, or why there is none again.
@@ -43,47 +42,6 @@ impl ScheduleId {
 impl fmt::Display for ScheduleId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextRead {
-    Open {
-        memory: Memory,
-        name: Option<String>,
-    },
-    Context,
-    Resources,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextRewrite {
-    Clear,
-    Rewind(u64),
-    Close,
-}
-impl fmt::Display for ContextRead {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Open { memory, name } => {
-                f.write_str(match memory {
-                    Memory::Amnemon => "/new",
-                    Memory::Mnemon => "/branch",
-                })?;
-                name.iter().try_for_each(|name| write!(f, " {name}"))
-            }
-            Self::Context => f.write_str("/context"),
-            Self::Resources => f.write_str("/resources"),
-        }
-    }
-}
-impl fmt::Display for ContextRewrite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Clear => f.write_str("/clear"),
-            Self::Rewind(turn) => write!(f, "/rewind {turn}"),
-            Self::Close => f.write_str("/close"),
-        }
     }
 }
 #[derive(Clone, Debug)]
@@ -135,12 +93,16 @@ impl Source {
             Sender::Wakeup { .. } => Self::Schedule,
             Sender::Surface => Self::Surface,
             Sender::Command(Verb::Model) => Self::Model,
-            Sender::Command(
-                Verb::New { .. } | Verb::Branch { .. } | Verb::Context | Verb::Resources,
-            ) => Self::ContextRead,
-            Sender::Command(Verb::Clear | Verb::Rewind(_) | Verb::Close | Verb::Folder(_)) => {
-                Self::ContextRewrite
-            }
+            Sender::Command(Verb::Other(command)) => match command {
+                AgentCommand::New { .. }
+                | AgentCommand::Branch { .. }
+                | AgentCommand::Context
+                | AgentCommand::Resources => Self::ContextRead,
+                AgentCommand::Clear
+                | AgentCommand::Rewind(_)
+                | AgentCommand::Close
+                | AgentCommand::Folder(_) => Self::ContextRewrite,
+            },
         }
     }
     pub(crate) fn coalesces(self) -> bool {

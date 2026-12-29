@@ -243,24 +243,24 @@ fn local_rows() -> Vec<LocalRow> {
     );
 
     let verbs = [
-        Verb::New { name: None },
-        Verb::Branch {
+        Verb::Other(AgentCommand::New { name: None }),
+        Verb::Other(AgentCommand::Branch {
             name: Some("other".into()),
-        },
-        Verb::Context,
-        Verb::Resources,
-        Verb::Clear,
-        Verb::Rewind(3),
-        Verb::Close,
+        }),
+        Verb::Other(AgentCommand::Context),
+        Verb::Other(AgentCommand::Resources),
+        Verb::Other(AgentCommand::Clear),
+        Verb::Other(AgentCommand::Rewind(3)),
+        Verb::Other(AgentCommand::Close),
         Verb::Model,
-        Verb::Folder(FolderChange::Share {
+        Verb::Other(AgentCommand::Folder(FolderChange::Share {
             folder: "/f".into(),
             read_only: true,
-        }),
-        Verb::Folder(FolderChange::Withdraw {
+        })),
+        Verb::Other(AgentCommand::Folder(FolderChange::Withdraw {
             folder: 0,
             survivors: Survivors::Spare,
-        }),
+        })),
     ];
     let senders = [LocalSender::Human, LocalSender::Surface]
         .into_iter()

@@ -2,8 +2,8 @@
 
 use crate::provider::Usage;
 use crate::record::{
-    AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId, Proposal,
-    Record, Sender, Transcript, Verb, listed,
+    AgentCommand, AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId,
+    Proposal, Record, Sender, Transcript, Verb, listed,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -168,8 +168,12 @@ impl WindowLog {
         self.ledger.control(agent).is_some_and(|control| {
             let mail = control.mail();
             mail.job().is_none()
-                && (mail.pending())
-                    .all(|(_, post)| matches!(post.sender, Sender::Command(Verb::Folder(_))))
+                && (mail.pending()).all(|(_, post)| {
+                    matches!(
+                        post.sender,
+                        Sender::Command(Verb::Other(AgentCommand::Folder(_)))
+                    )
+                })
                 && !self.ledger.waits(agent)
                 && (self.parent(agent).is_none() || control.schedules().is_empty())
         })

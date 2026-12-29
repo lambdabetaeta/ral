@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Sender` has the arms `Human`, `Agent`, `Report`, `Surface`, `Wakeup`, `Command` and `Seed` (`exarch/src/record.rs`); `Command` has `ContextRead`, `ContextRewrite` and `Model` (`exarch/src/bus/mailbox.rs`).
+- `Sender` has the arms `Human`, `Agent`, `Report`, `Surface`, `Wakeup`, `Command` and `Seed` (`exarch/src/record.rs`); `Command` holds a `Verb`: `Model` or an `AgentCommand` (`exarch/src/record.rs`).
 - `LiveAgent::interrupt` cancels the open exchange with `Interrupted` (`exarch/src/bus/live_agent.rs`). A close, dismiss, clear or rebind certifies its line, cancels the closed agents' home scopes and wakes their owners (`exarch/src/bus/mailbox/decision.rs`); `Run::{exit_root, exit_run}` cancel a root or the run (`exarch/src/bus/run.rs`).
 - Not mechanically enforced beyond the shape of `Sender`: a review rule for any new arm.
 

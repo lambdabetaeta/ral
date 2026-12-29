@@ -1,6 +1,7 @@
 use super::*;
 use crate::bus::AgentLog;
 use crate::bus::UserAction;
+use crate::record::AgentCommand;
 use crate::record::SeedKind;
 
 #[test]
@@ -12,19 +13,14 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     let _peer = peer_message(&root, "peer");
     address.say("three").unwrap();
     address
-        .act(UserAction::Command(Command::ContextRead(
-            ContextRead::Resources,
-        )))
+        .act(UserAction::Command(AgentCommand::Resources))
         .unwrap();
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
     assert_eq!(address.recall().unwrap(), ["one\ntwo", "three"]);
     assert!(
         matches!(take(&mut root).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
     );
-    assert!(matches!(
-        next_command(&mut root),
-        Command::ContextRead(ContextRead::Resources)
-    ));
+    assert!(matches!(next_command(&mut root), AgentCommand::Resources));
 }
 
 #[test]
@@ -100,22 +96,18 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     let child = helper_of(&root, "never taken", WAIT);
     let child_address = child.address().clone();
     let clear = address
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Clear,
-        )))
+        .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
     address.post_surface(0, None, Vec::new());
     address.say("human").unwrap();
     address
-        .act(UserAction::Command(Command::ContextRead(
-            ContextRead::Resources,
-        )))
+        .act(UserAction::Command(AgentCommand::Resources))
         .unwrap();
     let Next::Command { mut offered, .. } = root.next() else {
         panic!("expected clear")
     };
     assert!(
-        matches!(offered.front(), Some(OfferedItem::Command(id, Command::ContextRewrite(ContextRewrite::Clear))) if *id == clear)
+        matches!(offered.front(), Some(OfferedItem::Command(id, AgentCommand::Clear)) if *id == clear)
     );
     let generation = offered
         .take_by(|owner, post| owner.clear(post, &mut log, &SessionScope::default()))

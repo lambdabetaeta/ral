@@ -19,14 +19,13 @@ pub(crate) mod serve;
 pub(crate) mod socket;
 mod window_log;
 
-pub use crate::agent_directory::{ContextRead, ContextRewrite, Vitals};
+pub use crate::agent_directory::Vitals;
 use crate::agent_directory::{LiveUpdate, TextUpdate};
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
-use crate::record::{
-    AgentId, Commit, Cursor, FolderChange, Ledger, Proposal, Resumed, Token, Verb,
-};
+pub use crate::record::AgentCommand;
+use crate::record::{AgentId, Commit, Cursor, Ledger, Proposal, Resumed, Token, Verb};
 use messages::{
     Greeting, LOG_LINE, Past, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
 };
@@ -478,21 +477,12 @@ impl Window {
         self.send(agent, SentAction::Post(text));
     }
 
-    pub(crate) fn read(&mut self, agent: AgentId, read: ContextRead) {
-        self.send(agent, SentAction::ContextRead(read));
-    }
-
-    pub fn rewrite(&mut self, agent: AgentId, rewrite: ContextRewrite) {
-        self.send(agent, SentAction::ContextRewrite(rewrite));
+    pub fn command(&mut self, agent: AgentId, command: AgentCommand) {
+        self.send(agent, SentAction::Command(command));
     }
 
     pub fn model(&mut self, agent: AgentId, named: PickByName) {
         self.send(agent, SentAction::Model(named));
-    }
-
-    /// [`Control::Briefed`](crate::record::Control::Briefed) says what came of it.
-    pub fn folder(&mut self, agent: AgentId, change: FolderChange) {
-        self.send(agent, SentAction::Folder(change));
     }
 
     /// The change of a config file that `agent` asks for, and the line that made it; none once this
@@ -544,7 +534,7 @@ impl Window {
     /// Whether a rewind of `agent` is neither taken up nor refused yet.
     #[must_use]
     pub fn rewinding(&self, agent: AgentId) -> bool {
-        let rewind = |verb: &Verb| matches!(verb, Verb::Rewind(_));
+        let rewind = |verb: &Verb| matches!(verb, Verb::Other(AgentCommand::Rewind(_)));
         self.log.waits(agent, rewind) || self.actions.rewinding(agent)
     }
 

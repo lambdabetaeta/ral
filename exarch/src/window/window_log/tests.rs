@@ -4,16 +4,16 @@ use super::WindowLog;
 use crate::agent::testkit::{ral_call, scripted};
 use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
+use crate::bus::RunUpdate;
 use crate::bus::UserAction;
-use crate::bus::{Command, ContextRead, ContextRewrite, RunUpdate};
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Account, Choice, Pick, ProviderSource, Toolset, Tuning};
 use crate::record::{
-    AgentId, Birth, BirthKind, Commit, Control, Decision, Line, LocalControl, LocalRow, Memory,
-    ModelSelection, NonEmpty, PostId, RECORD, Record, Recorded, Schedule, ScheduleOrigin, Started,
-    Transcript, commit_line, recover,
+    AgentCommand, AgentId, Birth, BirthKind, Commit, Control, Decision, Line, LocalControl,
+    LocalRow, Memory, ModelSelection, NonEmpty, PostId, RECORD, Record, Recorded, Schedule,
+    ScheduleOrigin, Started, Transcript, Verb, commit_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
@@ -120,13 +120,13 @@ pub(in crate::window) fn config(run: &OwnDir, roles: Roles, scripts: Vec<Script>
     }
 }
 
-fn rewrite(host: &Host, agent: AgentId, rewrite: ContextRewrite) {
+fn rewrite(host: &Host, agent: AgentId, rewrite: AgentCommand) {
     let _ = host
         .fleet()
         .log
         .address(agent)
         .unwrap()
-        .act(UserAction::Command(Command::ContextRewrite(rewrite)))
+        .act(UserAction::Command(rewrite))
         .unwrap();
 }
 
@@ -218,12 +218,11 @@ fn the_fold_says_what_the_live_run_says() {
         },
         tuning: Tuning::default(),
     };
-    let _ = address(main_id)
-        .act(UserAction::Command(Command::Model(pick)))
-        .unwrap();
+    let _ = address(main_id).act(UserAction::Model(pick)).unwrap();
     let (log, _) = folded(&run);
     assert_eq!(log.recallable(main_id), ["q3"]);
     assert_eq!(log.queued(main_id), ["q3", "/model switched-model"]);
+    assert!(log.waits(main_id, |verb| *verb == Verb::Model));
     let job = log.job(main_id).expect("a job is open");
     assert_eq!(
         address(main_id).stop(job).unwrap(),
@@ -252,13 +251,13 @@ fn the_fold_says_what_the_live_run_says() {
         })
         .last()
         .expect("a prompt was taken up");
-    rewrite(&host, main_id, ContextRewrite::Rewind(anchor));
+    rewrite(&host, main_id, AgentCommand::Rewind(anchor));
     let _ = until(&host, |log, commits| {
         log.at_rest(main_id)
             && rows(commits, main_id)
                 .any(|row| matches!(row, Record::Transcript(Transcript::Rewound { .. })))
     });
-    rewrite(&host, main_id, ContextRewrite::Clear);
+    rewrite(&host, main_id, AgentCommand::Clear);
     let (log, _) = until(&host, |log, commits| {
         log.at_rest(main_id)
             && !log.is_open(helper)
@@ -268,10 +267,9 @@ fn the_fold_says_what_the_live_run_says() {
     agrees(&run, &live.said());
 
     // `/new`, a prompt to it, and `/close`.
-    let open = Command::ContextRead(ContextRead::Open {
-        memory: Memory::Amnemon,
+    let open = AgentCommand::New {
         name: Some("side".into()),
-    });
+    };
     let _ = address(main_id).act(UserAction::Command(open)).unwrap();
     let mut side = None;
     let (log, commits) = until(&host, |log, commits| {
@@ -306,7 +304,7 @@ fn the_fold_says_what_the_live_run_says() {
         .unwrap();
     assert_eq!(log.idle(side, opened + 5), Duration::from_millis(5));
     agrees(&run, &live.said());
-    rewrite(&host, side, ContextRewrite::Close);
+    rewrite(&host, side, AgentCommand::Close);
     let _ = until(&host, |log, _| !log.is_open(side));
     agrees(&run, &live.said());
 

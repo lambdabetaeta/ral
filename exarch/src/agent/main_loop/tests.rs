@@ -2,10 +2,10 @@ use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{AgentAddress, Command, ContextRead, commits_after};
+use crate::bus::{AgentAddress, commits_after};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Cursor, Record, Transcript, ViewEvent, Voice};
+use crate::record::{AgentCommand, Control, Cursor, Record, Transcript, ViewEvent, Voice};
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -583,9 +583,7 @@ fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
 fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
     let mut agent = full(|address| {
         let command = move || {
-            drop(address.act(UserAction::Command(Command::ContextRead(
-                ContextRead::Resources,
-            ))));
+            drop(address.act(UserAction::Command(AgentCommand::Resources)));
         };
         let first = Reply::tool_calls(vec![ral_call("c", "echo hi")]).meanwhile(command);
         echoes(Script::new().then(first), 10)

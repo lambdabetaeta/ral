@@ -5,15 +5,13 @@ use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
-use crate::bus::{
-    AgentLog, Command, ContextRead, ContextRewrite, FollowUp, OfferedItem, OfferedItems,
-};
+use crate::bus::{AgentLog, FollowUp, OfferedItem, OfferedItems};
 use crate::failure::{ContextFailure, EngineStep};
 use crate::provider::Pick;
 use crate::provider::state::{self, State};
 use crate::record::{
-    Authored, Cause, FolderChange, Forensic, LocalTranscript, ModelSelection, PostId, Unavailable,
-    ViewEvent,
+    AgentCommand, Authored, BirthKind, Cause, FolderChange, Forensic, LocalTranscript,
+    ModelSelection, PostId, Unavailable, ViewEvent,
 };
 use ral_core::process::Scope;
 use ral_core::sync::LockExt as _;
@@ -37,6 +35,11 @@ pub(super) fn take_front(
 ) -> Result<Option<Decision>, Unavailable> {
     let (post, command) = match offered.front() {
         Some(OfferedItem::Command(post, command)) => (*post, command),
+        Some(OfferedItem::Model(_, pick)) => {
+            let pick = pick.clone();
+            switch_model(offered, body, fleet, pick)?;
+            return Ok(None);
+        }
         Some(OfferedItem::Join(_)) => {
             if let Some(id) = offered.join()? {
                 join(body, id);
@@ -47,33 +50,7 @@ pub(super) fn take_front(
         None => return Ok(None),
     };
     match command {
-        Command::Model(pick) => {
-            let Pick { choice, tuning } = pick;
-            let policy = &fleet.launch.policy;
-            let writer = body.log.emitter().clone();
-            let admit: crate::provider::Admission =
-                Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
-            match policy
-                .provider_source
-                .build(choice, tuning, policy.max_tokens, &admit)
-            {
-                Ok(client) => {
-                    let follow_up = FollowUp::Model(client.selected().clone());
-                    if let Some(line) = take(offered, &mut body.log, follow_up, Vec::new())? {
-                        let certified = fleet.log.certify(line);
-                        save_switch(fleet, line, client.selected(), &certified);
-                        certified?;
-                        body.client = client;
-                    }
-                }
-                Err(error) => refuse(
-                    offered,
-                    &mut body.log,
-                    format!("could not switch to {}: {error}", choice.model),
-                )?,
-            }
-        }
-        Command::ContextRewrite(ContextRewrite::Rewind(anchor)) => {
+        AgentCommand::Rewind(anchor) => {
             let anchor = *anchor;
             match body.log.context().rewindable(anchor) {
                 Ok(()) => {
@@ -101,12 +78,12 @@ pub(super) fn take_front(
                 }
             }
         }
-        Command::ContextRead(ContextRead::Context) => {
+        AgentCommand::Context => {
             let rows = body.log.context().rows();
             let tail = vec![Authored::Side(ViewEvent::Context { rows }.into())];
             take(offered, &mut body.log, FollowUp::Nothing, tail)?;
         }
-        Command::ContextRead(ContextRead::Resources) => {
+        AgentCommand::Resources => {
             let told = match resources::probe(body, state, fleet, offered.address(), within) {
                 Ok(card) => ViewEvent::Resources { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
@@ -114,11 +91,15 @@ pub(super) fn take_front(
             let tail = vec![Authored::Side(told)];
             take(offered, &mut body.log, FollowUp::Nothing, tail)?;
         }
-        Command::ContextRead(ContextRead::Open { memory, name }) => {
-            let (memory, name) = (*memory, name.clone());
-            spawn::human_child(fleet, offered, body, memory, name.as_deref(), within)?;
+        AgentCommand::New { name } => {
+            let (kind, name) = (BirthKind::New { command: post }, name.clone());
+            spawn::human_child(fleet, offered, body, kind, name.as_deref(), within)?;
         }
-        Command::ContextRewrite(ContextRewrite::Clear) => {
+        AgentCommand::Branch { name } => {
+            let (kind, name) = (BirthKind::Branch { command: post }, name.clone());
+            spawn::human_child(fleet, offered, body, kind, name.as_deref(), within)?;
+        }
+        AgentCommand::Clear => {
             let launch = &fleet.launch;
             let prepared = body
                 .log
@@ -146,11 +127,11 @@ pub(super) fn take_front(
                 Err(text) => refuse(offered, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
-        Command::ContextRewrite(ContextRewrite::Close) => {
+        AgentCommand::Close => {
             offered.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
         }
-        Command::Folder(change) => {
+        AgentCommand::Folder(change) => {
             // One alone, so that the last to be told of the folders knows what was asked back.
             if fleet.launch.policy.folder_host.is_some() && offered.address().id() == FIRST_ID {
                 return Ok(Some(Decision::Folder(post, change.clone())));
@@ -162,6 +143,40 @@ pub(super) fn take_front(
         }
     }
     Ok(None)
+}
+
+/// Take the front `/model`, which a client that cannot be built refuses.
+fn switch_model(
+    offered: &mut OfferedItems<'_>,
+    body: &mut Body,
+    fleet: &Arc<Fleet>,
+    pick: Pick,
+) -> Result<(), Unavailable> {
+    let Pick { choice, tuning } = pick;
+    let policy = &fleet.launch.policy;
+    let writer = body.log.emitter().clone();
+    let admit: crate::provider::Admission =
+        Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
+    match policy
+        .provider_source
+        .build(&choice, &tuning, policy.max_tokens, &admit)
+    {
+        Ok(client) => {
+            let follow_up = FollowUp::Model(client.selected().clone());
+            if let Some(line) = take(offered, &mut body.log, follow_up, Vec::new())? {
+                let certified = fleet.log.certify(line);
+                save_switch(fleet, line, client.selected(), &certified);
+                certified?;
+                body.client = client;
+            }
+        }
+        Err(error) => refuse(
+            offered,
+            &mut body.log,
+            format!("could not switch to {}: {error}", choice.model),
+        )?,
+    }
+    Ok(())
 }
 
 /// Save the switch that became `line` for the next launch, once `certified`, unless a

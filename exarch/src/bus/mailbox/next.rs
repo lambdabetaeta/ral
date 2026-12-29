@@ -5,13 +5,11 @@ use super::super::emitter::rows_of;
 use super::super::live_agent::LiveAgent;
 use super::super::run::{Guard, State};
 use super::queue::waiting;
-use super::{
-    AgentIdentity, AgentMailbox, Command, IdleLimit, OfferedItem, OfferedItems, ReportsTo,
-};
+use super::{AgentIdentity, AgentMailbox, IdleLimit, OfferedItem, OfferedItems, ReportsTo};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
-    Sender, Unavailable, Verb, grouped,
+    AgentCommand, AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail,
+    NonEmpty, Post, Sender, Unavailable, Verb, grouped,
 };
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
@@ -84,7 +82,11 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     let mut waits = false;
     let posts = waiting(mail, live).skip_while(|(_, post)| !admits(me, mail, post));
     let run = grouped(posts.filter(|(_, post)| {
-        waits |= early && matches!(post.sender, Sender::Command(Verb::Folder(_)));
+        waits |= early
+            && matches!(
+                post.sender,
+                Sender::Command(Verb::Other(AgentCommand::Folder(_)))
+            );
         !waits || working && matches!(post.sender, Sender::Report { .. })
     }))
     .next();
@@ -197,7 +199,7 @@ impl Guard<'_> {
         live.offered_posts.extend(unit.posts());
         let lease = Lease::under(&me.home);
         live.begin(&lease, input);
-        live.bars = matches!(unit, OfferedItem::Command(_, Command::Folder(_)));
+        live.bars = matches!(unit, OfferedItem::Command(_, AgentCommand::Folder(_)));
         lease
     }
 }

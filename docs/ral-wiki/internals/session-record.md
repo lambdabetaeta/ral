@@ -19,7 +19,7 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 
 A birth on events (`BirthKind::Woken`) is one line with the fire of the booking that heard them, and with its new cursor: so the events are seen again after a crash exactly where no agent was born on them.
 
-The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value.
+The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value. Only a command's `Verb` is read through it: no run writes a deep one.
 
 A local batch may carry `LocalControl::Asked`, the number of a window's action, by which that window learns that it was taken. The row moves no agent's state and no view shows it, so a line of it alone is legal.
 

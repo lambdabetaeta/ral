@@ -1,9 +1,11 @@
 use super::*;
 use crate::agent::nudge::Facts;
 use crate::bus::UserAction;
-use crate::bus::{AgentAddress, Command, ContextRewrite, FollowUp, Next, OfferedItem, run_commits};
+use crate::bus::{AgentAddress, FollowUp, Next, OfferedItem, run_commits};
 use crate::card::testkit::card_value;
-use crate::record::{Commit, Control, PostId, Sender, Status, Transcript, ViewEvent, Voice};
+use crate::record::{
+    AgentCommand, Commit, Control, PostId, Sender, Status, Transcript, ViewEvent, Voice,
+};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::test_helper::eventually;
@@ -76,9 +78,7 @@ fn helper_task_taken(agent: &Agent) -> Agent {
 fn post_clear(agent: &Agent) -> PostId {
     agent
         .address()
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Clear,
-        )))
+        .act(UserAction::Command(AgentCommand::Clear))
         .unwrap()
 }
 
@@ -98,10 +98,7 @@ fn drive_clear(
         };
         assert!(matches!(
             offered.front(),
-            Some(OfferedItem::Command(
-                _,
-                Command::ContextRewrite(ContextRewrite::Clear)
-            ))
+            Some(OfferedItem::Command(_, AgentCommand::Clear))
         ));
         after_lend(offered.address(), &agent.body);
         take_front(

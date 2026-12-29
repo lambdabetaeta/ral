@@ -89,8 +89,8 @@ impl AgentLog {
     pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<Self> {
         use super::Run;
         use crate::record::{
-            Birth, BirthKind, Decision, LocalControl, LocalPost, LocalRow, LocalSender,
-            ModelSelection, PostId, Verb,
+            AgentCommand, Birth, BirthKind, Decision, LocalControl, LocalPost, LocalRow,
+            LocalSender, ModelSelection, PostId, Verb,
         };
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
@@ -119,7 +119,7 @@ impl AgentLog {
             let command = run.lock()?.local(
                 owner,
                 NonEmpty::one(LocalRow::Control(LocalControl::Posted(LocalPost {
-                    sender: LocalSender::Command(Verb::New { name: None }),
+                    sender: LocalSender::Command(Verb::Other(AgentCommand::New { name: None })),
                     text: "/new".into(),
                 }))),
                 None,

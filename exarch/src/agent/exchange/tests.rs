@@ -7,12 +7,12 @@ use super::*;
 use crate::agent::Prompt;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{AgentLog, Command, ContextRead, Lease, commits};
+use crate::bus::{AgentLog, Lease, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
 use crate::record::{
-    Cause, Commit, Control, Decision, EnquiryAction, Line, Memory, PostId, Record, Sender, Status,
-    Transcript, ViewEvent,
+    AgentCommand, Cause, Commit, Control, Decision, EnquiryAction, Line, PostId, Record, Sender,
+    Status, Transcript, ViewEvent,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::Transport as _;
@@ -212,9 +212,7 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     on_call(move || {
         handle.say("first").unwrap();
         handle
-            .act(UserAction::Command(Command::ContextRead(
-                ContextRead::Resources,
-            )))
+            .act(UserAction::Command(AgentCommand::Resources))
             .unwrap();
         handle.say("second").unwrap();
     });
@@ -263,18 +261,13 @@ fn steering_context_and_open_take_in_order_between_requests() {
     on_call(move || {
         handle.say("first").unwrap();
         handle
-            .act(UserAction::Command(Command::ContextRead(
-                ContextRead::Context,
-            )))
+            .act(UserAction::Command(AgentCommand::Context))
             .unwrap();
         handle.say("second").unwrap();
-        let open = ContextRead::Open {
-            memory: Memory::Amnemon,
+        let open = AgentCommand::New {
             name: Some("walk-child".into()),
         };
-        handle
-            .act(UserAction::Command(Command::ContextRead(open)))
-            .unwrap();
+        handle.act(UserAction::Command(open)).unwrap();
         handle.say("third").unwrap();
     });
     let before = session.emitter().sync_count();
@@ -781,9 +774,7 @@ fn a_model_posted_during_a_tool_serves_the_next_request() {
         tuning: tuning.clone(),
     };
     on_call(move || {
-        handle
-            .act(UserAction::Command(Command::Model(pick)))
-            .unwrap();
+        handle.act(UserAction::Model(pick)).unwrap();
         assert_eq!(handle.queued(), ["/model switched-model"]);
         assert!(handle.inspect(|view| *view.selected() == old).unwrap());
     });

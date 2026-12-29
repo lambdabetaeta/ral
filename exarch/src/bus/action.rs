@@ -1,13 +1,14 @@
 //! The run judges window actions under one lock. It drops void ones, refuses
 //! actions it cannot carry out, and writes a line for each action it takes.
 
-use super::Command;
+use super::PostDetail;
 use super::run::Run;
 #[cfg(test)]
 use super::{AgentAddress, mailbox::waiting};
+use crate::provider::Pick;
 use crate::record::{
-    AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
-    Proposal, Sandbox, Token, Unavailable,
+    AgentCommand, AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
+    NonEmpty, Proposal, Sandbox, Token, Unavailable, Verb,
 };
 #[cfg(test)]
 use crate::record::{PostId, listed};
@@ -22,7 +23,8 @@ pub(crate) struct ActionId {
 
 pub(crate) enum UserAction {
     Post(String),
-    Command(Command),
+    Command(AgentCommand),
+    Model(Pick),
     /// Take back the queued human prompts.
     Recall,
     /// Stop the job the window saw, or, where it saw none, the command or waking in
@@ -35,6 +37,12 @@ pub(crate) enum UserAction {
         sandbox: Option<Sandbox>,
         told: String,
     },
+}
+
+/// The post that queues a command.
+fn queued(verb: Verb, text: String) -> LocalControl {
+    let sender = LocalSender::Command(verb);
+    LocalControl::Posted(LocalPost { sender, text })
 }
 
 /// The reason the action was refused.
@@ -102,8 +110,13 @@ impl Run {
                 one(LocalControl::Posted(post))
             }
             UserAction::Command(command) => {
-                let (post, extra) = command.post();
-                (vec![LocalControl::Posted(post)], Some(extra))
+                let text = command.to_string();
+                one(queued(Verb::Other(command), text))
+            }
+            UserAction::Model(pick) => {
+                let text = format!("/model {}", pick.choice.model);
+                let post = queued(Verb::Model, text);
+                (vec![post], Some(PostDetail::Model(pick)))
             }
             UserAction::Recall => {
                 let withdrawn = guard.withdrawal(agent).ok_or(Declined::Nothing)?;

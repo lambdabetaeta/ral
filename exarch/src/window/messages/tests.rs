@@ -5,16 +5,16 @@ use super::{
     Greeting, NumberedAction, Past, Rejoin, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
     send,
 };
-use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate, TextUpdate, Vitals};
+use crate::agent_directory::{LiveUpdate, TextUpdate, Vitals};
 use crate::card::{Card, Mark};
 use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope};
 use crate::provider::listing::ModelsState;
 use crate::provider::models::ProviderEndpoint;
 use crate::provider::{PickByName, Tuning, UpstreamList};
 use crate::record::{
-    AgentId, AgentState, Authored, BirthKind, Cursor, Decision, FolderChange, Forensic, JobId,
-    Line, LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token,
-    ViewEvent, commit_line, sample_lines,
+    AgentCommand, AgentId, AgentState, Authored, BirthKind, Cursor, Decision, FolderChange,
+    Forensic, JobId, Line, LocalControl, LocalRow, LocalTranscript, Resumed, SideRow, Survivors,
+    Token, ViewEvent, commit_line, sample_lines,
 };
 use crate::window::{AccountAnswer, AccountModels, AccountQuestion};
 use jiff::Timestamp;
@@ -57,7 +57,8 @@ kinds! {
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: AccountQuestion { Models, Upstreams, Limits }
-    asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop, Answer }
+    asking: SentAction { Post, Command, Model, Recall, Stop, Answer }
+    command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder }
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
@@ -127,19 +128,19 @@ fn to_run() -> Vec<ToRun> {
     };
     let actions = [
         SentAction::Post("hi".into()),
-        SentAction::ContextRead(ContextRead::Open {
-            memory: Memory::Mnemon,
+        SentAction::Command(AgentCommand::New { name: None }),
+        SentAction::Command(AgentCommand::Branch {
             name: Some("side".into()),
         }),
-        SentAction::ContextRewrite(ContextRewrite::Rewind(3)),
+        SentAction::Command(AgentCommand::Rewind(3)),
         SentAction::Model(named),
         SentAction::Recall,
         SentAction::Stop(Some(JobId::from(2))),
         SentAction::Stop(None),
         SentAction::Answer { line: 4, yes: true },
     ];
-    let reads = [ContextRead::Context, ContextRead::Resources].map(SentAction::ContextRead);
-    let rewrites = [ContextRewrite::Clear, ContextRewrite::Close].map(SentAction::ContextRewrite);
+    let reads = [AgentCommand::Context, AgentCommand::Resources].map(SentAction::Command);
+    let rewrites = [AgentCommand::Clear, AgentCommand::Close].map(SentAction::Command);
     let changes = [
         FolderChange::Share {
             folder: "/w".into(),
@@ -150,10 +151,17 @@ fn to_run() -> Vec<ToRun> {
             survivors: Survivors::Stop,
         },
     ]
-    .map(SentAction::Folder);
+    .map(|change| SentAction::Command(AgentCommand::Folder(change)));
     let actions = actions.into_iter().chain(reads).chain(rewrites);
     let actions: Vec<_> = actions.chain(changes).collect();
     all_sampled(&actions, |action| ("asking", asking(action)));
+    let commands: Vec<_> = (actions.iter())
+        .filter_map(|action| match action {
+            SentAction::Command(sent) => Some(sent),
+            _ => None,
+        })
+        .collect();
+    all_sampled(&commands, |sent| ("command", command(sent)));
     let past = [
         Past::Prefix {
             bytes: 2,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::UserAction;
-use crate::record::{FolderChange, Survivors};
+use crate::record::{AgentCommand, FolderChange, Survivors};
 
 fn ask(address: &AgentAddress) -> PostId {
     let change = FolderChange::Withdraw {
@@ -8,7 +8,7 @@ fn ask(address: &AgentAddress) -> PostId {
         survivors: Survivors::Spare,
     };
     address
-        .act(UserAction::Command(Command::Folder(change)))
+        .act(UserAction::Command(AgentCommand::Folder(change)))
         .unwrap()
 }
 
@@ -38,7 +38,7 @@ fn a_change_waits_for_the_open_job_without_keeping_it_open() {
     drop(exchange);
     settled(&mut root, false);
     assert_eq!(address.queued_posts()[0], change);
-    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    assert!(matches!(next_command(&mut root), AgentCommand::Folder(_)));
     assert_eq!(take(&mut root).0.0.text, "behind");
 }
 
@@ -54,7 +54,7 @@ fn a_change_waits_until_every_other_agent_rests() {
     drop(exchange);
     settled(&mut helper, false);
     let (_root, command) = waiting.join().unwrap();
-    assert!(matches!(command, Command::Folder(_)));
+    assert!(matches!(command, AgentCommand::Folder(_)));
 }
 
 /// It would else keep the wakeups out that hold the job open.
@@ -65,7 +65,7 @@ fn a_helpers_change_does_not_wait_to_be_refused() {
     let (_, exchange) = take_with(&mut helper, FollowUp::Job);
     ask(helper.address());
     drop(exchange);
-    assert!(matches!(next_command(&mut helper), Command::Folder(_)));
+    assert!(matches!(next_command(&mut helper), AgentCommand::Folder(_)));
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn a_change_in_hand_bars_everybody_until_its_owner_asks_for_more() {
     let helped = helper.address().clone();
     let pending = helped.queued_posts();
     ask(&address);
-    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    assert!(matches!(next_command(&mut root), AgentCommand::Folder(_)));
     let waiting = parked(helper, |helper| take(helper).0.0.sender);
     assert_eq!(helped.queued_posts(), pending);
     address.say("after").unwrap();
@@ -93,7 +93,7 @@ fn events_start_nobody_during_a_change_and_hold_the_next_until_they_have() {
     drop(take_with(&mut helper, FollowUp::Job));
     settled(&mut helper, false);
     ask(&address);
-    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    assert!(matches!(next_command(&mut root), AgentCommand::Folder(_)));
     let found = Ok(serde_json::from_str(r#"{"events":[1],"cursor":"c"}"#).unwrap());
     let heard = crate::bus::Heard {
         booking: 1,
@@ -159,5 +159,5 @@ fn a_job_hears_the_report_that_it_is_owed_before_a_change_that_waits() {
     drop(exchange);
     settled(&mut root, false);
     assert_eq!(address.queued_posts()[0], change);
-    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    assert!(matches!(next_command(&mut root), AgentCommand::Folder(_)));
 }

@@ -3,7 +3,7 @@
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
 use super::super::{Heard, ScheduleId, surface_notice};
-use super::{AgentAddress, AgentMailbox, Command, PostDetail};
+use super::{AgentAddress, AgentMailbox, PostDetail};
 use crate::record::{
     AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
     PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
@@ -115,17 +115,6 @@ impl Guard<'_> {
         if let Some(live) = self.live_agents.get_mut(&agent) {
             live.interrupt();
         }
-    }
-}
-
-impl Command {
-    /// The post that queues this command, and what the post cannot say.
-    pub(in crate::bus) fn post(self) -> (LocalPost, PostDetail) {
-        let post = LocalPost {
-            sender: LocalSender::Command(self.verb()),
-            text: self.to_string(),
-        };
-        (post, PostDetail::Command(self))
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::bus::AgentLog;
 use crate::bus::UserAction;
-use crate::record::{LocalTranscript, Transcript, Voice};
+use crate::record::{AgentCommand, LocalTranscript, Transcript, Voice};
 
 pub(super) fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
     let slices = commits(journal);
@@ -142,16 +142,12 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
         let join = AgentId::new(8);
         address.queue_join(join);
         let command = address
-            .act(UserAction::Command(Command::ContextRead(
-                ContextRead::Context,
-            )))
+            .act(UserAction::Command(AgentCommand::Context))
             .unwrap();
         address.say("withdrawn").unwrap();
         let _peer3 = peer_message(&mailbox, "keep");
         let rewrite = address
-            .act(UserAction::Command(Command::ContextRewrite(
-                ContextRewrite::Clear,
-            )))
+            .act(UserAction::Command(AgentCommand::Clear))
             .unwrap();
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();
@@ -192,7 +188,7 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
             Record::Control(Control::Withdrawn { posts })] if posts == &NonEmpty::one(withdrawn))
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
-            [Taken::Command(Command::ContextRead(ContextRead::Context)),
+            [Taken::Command(AgentCommand::Context),
              Taken::Input(Post { sender: Sender::Agent { .. }, text })] if text.ends_with("]\nkeep\n[/EXARCH]")));
     }
 }

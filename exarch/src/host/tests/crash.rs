@@ -8,8 +8,8 @@ use self::driver::{Action, Child, Fixture};
 use crate::app::RunLock;
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
-    AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded, SeedKind,
-    Sender, Status, ToolResult, Transcript, Verb, read_last_line, recover,
+    AgentCommand, AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded,
+    SeedKind, Sender, Status, ToolResult, Transcript, Verb, read_last_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
@@ -644,7 +644,7 @@ fn a_folder_asked_back_is_not_shared_after_any_cut() {
             let tree = scan(&run);
             let asked = records(&tree).iter().any(|row| {
                 matches!(row, Record::Control(Control::Posted(post))
-                    if matches!(post.sender, Sender::Command(Verb::Folder(_))))
+                    if matches!(post.sender, Sender::Command(Verb::Other(AgentCommand::Folder(_)))))
             });
             let shared = tree.replay.control(ROOT).shared().count();
             assert_eq!(shared, usize::from(!asked), "{point:?}");

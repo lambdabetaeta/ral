@@ -4,7 +4,7 @@ use crate::agent::Successor;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
 use crate::provider::scripted::Script;
-use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
+use crate::record::{AgentCommand, AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
 #[cfg(unix)]
 use crate::test_helper::{FakeFactory, Guest};
 #[cfg(unix)]
@@ -375,18 +375,13 @@ fn no_hosted_search_where_the_engine_is_off_the_network_beneath_the_record() {
 
 #[test]
 fn a_fork_inherits_from_memory_without_reading_the_record() {
-    use crate::bus::{Command, ContextRead};
-
     let mut parent = trunk(false);
     close_exchange(&mut parent, "ancestor", "answer");
     let post = parent
         .address()
-        .act(UserAction::Command(Command::ContextRead(
-            ContextRead::Open {
-                memory: Memory::Mnemon,
-                name: Some("branch".into()),
-            },
-        )))
+        .act(UserAction::Command(AgentCommand::Branch {
+            name: Some("branch".into()),
+        }))
         .unwrap();
     let run = parent.run_dir().clone();
     let before = run.read(RECORD).unwrap();

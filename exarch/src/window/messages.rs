@@ -3,17 +3,17 @@
 //! kind other than `sum`.
 
 use super::accounts::{AccountAnswer, AccountQuestion};
-use crate::agent_directory::{ContextRead, ContextRewrite, LiveUpdate};
+use crate::agent_directory::LiveUpdate;
 use crate::card::Card;
 use crate::provider::PickByName;
-use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
+use crate::record::{AgentCommand, AgentId, AgentState, Cursor, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 24;
+pub(crate) const SHAPE: u32 = 25;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -81,10 +81,8 @@ pub(crate) struct NumberedAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SentAction {
     Post(String),
-    ContextRead(ContextRead),
-    ContextRewrite(ContextRewrite),
+    Command(AgentCommand),
     Model(PickByName),
-    Folder(FolderChange),
     Recall,
     Stop(Option<JobId>),
     /// To the change of a config file that the agent asked for in `line`.
@@ -98,10 +96,8 @@ impl fmt::Display for SentAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Post(text) => write!(f, "the prompt: {text}"),
-            Self::ContextRead(read) => read.fmt(f),
-            Self::ContextRewrite(rewrite) => rewrite.fmt(f),
+            Self::Command(command) => command.fmt(f),
             Self::Model(named) => write!(f, "/model {}", named.model),
-            Self::Folder(change) => change.fmt(f),
             Self::Recall => f.write_str("taking queued prompts back"),
             Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
             Self::Answer { yes: true, .. } => f.write_str("your yes to a change of the config"),

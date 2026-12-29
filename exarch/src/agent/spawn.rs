@@ -296,7 +296,7 @@ pub(super) fn human_child(
     fleet: &Arc<Fleet>,
     offered: &mut OfferedItems<'_>,
     body: &mut Body,
-    memory: Memory,
+    kind: BirthKind,
     requested: Option<&str>,
     within: &Scope,
 ) -> Result<(), Unavailable> {
@@ -311,11 +311,7 @@ pub(super) fn human_child(
         });
     let refused = match prepared {
         Ok((name, child)) => {
-            let born = offered.take_by(|actor, command| {
-                let kind = match memory {
-                    Memory::Amnemon => BirthKind::New { command },
-                    Memory::Mnemon => BirthKind::Branch { command },
-                };
+            let born = offered.take_by(|actor, _| {
                 let (verb, called) = (kind.act(), &child.started.name);
                 let rows = vec![
                     ViewEvent::HarnessCall {

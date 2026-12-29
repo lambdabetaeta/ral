@@ -229,7 +229,7 @@ fn faults_until(
 
 fn recording_failure_with_independent_root(poison: bool) {
     use crate::agent::testkit::{host, trunk};
-    use crate::record::{Memory, ViewEvent};
+    use crate::record::ViewEvent;
 
     let root = trunk(false);
     let id = root.id();
@@ -240,12 +240,9 @@ fn recording_failure_with_independent_root(poison: bool) {
         .log
         .address(id)
         .unwrap()
-        .act(UserAction::Command(
-            crate::agent_directory::Command::ContextRead(ContextRead::Open {
-                memory: Memory::Amnemon,
-                name: Some("independent".into()),
-            }),
-        ))
+        .act(UserAction::Command(AgentCommand::New {
+            name: Some("independent".into()),
+        }))
         .unwrap();
     until(&mut app, |app| {
         app.tabs
@@ -377,9 +374,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let job = app.window.log().job(id).expect("JobOpened addresses Stop");
             focused.say("one").unwrap();
             focused
-                .act(UserAction::Command(
-                    crate::agent_directory::Command::ContextRead(ContextRead::Resources),
-                ))
+                .act(UserAction::Command(AgentCommand::Resources))
                 .unwrap();
             focused.say("two\n界\n").unwrap();
             until(&mut app, |app| app.window.log().recallable(id).len() == 2);
@@ -414,13 +409,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             };
             assert!(matches!(
                 offered.take(FollowUp::Nothing, vec![], None).unwrap(),
-                Some((
-                    _,
-                    OfferedItem::Command(
-                        _,
-                        crate::agent_directory::Command::ContextRead(ContextRead::Resources)
-                    )
-                ))
+                Some((_, OfferedItem::Command(_, AgentCommand::Resources)))
             ));
             drop(offered);
             assert!(matches!(
@@ -1209,13 +1198,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     };
     assert!(matches!(
         offered.take(FollowUp::Nothing, vec![], None).unwrap(),
-        Some((
-            _,
-            OfferedItem::Command(
-                _,
-                crate::agent_directory::Command::ContextRewrite(ContextRewrite::Rewind(1))
-            )
-        ))
+        Some((_, OfferedItem::Command(_, AgentCommand::Rewind(1))))
     ));
 }
 

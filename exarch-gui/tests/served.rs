@@ -192,14 +192,14 @@ fn a_folder_shared_and_taken_back_over_the_stream_is_written_only_in_between() {
     let mut starter = Stream::open(serve(&home, &[folder(&first, "/")]));
     let run = starter.greeted();
     starter.act(&format!(
-        r#"{{"folder":{{"share":{{"folder":"{}","read_only":false}}}}}}"#,
+        r#"{{"command":{{"folder":{{"share":{{"folder":"{}","read_only":false}}}}}}}}"#,
         later.display()
     ));
     starter.until(r#""outcome":{"shared":1}"#);
     starter.run(&tell, &write(&later), "turnip");
     assert!(later.join("x").exists(), "{}", starter.heard);
     std::fs::remove_file(later.join("x")).unwrap();
-    starter.act(r#"{"folder":{"withdraw":{"folder":1,"survivors":"stop"}}}"#);
+    starter.act(r#"{"command":{"folder":{"withdraw":{"folder":1,"survivors":"stop"}}}}"#);
     starter.until(r#""outcome":{"withdrawn":1}"#);
     starter.run(&tell, &write(&later), "quince");
     assert!(!later.join("x").exists(), "{}", starter.heard);

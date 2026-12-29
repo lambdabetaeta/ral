@@ -2,9 +2,9 @@ use super::*;
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
-    Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line, LocalControl,
-    LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PreState, Refusal, Schedule,
-    ScheduleOrigin, SideRow,
+    AgentCommand, Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PreState, Refusal,
+    Schedule, ScheduleOrigin, SideRow,
 };
 use genai::chat::Binary;
 use ral_core::data::datum::UnsignedInt;
@@ -184,7 +184,7 @@ fn admission_refuses_two_roots_headless_and_one_name_twice() {
     let root = fresh_root();
     let run = root.emitter().run();
     let new = LocalControl::Posted(LocalPost {
-        sender: LocalSender::Command(Verb::New { name: None }),
+        sender: LocalSender::Command(Verb::Other(AgentCommand::New { name: None })),
         text: "/new".into(),
     });
     let command = PostId::of(&control_line(&root, new));
@@ -758,7 +758,12 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     let stage = Decision::Stage(NonEmpty::one((root, SeedKind::Prompt, "again".into())));
     live.decide(stage, None);
 
-    let new = live.local(root, posted(LocalSender::Command(Verb::New { name: None })));
+    let new = live.local(
+        root,
+        posted(LocalSender::Command(Verb::Other(AgentCommand::New {
+            name: None,
+        }))),
+    );
     let hatch = Decision::Birth(Birth {
         child: r1,
         actor: root,
@@ -770,7 +775,9 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     live.decide(hatch, None);
     let branch = live.local(
         root,
-        posted(LocalSender::Command(Verb::Branch { name: None })),
+        posted(LocalSender::Command(Verb::Other(AgentCommand::Branch {
+            name: None,
+        }))),
     );
     let hatch = Decision::Birth(Birth {
         child: r2,
@@ -812,7 +819,10 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
 
     live.decide_by(root, |pre| pre.rebind(root, "rebound".into()), Some(root));
     live.spawn(root, h7);
-    let command = live.local(root, posted(LocalSender::Command(Verb::Clear)));
+    let command = live.local(
+        root,
+        posted(LocalSender::Command(Verb::Other(AgentCommand::Clear))),
+    );
     live.decide_by(root, |pre| pre.clear(root, command), Some(root));
     let seed = live.pending(root, |sender| matches!(sender, Sender::Seed(_)));
     let history = live.logs[&root].context().clone();

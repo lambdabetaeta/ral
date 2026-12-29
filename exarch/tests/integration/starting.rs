@@ -157,7 +157,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":24,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":25,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
@@ -734,11 +734,10 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     starter.post("marmalade");
     starter.until("parsnip");
     starter.send(
-        r#"{"numbered_action":{"number":2,"agent":0,"action":{"context_read":{"open":{"memory":"amnemon","name":"zweite"}}}}}"#,
+        r#"{"numbered_action":{"number":2,"agent":0,"action":{"command":{"new":{"name":"zweite"}}}}}"#,
     );
     starter.until("zweite");
-    starter
-        .send(r#"{"numbered_action":{"number":3,"agent":0,"action":{"context_rewrite":"close"}}}"#);
+    starter.send(r#"{"numbered_action":{"number":3,"agent":0,"action":{"command":"close"}}}"#);
     starter.until(r#""close":{"target":0"#);
     starter.send(r#"{"quit":{}}"#);
     starter.until(r#"{"ended""#);

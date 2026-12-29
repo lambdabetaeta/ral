@@ -9,7 +9,7 @@ use crate::policy::{Profile, for_workspace};
 use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::recover::{self, OldShellStatus, ResumeOptions};
-use crate::record::{Cause, RECORD, Record, Survivors, Transcript};
+use crate::record::{AgentCommand, Cause, RECORD, Record, Survivors, Transcript};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::authority::policy::GrantStack;
 use ral_core::io::terminal::TerminalState;
@@ -178,11 +178,11 @@ fn a_root_on_another_machine_is_not_rebound() {
 #[cfg(feature = "vm")]
 #[test]
 fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
-    use crate::bus::{Command, ContextRead, UserAction};
+    use crate::bus::UserAction;
     use crate::folders::{Shares, ShellBackend, share_again};
     use crate::host::FolderHost;
     use crate::product::EXARCH_PRODUCT;
-    use crate::record::{Memory, RecordedFolder, ShellLocation};
+    use crate::record::{RecordedFolder, ShellLocation};
     use crate::vm::{Folder, Mounts, SharedFolder, opening_folders};
     use std::sync::Mutex;
 
@@ -236,12 +236,10 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     )
     .unwrap();
     let root = host.fleet().log.address(host.children()[0]).unwrap();
-    let open = ContextRead::Open {
-        memory: Memory::Amnemon,
+    let open = AgentCommand::New {
         name: Some("second".into()),
     };
-    root.act(UserAction::Command(Command::ContextRead(open)))
-        .unwrap();
+    root.act(UserAction::Command(open)).unwrap();
     let _ = says(&host, "hello");
     // Only the first agent changes the folders.
     let second = host.fleet().log.address(host.children()[1]).unwrap();

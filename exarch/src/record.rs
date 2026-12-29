@@ -387,9 +387,10 @@ pub enum SeedKind {
     Prompt,
 }
 
+/// What a window has an agent do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Verb {
+pub enum AgentCommand {
     New { name: Option<String> },
     Branch { name: Option<String> },
     Context,
@@ -397,8 +398,36 @@ pub enum Verb {
     Clear,
     Rewind(u64),
     Close,
-    Model,
     Folder(FolderChange),
+}
+
+impl fmt::Display for AgentCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let open = |f: &mut fmt::Formatter<'_>, slash, name: &Option<String>| {
+            f.write_str(slash)?;
+            name.iter().try_for_each(|name| write!(f, " {name}"))
+        };
+        match self {
+            Self::New { name } => open(f, "/new", name),
+            Self::Branch { name } => open(f, "/branch", name),
+            Self::Context => f.write_str("/context"),
+            Self::Resources => f.write_str("/resources"),
+            Self::Clear => f.write_str("/clear"),
+            Self::Rewind(turn) => write!(f, "/rewind {turn}"),
+            Self::Close => f.write_str("/close"),
+            Self::Folder(change) => change.fmt(f),
+        }
+    }
+}
+
+/// What a command's post asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Verb {
+    /// Its choice is not logged here.
+    Model,
+    #[serde(untagged)]
+    Other(AgentCommand),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

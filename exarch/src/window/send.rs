@@ -3,10 +3,9 @@
 
 use super::WindowEvent;
 use super::messages::{NumberedAction, Rejoin, SentAction, ToRun, send};
-use crate::agent_directory::ContextRewrite;
 use crate::record::{
-    AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, Verb, grouped,
-    joined,
+    AgentCommand, AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, Verb,
+    grouped, joined,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -186,12 +185,8 @@ impl ActionSender {
 
     /// Whether a rewind of `agent` is on its way.
     pub(super) fn rewinding(&self, agent: AgentId) -> bool {
-        (self.unborne(agent)).any(|action| {
-            matches!(
-                action,
-                SentAction::ContextRewrite(ContextRewrite::Rewind(_))
-            )
-        })
+        (self.unborne(agent))
+            .any(|action| matches!(action, SentAction::Command(AgentCommand::Rewind(_))))
     }
 
     /// A refused post gives its words back; a refused Stop or recall wanted
@@ -252,8 +247,8 @@ impl ActionSender {
         // Nothing else says that a queued `/new` or `/branch` went with a close.
         let unrun = pending().filter_map(|(id, post)| {
             let verb = match post.sender {
-                Sender::Command(Verb::New { .. }) => "/new",
-                Sender::Command(Verb::Branch { .. }) => "/branch",
+                Sender::Command(Verb::Other(AgentCommand::New { .. })) => "/new",
+                Sender::Command(Verb::Other(AgentCommand::Branch { .. })) => "/branch",
                 _ => return None,
             };
             back(id).then(|| WindowEvent::Declined {

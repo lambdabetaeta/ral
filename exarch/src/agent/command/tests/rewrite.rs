@@ -4,8 +4,8 @@
 use super::take;
 use crate::agent::Agent;
 use crate::agent::testkit::close_exchange;
-use crate::bus::{Command, ContextRead, ContextRewrite};
-use crate::record::{Control, Forensic, Memory, RECORD, Record, Transcript, recover};
+use crate::bus::UserAction;
+use crate::record::{AgentCommand, Control, Forensic, RECORD, Record, Transcript, recover};
 
 /// A rewind forgets what the model was told of the turns it withdraws; a
 /// refused one forgets nothing.
@@ -28,7 +28,7 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
     for (anchor, rewinds) in [(99, false), (3, true)] {
         let (post, syncs, commits) = take(
             &mut session,
-            Command::ContextRewrite(ContextRewrite::Rewind(anchor)),
+            UserAction::Command(AgentCommand::Rewind(anchor)),
         );
         assert_eq!(syncs, 0);
         let [commit] = commits.as_slice() else {
@@ -63,10 +63,7 @@ fn a_failed_open_command_reports_and_opens_nothing() {
     let name = session.address().name().to_owned();
     let (post, syncs, commits) = take(
         &mut session,
-        Command::ContextRead(ContextRead::Open {
-            memory: Memory::Amnemon,
-            name: Some(name),
-        }),
+        UserAction::Command(AgentCommand::New { name: Some(name) }),
     );
     assert_eq!(syncs, 0);
     let [refusal] = commits.as_slice() else {

@@ -10,7 +10,7 @@ use super::messages::{
 use super::socket::{Socket, SocketStream, UnixListener};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
-use crate::agent_directory::{ActionId, AgentDirectory, Command, SentStates, UserAction};
+use crate::agent_directory::{ActionId, AgentDirectory, SentStates, UserAction};
 use crate::app::now_unix_ms;
 use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
@@ -431,14 +431,8 @@ impl Hub {
                 return self.directory.answer(id, agent, line, yes);
             }
             SentAction::Post(text) => UserAction::Post(text),
-            SentAction::ContextRead(read) => UserAction::Command(Command::ContextRead(read)),
-            SentAction::ContextRewrite(rewrite) => {
-                UserAction::Command(Command::ContextRewrite(rewrite))
-            }
-            SentAction::Model(named) => {
-                UserAction::Command(Command::Model(self.provider_source.pick(named)?))
-            }
-            SentAction::Folder(change) => UserAction::Command(Command::Folder(change)),
+            SentAction::Command(command) => UserAction::Command(command),
+            SentAction::Model(named) => UserAction::Model(self.provider_source.pick(named)?),
             SentAction::Recall => UserAction::Recall,
             SentAction::Stop(job) => UserAction::Stop(job),
         };

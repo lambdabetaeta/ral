@@ -1,8 +1,9 @@
 //! One agent's folds, stepped on copies when a line is applied.
 
 use super::{
-    AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
-    ModelSelection, PostId, Proposal, RecordedFolder, ScheduleOrigin, Schedules, Verb,
+    AgentCommand, AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost,
+    LocalSender, Mail, Model, ModelSelection, PostId, Proposal, RecordedFolder, ScheduleOrigin,
+    Schedules, Verb,
 };
 use crate::card::Card;
 use std::collections::BTreeMap;
@@ -67,7 +68,11 @@ impl ControlState {
             }
         }
         if let LocalControl::Posted(LocalPost {
-            sender: LocalSender::Command(Verb::Folder(FolderChange::Withdraw { folder, .. })),
+            sender:
+                LocalSender::Command(Verb::Other(AgentCommand::Folder(FolderChange::Withdraw {
+                    folder,
+                    ..
+                }))),
             ..
         }) = control
         {

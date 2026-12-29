@@ -12,7 +12,7 @@ use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
     Post, PostId, QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox,
-    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, notice,
+    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, Verb, notice,
     quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
@@ -813,6 +813,10 @@ fn describe(post: &Post) -> String {
         Sender::Seed(SeedKind::Prompt) => format!("[previous prompt]\n{}", post.text),
         Sender::Wakeup { .. } => format!("[wakeup]\n{}", post.text),
         Sender::Command(verb) => {
+            let verb: &dyn std::fmt::Debug = match verb {
+                Verb::Model => verb,
+                Verb::Other(command) => command,
+            };
             format!(
                 "command {verb:?}: {}",
                 post.text.lines().next().unwrap_or_default()

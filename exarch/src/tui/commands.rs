@@ -19,9 +19,8 @@ use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::launcher::NO_MODEL;
 use crate::provider::ProviderSource;
 use crate::provider::allowance::{Allowance, Consumption, Scope};
-use crate::record::Memory;
 use crate::window::accounts::answer;
-use crate::window::{AccountQuestion, ContextRead, ContextRewrite};
+use crate::window::{AccountQuestion, AgentCommand};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
 
@@ -39,6 +38,11 @@ pub(super) struct Spec {
     pub(super) help: &'static str,
     /// Builds the command from its argument, already checked against `arg`.
     command: fn(&str) -> Command,
+}
+
+/// The name asked for a new agent, if one is.
+fn named(argument: &str) -> Option<String> {
+    (!argument.is_empty()).then(|| argument.to_owned())
 }
 
 /// The slash commands, in `/help` order: the one list behind the highlight,
@@ -70,7 +74,7 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::No,
         help: "Forget the conversation and clear the screen.",
-        command: |_| Command::Clear,
+        command: |_| Command::Agent(AgentCommand::Clear),
     },
     Spec {
         name: "/copy",
@@ -119,21 +123,21 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::Optional("[name]"),
         help: "Open a new, empty session.",
-        command: |a| Command::Open(Memory::Amnemon, (!a.is_empty()).then(|| a.to_owned())),
+        command: |a| Command::Agent(AgentCommand::New { name: named(a) }),
     },
     Spec {
         name: "/branch",
         aliases: &[],
         arg: Arg::Optional("[name]"),
         help: "Open a new session with this tab's context (fresh shell).",
-        command: |a| Command::Open(Memory::Mnemon, (!a.is_empty()).then(|| a.to_owned())),
+        command: |a| Command::Agent(AgentCommand::Branch { name: named(a) }),
     },
     Spec {
         name: "/close",
         aliases: &[],
         arg: Arg::No,
         help: "End this session for good: --resume will not reopen it.",
-        command: |_| Command::Close,
+        command: |_| Command::Agent(AgentCommand::Close),
     },
     Spec {
         name: "/focus",
@@ -147,7 +151,7 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::No,
         help: "Survey the model context without changing it.",
-        command: |_| Command::Context,
+        command: |_| Command::Agent(AgentCommand::Context),
     },
     Spec {
         name: "/rewind",
@@ -192,19 +196,15 @@ pub(super) enum Command {
     Help,
     Legend,
     Thinking,
-    Clear,
     Copy,
     Export(String),
     Model,
     Limits,
     Login,
     Providers,
-    /// `/new` and `/branch`: the focused agent opens a root session of its
-    /// fleet.
-    Open(Memory, Option<String>),
-    Close,
+    /// Sent to the focused agent as it is.
+    Agent(AgentCommand),
     Focus(String),
-    Context,
     Rewind,
     Resources,
     Resume,
@@ -547,9 +547,8 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 /// Act on a well-formed command.  A view command (`/help`, `/legend`, `/copy`,
 /// `/export`, `/thinking`) touches only the App, clipboard or file, so it runs
 /// here on the UI thread; `/quit` and `/detach` leave the frontend, the first having asked the
-/// run to end. A session command becomes its [`ContextRead`] or [`ContextRewrite`] and is
-/// sent to the run for the focused agent.  `/rewind` is both: its picker runs
-/// here, and the choice is sent to the run.
+/// run to end. An [`AgentCommand`] is sent to the run for the focused agent.  `/rewind` is both:
+/// its picker runs here, and the choice is sent to the run.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let sessionless = matches!(
         command,
@@ -584,8 +583,6 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         }
         Command::Login => change_accounts(app, ctx, |app, _, _| login::login(app)),
         Command::Providers => change_accounts(app, ctx, providers::providers),
-        Command::Clear => app.post_rewrite(ContextRewrite::Clear),
-        Command::Close => app.post_rewrite(ContextRewrite::Close),
         Command::Detach | Command::Resume
             if app.window.log().said()
                 && let Some(why) = &app.window.run_info().alone =>
@@ -607,11 +604,10 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         }
         Command::Rewind => rewind::rewind(app),
         Command::Resume => runs::resume(app, ctx),
-        Command::Open(memory, name) => app.post_read(ContextRead::Open { memory, name }),
-        Command::Context => app.post_read(ContextRead::Context),
+        Command::Agent(command) => app.post_command(command),
         Command::Resources => {
             app.frontend_resources();
-            app.post_read(ContextRead::Resources);
+            app.post_command(AgentCommand::Resources);
         }
     }
     None

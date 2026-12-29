@@ -4,19 +4,17 @@ use super::emitter::{Emitter, rows_of};
 use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
 use super::run::{Guard, Run};
-use super::{ContextRead, ContextRewrite};
 use crate::failure::DecodeRefusal;
 use crate::provider::Pick;
 use crate::record::{
-    AgentId, Authored, Cause, Commit, FolderChange, LocalControl, LocalRow, Memory, NonEmpty,
-    Sender, SideRow, Status, Unavailable, Verb,
+    AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow, Status,
+    Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
-use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,48 +64,8 @@ pub(crate) enum PostDetail {
     },
     /// The worker completion a surface post announces.
     Done(DoneEvent),
-    Command(Command),
-}
-
-#[derive(Clone)]
-pub enum Command {
-    ContextRead(ContextRead),
-    ContextRewrite(ContextRewrite),
+    /// The choice behind a `/model`, which its post cannot say.
     Model(Pick),
-    Folder(FolderChange),
-}
-
-impl Command {
-    fn verb(&self) -> Verb {
-        match self {
-            Self::ContextRead(ContextRead::Open {
-                memory: Memory::Amnemon,
-                name,
-            }) => Verb::New { name: name.clone() },
-            Self::ContextRead(ContextRead::Open {
-                memory: Memory::Mnemon,
-                name,
-            }) => Verb::Branch { name: name.clone() },
-            Self::ContextRead(ContextRead::Context) => Verb::Context,
-            Self::ContextRead(ContextRead::Resources) => Verb::Resources,
-            Self::ContextRewrite(ContextRewrite::Clear) => Verb::Clear,
-            Self::ContextRewrite(ContextRewrite::Rewind(turn)) => Verb::Rewind(*turn),
-            Self::ContextRewrite(ContextRewrite::Close) => Verb::Close,
-            Self::Model(_) => Verb::Model,
-            Self::Folder(change) => Verb::Folder(change.clone()),
-        }
-    }
-}
-
-impl fmt::Display for Command {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ContextRead(read) => fmt::Display::fmt(read, f),
-            Self::ContextRewrite(rewrite) => fmt::Display::fmt(rewrite, f),
-            Self::Model(pick) => write!(f, "/model {}", pick.choice.model),
-            Self::Folder(change) => change.fmt(f),
-        }
-    }
 }
 
 /// Dropping the mailbox removes the agent's live state, then releases its name.

@@ -25,7 +25,7 @@ use crate::app::EXARCH;
 use crate::launcher::Launcher;
 use crate::provider::{PickByName, ProviderSource};
 use crate::record::{AgentId, Commit, Event, Resumed};
-use crate::window::{AccountAnswer, ContextRead, ContextRewrite, Dial, Window, WindowEvent};
+use crate::window::{AccountAnswer, AgentCommand, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnError;
@@ -664,12 +664,8 @@ impl App {
         self.unread = unread;
     }
 
-    pub(super) fn post_read(&mut self, read: ContextRead) {
-        self.window.read(self.tabs.focused(), read);
-    }
-
-    pub(super) fn post_rewrite(&mut self, rewrite: ContextRewrite) {
-        self.window.rewrite(self.tabs.focused(), rewrite);
+    pub(super) fn post_command(&mut self, command: AgentCommand) {
+        self.window.command(self.tabs.focused(), command);
     }
 
     /// Route one key press — the loop drops releases — to its one owner, in

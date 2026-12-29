@@ -6,7 +6,8 @@ use crate::bus::{Emitter as Recorder, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::ModelSelection;
 use crate::record::{
-    BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record, Started,
+    AgentCommand, BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record,
+    Started,
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::CancelCause;
@@ -182,7 +183,7 @@ fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<PostDetail>), Lease) {
     take_with(mailbox, FollowUp::Nothing)
 }
 
-fn next_command(mailbox: &mut AgentMailbox) -> Command {
+fn next_command(mailbox: &mut AgentMailbox) -> AgentCommand {
     let Next::Command { mut offered, .. } = mailbox.next() else {
         panic!("expected a command")
     };
@@ -205,7 +206,8 @@ fn start(mailbox: &mut AgentMailbox) -> Lease {
 
 enum Taken {
     Input(Post),
-    Command(Command),
+    Command(AgentCommand),
+    Model,
 }
 
 fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
@@ -217,6 +219,7 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
         } else if let Some((_, unit)) = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap() {
             taken.push(match unit {
                 OfferedItem::Command(_, command) => Taken::Command(command),
+                OfferedItem::Model(..) => Taken::Model,
                 unit => Taken::Input(input(unit).0),
             });
         }

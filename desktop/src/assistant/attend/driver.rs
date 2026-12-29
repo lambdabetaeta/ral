@@ -11,9 +11,7 @@ use crate::page::messages::{
 use crate::page::page_view::PageView;
 use exarch::provider::PickByName;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
-use exarch::window::{
-    AccountAnswer, AccountQuestion, ContextRewrite, Opening, Window, WindowEvent,
-};
+use exarch::window::{AccountAnswer, AccountQuestion, AgentCommand, Opening, Window, WindowEvent};
 use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
@@ -244,7 +242,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     fn change(&mut self, request: FolderRequestId, change: FolderChange) {
         if let DriverPhase::Live(live) = &mut self.run {
             self.requests.push_back((request, change.clone()));
-            live.window.folder(ROOT, change.into());
+            live.window
+                .command(ROOT, AgentCommand::Folder(change.into()));
         }
     }
 
@@ -270,7 +269,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             DriverPhase::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
             DriverPhase::Live(live) if !live.window.log().at_rest(ROOT) => WORKING,
             DriverPhase::Live(live) => {
-                return live.window.rewrite(ROOT, ContextRewrite::Rewind(turn));
+                return live.window.command(ROOT, AgentCommand::Rewind(turn));
             }
             _ => STARTING,
         };
@@ -559,7 +558,9 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             DriverPhase::Starting(_) | DriverPhase::Ended => return,
         };
         let asked = live.window.asked(commit);
-        let changing = (live.window.log()).waits(ROOT, |verb| matches!(verb, Verb::Folder(_)));
+        let changing = (live.window.log()).waits(ROOT, |verb| {
+            matches!(verb, Verb::Other(AgentCommand::Folder(_)))
+        });
         let drawn = live.picture.slice(commit, asked);
         let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
         for row in commit.records() {

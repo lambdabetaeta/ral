@@ -2,15 +2,15 @@ use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::UserAction;
-use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after, run_commits};
+use crate::bus::{Next, commits_after, run_commits};
 use crate::provider::scripted::Script;
 use crate::provider::state;
 use crate::provider::{
     Account, Choice, Login, Pick, ProviderSource, Tuning, UpstreamList, unrecorded,
 };
 use crate::record::{
-    Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors, Transcript,
-    ViewEvent,
+    AgentCommand, Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
+    Transcript, ViewEvent,
 };
 use ral_core::own::OwnDir;
 use ral_core::process::{RootCause, SessionScope};
@@ -35,19 +35,14 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let handle = session.address();
     assert!(
         handle
-            .act(UserAction::Command(Command::ContextRead(
-                ContextRead::Open {
-                    memory: crate::record::Memory::Amnemon,
-                    name: Some("must-not-open".into()),
-                }
-            )))
+            .act(UserAction::Command(AgentCommand::New {
+                name: Some("must-not-open".into()),
+            }))
             .is_err()
     );
     assert!(
         handle
-            .act(UserAction::Command(Command::ContextRewrite(
-                ContextRewrite::Clear
-            )))
+            .act(UserAction::Command(AgentCommand::Clear))
             .is_err()
     );
     assert!(!handle.is_live());
@@ -55,8 +50,8 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     assert_eq!(testkit::seen(&run, id).map(|(writes, _)| writes), born);
 }
 
-fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
-    let post = session.address().act(UserAction::Command(command)).unwrap();
+fn take(session: &mut Agent, action: UserAction) -> (PostId, u64, Vec<Commit>) {
+    let post = session.address().act(action).unwrap();
     let recorder = session.emitter();
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
@@ -86,14 +81,10 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     let session = Agent::for_test("system").unwrap();
     let handle = session.address();
     let clear = handle
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Clear,
-        )))
+        .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
     let close = handle
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Close,
-        )))
+        .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     let id = handle.id();
     let fleet = session.fleet.clone();
@@ -143,14 +134,10 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
     let session = Agent::for_test_with(launch).unwrap();
     let handle = session.address();
     let post = handle
-        .act(UserAction::Command(Command::ContextRead(
-            ContextRead::Resources,
-        )))
+        .act(UserAction::Command(AgentCommand::Resources))
         .unwrap();
     handle
-        .act(UserAction::Command(Command::ContextRewrite(
-            ContextRewrite::Close,
-        )))
+        .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
@@ -185,7 +172,7 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
 fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     let mut session = Agent::for_test("system").unwrap();
     session.engine().transport().disconnect(testkit::dropped());
-    let (post, syncs, commits) = take(&mut session, Command::ContextRead(ContextRead::Resources));
+    let (post, syncs, commits) = take(&mut session, UserAction::Command(AgentCommand::Resources));
     assert_eq!(syncs, 0);
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
@@ -201,7 +188,7 @@ fn refused_change(session: &mut Agent) {
         folder: 0,
         survivors: Survivors::Spare,
     };
-    let (post, _, commits) = take(session, Command::Folder(change));
+    let (post, _, commits) = take(session, UserAction::Command(AgentCommand::Folder(change)));
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
     };
@@ -271,7 +258,7 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
         let mut session = minting(mint.then(Script::new).into_iter().collect(), None);
         let pick = routed_pick();
         let old = session.body.client.selected().clone();
-        let (post, syncs, commits) = take(&mut session, Command::Model(pick.clone()));
+        let (post, syncs, commits) = take(&mut session, UserAction::Model(pick.clone()));
         let [commit] = commits.as_slice() else {
             panic!("one take line: {commits:?}");
         };
@@ -303,8 +290,8 @@ fn a_switch_that_cannot_be_certified_is_not_saved_and_that_is_told() {
     let project = OwnDir::for_test("uncertified-switch").unwrap();
     let saved = &session.fleet.launch.policy.saved_model;
     saved.lock_ignore_poison().project = Ok(project.clone());
-    let command = Command::Model(routed_pick());
-    session.address().act(UserAction::Command(command)).unwrap();
+    let action = UserAction::Model(routed_pick());
+    session.address().act(action).unwrap();
     let Next::Command { mut offered, .. } = session.mailbox.next() else {
         panic!("a queued command offers a hand");
     };
@@ -343,7 +330,7 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
         .unwrap();
     assert_eq!(old.selected().max_tokens, None);
     set_provider(&mut session, old);
-    take(&mut session, Command::Model(routed_pick()));
+    take(&mut session, UserAction::Model(routed_pick()));
     let selected = session.address().inspect(|view| view.selected().clone());
     assert_eq!(selected.unwrap().max_tokens, Some(731));
 }
@@ -364,7 +351,10 @@ fn a_drained_open_command_is_removed_with_its_post() {
         let run = recorder.run();
         let newborn = run.allocate().unwrap().get() + 1;
         let name = name.map(str::to_owned);
-        let open = Command::ContextRead(ContextRead::Open { memory, name });
+        let open = match memory {
+            Amnemon => AgentCommand::New { name },
+            Mnemon => AgentCommand::Branch { name },
+        };
         let _post = session.address().act(UserAction::Command(open)).unwrap();
 
         let mut offered = session.mailbox.drain();
@@ -400,17 +390,15 @@ fn a_drained_open_command_is_removed_with_its_post() {
 #[cfg(unix)]
 #[test]
 fn a_stop_with_no_job_ends_a_new_that_waits_for_an_engine() {
-    use crate::record::Memory;
     use crate::test_helper::{FakeFactory, Guest};
     use std::sync::atomic::{AtomicBool, Ordering};
     let frozen = Arc::new(AtomicBool::new(false));
     let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
     let launch = crate::agent::TestLaunch::new("system");
     let (mut session, _scratch) = Agent::socket_for_test(launch, factory);
-    let new = Command::ContextRead(ContextRead::Open {
-        memory: Memory::Amnemon,
+    let new = AgentCommand::New {
         name: Some("unopened".into()),
-    });
+    };
     session.address().act(UserAction::Command(new)).unwrap();
     frozen.store(true, Ordering::SeqCst);
     let address = session.address().clone();

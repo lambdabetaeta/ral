@@ -11,8 +11,8 @@ use crate::agent::{
 };
 use crate::bus::UserAction;
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Command, Declined, FollowUp, Lease, LiveStates,
-    NameReservation, Next, OfferedItem, PostDetail, Run, Vitals, run_commits,
+    AgentAddress, AgentLog, AgentMailbox, Declined, FollowUp, Lease, LiveStates, NameReservation,
+    Next, OfferedItem, PostDetail, Run, Vitals, run_commits,
 };
 use crate::card::{Card, Mark};
 use crate::failure::{AgentFailure, EngineStep};
@@ -21,9 +21,9 @@ use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
-    AgentId, BirthKind, Brief, Cause, Commit, Cursor, FolderChange, FolderOutcome, Forensic,
-    Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender, Started, Survivors,
-    Transcript, Transient, Voice,
+    AgentCommand, AgentId, BirthKind, Brief, Cause, Commit, Cursor, FolderChange, FolderOutcome,
+    Forensic, Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender, Started,
+    Survivors, Transcript, Transient, Voice,
 };
 use crate::record::{LocalControl, Proposal};
 use ral_core::Runtime;
@@ -205,12 +205,9 @@ pub(crate) fn test_agent(
             .lock_ignore_poison();
         let command = fixture
             .address()
-            .act(UserAction::Command(crate::bus::Command::ContextRead(
-                crate::bus::ContextRead::Open {
-                    memory: Memory::Amnemon,
-                    name: Some(name.into()),
-                },
-            )))
+            .act(UserAction::Command(AgentCommand::New {
+                name: Some(name.into()),
+            }))
             .expect("fixture hatch posts");
         let mut offered = fixture.drain();
         assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == command));
@@ -618,7 +615,7 @@ pub(crate) fn withdraw(root: &AgentAddress, survivors: Survivors) -> Result<Post
         folder: 0,
         survivors,
     };
-    root.act(UserAction::Command(Command::Folder(change)))
+    root.act(UserAction::Command(AgentCommand::Folder(change)))
 }
 
 /// Proposes what it is given.
@@ -726,13 +723,12 @@ pub(crate) fn human_child(
         )
         .map_err(|why| failure(EngineStep::Starting, why).plain())?;
     let actor = session.address().clone();
+    let open = match memory {
+        Memory::Amnemon => AgentCommand::New { name: requested },
+        Memory::Mnemon => AgentCommand::Branch { name: requested },
+    };
     let post = actor
-        .act(UserAction::Command(crate::bus::Command::ContextRead(
-            crate::bus::ContextRead::Open {
-                memory,
-                name: requested,
-            },
-        )))
+        .act(UserAction::Command(open))
         .map_err(|why| why.to_string())?;
     let mut offered = session.mailbox.drain();
     assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == post));
@@ -932,7 +928,7 @@ impl Agent {
     }
 
     pub(crate) fn clear(&mut self) -> Result<(), String> {
-        let command = crate::bus::Command::ContextRewrite(crate::bus::ContextRewrite::Clear);
+        let command = AgentCommand::Clear;
         self.address()
             .act(UserAction::Command(command))
             .map_err(|why| why.to_string())?;
