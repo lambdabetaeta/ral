@@ -249,8 +249,11 @@ mod tests {
         failed
             .recv_timeout(WAIT)
             .expect("a failed start returns before joining its drains");
-        let left = ready.read(&mut phase).expect("rollback closes the output");
-        assert_eq!(left, 0);
+        let mut left = Vec::new();
+        ready
+            .read_to_end(&mut left)
+            .expect("rollback closes the output");
+        assert!(left.is_empty(), "{left:?}");
         let premature = settled.recv_timeout(Duration::from_millis(50));
         observer.send(b'R').expect("release the sink");
         assert_eq!(premature, Err(mpsc::RecvTimeoutError::Timeout));
