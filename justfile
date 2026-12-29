@@ -42,6 +42,9 @@ _bless $RAL_BLESS:
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --features {{features}} --keep-going
+    # As released: with the tests come features that hide a missing item.
+    cargo check -p ral -p exarch
+    cargo check -p synod -p exarch-gui
     cargo test -p ral-lint
 
 # Generate Rust documentation and check its links.
