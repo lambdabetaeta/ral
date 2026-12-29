@@ -182,7 +182,7 @@ async fn list_login(
     let token = cell
         .prepare(admit)
         .await
-        .map_err(|why| format!("could not refresh the login: {}", why.describe()))?;
+        .map_err(|why| format!("could not refresh the login: {why}"))?;
     let endpoint = &account.service.endpoint;
     let request = match token.login() {
         Login::Chatgpt => http

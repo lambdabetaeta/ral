@@ -412,7 +412,7 @@ fn a_rewind_drops_what_it_takes_and_cuts_no_shown_gist() {
     fold(&mut context);
     let cut = context.rewindable(2).unwrap_err();
     assert_eq!(
-        cut.describe(),
+        cut.to_string(),
         "turn 2 lies inside the gist over turns 1–2, which the context shows in place of those turns"
     );
     assert_eq!(cut.advice(), ["rewind to turn 1 or to turn 3"]);
@@ -427,7 +427,7 @@ fn a_rewind_drops_what_it_takes_and_cuts_no_shown_gist() {
     assert!(context.is_ready());
     assert_eq!(context.current_turn(), Some(4));
     assert_eq!(
-        context.rewindable(5).unwrap_err().describe(),
+        context.rewindable(5).unwrap_err().to_string(),
         "there is no turn 5"
     );
 

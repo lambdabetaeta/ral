@@ -251,7 +251,7 @@ impl Agent {
                 Err(Fault::Disconnected(cause)) => return Err(Cause::disconnected(&cause)),
                 Err(Fault::Unavailable(failure)) => return Err(unrecorded(&failure)),
                 Err(Fault::Refused(why)) => {
-                    self.note_error(&why.describe());
+                    self.note_error(&why.to_string());
                     return Err(Cause::Context(why));
                 }
                 Err(Fault::Panicked(why)) => {
@@ -389,9 +389,8 @@ impl Agent {
                 .map_or(Unavailable::Ended, Unavailable::Failed)),
             Err(refusal) => {
                 self.note_error(&format!(
-                    "{}: the resume could not be scheduled: {}",
-                    limit.label(),
-                    refusal.describe()
+                    "{}: the resume could not be scheduled: {refusal}",
+                    limit.label()
                 ));
                 Ok(())
             }

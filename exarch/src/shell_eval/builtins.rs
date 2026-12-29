@@ -217,21 +217,12 @@ impl EolScan {
 const LONGEST_LINE: usize = 16 << 20;
 
 /// A line past [`LONGEST_LINE`], by its 1-based number.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "line {0} is longer than {mib} MiB; is the file minified or generated?",
+    mib = LONGEST_LINE >> 20
+)]
 struct LongLine(u64);
-
-impl std::fmt::Display for LongLine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "line {} is longer than {} MiB; is the file minified or generated?",
-            self.0,
-            LONGEST_LINE >> 20
-        )
-    }
-}
-
-impl std::error::Error for LongLine {}
 
 /// The line a stream is in, and how far into it.
 struct LineRun {

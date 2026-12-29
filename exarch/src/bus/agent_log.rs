@@ -18,7 +18,8 @@ use ral_core::own::OwnDir;
 use ral_core::process::ScopeNode;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
-use std::{fmt, io};
+use std::io;
+use thiserror::Error;
 
 pub struct AgentLog {
     grants: RecordedGrants,
@@ -29,24 +30,15 @@ pub struct AgentLog {
 }
 
 /// Why a protocol mutation did not commit.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum Uncommitted {
     /// Refused as written: nothing was recorded and the session is usable.
+    #[error("{0}")]
     Refused(ContextFailure),
     /// The writer failed: the session has ended.
+    #[error("{0}")]
     Unavailable(Unavailable),
 }
-
-impl fmt::Display for Uncommitted {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused(why) => f.write_str(&why.describe()),
-            Self::Unavailable(failure) => failure.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for Uncommitted {}
 
 impl From<Unavailable> for Uncommitted {
     fn from(failure: Unavailable) -> Self {

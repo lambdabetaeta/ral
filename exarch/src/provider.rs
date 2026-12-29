@@ -107,7 +107,7 @@ async fn fetch_json<T: DeserializeOwned>(
     secrets: &[&Secret],
     admit: &Admission,
 ) -> Result<T, String> {
-    admit(Submission::Errand).map_err(|why| why.describe())?;
+    admit(Submission::Errand).map_err(|why| why.to_string())?;
     let response = request
         .send()
         .await

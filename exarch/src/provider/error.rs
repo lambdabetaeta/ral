@@ -318,8 +318,8 @@ impl ProviderError {
                 )
             }
             Self::Terminal(cause) => first_line(&cause.message).to_owned(),
-            Self::Credential(cause) => first_line(&cause.describe()).to_owned(),
-            Self::Unavailable(cause) => first_line(&cause.describe()).to_owned(),
+            Self::Credential(cause) => first_line(&cause.to_string()).to_owned(),
+            Self::Unavailable(cause) => first_line(&cause.to_string()).to_owned(),
         };
         summary
             .split(['\r', '\n'])

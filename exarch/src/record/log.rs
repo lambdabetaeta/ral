@@ -220,7 +220,7 @@ pub(super) fn read_lines<R: Read + Seek>(
                     let cause = RecordLineFailure::from(fault);
                     io::Error::new(
                         io::ErrorKind::InvalidData,
-                        format!("line {number} of {path} {}", cause.describe()),
+                        format!("line {number} of {path} {cause}"),
                     )
                 })
             } else {
@@ -320,7 +320,7 @@ impl Unavailable {
 impl fmt::Display for Unavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let failure = self.failure();
-        f.write_str(&failure.describe())?;
+        write!(f, "{failure}")?;
         for hint in failure.advice() {
             write!(f, "; {hint}")?;
         }
@@ -403,7 +403,7 @@ impl Ledger {
         })?;
         let bytes = self.written.end..self.written.end + line.len() as u64;
         let line = PhysicalLine::parse(number, bytes, text).map_err(|fault| {
-            let cause = RecordLineFailure::from(fault).describe();
+            let cause = RecordLineFailure::from(fault);
             invalid(format!("line {number} of the run log {cause}"))
         })?;
         self.accept(&line, before)

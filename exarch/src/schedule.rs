@@ -14,8 +14,8 @@
 use crate::bus::{AgentAddress, AgentMailbox, IdleLimit, ScheduleBookError, ScheduleId};
 use crate::clock;
 use crate::failure::{
-    CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
-    DurationFailure, ScheduleFailure,
+    CronCause, CronFailure, CronField, CronFieldCause, DurationCause, DurationFailure,
+    ScheduleFailure,
 };
 use crate::record::{
     Listening, Schedule, ScheduleOrigin, SideRow, Unavailable, escape_line_breaks, wakeup_text,
@@ -24,7 +24,7 @@ use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 use ral_core::data::datum::{Datum, UnsignedInt};
-use ral_core::fact::{HostCause, NumberFault};
+use ral_core::fact::NumberFault;
 use ral_core::process::{Deadline, Scope, arm_callback};
 use ral_core::ty::Typed;
 use std::collections::HashMap;
@@ -380,7 +380,7 @@ impl std::str::FromStr for IdleLimit {
         if text.trim() == "never" {
             return Ok(Self::Never);
         }
-        let refused = |why: DurationFailure| format!("{}; or `never`", why.describe());
+        let refused = |why: DurationFailure| format!("{why}; or `never`");
         parse_duration(text).map(Self::After).map_err(refused)
     }
 }
@@ -552,10 +552,7 @@ impl ScheduleRegistry {
                     .map_err(|why| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
-                            format!(
-                                "schedule {label:?} has invalid recorded cron: {}",
-                                DecodeRefusal::Cron(why).describe(),
-                            ),
+                            format!("schedule {label:?} has invalid recorded cron: {why}"),
                         )
                     })?;
                 Ok((label, booking, cron, at))

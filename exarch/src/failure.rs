@@ -44,41 +44,66 @@ pub(crate) use skill::{FrontmatterFailure, PodKind, SkillFailure, SkillField, Sk
 use ral_core::Error;
 use ral_core::fact::{ActualValue, Count, HostCause, Reason};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum DecodeRefusal {
+    #[error("{}", describe_invalid_agent_name(.0))]
     AgentName(String),
+    #[error("{0}")]
     Address(String),
+    #[error("{0}")]
     IdleLimit(String),
+    #[error("{0}")]
     Cron(CronFailure),
+    #[error("{0}")]
     Duration(DurationFailure),
+    #[error("{0}")]
     TurnSpan(InvertedTurnSpan),
+    #[error("provider role cannot be empty")]
     EmptyProviderRole,
+    #[error("{0}")]
     Card(CardFailure),
+    #[error("the list of gists is empty")]
     NoGists,
+    #[error("a gist's text has {bytes} bytes; limit is {limit}")]
     LongGist { bytes: Count, limit: Count },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CardFailure {
+    #[error("expected a card, got {0}")]
     NotCard(ActualValue),
+    #[error("card cannot be empty")]
     Empty,
+    #[error("a card's `{0}` takes an Int, but this is text (String)")]
     TextForNumber(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ExarchFailure {
+    #[error("policy: {0}")]
     Policy(PolicyFailure),
+    #[error("agent: {0}")]
     Agent(AgentFailure),
+    #[error("engine: {0}")]
     Engine(EngineFailure),
+    #[error("recording: {0}")]
     Recording(RecordingFailure),
+    #[error("context: {0}")]
     Context(ContextFailure),
+    #[error("schedule: {0}")]
     Schedule(ScheduleFailure),
+    #[error("edit: {0}")]
     Edit(EditFailure),
+    #[error("skill: {0}")]
     Skill(SkillFailure),
+    #[error("exarch-look: {0}")]
     Picture(PictureFailure),
+    #[error("exarch-give: {0}")]
     Give(GiveFailure),
+    #[error("mcp: {0}")]
     Mcp(McpFailure),
     /// A search's hits passed what ral holds of a text.
+    #[error("search: the matches come to more than 64 MiB")]
     TooManyMatches,
 }
 
@@ -101,20 +126,7 @@ impl HostCause for ExarchFailure {
     const HOST: &'static str = "exarch";
 
     fn describe(&self) -> String {
-        match self {
-            Self::Policy(value) => format!("policy: {}", value.describe()),
-            Self::Agent(value) => format!("agent: {}", value.describe()),
-            Self::Engine(value) => format!("engine: {}", value.describe()),
-            Self::Recording(value) => format!("recording: {}", value.describe()),
-            Self::Context(value) => format!("context: {}", value.describe()),
-            Self::Schedule(value) => format!("schedule: {}", value.describe()),
-            Self::Edit(value) => format!("edit: {}", value.describe()),
-            Self::Skill(value) => format!("skill: {}", value.describe()),
-            Self::Picture(value) => format!("exarch-look: {}", value.describe()),
-            Self::Give(value) => format!("exarch-give: {}", value.describe()),
-            Self::Mcp(value) => format!("mcp: {value}"),
-            Self::TooManyMatches => "search: the matches come to more than 64 MiB".into(),
-        }
+        self.to_string()
     }
 
     fn advice(&self) -> Vec<String> {
@@ -137,19 +149,7 @@ impl HostCause for DecodeRefusal {
     const HOST: &'static str = "exarch";
 
     fn describe(&self) -> String {
-        match self {
-            Self::AgentName(name) => describe_invalid_agent_name(name),
-            Self::Address(why) | Self::IdleLimit(why) => why.clone(),
-            Self::Cron(c) => c.describe(),
-            Self::Duration(c) => c.describe(),
-            Self::TurnSpan(c) => c.to_string(),
-            Self::NoGists => "the list of gists is empty".into(),
-            Self::LongGist { bytes, limit } => {
-                format!("a gist's text has {bytes} bytes; limit is {limit}")
-            }
-            Self::EmptyProviderRole => "provider role cannot be empty".into(),
-            Self::Card(c) => c.describe(),
-        }
+        self.to_string()
     }
 
     fn advice(&self) -> Vec<String> {
@@ -162,16 +162,14 @@ impl HostCause for DecodeRefusal {
     }
 }
 
-impl CardFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::NotCard(found) => format!("expected a card, got {found}"),
-            Self::Empty => "card cannot be empty".into(),
-            Self::TextForNumber(field) => {
-                format!("a card's `{field}` takes an Int, but this is text (String)")
-            }
-        }
-    }
+/// `items` in a row, with `separator` between them.
+fn joined(items: impl IntoIterator<Item = impl ToString>, separator: &str) -> String {
+    let items: Vec<_> = items.into_iter().map(|item| item.to_string()).collect();
+    items.join(separator)
+}
+
+fn escaped(names: &[String]) -> String {
+    joined(names.iter().map(|name| name.escape_debug()), ", ")
 }
 
 /// What another machine said, in one line and without control characters.
@@ -306,7 +304,7 @@ mod tests {
             let failure = DecodeFailure::new(DecodeCause::host(&refusal));
             let decoded = DecodeFailure::decode(&failure.clone().encode()).unwrap();
             assert_eq!(decoded, failure);
-            assert_eq!([refusal.describe(), decoded.to_string()], [told, told]);
+            assert_eq!([refusal.to_string(), decoded.to_string()], [told, told]);
         }
     }
 }

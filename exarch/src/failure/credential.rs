@@ -5,8 +5,10 @@ use ral_core::fact::{IoCause, JsonInputFailure};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use strum::IntoStaticStr;
+use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
+#[error("{} account {account:?}: {cause}", <&str>::from(*.service))]
 #[serde(deny_unknown_fields)]
 pub struct CredentialFailure {
     pub account: String,
@@ -21,81 +23,102 @@ pub enum CredentialService {
     Codex,
     Grok,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CredentialCause {
+    #[error(
+        "the credential owner panicked; a refresh may have rotated the credential; sign in again"
+    )]
     OwnerPanicked,
+    #[error(
+        "the credential owner stopped before reporting; the refresh outcome is unknown; sign in again"
+    )]
     OwnerStopped,
+    #[error("the credential was removed from the store; sign in again")]
     Removed,
+    #[error("a previous refresh may have rotated this credential; sign in again")]
     UnresolvedRotation,
+    #[error("{operation}: {cause}")]
     Store {
         operation: CredentialStoreOperation,
         #[serde(with = "as_datum")]
         cause: IoCause,
     },
+    #[error("timed out waiting for the credential store; another process may be holding it")]
     LeaseTimedOut,
+    #[error("credential preparation timed out before sending a refresh request; retrying is safe")]
     PreparationDeadline,
+    #[error("{outcome}: {cause}")]
     Refresh {
         outcome: RefreshOutcome,
         cause: RefreshFailure,
     },
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialStoreOperation {
+    #[error("could not open the credential store lease")]
     OpenLease,
+    #[error("could not lock the credential store lease")]
     LockLease,
+    #[error("could not read the credential store")]
     Read,
+    #[error("the credential rotated, but could not be saved")]
     PersistSuccessor,
+    #[error("the credential rotated, but could not be saved")]
     PersistFreshRotation,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[serde(rename_all = "snake_case")]
 pub enum RefreshOutcome {
+    #[error("refresh request was not sent; retrying is safe")]
     NotSubmitted,
+    #[error("the issuer rejected the refresh request without rotating the credential")]
     Rejected,
+    #[error(
+        "could not confirm the refresh; the issuer may have rotated the credential; sign in again"
+    )]
     Ambiguous,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RefreshFailure {
+    #[error("timed out: {}", ral_core::text::precise_seconds(*.0))]
     TimedOut(Duration),
+    #[error("{0}")]
     Service(String),
     /// The issuer says the sign-in no longer holds.
+    #[error("{0}")]
     Expired(String),
+    #[error("invalid credential refresh response (HTTP {status}): {cause}")]
     Response {
         status: u16,
         #[serde(with = "as_datum")]
         cause: JsonInputFailure,
     },
+    #[error("missing token: {0}")]
     MissingToken(RefreshTokenField),
+    #[error("empty token: {0}")]
     EmptyToken(RefreshTokenField),
+    #[error("invalid expiry: credential lifetime must be positive, got {0} seconds")]
     InvalidExpiry(u64),
-    ExpiryOverflow {
-        now: u64,
-        seconds: u64,
-    },
+    #[error(
+        "expiry overflow: credential lifetime of {seconds} seconds overflows the expiry timestamp \
+         from {now} seconds since the Unix epoch"
+    )]
+    ExpiryOverflow { now: u64, seconds: u64 },
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[serde(rename_all = "snake_case")]
 pub enum RefreshTokenField {
-    #[strum(serialize = "access-token")]
+    #[error("access token")]
     Access,
-    #[strum(serialize = "refresh-token")]
+    #[error("refresh token")]
     Refresh,
-    #[strum(serialize = "id-token")]
+    #[error("id token")]
     Id,
 }
 impl CredentialFailure {
-    pub(crate) fn describe(&self) -> String {
-        format!(
-            "{} account {:?}: {}",
-            <&str>::from(self.service),
-            self.account,
-            self.cause.describe()
-        )
-    }
-
     fn expired_or_revoked(&self) -> bool {
         matches!(
             self.cause,
@@ -148,72 +171,5 @@ impl CredentialFailure {
         } else {
             Vec::new()
         }
-    }
-}
-
-impl CredentialCause {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::OwnerPanicked => "the credential owner panicked; a refresh may have rotated the credential; sign in again".to_owned(),
-            Self::OwnerStopped => "the credential owner stopped before reporting; the refresh outcome is unknown; sign in again".to_owned(),
-            Self::Removed => "the credential was removed from the store; sign in again".to_owned(),
-            Self::UnresolvedRotation => "a previous refresh may have rotated this credential; sign in again".to_owned(),
-            Self::Store { operation, cause } => {
-                let step = match operation {
-                    CredentialStoreOperation::OpenLease => "could not open the credential store lease",
-                    CredentialStoreOperation::LockLease => "could not lock the credential store lease",
-                    CredentialStoreOperation::Read => "could not read the credential store",
-                    CredentialStoreOperation::PersistSuccessor
-                    | CredentialStoreOperation::PersistFreshRotation => {
-                        "the credential rotated, but could not be saved"
-                    }
-                };
-                format!("{step}: {cause}")
-            }
-            Self::LeaseTimedOut => "timed out waiting for the credential store; another process may be holding it".to_owned(),
-            Self::PreparationDeadline => "credential preparation timed out before sending a refresh request; retrying is safe".to_owned(),
-            Self::Refresh { outcome, cause } => {
-                let outcome = match outcome {
-                    RefreshOutcome::NotSubmitted => "refresh request was not sent; retrying is safe",
-                    RefreshOutcome::Rejected => {
-                        "the issuer rejected the refresh request without rotating the credential"
-                    }
-                    RefreshOutcome::Ambiguous => {
-                        "could not confirm the refresh; the issuer may have rotated the credential; sign in again"
-                    }
-                };
-                format!("{outcome}: {}", cause.describe())
-            }
-        }
-    }
-}
-
-impl RefreshFailure {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::TimedOut(value) => {
-                format!("timed out: {}", ral_core::text::precise_seconds(*value))
-            }
-            Self::Service(value) | Self::Expired(value) => value.clone(),
-            Self::Response { status, cause } => {
-                format!("invalid credential refresh response (HTTP {status}): {cause}")
-            }
-            Self::MissingToken(value) => format!("missing token: {}", value.describe()),
-            Self::EmptyToken(value) => format!("empty token: {}", value.describe()),
-            Self::InvalidExpiry(seconds) => {
-                format!(
-                    "invalid expiry: credential lifetime must be positive, got {seconds} seconds"
-                )
-            }
-            Self::ExpiryOverflow { now, seconds } => format!(
-                "expiry overflow: credential lifetime of {seconds} seconds overflows the expiry timestamp from {now} seconds since the Unix epoch"
-            ),
-        }
-    }
-}
-
-impl RefreshTokenField {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
     }
 }

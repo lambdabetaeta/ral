@@ -2,21 +2,30 @@
 
 use ral_core::fact::IoCause;
 use strum::IntoStaticStr;
+use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum SkillFailure {
+    #[error("{}", describe_invalid_skill_name(.0))]
     InvalidName(String),
+    #[error("no skill named '{}'", .0.escape_debug())]
     Missing(String),
+    #[error("could not read skill '{}' from {place}: {cause}", .name.escape_debug())]
     Read {
         name: String,
         place: SkillPlace,
         cause: IoCause,
     },
+    #[error(
+        "could not load skill '{}' from {place}: invalid YAML frontmatter: {detail}",
+        .name.escape_debug()
+    )]
     Yaml {
         name: String,
         place: SkillPlace,
         detail: String,
     },
+    #[error("could not load skill '{}' from {place}: {cause}", .name.escape_debug())]
     Frontmatter {
         name: String,
         place: SkillPlace,
@@ -24,19 +33,35 @@ pub(crate) enum SkillFailure {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum SkillPlace {
+    #[error("{0}")]
     Disk(String),
+    #[error("built into exarch")]
     Builtin,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum FrontmatterFailure {
+    #[error("missing YAML frontmatter")]
     Missing,
+    #[error("YAML frontmatter must be a mapping, got {}", <&str>::from(*.0))]
     NotMapping(PodKind),
+    #[error("frontmatter must contain a String {} field", <&str>::from(*.0))]
     MissingField(SkillField),
+    #[error(
+        "frontmatter field {} must be a String, got {}",
+        <&str>::from(*.field),
+        <&str>::from(*.found)
+    )]
     FieldShape { field: SkillField, found: PodKind },
+    #[error("{}", describe_invalid_skill_name(.0))]
     InvalidName(String),
+    #[error(
+        "frontmatter name '{}' must match directory name '{}'",
+        .declared.escape_debug(),
+        .directory.escape_debug()
+    )]
     DirectoryNameMismatch { declared: String, directory: String },
 }
 
@@ -67,34 +92,6 @@ fn describe_invalid_skill_name(name: &str) -> String {
 }
 
 impl SkillFailure {
-    pub(super) fn describe(&self) -> String {
-        match self {
-            Self::InvalidName(name) => describe_invalid_skill_name(name),
-            Self::Missing(name) => format!("no skill named '{}'", name.escape_debug()),
-            Self::Read { name, place, cause } => format!(
-                "could not read skill '{}' from {}: {}",
-                name.escape_debug(),
-                place.describe(),
-                cause
-            ),
-            Self::Yaml {
-                name,
-                place,
-                detail,
-            } => format!(
-                "could not load skill '{}' from {}: invalid YAML frontmatter: {detail}",
-                name.escape_debug(),
-                place.describe()
-            ),
-            Self::Frontmatter { name, place, cause } => format!(
-                "could not load skill '{}' from {}: {}",
-                name.escape_debug(),
-                place.describe(),
-                cause.describe()
-            ),
-        }
-    }
-
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
             Self::Missing(_) => vec!["did you mean one that skill-list shows?".into()],
@@ -102,49 +99,6 @@ impl SkillFailure {
             | Self::Read { .. }
             | Self::Yaml { .. }
             | Self::Frontmatter { .. } => Vec::new(),
-        }
-    }
-}
-
-impl SkillPlace {
-    fn describe(&self) -> &str {
-        match self {
-            Self::Disk(path) => path,
-            Self::Builtin => "built into exarch",
-        }
-    }
-}
-
-impl FrontmatterFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Missing => "missing YAML frontmatter".into(),
-            Self::NotMapping(found) => {
-                format!(
-                    "YAML frontmatter must be a mapping, got {}",
-                    <&str>::from(*found)
-                )
-            }
-            Self::MissingField(field) => {
-                format!(
-                    "frontmatter must contain a String {} field",
-                    <&str>::from(*field)
-                )
-            }
-            Self::FieldShape { field, found } => format!(
-                "frontmatter field {} must be a String, got {}",
-                <&str>::from(*field),
-                <&str>::from(*found)
-            ),
-            Self::InvalidName(name) => describe_invalid_skill_name(name),
-            Self::DirectoryNameMismatch {
-                declared,
-                directory,
-            } => format!(
-                "frontmatter name '{}' must match directory name '{}'",
-                declared.escape_debug(),
-                directory.escape_debug()
-            ),
         }
     }
 }

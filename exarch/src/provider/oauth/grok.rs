@@ -303,7 +303,7 @@ fn finalize(raw: RefreshResponse) -> Result<OAuthToken, String> {
         issued: claims.sub,
         email: claims.email,
         expires_at: expires_at(raw.expires_in, crate::app::now_secs())
-            .map_err(|cause| cause.describe())?,
+            .map_err(|cause| cause.to_string())?,
         grant: Grant::Grok,
     })
 }

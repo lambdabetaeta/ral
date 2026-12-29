@@ -179,7 +179,7 @@ impl Context {
             if let Transcript::AssistantMessage { message, .. } = protocol
                 && let Err(cause) = checked_call_ids(message)
             {
-                return format!("record {n} has invalid tool call ids: {}", cause.describe());
+                return format!("record {n} has invalid tool call ids: {cause}");
             }
             format!(
                 "record {n} is foreign protocol data, not a gap that quiesce can repair; was record.jsonl hand-edited or written by an incompatible exarch?"
@@ -212,7 +212,7 @@ impl Context {
             ));
         }
         if let Transcript::Rewound { anchor } = protocol {
-            self.rewindable(*anchor).map_err(|why| why.describe())?;
+            self.rewindable(*anchor).map_err(|why| why.to_string())?;
         }
         let gisted = if let Transcript::Gisted { gists } = protocol {
             Some(self.gisted(gists, None).map_err(|faults| {

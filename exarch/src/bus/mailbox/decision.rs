@@ -355,12 +355,7 @@ impl AgentMailbox {
                 Some("Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into())
             } else {
                 let over = within.poll().err();
-                over.map(|over| {
-                    format!(
-                        "cannot clear: {}",
-                        AgentFailure::NotStarted(over.cause).describe()
-                    )
-                })
+                over.map(|over| format!("cannot clear: {}", AgentFailure::NotStarted(over.cause)))
             };
             if let Some(text) = refused {
                 let taken = LocalControl::Taken {

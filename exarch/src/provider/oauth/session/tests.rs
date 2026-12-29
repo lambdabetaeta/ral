@@ -274,7 +274,7 @@ async fn a_panicked_exchange_is_ambiguous_and_keeps_its_text_to_itself() {
     assert_eq!(error.cause, CredentialCause::OwnerPanicked);
     assert_eq!(error.account, account_id(&token()).as_str());
     assert_eq!(error.service, CredentialService::Grok);
-    assert!(!error.describe().contains("secret payload"));
+    assert!(!error.to_string().contains("secret payload"));
     assert_eq!(credential(&handle), TokenState::Uncertain(token()).into());
 }
 

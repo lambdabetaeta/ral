@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, iter};
+use thiserror::Error;
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("refused line {line}, slot {slot}: {reason}")]
 pub struct Refusal {
     pub line: u64,
     pub slot: usize,
@@ -35,18 +37,6 @@ impl Refusal {
         }
     }
 }
-
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "refused line {}, slot {}: {}",
-            self.line, self.slot, self.reason
-        )
-    }
-}
-
-impl std::error::Error for Refusal {}
 
 /// One physical line: an act of the run, or rows one agent writes alone.
 /// The log's enums are tagged externally: an internally tagged one is read

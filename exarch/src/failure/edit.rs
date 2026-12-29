@@ -1,87 +1,54 @@
 //! File editing builtin failure facts.
 
+use super::joined;
 use ral_core::fact::Count;
+use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum EditFailure {
+    #[error("no edits given")]
     NoEdits,
-    HashAbsent {
-        path: String,
-        hash: String,
-    },
+    #[error("no line in {path:?} hashes to {hash:?}")]
+    HashAbsent { path: String, hash: String },
+    #[error(
+        "hash {hash:?} matches multiple lines in {path:?}: {}",
+        joined(lines, ", ")
+    )]
     HashAmbiguous {
         path: String,
         hash: String,
         lines: Vec<Count>,
     },
-    DuplicateTargetLine {
-        path: String,
-        line: Count,
-    },
+    #[error("two edits name line {line} in {path:?}")]
+    DuplicateTargetLine { path: String, line: Count },
+    #[error("FROM must be non-empty")]
     EmptyFrom,
+    #[error(
+        "FROM matches {matches} times in {path:?}, first on {}; must match exactly once",
+        on_lines(lines)
+    )]
     MultipleLiteralMatches {
         path: String,
         matches: Count,
         /// Of the first few.
         lines: Vec<Count>,
     },
-    NoLiteralMatch {
-        path: String,
-        evidence: LiteralMiss,
-    },
+    #[error("FROM was not found in {path:?}{evidence}")]
+    NoLiteralMatch { path: String, evidence: LiteralMiss },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Each ends the sentence that FROM was not found.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum LiteralMiss {
+    #[error(", and FROM carries a literal backslash escape")]
     Escapes,
+    #[error(", but line {0} matches FROM's first non-empty line apart from leading whitespace")]
     Indentation(Count),
+    #[error("")]
     Absent,
 }
 
 impl EditFailure {
-    pub(super) fn describe(&self) -> String {
-        match self {
-            Self::NoEdits => "no edits given".into(),
-            Self::HashAbsent { path, hash } => format!("no line in {path:?} hashes to {hash:?}"),
-            Self::HashAmbiguous { path, hash, lines } => format!(
-                "hash {hash:?} matches multiple lines in {path:?}: {}",
-                lines
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Self::DuplicateTargetLine { path, line } => {
-                format!("two edits name line {line} in {path:?}")
-            }
-            Self::EmptyFrom => "FROM must be non-empty".into(),
-            Self::MultipleLiteralMatches {
-                path,
-                matches,
-                lines,
-            } => format!(
-                "FROM matches {matches} times in {path:?}, first on {} {}; must match exactly once",
-                if lines.len() == 1 { "line" } else { "lines" },
-                lines
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Self::NoLiteralMatch { path, evidence } => match evidence {
-                LiteralMiss::Escapes => {
-                    format!(
-                        "FROM was not found in {path:?}, and FROM carries a literal backslash escape"
-                    )
-                }
-                LiteralMiss::Indentation(line) => format!(
-                    "FROM was not found in {path:?}, but line {line} matches FROM's first non-empty line apart from leading whitespace"
-                ),
-                LiteralMiss::Absent => format!("FROM was not found in {path:?}"),
-            },
-        }
-    }
-
     pub(super) fn advice(&self) -> Vec<String> {
         let advice = match self {
             Self::HashAbsent { .. } | Self::HashAmbiguous { .. } => {
@@ -106,4 +73,9 @@ impl EditFailure {
         };
         vec![advice.into()]
     }
+}
+
+fn on_lines(lines: &[Count]) -> String {
+    let noun = if lines.len() == 1 { "line" } else { "lines" };
+    format!("{noun} {}", joined(lines, ", "))
 }

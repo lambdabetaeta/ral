@@ -70,10 +70,7 @@ pub(super) fn take_front(
                     refuse(
                         offered,
                         &mut body.log,
-                        format!(
-                            "could not rewind to turn {anchor}: {}{earliest}",
-                            error.describe()
-                        ),
+                        format!("could not rewind to turn {anchor}: {error}{earliest}"),
                     )?;
                 }
             }

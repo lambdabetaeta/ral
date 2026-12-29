@@ -3,15 +3,23 @@
 use ral_core::data::datum::Datum;
 use ral_core::fact::IoCause;
 use strum::IntoStaticStr;
+use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum RecordingFailure {
+    #[error(
+        "run ended because record '{}' {} failed: {cause}",
+        .record.escape_debug(),
+        <&str>::from(*.stage)
+    )]
     Recording {
         record: String,
         stage: RecordingStage,
         cause: IoCause,
     },
+    #[error("{0}")]
     Refused(String),
+    #[error("the agent has ended; recording is no longer permitted")]
     Ended,
 }
 
@@ -24,25 +32,6 @@ pub enum RecordingStage {
 }
 
 impl RecordingFailure {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::Recording {
-                record,
-                stage,
-                cause,
-            } => {
-                let subject = format!("record '{}'", record.escape_debug());
-                format!(
-                    "run ended because {subject} {} failed: {}",
-                    <&str>::from(*stage),
-                    cause
-                )
-            }
-            Self::Refused(reason) => reason.clone(),
-            Self::Ended => "the agent has ended; recording is no longer permitted".into(),
-        }
-    }
-
     pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::Recording { .. } => vec![

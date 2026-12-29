@@ -124,7 +124,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
             vec![field("stop_reason", stop_reason.clone())]
         }
         ProviderError::Terminal(cause) => vec![field("cause", prettify(&cause.message))],
-        ProviderError::Credential(cause) => std::iter::once(field("cause", cause.describe()))
+        ProviderError::Credential(cause) => std::iter::once(field("cause", cause.to_string()))
             .chain(
                 cause
                     .advice()
@@ -132,7 +132,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
                     .map(|advice| field("advice", advice)),
             )
             .collect(),
-        ProviderError::Unavailable(cause) => vec![field("cause", cause.describe())],
+        ProviderError::Unavailable(cause) => vec![field("cause", cause.to_string())],
     }
 }
 

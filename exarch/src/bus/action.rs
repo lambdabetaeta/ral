@@ -12,8 +12,8 @@ use crate::record::{
 };
 #[cfg(test)]
 use crate::record::{PostId, listed};
-use std::fmt;
 use std::sync::Arc;
+use thiserror::Error;
 
 /// A window and its action number identify a request.
 pub(crate) struct ActionId {
@@ -46,28 +46,18 @@ fn queued(verb: Verb, text: String) -> LocalControl {
 }
 
 /// The reason the action was refused.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum Declined {
+    #[error("agent {0} has ended; nothing was done")]
     Ended(AgentId),
     /// What the window saw is not what there is to stop.
+    #[error("that work is over; nothing was stopped")]
     JobEnded,
     /// No prompt is queued.
+    #[error("no prompt is queued; nothing was taken back")]
     Nothing,
+    #[error("the run could not record the act: {0}; inspect or resume the run before retrying")]
     Failed(Unavailable),
-}
-
-impl fmt::Display for Declined {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Ended(id) => write!(f, "agent {id} has ended; nothing was done"),
-            Self::JobEnded => f.write_str("that work is over; nothing was stopped"),
-            Self::Nothing => f.write_str("no prompt is queued; nothing was taken back"),
-            Self::Failed(why) => write!(
-                f,
-                "the run could not record the act: {why}; inspect or resume the run before retrying"
-            ),
-        }
-    }
 }
 
 impl Run {

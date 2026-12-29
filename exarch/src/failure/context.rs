@@ -1,9 +1,11 @@
 //! Conversation context and turn-span failure facts.
 
+use super::joined;
 use super::record::RecordReadFailure;
 use ral_core::data::datum::Datum;
 use ral_core::fact::Count;
-use std::fmt;
+use ral_core::text::plural;
+use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct TurnSpan {
@@ -12,21 +14,33 @@ pub struct TurnSpan {
 }
 
 /// A turn span named last turn first (`from > to`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("turn span starts at {from} after its end {to}")]
 pub struct InvertedTurnSpan {
     pub from: Count,
     pub to: Count,
 }
 
 /// Why a list of gists is refused.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum GistFault {
+    #[error("{} is listed twice. List it once.", .0.ids())]
     Twice(TurnSpan),
     /// There is no such turn.
+    #[error("There is no turn {0}. Name turns that `list and `open show.")]
     Missing(Count),
+    #[error("Turn {0} is the one you are writing. End the stretch before it.")]
     Writing(Count),
     /// An end of `stretch` falls inside `gist`. `whole` covers both; `short`
     /// is what is left of `stretch` outside.
+    #[error(
+        "{} cuts the gist {}. Cover it whole ({}) or {} ({}).",
+        .stretch.ids(),
+        .gist.ids(),
+        .whole.ids(),
+        keeping(stretch, short),
+        .short.ids()
+    )]
     Cuts {
         stretch: TurnSpan,
         gist: TurnSpan,
@@ -34,6 +48,12 @@ pub enum GistFault {
         short: TurnSpan,
     },
     /// `stretch` would open into `count` nodes; gists over `parts` divide them.
+    #[error(
+        "{} would open into {count} things; the limit is {limit}. Add gists for its parts to \
+         this list, such as {}.",
+        .stretch.ids(),
+        gists_over(parts)
+    )]
     Wide {
         stretch: TurnSpan,
         count: Count,
@@ -42,39 +62,53 @@ pub enum GistFault {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum ContextFailure {
+    #[error("there is no turn {0}")]
     NoTurn(Count),
+    #[error("there is no gist over {}", .0.describe())]
     NoGist(TurnSpan),
-    ReadTooWide {
-        turns: Count,
-        limit: Count,
-    },
+    #[error(
+        "`read gives at most {limit} turns, and this stretch holds {turns}; read a shorter one"
+    )]
+    ReadTooWide { turns: Count, limit: Count },
     /// Every fault of one list.
+    #[error("{}", joined(.0, "\n"))]
     Gists(Vec<GistFault>),
+    #[error("turn {0} is being written now")]
     CurrentlyWritten(Count),
     /// A rewind to `turn` would cut the gist that the context shows.
-    RewindIntoGist {
-        turn: Count,
-        gist: TurnSpan,
-    },
+    #[error(
+        "turn {turn} lies inside the gist over {}, which the context shows in place of those turns",
+        .gist.describe()
+    )]
+    RewindIntoGist { turn: Count, gist: TurnSpan },
+    #[error("turn {turn} could not be read back from {record} (source agent {source}): {cause}")]
     ReadBack {
         turn: Count,
-        source: Count,
+        /// Raw, so that `thiserror` does not take it for the error's source.
+        r#source: Count,
         record: String,
         cause: RecordReadFailure,
     },
+    #[error("{}", mutation(*operation, state))]
     Mutation {
         operation: ContextOperation,
         state: ContextState,
     },
+    #[error("cannot accept a steering prompt: no turn is being written")]
     SteeringWithoutTurn,
+    #[error("a {0} message arrived where the assistant's reply was expected")]
     AssistantRole(String),
-    NotNextCall {
-        next: String,
-        got: String,
-    },
+    #[error("cannot record tool call {got:?}: the log awaits tool call {next:?}")]
+    NotNextCall { next: String, got: String },
+    #[error(
+        "a tool call has an empty id; the log awaits an assistant message with nonempty call ids"
+    )]
     EmptyCallId,
+    #[error(
+        "tool call id {0:?} is repeated; the log awaits an assistant message with distinct call ids"
+    )]
     RepeatedCallId(String),
 }
 
@@ -91,11 +125,19 @@ pub enum ContextOperation {
     Rewind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum ContextState {
+    #[error("ready for your next prompt")]
     ReadyForUser,
+    #[error("waiting for the model's reply")]
     AwaitingAssistantAfterUser,
+    #[error(
+        "waiting for {}{}",
+        plural(.pending.to_u64(), "tool result"),
+        if *dispatched { ", with one call dispatched" } else { "" }
+    )]
     AwaitingToolResults { pending: Count, dispatched: bool },
+    #[error("waiting for the model to read the tool results")]
     AwaitingAssistantAfterToolResults,
 }
 
@@ -118,159 +160,23 @@ impl TurnSpan {
     }
 }
 
-impl GistFault {
-    /// The fault and its cure.
-    fn describe(&self) -> String {
-        match self {
-            Self::Twice(span) => format!("{} is listed twice. List it once.", span.ids()),
-            Self::Missing(turn) => {
-                format!("There is no turn {turn}. Name turns that `list and `open show.")
-            }
-            Self::Writing(turn) => {
-                format!("Turn {turn} is the one you are writing. End the stretch before it.")
-            }
-            Self::Cuts {
-                stretch,
-                gist,
-                whole,
-                short,
-            } => {
-                let keep = if short.from == stretch.from {
-                    "stop before it"
-                } else {
-                    "start after it"
-                };
-                format!(
-                    "{} cuts the gist {}. Cover it whole ({}) or {keep} ({}).",
-                    stretch.ids(),
-                    gist.ids(),
-                    whole.ids(),
-                    short.ids()
-                )
-            }
-            Self::Wide {
-                stretch,
-                count,
-                limit,
-                parts,
-            } => {
-                let parts: Vec<_> = parts
-                    .iter()
-                    .map(|TurnSpan { from, to }| format!("[from: {from}, to: {to}, …]"))
-                    .collect();
-                format!(
-                    "{} would open into {count} things; the limit is {limit}. Add gists for \
-                     its parts to this list, such as {}.",
-                    stretch.ids(),
-                    parts.join(", ")
-                )
-            }
-        }
+/// What the stretch that cuts a gist can do without covering it.
+fn keeping(stretch: &TurnSpan, short: &TurnSpan) -> &'static str {
+    if short.from == stretch.from {
+        "stop before it"
+    } else {
+        "start after it"
     }
 }
 
-impl fmt::Display for InvertedTurnSpan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "turn span starts at {} after its end {}",
-            self.from, self.to
-        )
-    }
+fn gists_over(parts: &[TurnSpan]) -> String {
+    let parts = parts
+        .iter()
+        .map(|TurnSpan { from, to }| format!("[from: {from}, to: {to}, …]"));
+    joined(parts, ", ")
 }
-
-impl std::error::Error for InvertedTurnSpan {}
 
 impl ContextFailure {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::NoTurn(turn) => format!("there is no turn {turn}"),
-            Self::NoGist(span) => format!("there is no gist over {}", span.describe()),
-            Self::ReadTooWide { turns, limit } => format!(
-                "`read gives at most {limit} turns, and this stretch holds {turns}; \
-                 read a shorter one"
-            ),
-            Self::Gists(faults) => {
-                let lines: Vec<_> = faults.iter().map(GistFault::describe).collect();
-                lines.join("\n")
-            }
-            Self::CurrentlyWritten(turn) => format!("turn {turn} is being written now"),
-            Self::RewindIntoGist { turn, gist } => format!(
-                "turn {turn} lies inside the gist over {}, which the context shows in place of those turns",
-                gist.describe()
-            ),
-            Self::ReadBack {
-                turn,
-                source,
-                record,
-                cause,
-            } => format!(
-                "turn {turn} could not be read back from {record} (source agent {source}): {}",
-                cause.describe()
-            ),
-            Self::Mutation { operation, state } => {
-                let state_text = state.describe();
-                match operation {
-                    ContextOperation::RenderRequest => {
-                        format!("cannot render request while the session is {state_text}")
-                    }
-                    ContextOperation::AcceptUser => {
-                        format!("cannot accept a new user prompt while the session is {state_text}")
-                    }
-                    ContextOperation::AcceptSteering => match state {
-                        ContextState::ReadyForUser => format!(
-                            "cannot accept a steering prompt while the session is {state_text}; send a new user prompt"
-                        ),
-                        ContextState::AwaitingToolResults { .. } => format!(
-                            "tool results must be complete before accepting a steering prompt; the session is {state_text}"
-                        ),
-                        ContextState::AwaitingAssistantAfterUser
-                        | ContextState::AwaitingAssistantAfterToolResults => {
-                            format!(
-                                "cannot accept a steering prompt while the session is {state_text}"
-                            )
-                        }
-                    },
-                    ContextOperation::AppendAssistant => {
-                        format!(
-                            "assistant message is not expected while the session is {state_text}"
-                        )
-                    }
-                    ContextOperation::DispatchCall => {
-                        format!("cannot dispatch a tool call while the session is {state_text}")
-                    }
-                    ContextOperation::CompleteCall => {
-                        format!("cannot complete a dispatched tool call while the session is {state_text}")
-                    }
-                    ContextOperation::AnswerCall => {
-                        format!("cannot answer an undispatched tool call while the session is {state_text}")
-                    }
-                    ContextOperation::Clear => {
-                        format!("cannot clear while the session is {state_text}")
-                    }
-                    ContextOperation::Rewind => {
-                        format!("cannot rewind while the session is {state_text}")
-                    }
-                }
-            }
-            Self::SteeringWithoutTurn => {
-                "cannot accept a steering prompt: no turn is being written".into()
-            }
-            Self::AssistantRole(found) => {
-                format!("a {found} message arrived where the assistant's reply was expected")
-            }
-            Self::NotNextCall { next, got } => {
-                format!("cannot record tool call {got:?}: the log awaits tool call {next:?}")
-            }
-            Self::EmptyCallId => {
-                "a tool call has an empty id; the log awaits an assistant message with nonempty call ids".into()
-            }
-            Self::RepeatedCallId(id) => format!(
-                "tool call id {id:?} is repeated; the log awaits an assistant message with distinct call ids"
-            ),
-        }
-    }
-
     pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::RewindIntoGist { gist, .. } => {
@@ -301,26 +207,43 @@ impl ContextFailure {
     }
 }
 
-impl ContextState {
-    fn describe(&self) -> String {
-        match self {
-            Self::ReadyForUser => "ready for your next prompt".into(),
-            Self::AwaitingAssistantAfterUser => "waiting for the model's reply".into(),
-            Self::AwaitingToolResults {
-                pending,
-                dispatched,
-            } => format!(
-                "waiting for {pending} tool result{}{}",
-                if pending.to_u64() == 1 { "" } else { "s" },
-                if *dispatched {
-                    ", with one call dispatched"
-                } else {
-                    ""
-                }
+fn mutation(operation: ContextOperation, state: &ContextState) -> String {
+    match operation {
+        ContextOperation::RenderRequest => {
+            format!("cannot render request while the session is {state}")
+        }
+        ContextOperation::AcceptUser => {
+            format!("cannot accept a new user prompt while the session is {state}")
+        }
+        ContextOperation::AcceptSteering => match state {
+            ContextState::ReadyForUser => format!(
+                "cannot accept a steering prompt while the session is {state}; send a new user prompt"
             ),
-            Self::AwaitingAssistantAfterToolResults => {
-                "waiting for the model to read the tool results".into()
+            ContextState::AwaitingToolResults { .. } => format!(
+                "tool results must be complete before accepting a steering prompt; the session is {state}"
+            ),
+            ContextState::AwaitingAssistantAfterUser
+            | ContextState::AwaitingAssistantAfterToolResults => {
+                format!("cannot accept a steering prompt while the session is {state}")
             }
+        },
+        ContextOperation::AppendAssistant => {
+            format!("assistant message is not expected while the session is {state}")
+        }
+        ContextOperation::DispatchCall => {
+            format!("cannot dispatch a tool call while the session is {state}")
+        }
+        ContextOperation::CompleteCall => {
+            format!("cannot complete a dispatched tool call while the session is {state}")
+        }
+        ContextOperation::AnswerCall => {
+            format!("cannot answer an undispatched tool call while the session is {state}")
+        }
+        ContextOperation::Clear => {
+            format!("cannot clear while the session is {state}")
+        }
+        ContextOperation::Rewind => {
+            format!("cannot rewind while the session is {state}")
         }
     }
 }

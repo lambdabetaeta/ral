@@ -27,7 +27,7 @@ pub(in crate::provider::allowance) fn read(
         let token = cell
             .prepare(admit)
             .await
-            .map_err(|e| format!("refresh login: {}", e.describe()))?;
+            .map_err(|e| format!("refresh login: {e}"))?;
         let request = token
             .request_headers("application/json")
             .into_iter()

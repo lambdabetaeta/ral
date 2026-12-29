@@ -201,7 +201,7 @@ fn the_verdict_is_the_seeds_status_or_the_roots_end() {
     let refused = frontend_root(Script::new().then(Reply::error(refusal())), true);
     assert_eq!(
         verdict_on(refused, |_| {}),
-        Err(refusal().to_cause().describe())
+        Err(refusal().to_cause().to_string())
     );
     let stopped = verdict_on(blocking_root(), |root| {
         until(|| job(&root).is_some());

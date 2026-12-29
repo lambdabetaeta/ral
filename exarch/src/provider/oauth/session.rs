@@ -22,6 +22,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
@@ -35,24 +36,17 @@ type Registry = BTreeMap<(PathBuf, AccountId), Arc<SharedSession>>;
 static HANDLES: Mutex<Registry> = Mutex::new(BTreeMap::new());
 type Completion = watch::Receiver<Option<Result<(), PrepareError>>>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Error)]
 pub(in crate::provider) enum PrepareError {
+    #[error("{0}")]
     Credential(CredentialFailure),
+    #[error("{0}")]
     Unavailable(RecordingFailure),
 }
 
 impl From<CredentialFailure> for PrepareError {
     fn from(why: CredentialFailure) -> Self {
         Self::Credential(why)
-    }
-}
-
-impl PrepareError {
-    pub(in crate::provider) fn describe(&self) -> String {
-        match self {
-            Self::Credential(why) => why.describe(),
-            Self::Unavailable(why) => why.describe(),
-        }
     }
 }
 
@@ -532,7 +526,7 @@ pub(super) fn transaction<R: Send + 'static>(
         let result = async {
             let lease = lease(&store, Instant::now() + DEADLINE)
                 .await
-                .map_err(|cause| cause.describe())?;
+                .map_err(|cause| cause.to_string())?;
             change(&lease)
         }
         .await;

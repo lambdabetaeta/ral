@@ -1,29 +1,25 @@
 //! Why a file is not given to the user.
 
 use std::io::ErrorKind;
+use thiserror::Error;
 
 /// No variant holds a path of the host or a name that was refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum GiveFailure {
     /// Why the name is not good on every system.
+    #[error("the file's name is not good on every system: {0}")]
     Name(&'static str),
+    #[error("only the agent that the user speaks to may give a file")]
     Helper,
+    #[error("the file is larger than 64 MiB")]
     Heavy,
+    #[error("with this file, those given would come to more than 1 GiB")]
     Full,
+    #[error("the file could not be kept: {0}")]
     Unkept(ErrorKind),
 }
 
 impl GiveFailure {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::Name(why) => format!("the file's name is not good on every system: {why}"),
-            Self::Helper => "only the agent that the user speaks to may give a file".into(),
-            Self::Heavy => "the file is larger than 64 MiB".into(),
-            Self::Full => "with this file, those given would come to more than 1 GiB".into(),
-            Self::Unkept(why) => format!("the file could not be kept: {why}"),
-        }
-    }
-
     pub(super) fn advice(&self) -> Vec<String> {
         let advice = match self {
             Self::Name(_) => "rename the file, then give it again",
