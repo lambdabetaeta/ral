@@ -2,9 +2,11 @@
 //! Bind by name in kernel-owned trees that unprivileged processes cannot rename into.
 
 use super::Options;
-use super::mount_plan::DenyMask;
-use crate::path::{LexicalPath, RealPath, basename, utf8};
+use super::mount_plan::{DenyMask, object, unresolved};
+use crate::fact::ProjectionFailure;
+use crate::path::basename;
 use crate::site::{Silent, site};
+use std::io;
 
 const DRI: &str = "/dev/dri";
 const DRM: &str = "/sys/class/drm";
@@ -26,22 +28,25 @@ pub(crate) struct GpuNodes {
 }
 
 impl GpuNodes {
-    pub(super) fn discover() -> Self {
-        let render: Vec<String> = names(DRI)
-            .into_iter()
+    /// # Errors
+    /// A listing or a link that could not be read: what it names is not known.
+    pub(super) fn discover() -> Result<Self, ProjectionFailure> {
+        let dri = names(DRI)?;
+        let render: Vec<String> = (dri.iter().flatten())
             .filter(|n| n.starts_with("renderD"))
             .map(|n| format!("{DRI}/{n}"))
             .collect();
-        Self {
-            dri: crate::path::exists(DRI),
-            devices: render.iter().filter_map(|node| device_of(node)).collect(),
-            nodes: names("/dev")
-                .into_iter()
+        Ok(Self {
+            dri: dri.is_some(),
+            devices: (render.iter())
+                .filter_map(|node| device_of(node).transpose())
+                .collect::<Result<_, _>>()?,
+            nodes: (names("/dev")?.into_iter().flatten())
                 .filter(|n| is_node(n))
                 .map(|n| format!("/dev/{n}"))
                 .collect(),
             render,
-        }
+        })
     }
 
     /// Into the envelope's own `/dev` and `/sys`.
@@ -72,21 +77,26 @@ impl GpuNodes {
     }
 }
 
-fn names(dir: &str) -> Vec<String> {
-    site!(Silent::GpuDiscovery, std::fs::read_dir(dir))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect()
+/// The names in `dir`; `None` where nothing stands there.
+fn names(dir: &str) -> Result<Option<Vec<String>>, ProjectionFailure> {
+    let listed = site!(Silent::GpuDiscovery, std::fs::read_dir(dir))
+        .and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    match listed {
+        Ok(entries) => Ok(Some(
+            (entries
+                .iter()
+                .filter_map(|entry| entry.file_name().into_string().ok()))
+            .collect(),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unresolved(dir.as_ref(), &e)),
+    }
 }
 
 /// Target of `/sys/class/drm/<node>/device`.
-fn device_of(node: &str) -> Option<String> {
-    let name = basename(node);
-    let link = LexicalPath::absolute_str(&format!("{DRM}/{name}/device"))?;
-    let real = RealPath::of(&link).ok()?;
-    Some(utf8(real.as_path()).ok()?.to_owned())
+fn device_of(node: &str) -> Result<Option<String>, ProjectionFailure> {
+    let link = format!("{DRM}/{}/device", basename(node));
+    Ok(object(&link)?.map(|(_, real)| real.as_str().to_owned()))
 }
 
 fn is_node(name: &str) -> bool {
@@ -99,8 +109,19 @@ fn is_node(name: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::is_node;
+    use super::{is_node, names};
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_not_an_absent_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        std::fs::write(at("file"), "").unwrap();
+        assert_eq!(names(&at("absent")).unwrap(), None);
+        assert_eq!(names(&at("")).unwrap(), Some(vec!["file".into()]));
+        assert!(names(&at("file")).is_err());
+    }
 
     #[test]
     fn the_gpu_nodes_are_named_and_nothing_else_is() {

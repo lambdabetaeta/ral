@@ -343,7 +343,7 @@ pub(super) fn object(
     }
 }
 
-fn unresolved(name: &Path, e: &io::Error) -> ProjectionFailure {
+pub(super) fn unresolved(name: &Path, e: &io::Error) -> ProjectionFailure {
     ProjectionFailure::Resolve {
         path: crate::path::shown(name),
         cause: Box::new(crate::io::failure(e)),

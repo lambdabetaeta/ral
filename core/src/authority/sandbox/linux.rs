@@ -177,13 +177,19 @@ pub(crate) fn bwrap_command(
         .map(|program| lend_parcel("ral-seccomp", &program, ParcelRole::Seccomp))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
+    // Where nothing is masked, a GPU that cannot be found is only not shown.
+    let masks_gpu = policy.gpu_withheld && matches!(policy.fs, FsProjection::Unrestricted);
+    let gpu = match GpuNodes::discover() {
+        Err(e) if masks_gpu => return Err(refused(LaunchFailure::Projection(e))),
+        found => found.unwrap_or_default(),
+    };
     let options = bwrap_argv(
         policy,
         chdir,
         ownership,
         &wrapper.host,
         &binds,
-        &GpuNodes::discover(),
+        &gpu,
         &seccomp,
     )
     .map_err(|e| refused(LaunchFailure::Projection(e)))?;
