@@ -51,7 +51,7 @@ fn an_absent_deny_refuses_a_case_variant_create() {
         let out = write_under_deny(&d.0, deny, &d.join(made));
         denied_by_grant(&proof, &control, &out, "key");
         let said = format!(
-            "is excluded by `deny: [read: …]` of {:?} after case or Unicode folding",
+            "is excluded by `deny: [read: …]` of {:?}, a name that some filesystem takes for the same",
             ral_core::path::shown(d.join(deny))
         );
         assert!(out.stderr.contains(&said), "{said}: {out:?}");

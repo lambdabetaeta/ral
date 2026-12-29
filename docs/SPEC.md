@@ -2217,7 +2217,7 @@ The program launched is the program judged, with one exception: it is started by
 
 A deny of a name also vetoes it wherever it lies. ral's own check refuses a program whose file bears the name, and a program called by a link that bears it. So `` deny: [run: [`name bash]] `` refuses `/opt/bin/bash`, a link to it of any name, and a link `bash` to another program. A folder of that name on the way, or a link in the middle of a chain, says nothing. How far the kernel holds the veto against what a child starts itself is §29.3.
 
-A denial holds every spelling that some filesystem takes for its name, in any case or Unicode form, so it refuses `BASH` too; an allowance holds its name only as stored. An excluded program is the object that its spelling reached when the grant was read: a hard link to it is the same program, and a copy is another.
+A denial holds every spelling that some filesystem takes for its name, in any case or Unicode form, or with dots or blanks at its end, so it refuses `BASH` too; an allowance holds its name only as stored. An excluded program is the object that its spelling reached when the grant was read: a hard link to it is the same program, and a copy is another.
 
 A deny of `` `bundled `` is no veto on names: `` deny: [run: [`bundled]] `` refuses the `ls` that ral bundles, but not `/bin/ls`, nor the `ls` that an admitted `sh` starts, where the grant allows that file.
 

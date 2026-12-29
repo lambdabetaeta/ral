@@ -82,9 +82,6 @@ pub(in crate::path) enum Silent {
     /// Lexically rebases a rendered kernel name onto another.
     #[cfg(target_os = "linux")]
     RenderedRebase,
-    /// A non-UTF-8 name is its own collision key.
-    #[cfg(any(target_os = "macos", test))]
-    CollisionKey,
     /// Lexical name components used for identity, excluding the head and root.
     NormalNames,
     /// The containment kernel's byte-wise prefix test, over two spellings as

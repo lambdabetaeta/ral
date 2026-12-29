@@ -18,6 +18,7 @@ use icu_properties::props::DefaultIgnorableCodePoint;
 
 use super::PathRules;
 use super::canon::twins;
+use super::device::win32_trimmed;
 use super::handle::{EntryName, Excluded, ExclusionEvidence, Listed, RealPath, Step, Trace};
 use super::lex::{WINDOWS_EXEC_EXTENSIONS, windows_components};
 use super::site::Silent;
@@ -231,55 +232,41 @@ impl Excluded {
     }
 }
 
-/// The name a filesystem may take `name` for: identifier caseless matching
-/// (Unicode D147) of the uppercase image of its compatibility decomposition.
-/// A name that is not UTF-8 is its own key; no filesystem folds one.
-///
-/// Coarser than or equal to every fold in play (case-insensitive APFS
-/// and Seatbelt, NTFS `$UpCase`, Linux casefold, ZFS under every
-/// `casesensitivity` and `normalization`) and so fail-closed where a volume
-/// is finer.  Default-ignorable characters go, as Linux casefold drops them.
-/// NFKD comes first: `𝚤` decomposes to ı, which ZFS upcases to I,
-/// yet has no uppercase of its own.
-///
-/// What is no fold it does not join: a Windows 8.3 name, or the trailing dots
-/// that Linux strips on a FAT volume.
-///
-/// Used by the macOS host's stored-name rule alone, to narrow a directory's
-/// entries to the spellings the name asked may be; a lookup, not the key,
-/// decides which of them reaches the object.
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn collision_key(name: &OsStr) -> Cow<'_, OsStr> {
-    let Some(s) = site!(Silent::CollisionKey, name => to_str()) else {
-        return Cow::Borrowed(name);
-    };
-    match collision_fold(s) {
-        Cow::Borrowed(_) => Cow::Borrowed(name),
-        Cow::Owned(folded) => Cow::Owned(folded.into()),
-    }
-}
-
 impl EntryName {
-    /// What every name shares that some volume takes for this one.
+    /// What every name shares that some volume takes for this one: identifier
+    /// caseless matching (Unicode D147) of the uppercase image of its
+    /// compatibility decomposition, less the dots and blanks at its end.
+    ///
+    /// Coarser than or equal to every fold in play (case-insensitive APFS
+    /// and Seatbelt, NTFS `$UpCase`, Linux casefold, FAT and exFAT, ZFS under
+    /// every `casesensitivity` and `normalization`) and so fail-closed where a
+    /// volume is finer.  Default-ignorable characters go, as Linux casefold
+    /// drops them.  NFKD comes first: `𝚤` decomposes to ı, which ZFS upcases to
+    /// I, yet has no uppercase of its own.
+    ///
+    /// An alias, as a Windows 8.3 name is, it does not join.
     pub(super) fn collision_key(&self) -> Cow<'_, [u8]> {
         encoded_collision_key(self.as_os_str().as_encoded_bytes())
     }
 }
 
-/// `collision_key` of a name as its host encodes it
-/// ([`OsStr::as_encoded_bytes`]): a name that is not UTF-8 is its own key
-/// here too, byte for byte, so no two such names merge as their
-/// replacement-character decodings would.
+/// [`EntryName::collision_key`] of a name as its host encodes it
+/// ([`OsStr::as_encoded_bytes`]): one that is not UTF-8 no filesystem folds, so
+/// no two such names merge as their replacement-character decodings would.
 fn encoded_collision_key(name: &[u8]) -> Cow<'_, [u8]> {
     match std::str::from_utf8(name).map(collision_fold) {
         Ok(Cow::Owned(folded)) => Cow::Owned(folded.into_bytes()),
-        Ok(Cow::Borrowed(_)) | Err(_) => Cow::Borrowed(name),
+        Ok(Cow::Borrowed(folded)) => Cow::Borrowed(folded.as_bytes()),
+        Err(_) => Cow::Borrowed(win32_trimmed(name)),
     }
 }
 
-/// `collision_key` of a name that is UTF-8.
+/// [`EntryName::collision_key`] of a name that is UTF-8.
 fn collision_fold(s: &str) -> Cow<'_, str> {
+    // Last, for `…` folds to dots.
+    let trimmed = |s: &str| win32_trimmed(s.as_bytes()).len();
     if s.is_ascii() {
+        let s = &s[..trimmed(s)];
         return if s.as_bytes().iter().any(u8::is_ascii_uppercase) {
             Cow::Owned(s.to_ascii_lowercase())
         } else {
@@ -297,30 +284,29 @@ fn collision_fold(s: &str) -> Cow<'_, str> {
     let once = nfkd
         .normalize(&case.fold_string(&nfd.normalize(&upper)))
         .into_owned();
-    Cow::Owned(nfkd.normalize(&case.fold_string(&once)).into_owned())
+    let mut key = nfkd.normalize(&case.fold_string(&once)).into_owned();
+    key.truncate(trimmed(&key));
+    Cow::Owned(key)
 }
 
 /// A command name as a deny holds it: the host's name for it, under every
 /// spelling some filesystem takes for that.
 pub(crate) fn command_name_key(name: &str) -> String {
-    let key = name_key_on(name, PathRules::HOST);
-    match collision_fold(&key) {
-        Cow::Borrowed(_) => key.into_owned(),
-        Cow::Owned(folded) => folded,
-    }
+    name_key_on(name, PathRules::HOST)
 }
 
-/// Off Windows the name itself; on Windows ASCII lower-case, a trailing
-/// executable extension stripped.
-fn name_key_on(name: &str, rules: PathRules) -> Cow<'_, str> {
-    if rules == PathRules::Posix {
-        return Cow::Borrowed(name);
+/// On Windows without a trailing executable extension, found past the dots and
+/// blanks that Win32 trims.
+fn name_key_on(mut name: &str, rules: PathRules) -> String {
+    if rules == PathRules::Windows {
+        name = &name[..win32_trimmed(name.as_bytes()).len()];
+        if let Some((stem, ext)) = name.rsplit_once('.')
+            && (WINDOWS_EXEC_EXTENSIONS.iter()).any(|known| ext.eq_ignore_ascii_case(known))
+        {
+            name = stem;
+        }
     }
-    let lower = name.to_ascii_lowercase();
-    match lower.rsplit_once('.') {
-        Some((stem, ext)) if WINDOWS_EXEC_EXTENSIONS.contains(&ext) => Cow::Owned(stem.to_string()),
-        _ => Cow::Owned(lower),
-    }
+    collision_fold(name).into_owned()
 }
 
 /// The names of `p`, without a head or a root: a verbatim UNC head carries a
@@ -518,7 +504,7 @@ mod tests {
     /// finer.
     #[test]
     fn collision_key_merges_what_some_filesystem_merges() {
-        let key = |s: &str| collision_key(OsStr::new(s)).into_owned();
+        let key = |s: &str| encoded_collision_key(s.as_bytes()).into_owned();
         for (a, b) in [
             ("Secrets", "secrets"),
             ("caf\u{e9}", "cafe\u{301}"),
@@ -535,23 +521,31 @@ mod tests {
             ("to\u{200b}ol", "tool"),
             ("\u{feff}\u{ad}Fi\u{fe0f}le", "file"),
             ("e\u{34f}\u{301}", "\u{e9}"),
+            ("secret. .", "secret"),
+            ("S\u{e9}cret.\u{200b}", "s\u{e9}cret"),
+            ("secret\u{2026}", "secret"),
         ] {
             assert_eq!(key(a), key(b), "{a:?} and {b:?} must collide");
         }
-        for (a, b) in [("abc", "abd"), ("secret", "secrets")] {
+        for (a, b) in [
+            ("abc", "abd"),
+            ("secret", "secrets"),
+            (".env", "env"),
+            ("a.b", "ab"),
+        ] {
             assert_ne!(key(a), key(b), "{a:?} and {b:?} must stay distinct");
         }
     }
 
     /// No filesystem folds a name that is not UTF-8, so the key is the
-    /// name, byte for byte.
-    #[cfg(unix)]
+    /// name, byte for byte, but for the dots at its end.
     #[test]
     fn collision_key_leaves_a_non_utf8_name_its_own() {
-        use std::os::unix::ffi::OsStrExt;
-        let (ff, fe) = (OsStr::from_bytes(b"\xFF"), OsStr::from_bytes(b"\xFE"));
-        assert_eq!(collision_key(ff), ff);
-        assert_ne!(collision_key(ff), collision_key(fe));
+        assert_eq!(*encoded_collision_key(b"A\xFF."), *b"A\xFF");
+        assert_ne!(
+            encoded_collision_key(b"\xFF"),
+            encoded_collision_key(b"\xFE")
+        );
     }
 
     /// A deny's relation folds within a component and never across one;
@@ -659,7 +653,14 @@ mod tests {
     #[test]
     fn windows_name_key_folds_case_and_strips_an_executable_extension() {
         for name in [
-            "git", "GIT", "git.exe", "Git.EXE", "git.cmd", "git.com", "git.bat",
+            "git",
+            "GIT",
+            "git.exe",
+            "Git.EXE",
+            "git.cmd",
+            "git.com",
+            "git.bat",
+            "git.exe. ",
         ] {
             assert_eq!(name_key_on(name, PathRules::Windows), "git", "{name}");
         }

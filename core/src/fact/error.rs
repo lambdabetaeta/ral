@@ -43,7 +43,7 @@ pub(crate) mod internal {
         Base64Failure, DecodeIntegerTarget, JsonNumberFault, JsonNumberTarget, LexicalPathFailure,
         NodeSort, OsStringPlatform, RowDefect, RowKind, VarSort,
     };
-    pub(crate) use super::denial::{FsExclusion, SingleOrNested, Withholding};
+    pub(crate) use super::denial::{FsExclusion, SingleOrNested, Withholding, describe_exclusion};
     pub(crate) use super::evaluation::{
         ArithmeticFailure, DivOrMod, EvalFailure, IntegerOverflow, KeyOrField,
     };

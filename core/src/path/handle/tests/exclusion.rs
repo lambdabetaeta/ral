@@ -72,7 +72,7 @@ fn a_deny_on_a_directory_does_not_follow_what_left_it() {
 }
 
 /// The tail is compared under `collision_key`: a case-insensitive volume
-/// answers `.ENV` with the file `.env` would be.  An exact deny holds the
+/// answers `.ENV` with the file `.env` would be, a FAT one `.env.` too.  An exact deny holds the
 /// absent name and nothing beneath it.
 #[test]
 fn a_deny_on_an_absent_name_holds_it_after_its_directory_moves() {
@@ -88,6 +88,7 @@ fn a_deny_on_an_absent_name_holds_it_after_its_directory_moves() {
         ("d2/.env", held, held),
         ("d2/.ENV", held, held),
         ("d2/.env/x", held, None),
+        ("d2/.env.", held, held),
         ("d2/other", None, None),
     ] {
         let access = trace(&dir.join(rel), LeafMode::Follow);

@@ -467,7 +467,7 @@ fn an_absent_exec_deny_holds_a_case_variant() {
         let out = under(body);
         denied(&proof, &under("B/good/x"), &out, "ran");
         let said = format!(
-            "is excluded by `` {made}'{}' `` after case or Unicode folding; a deny holds under every spelling",
+            "is excluded by `` {made}'{}' ``, a name that some filesystem takes for the same; a deny holds under every spelling",
             bin.join(deny.trim_end_matches('/')).display()
         );
         assert!(

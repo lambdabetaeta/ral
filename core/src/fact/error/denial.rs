@@ -402,11 +402,11 @@ impl Denial {
     }
 }
 
-fn describe_exclusion(matched_by: MatchedBy, subject: &str, scope: &str) -> String {
+pub(crate) fn describe_exclusion(matched_by: MatchedBy, subject: &str, scope: &str) -> String {
     match matched_by {
         MatchedBy::Name => format!("{subject} is excluded by {scope}"),
         MatchedBy::FoldedName => format!(
-            "{subject} is excluded by {scope} after case or Unicode folding; a deny holds under every spelling"
+            "{subject} is excluded by {scope}, a name that some filesystem takes for the same; a deny holds under every spelling"
         ),
         MatchedBy::Identity => format!(
             "{subject} is excluded by {scope} through a filesystem object reached under another name"

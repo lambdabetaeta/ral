@@ -83,7 +83,7 @@ impl Policy {
 }
 
 /// Without `\\?\`, Windows silently drops a path of over 260 characters.
-fn verbatim(at: &RealPath) -> Result<String, PlaceFailure> {
+pub(super) fn verbatim(at: &RealPath) -> Result<String, PlaceFailure> {
     let path = at.as_path();
     let text = crate::path::utf8(path)
         .map_err(|_| PlaceFailure::NotUnicode(crate::text::quote_native(path.as_os_str())))?;

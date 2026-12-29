@@ -64,7 +64,9 @@ pub enum InvalidCause {
     #[error("a path must not be empty")]
     EmptyPath,
     /// Standard error's target, the file standard output already writes.
-    #[error("standard output is already redirected to the file {0:?}")]
+    #[error(
+        "standard output is already redirected to {0:?}, or to a name that some filesystem takes for it"
+    )]
     SharedOutput(String),
     #[error("cannot print Unit")]
     EchoUnit,

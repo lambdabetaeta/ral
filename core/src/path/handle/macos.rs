@@ -7,7 +7,6 @@ use super::{
     Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
     Step,
 };
-use crate::path::identity::collision_key;
 use crate::path::site::{Audited, Silent};
 use crate::site::site;
 use crate::text::quote_native;
@@ -184,10 +183,10 @@ fn stored_entry(dir: &File, id: ObjectId, name: &EntryName) -> io::Result<EntryN
             )),
         )
     };
-    let key = collision_key(name.as_os_str());
+    let key = name.collision_key();
     let mut reaching = Vec::new();
     for entry in unix::names(dir).map_err(cannot)? {
-        if *collision_key(entry.as_os_str()) != *key {
+        if entry.collision_key() != key {
             continue;
         }
         match lookup(dir, entry.as_os_str()) {
@@ -209,10 +208,10 @@ pub(super) fn pick(entries: &[EntryName], name: &EntryName) -> io::Result<EntryN
     if entries.contains(name) {
         return Ok(name.clone());
     }
-    let key = collision_key(name.as_os_str());
+    let key = name.collision_key();
     let folded: Vec<_> = entries
         .iter()
-        .filter(|entry| *collision_key(entry.as_os_str()) == *key)
+        .filter(|entry| entry.collision_key() == key)
         .collect();
     match folded.as_slice() {
         [only] => Ok((*only).clone()),

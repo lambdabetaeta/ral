@@ -5,12 +5,12 @@ use crate::authority::policy::{
     Admitted, Baseline, ExecDenial, Flag, FsLayer, FsOp, GrantPath, GrantStack, LocateError,
     Privilege, Program, Refused, Withheld,
 };
-use crate::path::{Excluded, LexicalPath, MatchedBy, Trace};
+use crate::path::{Excluded, LexicalPath, Trace};
 use std::fmt::{self, Display};
 use std::path::Path;
 
 pub(crate) use crate::fact::Denial;
-use crate::fact::{FsExclusion, SingleOrNested, Withholding};
+use crate::fact::{FsExclusion, SingleOrNested, Withholding, describe_exclusion};
 
 fn layers(layers: impl Iterator) -> SingleOrNested {
     if layers.count() > 1 {
@@ -37,22 +37,6 @@ fn withholding<T, U>(
     }
 }
 
-/// The domain carrier remains printable outside a computation.
-fn excluded(subject: impl Display, scope: impl Display, matched_by: MatchedBy) -> String {
-    match matched_by {
-        MatchedBy::Name => format!("{subject} is excluded by {scope}"),
-        MatchedBy::FoldedName => format!(
-            "{subject} is excluded by {scope} after case or Unicode folding; \
-             a deny holds under every spelling"
-        ),
-        MatchedBy::Identity => {
-            format!(
-                "{subject} is excluded by {scope} through a filesystem object reached under another name"
-            )
-        }
-    }
-}
-
 fn says(refused: &Refused, subject: impl Display) -> String {
     match refused {
         Refused::Guarded(pinned) => format!(
@@ -64,7 +48,8 @@ fn says(refused: &Refused, subject: impl Display) -> String {
             format!("the grant does not allow {subject}")
         }
         Refused::Withheld(Withheld::Excluded { scope, matched_by }) => {
-            excluded(subject, format!("{:?}", scope.to_string()), *matched_by)
+            let scope = format!("{:?}", scope.to_string());
+            describe_exclusion(*matched_by, &subject.to_string(), &scope)
         }
         Refused::Memory => format!(
             "{subject} is a process's memory, which ral does not open where commands are confined"

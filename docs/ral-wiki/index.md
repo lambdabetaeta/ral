@@ -231,7 +231,7 @@ Six layers, each with a different relationship to staleness:
 
 ### Authority and sandboxing
 
-- [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]] — An exclusion matches every spelling that a filesystem's case or Unicode fold may merge with its name, per component; an allowance matches only its name as stored.
+- [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]] — An exclusion matches every spelling that some filesystem may merge with its name, by case, by Unicode or by dropping dots and blanks at its end, per component; an allowance matches only its name as stored.
 - [[invariants/a-deny-is-read-once|a-deny-is-read-once]] — On Linux each fs deny is read from disk once, when the launch is planned, and bwrap and Landlock both take that one reading.
 - [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]] — Every proper ancestor of a deny that lies within a write prefix, the prefix's root included, is frozen in its parent on every platform.
 - [[invariants/a-listed-path-says-what-ral-says-there|a-listed-path-says-what-ral-says-there]] — At every place that a grant names, the Windows list says what ral's own rules give there.
