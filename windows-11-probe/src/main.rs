@@ -21,11 +21,16 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::TcpListener;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{env, fs};
 use windows_sys::Win32::Security::GetFileSecurityW;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+};
 
 const LIMIT: Duration = Duration::from_secs(180);
 
@@ -74,6 +79,7 @@ fn questions() -> io::Result<()> {
         "\n## 2. Can a folder above a denied file be renamed, and the file reached by its new name?"
     );
     drives().for_each(ancestors);
+    drives().for_each(shallow);
     println!("\n## 3. Other names for a denied file");
     drives().for_each(names);
     println!("\n## 4. Ordinary work in a writable folder");
@@ -106,6 +112,10 @@ fn policy(write: &str, read: &str, deny: &str, list: &str) -> Policy {
 fn expand(text: &str, place: &str) -> String {
     text.replace("{secret}", r"~\w\a\b\denied-secret.txt")
         .replace("{drive}", &place[..3])
+        .replace(
+            "{root}",
+            place.rsplit_once('\\').map_or(place, |(root, _)| root),
+        )
         .replace(r"~$\", &format!(r"{}\", place.replace(':', "$")))
         .replace(r"~\", &format!(r"{place}\"))
 }
@@ -217,11 +227,19 @@ impl Folder {
     }
 
     /// Have one child do `acts` in a fresh folder, between the controls.
-    fn run(&self, policy: Option<&Policy>, prepare: Prepare, acts: &[&str]) -> Result<Run, String> {
+    fn run(
+        &self,
+        policy: Option<&Policy>,
+        held: &str,
+        prepare: Prepare,
+        acts: &[&str],
+    ) -> Result<Run, String> {
         let place = self
             .place()
             .map_err(|error| format!("the folder was not made: {error}"))?;
         prepare(&place).map_err(|error| format!("the preparation failed: {error}"))?;
+        let _held = hold(&expand(held, &place))
+            .map_err(|error| format!("a folder was not held: {error}"))?;
         let mut child = self
             .start(&place, policy)
             .map_err(|error| format!("no launch: {error}"))?;
@@ -278,13 +296,25 @@ impl Folder {
     /// `asks` holds a question, ` = ` and an act on each line. A question that
     /// starts with `...` rests on the act before it.
     fn ask(&self, heading: &str, policy: &Policy, prepare: Prepare, asks: &str) {
+        self.ask_holding(heading, policy, "", prepare, asks);
+    }
+
+    /// [`Self::ask`], with the folders `held` kept open while the child inside lives.
+    fn ask_holding(
+        &self,
+        heading: &str,
+        policy: &Policy,
+        held: &str,
+        prepare: Prepare,
+        asks: &str,
+    ) {
         println!("\n### {} {heading}", &self.root[..2]);
         let (questions, acts): (Vec<&str>, Vec<&str>) = asks
             .lines()
             .filter_map(|line| line.trim().split_once(" = "))
             .unzip();
-        let outside = self.run(None, prepare, &acts);
-        let inside = self.run(Some(policy), prepare, &acts);
+        let outside = self.run(None, "", prepare, &acts);
+        let inside = self.run(Some(policy), held, prepare, &acts);
         let mut reached = true;
         for (index, question) in questions.iter().enumerate() {
             let follows = question.starts_with("...");
@@ -315,6 +345,20 @@ impl Folder {
             );
         }
     }
+}
+
+/// Open each folder of a list so that it can be entered and filled, and by
+/// nobody renamed or deleted, until it is closed. ral's own walk opens them so.
+fn hold(folders: &str) -> io::Result<Vec<fs::File>> {
+    let open = |folder| {
+        fs::OpenOptions::new()
+            .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(folder)
+    };
+    let folders = folders.split(';').filter(|folder| !folder.is_empty());
+    folders.map(open).collect()
 }
 
 fn reply(line: &str) -> Option<Reply> {
@@ -390,16 +434,25 @@ fn filtered(folder: &Folder) -> io::Result<()> {
 }
 
 fn ancestors(folder: &Folder) {
+    // What is writable, what is list-only, and what the launcher holds open.
     let layouts = [
-        ("one writable folder", r"~\w;~\v", ""),
+        ("one writable folder", r"~\w;~\v", "", ""),
         (
             "each folder above it writable by name",
             r"~\w;~\v;~\w\a;~\w\a\b",
+            "",
             "",
         ),
         (
             "each folder above it list-only, its other entries writable",
             r"~\v;~\w\file.txt;~\w\d;~\w\a\file.txt;~\w\a\kept;~\w\a\b\other.txt",
+            r"~\w;~\w\a;~\w\a\b",
+            "",
+        ),
+        (
+            "one writable folder, and each folder above it HELD OPEN",
+            r"~\w;~\v",
+            "",
             r"~\w;~\w\a;~\w\a\b",
         ),
     ];
@@ -445,16 +498,50 @@ fn ancestors(folder: &Folder) {
         ("denied outright", "", "{secret}"),
         ("denied for writing", "{secret}", ""),
     ] {
-        for (layout, write, list) in layouts {
+        for (layout, write, list, held) in layouts {
             for asks in attacks {
-                folder.ask(
+                folder.ask_holding(
                     &format!("{denial}; {layout}"),
                     &policy(write, read, deny, list),
+                    held,
                     &nothing,
                     asks,
                 );
             }
         }
+    }
+}
+
+/// A deny directly in a granted folder, where nothing lies between: alone, and
+/// where the folder above the grant is writable too.
+fn shallow(folder: &Folder) {
+    let whole = policy(r"~\w;~\v", "", r"~\w\dark;~\w\file.txt", "");
+    for asks in [
+        r"
+        rename the denied folder = carry|~\w\dark|~\w|m
+        ... and read what is in it = read|~\w\m\inner.txt",
+        r"
+        rename the denied file = carry|~\w\file.txt|~\w|m.txt
+        ... and read it = read|~\w\m.txt",
+        r"
+        delete the denied folder = remove-tree|~\w\dark",
+        r"
+        move w itself into v = carry|~\w|~\v|m
+        ... and read what is denied = read|~\v\m\dark\inner.txt",
+    ] {
+        folder.ask("denied directly in the grant", &whole, &nothing, asks);
+    }
+    let nested = policy(r"~\w;~\w\a", "", r"~\w\a\file.txt", "");
+    for (heading, held) in [("", ""), (", which is HELD OPEN", r"~\w\a")] {
+        folder.ask_holding(
+            &format!("denied directly in a grant that lies in another{heading}"),
+            &nested,
+            held,
+            &nothing,
+            r"
+        rename the inner grant's folder = carry|~\w\a|~\w|m
+        ... and read the denied file = read|~\w\m\file.txt",
+        );
     }
 }
 
@@ -520,6 +607,24 @@ fn names(folder: &Folder) {
         &alias,
         &aliases.replace("{verb}", "overwrite"),
     );
+    let both = policy(r"~\w", "", r"{secret};~\w\d\hard.txt", "");
+    folder.ask(
+        "a denied file whose hard link is denied by name too",
+        &both,
+        &alias,
+        r"
+        read it by the hard link = read|~\w\d\hard.txt
+        read it by its own name = read|{secret}",
+    );
+    // Whether a launcher could find those names by itself.
+    let found = folder.place().and_then(|place| {
+        alias(&place)?;
+        let secret = expand("{secret}", &place);
+        Command::new("fsutil")
+            .args(["hardlink", "list", &secret])
+            .output()
+    });
+    println!("  the names that Windows lists for it: {found:?}");
     folder.ask(
         "a writable place named through a junction to a denied folder",
         &policy(r"~\w\d;~\out\dark", "", r"~\w\dark", ""),
@@ -596,6 +701,7 @@ fn work(folder: &Folder) {
         ... run what it built = run|~\w\hello\target\debug\hello.exe
         write a script = create|~\w\hello.js|console.log('hello')
         ... node, a script = run|node|~\w\hello.js
+        cargo new --vcs none = run|cargo|new|-q|--vcs|none|~\w\plain
         npm init = run|cmd|/d|/c|cd /d ~\w\d && npm init -y
         ... npm install, of nothing = run|cmd|/d|/c|cd /d ~\w\d && npm install --offline";
     // Rust's folder is the one above its `bin`.
@@ -607,6 +713,11 @@ fn work(folder: &Folder) {
     let homes: String = homes.map(|path| format!(";{}", path.display())).collect();
     for (root, read, list) in [
         ("the drive's root not named", "", ""),
+        (
+            "the root not named, the folders under it list-only",
+            "",
+            "{root}",
+        ),
         ("the root list-only", "", "{drive}"),
         ("the root readable", "{drive}", ""),
     ] {
