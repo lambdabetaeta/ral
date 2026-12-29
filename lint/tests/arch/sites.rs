@@ -199,14 +199,17 @@ fn workspace_sources() -> Vec<SourceFile> {
 }
 
 /// Production source files reachable from each workspace member's crate
-/// entrypoints (`src/lib.rs`, `src/main.rs`, `build.rs`), by their
+/// entrypoints (`src/lib.rs`, `src/main.rs`, `build.rs`, `src/bin/*.rs`), by their
 /// workspace-relative `/`-separated path.
-fn production_sources() -> BTreeMap<String, syn::File> {
+pub(super) fn production_sources() -> BTreeMap<String, syn::File> {
     let root = workspace_root();
     let mut sources = BTreeMap::new();
     for member in members(&root) {
-        for entry in ["src/lib.rs", "src/main.rs", "build.rs"] {
-            let crate_root = root.join(&member).join(entry);
+        let at = root.join(&member);
+        let bins = at.join("src/bin");
+        let bins = bins.is_dir().then(|| rust_files(&bins));
+        let entries = ["src/lib.rs", "src/main.rs", "build.rs"].map(|entry| at.join(entry));
+        for crate_root in entries.into_iter().chain(bins.into_iter().flatten()) {
             if crate_root.is_file() {
                 sources.extend(
                     production_files(&crate_root)

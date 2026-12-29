@@ -12,12 +12,12 @@
 //!     `Error::with_hint`, so core never string-matches a host builtin name or
 //!     host environment variable.
 //!
-//! A third holds `core`, `ral` and a place's two ends to spawns that can be
-//! refused.
+//! A third holds every member to spawns that can be refused, bar a list.
 //!
 //! This test file lives under `lint/tests/`, outside every scanned `src/`
 //! tree, so it never matches itself.
 
+use super::sites::production_sources;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use ral_lint::{
@@ -27,19 +27,6 @@ use ral_lint::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use syn::visit::Visit;
-
-/// The 1-based line of every identifier in `tokens` that is one of `banned`.
-fn ident_lines(tokens: TokenStream, banned: &[&str], out: &mut Vec<usize>) {
-    for tt in tokens {
-        match tt {
-            TokenTree::Ident(id) if banned.iter().any(|b| id == b) => {
-                out.push(id.span().start().line);
-            }
-            TokenTree::Group(g) => ident_lines(g.stream(), banned, out),
-            _ => {}
-        }
-    }
-}
 
 /// Production source files reachable from `<crate_dir>/src/lib.rs` and/or
 /// `<crate_dir>/src/main.rs`.
@@ -58,22 +45,39 @@ fn crate_production_files(crate_dir: &Path) -> Vec<ProductionFile> {
     files
 }
 
-/// Assert that no production code of crate `<root>/<crate_name>` holds an
-/// identifier in `banned`; on failure, list the offending sites.
-fn assert_absent(crate_name: &str, banned: &[&str]) {
-    let root = workspace_root();
-    let mut sites = Vec::new();
-    for ProductionFile { path, ast, .. } in crate_production_files(&root.join(crate_name)) {
-        let mut lines = Vec::new();
-        ident_lines(ast.into_token_stream(), banned, &mut lines);
-        let shown = shown_path(&root, &path);
-        sites.extend(lines.iter().map(|line| format!("  {shown}:{line}")));
+/// Every `(path, line)` of a member's production source at which `hit` matches `tts[i..]`.
+fn matching_sites(hit: impl Fn(&[TokenTree], usize) -> Option<usize>) -> Vec<(String, usize)> {
+    fn lines(
+        tokens: TokenStream,
+        hit: &impl Fn(&[TokenTree], usize) -> Option<usize>,
+    ) -> Vec<usize> {
+        let tts: Vec<_> = tokens.into_iter().collect();
+        (0..tts.len())
+            .flat_map(|i| {
+                let sub = match &tts[i] {
+                    TokenTree::Group(g) => lines(g.stream(), hit),
+                    _ => Vec::new(),
+                };
+                hit(&tts, i).into_iter().chain(sub)
+            })
+            .collect()
     }
-    assert!(
-        sites.is_empty(),
-        "{banned:?} must not appear in `{crate_name}` (a run is one blocking call):\n{}",
-        sites.join("\n"),
-    );
+    production_sources()
+        .into_iter()
+        .flat_map(|(path, ast)| {
+            lines(ast.into_token_stream(), &hit)
+                .into_iter()
+                .map(move |line| (path.clone(), line))
+        })
+        .collect()
+}
+
+fn shown_sites(sites: &[(String, usize)]) -> String {
+    let lines: Vec<_> = sites
+        .iter()
+        .map(|(path, line)| format!("  {path}:{line}"))
+        .collect();
+    lines.join("\n")
 }
 
 /// Tokio never enters `ral_core`. The boundary is a synchronous `EventSink`; the
@@ -84,56 +88,55 @@ fn assert_absent(crate_name: &str, banned: &[&str]) {
 /// sandbox path names, neither being the async runtime.
 #[test]
 fn ral_core_names_no_async_runtime() {
-    assert_absent("core", &["tokio", "spawn_blocking"]);
-}
-
-/// A spawn that cannot be refused panics where the system has no thread to
-/// give, so `ral_core`, `ral`, the place keeper and `exarch window` use one that
-/// answers.
-#[test]
-fn core_ral_and_a_places_ends_never_panic_for_want_of_a_thread() {
-    let root = workspace_root();
-    let mut sites = Vec::new();
-    for (crate_name, under) in [
-        ("core", "core/src"),
-        ("ral", "ral/src"),
-        ("exarch", "exarch/src/place"),
-        ("exarch", "exarch/src/window/attach.rs"),
-    ] {
-        for ProductionFile { path, ast, .. } in crate_production_files(&root.join(crate_name)) {
-            if !path.starts_with(root.join(under)) {
-                continue;
-            }
-            let mut lines = Vec::new();
-            thread_spawn_lines(ast.into_token_stream(), &mut lines);
-            let shown = shown_path(&root, &path);
-            sites.extend(lines.iter().map(|line| format!("  {shown}:{line}")));
-        }
-    }
+    let banned = ["tokio", "spawn_blocking"];
+    let mut sites = matching_sites(|tts, i| match &tts[i] {
+        TokenTree::Ident(id) if banned.iter().any(|b| id == b) => Some(id.span().start().line),
+        _ => None,
+    });
+    sites.retain(|(path, _)| path.starts_with("core/"));
     assert!(
         sites.is_empty(),
-        "use `std::thread::Builder::spawn`: `thread::spawn` panics where the system has no \
-         thread to give:\n{}",
-        sites.join("\n"),
+        "{banned:?} must not appear in `core` (a run is one blocking call):\n{}",
+        shown_sites(&sites),
     );
 }
 
-/// The 1-based line of every `thread::spawn` in `tokens`.
-fn thread_spawn_lines(tokens: TokenStream, out: &mut Vec<usize>) {
-    let tts: Vec<TokenTree> = tokens.into_iter().collect();
-    for (i, tt) in tts.iter().enumerate() {
-        match tt {
-            TokenTree::Ident(id)
-                if id == "thread"
-                    && is_colon2(&tts, i + 1)
-                    && matches!(tts.get(i + 3), Some(TokenTree::Ident(f)) if f == "spawn") =>
-            {
-                out.push(id.span().start().line);
-            }
-            TokenTree::Group(g) => thread_spawn_lines(g.stream(), out),
-            _ => {}
+/// Each of these panics its caller where the system refuses a thread, and is to
+/// be mended and struck from the list.
+const STILL_PANIC: [&str; 12] = [
+    "desktop/src/window/accounts.rs",
+    "desktop/src/window/conversation.rs",
+    "exarch/src/agent/listen.rs",
+    "exarch/src/boot.rs",
+    "exarch/src/provider/account_reading.rs",
+    "exarch/src/provider/listing.rs",
+    "exarch/src/provider/oauth/loopback.rs",
+    "exarch/src/tui/app.rs",
+    "exarch/src/tui/commands.rs",
+    "exarch/src/tui/login.rs",
+    "exarch/src/tui/providers.rs",
+    "exarch/src/tui/runs.rs",
+];
+
+/// A spawn that cannot be refused panics where the system has no thread to give.
+#[test]
+fn only_the_listed_files_panic_for_want_of_a_thread() {
+    let sites = matching_sites(|tts, i| match (&tts[i], tts.get(i + 3)) {
+        (TokenTree::Ident(id), Some(TokenTree::Ident(f)))
+            if id == "thread" && is_colon2(tts, i + 1) && f == "spawn" =>
+        {
+            Some(id.span().start().line)
         }
-    }
+        _ => None,
+    });
+    let found: BTreeSet<&str> = sites.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        found,
+        BTreeSet::from(STILL_PANIC),
+        "use `std::thread::Builder::spawn`: `thread::spawn` panics where the system has no \
+         thread to give. A mended file leaves `STILL_PANIC`. The sites:\n{}",
+        shown_sites(&sites),
+    );
 }
 
 // ── Host builtins & `$EXARCH_` isolation ──────────────────────────────
