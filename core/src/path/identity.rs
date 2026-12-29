@@ -13,6 +13,8 @@ use std::path::{Component, Path};
 use icu_casemap::CaseMapper;
 use icu_locale_core::LanguageIdentifier;
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_properties::CodePointSetData;
+use icu_properties::props::DefaultIgnorableCodePoint;
 
 use super::PathRules;
 use super::canon::twins;
@@ -229,16 +231,19 @@ impl Excluded {
     }
 }
 
-/// The name a filesystem may take `name` for: compatibility caseless
-/// matching (Unicode D147) of the uppercase image of its compatibility
-/// decomposition.  A name that is not UTF-8 is its own key; no filesystem
-/// folds one.
+/// The name a filesystem may take `name` for: identifier caseless matching
+/// (Unicode D147) of the uppercase image of its compatibility decomposition.
+/// A name that is not UTF-8 is its own key; no filesystem folds one.
 ///
-/// Coarser than or equal to every identity in play (case-insensitive APFS
+/// Coarser than or equal to every fold in play (case-insensitive APFS
 /// and Seatbelt, NTFS `$UpCase`, Linux casefold, ZFS under every
 /// `casesensitivity` and `normalization`) and so fail-closed where a volume
-/// is finer.  NFKD comes first: `𝚤` decomposes to ı, which ZFS upcases to I,
+/// is finer.  Default-ignorable characters go, as Linux casefold drops them.
+/// NFKD comes first: `𝚤` decomposes to ı, which ZFS upcases to I,
 /// yet has no uppercase of its own.
+///
+/// What is no fold it does not join: a Windows 8.3 name, or the trailing dots
+/// that Linux strips on a FAT volume.
 ///
 /// Used by the macOS host's stored-name rule alone, to narrow a directory's
 /// entries to the spellings the name asked may be; a lookup, not the key,
@@ -281,11 +286,13 @@ fn collision_fold(s: &str) -> Cow<'_, str> {
             Cow::Borrowed(s)
         };
     }
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    let s: String = s.chars().filter(|&c| !ignorable.contains(c)).collect();
     let nfd = DecomposingNormalizerBorrowed::new_nfd();
     let nfkd = DecomposingNormalizerBorrowed::new_nfkd();
     let case = CaseMapper::new();
     let upper = case
-        .uppercase_to_string(&nfkd.normalize(s), &LanguageIdentifier::UNKNOWN)
+        .uppercase_to_string(&nfkd.normalize(&s), &LanguageIdentifier::UNKNOWN)
         .into_owned();
     let once = nfkd
         .normalize(&case.fold_string(&nfd.normalize(&upper)))
@@ -525,6 +532,9 @@ mod tests {
             ("\u{1d6a4}", "\u{131}"),
             ("\u{ff21}", "a"),
             ("𝚤", "i"),
+            ("to\u{200b}ol", "tool"),
+            ("\u{feff}\u{ad}Fi\u{fe0f}le", "file"),
+            ("e\u{34f}\u{301}", "\u{e9}"),
         ] {
             assert_eq!(key(a), key(b), "{a:?} and {b:?} must collide");
         }
@@ -665,6 +675,7 @@ mod tests {
             command_name_key("caf\u{e9}"),
             command_name_key("cafe\u{301}")
         );
+        assert_eq!(command_name_key("s\u{200b}h"), command_name_key("sh"));
         assert_ne!(command_name_key("shx"), command_name_key("sh"));
     }
 }

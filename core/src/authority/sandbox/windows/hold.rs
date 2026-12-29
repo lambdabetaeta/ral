@@ -96,7 +96,8 @@ pub(super) fn hold(
                 _ => {}
             }
             if op == FsOp::Read || write.iter().any(|w| w.overlaps_folded(&at)) {
-                let outside = |link: &RealPath| !at.contains_folded(link);
+                // As stored: a link beside `at` may have its key.
+                let outside = |link: &RealPath| !at.contains(link);
                 let links = links(object, cancel)?.into_iter().filter(outside);
                 pending.extend(links.map(|link| (op, link, true)));
             }

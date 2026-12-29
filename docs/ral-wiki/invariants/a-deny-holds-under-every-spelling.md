@@ -1,6 +1,6 @@
 # A deny holds under every spelling
 
-**An exclusion matches every spelling some filesystem may merge with its name, per component; an allowance matches only its name as stored.**
+**An exclusion matches every spelling that a filesystem's case or Unicode fold may merge with its name, per component; an allowance matches only its name as stored.**
 
 ## Why
 

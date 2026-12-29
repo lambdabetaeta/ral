@@ -1,12 +1,12 @@
 ---
-verified_at_commit: 5eeb5c91c
-verified_at_date: 2026-12-24
+verified_at_commit: 7be22e3b1
+verified_at_date: 2026-12-29
 anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded::matches, ExclusionEvidence, RealPath::contains, MatchedBy, command_name_key, windows_stored_components, firmlink_toggle, reserved_device_refusal]
 ---
 
 # Name identity
 
-**ral judges an exclusion under the coarsest identity any filesystem may give a name and an allowance under the name as stored; the collision key is chosen to be at least as coarse as every filesystem's fold.** The rule and its argument are [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]]; where it sits in the tables is [[design/authority-tables|authority-tables]].
+**ral judges an exclusion under the coarsest identity any filesystem may give a name and an allowance under the name as stored; the collision key is chosen to be at least as coarse as every fold it is claimed for below.** The rule and its argument are [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]]; where it sits in the tables is [[design/authority-tables|authority-tables]].
 
 ## Two readings
 
@@ -14,7 +14,7 @@ anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded
 - **An exclusion matches by position under the collision key or by object identity** (`Excluded::matches` over its `ExclusionEvidence`). Under-merging is the hole, since the create of a spelling the key missed slips through; over-merging refuses a sibling nobody meant. Each polarity takes the identity whose error is a refusal.
 - The key is applied per path component, so no fold crosses a component boundary: `/w/secretsx` is not within `/w/Secrets`.
 - Across layers the split carries on: exclusions join and allowances meet by stored name, so two layers that spell one directory differently grant it to neither.
-- An existing name is already spelled as stored: `realpath(3)` and `F_GETPATH` return the directory's spelling on macOS, the walk spells each component as stored (`getattrlistat`), and Windows reads each step's name from the handle it just opened. Only an absent name keeps the spelling it was written in, and that is the write an exclusion exists to stop: `echo key > .ENV` against an absent denied `.env`.
+- An existing name is already spelled as stored: `realpath(3)` and `F_GETPATH` return the directory's spelling on macOS, the walk spells each component as stored (`getattrlistat`), and Windows reads each step's name from the handle it just opened. Linux keeps the name as asked, which a casefolded directory may store otherwise. An absent name keeps the spelling it was written in everywhere, and that is the write an exclusion exists to stop: `echo key > .ENV` against an absent denied `.env`.
 
 ## How each filesystem folds names
 
@@ -22,18 +22,20 @@ anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded
 - **Seatbelt** matches `literal`, `subpath` and `regex` under that same equivalence on every volume, for absent and existing names alike, and folds allows too. On a case-sensitive volume an allow on `Work` therefore also admits `work` to a child, and SBPL has no exact match to say otherwise.
 - **NTFS** upcases each UTF-16 unit through the volume's `$UpCase` table and does not normalise. The table keeps `ı` apart from `I`, so `fıle` and `FILE` are two names.
 - **ZFS** upcases by Unicode 5.0's simple uppercase, then normalises as the dataset says; both are fixed at creation. `casesensitivity=insensitive` or `mixed` sends `ı` to `I`; `normalization=formKC` or `formKD` merges compatibility equivalents (fullwidth `Ａ≡A`, `𝐚≡a`, no-break space ≡ space).
-- **ext4 and f2fs casefold** is NFD plus casefold, per directory. Case-insensitivity belongs to the volume, not the OS: a synod Linux guest reads APFS and NTFS shares, and APFS has a case-sensitive variant.
+- **ext4 and f2fs casefold** is NFD plus casefold, per directory, and drops Unicode's default-ignorable characters: with a zero-width space or a variation selector in it a name is the same name. HFS+ skips a set of them too. Case-insensitivity belongs to the volume, not the OS: a synod Linux guest reads APFS and NTFS shares, and APFS has a case-sensitive variant.
 - **A name that is not UTF-8** is its own key. No filesystem folds one, and two distinct non-Unicode names decode to one replacement-character string, so every identity compares names as the host encodes them, never lossily.
+- **FAT and exFAT under Linux** strip the trailing dots of a name, so `secret.` is `secret`. No Unicode fold says so and the key keeps the dot: a denied name that is there is held by its identity, and one that is absent is not held under that spelling.
 - **Windows 8.3 short names** are an alias, not a fold: `SECRET~1.TXT` names `secretfile.txt`, and no key closes it. The walk reads each step's normalized long name from the handle and checks it against the parent's own path; a name it cannot check refuses the access. A short spelling can make an allowance miss, a refusal, but a deny miss, an admission, so the walk names the object instead of folding.
 
 ## The collision key
 
-**The collision key is compatibility caseless matching (Unicode D147) of the uppercase image of the compatibility decomposition**, `NFKD(casefold(NFKD(casefold(NFD(upper(NFKD(name)))))))` through ICU4X, one Unicode version for every step. `collision_fold` computes it on a UTF-8 name, `encoded_collision_key` on a name as its host encodes it, and `starts_with_collision` compares two paths key by key.
+**The collision key is identifier caseless matching (Unicode D147) of the uppercase image of the compatibility decomposition**, `NFKD(casefold(NFKD(casefold(NFD(upper(NFKD(drop(name))))))))` with `drop` taking out the default-ignorable characters, through ICU4X, one Unicode version for every step. `collision_fold` computes it on a UTF-8 name, `encoded_collision_key` on a name as its host encodes it, and `starts_with_collision` compares two paths key by key.
 
-- It is at least as coarse as every identity above: case-insensitive APFS and Seatbelt, NTFS, Linux casefold and ZFS under every setting. Where a volume is finer, down to byte-exact ext4 and case-sensitive APFS, it over-merges, which is a refusal.
+- It is at least as coarse as case-insensitive APFS and Seatbelt, NTFS, Linux casefold and ZFS under every setting. It is not claimed for HFS+, whose old case table is its own, and an alias (an 8.3 name, a stripped dot) is no fold. Where a volume is finer, down to byte-exact ext4 and case-sensitive APFS, it over-merges, which is a refusal.
 - NFKD comes first because `𝚤` decomposes to `ı`, which ZFS upcases, yet has no uppercase of its own. NFKC_Casefold misses `ı≡I`; `lower(upper(·))` without casefold misses `ß≡ẞ`.
 - An ASCII name's key is its lowercase, and a non-ASCII character whose key is ASCII (`K`, `ſ`, `ﬁ`, `Ａ`) lands on that same lowercase, so the ASCII fast path is exact.
-- Unicode's stability policies mean a newer table never splits a class an older one merged.
+- It is for refusals. The search for the other hard links of a denied file on Windows compares names as stored, since a link that the key took for the file itself would stay open. Windows's check that a held folder still has its name does use the key: a denied name that was absent may have been made in another case.
+- Unicode promises that a newer table never splits a class of assigned characters that an older one merged by case or normal form. It promises no such thing of the default-ignorable set. The set here (Unicode 18) holds all that Linux drops (Unicode 12.1), which must be seen again whenever the Unicode crates are updated.
 - A command name's key is `command_name_key`: the host's name key under the collision key. On Windows it lower-cases ASCII and strips a trailing executable extension (`com`, `exe`, `bat`, `cmd`), so `bash.exe` meets `` deny: [run: [`name bash]] ``. A veto folds so that the guard agrees with Seatbelt's veto regex, which folds.
 - The fold is neither a `cfg` nor a question put to the filesystem. A `cfg` would give one grant three meanings; `pathconf(_PC_CASE_SENSITIVE)` and `FileCaseSensitiveInformation` answer per directory and only for what exists, a same-uid writer can create the tail with the other flag after the query, and Linux has no query for virtiofs or 9p. The key is not stored in a grant path's `real`, which is rendered into bwrap destinations, Seatbelt rules and the Windows list.
 

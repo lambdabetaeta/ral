@@ -357,11 +357,15 @@ fn a_denied_file_is_denied_by_all_its_names() {
         deny: &[SECRET_AT],
         ..Given::default()
     };
-    let link = |ground: &Ground, from| {
-        fs::hard_link(ground.at(from), ground.at(r"~\v\w\d\hard.txt")).unwrap();
+    let link = |ground: &Ground, from, to| fs::hard_link(ground.at(from), ground.at(to)).unwrap();
+    // The second has the denied name's key, and is another name to NTFS.
+    let twice = |ground: &Ground| {
+        link(ground, SECRET_AT, r"~\v\w\d\hard.txt");
+        link(ground, SECRET_AT, r"~\v\w\a\b\ｓecret.txt");
     };
     let asks = r"
         - read|~\v\w\d\hard.txt
+        - read|~\v\w\a\b\ｓecret.txt
         - read|\\?\~\v\w\a\b\secret.txt
         - read|~\V\W\A\B\SECRET.TXT
         - read|~\v\w\a\b\secret.txt.
@@ -373,13 +377,13 @@ fn a_denied_file_is_denied_by_all_its_names() {
         - overwrite|~\v\w\d\hard.txt
         - carry|~\v\w\d|~\v\w|m
         - read|~\v\w\m\hard.txt";
-    ask(&given, |ground| link(ground, SECRET_AT), asks);
+    ask(&given, twice, asks);
     // And the names of a file in a denied folder.
     let given = Given {
         deny: &[r"~\v\w\dark"],
         ..given
     };
-    let linked = |ground: &Ground| link(ground, r"~\v\w\dark\inner.txt");
+    let linked = |ground: &Ground| link(ground, r"~\v\w\dark\inner.txt", r"~\v\w\d\hard.txt");
     ask(&given, linked, r"- read|~\v\w\d\hard.txt");
 }
 

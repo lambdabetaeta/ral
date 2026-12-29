@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b78c78395
+generated_at_commit: 98c6edbb3
 generated_at_date: 2026-12-29
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
