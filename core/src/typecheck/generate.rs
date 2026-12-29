@@ -1066,7 +1066,7 @@ impl Generator {
                     .zip(&types)
                     .map(|((name, member), &ty)| {
                         let why = Reason::LetRecSelf { name: name.clone() };
-                        let node = this.check(member, ty, &why);
+                        let node = this.scope(|this| this.check(member, ty, &why));
                         (name.clone(), Arc::new(node))
                     })
                     .collect::<Vec<_>>()

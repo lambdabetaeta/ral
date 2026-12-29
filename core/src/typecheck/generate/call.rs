@@ -753,6 +753,17 @@ mod tests {
     }
 
     #[test]
+    fn what_a_recursive_block_binds_is_unknown_to_its_siblings() {
+        let group = |b| format!("let a = {{ let tool = 1; b; () }}\nlet b = {{ {b}; a }}");
+        let reads = group("echo $tool");
+        refuses(
+            Unit::Script,
+            &[(&reads, "T0071", "undefined variable: $tool", "$tool")],
+        );
+        accepts(Unit::Script, &[&group("tool x")]);
+    }
+
+    #[test]
     fn a_call_is_typed_by_what_its_head_names() {
         const LIST: &str = "write the arguments from the second on as one list";
         refuses(
