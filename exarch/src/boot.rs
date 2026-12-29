@@ -230,8 +230,9 @@ mod tests {
     use ral_core::authority::policy::FsOp;
     use ral_core::data::datum::Datum;
     use ral_core::environ::EnvVars;
-    use ral_core::path::EnginePath;
+    use ral_core::path::{EnginePath, XdgKind};
     use ral_core::protocol::{EngineSpec, FreshSession};
+    use strum::VariantArray as _;
 
     /// The shell carries the scratch its root names, as a spelling, so a grant
     /// resolved in that session can anchor a `scratch` place to it: from the
@@ -278,20 +279,26 @@ mod tests {
     }
 
     /// A shell at `cwd`, as an engine roots one, and a session there naming the
-    /// scratch and carrying `ceiling`.
+    /// scratch and carrying `ceiling`. `cwd` is the home of both, since other tests
+    /// change the real one meanwhile.
     fn rooted(cwd: &std::path::Path, ceiling: Grant) -> (Shell, FreshSession) {
         let at = EnginePath::Host(cwd.to_path_buf());
         let spec = EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG);
-        let shell = Shell::fresh(
+        let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
                 .into(),
             ral_core::path::CwdPath::new(cwd.to_path_buf()).expect("an absolute cwd"),
             true,
         );
-        let scratch = ral_core::path::utf8(cwd).expect("a test path is Unicode");
+        let cwd = ral_core::path::utf8(cwd).expect("a test path is Unicode");
+        // An empty one names no folder, so it is the default beneath the home.
+        let xdg = XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""));
+        let env = xdg.chain([(SCRATCH_VAR, cwd), ("HOME", cwd)]);
+        let env = EnvVars::from_pairs(env).unwrap();
+        shell.overlay_env(&env);
         let session = FreshSession {
-            env: EnvVars::from_pairs([(SCRATCH_VAR, scratch)]).unwrap(),
+            env,
             host_config: sole(ceiling).encode(),
             ..FreshSession::new(at)
         };
