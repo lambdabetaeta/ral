@@ -1,76 +1,79 @@
 //! Windows reaper: a one-shot wait on the child's handle posts its exit.
-//! Wait for exit before unregistering so the callback can free its context.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
-use std::sync::Mutex;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, RegisterWaitForSingleObject, TerminateProcess, UnregisterWaitEx,
-    WT_EXECUTEONLYONCE, WaitForSingleObject,
+    WT_EXECUTELONGFUNCTION, WT_EXECUTEONLYONCE, WaitForSingleObject,
 };
 
 use crate::process::GroupHandle;
+use crate::process::group::ConfinedJob;
 use crate::process::outcome::{KILL_EXIT_CODE, WaitOutcome};
 use crate::sync::LockExt as _;
 
-struct CallbackCtx<E: Send + 'static> {
-    /// Borrowed from `Watch::handle`, which outlives the callback: `Drop`
-    /// waits the callback out before its fields drop.
-    handle: HANDLE,
-    tx: Sender<E>,
-    f: Box<dyn FnOnce(WaitOutcome) -> E + Send>,
+/// Tells of the exit, once: whichever takes it, the callback or the drop of a
+/// [`Watch`] that came before it, runs it.
+type Telling = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+fn tell(telling: &Telling) {
+    let told = telling.lock_ignore_poison().take();
+    if let Some(told) = told {
+        told();
+    }
 }
 
-/// The thread-pool callback posts the exit once the process handle signals.
-unsafe extern "system" fn wait_callback<E: Send + 'static>(
-    context: *mut core::ffi::c_void,
-    _timed_out: bool,
-) {
-    let ctx = unsafe { Box::from_raw(context.cast::<CallbackCtx<E>>()) };
-    let mut code: u32 = 0;
-    unsafe { GetExitCodeProcess(ctx.handle, &raw mut code) };
-    let outcome =
-        WaitOutcome::from_exit_status(std::os::windows::process::ExitStatusExt::from_raw(code));
-    let _ = ctx.tx.send((ctx.f)(outcome));
+/// The thread pool calls this once the process handle signals.
+unsafe extern "system" fn wait_callback(context: *mut core::ffi::c_void, _timed_out: bool) {
+    // SAFETY: the `Watch` keeps it, and waits for this to return before it goes.
+    tell(unsafe { &*context.cast::<Telling>() });
 }
 
 /// Deliver the exit of `process` to `tx`, shaped by `f`, exactly once.
-/// `group` identifies the group led by `process`, if any.
+/// `group` identifies the group led by `process`, if any. By then nothing that
+/// the program left is running, and nothing is held for it any more.
 pub(crate) fn watch<E: Send + 'static>(
     process: OwnedHandle,
     group: Option<GroupHandle>,
+    confined: Option<ConfinedJob>,
     tx: Sender<E>,
     f: impl FnOnce(WaitOutcome) -> E + Send + 'static,
 ) -> Watch {
-    let handle = raw(&process);
-    let ctx = Box::into_raw(Box::new(CallbackCtx {
-        handle,
-        tx,
-        f: Box::new(f),
-    }));
+    let handle = Arc::new(process);
+    let process = Arc::clone(&handle);
+    let telling: Arc<Telling> = Arc::new(Mutex::new(Some(Box::new(move || {
+        let mut code: u32 = 0;
+        // SAFETY: `process` is open, and `code` is a local.
+        unsafe { GetExitCodeProcess(raw(&process), &raw mut code) };
+        let status = std::os::windows::process::ExitStatusExt::from_raw(code);
+        drop(confined);
+        let _ = tx.send(f(WaitOutcome::from_exit_status(status)));
+    }))));
     let mut wait_handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: `handle` and `telling` live in the `Watch`, whose drop ends the wait.
     let ok = unsafe {
         RegisterWaitForSingleObject(
             &raw mut wait_handle,
-            handle,
-            Some(wait_callback::<E>),
-            ctx.cast(),
+            raw(&handle),
+            Some(wait_callback),
+            Arc::as_ptr(&telling).cast(),
             INFINITE,
-            WT_EXECUTEONLYONCE,
+            // The callback may wait for what the program left to end.
+            WT_EXECUTEONLYONCE | WT_EXECUTELONGFUNCTION,
         )
     };
-    if ok == 0 {
-        // The callback will never run to reclaim `ctx`; reclaim it here.
-        drop(unsafe { Box::from_raw(ctx) });
-        panic!("RegisterWaitForSingleObject for a watched process must not fail");
-    }
-
+    assert!(
+        ok != 0,
+        "RegisterWaitForSingleObject for a watched process must not fail"
+    );
     Watch {
-        handle: process,
-        wait_handle: Mutex::new(Some(wait_handle)),
+        handle,
+        wait_handle,
+        telling,
         group,
     }
 }
@@ -82,8 +85,9 @@ pub(crate) fn watch<E: Send + 'static>(
 pub(crate) struct Watch {
     /// Needs `SYNCHRONIZE`, `PROCESS_QUERY_LIMITED_INFORMATION` and
     /// `PROCESS_TERMINATE`: a handle from creation has them all.
-    handle: OwnedHandle,
-    wait_handle: Mutex<Option<HANDLE>>,
+    handle: Arc<OwnedHandle>,
+    wait_handle: HANDLE,
+    telling: Arc<Telling>,
     /// Held past the wait in `drop`, so this handle never closes the Job
     /// before its leader has exited.
     group: Option<GroupHandle>,
@@ -134,13 +138,10 @@ fn block_until_exit(handle: HANDLE) -> io::Result<()> {
 impl Drop for Watch {
     fn drop(&mut self) {
         let _ = block_until_exit(raw(&self.handle));
-        // Release the lock before waiting for the callback.
-        let wait_handle = self.wait_handle.lock_ignore_poison().take();
-        if let Some(wh) = wait_handle {
-            // `INVALID_HANDLE_VALUE` waits for the callback before the process
-            // handle is dropped. The callback owns and frees its context.
-            unsafe { UnregisterWaitEx(wh, INVALID_HANDLE_VALUE) };
-        }
+        // SAFETY: the wait is this watch's own. `INVALID_HANDLE_VALUE` waits for a
+        // callback under way; one not yet begun is cancelled.
+        unsafe { UnregisterWaitEx(self.wait_handle, INVALID_HANDLE_VALUE) };
+        tell(&self.telling);
     }
 }
 
@@ -152,6 +153,19 @@ mod tests {
 
     use crate::process::ChildHandle;
     use crate::process::outcome::WaitOutcome;
+
+    /// Also where the drop comes before Windows has called.
+    #[test]
+    fn a_dropped_watch_still_tells_the_exit() {
+        for _ in 0..50 {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "exit 3"]);
+            let child = crate::process::spawn(&mut command).expect("spawn cmd");
+            let (tx, rx) = channel();
+            drop(ChildHandle::from_std(child).into_watch(tx, std::convert::identity));
+            assert_eq!(rx.try_recv(), Ok(WaitOutcome::Exited(3)));
+        }
+    }
 
     /// The watch waits on the child's own handle, with no reopen by pid.
     #[test]

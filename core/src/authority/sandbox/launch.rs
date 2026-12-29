@@ -14,7 +14,7 @@
 //! ruleset) and the image to run. Slot `r` carries the program's report.
 //! On Linux the trampoline supervises inside bwrap or the guest jail. It
 //! enters Landlock after bwrap's mounts, which Landlock would forbid.
-//! Windows has no trampoline: the parent applies the `LowBox` token at spawn.
+//! Windows has no trampoline: the parent confines the program as it creates it.
 
 #[cfg(target_os = "linux")]
 use super::linux::{
@@ -82,8 +82,7 @@ pub(crate) enum ProgramLaunch {
     Wrapped(WrappedLaunch),
     #[cfg(target_os = "macos")]
     Wrapped(crate::process::Launch),
-    /// A Windows launch whose `AppContainer` token the spawn mints: `image` is
-    /// what that token must load.
+    /// A Windows launch that its spawn confines: `image` is what Windows loads.
     #[cfg(windows)]
     Contained {
         launch: crate::process::Launch,
@@ -213,8 +212,7 @@ impl Connected {
                 image,
             } => {
                 scope.poll()?;
-                let token = super::windows::session::confine(&projection, image.as_ref(), scope)?;
-                launch.contain(Box::new(token));
+                launch.confine(super::windows::confine(&projection, image.as_ref(), scope)?);
                 launch.spawn(placement, scope)
             }
         }
@@ -403,14 +401,14 @@ pub(crate) fn interpreter_of(admitted: &Admitted) -> Option<PathBuf> {
 /// arguments under the sandbox for `projection`; the caller applies env, cwd
 /// and limits after.  Building only describes: it waits on nothing a stop
 /// must end, so it can only be refused.  Its one wait is Linux's bwrap host
-/// probe, run once per process.  Windows' stamps and the wait for a
+/// probe, run once per process.  What Windows holds and the wait for a
 /// trampoline's first word are the spawn's, under the scope it runs in.
 ///
 /// Linux passes the cwd of `env` and `ownership` to the envelope.
 ///
 /// macOS and Linux both launch the `ral --warrant` trampoline — Linux's under
-/// bwrap — while Windows spawns the program itself, confined by the token the
-/// spawn stamps on it.
+/// bwrap — while Windows spawns the program itself, which the
+/// spawn confines.
 #[cfg_attr(
     not(target_os = "linux"),
     allow(
@@ -435,7 +433,7 @@ fn sandboxed_command(
     }
     #[cfg(windows)]
     {
-        // The token loads the image at its real path, a bundled tool's being
+        // Windows loads the image at its real path, a bundled tool's being
         // ral.exe's own; a Windows child has no warrant to enter.
         let loaded = match image {
             ProgramImage::File { real, .. } => Some(real.clone()),

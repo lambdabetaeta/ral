@@ -18,8 +18,6 @@ pub(crate) use eligibility::{classify_subpath, grant_eligibility};
 pub(crate) use fold::fold_dots;
 pub(in crate::path) use fold::{fold_dots_under, verbatim_joined};
 pub use head::is_absolute;
-#[cfg(any(windows, test))]
-pub(crate) use head::is_volume_guid;
 pub(in crate::path) use head::{
     HeadKind, absolute_under, is_bare_root, is_cwd_relative, is_unparsed_head,
     is_working_directory, parse_bytes, windows_head,

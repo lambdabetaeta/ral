@@ -1,7 +1,7 @@
 name: CI
 # Every platform runs the same `just lint test`, but Windows 11, which runs the
-# tests of ral-core and ral alone; two more jobs run `just rustdoc docs ui` and
-# the notices check once, on Linux.
+# tests of ral-core, ral and exarch alone; two more jobs run
+# `just rustdoc docs ui` and the notices check once, on Linux.
 on:
   push:
     branches: [main]
@@ -15,7 +15,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RAL_REQUIRE_SANDBOX: '1'
 
 jobs:
   platform:
@@ -67,23 +66,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
 
+      # `windows-latest` is a Server, which has no sandbox; windows-11, below, has.
+      - run: echo "RAL_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"
+        if: runner.os != 'Windows'
+
       - run: just lint
       - run: just test
 
-  # `windows-latest` is a Server; of the desktop Windows, GitHub has only this one.
   windows-11:
     name: windows-11-arm64
     runs-on: windows-11-arm
     timeout-minutes: 120
+    env:
+      RAL_REQUIRE_SANDBOX: '1'
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p ral-core -p ral --features ral/allutils,ral-core/test-util --no-fail-fast
-      # Asks only: exarch builds here, but whether its tests pass is not known.
-      - run: cargo test -p exarch --features exarch/test-util --no-fail-fast
-        if: always()
-        continue-on-error: true
+      - run: cargo test -p ral-core -p ral -p exarch --features ral/allutils,ral-core/test-util,exarch/test-util --no-fail-fast
 
   # Synod's Windows graph exercises the most of packaging/about/about.toml's
   # clarifications (42 of 52), so drift in their checksums fails here rather

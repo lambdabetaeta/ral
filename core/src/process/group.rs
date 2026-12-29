@@ -28,10 +28,10 @@ pub(super) use unix::{SpawnError, spawn_detached_with_evidence, spawn_with_evide
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::JobGroup;
+pub(crate) use windows::{ConfinedJob, JobGroup};
 #[cfg(windows)]
 pub(super) use windows::{
-    PreparedGroup, prepare_group, prepared_job, register_prepared_group, set_active_process_limit,
+    PreparedGroup, budget_job, prepare_group, prepared_job, register_prepared_group,
 };
 
 /// A process-group label: the leader's pid.

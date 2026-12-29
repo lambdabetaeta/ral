@@ -8,7 +8,7 @@ mod names;
 mod object;
 mod trace;
 
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 pub(crate) use error::loop_trace;
 pub(crate) use error::{DirFailureTrace, dangling, failure_trace, io_failure, is_loop, unsynced};
 pub use exclusion::{Excluded, ExclusionEvidence, Walked};
@@ -16,8 +16,6 @@ pub use names::{EntryName, NotAnEntryName, RootName};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use object::Installing;
 #[cfg(windows)]
-pub(crate) use object::current_process_owner;
-#[cfg(all(windows, test))]
 pub(crate) use object::local_name;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use object::steps_taken;

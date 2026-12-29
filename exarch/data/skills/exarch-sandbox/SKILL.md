@@ -35,6 +35,24 @@ own: no `--extend` on the command line means no personal rules, and
 - If an exclusion covers the path, no allowance helps; tell the user why the
   base excludes it instead of proposing a rule.
 
+## On Windows
+
+These fail in the sandbox, and no rule fixes them:
+
+- `cargo new` fails at `.git`: pass `--vcs none`.
+- On a Dev Drive (ReFS) git cannot find its folder, and `std::fs::canonicalize`
+  fails.
+- No program may list the folders above the project.
+- A program can make no hard link and no junction.
+- A rename relative to a folder handle fails, so Zig does not build.
+- The clipboard cannot be read.
+
+While a command runs, a granted folder, or one above something denied, cannot be
+renamed, moved or deleted, and a granted single file cannot be replaced.
+
+A confined command needs Windows 11 24H2 with the updates of August 2026;
+Windows Server has none.
+
 ## The file
 
 A `.exarch.ral` file ends in a record written out, as below. Every key is

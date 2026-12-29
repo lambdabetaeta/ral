@@ -89,6 +89,16 @@ fn perform(act: &[&str]) -> io::Result<String> {
             let reply = replies(&said).pop().ok_or(io::ErrorKind::UnexpectedEof)?;
             reply.map_err(io::Error::other)
         }
+        // Start a child of its own that does the act, and end as soon as `sign` is there.
+        ["leave", sign, ref act @ ..] => {
+            let mut left = Command::new(std::env::current_exe()?);
+            let left = left.args(arguments("child")).env(ACTS, act.join("|"));
+            left.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            while !Path::new(sign).exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(String::new())
+        }
         // Say that the acts have begun, and wait to be let go on.
         ["meet", begun, go_on] => {
             fs::write(begun, "")?;

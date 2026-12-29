@@ -17,16 +17,19 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use windows_sys::Win32::Security::GetFileSecurityW;
 
-use super::environment::Environment;
 use super::hold::{Held, hold};
 use super::policy::Policy;
-use crate::authority::policy::FsOp;
-use crate::authority::sandbox::ProgramLaunch;
+use crate::authority::policy::{FsAllow, FsOp, GrantPath};
+use crate::authority::sandbox::{FsLists, FsProjection, ProgramLaunch, SandboxProjection};
 use crate::environ::EnvVars;
 use crate::fact::LaunchFailure;
-use crate::path::{CwdPath, RealPath};
-use crate::process::{ChildHandle, Launch, Placement, SessionScope, StdioSpec, Unstarted};
-use crate::test_helper::confinement::skip_beyond_baseline;
+use crate::path::{CwdPath, Excluded, GrantSpelling, RealPath, Trace};
+use crate::process::launch::PathSandbox;
+use crate::process::outcome::WaitOutcome;
+use crate::process::{
+    CancelCause, ChildHandle, Launch, Placement, SessionScope, StdioSpec, Unstarted,
+};
+use crate::test_helper::confinement::{skip, skip_beyond_baseline};
 use crate::test_helper::{real, trace};
 use act::{ACTS, Reply, arguments, replies};
 
@@ -43,10 +46,10 @@ fn child() {
 /// Whether this Windows has the sandbox; if not, the calling test must stop.
 fn here() -> bool {
     let nothing = Policy::new(&[], &[], &[], false).unwrap();
-    match Environment::new(&nothing) {
+    match PathSandbox::new(&nothing.encode(), vec![]) {
         Ok(_) => true,
         Err(LaunchFailure::Unavailable(why)) => {
-            skip_beyond_baseline(why);
+            skip(why);
             false
         }
         Err(why) => panic!("{why}"),
@@ -161,18 +164,15 @@ fn holding(
     hold(read, write, denied, &SessionScope::default().child())
 }
 
-/// Confine `launch` to what is `given`. The caller must keep what is held until
-/// the child has ended.
-#[must_use]
-fn confine(launch: &mut Launch, ground: &Ground, given: &Given<'_>) -> Held {
+/// Confine `launch` to what is `given`.
+fn confine(launch: &mut Launch, ground: &Ground, given: &Given<'_>) {
     let mut read = ground.places(given.read);
     read.push(real(std::env::current_exe().unwrap()));
     let denials = |op, places| ground.names(places).into_iter().map(move |at| (op, at));
     let denied = denials(FsOp::Read, given.deny).chain(denials(FsOp::Write, given.deny_write));
     let held = holding(read, ground.places(given.write), denied.collect()).unwrap();
     let policy = Policy::new(&held.read, &held.write, &held.denied, false).unwrap();
-    launch.confine(Box::new(Environment::new(&policy).unwrap()));
-    held
+    launch.confine(PathSandbox::new(&policy.encode(), held.pins).unwrap());
 }
 
 fn spawn(launch: Launch, placement: Placement) -> Result<ChildHandle, Unstarted> {
@@ -187,11 +187,15 @@ fn answers(mut launch: Launch) -> Vec<Reply> {
     said_by(spawn(launch, Placement::inherit()).unwrap())
 }
 
-fn said_by(mut child: ChildHandle) -> Vec<Reply> {
+fn said_by(child: ChildHandle) -> Vec<Reply> {
+    replies(&output(child))
+}
+
+fn output(mut child: ChildHandle) -> String {
     let mut said = Vec::new();
     child.take_stdout().unwrap().read_to_end(&mut said).unwrap();
     child.reap().unwrap();
-    replies(&String::from_utf8_lossy(&said))
+    String::from_utf8_lossy(&said).into_owned()
 }
 
 /// Past the test runner, which keeps to itself what a test that passes prints.
@@ -222,9 +226,8 @@ fn ask_at(base: &Path, given: &Given<'_>, prepare: impl Fn(&Ground), asks: &str)
     let ground = Ground::new(base);
     prepare(&ground);
     let mut launch = doing(&ground, &acts.join("\n"));
-    let held = confine(&mut launch, &ground, given);
+    confine(&mut launch, &ground, given);
     let inside = answers(launch);
-    drop(held);
 
     assert_eq!(outside.len(), acts.len(), "outside: {outside:?}");
     assert_eq!(inside.len(), acts.len(), "inside: {inside:?}");
@@ -574,7 +577,6 @@ fn when_windows_follows_a_link_in_its_list() {
                 ];
                 let write = ground.places(&[r"~\v\w\tmp"]);
                 let policy = Policy::new(&read, &write, &[], false).unwrap();
-                let environment = Environment::new(&policy).unwrap();
                 let swap = || {
                     fs::rename(ground.at(given), ground.at(r"~\was")).unwrap();
                     if from == "folder" {
@@ -586,7 +588,7 @@ fn when_windows_follows_a_link_in_its_list() {
                 };
                 let acts = "meet|~\\v\\w\\tmp\\begun|~\\v\\w\\tmp\\go\nread|~\\v\\w\\d\\file.txt";
                 let mut launch = doing(&ground, acts);
-                launch.confine(Box::new(environment));
+                launch.confine(PathSandbox::new(&policy.encode(), vec![]).unwrap());
                 launch.stdout(StdioSpec::Piped);
                 if !running {
                     swap();
@@ -674,7 +676,7 @@ fn no_files_descriptor_changes() {
             ..Given::default()
         };
         let mut launch = doing(&ground, r"meet|~\v\w\begun|~\v\w\go");
-        let _held = confine(&mut launch, &ground, &given);
+        confine(&mut launch, &ground, &given);
         launch.stdout(StdioSpec::Null);
         let mut child = spawn(launch, Placement::inherit()).unwrap();
         wait_for("the child", || ground.has(r"~\v\w\begun"));
@@ -704,7 +706,7 @@ fn launcher() {
     };
     let race = r"race|~\v\w\a|~\v\w\m|~\v\w\m\b\secret.txt|~\v\w\loot|~\v\w\beat";
     let mut launch = doing(&ground, race);
-    let _held = confine(&mut launch, &ground, &given);
+    confine(&mut launch, &ground, &given);
     launch.stdout(StdioSpec::Null);
     let mut child = spawn(launch, Placement::NewSession).unwrap();
     child.reap().unwrap();
@@ -743,27 +745,168 @@ fn what_a_program_gets_when_ral_is_killed() {
     }
 }
 
-/// Not beside the build: cargo would take the new package for one of ral's.
+/// Under a grant as a person writes it, with what every grant gives beside. Not
+/// near the build: cargo would take the new package for one of ral's.
 #[test]
-fn what_cargo_and_git_can_do() {
-    let var = |name| std::env::var(name).unwrap();
-    let studio = format!(r"{}\Microsoft\VisualStudio", var("ProgramData"));
-    let read = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"].map(var);
-    let read: Vec<&str> = (read.iter().map(String::as_str))
-        .chain([&*studio, SYSROOT.to_str().unwrap()])
-        .collect();
-    let given = Given {
-        write: &[W],
-        read: &read,
-        ..Given::default()
+fn cargo_and_git_work_under_a_grant() {
+    use crate::authority::grant::value::{Grant, Side, listed};
+    use crate::test_helper::{absolute, confinement, layer, stack};
+    let proof = crate::require_confinement!();
+    let ground = Ground::new(&std::env::temp_dir());
+    let grant = Grant {
+        allow: Side {
+            read: listed([absolute(&*SYSROOT)]),
+            write: listed([absolute(ground.at(W))]),
+            ..Side::default()
+        },
+        ..Grant::default()
     };
-    let asks = r"
-        + run|cargo|new|-q|--vcs|none|~\v\w\hello
-        + run|cargo|build|-q|--manifest-path|~\v\w\hello\Cargo.toml
-        + run|~\v\w\hello\target\debug\hello.exe
-        + run|git|init|-q|~\v\w\repo
-        + run|git|-C|~\v\w\repo|commit|-q|--allow-empty|-m|one";
-    ask_at(&std::env::temp_dir(), &given, as_it_is, asks);
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(SYSROOT.join("bin")).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(path).unwrap().into_string().unwrap();
+    let source = ground.at(
+        r"within [dir: '~\v\w', env: [:, PATH: 'PATHS', TEMP: '~\v\w\tmp', TMP: '~\v\w\tmp', CARGO_HOME: '~\v\w\cargo']] {
+            cargo new -q --vcs none hello
+            cargo run -q --manifest-path hello/Cargo.toml
+            git init -q repo
+            git -C repo -c user.name=ral -c user.email=ral commit -q --allow-empty -m one
+            git -C repo log --format=%s
+        }",
+    );
+    let source = source.replace("PATHS", &path);
+    let out = confinement::run(stack([layer(grant)]), &source);
+    confinement::admitted(&proof, &out, "Hello, world!");
+    confinement::admitted(&proof, &out, "one");
+}
+
+fn restricted(read: &[&str], write: &[&str], deny: &[&str]) -> FsProjection {
+    let prefix = |place: &&str| {
+        let walked = GrantPath::<Trace>::walk(GrantSpelling::new(place));
+        FsAllow::Prefix(walked.expect("a place walks"))
+    };
+    let exclusion = |place: &&str| {
+        let walked = GrantPath::<Excluded>::walk(GrantSpelling::new(place));
+        (FsOp::Read, walked.expect("an exclusion walks"))
+    };
+    FsProjection::Restricted(FsLists {
+        read: read.iter().chain(write).map(prefix).collect(),
+        write: write.iter().map(prefix).collect(),
+        deny: deny.iter().map(exclusion).collect(),
+        ..FsLists::default()
+    })
+}
+
+fn contained(launch: Launch, fs: FsProjection, offline: bool, image: &Path) -> ProgramLaunch {
+    let projection = SandboxProjection {
+        fs,
+        offline,
+        ..SandboxProjection::default()
+    };
+    ProgramLaunch::Contained {
+        launch,
+        projection: Box::new(projection),
+        image: Some(real(image)),
+    }
+}
+
+#[test]
+fn a_launch_that_cannot_be_confined_makes_no_child() {
+    let ground = Ground::new(&std::env::temp_dir());
+    let own = std::env::current_exe().unwrap();
+    let folder = own.parent().unwrap().to_str().unwrap();
+    let begun = r"meet|~\v\w\begun|~\v\w\begun";
+    for (read, write, deny, said) in [
+        (&["/"][..], &[][..], &[][..], "opens every path"),
+        (&[], &["/"], &[folder], "opens every path"),
+        (&[], &[], &[folder], "starts no program"),
+    ] {
+        let fs = restricted(read, write, deny);
+        let launch = contained(doing(&ground, begun), fs, true, &own);
+        let scope = SessionScope::default().child();
+        match launch.spawn(Placement::inherit(), &scope).map(|_| ()) {
+            Err(Unstarted::Refused(why)) => assert!(why.to_string().contains(said), "{why}"),
+            other => panic!("{said}: {other:?}"),
+        }
+    }
+    let stopped = SessionScope::default().child();
+    stopped.cancel(CancelCause::Cancelled);
+    let launch = contained(doing(&ground, begun), restricted(&[], &[], &[]), true, &own);
+    let ended = launch.spawn(Placement::inherit(), &stopped).map(|_| ());
+    assert!(matches!(ended, Err(Unstarted::Stopped(_))), "{ended:?}");
+    assert!(!ground.has(r"~\v\w\begun"));
+}
+
+/// When its end is heard, all is over: nothing that it started runs, and what
+/// was held is free.
+#[test]
+fn what_a_program_leaves_running_ends_with_it() {
+    if !here() {
+        return;
+    }
+    for base in bases() {
+        let ground = Ground::new(&base);
+        let race =
+            r"leave|~\v\w\beat|race|~\v\w\a|~\v\w\m|~\v\w\m\b\secret.txt|~\v\w\loot|~\v\w\beat";
+        let fs = restricted(&[], &[&ground.at(W)], &[&ground.at(SECRET_AT)]);
+        let mut launch = doing(&ground, race);
+        launch.stdout(StdioSpec::Null);
+        let launch = contained(launch, fs, true, &std::env::current_exe().unwrap());
+        let scope = SessionScope::default().child();
+        let child = launch.spawn(Placement::inherit(), &scope).unwrap().child;
+        let (tx, ended) = std::sync::mpsc::channel();
+        let watch = child.into_watch(tx, std::convert::identity);
+        let ended = ended.recv_timeout(Duration::from_mins(1)).unwrap();
+        assert_eq!(ended, WaitOutcome::Exited(0));
+        fs::remove_file(ground.at(r"~\v\w\beat")).unwrap();
+        fs::rename(ground.at(r"~\v\w\a"), ground.at(r"~\v\w\free")).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!ground.has(r"~\v\w\beat"), "it still runs");
+        assert!(!ground.has(r"~\v\w\loot"), "the secret is out");
+        watch.reap().unwrap();
+    }
+}
+
+/// The system's resolver would carry data out in the names it is asked for.
+#[test]
+fn the_network_is_open_or_shut_as_the_grant_says() {
+    if !here() {
+        return;
+    }
+    let resolve = "'ran'; 'resolved ' + [Net.Dns]::GetHostAddresses('example.com')";
+    let connect = "'ran'; 'connected ' + [Net.Sockets.TcpClient]::new('1.1.1.1', 443).Connected";
+    let powershell = r"System32\WindowsPowerShell\v1.0\powershell.exe";
+    let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap()).join(powershell);
+    let launch = |ask: &str| {
+        let mut launch = Launch::new(&powershell);
+        launch.args(["-NoProfile", "-NonInteractive", "-Command", ask]);
+        launch.stdin(StdioSpec::Null).stderr(StdioSpec::Null);
+        launch.stdout(StdioSpec::Piped);
+        launch
+    };
+    let said = |launch: ProgramLaunch| {
+        let scope = SessionScope::default().child();
+        let spawned = launch.spawn(Placement::inherit(), &scope);
+        output(spawned.unwrap().child)
+    };
+    for (ask, answer) in [(resolve, "resolved "), (connect, "connected True")] {
+        let confined = |offline| {
+            said(contained(
+                launch(ask),
+                FsProjection::Unrestricted,
+                offline,
+                &powershell,
+            ))
+        };
+        // First, so that no other answer is in the resolver's cache.
+        let shut = confined(true);
+        if !said(ProgramLaunch::Direct(launch(ask))).contains(answer) {
+            skip_beyond_baseline("no network outside the sandbox either");
+            return;
+        }
+        assert!(shut.contains("ran") && !shut.contains(answer), "{shut}");
+        let open = confined(false);
+        assert!(open.contains(answer), "{open}");
+    }
 }
 
 #[test]

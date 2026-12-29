@@ -166,8 +166,6 @@ pub fn run(product: &'static Product) -> u8 {
         let name = if served { "" } else { "exarch: " };
         ral_core::errln!("{name}{why}");
     }
-    // A no-op off Windows, where it reverts this session's grant ACEs.
-    ral_core::authority::sandbox::teardown_session();
     done.is_err().into()
 }
 

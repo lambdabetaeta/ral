@@ -161,20 +161,14 @@ ctrlc        = "3"
 uds_windows = { workspace = true, optional = true }
 cap-primitives = { workspace = true }
 cap-fs-ext   = { workspace = true }
-# Path digests for the Windows sandbox's persistent DACL capability names.
-sha2         = { workspace = true }
 windows-sys  = { workspace = true, features = [
     # NtCreateFile: component-wise opens relative to a held parent directory.
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
-    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
-    # ProcessPrng — OS CSPRNG for the sandbox capability token.
-    "Win32_Security_Isolation",
-    # AppContainer profile / LowBox SID derivation for the per-command sandbox.
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_IO",

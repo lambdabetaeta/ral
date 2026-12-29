@@ -9,7 +9,7 @@ pub mod sandbox;
 impl policy::Baseline {
     /// Resolve the host system reads and attach its boot-pinned images.
     ///
-    /// Must run after `sandbox::boot()` or `sandbox::pin()` has pinned the images.
+    /// Must run after `sandbox::pin()` has pinned the images.
     ///
     /// # Errors
     /// As [`of_home`](Self::of_home): a host whose system reads are malformed

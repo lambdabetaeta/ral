@@ -115,10 +115,10 @@ Six layers, each with a different relationship to staleness:
 - [[internals/path-judgment|path-judgment]] — A name is never authority: the walk turns every name into objects once, a judgment consumes the walk's transcript, and the action goes through the judged handles.
 - [[internals/name-identity|name-identity]] — An exclusion is judged under the coarsest identity any filesystem may give a name, an allowance under the name as stored.
 - [[internals/holding-a-deny|holding-a-deny]] — A deny must survive the filesystem moving around it: every enforcer freezes its ancestors within a write prefix; on Linux an absent name is held by the guard alone.
-- [[internals/confined-launch|confined-launch]] — A host projection confines one external at its spawn: on Unix a sealed warrant and report socket on fixed descriptors, on Windows a per-launch AppContainer token.
+- [[internals/confined-launch|confined-launch]] — A host projection confines one external at its spawn: on Unix a sealed warrant and report socket on fixed descriptors, on Windows a list of paths.
 - [[internals/linux-envelope|linux-envelope]] — On Linux each confined command runs in a per-command bwrap envelope that binds only objects ral opened, describes itself rather than the host, and refuses moved names.
 - [[internals/seatbelt-profile|seatbelt-profile]] — Seatbelt judges names, so the profile spells ral's object policy as names: both firmlink spellings, ancestor lookups, frozen parents, and every deny after the allows it carves.
-- [[internals/windows-appcontainer|windows-appcontainer]] — On Windows a confined child runs under a per-launch AppContainer token whose fs grants are capability SIDs derived from (path, kind), with exclusions carved out.
+- [[internals/windows-appcontainer|windows-appcontainer]] — On Windows each confined program runs under a list of paths, while ral holds the listed places where they are.
 
 ### Synod
 
@@ -234,6 +234,8 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]] — An exclusion matches every spelling some filesystem may merge with its name, per component; an allowance matches only its name as stored.
 - [[invariants/a-deny-is-read-once|a-deny-is-read-once]] — On Linux each fs deny is read from disk once, when the launch is planned, and bwrap and Landlock both take that one reading.
 - [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]] — Every proper ancestor of a deny that lies within a write prefix, the prefix's root included, is frozen in its parent on every platform.
+- [[invariants/a-listed-path-says-what-ral-says-there|a-listed-path-says-what-ral-says-there]] — At every place that a grant names, the Windows list says what ral's own rules give there.
+- [[invariants/held-folders-outlive-the-job|held-folders-outlive-the-job]] — On Windows what ral holds for a launch is let go only once the program's job is empty.
 - [[invariants/a-file-effect-is-judged-or-sandboxed|a-file-effect-is-judged-or-sandboxed]] — Under a grant, every filesystem effect is judged in process by the grant stack or performed by a child under the OS sandbox; there is no third path.
 - [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]] — Every displayed grant is its layer's grant value printed by ral's one value printer, and decoding that value on its host yields the layer back.
 - [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]] — Authored policy crosses hosts as a grant value and recorded narrowings as opaque `RecordedGrants`, both resolved and held only where enforced.
@@ -369,7 +371,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core/process|core/process]] — `process/` launches, groups, reaps, jails and cancels children; this page points at its files.
 - [[map/core/path|core/path]] — `path/` turns names into held objects: the walk, handles and judgment markers, identity and collision keys, and rendering for OS rules.
 - [[map/core/authority|core/authority]] — `authority/` resolves grants into stacked layers and judges requests in process: policy, grant, guard and the grant decoder.
-- [[map/core/sandbox|core/sandbox]] — `authority/sandbox/` projects a grant onto each platform's OS sandbox (bwrap with Landlock and seccomp, Seatbelt, AppContainer) and holds the warrant trampoline.
+- [[map/core/sandbox|core/sandbox]] — `authority/sandbox/` projects a grant onto each platform's OS sandbox (bwrap with Landlock and seccomp, Seatbelt, a Windows path list) and holds the warrant trampoline.
 - [[map/core/diagnostics|core/diagnostics]] — Every failure is one typed `Error` located by byte spans and rendered before it leaves core.
 - [[map/core/engine-protocol|core/engine-protocol]] — One engine, one frame algebra and two carriers; this page points at `engine.rs`, `protocol.rs`, `carrier/` and `shell/run/report.rs`.
 - [[map/core/transport|core/transport]] — What crosses a process boundary is first-order values, a marshalled parent and length-prefixed frames, each admitted on arrival.

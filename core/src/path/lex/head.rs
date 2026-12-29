@@ -36,14 +36,6 @@ pub(crate) fn has_drive(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::Windows).has_drive()
 }
 
-/// Whether `path` is a volume GUID path, `\\?\Volume{…}\` under any
-/// exact backslash namespace head (`\\?\`, `\\.\`, `\??\`) the OS returns, as
-/// a volume mounted in a folder is the reparse target of that folder.
-#[cfg(any(windows, test))]
-pub(crate) fn is_volume_guid(path: impl AsRef<OsStr>) -> bool {
-    parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::Windows).is_volume_guid()
-}
-
 /// Whether `path` is absolute under the host's rules (see [`absolute_under`]).
 pub fn is_absolute(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::HOST).is_absolute()
@@ -395,17 +387,6 @@ impl<'a> Parsed<'a> {
     /// directory.
     pub(crate) fn is_nt_object(&self) -> bool {
         self.kind == HeadKind::Driveless && self.spelling.namespace == Some(Namespace::Object)
-    }
-
-    /// Whether `self` is a volume GUID path (`\\?\Volume{...}`,
-    /// `\\.\Volume{...}`, `\??\Volume{...}`).
-    #[cfg(any(windows, test))]
-    pub(crate) fn is_volume_guid(&self) -> bool {
-        self.has_os_namespace_head()
-            && self
-                .namespace_tail()
-                .and_then(|t| t.get(..b"Volume{".len()))
-                .is_some_and(|v| v.eq_ignore_ascii_case(b"Volume{"))
     }
 
     /// The drive letter of a `Drive` working directory.

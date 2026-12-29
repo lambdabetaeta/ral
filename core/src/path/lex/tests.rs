@@ -226,21 +226,6 @@ fn absoluteness_is_read_under_either_rules() {
 }
 
 #[test]
-fn volume_guid_paths_open_with_a_literal_head() {
-    for (raw, guid) in [
-        (r"\\?\Volume{1234}\", true),
-        (r"\??\volume{1234}\", true),
-        (r"\\.\Volume{1234}\x", true),
-        (r"\\?\D:\x", false),
-        (r"\\?\VolumeX", false),
-        (r"D:\Volume{1}", false),
-        ("//?/Volume{1}/", false),
-    ] {
-        assert_eq!(is_volume_guid(Path::new(raw)), guid, "{raw}");
-    }
-}
-
-#[test]
 fn a_suffix_is_appended_to_the_whole_name() {
     let appended = with_appended_suffix(Path::new("d/ledger.json"), "tar.gz");
     assert_eq!(appended, Path::new("d/ledger.json.tar.gz"));

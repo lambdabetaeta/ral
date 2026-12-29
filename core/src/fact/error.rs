@@ -67,15 +67,14 @@ pub(crate) mod internal {
         reason = "launch facts are cross-platform as sent, while their constructors are OS-gated"
     )]
     pub(crate) use super::launch::{
-        AccessCheckOperation, AnchorReadinessFailure, BudgetFailure, BudgetSetFailure,
-        BwrapProbeFailure, CarveStep, CgroupLimitFile, DaclFailure, DaclOperation, DaclWin32Cause,
-        DescriptorSweepFailure, DetachedPidCause, DomainFailure, DomainStep, FilterFailure,
-        GrantLimit, GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure,
-        LaunchFailure, LaunchImageSubject, LauncherFailure, LauncherRole, MembershipStep,
-        NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinFailure, PlaceFailure,
-        PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, ProjectionFailure,
-        ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit,
-        SidFailure, UnavailableFailure, UnsupportedConfinement, WarrantFailure,
+        AnchorReadinessFailure, BudgetFailure, BudgetSetFailure, BwrapProbeFailure,
+        CgroupLimitFile, DescriptorSweepFailure, DetachedPidCause, DomainFailure, DomainStep,
+        FilterFailure, GrantLimit, GroupHandshakeFailure, HandoffField, JailFailure,
+        KernelFeatureFailure, LaunchFailure, LaunchImageSubject, LauncherFailure, LauncherRole,
+        MembershipStep, NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep,
+        PinFailure, PlaceFailure, PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep,
+        ProjectionFailure, ProjectionOpenFailure, RulesetFailure, SeatbeltFailure, SessionLimit,
+        UnavailableFailure, UnsupportedConfinement, WarrantFailure,
     };
     pub(crate) use super::protocol::{
         FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,

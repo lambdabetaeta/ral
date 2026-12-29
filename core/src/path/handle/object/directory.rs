@@ -1,7 +1,5 @@
 //! Metadata, listing and descent through a held directory.
 
-#[cfg(windows)]
-use std::fs::File;
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, BorrowedFd};
@@ -35,26 +33,12 @@ impl Dir<Installing> {
 
 #[cfg(windows)]
 impl Dir<Installing> {
-    /// A handle on the directory with `access`, sharing read, write and
-    /// delete, derived from the held one: what a DACL stamp needs beyond
-    /// attributes.
+    /// Where Windows says the directory is; `None` off a local fixed volume.
     ///
     /// # Errors
-    /// The reopen's.
-    pub(crate) fn reopen(&self, access: u32) -> io::Result<File> {
-        host::reopen_shared(&self.node.directory.file, access)
-    }
-
-    /// A handle that keeps the directory in its place ([`host::pin`]).
-    ///
-    /// # Errors
-    /// The reopen's.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the sandbox to come asks it")
-    )]
-    pub(crate) fn pin(&self) -> io::Result<File> {
-        host::pin(&self.node.directory.file, Kind::Dir)
+    /// The query's.
+    pub(crate) fn local_name(&self) -> io::Result<Option<RealPath>> {
+        host::local_name(&self.node.directory.file)
     }
 }
 

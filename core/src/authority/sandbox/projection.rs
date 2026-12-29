@@ -64,6 +64,7 @@ impl<A, X, P: Default> Default for FsLists<A, X, P> {
 
 impl<A, X, P> FsLists<A, X, P> {
     /// The exclusions that take `op` away.
+    #[cfg(any(unix, test))]
     pub(crate) fn denied(&self, op: FsOp) -> impl Iterator<Item = &X> {
         (self.deny.iter())
             .filter(move |&&(from, _)| from <= op)

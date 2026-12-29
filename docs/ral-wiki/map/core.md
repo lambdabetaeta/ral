@@ -11,8 +11,8 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 ## Strata (bottom to top)
 
 - `0 Apart`: `egress`, `prelude_manifest`, `role`, `site`, `text` — `1 Apart`: `sync`.
-- `2 Knot(platform)`: `authority`, `data`, `diagnostic`, `environ`, `error`, `fact`, `host`, `io`, `own`, `path`, `process`, `source`, `syntax`, `ty`, `uutils`.
-- `3 Apart`: `external_editor`, `ir`, `protocol` — `4 Apart`: `elaborator`, `typecheck` — `5 Apart`: `compile`.
+- `2 Knot(platform)`: `authority`, `data`, `diagnostic`, `environ`, `error`, `fact`, `host`, `io`, `path`, `process`, `source`, `syntax`, `ty`, `uutils`.
+- `3 Apart`: `external_editor`, `ir`, `own`, `protocol` — `4 Apart`: `elaborator`, `typecheck` — `5 Apart`: `compile`.
 - `6 Knot(runtime)`: `builtin`, `marshal`, `shell` — `7 Apart`: `engine` — `8 Apart`: `carrier` — `9 Apart`: `invocation`, `lib`.
 
 ## Crate-root interfaces

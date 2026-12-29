@@ -1,6 +1,6 @@
 <!-- verified_at_commit: c99a55845 -->
 <!-- verified_at_date: 2026-12-24 -->
-<!-- generated_at_commit: 0ae6313b2 -->
+<!-- generated_at_commit: b75811581 -->
 <!-- generated_at_date: 2026-12-29 -->
 # ral(1) — language specification
 
@@ -2273,13 +2273,13 @@ The *floor* is the platform's fixed set of read-only system paths that any progr
 
 A floor path that holds the home, or lies inside it, is left out without error, for what is there may be the person's, readable only where a grant says; so is a package prefix that is a filesystem root. A home of `/`, which holds every path, leaves out only the package prefixes.
 
-A floor directory may be chosen by the environment: a package prefix, or on Windows `%SystemRoot%`, `%ProgramFiles%` or `%ProgramFiles(x86)%`. If `` `absolute `` would refuse such a directory, or its walk fails, ral does not start; it names the variable and says what to change.
+A floor directory may be chosen by the environment: a package prefix, or on Windows `%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` or `%ProgramData%`. If `` `absolute `` would refuse such a directory, or its walk fails, ral does not start; it names the variable and says what to change.
 
 At each use ral resolves the accessed path anew, symlinks included, before it tests whether the path lies under a place. The discard device (`/dev/null`; `\\.\NUL`), named without `..`, is always permitted. Windows adds path rules (§32.1).
 
 **A deny also pins.** Take a path that is denied, for reading or for writing alone. Every directory above it that lies within a written place, that place included, is pinned: no confined program can rename or remove it, since it could otherwise carry the denied object to a name that no later grant denies.
 
-This holds on every platform but a guest, where no such grant holds a program (§28). A grant that writes a repository and denies writing `.git/config` refuses `mv .git .git.bak`, `rmdir .git` and moving the repository. ral's own `mv`, `rm` and `rmdir` run as confined programs and are held alike. What pinning leaves writable differs by system (§28.2).
+This holds on every platform but a guest, where no such grant holds a program (§28). A grant that writes a repository and denies writing `.git/config` refuses `mv .git .git.bak`, `rmdir .git` and moving the repository. ral's own `mv`, `rm` and `rmdir` run as confined programs and are held alike. Windows holds more (§32.2).
 
 A `deny` may name a path that does not exist yet. What each system does with it is §29.2, where Linux leaves a gap, §31 and §32.2.
 
@@ -4651,8 +4651,8 @@ There are two enforcers. ral's own check judges what ral does itself, redirects,
 | `run`: a command ral starts | yes | and Landlock | and Landlock | and Seatbelt | ral alone |
 | `run`: what a program starts in turn | cannot see it | Landlock | Landlock, also the read test | Seatbelt | **nobody** |
 | files: ral's own operations | yes | | | | |
-| files: a program's reads and writes | cannot see them | bubblewrap | **nobody** per grant | Seatbelt | AppContainer |
-| `net` | no network of its own | network namespace | network namespace | Seatbelt | AppContainer |
+| files: a program's reads and writes | cannot see them | bubblewrap | **nobody** per grant | Seatbelt | path list |
+| `net` | no network of its own | network namespace | network namespace | Seatbelt | path list |
 | `gpu` | nothing to withhold | device nodes hidden | **nobody** | Seatbelt | **nobody** |
 | `editor` | yes | | | | |
 | `shell`: `chdir`, `detach` | yes | | | | |
@@ -4661,7 +4661,7 @@ There are two enforcers. ral's own check judges what ral does itself, redirects,
 
 In a guest, a grant's files hold against a program in two ways only. A projected command and its descendants may *execute* only what both `run` and the read region admit. From Landlock ABI 9 they reach a pathname Unix socket bound outside the command only by the rule of §12.4 (§30.1). Nothing else holds what a grant says of files against a program. The guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
 
-A withheld GPU in a guest is enforced by nobody: the jail adds nothing for it, and the machine ral builds has no GPU device. On Windows an AppContainer reaches the GPU through Direct3D and has no capability to withhold, so the launch goes on with the GPU in reach, and the grant exarch shows its agent says so.
+A withheld GPU in a guest is enforced by nobody: the jail adds nothing for it, and the machine ral builds has no GPU device. On Windows the sandbox cannot withhold the GPU, so the launch goes on with the GPU in reach, and the grant exarch shows its agent says so.
 
 ### 28.1 When the sandbox is built
 
@@ -4673,9 +4673,9 @@ While a restriction is active, the loader variables `LD_PRELOAD`, `LD_AUDIT`, `L
 
 ### 28.2 What both enforcers hold
 
-The sandbox holds a denial where the denied object was named and, on Linux and macOS, where it is at the launch (§12.2). On Windows ral keeps no hold on the object, and carving compares identities besides (§32.2). In the sandbox too an exclusion beats every allowance: no backend makes an exception for a carrier, the dynamic linker or ral's own binary.
+The sandbox holds a denial where the denied object was named and, on Linux and macOS, where it is at the launch (§12.2). On Windows it holds it where it is while the program runs (§32.2). In the sandbox too an exclusion beats every allowance: no backend makes an exception for a carrier, the dynamic linker or ral's own binary.
 
-The pins of a `deny` (§12.4) differ by system: on Linux and macOS the entries of a pinned directory stay writable; on Windows it is carved (§32.2). On Linux a pinned directory that has become a symbolic link since the grant was read refuses the launch, naming it.
+Under the pins of a `deny` (§12.4) the entries of a pinned directory stay writable. On Linux a pinned directory that has become a symbolic link since the grant was read refuses the launch, naming it.
 
 No grant admits a write onto a binary that the sandbox pinned at startup: every bubblewrap on Linux (§29.1) and ral's own executable on Unix. The binary is judged by inode, so a hard link or a rename made since startup names it too. The refusal names the binary and is not a grant denial. Replacing such a file by rename is permitted, and the session keeps running the copy it pinned.
 
@@ -4686,7 +4686,7 @@ A `deny: [write: …]` takes writing and leaves reading and running:
 | ral's own check | position, name and object, as any denial (§12.2) | |
 | Linux | a read-only bind wherever the sandbox would show the name writable, under the pins of §12.4 | a name absent at launch is not held (§29.2); a socket there can be connected to, except as §29.3 says |
 | macOS | Seatbelt refuses writing, linking and the sockets there | |
-| Windows | the written place is carved (§32.2), and what is denied is granted to read alone | nothing new can be made in the folder that holds it, nor in any folder between that and the written place |
+| Windows | what is denied is listed as readable, where reading is given (§32.2) | a second hard link is not looked for where no written place meets the denial |
 | Linux guest | ral's check, and the sockets as §30.1 says | |
 
 ### 28.3 What an allowance cannot take back
@@ -4995,29 +4995,39 @@ A path opening with two separators that is no well-formed share or verbatim path
 
 ### 32.2 The sandbox
 
-ral confines a program in an AppContainer with a capability token of its own, filesystem capability identifiers and a Job Object.
+ral confines each program by Windows 11's sandbox by path (`CreateProcessSecurityEnvironment`): the launch hands Windows a list, and nothing is written to any file.
 
-- Deny-by-default holds: a child confined only to withhold the network does not keep ordinary access to the user's working tree.
-- Offline means the token omits the network capabilities.
-- Windows has no path-based executable filter, so an admitted program may run any other it can see.
-- Network and UNC paths in grants are unsupported.
-- The read floor is `%SystemRoot%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`, which an AppContainer already reads.
-- A host's ambient `ALL APPLICATION PACKAGES` grants may reach beyond the floor: the kernel is then wider than ral's own check, never narrower, and only a less-privileged AppContainer could close it.
-- Whatever the grant and the environment that ral gives it, a confined program can read the variables that the user has saved with `setx` or in the system's settings, since Windows shows every sandbox the registry key that holds them: keep no secret there.
-- Capability entries are attached to NTFS objects, so a same-volume rename or hard link may carry or lose authority where a path-based rule would not.
+**Which Windows.** It needs Windows 11 24H2 or later with the updates of August 2026 (builds 26100.9278, 26200.9278, 28000.2804 or later). Windows Server has none. Elsewhere a confined launch is refused, naming this; there is no fallback.
 
-**Refused regions.** A launch whose filesystem region holds every path, as under any grant that only denies files, for reading or for writing (exarch's `dangerous` with such a denial from `--extend` or `--restrict`), is refused before anything is stamped, since an AppContainer reaches only stamped folders and ral will not stamp every drive. ral's own check still judges.
+**The list.** At every place that the grant names, given or denied, and at the program's image, the list says what ral's rules give there: writable, readable or denied. Windows obeys the longest listed path that covers a name. Beside what the list gives:
 
-**Carving.** A sandbox cannot have access taken away beneath a folder it is granted. So at each launch ral *carves* an allowance that holds an exclusion: in place of the folder it grants each entry that exists then, less those excluded by position or identity, and it carves in the same way each directory on the way down to an exclusion. Each directory on the way is granted only the listing of its own names. The entries and listed directories are pinned and stamped through the handles that carving examined. Reading and writing are carved apart: a denial of writing alone carves a written place for writing, and the place is still granted whole to read.
+- the read floor is `%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%ProgramData%\Microsoft\VisualStudio`, where the Rust toolchain looks for the linker;
+- a file whose own rights admit every sandbox (Windows' own, installed programs, what somebody opened to Store apps) is readable unless denied;
+- the variables that the user has saved with `setx` or in the system's settings are readable: keep no secret there.
 
-Consequently:
+**Denials.**
 
-- an entry made during a run in a directory carved for reading is unreadable to that run, the excluded name included;
-- nothing can be created or renamed into a carved directory;
-- a link among its entries is neither granted nor followed;
-- its entries' names and listed metadata are visible;
-- a launch is refused if a `deny: [read: …]` names an allowance, a folder that holds one, or the program that is run or a folder that holds it, or if a `deny: [write: …]` so names a written place, since nothing can be carved there.
+- Where the folder of a denied path is missing, the first missing name on the way is denied instead, and no program can make it. New files can be made beside a denied one.
+- A denied link is denied with what it leads to at the launch, a denied short (8.3) name with the long one, and a denied file by all its hard links. A link that vanishes while ral reads them refuses the launch.
 
-**The check.** Every exclusion is then checked at each launch against the sandbox's own access. The launch is refused, naming the object, if anything beneath the exclusion is open to it for what is denied: an entry granted to every sandbox (`ALL APPLICATION PACKAGES`), or a hard link to a granted file.
+**What is held.** From before the list is made until the last program of the launch has ended, ral holds every given folder or file, and, wherever something denied lies in a given place, the folder that holds it and a denied folder itself, each with all folders above it. So while a command runs:
 
-One denial is not checked so: a `deny: [write: …]` that no written place holds or lies in, since the sandbox is given writing in the written places alone and the check reads the rights of every file beneath the denial. The launch then goes on, and the program can still write an object there that every sandbox may write, or that was linked or moved out of a written place. A `deny` naming a path that does not exist grants nothing that could reach it.
+- a granted folder, or one above something denied, cannot be renamed, moved or deleted;
+- a granted single file cannot be replaced, so an editor that saves by renaming fails on it;
+- the program cannot delete a granted folder that lies in another writable one.
+
+**The end.** Every confined program has a job of its own. When the program ends, whatever it left running is ended, and only then are the folders let go and the end reported. If Windows does not report the job empty within five seconds, ral says so and holds them until ral itself ends.
+
+**Other limits of a program.** The clipboard cannot be read. The network is open or shut as a whole. The GPU cannot be withheld. Windows has no path-based executable filter, so an admitted program may run any other it can see. A program can make no hard link and no junction.
+
+**Refused.** A launch is refused for: a place on a network share, a removable drive, a volume without a letter or a drive made by `subst`; a place that is now a link or junction; a place that another program is moving; a denial of the program's own image; and a grant of every path, as under any grant that only denies files (exarch's `dangerous` with such a denial from `--extend` or `--restrict`). ral's own check still judges.
+
+**What is not held.**
+
+- Nothing checks at a launch that nothing denied is in reach: Windows enforces the list.
+- If ral is killed, Windows closes its handles in no promised order, so for an instant a folder may be free while the program still runs.
+- A denied file that somebody moves to a new name during a command is not followed.
+- A hard link made during a command is seen by the next launch.
+- A file denied for writing alone is not asked for its hard links where no writable place meets it.
+- In a folder set to tell upper from lower case, a grant of `Foo` may admit `foo`.
+- WebDAV has not been measured.

@@ -240,9 +240,8 @@ fn reopen(f: &File, rights: u32, share: u32) -> io::Result<File> {
     nt_create(Silent::WalkReopen, f, OsStr::new(""), &asks)
 }
 
-/// A new handle on the object `f` holds with `access`, sharing read, write
-/// and delete: what a DACL stamp needs beyond the attributes a held handle
-/// asks.  Derived from the held handle, so no name is resolved again, and a
+/// A new handle on the object `f` holds with `access`, sharing read, write and
+/// delete. Derived from the held handle, so no name is resolved again, and a
 /// reparse point is the object it is, never followed.
 pub(super) fn reopen_shared(f: &File, access: u32) -> io::Result<File> {
     reopen(f, access, SHARED)
@@ -304,12 +303,15 @@ pub(crate) fn local_name(f: &File) -> io::Result<Option<RealPath>> {
     (kind == DRIVE_FIXED).then(|| position(path)).transpose()
 }
 
-/// Every name of the file that `f` holds at `at`, on a lettered drive, where it
-/// has several; none where it has one.
-pub(super) fn link_names(f: &File, at: &RealPath) -> io::Result<Vec<RealPath>> {
+/// Every name of the file that `f` holds, where it has several; none where it
+/// has one, or is off a local fixed volume.
+pub(super) fn link_names(f: &File) -> io::Result<Vec<RealPath>> {
     if query::<FILE_STANDARD_INFO>(f, FileStandardInfo)?.NumberOfLinks < 2 {
         return Ok(Vec::new());
     }
+    let Some(at) = local_name(f)? else {
+        return Ok(Vec::new());
+    };
     let at: Vec<u16> = at.as_path().as_os_str().encode_wide().collect();
     let drive = at.get(..2).ok_or_else(short)?;
     let path = [r"\\?\".encode_utf16().collect(), at.clone(), vec![0]].concat();

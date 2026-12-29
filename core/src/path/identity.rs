@@ -404,34 +404,6 @@ fn components_start_with<T>(
     prefix.all(|q| path.next().is_some_and(|p| same(p, q)))
 }
 
-/// A native path as one key under which every spelling some filesystem may
-/// take for the same object collides: split as
-/// [`windows_components`] splits, each component through
-/// `collision_key`.  For a caller that must name a kernel object by a path
-/// and errs safe by merging, never by splitting: a lock.
-///
-/// Coarser than NTFS, which upcases each UTF-16 unit by its volume's
-/// `$UpCase` table, one simple (single-character) uppercase mapping per
-/// unit: every pair of names that table equates shares a compatibility
-/// caseless key, so two spellings of one NTFS name never part.  The excess,
-/// `ß` with `SS` or `ﬁ` with `fi`, merges names NTFS keeps apart, which a
-/// lock pays for in a wait.  Not for a witness or a capability, which would
-/// fail open by merging.
-///
-/// Defined on absolute paths alone: the key keeps no root separators, so a
-/// relative `srv\sh\x` keys as `\\srv\sh\x` does, and `x` as `\x`.
-///
-/// Bytes in the host's encoding ([`OsStr::as_encoded_bytes`]), not a
-/// `String`: a component that is not Unicode keys as itself, so two such
-/// names never merge through a replacement character.
-#[cfg(any(windows, test))]
-pub(crate) fn windows_collision_key(p: &OsStr) -> Vec<u8> {
-    windows_components(p.as_encoded_bytes())
-        .map(encoded_collision_key)
-        .collect::<Vec<_>>()
-        .join(&b'\\')
-}
-
 /// Canonical names keep their case; a drive letter is not a directory entry.
 ///
 /// Each component in the host's encoding ([`OsStr::as_encoded_bytes`]), so
@@ -479,10 +451,6 @@ mod tests {
             !windows_stored_components(raw.as_os_str())
                 .eq(windows_stored_components(lossy.as_os_str()))
         );
-        assert_ne!(
-            windows_collision_key(raw.as_os_str()),
-            windows_collision_key(lossy.as_os_str())
-        );
     }
 
     /// A byte that is not UTF-8 is not U+FFFD, under either identity and
@@ -511,22 +479,6 @@ mod tests {
             Path::new(&std::ffi::OsString::from_wide(&wide)),
             Path::new("C:\\opt\\\u{FFFD}secret"),
         );
-    }
-
-    /// NTFS upcases beyond ASCII, so a lock keyed by a path must too.
-    #[test]
-    fn spellings_of_one_windows_path_share_a_collision_key() {
-        for (a, b, same) in [
-            (r"C:\Tmp\Foo", r"\\?\C:\TMP\foo", true),
-            (r"C:\Tmp\Foo", "c:/tmp/foo/", true),
-            (r"\\?\UNC\Srv\Sh\x", r"\\srv\sh\X", true),
-            (r"C:\work\ÉCLAIR", r"c:\WORK\éclair", true),
-            (r"C:\Σ\x", r"C:\σ\x", true),
-            (r"C:\tmp\foo", r"C:\tmp\fo", false),
-        ] {
-            let key = |spelling| windows_collision_key(os(spelling));
-            assert_eq!(key(a) == key(b), same, "{a} {b}");
-        }
     }
 
     #[test]

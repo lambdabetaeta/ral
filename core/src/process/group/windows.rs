@@ -3,6 +3,7 @@
 //! is disabled for new groups; send Ctrl-Break to each registered group.
 
 use std::io;
+use std::mem::ManuallyDrop;
 use std::os::windows::io::{
     AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
 };
@@ -27,15 +28,24 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, INFINITE};
 
 use super::{GroupHandle, Pgid, Step};
-use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
+use crate::fact::{
+    BudgetFailure, BudgetSetFailure, LaunchFailure, PrepareCause, PrepareFailure, PrepareStep,
+};
+use crate::process::launch::{PathSandbox, refused};
 use crate::process::outcome::KILL_EXIT_CODE;
+use crate::process::{POLL_SLICE, Unstarted};
 use crate::sync::LockExt as _;
 
-/// Owned Job handle. `KILL_ON_JOB_CLOSE` terminates members on last close.
-pub(crate) struct JobGroup {
-    job: OwnedHandle,
+/// An owned Job, whose members end with its last handle.
+pub(in crate::process) struct Job {
+    handle: OwnedHandle,
     /// Hears of each member's birth and exit.
     port: OwnedHandle,
+}
+
+/// The Job that a leader and those who join it are in.
+pub(crate) struct JobGroup {
+    job: Job,
     leader: Pgid,
     /// Keeps the leader's pid from naming another process, so Ctrl-Break
     /// reaches only it. `None` when duplicating it failed: it is then sent none.
@@ -63,40 +73,63 @@ impl JobGroup {
         }
     }
 
-    /// Terminate the Job with ral's kill exit code. Idempotent.
     pub(crate) fn kill(&self) {
-        unsafe {
-            TerminateJobObject(self.job.as_raw_handle(), KILL_EXIT_CODE.cast_unsigned());
-        }
+        self.job.kill();
+    }
+
+    pub(crate) fn drained_within(&self, wait: Duration) -> bool {
+        self.job.drained_within(wait)
     }
 
     pub(crate) const fn label(&self) -> Pgid {
         self.leader
     }
+}
+
+impl Job {
+    fn new() -> Result<Self, PrepareFailure> {
+        let failure = |step| {
+            move |error: io::Error| PrepareFailure {
+                step,
+                cause: PrepareCause::Io(Box::new(crate::io::failure(&error))),
+            }
+        };
+        let handle = create_job().map_err(failure(PrepareStep::Job))?;
+        install_kill_on_close(handle.as_handle()).map_err(failure(PrepareStep::JobKillOnClose))?;
+        let port = completion_port(handle.as_handle()).map_err(failure(PrepareStep::Job))?;
+        Ok(Self { handle, port })
+    }
+
+    pub(in crate::process) fn raw(&self) -> HANDLE {
+        self.handle.as_raw_handle()
+    }
+
+    /// Terminate the Job with ral's kill exit code. Idempotent.
+    fn kill(&self) {
+        unsafe {
+            TerminateJobObject(self.raw(), KILL_EXIT_CODE.cast_unsigned());
+        }
+    }
 
     /// Whether every member, descendants included, has exited, waiting at most
     /// `wait`. The job's own count decides: Windows does not promise every post
     /// to the port, and posts there the end of any job nested in this one.
-    pub(crate) fn drained_within(&self, wait: Duration) -> bool {
+    fn drained_within(&self, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
         while !self.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
-            self.wait_for_post(left);
+            self.wait_for_post(left.min(POLL_SLICE));
         }
         true
     }
 
     fn is_empty(&self) -> bool {
         // SAFETY: the class's own struct, all integers.
-        let accounts: io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> = unsafe {
-            information(
-                self.job.as_raw_handle(),
-                JobObjectBasicAccountingInformation,
-            )
-        };
+        let accounts: io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> =
+            unsafe { information(self.raw(), JobObjectBasicAccountingInformation) };
         accounts.is_ok_and(|accounts| accounts.ActiveProcesses == 0)
     }
 
@@ -118,6 +151,46 @@ impl JobGroup {
     }
 }
 
+/// A confined program's own Job, with its sandbox. Dropping it ends whatever the
+/// program left running, and lets go of the sandbox only after that.
+pub(crate) struct ConfinedJob {
+    job: Job,
+    /// Dropped by hand, for it must not be where the Job is not empty.
+    sandbox: ManuallyDrop<PathSandbox>,
+}
+
+impl ConfinedJob {
+    pub(in crate::process) fn new(sandbox: PathSandbox) -> Result<Self, PrepareFailure> {
+        Ok(Self {
+            job: Job::new()?,
+            sandbox: ManuallyDrop::new(sandbox),
+        })
+    }
+
+    pub(in crate::process) const fn job(&self) -> &Job {
+        &self.job
+    }
+
+    pub(in crate::process) fn environment(&self) -> &HANDLE {
+        self.sandbox.environment()
+    }
+}
+
+impl Drop for ConfinedJob {
+    fn drop(&mut self) {
+        const GRACE: Duration = Duration::from_secs(5);
+        self.job.kill();
+        if self.job.drained_within(GRACE) {
+            // SAFETY: dropped here alone, and never used again.
+            unsafe { ManuallyDrop::drop(&mut self.sandbox) };
+        } else {
+            crate::io::terminal::shell_warning(
+                "Windows has not ended everything that a confined program left running, so the places of its grant cannot be moved until ral ends",
+            );
+        }
+    }
+}
+
 /// `wait` in whole milliseconds, rounded up so that a short one is no spin;
 /// a long one is cut below `INFINITE`.
 fn millis_up(wait: Duration) -> u32 {
@@ -128,29 +201,15 @@ fn millis_up(wait: Duration) -> u32 {
 /// A launch's group, prepared before its child exists.
 pub(in crate::process) enum PreparedGroup {
     None,
-    NewLeader {
-        job: OwnedHandle,
-        port: OwnedHandle,
-    },
+    NewLeader(Job),
     /// The group joined, which keeps its Job open until registration.
     Join(GroupHandle),
 }
 
 pub(in crate::process) fn prepare_group(step: &Step) -> Result<PreparedGroup, PrepareFailure> {
-    let failure = |step, error: io::Error| PrepareFailure {
-        step,
-        cause: PrepareCause::Io(Box::new(crate::io::failure(&error))),
-    };
     match step {
         Step::Inherit => Ok(PreparedGroup::None),
-        Step::NewLeader | Step::NewSession => {
-            let job = create_job().map_err(|e| failure(PrepareStep::Job, e))?;
-            install_kill_on_close(job.as_handle())
-                .map_err(|e| failure(PrepareStep::JobKillOnClose, e))?;
-            let port =
-                completion_port(job.as_handle()).map_err(|e| failure(PrepareStep::Job, e))?;
-            Ok(PreparedGroup::NewLeader { job, port })
-        }
+        Step::NewLeader | Step::NewSession => Job::new().map(PreparedGroup::NewLeader),
         Step::Join(group) => Ok(PreparedGroup::Join(group.clone())),
     }
 }
@@ -159,8 +218,8 @@ pub(in crate::process) fn prepare_group(step: &Step) -> Result<PreparedGroup, Pr
 pub(in crate::process) fn prepared_job(prepared: &PreparedGroup) -> Option<HANDLE> {
     match prepared {
         PreparedGroup::None => None,
-        PreparedGroup::NewLeader { job, .. } => Some(job.as_raw_handle()),
-        PreparedGroup::Join(group) => Some(group.as_job().job.as_raw_handle()),
+        PreparedGroup::NewLeader(job) => Some(job.raw()),
+        PreparedGroup::Join(group) => Some(group.as_job().job.raw()),
     }
 }
 
@@ -174,9 +233,8 @@ pub(in crate::process) fn register_prepared_group(
 ) -> Option<GroupHandle> {
     match prepared {
         PreparedGroup::None => None,
-        PreparedGroup::NewLeader { job, port } => Some(GroupHandle::job(Arc::new(JobGroup {
+        PreparedGroup::NewLeader(job) => Some(GroupHandle::job(Arc::new(JobGroup {
             job,
-            port,
             leader: Pgid::of_child(pid),
             leader_process: duplicate(process),
             members: Mutex::new(Vec::new()),
@@ -194,12 +252,28 @@ pub(in crate::process) fn register_prepared_group(
     }
 }
 
-/// Set on a fresh job, before the child it caps runs.
-pub(crate) fn set_active_process_limit(job: HANDLE, limit: u32) -> io::Result<()> {
+/// A Job that caps how many processes a program runs at once. It outlives its
+/// handle, and goes with its last member.
+pub(in crate::process) fn budget_job() -> Result<OwnedHandle, Unstarted> {
+    let limit = crate::process::limits::ACTIVE_PROCESS_CAP;
+    let failure = |cause| {
+        let limit = u64::from(limit).into();
+        refused(LaunchFailure::Budget(BudgetFailure::SetBudget {
+            limit,
+            cause,
+        }))
+    };
+    let job = create_job().map_err(|e| failure(BudgetSetFailure::CreateJob((&e).into())))?;
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     info.BasicLimitInformation.ActiveProcessLimit = limit;
-    set_information(job, JobObjectExtendedLimitInformation, &info)
+    set_information(
+        job.as_raw_handle(),
+        JobObjectExtendedLimitInformation,
+        &info,
+    )
+    .map_err(|e| failure(BudgetSetFailure::SetJobLimit((&e).into())))?;
+    Ok(job)
 }
 
 fn create_job() -> io::Result<OwnedHandle> {

@@ -139,13 +139,6 @@ pub(crate) enum Silent {
     /// The helper runs before shell boot and owns no shell leases, watched
     /// children, or staged writes.
     ServedRoleExit,
-
-    // The Windows DACL stamp store.
-    /// The target of the link that redirected a frozen allowance, read to
-    /// name it in the refusal.  It raises no card: sandbox setup, not model
-    /// data I/O.
-    #[cfg(windows)]
-    DaclFrozenLink,
 }
 
 impl Site for Silent {}

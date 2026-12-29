@@ -13,11 +13,12 @@ use crate::authority::sandbox::TOKEN;
 use crate::authority::sandbox::launch::refused;
 use crate::fact::{LaunchFailure, PlaceFailure};
 use crate::path::{
-    Dir, Excluded, Installing, Kind, LeafMode, LexicalPath, Located, RealPath, Walked, local_name,
-    loop_trace, shown,
+    Dir, EntryName, Installing, Kind, LeafMode, LexicalPath, Located, RealPath, local_name,
+    loop_trace, shown, walk_lenient,
 };
 use crate::process::Unstarted;
 use crate::process::cancel::Scope;
+use crate::process::launch::Pin;
 
 /// What a launch's grant comes to on disk.
 pub(super) struct Held {
@@ -26,12 +27,8 @@ pub(super) struct Held {
     pub(super) write: Vec<RealPath>,
     /// Every place where something denied lies, with the least op taken away there.
     pub(super) denied: Vec<(FsOp, RealPath)>,
-    _pins: Vec<Pin>,
+    pub(super) pins: Vec<Pin>,
 }
-
-/// A folder and one thing in it, or the folder alone. While this lives, neither
-/// they nor the folders above can be moved or deleted.
-type Pin = (Dir<Installing>, Option<File>);
 
 /// Find and hold every place that is given, and what is denied in one, under
 /// each name it has. A denied place whose folder is not there becomes the first
@@ -86,7 +83,7 @@ pub(super) fn hold(
             match object.trace().kind() {
                 Some(Kind::Symlink) => pending.push((op, target(&at)?, false)),
                 Some(Kind::Dir) if opened => {
-                    itself = Some(check(object.real(), object.pin())?);
+                    itself = Some(pin(&object, object.real())?);
                 }
                 _ => {}
             }
@@ -104,7 +101,7 @@ pub(super) fn hold(
         read,
         write,
         denied: found.into_iter().collect(),
-        _pins: pins,
+        pins,
     })
 }
 
@@ -126,17 +123,23 @@ fn given(place: &RealPath) -> Result<Option<Pin>, PlaceFailure> {
                 at,
             })
         }
-        Some(object) => Ok(Some((folder, Some(check(place, object.pin())?)))),
+        Some(object) => Ok(Some((folder, Some(pin(&object, place)?)))),
     }
 }
 
-/// What is `held` at `place`: on a local fixed volume, where Windows calls it by
-/// the name that ral compares it by.
-fn check(place: &RealPath, held: io::Result<File>) -> Result<File, PlaceFailure> {
-    let held = held.map_err(refusal(place))?;
-    match local_name(&held).map_err(refusal(place))? {
+/// Pin `object`, and see that it is still at `place`.
+fn pin(object: &Located<Installing>, place: &RealPath) -> Result<File, PlaceFailure> {
+    let pinned = object.pin().map_err(refusal(place))?;
+    check(place, local_name(&pinned))?;
+    Ok(pinned)
+}
+
+/// That what stands at `place` is on a local fixed volume, where Windows calls it
+/// by the name that ral compares it by.
+fn check(place: &RealPath, found: io::Result<Option<RealPath>>) -> Result<(), PlaceFailure> {
+    match found.map_err(refusal(place))? {
         None => Err(PlaceFailure::NotLocal(shown(place.as_path()))),
-        Some(found) if found.same_folded(place) => Ok(held),
+        Some(found) if found.same_folded(place) => Ok(()),
         Some(found) => Err(PlaceFailure::Renamed {
             named: shown(place.as_path()),
             found: shown(found.as_path()),
@@ -152,14 +155,14 @@ fn folder_of(place: &RealPath) -> Result<Option<(Dir<Installing>, RealPath)>, Pl
         let above = at.parent().unwrap_or_else(|| at.clone());
         let folder = above.open_dir_nofollow(&TOKEN).map_err(refusal(&above))?;
         if let Some(folder) = folder {
-            check(&above, folder.pin())?;
+            check(&above, folder.local_name())?;
             return Ok(Some((folder, at)));
         }
     }
     Ok(None)
 }
 
-/// What is at `place`, whose folder is `folder`, a link as itself. A root is in none.
+/// What is at `place`, whose folder is `folder`. A root is in none.
 fn entry(
     folder: &Dir<Installing>,
     place: &RealPath,
@@ -167,18 +170,25 @@ fn entry(
     let name = place
         .parent()
         .and_then(|above| place.relative_to(&above)?.pop());
-    match name.map(|name| folder.locate(&name, LeafMode::NoFollow)) {
-        None => Ok(None),
-        Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Some(located) => located.map(Some).map_err(refusal(place)),
+    name.map_or(Ok(None), |name| at_name(folder, &name))
+}
+
+/// What is at `name` in `folder`, a link as itself.
+fn at_name(
+    folder: &Dir<Installing>,
+    name: &EntryName,
+) -> Result<Option<Located<Installing>>, PlaceFailure> {
+    match folder.locate(name, LeafMode::NoFollow) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        located => (located.map(Some)).map_err(refusal(&folder.real().child(name))),
     }
 }
 
 /// Where the link at `at` leads now.
 fn target(at: &RealPath) -> Result<RealPath, PlaceFailure> {
     let spelled = LexicalPath::absolute(at.as_path()).expect("a position is absolute");
-    let excluded = Excluded::walk(&spelled).map_err(refusal(at))?;
-    Ok(excluded.followed().real().clone())
+    let end = walk_lenient(&spelled, LeafMode::Follow).map_err(refusal(at))?;
+    Ok(end.real().clone())
 }
 
 /// All names of each file that has several, in `object` or `object` itself.
@@ -195,10 +205,10 @@ fn links(object: Located<Installing>, cancel: &Scope) -> Result<Vec<RealPath>, U
     };
     visit(object, &mut folders)?;
     while let Some(folder) = folders.pop() {
-        for listed in folder.read_dir().map_err(refusal(folder.real()))? {
+        for name in folder.names().map_err(refusal(folder.real()))? {
             cancel.poll()?;
             // `None`: gone since it was listed.
-            if let Some(object) = entry(&folder, &listed.real())? {
+            if let Some(object) = at_name(&folder, &name)? {
                 visit(object, &mut folders)?;
             }
         }

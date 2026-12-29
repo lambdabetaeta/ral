@@ -28,9 +28,9 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
 - `Warrant` (Unix) — `serve_warrant`, unpinned: the trampoline enters its confinement, runs the image and reports its ending ([[map/core/sandbox|sandbox]]).
 - `EnvReport` (Unix) — writes the host environment on fd 3 and exits, unpinned.
 - `PipelineAnchor` — holds a pipeline's process group open; spawns nothing, so unpinned.
-- `Engine` (Unix), `GuestEngine` (Linux with seccomp) — `authority::sandbox::boot`, then `carrier::run_engine(ENGINE_DEFINITIONS)`; the guest engine first installs its jail domain and exits 125 if that is refused ([[internals/the-guest|the-guest]]).
+- `Engine` (Unix), `GuestEngine` (Linux with seccomp) — `authority::sandbox::pin`, then `carrier::run_engine(ENGINE_DEFINITIONS)`; the guest engine first installs its jail domain and exits 125 if that is refused ([[internals/the-guest|the-guest]]).
 - `BundledTool` — `authority::sandbox::pin`, then the tool runs in this child.
-- `Shell` — `authority::sandbox::boot`, then `identify` reads argv with clap.
+- `Shell` — `authority::sandbox::pin`, then `identify` reads argv with clap.
 
 ## See also
 

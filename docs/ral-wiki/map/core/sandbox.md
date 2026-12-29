@@ -1,23 +1,22 @@
 ---
-generated_at_commit: f0e2b8448f11e1d09726cbd095ca15c2ebf6501c
-generated_at_date: 2026-12-26
+generated_at_commit: b75811581
+generated_at_date: 2026-12-29
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
 
 # Map: core / sandbox
 
-**`authority/sandbox/` projects a grant onto each platform's OS sandbox — bwrap and Landlock on Linux hosts, Landlock under the guest jail, Seatbelt on macOS, AppContainer on Windows — and holds the warrant trampoline; this page points at its files.** The in-process half is [[map/core/authority|authority]]; why both exist is [[design/two-enforcers|two-enforcers]].
+**`authority/sandbox/` projects a grant onto each platform's OS sandbox — bwrap and Landlock on Linux hosts, Landlock under the guest jail, Seatbelt on macOS, Windows 11's sandbox by path on Windows — and holds the warrant trampoline; this page points at its files.** The in-process half is [[map/core/authority|authority]]; why both exist is [[design/two-enforcers|two-enforcers]].
 
 ## Common
 
-- `sandbox.rs` — module root: `pin` and `boot` (startup pinning, and on Windows the orphan sweep), `teardown_session`, `EXEC_ENFORCED` (each backend's `RENDERS_EXEC`), `WITHHOLDS_GPU`, `protected_images`, `InstallToken` (the sandbox side's proof for `Installing` handles).
+- `sandbox.rs` — module root: `pin` (startup pinning), `EXEC_ENFORCED` (each backend's `RENDERS_EXEC`), `WITHHOLDS_GPU`, `protected_images`, `InstallToken` (the sandbox side's proof for `Installing` handles).
 - `projection.rs` — `SandboxProjection::of` folds a stack into `FsProjection` and `ExecProjection` (`meet_read` for guest exec). `FsLists` holds read, write and deny lists; `FsProjection::rendered` returns `RenderedFs`, with Unix `pinned_dirs` derived from `exclusion_positions` and write prefixes. Support joins as allowances ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]).
 - `carriers.rs` — `carriers`, `linkers`, `trusted_real`, `system_only`: the live support a script or dynamic program needs to start.
-- `launch.rs` — the per-command launcher: `Confinement` (`Unconfined`, `Projected`, `Guest`), `ProgramImage` (`File`, `Tool`), `ProgramLaunch` (`Direct`, `Wrapped`, and on Windows `Contained`, whose spawn mints the AppContainer token), `sandboxed_command`, `guest_trampolined`, `interpreter_of`, `kernel_floor`; `apply_guest_jail`, which lowers the grant's `Net` to the jail's `Network` and fetches the compiled deny-set ([[internals/the-guest|the-guest]]).
+- `launch.rs` — the per-command launcher: `Confinement` (`Unconfined`, `Projected`, `Guest`), `ProgramImage` (`File`, `Tool`), `ProgramLaunch` (`Direct`, `Wrapped`, and on Windows `Contained`, whose spawn confines), `sandboxed_command`, `guest_trampolined`, `interpreter_of`, `kernel_floor`; `apply_guest_jail`, which lowers the grant's `Net` to the jail's `Network` and fetches the compiled deny-set ([[internals/the-guest|the-guest]]).
 - `reexec.rs` — `Pinned`, `OWN`, `pin_self`, `own_binary`: executables pinned at boot and exec'd by descriptor ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]).
 - `diag.rs` — `Denials`, `interpreter_hint`: hints on failures of confined commands.
 - `diag/macos.rs` — `Denials::hint`, `log_show`, `collect_output`: the Seatbelt report.
-- `carve.rs` — `carve`: subtracts exclusions from allowances for a backend that cannot (Windows).
 
 ## Warrant and trampoline
 
@@ -40,10 +39,10 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 ## Windows — [[internals/windows-appcontainer|windows-appcontainer]]
 
-- `windows.rs` — module root.
-- `windows/appcontainer.rs` — `AppContainerProfile`, `OwnedContainerSid`, `OwnedCapabilitySid`, `CapabilitySids`, `SecurityCapabilitiesAttr` (the `ContainerToken` a spawn carries), `registered_profiles`: profile lifecycle and `LowBox` capabilities.
-- `windows/dacl/` — `fs_capability_name`, `ensure_frozen_grant` (`mod.rs`); `stamp.rs`, `mutex.rs`, `acl.rs`, `frozen.rs`; `deny.rs` — `ensure_unreachable` ([[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]).
-- `windows/session.rs` — `SessionSandbox`, `confine`, `boot_recover`, `teardown`; `windows/local.rs` — Win32 local allocations.
+- `windows.rs` — module root; `windows/confine.rs` — `confine`, from a projection to what a launch is created under.
+- `windows/policy.rs` — `Policy`: the list and its bytes.
+- `windows/hold.rs` — `hold`, `Held`: what is opened while a launch runs, and the other names of denied files.
+- `CreateProcessSecurityEnvironment` itself is `PathSandbox`'s, in [[map/core/process|process]].
 
 ## Tests and limits
 

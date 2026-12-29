@@ -427,14 +427,16 @@ const MACOS_LISTED: &[Location] = {
     )]
 };
 
-/// `%SystemRoot%`, `%ProgramFiles%` and `%ProgramFiles(x86)%`: an unset
-/// variable lists nothing.
+/// `%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` and Visual Studio's
+/// part of `%ProgramData%`: an unset variable lists nothing.
 const WINDOWS_LISTED: &[Location] = {
     use Override::Var;
     &[
         loc!([Var("SystemRoot", "")], []),
         loc!([Var("ProgramFiles", "")], []),
         loc!([Var("ProgramFiles(x86)", "")], []),
+        // By its installer's list there, rustc finds the linker.
+        loc!([Var("ProgramData", "Microsoft/VisualStudio")], []),
     ]
 };
 

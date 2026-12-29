@@ -39,8 +39,6 @@ pub(crate) use device::is_dos_nul;
 pub use forms::{CwdPath, GrantSpelling, LexicalPath, NotACwd};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use handle::Installing;
-#[cfg(windows)]
-pub(crate) use handle::current_process_owner;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use handle::steps_taken;
 pub(crate) use handle::{
@@ -57,14 +55,14 @@ pub use handle::{
 pub(crate) use handle::{Standing, chmod_by, mutable_by, standing};
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 pub(crate) use handle::{local_name, loop_trace};
 pub use identity::MatchedBy;
-#[cfg(windows)]
-pub(crate) use identity::windows_collision_key;
 pub(crate) use identity::{Depth, Subject, command_name_key};
 #[cfg(test)]
 pub(crate) use lex::fold_dots;
+#[cfg(windows)]
+pub(crate) use lex::is_batch_image;
 pub use lex::{
     AbsolutePathRefusal, NotUtf8, RelativeSubpathRefusal, basename, extension, file_name,
     is_absolute, join_slash, spelled_parent, utf8, with_appended_suffix,
@@ -73,8 +71,6 @@ pub(crate) use lex::{
     classify_subpath, grant_eligibility, has_drive, names_a_path, names_a_path_for,
     relative_suffix, windows_components,
 };
-#[cfg(windows)]
-pub(crate) use lex::{is_batch_image, is_volume_guid};
 pub use namespace::{EnginePath, RemotePath};
 #[cfg(target_os = "linux")]
 pub(crate) use procfs::proc_fd_path;

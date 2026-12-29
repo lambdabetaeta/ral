@@ -11,7 +11,7 @@ a test file of their own.
 | corpus | What does this program do, or what does `--check` say of it? | `tests/` |
 | api | What does the engine hand a host: values, IR, schemes, observations, sessions? | `core`, `exarch` |
 | cli | What does the `ral` process do: argv, env, rc, tty, signals, exit codes? | `ral` |
-| assurance | Does the OS enforce the grant? Skips without confinement; fails under `RAL_REQUIRE_SANDBOX`. | `core`, `ral` |
+| assurance | Does the OS enforce the grant? Skips without confinement; fails under `RAL_REQUIRE_SANDBOX`. On Windows confinement needs Windows 11. | `core`, `ral` |
 | arch | Does the source text obey a structural law? | `lint/tests/arch` |
 | ui | Do the renderer and the editor grammars behave? | `desktop/ui/tests`, `editors/` |
 

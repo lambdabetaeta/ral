@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 019b14962
-verified_at_date: 2026-12-25
+verified_at_commit: b75811581
+verified_at_date: 2026-12-29
 anchors: [Command::find, Command::admit, holds_program, ExecRules, KernelRules, ExecDenial, GrantStack::admit, check_exec, ExecProjection::meet_read, Walk::whole, deputy_prefixes]
 ---
 
@@ -47,7 +47,7 @@ anchors: [Command::find, Command::admit, holds_program, ExecRules, KernelRules, 
 - **The rules are `ExecRules::for_kernel` of the stack's table, joined with live support.** Support is what a launch needs beyond the policy: carriers and the Linux dynamic linker. It yields to every exclusion on either axis, grants running and reading and never writing, and is computed for every projected launch. Scopes of bundled tools alone are dropped: the kernel's allowance type, `KernelAllow`, has none, and `for_kernel` leaves out a deny of `` `bundled ``.
 - **macOS:** the Seatbelt profile renders every positive `process-exec` clause, then every negative one, and its fs section refuses running whatever it does not read. Depth grants no exception, so an exclusion wins as it does in the guard. The kernel sees no argv and no bundled tool's name ([[internals/seatbelt-profile|seatbelt-profile]]).
 - **Linux hosts:** Landlock; see the next section.
-- **Windows:** the AppContainer has no path-exec filter, so the guard stands alone and the gap between check and exec stays open ([[design/sandbox-limits|sandbox-limits]]).
+- **Windows:** the sandbox has no path-exec filter, so the guard stands alone and the gap between check and exec stays open ([[design/sandbox-limits|sandbox-limits]]).
 - **Linux guest engines:** the trampoline enters Landlock below the jail. With no mounts to hold the read region, `ExecProjection::meet_read` combines that region with the exec table in one executable admission judgment ([[internals/the-guest|the-guest]]).
 
 ## The exec layer is lowered against the binds

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 34bcf63c1
-generated_at_date: 2026-12-28
+generated_at_commit: b75811581
+generated_at_date: 2026-12-29
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -14,7 +14,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
   - `launch/landing.rs` — `Launch::spawn` returns `Spawned<Group>`; `Placement::land` computes the child's group once ([[invariants/a-child-lands-once|a-child-lands-once]]).
   - `launch/wrapper.rs` (Linux) — `WrappedLaunch` (including `jailed`) and `WrapperStdio`, the wrapped payload's launch and standard streams ([[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
   - `launch/setup.rs` — the pre-exec hook's parent-owned context.
-  - `launch/windows.rs` and `launch/windows_args.rs` (Windows) — the raw `CreateProcessW` boundary; the launch carries a `ContainerToken` and mints none.
+  - `launch/windows.rs` and `launch/windows_args.rs` (Windows) — the raw `CreateProcessW` boundary; `launch/windows/sandbox.rs` — `PathSandbox`, a list of paths in force with the handles that keep the places, and the one caller of `CreateProcessSecurityEnvironment`.
 - `fork.rs` (Unix) — a bare `fork` for a child that runs ral's own code, `reap`, and `resume_stopped`.
 - `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` wraps `Command::spawn`. `wait`, `output` and `status` resume stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `report.rs` (Unix) — the launch report socket: `StartupReporter` and `ExitReporter` write from the trampoline; `ReportReader` reads in the parent ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
@@ -28,7 +28,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Groups, children and reaping
 
-- `group.rs`, `group/` — `Pgid` (a label that signals nothing), `GroupHandle` and `LeaderGroup` (the capabilities that signal), `Group` (`Wrapped` holds the payload group), `Membership`, `Placement`. `group/pidfd.rs` (Linux) holds a payload group by pidfd; `group/windows.rs` is a Job Object; `group/unix.rs` is the `pre_exec` placement ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
+- `group.rs`, `group/` — `Pgid` (a label that signals nothing), `GroupHandle` and `LeaderGroup` (the capabilities that signal), `Group` (`Wrapped` holds the payload group), `Membership`, `Placement`. `group/pidfd.rs` (Linux) holds a payload group by pidfd; `group/windows.rs` is a Job Object, and `ConfinedJob` the job of one confined program; `group/unix.rs` is the `pre_exec` placement ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
 - `child.rs` — `ChildHandle` and `into_watch`, the one road to the reaper ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
 - `reaper.rs`, `reaper/unix.rs`, `reaper/windows.rs` — the process-wide watcher and `Watch`; the Windows watch waits on the child's own process handle, and the Unix reaper aborts the process if its wake pipe fails ([[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `outcome.rs` — `Signal` and `WaitOutcome`; `cancelled_by` names the cause a death carries ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).

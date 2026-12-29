@@ -52,7 +52,7 @@ The model already declares "writing meets running" ([[design/sandbox-limits|sand
 
 - `core/src/authority/policy/exec.rs`: `Program`, `KernelRules::allowed_files`.
 - `core/src/shell/exec/command.rs`: `Command::prepare`.
-- `core/src/authority/sandbox/launch.rs`: `ProgramLaunch::Contained`, which carries the image the Windows token must load.
+- `core/src/authority/sandbox/launch.rs`: `ProgramLaunch`, which carries the image the Windows sandbox must list.
 - `core/src/authority/sandbox/linux/mount_plan.rs`: `Binds::open`.
 - `core/src/authority/sandbox/linux/landlock.rs`: `build`, `admit_exec`. Guest entry: `guest_trampolined` (`core/src/authority/sandbox/launch.rs`).
 - Tests: `core/src/shell/exec/command/tests.rs`, `ral/tests/integration/assurance/script_name.rs`.

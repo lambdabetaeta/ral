@@ -3,7 +3,6 @@
 use super::decode::JsonInputFailure;
 use super::io::{IoCause, OsFailure, StandardStream};
 use super::shared::{Count, PinnedBinary, words};
-use crate::authority::policy::FsOp;
 use crate::data::datum::Datum;
 use crate::text::plural;
 use strum::IntoStaticStr;
@@ -29,8 +28,6 @@ pub enum LaunchFailure {
     Warrant(WarrantFailure),
     #[error("{0}")]
     Seatbelt(SeatbeltFailure),
-    #[error("{}", dacl(.0))]
-    Dacl(DaclFailure),
     #[error("{0}")]
     Place(PlaceFailure),
     #[error("{0}")]
@@ -87,14 +84,13 @@ pub enum UnavailableFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum UnsupportedConfinement {
     #[error(
-        "every path{}, which Windows cannot enforce: a sandboxed program reaches only folders stamped for it, and ral will not stamp every drive",
-        if *.excluding { " except some exclusions" } else { "" }
+        "the grant opens every path, but Windows takes a list of places, and no place in it can hold every drive"
     )]
-    WindowsEveryPath { excluding: bool },
+    WindowsEveryPath,
     #[error(
-        "this command is allowed '{granted}' and '{denied}' is excluded, which Windows cannot enforce together: a sandbox can be kept out of what lies beneath an allowance, but not out of the allowance itself or what holds it"
+        "the grant denies '{denied}', where the program '{program}' lies, and Windows starts no program that it may not read"
     )]
-    WindowsAllowanceExclusion { granted: String, denied: String },
+    WindowsDeniedProgram { program: String, denied: String },
     #[error(
         "this Windows has no sandbox that ral can use: it needs Windows 11 24H2 or later with the updates of August 2026 (build 26100.9278, 26200.9278, 28000.2804 or later); Windows Server has none"
     )]
@@ -176,8 +172,6 @@ pub enum PrepareStep {
     AttributeList,
     #[error("install the child's inherited-handle list")]
     HandleList,
-    #[error("install the child's AppContainer security capabilities")]
-    SecurityCapabilities,
     #[error("have Windows confine the program to the grant's paths")]
     SecurityEnvironment,
     #[error("make the admitted handles inheritable by the child")]
@@ -210,16 +204,6 @@ pub enum PrepareStep {
     TerminalToChild,
     #[error("hand the terminal to process group {0}")]
     TerminalToGroup(Count),
-    #[error("name the child's AppContainer profile")]
-    AppContainerProfileName,
-    #[error("create AppContainer profile '{0}'")]
-    AppContainerProfileCreate(String),
-    #[error("derive the network capability SIDs")]
-    NetworkCapabilitySids,
-    #[error("derive filesystem capability SID '{0}'")]
-    FilesystemCapabilitySid(String),
-    #[error("render the SID for capability '{0}'")]
-    SidString(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
@@ -260,10 +244,6 @@ pub enum PrepareInvalid {
         "the name a program is run under on Windows cannot be empty or contain `\"`, which has no escape there"
     )]
     ArgumentZero,
-    #[error("Windows returned no capability SID for '{0}'")]
-    NoCapabilitySid(String),
-    #[error("ral never mints a profile name twice, so another program registered it")]
-    ProfileExists,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -304,12 +284,6 @@ pub enum ProjectionFailure {
     Open(ProjectionOpenFailure),
     #[error("cannot resolve '{path}': {cause}")]
     Resolve { path: String, cause: Box<IoCause> },
-    #[error("cannot {step} '{path}' to grant around an exclusion: {cause}")]
-    Carve {
-        path: String,
-        step: CarveStep,
-        cause: Box<IoCause>,
-    },
     #[error("cannot copy the handle on '{path}': {cause}")]
     CopyHandle { path: String, cause: Box<IoCause> },
     #[error(
@@ -328,15 +302,6 @@ pub enum ProjectionOpenFailure {
     Linked(String),
     #[error("cannot open '{path}': {cause}")]
     Failed { path: String, cause: Box<IoCause> },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
-#[error("{}", words(self))]
-#[strum(serialize_all = "kebab-case")]
-pub enum CarveStep {
-    OpenDirectory,
-    ListDirectory,
-    LocateEntry,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -556,131 +521,6 @@ pub enum PlaceFailure {
     Moving(String),
     #[error("cannot tell what lies at '{at}', which the grant names: {cause}")]
     Unseen { at: String, cause: Box<IoCause> },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum DaclFailure {
-    #[error(
-        "'{0}' is not on a local fixed volume; network shares, removable drives, and unnamed volumes cannot be granted"
-    )]
-    NotLocal(String),
-    #[error(
-        "Windows grants name their objects by text, but {0} is not valid Unicode; refusing an unfaithful spelling rather than approximating it"
-    )]
-    NotUnicode(String),
-    #[error("'{granted}' was granted by its real path, but '{at}' {target_kind}")]
-    Redirected {
-        granted: String,
-        at: String,
-        target_kind: RedirectedTargetKind,
-    },
-    #[error(
-        "'{0}' has no permission list, so Windows lets everyone do everything with it; adding the sandbox's entry would make a list of that entry alone and shut everyone else out, you included"
-    )]
-    NoPermissionList(String),
-    #[error("WRITE_DAC denied on '{path}' during {operation}: {cause}")]
-    WriteDacDenied {
-        path: String,
-        operation: DaclOperation,
-        cause: OsFailure,
-    },
-    #[error(
-        "sandbox confinement unavailable: '{at}' is excluded{}, but a sandboxed program could still {} it: its permissions may admit every Windows sandbox (as ALL APPLICATION PACKAGES does), or it may retain access inherited from an allowed folder (for example, through a hard-linked file), and Windows cannot take such access away",
-        if at == denied { String::new() } else { format!(" (it lies inside the excluded '{denied}')") },
-        match from { FsOp::Read => "open", FsOp::Write => "write" }
-    )]
-    /// `from` is the least op that the exclusion takes away.
-    Reachable {
-        denied: String,
-        at: String,
-        from: FsOp,
-    },
-    #[error("cannot {operation}: {cause}")]
-    AccessCheck {
-        operation: AccessCheckOperation,
-        cause: OsFailure,
-    },
-    #[error("{operation} failed on '{path}': {cause}")]
-    Win32 {
-        path: String,
-        operation: DaclOperation,
-        cause: DaclWin32Cause,
-    },
-    #[error("the DACL stamp store could not be read or written: {0}")]
-    StoreIo(Box<IoCause>),
-    #[error("{0}")]
-    InvalidSid(SidFailure),
-    #[error("timed out acquiring DACL mutex on '{path}' after {timeout_ms} ms")]
-    MutexTimeout { path: String, timeout_ms: Count },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
-pub enum RedirectedTargetKind {
-    #[error(
-        "is where a volume is mounted; a volume mounted in a folder cannot be granted on Windows because it cannot be told from a junction"
-    )]
-    MountedVolume,
-    #[error("is now a junction or symbolic link")]
-    JunctionOrLink,
-    #[error("is now a reparse point")]
-    ReparsePoint,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
-pub enum AccessCheckOperation {
-    #[error("initialize the Authz resource manager with AuthzInitializeResourceManager")]
-    InitializeResourceManager,
-    #[error("open the process token for the Authz exclusion check with OpenProcessToken")]
-    OpenProcessToken,
-    #[error("initialize the Authz client context with AuthzInitializeContextFromToken")]
-    InitializeContextFromToken,
-    #[error(
-        "set the Authz context's AppContainer information with AuthzSetAppContainerInformation"
-    )]
-    SetAppContainerInformation,
-    #[error("verify the sandbox exclusion with AuthzAccessCheck")]
-    Check,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
-#[error("{}", words(self))]
-#[strum(serialize_all = "kebab-case")]
-pub enum DaclOperation {
-    OpenFrozenPath,
-    ProbeLocalVolume,
-    ReopenFrozenPath,
-    Metadata,
-    GetSecurityInfo,
-    SetSecurityInfo,
-    SetSecurityInfoLabel,
-    SetEntriesInAcl,
-    InitializeAcl,
-    AddMandatoryAce,
-    GetAce,
-    WalkExclusion,
-    AccessCheck,
-    CreateMutex,
-    WaitMutex,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum DaclWin32Cause {
-    #[error("{0}")]
-    Io(Box<IoCause>),
-    #[error("unexpected wait result: {0}")]
-    UnexpectedWaitResult(u32),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum SidFailure {
-    #[error("the DACL SID is empty")]
-    Empty,
-    #[error("the DACL SID is {bytes} bytes, over its {limit}-byte limit")]
-    TooLong { bytes: Count, limit: Count },
-    #[error("cannot parse Windows SID {text:?}: {cause}")]
-    Parse { text: String, cause: OsFailure },
-    #[error("the Windows SID parser returned an invalid SID for {0:?}")]
-    Invalid(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -952,14 +792,6 @@ pub enum DetachedPidCause {
 
 const PIN_UNAVAILABLE: &str = "ral could not pin its own program at startup, so it cannot vouch that the sandboxed copy is itself; refusing to launch it";
 
-/// An exclusion that cannot hold says so itself.
-fn dacl(cause: &DaclFailure) -> String {
-    match cause {
-        DaclFailure::Reachable { .. } => cause.to_string(),
-        _ => format!("AppContainer confinement failed: {cause}"),
-    }
-}
-
 /// `: detail`, or nothing.
 fn colon(detail: Option<&str>) -> String {
     detail.map_or_else(String::new, |detail| format!(": {detail}"))
@@ -1025,7 +857,6 @@ impl LaunchFailure {
             Self::Ruleset(cause) => cause.advice(),
             Self::Warrant(cause) => cause.advice(),
             Self::Seatbelt(cause) => cause.advice(),
-            Self::Dacl(cause) => cause.advice(),
             Self::Place(cause) => cause.advice(),
             Self::Launcher(cause) => cause.advice(),
             Self::BatchImage(_) => vec!["ral will not synthesize a `cmd /c` wrapper: batch-file argument quoting has no safe general encoding (CVE-2024-24576). Invoke cmd.exe explicitly only if you accept that risk, or run the underlying program directly".into()],
@@ -1041,7 +872,6 @@ impl PrepareFailure {
                 vec!["Is ral already running in a restrictive Windows Job Object?".into()]
             }
             (PrepareStep::JobKillOnClose, _) => vec!["Without this limit the child's processes could outlive ral, so ral did not create the child.".into()],
-            (PrepareStep::AppContainerProfileCreate(_), PrepareCause::Invalid(PrepareInvalid::ProfileExists)) => vec!["Retry the launch; ral will use a fresh AppContainer profile name. If the collision recurs, investigate which programs are registering those names.".into()],
             _ => Vec::new(),
         }
     }
@@ -1091,11 +921,11 @@ impl UnavailableFailure {
 impl UnsupportedConfinement {
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::WindowsEveryPath { .. } => {
+            Self::WindowsEveryPath => {
                 vec!["Grant the folders the program needs instead.".into()]
             }
-            Self::WindowsAllowanceExclusion { denied, .. } => vec![format!(
-                "Allow paths outside '{denied}', run a program outside it, or drop the exclusion."
+            Self::WindowsDeniedProgram { denied, .. } => vec![format!(
+                "Run a program outside '{denied}', or drop the exclusion."
             )],
             Self::PathSandboxMissing => vec![
                 "Run Windows Update; or, where something else is the boundary, start with `--base dangerous`.".into(),
@@ -1264,29 +1094,6 @@ impl PlaceFailure {
     }
 }
 
-impl DaclFailure {
-    pub(crate) fn advice(&self) -> Vec<String> {
-        match self {
-            Self::NotLocal(_) => vec!["Grant a folder on a local disk.".into()],
-            Self::Redirected { target_kind, .. } => match target_kind {
-                RedirectedTargetKind::MountedVolume => {
-                    vec!["Would giving the volume a drive letter and granting that do?".into()]
-                }
-                RedirectedTargetKind::JunctionOrLink | RedirectedTargetKind::ReparsePoint => {
-                    vec![FROZEN_ALLOWANCE_ADVICE.into()]
-                }
-            },
-            Self::NoPermissionList(path) => vec![format!(
-                "Give it one (`icacls \"{path}\" /reset` puts there what it inherits from its folder), or leave it out of the grant, as you must on a FAT or exFAT drive, which keeps no permission lists."
-            )],
-            Self::Reachable { .. } => {
-                vec!["Remove that access from it, or drop the exclusion.".into()]
-            }
-            _ => Vec::new(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1322,10 +1129,6 @@ mod tests {
                 "the name of a variable cannot be empty or contain `=`",
             ),
             (
-                PrepareCause::Invalid(PrepareInvalid::NoCapabilitySid("files".into())),
-                "Windows returned no capability SID for 'files'",
-            ),
-            (
                 PrepareCause::Hresult(-2_147_024_891),
                 "Windows returned HRESULT 0x80070005",
             ),
@@ -1342,16 +1145,6 @@ mod tests {
                 &[],
             );
         }
-        check(
-            &LaunchFailure::Prepare(PrepareFailure {
-                step: PrepareStep::AppContainerProfileCreate("ral-profile".into()),
-                cause: PrepareCause::Invalid(PrepareInvalid::ProfileExists),
-            }),
-            "ral could not create AppContainer profile 'ral-profile': ral never mints a profile name twice, so another program registered it",
-            &[
-                "Retry the launch; ral will use a fresh AppContainer profile name. If the collision recurs, investigate which programs are registering those names.",
-            ],
-        );
     }
 
     #[test]

@@ -1,7 +1,8 @@
 ---
 status: active
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+amended_by: [decisions/261229_windows-holds-paths-ral-holds-folders]
+verified_at_commit: b75811581
+verified_at_date: 2026-12-29
 anchors: [Trace, RealPath, ExclusionEvidence, Excluded, Dir, Located, walk, walk_excluded, Grant, Extent, GrantStack::judge, rehold]
 ---
 
@@ -65,9 +66,10 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
 - **Anchoring is not folding.** A `LexicalPath` is absolute and anchored, with `.`, `..` and a trailing separator kept; only the logical consumers (`absolute-path`, a display base) fold, explicitly, with `LexicalPath::folded`. What reaches the disk is handed unfolded, so it means what the kernel makes of it.
 - **The OS sandbox side consumes `RealPath` and `ExclusionEvidence`.** Linux and macOS
   render exclusions at recorded and verified current positions at launch;
-  Landlock and Windows carving also judge enumerated entries by identity.
-  Carving stamps through the handles it examined. The remaining limits are
-  stated in [[design/sandbox-limits|sandbox-limits]].
+  Landlock also judges enumerated entries by identity. Windows takes names, and
+  ral holds the folders that give them their meaning
+  ([[decisions/261229_windows-holds-paths-ral-holds-folders|windows-holds-paths-ral-holds-folders]]).
+  The remaining limits are stated in [[design/sandbox-limits|sandbox-limits]].
 
 ## Rejected
 
@@ -82,7 +84,6 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
 - *Ancestor protection in the guard.* It is the kernel's, through `pinned_dirs`.
 - *Exec through a descriptor.* An interpreter needs a name for `$0`, and Landlock
   rules only allow and cannot require the judged object.
-- *Windows handles on exclusions.* They lock the tree.
 - *Refusing a received stack.* Every atomic save of a denied file would refuse
   the next spawn.
 - *A summary record instead of a transcript.* A path string and an aligned

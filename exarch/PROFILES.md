@@ -260,8 +260,8 @@ A launch on Windows is refused when the filesystem region holds every path, as
 under any grant that only denies files, for reading or for writing:
 `dangerous` with such a denial from `--extend`, or with a restriction file that
 only denies (a restriction of files also brings exarch's denials of its own file
-and of its credential files). Windows' sandbox reaches only folders stamped for it, and ral will
-not stamp every drive; grant the folders the program needs instead. The
+and of its credential files). Windows' sandbox is told of places one by one, and no
+list names every drive; grant the folders the program needs instead. The
 in-process guard still judges, and in-process work is unaffected.
 
 Each file is frozen as it loads: the places `` `home ``, `` `xdg-* ``, `` `cwd ``,
@@ -464,8 +464,10 @@ file runs; the kernel sees no argv; Windows has no kernel exec layer.
 
 ral checks executable authority before spawning on every platform. Filesystem,
 network and GPU restrictions are also projected into the platform sandbox:
-Seatbelt on macOS, bubblewrap with seccomp on Linux, and an AppContainer
-LowBox token on Windows, which cannot withhold the GPU.
+Seatbelt on macOS, bubblewrap with seccomp on Linux, and on Windows 11 its
+sandbox by path, which cannot withhold the GPU. That needs Windows 11 24H2 with
+the updates of August 2026; Windows Server has none, and there a confined launch
+is refused (SPEC §32.2).
 
 This is defence in depth for a development tool, not a claim that exarch is a
 hardened jail.

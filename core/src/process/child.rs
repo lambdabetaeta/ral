@@ -161,11 +161,11 @@ impl ChildHandle {
         {
             use std::os::windows::io::OwnedHandle;
             let group = self.group();
-            let process = match self.repr {
-                ChildRepr::Std(child) => OwnedHandle::from(child),
+            let (process, confined) = match self.repr {
+                ChildRepr::Std(child) => (OwnedHandle::from(child), None),
                 ChildRepr::RawWindows(child) => child.into_process(),
             };
-            watch(process, group, tx, f)
+            watch(process, group, confined, tx, f)
         }
     }
 }

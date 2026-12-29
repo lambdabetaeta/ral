@@ -1,8 +1,6 @@
 ---
-status: active
-verified_at_commit: 9d8a10b1e
-verified_at_date: 2026-12-19
-anchors: [fs_capability_name, ensure_frozen_grant, ensure_unreachable, GrantKind, FrozenPin, confine, carve, refuse_deny_meeting_grant, boot_recover, registered_profiles]
+status: superseded
+superseded_by: [decisions/261229_windows-holds-paths-ral-holds-folders]
 ---
 
 # Windows fs grants are path-derived capability SIDs
@@ -26,7 +24,7 @@ Derive the SID from the path, let the token select, and treat an exclusion as th
 - **Two witnesses gate a skip.** A completion store (`stamps.json`) records finished propagations, and a probe of the root's own DACL confirms the tree is still the one stamped. The store entry is removed before each apply and recorded after it, so a crash mid-propagation leaves none and the next grant re-stamps while the child fails closed.
 - **The token is the projection.** A launch's reach is exactly the capabilities minted into its token, derived afresh at each launch from that launch's grants: the program image and the carving of the tree as it stands included. A narrowed grant spawns under a token lacking the wider paths' capabilities. The projection key picks only the AppContainer profile, which supplies the deny-by-default token and the named-object namespace.
 - **A read-write directory also takes the `Low` mandatory label,** container-inherit only. The mandatory check runs before the AppContainer pass and refuses a `Low` child's *create* in an unlabeled directory whatever the DACL grants. Inheriting the label to files would cap every host-built executable beneath the tree at `Low`. The label has its own witness, asked before the ACE's, so neither mutation vouches for the other.
-- **An exclusion stamps nothing.** An allowance holding an exclusion is replaced by grants on its existing entries less the excluded ones, each directory on the way granted only its listing (`ls`); an exclusion on or around an allowance, the image included, is refused; and every launch proves with the access check that the token reaches nothing beneath any exclusion, but for a write denial that no written place overlaps. The mechanism is [[internals/windows-appcontainer|windows-appcontainer]]; the exclusion is judged at the position its walk followed alone, since carving never grants a link entry.
+- **An exclusion stamps nothing.** An allowance holding an exclusion is replaced by grants on its existing entries less the excluded ones, each directory on the way granted only its listing (`ls`); an exclusion on or around an allowance, the image included, is refused; and every launch proves with the access check that the token reaches nothing beneath any exclusion, but for a write denial that no written place overlaps. The exclusion is judged at the position its walk followed alone, since carving never grants a link entry.
 
 ## Rejected
 
@@ -40,15 +38,8 @@ Derive the SID from the path, let the token select, and treat an exclusion as th
 
 - **Cost.** With the store and the root probe agreeing, `confine` is one lookup and one probe, in any session, for any projection; the walk is paid once per (path, kind) for the life of the host, and teardown reverts nothing. A hot root carries at most three capability ACEs, one per kind. Drift repair is O(N) and is not run per session.
 - **Permanent mutation of user files** is the design, bought by the intersection semantics above. The label is a second permanent mutation: it lowers only the floor a write must clear and grants no DACL principal anything.
-- **A deny holds only where no grant reaches.** In a carved directory nothing can be created or renamed into place and the entries' names are visible ([[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]]). A name made there during the launch, the excluded one included, inherits nothing granted and stays dark.
+- **A deny holds only where no grant reaches.** In a carved directory nothing can be created or renamed into place and the entries' names are visible. A name made there during the launch, the excluded one included, inherits nothing granted and stays dark.
 - **Authority is object-sticky; grants are path-based.** Windows never re-inherits on a same-volume rename. A file moved into a granted tree keeps its descriptor and stays dark (fail closed). A file moved out of a read-write tree, or hard-linked across differently granted prefixes, keeps that tree's capability (fail open). No tooling reconciles either. A session-scoped stamp would bound the fail-open drift to one session; persistence makes it outlast the session, and that is the trade accepted.
 - **Profile names identify their creator.** Each name carries its creator's pid and creation time and a process-wide index. A collision refuses the launch. Boot enumerates this user's profiles and deletes only ral profiles whose creators are dead; it reads no file to decide what to delete.
-
-## Where
-
-- `fs_capability_name`, `ensure_frozen_grant`, `GrantKind`, `FrozenPin` (`core/src/authority/sandbox/windows/dacl/`): naming, stamping, witnesses, held-handle stamping.
-- `confine`, `refuse_deny_meeting_grant`, `boot_recover` (`windows/session.rs`); `registered_profiles` (`windows/appcontainer.rs`); `ensure_unreachable` (`windows/dacl/deny.rs`).
-- `carve` (`core/src/authority/sandbox/carve.rs`).
-- Tests: `a_deny_inside_a_grant_is_carved_out`, `an_xdg_config_style_grant_is_carved_and_launches`, `a_deny_apart_from_every_grant_launches_and_stays_dark`, `a_deny_the_token_reaches_anyway_is_refused` (`windows/session/tests.rs`); `carve/tests.rs`.
 
 See also [[design/two-enforcers|two-enforcers]].

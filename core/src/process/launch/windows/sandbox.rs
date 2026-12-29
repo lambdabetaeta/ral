@@ -3,6 +3,7 @@
 //! that of microsoft/mxc's `secenv.rs` (MIT).
 
 use std::ffi::c_void;
+use std::fs::File;
 use std::mem::transmute;
 use std::ptr::null_mut;
 use std::sync::LazyLock;
@@ -13,12 +14,11 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::core::{HRESULT, s, w};
 
-use super::policy::Policy;
 use crate::fact::{
     LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, UnavailableFailure,
     UnsupportedConfinement,
 };
-use crate::process::launch::Confinement;
+use crate::path::{Dir, Installing};
 
 type Create = unsafe extern "system" fn(*const c_void, u32, u32, *mut HANDLE) -> HRESULT;
 type Close = unsafe extern "system" fn(HANDLE);
@@ -65,25 +65,31 @@ impl Api {
     }
 }
 
-/// A policy in force for every program created under it, until dropped.
-pub(super) struct Environment {
-    handle: HANDLE,
+/// A folder and one thing in it, or the folder alone. While this lives, neither
+/// they nor the folders above can be moved or deleted.
+pub(crate) type Pin = (Dir<Installing>, Option<File>);
+
+/// A list of paths in force for every program created under it, and what must
+/// stay where the list names it.
+pub(crate) struct PathSandbox {
+    environment: HANDLE,
     close: Close,
+    _pins: Vec<Pin>,
 }
 
-impl Environment {
-    pub(super) fn new(policy: &Policy) -> Result<Self, LaunchFailure> {
+impl PathSandbox {
+    /// `list` is the `FlatBuffer` that Windows takes.
+    pub(crate) fn new(list: &[u8], pins: Vec<Pin>) -> Result<Self, LaunchFailure> {
         static API: LazyLock<Option<Api>> = LazyLock::new(Api::find);
         let Some(api) = &*API else {
             return Err(LaunchFailure::Unavailable(UnavailableFailure::Unsupported(
                 UnsupportedConfinement::PathSandboxMissing,
             )));
         };
-        let bytes = policy.encode();
-        let length = u32::try_from(bytes.len()).expect("a policy is under four gibibytes");
-        let mut handle = null_mut();
-        // SAFETY: `bytes` is `length` long and outlives the call; `handle` is a local.
-        let made = unsafe { (api.create)(bytes.as_ptr().cast(), length, 0, &raw mut handle) };
+        let length = u32::try_from(list.len()).expect("a list is under four gibibytes");
+        let mut environment = null_mut();
+        // SAFETY: `list` is `length` long and outlives the call; `environment` is a local.
+        let made = unsafe { (api.create)(list.as_ptr().cast(), length, 0, &raw mut environment) };
         if made < 0 {
             return Err(LaunchFailure::Prepare(PrepareFailure {
                 step: PrepareStep::SecurityEnvironment,
@@ -91,24 +97,23 @@ impl Environment {
             }));
         }
         Ok(Self {
-            handle,
+            environment,
             close: api.close,
+            _pins: pins,
         })
+    }
+
+    pub(in crate::process) fn environment(&self) -> &HANDLE {
+        &self.environment
     }
 }
 
-impl Drop for Environment {
+impl Drop for PathSandbox {
     fn drop(&mut self) {
         // SAFETY: `new` made the handle, and nothing closes it but this.
-        unsafe { (self.close)(self.handle) }
+        unsafe { (self.close)(self.environment) }
     }
 }
 
 // SAFETY: the handle belongs to the process, not to a thread.
-unsafe impl Send for Environment {}
-
-impl Confinement for Environment {
-    fn environment(&self) -> &HANDLE {
-        &self.handle
-    }
-}
+unsafe impl Send for PathSandbox {}

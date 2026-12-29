@@ -108,6 +108,7 @@ pub(in crate::path) enum Silent {
     #[cfg(any(target_os = "macos", windows))]
     RealParent,
     /// Lexical ancestors of a walked position.
+    #[cfg(unix)]
     RealAncestors,
     /// Whether a position has a parent is whether it is a root: a lexical read
     /// of a position the walk already reached.

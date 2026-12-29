@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 9d8a10b1e
-verified_at_date: 2026-12-19
+verified_at_commit: b75811581
+verified_at_date: 2026-12-29
 anchors: [check_exec, check_exec_name, check_flag, Admitted, GrantStack, Grant, Baseline, region, rules, SandboxProjection, ExecProjection::meet_read, Confinement::of]
 ---
 
@@ -43,7 +43,7 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 - The guard folds the stack's resolved layers on every check and asks `withheld`, which cites an exclusion that applies or a missing allowance.
 - The sandbox folds once at spawn, when it writes the profile. Allowances render at their resolved positions; exclusions render from the paths their walks held. Redirecting an allowance's resolved position causes the launch to be refused.
 - The projection takes its denies from the layers, since no meet or join drops one, each tagged with the least operation it takes away. One stated both ways is carried twice, so a further denial never undoes what the first one withheld.
-- The projection never carries an allow beneath an exclusion (`live()`). Such an allow is dead, and must never reach a backend whose primitive puts explicit allows before inherited denies, as a Windows ACL does. A Windows launch whose fs region holds the universal prefix is refused before anything is stamped.
+- The projection never carries an allow beneath an exclusion (`live()`). Such an allow is dead, and must never reach a backend whose primitive lets the more specific allow win, as the Windows list does ([[invariants/a-listed-path-says-what-ral-says-there|a-listed-path-says-what-ral-says-there]]). A Windows launch whose fs region holds the universal prefix is refused.
 
 **Kernel executable admission uses the same exec and read evidence.** Its exec rules are `ExecRules::for_kernel` of the stack's table, joined with *support*. In a guest, `ExecProjection::meet_read` meets that table with the read region, run places included ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Support is what the kernel shows beyond the policy so a launch can start:
 
@@ -57,9 +57,9 @@ No backend adds an exception to an authored exclusion: a policy that relied on a
 
 | | guard | Linux host | macOS | Windows |
 |---|---|---|---|---|
-| `read`, `write` | ral's own reads and writes | bwrap mounts | Seatbelt profile | AppContainer token with capability SIDs |
+| `read`, `write` | ral's own reads and writes | bwrap mounts | Seatbelt profile | a list of paths (`CreateProcessSecurityEnvironment`) |
 | `run` | every head, before the spawn | Landlock `Execute` ruleset | Seatbelt `process-exec` clauses | none: the guard alone |
-| `net` | none for programs; `apt install` and a host's MCP call ask first | `--unshare-net` | omitted network rules | withheld network capabilities |
+| `net` | none for programs; `apt install` and a host's MCP call ask first | `--unshare-net` | omitted network rules | the list's network closed |
 | `gpu` | none | no GPU node in the sandbox's `/dev` | omitted IOKit, Metal and cache rules | not withholdable: projects as left on (`WITHHOLDS_GPU`) |
 
 Where a platform has a mechanism for a restriction a grant states but the host cannot build it, the launch is refused rather than run wider; where a platform has none (Windows `run`, `gpu`), the gap is declared in [[design/sandbox-limits|sandbox-limits]]. On Linux the first two rows below are *promises*: a bwrap that cannot launch, lacks descriptor mounts or mounts through a symlinked destination, or a kernel without Landlock under an exec opinion, refuses with `sandbox confinement unavailable`. The rest are invariants of a wrapped launch, applied where the host can build them and never a reason to refuse:

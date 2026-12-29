@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 3af2c028a
+verified_at_commit: b75811581
 verified_at_date: 2026-12-29
-anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, MountPlan::of, Excluded::positions, standing, denied_at, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
+anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, MountPlan::of, Excluded::positions, standing, denied_at, ExclusionEvidence::rehold, Trace::held, build_profile, hold]
 ---
 
 # Holding a deny
@@ -26,7 +26,7 @@ The rule is [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-
   - **Order.** The spine follows the shown binds and precedes `/proc`, `/dev` and every mask: a bind shows the host's tree, which holds none of the sandbox's mounts, so a pin of `p` laid after the mask at `p/secret` would show the secret. A parent is pinned before its children.
   - **An absent pinned name gets no bind** ([[invariants/a-sandbox-never-creates-a-host-name|a-sandbox-never-creates-a-host-name]]); one that now resolves through a link refuses the launch, since bound it would show the link's target on the spine.
   - **Landlock sees nothing new:** a self-bind adds no inode to a path walk, so `MountPlan::roots` leaves the pins out.
-- **Windows** grants each directory on the way to an exclusion only its listing, with no `DELETE`, so no confined program renames or removes it; nothing can be created in it either ([[internals/windows-appcontainer|windows-appcontainer]]).
+- **Windows** holds, by a handle that does not share deletion, the folder of each denied place in a given one, a denied folder, and so every folder above ([[invariants/held-folders-outlive-the-job|held-folders-outlive-the-job]]). Nobody renames or removes them while the command runs; their entries stay changeable.
 - **ral's own `mv`, `rm` and `rmdir`** are bundled tools, confined like any program, so the kernel's pins bind them. The guard leaves ancestor pinning to the kernel ([[decisions/261021_one-path|one-path]]): under a grant ral renames only a staged file over a redirect's target and removes only what it made.
 
 Exclusions are placed at resolved real paths and judge names, so a denied object renamed or hard-linked under an allowed directory is hidden from ral's readers by identity yet visible to a spawned program: a declared limit ([[design/sandbox-limits|sandbox-limits]], [[design/two-enforcers|two-enforcers]]).
@@ -37,7 +37,7 @@ A write denial leaves the object shown and readable, so each backend takes writi
 
 - **Linux** lays a read-only bind over it (`Layer::Unwritable`) instead of a mask: a mount point, so it is neither renamed over nor removed, and no hard link leaves it. A link is skipped, its target being bound. Where an outright denial lies inside, its mask goes on afterwards. A read-only bind lets a socket be connected to; from Landlock ABI 9 the ruleset leaves the denied place out ([[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]), and below it a socket inside is as reachable as any that is shown.
 - **macOS** denies `file-write*`, `file-link` and the three socket operations, and neither reading nor running.
-- **Windows** carves it out of the writable grant and grants the written place read-only as well; `ensure_unreachable` then refuses only rights that change something. Where no written place overlaps the denial, nothing is carved and nothing walked ([[internals/windows-appcontainer|windows-appcontainer]]).
+- **Windows** lists it readable where it is given for reading. Where no writable place meets the denial, a denied file is not asked for its other hard links ([[internals/windows-appcontainer|windows-appcontainer]]).
 - **The guard and a guest** judge it as any exclusion of the write table.
 
 ## The Linux mask follows the kind of the name
@@ -54,7 +54,7 @@ The directory mask's tmpfs belongs to the sandboxed uid, so a child that `chmod`
 
 ## A name that does not exist
 
-**On Linux a deny of a name absent at render is held by ral's own guard alone.** The case is common: a grant that writes a repo and denies `.env`, on a checkout with no `.env`. macOS holds it in full, since Seatbelt's rules range over names. Windows holds it by carving: a name the host makes in a carved directory inherits nothing granted.
+**On Linux a deny of a name absent at render is held by ral's own guard alone.** The case is common: a grant that writes a repo and denies `.env`, on a checkout with no `.env`. macOS holds it in full, since Seatbelt's rules range over names. So does Windows, which lists names; where the folder is missing it denies the first missing name instead.
 
 - **No mask exists for it:** every mount bwrap could lay needs a mountpoint, which for an absent name bwrap would create on the host.
 - **The guard refuses** ral's own reads and creation of the name under every spelling ([[internals/path-judgment|path-judgment]]), before and after the host creates it. It cannot see a spawned program.

@@ -1,17 +1,21 @@
 //! Windows launch with explicit handle inheritance and Job Object assignment
 //! before resuming the child.
 
+mod sandbox;
+pub(crate) use sandbox::{PathSandbox, Pin};
+
 use super::{StdioSpec, UnplacedChild, Unstarted, prepare_io, refused, windows_args};
 use crate::error::Error;
 use crate::fact::{
-    BudgetFailure, BudgetSetFailure, LaunchFailure, OsFailure, PrepareCause, PrepareFailure,
-    PrepareInvalid, PrepareStep, StandardStream,
+    LaunchFailure, PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, StandardStream,
 };
 use crate::process::group::Step;
+use crate::process::group::{ConfinedJob, budget_job};
 use crate::process::outcome::KILL_EXIT_CODE;
 use crate::process::{ChildHandle, GroupHandle};
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -19,33 +23,17 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
-use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
-
-/// The `AppContainer` identity a child is created under, as
-/// `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` takes it. Every pointer in
-/// the value points into `self`, so it is valid while `self` lives.
-pub(crate) trait ContainerToken: Send {
-    fn capabilities(&self) -> SECURITY_CAPABILITIES;
-}
-
-/// What holds a child to a policy from before it runs.
-#[cfg(test)]
-pub(crate) trait Confinement: Send {
-    /// What `CreateProcessSecurityEnvironment` made.
-    fn environment(&self) -> &HANDLE;
-}
 
 /// `ProcThreadAttributeSecurityEnvironment` (35), an input: a pointer to the
 /// environment's handle.
-#[cfg(test)]
 const PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT: u32 = 0x23 | 0x0002_0000;
 
 pub(crate) struct Launch {
@@ -61,10 +49,7 @@ pub(crate) struct Launch {
     /// A handle a test keeps inheritable, to observe the flag restored.
     #[cfg(test)]
     admitted: Vec<std::os::windows::io::RawHandle>,
-    /// The `AppContainer` identity the child is created under, if any.
-    token: Option<Box<dyn ContainerToken>>,
-    #[cfg(test)]
-    confinement: Option<Box<dyn Confinement>>,
+    sandbox: Option<PathSandbox>,
     /// A grant's process budget, set on the child's Job Object while it is
     /// still suspended.
     pub(in crate::process) process_cap: bool,
@@ -113,9 +98,7 @@ impl Launch {
             stderr_to_stdout: false,
             #[cfg(test)]
             admitted: Vec::new(),
-            token: None,
-            #[cfg(test)]
-            confinement: None,
+            sandbox: None,
             process_cap: false,
         }
     }
@@ -179,16 +162,10 @@ impl Launch {
         self.stderr_to_stdout = true;
     }
 
-    /// Create the child under `token`'s `AppContainer` identity.
-    pub(crate) fn contain(&mut self, token: Box<dyn ContainerToken>) -> &mut Self {
-        self.token = Some(token);
-        self
-    }
-
-    /// Create the child under `confinement`, which lives as long as its handle.
-    #[cfg(test)]
-    pub(crate) fn confine(&mut self, confinement: Box<dyn Confinement>) -> &mut Self {
-        self.confinement = Some(confinement);
+    /// Create the child in `sandbox`, which is let go when the child and all that
+    /// it started have ended.
+    pub(crate) fn confine(&mut self, sandbox: PathSandbox) -> &mut Self {
+        self.sandbox = Some(sandbox);
         self
     }
 
@@ -232,31 +209,32 @@ fn spawn(launch: Launch, step: &Step) -> Result<ChildHandle, Unstarted> {
 }
 
 /// The child, born suspended where a Job Object must hold it first: its
-/// group's, and within that one of its own to carry a grant's process budget,
-/// which would else bind the group's other stages.
+/// group's, within that one of its own to carry a grant's process budget, which
+/// would else bind the group's other stages, and one that ends with it if it is
+/// confined.
 fn launched(
-    launch: Launch,
+    mut launch: Launch,
     step: &Step,
     prepared: &crate::process::group::PreparedGroup,
 ) -> Result<Created, Unstarted> {
     let grouped = crate::process::group::prepared_job(prepared);
-    let own = launch.process_cap.then(own_job).transpose()?;
+    let own = launch.process_cap.then(budget_job).transpose()?;
     let budgeted = own.as_ref().map(|job| job.as_raw_handle() as HANDLE);
-    let jobs: Vec<HANDLE> = grouped.into_iter().chain(budgeted).collect();
-    let created = spawn_inner(launch, step, !jobs.is_empty())?;
+    let confined = (launch.sandbox.take().map(ConfinedJob::new))
+        .transpose()
+        .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
+    let ending = confined.as_ref().map(|confined| confined.job().raw());
+    let jobs: Vec<HANDLE> = (grouped.into_iter())
+        .chain(budgeted)
+        .chain(ending)
+        .collect();
+    let created = spawn_inner(launch, step, !jobs.is_empty(), confined)?;
     if !jobs.is_empty() {
         created.enter(&jobs)?;
     }
     // An own job outlives this handle: it ends with its last member.
     drop(own);
     Ok(created)
-}
-
-fn budget_error(cause: BudgetSetFailure) -> Error {
-    refused(LaunchFailure::Budget(BudgetFailure::SetBudget {
-        limit: u64::from(crate::process::limits::ACTIVE_PROCESS_CAP).into(),
-        cause,
-    }))
 }
 
 fn invalid(step: PrepareStep, cause: PrepareInvalid) -> Error {
@@ -266,30 +244,13 @@ fn invalid(step: PrepareStep, cause: PrepareInvalid) -> Error {
     }))
 }
 
-fn own_job() -> Result<OwnedHandle, Unstarted> {
-    let job = unsafe { CreateJobObjectW(null(), null()) };
-    if job.is_null() {
-        let error = io::Error::last_os_error();
-        return Err(budget_error(BudgetSetFailure::CreateJob(OsFailure::from(&error))).into());
-    }
-    // SAFETY: a fresh owning handle.
-    let job = unsafe { OwnedHandle::from_raw_handle(job) };
-    crate::process::group::set_active_process_limit(
-        job.as_raw_handle(),
-        crate::process::limits::ACTIVE_PROCESS_CAP,
-    )
-    .map_err(|error| budget_error(BudgetSetFailure::SetJobLimit(OsFailure::from(&error))))?;
-    Ok(job)
-}
-
 /// A process `CreateProcessW` made, suspended where a job must hold it
 /// before it runs.
 struct Created {
     process: OwnedHandle,
     thread: OwnedHandle,
     pid: u32,
-    #[cfg(test)]
-    confinement: Option<Box<dyn Confinement>>,
+    confined: Option<ConfinedJob>,
     #[cfg(test)]
     stdout: Option<std::fs::File>,
     #[cfg(test)]
@@ -327,8 +288,7 @@ impl Created {
             self.process,
             self.pid,
             group,
-            #[cfg(test)]
-            self.confinement,
+            self.confined,
             #[cfg(test)]
             self.stdout,
             #[cfg(test)]
@@ -337,7 +297,12 @@ impl Created {
     }
 }
 
-fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, Unstarted> {
+fn spawn_inner(
+    launch: Launch,
+    step: &Step,
+    suspended: bool,
+    confined: Option<ConfinedJob>,
+) -> Result<Created, Unstarted> {
     let stdin = ChildStdio::lower(launch.stdin, Stream::Stdin)
         .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stdin), &e))?;
     let stdout = ChildStdio::lower(launch.stdout, Stream::Stdout)
@@ -392,25 +357,18 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
     let mut env = environment_block(crate::host::vars_os(), launch.env)
         .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
 
-    // `launch.token` owns what the value points at and outlives CreateProcessW.
-    let security_caps = launch.token.as_deref().map(ContainerToken::capabilities);
-    let attr_count: u32 = if security_caps.is_some() { 2 } else { 1 };
-    #[cfg(test)]
-    let attr_count = attr_count + u32::from(launch.confinement.is_some());
-    let mut attrs =
-        AttributeList::new(attr_count).map_err(|e| prepare_io(PrepareStep::AttributeList, &e))?;
+    let environment = confined.as_ref().map(ConfinedJob::environment);
+    let mut attrs = AttributeList::new(1 + u32::from(environment.is_some()))
+        .map_err(|e| prepare_io(PrepareStep::AttributeList, &e))?;
     attrs
-        .update_handle_list(&inherited)
+        .update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)
         .map_err(|e| prepare_io(PrepareStep::HandleList, &e))?;
-    if let Some(value) = security_caps.as_ref() {
+    if let Some(environment) = environment {
         attrs
-            .update_security_capabilities(value)
-            .map_err(|e| prepare_io(PrepareStep::SecurityCapabilities, &e))?;
-    }
-    #[cfg(test)]
-    if let Some(confinement) = launch.confinement.as_deref() {
-        attrs
-            .update_security_environment(confinement.environment())
+            .update(
+                PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT,
+                std::slice::from_ref(environment),
+            )
             .map_err(|e| prepare_io(PrepareStep::SecurityEnvironment, &e))?;
     }
 
@@ -454,6 +412,7 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
     let error = (ok == 0).then(io::Error::last_os_error);
     drop(inheritable);
     drop(guard);
+    drop(attrs);
     // Only `CreateProcessW`'s own failure is the program's.
     if let Some(error) = error {
         return Err(Unstarted::Program(error));
@@ -464,8 +423,7 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
         process: unsafe { OwnedHandle::from_raw_handle(pi.hProcess) },
         thread: unsafe { OwnedHandle::from_raw_handle(pi.hThread) },
         pid: pi.dwProcessId,
-        #[cfg(test)]
-        confinement: launch.confinement,
+        confined,
         #[cfg(test)]
         stdout: stdout.parent_stdout,
         #[cfg(test)]
@@ -615,11 +573,13 @@ fn pipe_reader_to_file(reader: os_pipe::PipeReader) -> std::fs::File {
     std::fs::File::from(OwnedHandle::from(reader))
 }
 
-struct AttributeList {
-    buf: Vec<u8>,
+struct AttributeList<'a> {
+    /// In words, for the list holds pointers.
+    buf: Vec<usize>,
+    _values: PhantomData<&'a [HANDLE]>,
 }
 
-impl AttributeList {
+impl<'a> AttributeList<'a> {
     /// Allocate for exactly `attribute_count` entries — Win32 sizes the
     /// buffer up front, so it must match the `update_*` calls that follow.
     fn new(attribute_count: u32) -> io::Result<Self> {
@@ -627,7 +587,7 @@ impl AttributeList {
         unsafe {
             InitializeProcThreadAttributeList(null_mut(), attribute_count, 0, &raw mut bytes);
         }
-        let mut buf = vec![0; bytes];
+        let mut buf = vec![0; bytes.div_ceil(size_of::<usize>())];
         let ok = unsafe {
             InitializeProcThreadAttributeList(
                 buf.as_mut_ptr().cast(),
@@ -639,19 +599,25 @@ impl AttributeList {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { buf })
+        Ok(Self {
+            buf,
+            _values: PhantomData,
+        })
     }
 
     fn as_mut_ptr(&mut self) -> *mut std::ffi::c_void {
         self.buf.as_mut_ptr().cast()
     }
 
-    fn update_handle_list(&mut self, handles: &[HANDLE]) -> io::Result<()> {
+    /// Every attribute set here is an array of handles. The list keeps a pointer to
+    /// `handles`, so it borrows them for as long as it lives.
+    fn update(&mut self, attribute: u32, handles: &'a [HANDLE]) -> io::Result<()> {
+        // SAFETY: the list is initialised, and `handles` outlives it.
         let ok = unsafe {
             UpdateProcThreadAttribute(
                 self.as_mut_ptr(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                attribute as usize,
                 handles.as_ptr().cast(),
                 std::mem::size_of_val(handles),
                 null_mut(),
@@ -663,50 +629,9 @@ impl AttributeList {
         }
         Ok(())
     }
-
-    fn update_security_capabilities(&mut self, value: &SECURITY_CAPABILITIES) -> io::Result<()> {
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                self.as_mut_ptr(),
-                0,
-                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-                std::ptr::from_ref::<SECURITY_CAPABILITIES>(value).cast(),
-                std::mem::size_of::<SECURITY_CAPABILITIES>(),
-                null_mut(),
-                null(),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
 }
 
-#[cfg(test)]
-impl AttributeList {
-    /// The list keeps a pointer to `environment`, which must outlive its use.
-    fn update_security_environment(&mut self, environment: &HANDLE) -> io::Result<()> {
-        // SAFETY: the list is initialised, and the value is as long as it is told.
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                self.as_mut_ptr(),
-                0,
-                PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT as usize,
-                std::ptr::from_ref(environment).cast(),
-                size_of::<HANDLE>(),
-                null_mut(),
-                null(),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for AttributeList {
+impl Drop for AttributeList<'_> {
     fn drop(&mut self) {
         unsafe {
             DeleteProcThreadAttributeList(self.as_mut_ptr());
@@ -805,8 +730,7 @@ pub(crate) struct RawChild {
     pid: u32,
     /// The Job this child leads, registered before it was wrapped.
     group: Option<GroupHandle>,
-    #[cfg(test)]
-    _confinement: Option<Box<dyn Confinement>>,
+    confined: Option<ConfinedJob>,
     #[cfg(test)]
     stdout: Option<std::fs::File>,
     #[cfg(test)]
@@ -818,7 +742,7 @@ impl RawChild {
         process: OwnedHandle,
         pid: u32,
         group: Option<GroupHandle>,
-        #[cfg(test)] confinement: Option<Box<dyn Confinement>>,
+        confined: Option<ConfinedJob>,
         #[cfg(test)] stdout: Option<std::fs::File>,
         #[cfg(test)] stderr: Option<std::fs::File>,
     ) -> Self {
@@ -826,8 +750,7 @@ impl RawChild {
             process,
             pid,
             group,
-            #[cfg(test)]
-            _confinement: confinement,
+            confined,
             #[cfg(test)]
             stdout,
             #[cfg(test)]
@@ -843,9 +766,10 @@ impl RawChild {
         self.group.clone()
     }
 
-    /// The child's own handle, for the reaper to wait on.
-    pub(crate) fn into_process(self) -> OwnedHandle {
-        self.process
+    /// The child's own handle, for the reaper to wait on, and what is to end with
+    /// the child.
+    pub(crate) fn into_process(self) -> (OwnedHandle, Option<ConfinedJob>) {
+        (self.process, self.confined)
     }
 
     pub(crate) fn raw_process_handle(&self) -> HANDLE {
@@ -893,7 +817,9 @@ impl RawChild {
         reason = "mirrors `ChildHandle::reap`, whose `std::process::Child` arm calls the raw `Child::wait`; reaping is an exclusive act even where Windows performs it through a shared handle"
     )]
     pub(crate) fn reap(&mut self) -> io::Result<std::process::ExitStatus> {
-        self.wait_and_exit_status()
+        let status = self.wait_and_exit_status()?;
+        self.confined = None;
+        Ok(status)
     }
 
     fn exit_status(&self) -> io::Result<std::process::ExitStatus> {

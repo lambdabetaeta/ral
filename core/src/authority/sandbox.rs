@@ -2,7 +2,7 @@
 //!
 //! Unix enforces exec restrictions in the kernel as well as in the shell.
 //! Landlock renders exclusions by subtracting them from the filesystem tree
-//! at launch; Seatbelt renders them directly.
+//! at launch; Seatbelt renders them directly, and Windows 11 as a list of paths.
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("ral's sandbox has backends for Linux, macOS and Windows only");
@@ -11,8 +11,6 @@ use crate::path::ObjectId;
 
 #[cfg(unix)]
 mod carriers;
-#[cfg(any(windows, all(test, target_os = "linux")))]
-mod carve;
 mod diag;
 mod launch;
 #[cfg(target_os = "linux")]
@@ -32,7 +30,7 @@ mod warrant;
 #[cfg(any(windows, test))]
 pub(crate) mod windows;
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(crate) use projection::ExecProjection;
 #[cfg(target_os = "linux")]
 pub(crate) use projection::RenderedFs;
@@ -55,7 +53,7 @@ pub(crate) use diag::interpreter_hint;
 
 /// Whether this platform can withhold the GPU: macOS by absent `IOKit` and
 /// Metal rules, Linux by absent device nodes.  An `AppContainer` reaches
-/// Direct3D with no capability to withhold, so on Windows a withheld GPU
+/// Direct3D with nothing to withhold, so on Windows a withheld GPU
 /// projects as left on and every summary says so.
 pub(crate) const WITHHOLDS_GPU: bool = cfg!(unix);
 
@@ -97,27 +95,15 @@ pub(crate) fn pin() {
     linux::pin_bwrap();
 }
 
-/// Pin launch binaries and delete Windows `AppContainer` profiles of dead creators.
-pub(crate) fn boot() {
-    pin();
-    #[cfg(windows)]
-    windows::session::boot_recover();
-}
-
-/// Delete the session's Windows `AppContainer` profiles, leaving capability-keyed ACEs.
-/// [`boot`] reclaims leftover profiles once their creator is dead.
-pub fn teardown_session() {
-    #[cfg(windows)]
-    windows::session::teardown();
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     #[cfg(any(target_os = "linux", windows))]
     mod nofollow {
         use crate::authority::sandbox::TOKEN;
-        use crate::path::{Dir, Installing, Located, ObjectId, RealPath};
+        #[cfg(target_os = "linux")]
+        use crate::path::Located;
+        use crate::path::{Dir, Installing, ObjectId, RealPath};
         use crate::test_helper::{real, trace};
         #[cfg(target_os = "linux")]
         use std::fs::File;
@@ -126,6 +112,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         const ELOOP: &str = "too many levels of symbolic links";
 
+        #[cfg(target_os = "linux")]
         fn hold(position: &RealPath) -> io::Result<Option<Located<Installing>>> {
             position.open_nofollow(&TOKEN)
         }
@@ -150,6 +137,7 @@ mod tests {
             let child = absent.join("f");
             for path in [absent, child] {
                 let position = trace(path);
+                #[cfg(target_os = "linux")]
                 assert!(hold(position.real()).unwrap().is_none());
                 assert!(hold_dir(position.real()).unwrap().is_none());
             }

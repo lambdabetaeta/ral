@@ -52,10 +52,8 @@ mod windows;
 #[cfg(windows)]
 use windows as host;
 
-#[cfg(all(windows, test))]
-pub(crate) use host::local_name;
 #[cfg(windows)]
-pub(crate) use host::owner_only::current_process_owner;
+pub(crate) use host::local_name;
 #[cfg(target_os = "linux")]
 pub(crate) use host::{chmod_by, mutable_by};
 

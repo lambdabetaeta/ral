@@ -35,12 +35,12 @@ pub fn serve(
         Invocation::PipelineAnchor => Some(crate::shell::exec::pipeline::anchor::serve()),
         #[cfg(unix)]
         Invocation::Engine => {
-            authority::sandbox::boot();
+            authority::sandbox::pin();
             run_engine(definitions)
         }
         #[cfg(seccomp)]
         Invocation::GuestEngine(args) => {
-            authority::sandbox::boot();
+            authority::sandbox::pin();
             if let Err(error) = crate::process::domain::install(args) {
                 terminal::cmd_error("ral", &error);
                 return Some(OWN_FAILURE.get());
@@ -52,7 +52,7 @@ pub fn serve(
             Some(serve_bundled_tool(args))
         }
         Invocation::Shell => {
-            authority::sandbox::boot();
+            authority::sandbox::pin();
             None
         }
     }

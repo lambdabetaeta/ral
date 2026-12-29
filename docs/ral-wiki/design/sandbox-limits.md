@@ -50,10 +50,33 @@
 
 ## Windows
 
+**The sandbox needs Windows 11 24H2 with the updates of August 2026** (builds 26100.9278, 26200.9278, 28000.2804 or later); Windows Server has none. Elsewhere a confined launch is refused. The sandbox itself is [[internals/windows-appcontainer|windows-appcontainer]]'s.
+
+What the sandbox does not hold:
+
 - **There is no kernel exec layer.** Exec is enforced in process alone, and an exec-only restriction projects nothing.
-- **`gpu: withheld` confines nothing.** No AppContainer capability withholds Direct3D; the grant shown to the agent says the GPU is in reach.
-- **An unrestricted fs projection rests on the ambient `ALL APPLICATION PACKAGES` grants.** A child can be refused a file the guard permits, and ambient grants can expose files a supplied read region does not name.
-- **The variables that the user has saved are readable under every grant.** Windows lets every sandbox read many of its own keys in `HKCU`, among them `Environment`, where `setx` and the system's settings save them, and heeds no deny entry against a sandbox, so keep no secret there.
-- **Carving holds a deny by removing authority around it.** A capability cannot be denied, so an allowance containing an exclusion is granted as its existing entries less the excluded ones. Nothing can be created in a carved directory, and a name made there inherits nothing ([[internals/windows-appcontainer|windows-appcontainer]]).
-- **A grant lives on the NTFS object.** A file renamed out of a granted tree keeps its grant for the tokens that held the tree. A volume mounted in a folder, with no drive letter, cannot be granted, because its mount point is a name-surrogate reparse point and the frozen pin refuses every allowance through one. A launch whose fs region holds the universal prefix is refused, since an AppContainer reaches only what is stamped for it.
-- **On a case-sensitive folder the guard over-denies**: a distinct `secrets` beside a denied `Secrets` is refused in process and not by the ACL ([[internals/name-identity|name-identity]]).
+- **`gpu: withheld` confines nothing.** The sandbox cannot withhold the GPU; the grant shown to the agent says it is in reach.
+- **The network is open or shut as a whole.**
+- **Files whose own rights admit every sandbox** (Windows' own, installed programs, what somebody opened to Store apps) are readable unless denied.
+- **The variables that the user has saved are readable under every grant**, in `HKCU\Environment`, where `setx` and the system's settings put them, so keep no secret there.
+- **Windows is trusted.** Nothing proves at a launch that nothing denied is in reach: a closed component of Windows enforces the list, and tests on Windows 11 try to break out at every push.
+- **WebDAV is unmeasured.**
+- **If ral is killed,** Windows closes its handles in no promised order, so for an instant a folder may be free while the program still runs. In 40 tries nothing got out.
+- **A denied file that somebody moves** to a new name during a command is not followed.
+- **A hard link made during a command** is seen by the next launch.
+- **A file denied for writing alone** is not asked for its hard links where no writable place meets it.
+- **In a folder set to tell upper from lower case** a grant of `Foo` may admit `foo`.
+
+What the person notices while a command runs:
+
+- A granted folder, or one above something denied, cannot be renamed, moved or deleted.
+- A granted single file cannot be replaced, so an editor that saves by renaming fails on it.
+- A program cannot delete a granted folder that lies in another writable one.
+
+What does not work in the sandbox:
+
+- **No program may list the folders above the project.** So `cargo new` fails at `.git` unless given `--vcs none`, and on a Dev Drive (ReFS) git cannot find its folder in a project that lies beneath another folder. ral does not open them: it would show the agent every name there.
+- **A program can make no hard link and no junction.**
+- **A rename relative to a folder handle fails,** so Zig does not build.
+- **`std::fs::canonicalize` fails on a Dev Drive.**
+- **The clipboard cannot be read.**

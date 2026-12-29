@@ -188,6 +188,7 @@ impl RealPath {
 
     /// This position's proper ancestors at or beneath `prefix`, nearest
     /// first: what the Unix backends pin.
+    #[cfg(unix)]
     pub(crate) fn ancestors_within<'a>(
         &'a self,
         prefix: &'a Self,

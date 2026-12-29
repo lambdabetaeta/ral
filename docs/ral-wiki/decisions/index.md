@@ -31,7 +31,7 @@ Chronological within a topic.
 
 ## Authority and sandboxing
 
-- [[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]] — A Windows fs grant is a capability SID derived from (path, kind) and stamped once; since a capability cannot be denied, exclusions are carved out of it.
+- [[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]] — Superseded: a Windows fs grant as a capability SID stamped on the granted folder.
 - [[decisions/260906_landlock-exec-layer|landlock-exec-layer]] — The trampoline enters Landlock inside bwrap on a Linux host or beneath the guest jail, which scopes every command.
 - [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]] — One typed seccomp deny-set compiles to BPF and names the calls it kills for the `SIGSYS` hint.
 - [[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]] — A grant's envelope confines process identity and lifetime as well as the filesystem and network, on every projection, wherever the host can build the namespaces.
@@ -39,6 +39,7 @@ Chronological within a topic.
 - [[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]] — A grant is a record of tagged values, so a misspelling is a type error before the program runs and the decoder parses no string.
 - [[decisions/261013_the-image-is-not-pinned|the-image-is-not-pinned]] — The launcher execs the real path the guard judged and pins no descriptor on the image; the window before `execve` is a declared limit, subsumed by pre-placement.
 - [[decisions/261021_one-path|one-path]] — Every path ral judges is the path of an object its own walk opened, and every operation on it goes through that walk's handle.
+- [[decisions/261229_windows-holds-paths-ral-holds-folders|windows-holds-paths-ral-holds-folders]] — On Windows each launch hands Windows a list of paths, and ral holds the listed places until the launch's last program has ended.
 
 ## Synod and the guest
 

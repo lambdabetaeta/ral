@@ -126,7 +126,7 @@ impl RealPath {
     ///
     /// # Errors
     /// The walk's.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn open_nofollow(
         &self,
         token: &InstallToken,

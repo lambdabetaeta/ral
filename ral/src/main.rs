@@ -65,7 +65,7 @@ fn run(mode: Mode) -> ExitCode {
         }
     }
     startup::warn_unreadable_env();
-    let status = match mode {
+    match mode {
         Mode::Interactive(opts) => interactive(opts),
         Mode::Script {
             path,
@@ -82,9 +82,7 @@ fn run(mode: Mode) -> ExitCode {
             script_args,
             batch,
         ),
-    };
-    ral_core::authority::sandbox::teardown_session();
-    status
+    }
 }
 
 /// An interactive invocation whose stdin is a script is not interactive at
