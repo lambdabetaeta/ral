@@ -73,12 +73,7 @@ impl Generator {
     }
 
     pub(super) fn diagnose_unwritten(&mut self, table: &'static Table, found: Unwritten) {
-        self.diagnose(TypeErrorKind::OptionsNotWritten {
-            form: table.form,
-            found,
-            offered: table.offered(),
-            unit_ok: !table.total,
-        });
+        self.diagnose(TypeErrorKind::OptionsNotWritten { table, found });
     }
 
     /// A partial table's file tail, which must be its clauses written out.
@@ -154,12 +149,12 @@ impl Generator {
             .keys
             .iter()
             .filter(|key| table.total && opts.shape().get(key.label).is_none())
+            .map(|key| (key.label, key.blank))
             .collect();
         if !missing.is_empty() {
             self.diagnose(TypeErrorKind::OptionsMissing {
                 form: table.form,
-                missing: missing.iter().map(|key| key.label).collect(),
-                blanks: missing.iter().map(|key| key.blank).collect(),
+                missing,
             });
         }
         FieldsNode::new(nodes)
@@ -176,9 +171,8 @@ impl Generator {
         let Some(key) = table.keys.iter().find(|key| key.label == label) else {
             let (_, node) = self.val(value, at);
             self.diagnose(TypeErrorKind::UnknownKey {
-                form: table.form,
+                table,
                 key: label.to_string(),
-                offered: table.offered(),
             });
             return node;
         };

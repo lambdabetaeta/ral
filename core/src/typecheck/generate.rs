@@ -19,8 +19,7 @@ use crate::ir::{
 };
 use crate::process::Scope;
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::Elem;
-use crate::syntax::{Name, Pattern, Redirects, on_term_stack};
+use crate::syntax::{Elem, Name, Pattern, Redirects, on_term_stack};
 use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

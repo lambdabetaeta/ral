@@ -3,8 +3,7 @@
 use super::{ArgvBoundary, Call, Demand, Generator, eta_exec, exec_node, fresh_name, written};
 use crate::ir::{CommandWord, Comp, CompKind, Exec, ThunkNode, Val};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::Elem;
-use crate::syntax::{Name, Pattern, Redirects};
+use crate::syntax::{Elem, Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, SiteCell, ValIx};
 use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl};
 use crate::typecheck::error::{

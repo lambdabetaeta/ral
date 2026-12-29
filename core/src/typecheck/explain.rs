@@ -86,25 +86,28 @@ impl TypeErrorKind {
                     format!("this variant lacks the tag {}", code(&tag.to_string()))
                 }
             },
-            Self::UnknownKey { form, key, offered } => unknown_key_message(form, key, offered),
+            Self::UnknownKey { table, key } => unknown_key_message(table, key),
             Self::OptionsNotWritten {
-                form,
+                table,
                 found: Unwritten::Nothing,
-                ..
-            } => format!("this file writes none of `{form}`'s options, so it restricts nothing"),
-            Self::OptionsNotWritten { form, offered, .. } => format!(
-                "this file is read as `{form}`'s options, so it must end in them, {}",
+            } => format!(
+                "this file writes none of `{}`'s options, so it restricts nothing",
+                table.form
+            ),
+            Self::OptionsNotWritten { table, .. } => format!(
+                "this file is read as `{}`'s options, so it must end in them, {}",
+                table.form,
                 code(&format!(
                     "return {}",
-                    written_record(offered.first().copied(), "…")
+                    written_record(table.offered().first().copied(), "…")
                 ))
             ),
             Self::TableNotWritten { key, first, .. } => format!(
                 "`{key}` is a table: its keys are written where it is, as in `{key}: {}`",
                 written_record(*first, "…")
             ),
-            Self::OptionsMissing { form, missing, .. } => {
-                format!("`{form}` is missing required keys: {}", missing.join(", "))
+            Self::OptionsMissing { form, missing } => {
+                format!("`{form}` is missing required keys: {}", key_list(missing))
             }
             Self::CommandNotFunction { ty } => {
                 let [ty] = shown(ty);
@@ -206,7 +209,7 @@ impl TypeErrorKind {
             Self::OptionsNotWritten { found, .. } | Self::TableNotWritten { found, .. } => {
                 found.label()
             }
-            Self::OptionsMissing { missing, .. } => format!("missing: {}", missing.join(", ")),
+            Self::OptionsMissing { missing, .. } => format!("missing: {}", key_list(missing)),
             Self::CaseNotExhaustive { missing, extra } => {
                 match (missing.as_slice(), extra.as_slice()) {
                     ([only], []) => format!("no arm for {}", code(only)),
@@ -1108,19 +1111,15 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              (a stream, a tree). Did you forget an argument?"
                 .to_string(),
         ),
-        TypeErrorKind::OptionsNotWritten {
-            form,
-            found,
-            offered,
-            unit_ok,
-        } => Some(options_not_written_hint(form, found, offered, *unit_ok)),
-        TypeErrorKind::UnknownKey { form, key, .. } if *form == "rc" && key == "plugins" => {
+        TypeErrorKind::OptionsNotWritten { table, found } => {
+            Some(options_not_written_hint(table, found))
+        }
+        TypeErrorKind::UnknownKey { table, key } if table.form == "rc" && key == "plugins" => {
             Some("plugins are listed in `plugins.ral`, beside the rc".into())
         }
-        TypeErrorKind::OptionsMissing { missing, blanks, .. } => {
+        TypeErrorKind::OptionsMissing { missing, .. } => {
             let defaults: Option<Vec<_>> = missing
                 .iter()
-                .zip(blanks)
                 .map(|(key, blank)| blank.map(|blank| format!("{key}: {blank}")))
                 .collect();
             defaults.map(|defaults| {
@@ -1784,13 +1783,23 @@ fn unbound_variable_hint(name: &str, suggestions: &[String], parenthesised: bool
     "check the spelling, or define it with `let` before this line".into()
 }
 
-fn unknown_key_message(form: &str, key: &str, offered: &[&str]) -> String {
+fn key_list(missing: &[(&str, Option<&str>)]) -> String {
+    missing
+        .iter()
+        .map(|(key, _)| *key)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn unknown_key_message(table: &Table, key: &str) -> String {
+    let offered = table.offered();
     let near = match crate::text::near_names(key, offered.iter().copied(), 1)[..] {
         [near] => format!(" (did you mean '{near}'?)"),
         _ => String::new(),
     };
     format!(
         "unknown key '{key}': `{form}` takes {list}{near}",
+        form = table.form,
         list = offered.join(", "),
     )
 }
@@ -1816,13 +1825,10 @@ fn written_record(first: Option<&str>, value: &str) -> String {
     first.map_or_else(|| "[…]".into(), |key| format!("[{key}: {value}]"))
 }
 
-fn options_not_written_hint(
-    form: &str,
-    found: &Unwritten,
-    offered: &[&str],
-    unit_ok: bool,
-) -> String {
-    let first = offered.first().copied();
+fn options_not_written_hint(table: &Table, found: &Unwritten) -> String {
+    let form = table.form;
+    let unit_ok = !table.total;
+    let first = table.offered().first().copied();
     let record = written_record(first, "…");
     let returned = code(&format!("return {record}"));
     match found {
@@ -2553,31 +2559,39 @@ mod tests {
         }
     }
 
-    fn options(found: Unwritten, offered: Vec<&'static str>, unit_ok: bool) -> TypeErrorKind {
-        TypeErrorKind::OptionsNotWritten {
+    const fn custom(keys: &'static [Key], total: bool) -> Table {
+        Table {
             form: "custom",
-            found,
-            offered,
-            unit_ok,
+            keys,
+            total,
         }
+    }
+    const CHOICE_KEY: &[Key] = &[Key {
+        label: "choice",
+        holds: KeyRule::At(|_| Ty::string()),
+        blank: None,
+    }];
+    static CHOICE: Table = custom(CHOICE_KEY, false);
+    static TOTAL_CHOICE: Table = custom(CHOICE_KEY, true);
+    static KEYLESS: Table = custom(&[], false);
+
+    fn options(found: Unwritten, table: &'static Table) -> TypeErrorKind {
+        TypeErrorKind::OptionsNotWritten { table, found }
     }
 
     #[test]
     fn unwritten_options_name_the_written_shape() {
-        for (offered, message) in [
+        for (table, message) in [
             (
-                vec!["choice"],
+                &CHOICE,
                 "this file is read as `custom`'s options, so it must end in them, `return [choice: …]`",
             ),
             (
-                vec![],
+                &KEYLESS,
                 "this file is read as `custom`'s options, so it must end in them, `return […]`",
             ),
         ] {
-            assert_eq!(
-                options(Unwritten::Let, offered, false).render_message(),
-                message
-            );
+            assert_eq!(options(Unwritten::Let, table).render_message(), message);
         }
         for (first, message, hint) in [
             (
@@ -2607,77 +2621,67 @@ mod tests {
             (Unwritten::Block { params: 1 }, "a block of 1 parameter"),
             (Unwritten::Block { params: 2 }, "a block of 2 parameters"),
         ] {
-            assert_eq!(options(found, vec![], true).render_label(), label);
+            assert_eq!(options(found, &KEYLESS).render_label(), label);
         }
     }
 
     #[test]
     fn unwritten_options_hints_follow_the_shape_and_the_unit() {
-        for (found, offered, unit_ok, expected) in [
+        for (found, table, expected) in [
             (
                 Unwritten::Variable("cfg".into()),
-                vec!["choice"],
-                true,
+                &CHOICE,
                 "write each key here and compute only the values: `return [choice: …]`; `$cfg` cannot stand for the options",
             ),
             (
                 Unwritten::Computed,
-                vec!["choice"],
-                true,
+                &CHOICE,
                 "write each key here and compute only the values: `return [choice: $value, …]`",
             ),
             (
                 Unwritten::Spread,
-                vec![],
-                true,
+                &KEYLESS,
                 "write each key here and compute only the values: `return […]`",
             ),
             (
                 Unwritten::Map,
-                vec!["choice"],
-                true,
+                &CHOICE,
                 "`custom`'s keys are labels: write a record, `[choice: …]`, not a map, `[:, choice: …]`",
             ),
             (
                 Unwritten::Map,
-                vec![],
-                true,
+                &KEYLESS,
                 "`custom`'s keys are labels: write a record, `[…]`, not a map, `[:, …]`",
             ),
             (
                 Unwritten::List,
-                vec!["choice"],
-                true,
+                &CHOICE,
                 "`[]` is the empty list, not a record; a file with nothing to set ends in `return ()`",
             ),
             (
                 Unwritten::Let,
-                vec!["choice"],
-                true,
+                &CHOICE,
                 "end the file in `return [choice: …]`, or `return ()` to set nothing",
             ),
             // A total table's trailing `let`: `()` cannot stand for it.
             (
                 Unwritten::Let,
-                vec!["choice"],
-                false,
+                &TOTAL_CHOICE,
                 "end the file in `return [choice: …]`",
             ),
             (
                 Unwritten::Value,
-                vec![],
-                true,
+                &KEYLESS,
                 "end the file in `return […]`, or `return ()` to set nothing",
             ),
             (
                 Unwritten::Block { params: 1 },
-                vec!["choice"],
-                true,
+                &CHOICE,
                 "end the file in `return [choice: …]`, not a block",
             ),
         ] {
             assert_eq!(
-                guidance(&options(found, offered, unit_ok), None).as_deref(),
+                guidance(&options(found, table), None).as_deref(),
                 Some(expected)
             );
         }
@@ -2769,17 +2773,16 @@ mod tests {
 
     #[test]
     fn missing_options_offer_defaults_only_when_all_are_declared() {
-        for (blanks, expected) in [
+        for (missing, expected) in [
             (
-                vec![Some("false"), Some("`inherit")],
+                vec![("first", Some("false")), ("second", Some("`inherit"))],
                 Some("write them at their defaults, `` first: false, second: `inherit ``"),
             ),
-            (vec![Some("false"), None], None),
+            (vec![("first", Some("false")), ("second", None)], None),
         ] {
             let kind = TypeErrorKind::OptionsMissing {
                 form: "custom",
-                missing: vec!["first", "second"],
-                blanks,
+                missing,
             };
             assert_eq!(
                 kind.render_message(),
@@ -2793,9 +2796,8 @@ mod tests {
     #[test]
     fn unknown_options_keep_the_tables_suggestions() {
         let kind = TypeErrorKind::UnknownKey {
-            form: "custom",
+            table: &CHOICE,
             key: "choise".into(),
-            offered: vec!["choice"],
         };
         assert_eq!(
             kind.render_message(),

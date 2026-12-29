@@ -330,17 +330,13 @@ pub enum TypeErrorKind {
     },
     /// A written options key that its table does not name.
     UnknownKey {
-        form: &'static str,
+        table: &'static Table,
         key: String,
-        offered: Vec<&'static str>,
     },
-    /// A file's tail does not end in its table's options.  `unit_ok` is false
-    /// only for a total table, which `()` cannot stand for.
+    /// A file's tail does not end in its table's options.
     OptionsNotWritten {
-        form: &'static str,
+        table: &'static Table,
         found: Unwritten,
-        offered: Vec<&'static str>,
-        unit_ok: bool,
     },
     /// A nested table is not a written record.
     TableNotWritten {
@@ -351,8 +347,7 @@ pub enum TypeErrorKind {
     /// Keys missing from a written total table, in declaration order.
     OptionsMissing {
         form: &'static str,
-        missing: Vec<&'static str>,
-        blanks: Vec<Option<&'static str>>,
+        missing: Vec<(&'static str, Option<&'static str>)>,
     },
     /// A non-function value in head position; shares T0011 with `CompTyMismatch`.
     CommandNotFunction {

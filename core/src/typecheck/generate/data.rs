@@ -3,8 +3,7 @@
 use super::{Generator, gives_at, written};
 use crate::ir::{CommandWord, Fields, FieldsNode, Key, Prim, UpdateFields, Val};
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::{ArithOp, BinaryOp, Name, Redirects};
-use crate::syntax::{Elem, Entry};
+use crate::syntax::{ArithOp, BinaryOp, Elem, Entry, Name, Redirects};
 use crate::ty::{Head, Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
 use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};

@@ -485,7 +485,7 @@ mod tests {
             };
             assert!(matches!(
                 &error.kind,
-                TypeErrorKind::OptionsMissing { form: "rc", missing, .. } if !missing.is_empty()
+                TypeErrorKind::OptionsMissing { form: "rc", missing } if !missing.is_empty()
             ));
             let end = u32::try_from(text.len()).unwrap();
             assert_eq!(error.pos, Some(Span::point(file, end)));
