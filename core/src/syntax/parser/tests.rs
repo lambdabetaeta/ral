@@ -1,6 +1,6 @@
 use super::*;
 use crate::syntax::ast::{Options, ScopeAst};
-use crate::syntax::{NESTING_DEPTH_LIMIT, nesting_too_deep_message};
+use crate::syntax::{Elem, NESTING_DEPTH_LIMIT, nesting_too_deep_message};
 
 // ── Trees, written as s-expressions ─────────────────────────────────
 
@@ -118,25 +118,24 @@ fn shape(ast: &Ast<'_>) -> String {
         Ast::List(elems) => format!(
             "[{}]",
             each(elems, ", ", |e| match e {
-                ListElem::Single(a) => shape(&a.item),
-                ListElem::Spread(a) => format!("...{}", shape(&a.item)),
+                Elem::Single(a) => shape(&a.item),
+                Elem::Spread(a) => format!("...{}", shape(&a.item)),
             })
         ),
         Ast::Record(entries) => format!(
             "[{}]",
             each(entries, ", ", |e| match e {
-                RecordEntry::Field { key, value } =>
-                    format!("{}: {}", key.item, shape(&value.item)),
-                RecordEntry::Spread(a) => format!("...{}", shape(&a.item)),
+                Elem::Single((key, value)) => format!("{}: {}", key.item, shape(&value.item)),
+                Elem::Spread(a) => format!("...{}", shape(&a.item)),
             })
         ),
         Ast::Map(entries) => format!(
             "[:{}]",
             each(entries, "", |e| match e {
-                MapEntry::Entry { key, value } => {
+                Elem::Single((key, value)) => {
                     format!(", {}: {}", shape(&key.item), shape(&value.item))
                 }
-                MapEntry::Spread(a) => format!(", ...{}", shape(&a.item)),
+                Elem::Spread(a) => format!(", ...{}", shape(&a.item)),
             })
         ),
         Ast::Interpolation(parts) => format!("(str {})", each(parts, " ", |p| shape(&p.item))),

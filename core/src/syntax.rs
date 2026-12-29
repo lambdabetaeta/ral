@@ -2,6 +2,7 @@
 //! on raw source text.
 
 pub mod ast;
+mod elem;
 pub mod highlight;
 pub mod lexer;
 pub(crate) mod numeral;
@@ -12,6 +13,7 @@ pub(crate) mod quote;
 mod redirect;
 mod report;
 
+pub use elem::{Elem, Entry};
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
 pub use quote::{

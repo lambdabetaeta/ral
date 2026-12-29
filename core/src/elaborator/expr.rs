@@ -1,8 +1,7 @@
 use super::branches::Junction;
 use super::{
-    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
-    Name, Pattern, RecordEntry, Redirect, Redirects, ScopeAst, Span, Spanned, UsePath, Val,
-    ValListElem, WithSpan, Word, forces_nothing,
+    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Elem, Idle, Name, Pattern, Redirect,
+    Redirects, ScopeAst, Span, Spanned, UsePath, Val, WithSpan, Word, forces_nothing,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -268,13 +267,7 @@ impl<'s, E> Elaborator<'_, E> {
             }
 
             Ast::List(elems) => {
-                let plain: Option<Vec<&Spanned<Ast<'s>>>> = elems
-                    .iter()
-                    .map(|e| match e {
-                        ListElem::Single(a) => Some(a),
-                        ListElem::Spread(_) => None,
-                    })
-                    .collect();
+                let plain: Option<Vec<_>> = elems.iter().map(Elem::single).collect();
                 match plain {
                     Some(items) => comp!(
                         self,
@@ -290,14 +283,7 @@ impl<'s, E> Elaborator<'_, E> {
                         CompKind::Prim(Prim::List(
                             elems
                                 .iter()
-                                .map(|e| match e {
-                                    ListElem::Single(a) => {
-                                        ValListElem::Single(self.spanned_val(a, binds))
-                                    }
-                                    ListElem::Spread(a) => {
-                                        ValListElem::Spread(self.spanned_val(a, binds))
-                                    }
-                                })
+                                .map(|e| e.map(|a| self.spanned_val(a, binds)))
                                 .collect(),
                         ))
                     ),
@@ -306,31 +292,29 @@ impl<'s, E> Elaborator<'_, E> {
 
             Ast::Record(entries) => {
                 self.refuse_repeats(
-                    entries.iter().filter_map(|e| match e {
-                        RecordEntry::Field { key, .. } => Some((key.item.as_ref(), key.span)),
-                        RecordEntry::Spread(_) => None,
-                    }),
+                    entries
+                        .iter()
+                        .filter_map(Elem::single)
+                        .map(|(key, _)| (key.item.as_ref(), key.span)),
                     |label, first| ElaborateErrorKind::DuplicateField { label, first },
                 );
                 let plain: Option<Vec<_>> = entries
                     .iter()
-                    .map(|e| match e {
-                        RecordEntry::Field { key, value } => Some((key.item.as_ref(), value)),
-                        RecordEntry::Spread(_) => None,
-                    })
+                    .map(Elem::single)
+                    .map(|e| e.map(|(key, value)| (key.item.as_ref(), value)))
                     .collect();
                 if let Some(items) = plain {
                     let fields = self.fields(items, binds);
                     comp!(self, CompKind::Return(Val::record(fields)))
                 } else {
-                    let Some((RecordEntry::Spread(base), fields)) = entries.split_first() else {
+                    let Some((Elem::Spread(base), fields)) = entries.split_first() else {
                         unreachable!("a record update starts with its base")
                     };
                     let base = self.spanned_val(base, binds);
                     let fields = fields
                         .iter()
                         .map(|entry| {
-                            let RecordEntry::Field { key, value } = entry else {
+                            let Elem::Single((key, value)) = entry else {
                                 unreachable!("a record update has one base")
                             };
                             (key.item.as_ref().into(), self.spanned_val(value, binds))
@@ -342,23 +326,23 @@ impl<'s, E> Elaborator<'_, E> {
 
             Ast::Map(entries) => {
                 self.refuse_repeats(
-                    entries.iter().filter_map(|e| match e {
-                        MapEntry::Entry { key, .. } => match &key.item {
+                    entries
+                        .iter()
+                        .filter_map(Elem::single)
+                        .filter_map(|(key, _)| match &key.item {
                             Ast::Literal(written) => Some((written.as_ref(), key.span)),
                             _ => None,
-                        },
-                        MapEntry::Spread(_) => None,
-                    }),
+                        }),
                     |key, first| ElaborateErrorKind::DuplicateKey { key, first },
                 );
                 let plain: Option<Vec<_>> = entries
                     .iter()
-                    .map(|e| match e {
-                        MapEntry::Entry { key, value } => match &key.item {
+                    .map(Elem::single)
+                    .map(|e| {
+                        e.and_then(|(key, value)| match &key.item {
                             Ast::Literal(key) => Some((key.as_ref(), value)),
                             _ => None,
-                        },
-                        MapEntry::Spread(_) => None,
+                        })
                     })
                     .collect();
                 match plain {
@@ -372,12 +356,12 @@ impl<'s, E> Elaborator<'_, E> {
                             entries
                                 .iter()
                                 .map(|e| match e {
-                                    MapEntry::Entry { key, value } => MapEntryV::Entry(
+                                    Elem::Single((key, value)) => Elem::Single((
                                         self.spanned_val(key, binds),
                                         self.spanned_val(value, binds),
-                                    ),
-                                    MapEntry::Spread(a) => {
-                                        MapEntryV::Spread(self.spanned_val(a, binds))
+                                    )),
+                                    Elem::Spread(a) => {
+                                        Elem::Spread(self.spanned_val(a, binds))
                                     }
                                 })
                                 .collect(),

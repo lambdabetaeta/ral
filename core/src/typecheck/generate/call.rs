@@ -1,8 +1,9 @@
 //! Calls, argv boundaries and handler arms.
 
 use super::{ArgvBoundary, Call, Demand, Generator, eta_exec, exec_node, fresh_name, written};
-use crate::ir::{CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional};
+use crate::ir::{CommandWord, Comp, CompKind, Exec, ThunkNode, Val};
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::Elem;
 use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, SiteCell, ValIx};
 use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl};
@@ -385,17 +386,17 @@ impl Generator {
         &mut self,
         entry: &Decl,
         name: &str,
-        argv: &[ValListElem],
+        argv: &[Elem<Spanned<Val>>],
     ) -> Option<(Applied, Option<Boundary>)> {
         let arity = entry.fixed_arity();
         let (cty, tail) = self.builtin_type(entry);
-        let Some(args) = argv_positional(argv) else {
-            self.infer_refused_args(argv.iter().map(ValListElem::slot));
+        let Some(args) = argv.iter().map(Elem::single).collect::<Option<Vec<_>>>() else {
+            self.infer_refused_args(argv.iter().map(Elem::slot));
             let list_last = (self.u.spine(cty).0.last())
                 .is_some_and(|&(_, ty)| self.u.inspect_ty_head(ty) == Some(Head::List));
             let spread = argv.iter().find_map(|slot| match slot {
-                ValListElem::Spread(value) => Some(value.span),
-                ValListElem::Single(_) => None,
+                Elem::Spread(value) => Some(value.span),
+                Elem::Single(_) => None,
             });
             if let Some(span) = spread {
                 self.with_span(span, |this| {
@@ -466,7 +467,7 @@ impl Generator {
         let (site, missing) = boundary.unzip();
         let exec = Exec {
             head,
-            argv: args.into_iter().map(ValListElem::Single).collect(),
+            argv: args.into_iter().map(Elem::Single).collect(),
             redirects,
             site,
         };
@@ -564,9 +565,9 @@ impl Generator {
     fn external_exec_comp_ty(
         &mut self,
         shown: &str,
-        argv: &[ValListElem],
+        argv: &[Elem<Spanned<Val>>],
         handled: bool,
-    ) -> (CompId, Box<[ValListElem]>) {
+    ) -> (CompId, Box<[Elem<Spanned<Val>>]>) {
         (
             self.u.command(),
             self.argv(
@@ -581,10 +582,10 @@ impl Generator {
 
     pub(in crate::typecheck) fn argv(
         &mut self,
-        argv: &[ValListElem],
+        argv: &[Elem<Spanned<Val>>],
         boundary: &ArgvBoundary,
-    ) -> Box<[ValListElem]> {
-        let generated = argument_order(argv.iter().map(ValListElem::slot))
+    ) -> Box<[Elem<Spanned<Val>>]> {
+        let generated = argument_order(argv.iter().map(Elem::slot))
             .into_iter()
             .map(|i| {
                 let arg = argv[i].slot();
@@ -592,17 +593,14 @@ impl Generator {
                     let (ty, value) = this.val(&arg.item, arg.span);
                     let node = Spanned::with_span(arg.span, value);
                     match &argv[i] {
-                        ValListElem::Single(_) => {
-                            this.gate(ty, boundary.clone());
-                            ValListElem::Single(node)
-                        }
-                        ValListElem::Spread(_) => {
+                        Elem::Single(_) => this.gate(ty, boundary.clone()),
+                        Elem::Spread(_) => {
                             let elem = this.u.fresh_ty();
                             let list = this.u.list(elem);
                             this.equate(ty, list, &Reason::ListSpread);
-                            ValListElem::Spread(node)
                         }
                     }
+                    argv[i].map(|_| node)
                 });
                 (i, node)
             })
@@ -675,7 +673,7 @@ mod tests {
         Spanned::new(at(start), Val::thunk(Arc::new(home(start))))
     }
 
-    fn bare(name: &str, argv: Box<[ValListElem]>) -> Comp {
+    fn bare(name: &str, argv: Box<[Elem<Spanned<Val>>]>) -> Comp {
         Spanned::new(
             at(0),
             exec_node(
@@ -703,7 +701,7 @@ mod tests {
         let mut generator = generator();
         generator.scope(|this| {
             this.env.bind_handler("tool".into());
-            let call = bare("tool", vec![ValListElem::Single(block(1))].into());
+            let call = bare("tool", vec![Elem::Single(block(1))].into());
             this.statement(&call, &Reason::DiscardedValueShape);
         });
         assert!(!generator.env.is_handled("tool"));

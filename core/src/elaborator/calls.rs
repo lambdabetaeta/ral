@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head, Operand,
-    Pattern, Redirect, Redirects, Spanned, Val, ValListElem, WithSpan,
+    Arc, Ast, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Elem, Exec, Head,
+    Operand, Pattern, Redirect, Redirects, Spanned, Val, WithSpan,
 };
 use either::Either;
 
@@ -9,14 +9,14 @@ impl<'s, E> Elaborator<'_, E> {
     fn exec(
         &self,
         head: CommandWord,
-        mut argv: Vec<ValListElem>,
+        mut argv: Vec<Elem<Spanned<Val>>>,
         redirects: Redirects<Val>,
     ) -> Comp {
         if argv.is_empty()
             && let CommandWord::Name(name) = &head
             && matches!(&**name, "exit" | "quit")
         {
-            argv.push(ValListElem::Single(Spanned::synthetic(Val::Int(0))));
+            argv.push(Elem::Single(Spanned::synthetic(Val::Int(0))));
         }
         comp!(
             self,
@@ -82,10 +82,10 @@ impl<'s, E> Elaborator<'_, E> {
         for operand in operands {
             match operand {
                 Operand::Arg(arg) => {
-                    argv.push(ValListElem::Single(self.spanned_val(arg, binds)));
+                    argv.push(Elem::Single(self.spanned_val(arg, binds)));
                 }
                 Operand::Spread(list) => {
-                    argv.push(ValListElem::Spread(self.spanned_val(list, binds)));
+                    argv.push(Elem::Spread(self.spanned_val(list, binds)));
                 }
                 Operand::Redirect(redirect) => self.lower_redirect(redirect, &mut redirects, binds),
             }
@@ -102,14 +102,14 @@ impl<'s, E> Elaborator<'_, E> {
     fn apply_head(
         &mut self,
         head_comp: Comp,
-        argv: Vec<ValListElem>,
+        argv: Vec<Elem<Spanned<Val>>>,
         redirects: Redirects<Val>,
     ) -> Comp {
         let args: Box<[Spanned<Val>]> = argv
             .into_iter()
             .map(|elem| match elem {
-                ValListElem::Single(arg) => arg,
-                ValListElem::Spread(arg) => {
+                Elem::Single(arg) => arg,
+                Elem::Spread(arg) => {
                     self.refuse(arg.span, ElaborateErrorKind::SpreadIntoApplication);
                     arg
                 }

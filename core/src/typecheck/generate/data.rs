@@ -1,11 +1,10 @@
 //! Values and primitives.
 
 use super::{Generator, gives_at, written};
-use crate::ir::{
-    CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim, UpdateFields, Val, ValListElem,
-};
+use crate::ir::{CommandWord, Fields, FieldsNode, Key, Prim, UpdateFields, Val};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{ArithOp, BinaryOp, Name, Redirects};
+use crate::syntax::{Elem, Entry};
 use crate::ty::{Head, Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
 use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
@@ -103,12 +102,12 @@ impl Generator {
         (self.u.map(elem), FieldsNode::new(nodes))
     }
 
-    fn map(&mut self, entries: &[MapEntryV]) -> (TyId, Prim) {
+    fn map(&mut self, entries: &[Entry<Spanned<Val>, Spanned<Val>>]) -> (TyId, Prim) {
         let elem = self.u.fresh_ty();
         let nodes: Vec<_> = entries
             .iter()
             .map(|entry| match entry {
-                MapEntryV::Entry(key, value) => {
+                Elem::Single((key, value)) => {
                     let (key_ty, key_node) = self.field_val(key);
                     self.with_span(key.span, |this| {
                         let string = this.u.string();
@@ -118,15 +117,15 @@ impl Generator {
                     self.with_span(value.span, |this| {
                         this.equate(value_ty, elem, &Reason::MapElem);
                     });
-                    MapEntryV::Entry(key_node, value_node)
+                    Elem::Single((key_node, value_node))
                 }
-                MapEntryV::Spread(value) => {
+                Elem::Spread(value) => {
                     let (spread_ty, value_node) = self.field_val(value);
                     self.with_span(value.span, |this| {
                         let map_ty = this.u.map(elem);
                         this.equate(spread_ty, map_ty, &Reason::MapSpread);
                     });
-                    MapEntryV::Spread(value_node)
+                    Elem::Spread(value_node)
                 }
             })
             .collect();
@@ -149,13 +148,13 @@ impl Generator {
         })
     }
 
-    fn list(&mut self, elems: &[ValListElem]) -> (TyId, Prim) {
+    fn list(&mut self, elems: &[Elem<Spanned<Val>>]) -> (TyId, Prim) {
         let elem = self.u.fresh_ty();
         let nodes = elems
             .iter()
-            .map(|entry| match entry {
-                ValListElem::Single(v) => ValListElem::Single(self.list_entry(v, false, elem)),
-                ValListElem::Spread(v) => ValListElem::Spread(self.list_entry(v, true, elem)),
+            .map(|entry| {
+                let spread = matches!(entry, Elem::Spread(_));
+                entry.map(|v| self.list_entry(v, spread, elem))
             })
             .collect();
         (self.u.list(elem), Prim::List(nodes))

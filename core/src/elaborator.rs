@@ -8,17 +8,15 @@
 //! lowers to `Exec`.
 
 use crate::ir::{
-    CaseArm, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module, Phrase, Unchecked,
-    Val, ValListElem, synthetic,
+    CaseArm, CommandWord, Comp, CompKind, Exec, GroupNode, Module, Phrase, Unchecked, Val,
+    synthetic,
 };
 use crate::path::Abbrev;
 use crate::source::Span;
 use crate::source::Spanned;
 use crate::source::WithSpan;
-use crate::syntax::ast::{
-    self, Ast, Head, IfBranch, ListElem, MapEntry, Operand, RecordEntry, ScopeAst, Stmt, Word,
-};
-use crate::syntax::{Name, Pattern, Redirect, Redirects};
+use crate::syntax::ast::{self, Ast, Head, IfBranch, Operand, ScopeAst, Stmt, Word};
+use crate::syntax::{Elem, Name, Pattern, Redirect, Redirects};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
 use std::collections::{HashMap, HashSet};

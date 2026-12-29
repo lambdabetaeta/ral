@@ -15,10 +15,11 @@ use super::unify::{CompHead, CompId, GradeHead, RowId, SchemeId, TOP, TyId, Unif
 use super::{SessionSchemes, Unit};
 use crate::ir::{
     CommandWord, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsNode, GroupNode, Phrase, Prim,
-    Toplevel, Val, ValListElem, is_synthetic, public_exports, synthetic,
+    Toplevel, Val, is_synthetic, public_exports, synthetic,
 };
 use crate::process::Scope;
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::Elem;
 use crate::syntax::{Name, Pattern, Redirects, on_term_stack};
 use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell};
 use std::borrow::Cow;
@@ -152,7 +153,7 @@ fn suspend(comp: &mut Comp) {
 
 pub(super) fn exec_node(
     head: &CommandWord,
-    argv: Box<[ValListElem]>,
+    argv: Box<[Elem<Spanned<Val>>]>,
     redirects: Redirects<Val>,
     site: Option<SiteCell>,
 ) -> CompKind {
@@ -192,7 +193,7 @@ pub(super) fn eta_exec(
         argv.extend(
             params
                 .iter()
-                .map(|param| ValListElem::Single(Spanned::synthetic(Val::Variable(param.clone())))),
+                .map(|param| Elem::Single(Spanned::synthetic(Val::Variable(param.clone())))),
         );
         exec.argv = argv.into_boxed_slice();
     }

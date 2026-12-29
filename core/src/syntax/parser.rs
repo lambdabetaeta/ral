@@ -13,14 +13,13 @@
 use crate::data::Finite;
 use crate::source::{Span, Spanned};
 use crate::syntax::ast::{
-    Ast, CaseArm, Head, IfBranch, IndexKey, ListElem, MapEntry, Operand, Options, RecordEntry,
-    ScopeAst, Stmt, Word,
+    Ast, CaseArm, Head, IfBranch, IndexKey, Operand, Options, ScopeAst, Stmt, Word,
 };
 use crate::syntax::lexer::{self, LexError, LexErrorKind, Lexeme, Operator, StringPart, Token};
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
-    ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
-    WriteMode,
+    ArithOp, BinaryOp, CONTROL_OPERATORS, Elem, Entry, FieldPattern, Pattern, Redirect, Redirects,
+    StdinSource, WriteMode,
 };
 use crate::text::{plural, which};
 use std::{borrow::Cow, fmt, mem::discriminant};
@@ -2347,34 +2346,34 @@ fn unkeyed_entry(at: Option<Span>) -> ParseError {
 /// A bracket literal as its items arrive. Each item lifts it to at least its
 /// own kind along list < record < map, so no item meets a kind already ruled out.
 enum Literal<'s> {
-    List(Vec<ListElem<'s>>),
-    Record(Vec<RecordEntry<'s>>),
-    Map(Vec<MapEntry<'s>>),
+    List(Vec<Elem<Spanned<Ast<'s>>>>),
+    Record(Vec<Entry<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>),
+    Map(Vec<Entry<Spanned<Ast<'s>>, Spanned<Ast<'s>>>>),
 }
 
 impl<'s> Literal<'s> {
     fn push(self, item: CollectionItem<'s>) -> Result<Self, ParseError> {
         match (self, item) {
             (Self::List(mut elems), CollectionItem::Elem(a)) => {
-                elems.push(ListElem::Single(a));
+                elems.push(Elem::Single(a));
                 Ok(Self::List(elems))
             }
             (Self::List(mut elems), CollectionItem::Spread(a)) => {
-                elems.push(ListElem::Spread(a));
+                elems.push(Elem::Spread(a));
                 Ok(Self::List(elems))
             }
             (Self::List(elems), entry @ CollectionItem::Entry { .. }) => {
                 let items = elems
                     .into_iter()
                     .map(|elem| match elem {
-                        ListElem::Spread(a) => Ok(RecordEntry::Spread(a)),
-                        ListElem::Single(a) => Err(unkeyed_entry(a.span)),
+                        Elem::Spread(a) => Ok(Elem::Spread(a)),
+                        Elem::Single(a) => Err(unkeyed_entry(a.span)),
                     })
                     .collect::<Result<_, _>>()?;
                 Self::Record(items).push(entry)
             }
             (Self::Record(mut items), CollectionItem::Spread(a)) => {
-                items.push(RecordEntry::Spread(a));
+                items.push(Elem::Spread(a));
                 Ok(Self::Record(items))
             }
             (
@@ -2384,32 +2383,26 @@ impl<'s> Literal<'s> {
                     value,
                 },
             ) => {
-                items.push(RecordEntry::Field { key, value });
+                items.push(Elem::Single((key, value)));
                 Ok(Self::Record(items))
             }
             (Self::Record(items), entry @ CollectionItem::Entry { .. }) => {
                 let entries = items
                     .into_iter()
                     .map(|item| match item {
-                        RecordEntry::Spread(a) => MapEntry::Spread(a),
-                        RecordEntry::Field { key, value } => MapEntry::Entry {
-                            key: key.map(Ast::Literal),
-                            value,
-                        },
+                        Elem::Spread(a) => Elem::Spread(a),
+                        Elem::Single((key, value)) => Elem::Single((key.map(Ast::Literal), value)),
                     })
                     .collect();
                 Self::Map(entries).push(entry)
             }
             (Self::Record(_) | Self::Map(_), CollectionItem::Elem(a)) => Err(unkeyed_entry(a.span)),
             (Self::Map(mut entries), CollectionItem::Spread(a)) => {
-                entries.push(MapEntry::Spread(a));
+                entries.push(Elem::Spread(a));
                 Ok(Self::Map(entries))
             }
             (Self::Map(mut entries), CollectionItem::Entry { key, value }) => {
-                entries.push(MapEntry::Entry {
-                    key: key.into_ast(),
-                    value,
-                });
+                entries.push(Elem::Single((key.into_ast(), value)));
                 Ok(Self::Map(entries))
             }
         }
@@ -2429,10 +2422,12 @@ impl<'s> Literal<'s> {
 
 /// A record literal permits at most one spread, before all written fields:
 /// `[...$r, k: v]` updates the base record.
-fn record_literal(entries: Vec<RecordEntry<'_>>) -> Result<Ast<'_>, ParseError> {
+fn record_literal<'s>(
+    entries: Vec<Entry<Spanned<Cow<'s, str>>, Spanned<Ast<'s>>>>,
+) -> Result<Ast<'s>, ParseError> {
     let mut spreads = entries.iter().enumerate().filter_map(|(i, e)| match e {
-        RecordEntry::Spread(a) => Some((i, a)),
-        RecordEntry::Field { .. } => None,
+        Elem::Spread(a) => Some((i, a)),
+        Elem::Single(_) => None,
     });
     let first = spreads.next();
     if let Some((_, second)) = spreads.next() {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::path::{Abbrev, Base};
+use crate::syntax::Elem;
 use crate::syntax::{ArithOp, BinaryOp, Redirects, StderrTarget, StdinSource, WriteMode};
 
 #[test]
@@ -26,7 +27,7 @@ fn ret(name: &str) -> Arc<Comp> {
     comp(CompKind::Return(var(name)))
 }
 
-fn exec(head: CommandWord, argv: Vec<ValListElem>, redirects: Redirects<Val>) -> CompKind {
+fn exec(head: CommandWord, argv: Vec<Elem<Spanned<Val>>>, redirects: Redirects<Val>) -> CompKind {
     CompKind::Exec(Exec {
         head,
         argv: argv.into(),
@@ -92,8 +93,8 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         index(Key::Position(0)),
         Prim::List(
             [
-                ValListElem::Single(svar("r_list_single")),
-                ValListElem::Spread(svar("r_list_spread")),
+                Elem::Single(svar("r_list_single")),
+                Elem::Spread(svar("r_list_spread")),
             ]
             .into(),
         ),
@@ -103,8 +104,8 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         },
         Prim::Map(
             [
-                MapEntryV::Entry(svar("r_map_key"), svar("r_map_value")),
-                MapEntryV::Spread(svar("r_map_spread")),
+                Elem::Single((svar("r_map_key"), svar("r_map_value"))),
+                Elem::Spread(svar("r_map_spread")),
             ]
             .into(),
         ),
@@ -150,8 +151,8 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         exec(
             CommandWord::Name("r_exec_name".into()),
             vec![
-                ValListElem::Single(svar("r_exec_arg")),
-                ValListElem::Spread(svar("r_exec_spread")),
+                Elem::Single(svar("r_exec_arg")),
+                Elem::Spread(svar("r_exec_spread")),
             ],
             Redirects {
                 stdin: Some(StdinSource::File(var("r_exec_stdin"))),

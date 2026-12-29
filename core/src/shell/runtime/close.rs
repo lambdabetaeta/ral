@@ -3,7 +3,9 @@
 use super::signature::{Signature, lookup};
 use super::{Env, Error, Value};
 use crate::fact::InvariantFailure;
-use crate::ir::{Val, ValListElem};
+use crate::ir::Val;
+use crate::source::Spanned;
+use crate::syntax::Elem;
 use std::sync::Arc;
 
 impl Value {
@@ -40,15 +42,15 @@ impl Value {
 
     /// Close each argument; a spread contributes its list's elements.
     pub(crate) fn close_argv(
-        argv: &[ValListElem],
+        argv: &[Elem<Spanned<Val>>],
         env: &Env,
         sig: &Signature,
     ) -> Result<Vec<Self>, Error> {
         let mut out = Vec::with_capacity(argv.len());
         for elem in argv {
             match elem {
-                ValListElem::Single(v) => out.push(Self::close(&v.item, env, sig)?),
-                ValListElem::Spread(v) => {
+                Elem::Single(v) => out.push(Self::close(&v.item, env, sig)?),
+                Elem::Spread(v) => {
                     let value = Self::close(&v.item, env, sig)?;
                     out.extend(value.as_list("spread")?.iter().cloned());
                 }

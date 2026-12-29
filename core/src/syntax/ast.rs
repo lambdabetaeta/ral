@@ -7,7 +7,7 @@
 use crate::data::Finite;
 use crate::path::Abbrev;
 use crate::source::Spanned;
-use crate::syntax::{BinaryOp, Pattern, Redirect, has_stack, on_term_stack};
+use crate::syntax::{BinaryOp, Elem, Entry, Pattern, Redirect, has_stack, on_term_stack};
 use std::borrow::Cow;
 
 /// Unquoted word, which is its own text.
@@ -92,11 +92,11 @@ pub enum Ast<'a> {
     /// and so not a word.
     Unit,
     /// `[a, b, c]`
-    List(Vec<ListElem<'a>>),
+    List(Vec<Elem<Spanned<Self>>>),
     /// `[key: val, key: val]` — every key a static label.
-    Record(Vec<RecordEntry<'a>>),
+    Record(Vec<Entry<Spanned<Cow<'a, str>>, Spanned<Self>>>),
     /// `[:]`, `[:, key: val]`, `[$k: val]`: the keys are data.
-    Map(Vec<MapEntry<'a>>),
+    Map(Vec<Entry<Spanned<Self>, Spanned<Self>>>),
     /// `"hello $name"`, one segment per literal fragment or `$…` insertion.
     Interpolation(Vec<Spanned<Self>>),
     /// `` `label `` or `` `label payload ``, where the payload is the next
@@ -231,38 +231,6 @@ pub enum Operand<'a> {
     /// argument. The span covers the `...`.
     Spread(Spanned<Ast<'a>>),
     Redirect(Redirect<Ast<'a>>),
-}
-
-/// Element of a list literal.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ListElem<'a> {
-    Single(Spanned<Ast<'a>>),
-    /// `...expr` — splice `expr`'s elements into this list.
-    Spread(Spanned<Ast<'a>>),
-}
-
-/// Entry of a record literal; no variant can carry a computed key.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RecordEntry<'a> {
-    /// A written label and its value.
-    Field {
-        key: Spanned<Cow<'a, str>>,
-        value: Spanned<Ast<'a>>,
-    },
-    /// `...expr` — splice another record's fields into this one.
-    Spread(Spanned<Ast<'a>>),
-}
-
-/// Entry of a map literal; a key is data, so no variant can carry a tag.
-#[derive(Debug, Clone, PartialEq)]
-pub enum MapEntry<'a> {
-    /// A string key and its value.
-    Entry {
-        key: Spanned<Ast<'a>>,
-        value: Spanned<Ast<'a>>,
-    },
-    /// `...expr` — splice another map's entries into this one.
-    Spread(Spanned<Ast<'a>>),
 }
 
 /// Operand shape of a control-operator scope form, one variant per surface

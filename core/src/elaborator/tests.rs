@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::{Fields, Prim};
+use crate::syntax::Elem;
 use crate::syntax::parser::parse;
 use std::convert::Infallible;
 use std::fmt::Write as _;
@@ -30,10 +31,10 @@ fn val(v: &Val) -> String {
     }
 }
 
-fn slot(elem: &ValListElem) -> String {
+fn slot(elem: &Elem<Spanned<Val>>) -> String {
     match elem {
-        ValListElem::Single(v) => val(&v.item),
-        ValListElem::Spread(v) => format!("...{}", val(&v.item)),
+        Elem::Single(v) => val(&v.item),
+        Elem::Spread(v) => format!("...{}", val(&v.item)),
     }
 }
 

@@ -1,15 +1,19 @@
 //! Pure collection assembly.
 
 use crate::fact::{EvalFailure, ValueShape};
-use crate::ir::{MapEntryV, Val, ValListElem};
+use crate::ir::Val;
 use crate::shell::runtime::{Break, Env, Error, Settled, Shell, Signature, Value, View};
 use crate::source::Spanned;
-use crate::syntax::Name;
+use crate::syntax::{Elem, Entry, Name};
 use std::collections::HashSet;
 
 /// Evaluated left to right; `[head, ...$tail]` conses directly and spreads share persistent nodes.
-pub(super) fn eval_list(elems: &[ValListElem], env: &Env, sig: &Signature) -> Result<Value, Error> {
-    use ValListElem::{Single, Spread};
+pub(super) fn eval_list(
+    elems: &[Elem<Spanned<Val>>],
+    env: &Env,
+    sig: &Signature,
+) -> Result<Value, Error> {
+    use Elem::{Single, Spread};
 
     let close = |elem: &Spanned<Val>| Value::close(&elem.item, env, sig);
     if let [Single(head), Spread(tail)] = elems {
@@ -44,7 +48,11 @@ pub(super) fn eval_update(
 
 /// Entries are laid down left to right, a later one replacing an earlier; all
 /// operands run before a repeated written key is refused.
-pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settled<Value> {
+pub(super) fn eval_map(
+    entries: &[Entry<Spanned<Val>, Spanned<Val>>],
+    env: &Env,
+    shell: &Shell,
+) -> Settled<Value> {
     let close = |operand: &Spanned<Val>| {
         Value::close(&operand.item, env, shell.sig())
             .map_err(|error| Break::from(error).locate("map", operand.span, shell))
@@ -54,7 +62,7 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
     let mut map = imbl::OrdMap::new();
     for entry in entries {
         match entry {
-            MapEntryV::Entry(key, value) => {
+            Elem::Single((key, value)) => {
                 let formed = close(key)?;
                 let View::String(label) = formed.view() else {
                     return Err(Break::from(formed.expected("map", ValueShape::String))
@@ -66,7 +74,7 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
                 }
                 map.insert(label, close(value)?);
             }
-            MapEntryV::Spread(value) => {
+            Elem::Spread(value) => {
                 map = close(value)?
                     .as_map("spread")
                     .map_err(|error| Break::from(error).locate("map", value.span, shell))?

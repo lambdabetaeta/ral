@@ -10,7 +10,8 @@ use crate::fact::DecodeFailure;
 use crate::path::Abbrev;
 use crate::source::{Source, SourceOrigin, Span, Spanned};
 use crate::syntax::{
-    BinaryOp, Name, Pattern, Redirects, StderrTarget, StdinSource, has_stack, on_term_stack,
+    BinaryOp, Elem, Entry, Name, Pattern, Redirects, StderrTarget, StdinSource, has_stack,
+    on_term_stack,
 };
 use crate::ty::{Scheme, SiteCell};
 use serde::{Deserialize, Serialize};
@@ -252,38 +253,6 @@ impl Val {
     pub(crate) fn map(entries: impl IntoIterator<Item = (Name, Spanned<Self>)>) -> Self {
         Self::Map(FieldsNode::from_entries(entries))
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
-pub enum ValListElem {
-    Single(Spanned<Val>),
-    /// `...x`, spliced into the surrounding list, its `...` included in an argument span.
-    Spread(Spanned<Val>),
-}
-
-impl ValListElem {
-    /// The slot's value, whichever form the slot takes.
-    pub(crate) fn slot(&self) -> &Spanned<Val> {
-        match self {
-            Self::Single(v) | Self::Spread(v) => v,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
-pub enum MapEntryV {
-    Entry(Spanned<Val>, Spanned<Val>),
-    Spread(Spanned<Val>),
-}
-
-/// The positional arguments, or `None` if any spread makes arity dynamic.
-pub(crate) fn argv_positional(argv: &[ValListElem]) -> Option<Vec<&Spanned<Val>>> {
-    argv.iter()
-        .map(|elem| match elem {
-            ValListElem::Single(value) => Some(value),
-            ValListElem::Spread(_) => None,
-        })
-        .collect()
 }
 
 // ── Phrases ─────────────────────────────────────────────────────────────
@@ -601,8 +570,8 @@ pub enum Prim {
         base: Spanned<Val>,
         fields: UpdateFields,
     },
-    List(Box<[ValListElem]>),
-    Map(Box<[MapEntryV]>),
+    List(Box<[Elem<Spanned<Val>>]>),
+    Map(Box<[Entry<Spanned<Val>, Spanned<Val>>]>),
 }
 
 /// One arm of a [`CompKind::Case`]: a tag and a computation `Aᵢ → C` of its
@@ -621,7 +590,7 @@ pub struct Exec {
     pub(crate) head: CommandWord,
     /// Each element crosses rendered, whichever boundary it reaches — a
     /// handler arm, an argv builtin, or the syscall itself.
-    pub(crate) argv: Box<[ValListElem]>,
+    pub(crate) argv: Box<[Elem<Spanned<Val>>]>,
     pub(crate) redirects: Redirects<Val>,
     /// The type the checker solved at a boundary call, which the boundary admits
     /// the value it lets in against.  Unchecked, `None` everywhere; checked,
@@ -960,18 +929,18 @@ impl<'a> Part<'a> {
             Prim::List(elems) => Self::elems(elems, &at, see),
             Prim::Map(entries) => entries.iter().enumerate().try_for_each(|(i, entry)| {
                 match (entry, at.index(i).within(entry)) {
-                    (MapEntryV::Entry(key, value), at) => {
+                    (Elem::Single((key, value)), at) => {
                         Self::spanned(key, &at.index(0), see)?;
                         Self::spanned(value, &at.index(1), see)
                     }
-                    (MapEntryV::Spread(value), at) => Self::spanned(value, &at, see),
+                    (Elem::Spread(value), at) => Self::spanned(value, &at, see),
                 }
             }),
         }
     }
 
     fn elems<E>(
-        elems: &'a [ValListElem],
+        elems: &'a [Elem<Spanned<Val>>],
         at: &TermPath<'_>,
         see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
