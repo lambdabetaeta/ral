@@ -1204,7 +1204,9 @@ fn run_vm(
     let opened = process.opened(&c.on, &folder, resume.is_some())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
-    let hypervisor = vm_manager::detect(vm::boot_media(product.app, product.rootfs)?)
+    let media = vm::boot_media(product.app, product.rootfs)?;
+    let machines = product.app.machines().map_err(|e| e.to_string())?;
+    let hypervisor = vm_manager::detect(media, machines.path().to_owned())
         .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
     // Until here a signal ends the process.
     boot::face_process_signals(&terminal);

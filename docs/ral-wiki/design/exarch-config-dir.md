@@ -3,7 +3,7 @@
 **Two config files, the global one and a project's `.exarch/config.ral`, are written in the same words, and both hold: the global one because no restrictive profile lets an agent write it, a project's only as far as the user approved its value.**
 
 - **What makes a file trusted is the user's yes to its value, not the folder it lies in.** So there is nothing that a project's file may not say. `$XDG_CONFIG_HOME/exarch/` holds only what the user writes: `config.ral`, the global `AGENTS.md` and a skills root, so a config folder kept in a dotfiles repository collects no key, token or history.
-- **State and cache are exarch's.** The state home keeps per-project provider selection and run records, the credentials exarch holds (`credentials/`), the sockets of the runs that live ([[design/window|window]]), the network audit ledger, the model listings and the price catalog (no confined agent may write state). The cache home keeps the per-session scratch directory.
+- **State and cache are exarch's.** The state home keeps per-project provider selection and run records, the credentials exarch holds (`credentials/`), the sockets of the runs that live ([[design/window|window]]), the disks and sockets of machines that run ([[design/guest-machine|guest-machine]]), the network audit ledger, the model listings and the price catalog (no confined agent may write state). The cache home keeps the per-session scratch directory.
 - **Resolution is shared.** Every XDG directory resolves through one function ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]), and exarch writes only through held own-directories. The code is on [[map/exarch|exarch]]. Only `ral_core::own` mints ungoverned write authority, so a program's own files are written one way, and no temp directory stands in for a missing home, being a name anyone can squat.
 
 ## The words and their join
@@ -61,7 +61,7 @@
 ## The trust model
 
 - The restrictive bundled profiles write at most the working and git directories and the scratch, none of them under `$XDG_CONFIG_HOME`. The protection of the global config folder does not rest on that: it is denied by name. `dangerous` is unrestricted.
-- Most profiles read the XDG config and state homes whole so tools find their configuration, which is why the folders of the credentials and of the sockets are denied by name. The agent may read the rest; the global `AGENTS.md` and the skills are addressed to it.
+- Most profiles read the XDG config and state homes whole so tools find their configuration, which is why the folders of the credentials, of the sockets and of machines are denied by name. The agent may read the rest; the global `AGENTS.md` and the skills are addressed to it.
 - A repository's own `AGENTS.md` is untrusted text and widens nothing ([[design/agents-md-injection|agents-md-injection]]).
 
 ## See also

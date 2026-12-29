@@ -264,6 +264,7 @@ fn no_attenuated_profile_can_read_a_credential_file() {
         state_file(EXARCH, "credentials/oauth.json"),
         // Where an earlier version keeps it.
         state_file(EXARCH, "oauth.json"),
+        state_file(SYNOD, "machines/1-2-a/session.img"),
     ];
     for profile in Profile::VARIANTS {
         if *profile == Profile::Dangerous {

@@ -19,9 +19,6 @@ pub(crate) enum Silent {
     /// Delete the disk after power-off, retrying held handles; host teardown raises no card.
     #[cfg(any(test, target_os = "macos", windows))]
     SessionDiskRelease,
-    /// Host temp configuration supplies session storage; reading it opens no object.
-    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
-    SessionDiskFolder,
     /// Poison refuses the connection without spending the announce; the guest may redial. Guards memory only.
     #[cfg(target_os = "macos")]
     AnnounceLock,

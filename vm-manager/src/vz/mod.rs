@@ -20,7 +20,7 @@ use guest_abi::mounts::{FolderName, IdleMark, Survivors, Tag};
 use guest_abi::ports;
 use objc2::AnyThread;
 use objc2::rc::Retained;
-use objc2_foundation::{NSNumber, NSObject, NSString};
+use objc2_foundation::{NSNumber, NSObject, NSString, NSURL, NSURLIsExcludedFromBackupKey};
 use objc2_virtualization::{
     VZVirtioSocketDevice, VZVirtioSocketListener, VZVirtualMachine, VZVirtualMachineState,
 };
@@ -59,6 +59,14 @@ impl Vz {
     pub fn new(artifact: BootArtifact, session_dir: impl Into<PathBuf>) -> Self {
         let session_dir = session_dir.into();
         sweep(&session_dir);
+        // Time Machine is to skip the disks. One that it takes costs only room.
+        if let Some(url) = NSURL::from_directory_path(&session_dir) {
+            let skip = NSNumber::numberWithBool(true);
+            // SAFETY: this key takes a boolean number.
+            let _ = unsafe {
+                url.setResourceValue_forKey_error(Some(&skip), NSURLIsExcludedFromBackupKey)
+            };
+        }
         Self {
             artifact,
             session_dir,

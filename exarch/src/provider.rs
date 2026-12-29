@@ -58,7 +58,7 @@ pub use via::UpstreamList;
 
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
-use crate::app::{APPS, App, WINDOWS};
+use crate::app::{APPS, App, MACHINES, WINDOWS};
 use crate::failure::{RecordingFailure, response};
 use crate::file_lock::FileLock;
 use allowance::Allowance;
@@ -157,8 +157,8 @@ const KEPT: [(&str, &str); 2] = [
 
 /// Every path on this computer that lets its reader act as the user, as
 /// spellings, all in a state directory: each product's folder of keys and
-/// sign-ins, its folder of sockets, and the files that an earlier version keeps
-/// outside the first; none where the host names no state base.
+/// sign-ins, its folder of sockets, its folder of machines, and the files that an
+/// earlier version keeps outside the first; none where the host names no state base.
 ///
 /// [`crate::policy::for_invocation`] denies these to every session whose grant
 /// attenuates the filesystem at all.  They need saying because the profiles
@@ -168,7 +168,7 @@ const KEPT: [(&str, &str); 2] = [
 /// [`credential`] sweeps them out of the process before any session runs.
 pub(crate) fn credential_places() -> Vec<std::path::PathBuf> {
     let states = (APPS.iter()).filter_map(|app| app.xdg_dir(XdgKind::State));
-    let names = [CREDENTIALS, WINDOWS, KEPT[0].0, KEPT[1].0];
+    let names = [CREDENTIALS, WINDOWS, MACHINES, KEPT[0].0, KEPT[1].0];
     states
         .flat_map(|state| names.map(|name| state.join(name)))
         .collect()

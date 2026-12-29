@@ -77,7 +77,9 @@ fn main() {
         initramfs: initramfs.into(),
         rootfs: rootfs.into(),
     };
-    let hypervisor = match vm_manager::direct(artifact) {
+    let sessions = std::env::temp_dir().join("ral-boot-smoke");
+    std::fs::create_dir_all(&sessions).expect("a folder for the session");
+    let hypervisor = match vm_manager::direct(artifact, sessions) {
         Ok(hypervisor) => hypervisor,
         Err(err) => {
             eprintln!(

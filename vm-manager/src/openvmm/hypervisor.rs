@@ -160,7 +160,7 @@ impl Hypervisor for OpenVmm {
         let artifact = self.artifact.resolve()?;
         // Every session path is a fresh plain name under this one, so only it can be misread.
         let sessions = win::plain(&self.sessions).map_err(|error| match error {
-            Error::NoPlainSpelling(path) => Error::TempNoPlainSpelling(path),
+            Error::NoPlainSpelling(path) => Error::SessionsNoPlainSpelling(path),
             error => error,
         })?;
         let session = SessionDisk::create(&sessions, |disk| win::sparse(disk, SESSION_BYTES))?;

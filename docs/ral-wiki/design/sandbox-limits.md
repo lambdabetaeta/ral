@@ -59,7 +59,7 @@ What the sandbox does not hold:
 - **There is no kernel exec layer.** Exec is enforced in process alone, and an exec-only restriction projects nothing.
 - **`gpu: withheld` confines nothing.** The sandbox cannot withhold the GPU; the grant shown to the agent says it is in reach.
 - **The network is open or shut as a whole.**
-- **A folder's own permissions keep no program out of it**, private to the person or not, where a grant opens a place that holds it. So a grant that writes the person's temporary folder reaches the sockets of a machine that runs for synod, and one over his home those of other programs, as on macOS. exarch's own are denied, and it hangs up on a program in a sandbox.
+- **A folder's own permissions keep no program out of it**, private to the person or not, where a grant opens a place that holds it. So a grant over the person's home reaches the sockets of other programs, as on macOS. exarch's own and those of synod's machines are denied, and exarch hangs up on a program in a sandbox.
 - **Files whose own rights admit every sandbox** (Windows' own, installed programs, what somebody opened to Store apps) are open as far as those rights go, unless denied.
 - **The variables that the user has saved are readable under every grant**, in `HKCU\Environment`, where `setx` and the system's settings put them, so keep no secret there: a grant's `env` does not hide one that is saved.
 - **Windows is trusted.** Nothing proves at a launch that nothing denied is in reach: a closed component of Windows enforces the list, and tests on Windows 11 try to break out at every push. ral asks Windows whether it can deny a path, not whether it still does so as it did, and sees of each program only that it was made in a sandbox.

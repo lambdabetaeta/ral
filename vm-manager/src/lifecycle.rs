@@ -113,23 +113,15 @@ pub(crate) struct SessionDisk {
 }
 
 impl SessionDisk {
-    /// The one place a session directory is made, private from its creation.
+    /// The one place a session directory is made, private from its creation, in a `parent`
+    /// that is there.
     pub(crate) fn create(
         parent: &Path,
         make: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> Result<Self, Error> {
-        site!(Silent::SessionDiskCreate, fs::create_dir_all(parent)).map_err(Error::host_file(
-            HostFile::SessionDirectory,
-            FileOp::Make,
-            parent,
-        ))?;
         // tempfile names and retries on collision; the directory is ours to keep.
         let dir = tempfile::Builder::new()
-            .prefix(&format!(
-                "ral-vm-session-{}-{}-",
-                unix_seconds(),
-                std::process::id()
-            ))
+            .prefix(&format!("{}-{}-", unix_seconds(), std::process::id()))
             .disable_cleanup(true)
             .make_in(parent, |dir| {
                 private_directory(dir).map(|()| dir.to_path_buf())
@@ -320,7 +312,7 @@ pub(crate) fn sweep(parent: &Path) {
 }
 
 fn session_epoch(name: &str) -> Option<u64> {
-    let mut parts = name.strip_prefix("ral-vm-session-")?.splitn(3, '-');
+    let mut parts = name.splitn(3, '-');
     let epoch = parts.next()?.parse().ok()?;
     parts.next()?.parse::<u32>().ok()?;
     (!parts.next()?.is_empty()).then_some(epoch)
@@ -493,7 +485,7 @@ mod tests {
     #[test]
     fn a_live_lease_keeps_an_aged_directory() {
         let parent = tempfile::tempdir().unwrap();
-        let dir = abandoned(parent.path(), "ral-vm-session-0-123-live");
+        let dir = abandoned(parent.path(), "0-123-live");
         let lease = OpenOptions::new()
             .read(true)
             .write(true)
@@ -508,8 +500,8 @@ mod tests {
     #[test]
     fn an_abandoned_directory_and_an_empty_one_are_reclaimed() {
         let parent = tempfile::tempdir().unwrap();
-        let dir = abandoned(parent.path(), "ral-vm-session-0-123-abandoned");
-        let empty = parent.path().join("ral-vm-session-0-123-empty");
+        let dir = abandoned(parent.path(), "0-123-abandoned");
+        let empty = parent.path().join("0-123-empty");
         fs::create_dir(&empty).unwrap();
         sweep(parent.path());
         assert!(!dir.exists());
@@ -519,10 +511,10 @@ mod tests {
     #[test]
     fn unknown_contents_malformed_names_and_the_young_are_kept() {
         let parent = tempfile::tempdir().unwrap();
-        let dir = abandoned(parent.path(), "ral-vm-session-0-123-unknown");
+        let dir = abandoned(parent.path(), "0-123-unknown");
         fs::write(dir.join("unknown"), b"keep").unwrap();
-        let malformed = abandoned(parent.path(), "ral-vm-session-0-abc-malformed");
-        let young = format!("ral-vm-session-{}-123-young", unix_seconds());
+        let malformed = abandoned(parent.path(), "0-abc-malformed");
+        let young = format!("{}-123-young", unix_seconds());
         let young = abandoned(parent.path(), &young);
         sweep(parent.path());
         for dir in [&dir, &malformed, &young] {
@@ -530,11 +522,7 @@ mod tests {
             assert!(dir.join(LEASE).exists());
         }
         assert!(dir.join("unknown").exists());
-        for name in [
-            "ral-vm-session-0-123",
-            "ral-vm-session-0-123-",
-            "ral-vm-session-later-123-suffix",
-        ] {
+        for name in ["0-123", "0-123-", "later-123-suffix", "x-0-123-abc"] {
             assert_eq!(session_epoch(name), None);
         }
     }
@@ -544,7 +532,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
         fs::write(target.path().join("precious"), b"keep").unwrap();
-        let link = parent.path().join("ral-vm-session-0-123-link");
+        let link = parent.path().join("0-123-link");
         #[cfg(unix)]
         std::os::unix::fs::symlink(target.path(), &link).unwrap();
         #[cfg(windows)]
@@ -568,7 +556,7 @@ mod tests {
         let target = parent.path().join("target");
         fs::write(&target, b"keep").unwrap();
         for leaf in [LEASE, DISK] {
-            let dir = parent.path().join(format!("ral-vm-session-0-123-{leaf}"));
+            let dir = parent.path().join(format!("0-123-{leaf}"));
             fs::create_dir(&dir).unwrap();
             std::os::unix::fs::symlink(&target, dir.join(leaf)).unwrap();
         }
@@ -582,14 +570,14 @@ mod tests {
     fn our_sockets_are_reclaimed_and_any_other_keeps_the_directory() {
         use std::os::unix::net::UnixListener;
         let parent = tempfile::tempdir().unwrap();
-        let ours = abandoned(parent.path(), "ral-vm-session-0-123-ours");
+        let ours = abandoned(parent.path(), "0-123-ours");
         let listeners: Vec<_> = [RPC_SOCKET, VSOCK, "v.sock_1729"]
             .into_iter()
             .map(|name| UnixListener::bind(ours.join(name)).unwrap())
             .collect();
-        let stranger = abandoned(parent.path(), "ral-vm-session-0-123-stranger");
+        let stranger = abandoned(parent.path(), "0-123-stranger");
         let _stranger = UnixListener::bind(stranger.join("v.sock_")).unwrap();
-        let impostor = abandoned(parent.path(), "ral-vm-session-0-123-impostor");
+        let impostor = abandoned(parent.path(), "0-123-impostor");
         fs::write(impostor.join(VSOCK), b"a file, not a socket").unwrap();
         sweep(parent.path());
         assert!(!ours.exists());
@@ -615,10 +603,10 @@ mod tests {
     #[test]
     fn an_abandoned_idle_share_is_reclaimed_and_one_holding_more_is_kept() {
         let parent = tempfile::tempdir().unwrap();
-        let ours = abandoned(parent.path(), "ral-vm-session-0-123-ours");
+        let ours = abandoned(parent.path(), "0-123-ours");
         fs::create_dir(ours.join(IDLE)).unwrap();
         fs::write(ours.join(IDLE).join(MARK), b"").unwrap();
-        let stranger = abandoned(parent.path(), "ral-vm-session-0-123-stranger");
+        let stranger = abandoned(parent.path(), "0-123-stranger");
         fs::create_dir(stranger.join(IDLE)).unwrap();
         fs::write(stranger.join(IDLE).join(MARK), b"").unwrap();
         fs::write(stranger.join(IDLE).join("precious"), b"keep").unwrap();

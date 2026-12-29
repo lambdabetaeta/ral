@@ -2,9 +2,6 @@
 //! Machines boot with no folder; every folder arrives through `Machine::mount`, and all product
 //! policy stays above this crate. Boot returns the machine and its accepted control connection together.
 
-#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
-use crate::site::{Silent, site};
-
 mod dial;
 mod error;
 #[cfg(any(test, target_os = "macos", windows))]
@@ -58,20 +55,15 @@ impl Backend {
         Err(Error::NoBackend)
     }
 
-    fn machine(self, artifact: BootArtifact) -> Box<dyn Hypervisor> {
-        // Paired, so that where `Backend` is empty the artifact is still consumed.
-        match (self, artifact) {
+    fn machine(self, artifact: BootArtifact, sessions: std::path::PathBuf) -> Box<dyn Hypervisor> {
+        // Paired, so that where `Backend` is empty the artifact and folder are still consumed.
+        match (self, artifact, sessions) {
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            (Self::Vz, artifact) => Box::new(vz::Vz::new(
-                artifact,
-                site!(Silent::SessionDiskFolder, std::env::temp_dir()),
-            )),
+            (Self::Vz, artifact, sessions) => Box::new(vz::Vz::new(artifact, sessions)),
             #[cfg(windows)]
-            (Self::OpenVmm(vmm), artifact) => Box::new(openvmm::OpenVmm::new(
-                artifact,
-                vmm,
-                site!(Silent::SessionDiskFolder, std::env::temp_dir()),
-            )),
+            (Self::OpenVmm(vmm), artifact, sessions) => {
+                Box::new(openvmm::OpenVmm::new(artifact, vmm, sessions))
+            }
         }
     }
 }
@@ -88,15 +80,24 @@ pub fn available(exe: &std::path::Path, flavor: RootfsFlavor) -> Result<(), Erro
 
 /// # Errors
 /// Returns the platform, entitlement or boot-file refusal.
-pub fn direct(artifact: BootArtifact) -> Result<Box<dyn Hypervisor>, Error> {
-    detect(Box::new(|| Ok(artifact)))
+pub fn direct(
+    artifact: BootArtifact,
+    sessions: std::path::PathBuf,
+) -> Result<Box<dyn Hypervisor>, Error> {
+    detect(Box::new(|| Ok(artifact)), sessions)
 }
 
+/// `sessions` holds each machine's disk and sockets: a folder of the user's alone, short on
+/// Windows (`AF_UNIX`).
+///
 /// # Errors
 /// Returns the platform, entitlement or media refusal.
-pub fn detect(media: BootMedia) -> Result<Box<dyn Hypervisor>, Error> {
+pub fn detect(
+    media: BootMedia,
+    sessions: std::path::PathBuf,
+) -> Result<Box<dyn Hypervisor>, Error> {
     let backend = Backend::here()?;
-    Ok(backend.machine(media()?.resolve()?))
+    Ok(backend.machine(media()?.resolve()?, sessions))
 }
 
 #[cfg(test)]
@@ -116,9 +117,10 @@ mod tests {
     #[test]
     fn without_a_backend_detect_does_not_ready_media() {
         assert!(matches!(
-            detect(Box::new(|| panic!(
-                "a platform without a backend needs no media"
-            ))),
+            detect(
+                Box::new(|| panic!("a platform without a backend needs no media")),
+                std::path::PathBuf::new()
+            ),
             Err(Error::NoBackend)
         ));
     }

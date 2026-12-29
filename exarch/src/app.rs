@@ -22,6 +22,8 @@ pub(crate) const RUN_LOCK: &str = "run.lock";
 pub(crate) const CONFIG_FILE: &str = "config.ral";
 /// The folder of an app's sockets, in its state directory.
 pub(crate) const WINDOWS: &str = "windows";
+/// The folder of an app's virtual machines, in its state directory.
+pub(crate) const MACHINES: &str = "machines";
 
 /// The one published record of a run.
 pub const RECORD: &str = "record.jsonl";
@@ -188,6 +190,15 @@ impl App {
             ),
             _ => why.into(),
         })
+    }
+
+    /// Hold the folder of its virtual machines' disks and sockets, which this user alone may
+    /// enter, creating it if absent.
+    ///
+    /// # Errors
+    /// The walk's or the make's; a link in its place; or one that others may enter.
+    pub fn machines(self) -> Result<OwnDir, OwnError> {
+        self.own(XdgKind::State)?.secret_dir(MACHINES)
     }
 
     /// Create a run with a vacant name, sync the held project directory, and take the run's lock.

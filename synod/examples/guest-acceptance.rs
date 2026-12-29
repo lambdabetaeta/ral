@@ -99,14 +99,15 @@ fn accept(product: &Product, profile: Profile, cases: &[&Case]) -> Result<Vec<St
     };
     drop(folder);
 
-    let hypervisor =
-        vm_manager::detect(boot_media(product.app, product.rootfs)?).map_err(|why| {
-            format!(
-                "{} boot media or backend: {}",
-                product.name,
-                why.worded(|path| shown(path))
-            )
-        })?;
+    let media = boot_media(product.app, product.rootfs)?;
+    let machines = product.app.machines().map_err(|why| why.to_string())?;
+    let hypervisor = vm_manager::detect(media, machines.path().to_owned()).map_err(|why| {
+        format!(
+            "{} boot media or backend: {}",
+            product.name,
+            why.worded(|path| shown(path))
+        )
+    })?;
     let dialer = Origin::start().map_err(|why| format!("could not start the origin: {why}"))?;
     let net = netgate::Config {
         policy: Arc::new(policy),

@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::PWSTR;
 
-use crate::error::{Error, MOVE_TEMP};
+use crate::error::{Error, MOVE_STATE};
 use crate::site::{Silent, site};
 
 pub(crate) const HYPERVISOR: &str = "OpenVMM";
@@ -126,7 +126,7 @@ pub(super) fn sparse(file: &File, len: u64) -> io::Result<()> {
             cause.kind(),
             format!(
                 "its volume cannot mark files sparse ({cause}), so Windows would write all {} GiB \
-                 of it at once. {MOVE_TEMP}",
+                 of it at once. {MOVE_STATE}",
                 len >> 30
             ),
         ));

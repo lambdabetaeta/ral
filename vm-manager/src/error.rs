@@ -9,11 +9,10 @@ use guest_abi::{boot, ports};
 
 use crate::media::RootfsFlavor;
 
-/// Windows reads `TMP` first, and only a folder of the user's own keeps the session private.
-pub(crate) const MOVE_TEMP: &str = "Point both the TMP and TEMP environment variables (Windows \
-                                    reads TMP first) at a short folder on an NTFS drive that is \
-                                    yours alone, such as a new folder directly in your user \
-                                    profile, and start the app again";
+/// The session's folder lies in the app's state folder, which `XDG_STATE_HOME` moves.
+pub(crate) const MOVE_STATE: &str = "Set the environment variable XDG_STATE_HOME to a new folder \
+                                     with a short name directly in your user profile, move there \
+                                     what the app keeps in .local\\state, and start the app again";
 
 const UNKEPT: &str = "This backend sends the guest's console to the owning process's standard output \
                       and keeps no copy";
@@ -123,8 +122,8 @@ pub enum Error {
     NotUnicode(PathBuf),
     /// Without its `\\?\` head, Win32 would read this path as another.
     NoPlainSpelling(PathBuf),
-    /// As `NoPlainSpelling`, for the temporary folder, whose remedy is to move it.
-    TempNoPlainSpelling(PathBuf),
+    /// As `NoPlainSpelling`, for the folder of the sessions, whose remedy is to move it.
+    SessionsNoPlainSpelling(PathBuf),
     /// macOS requires file URLs; empty paths and embedded NULs are refused.
     NotAFileUrl(PathBuf),
     /// Windows' `AF_UNIX` names a socket in at most 107 bytes.
@@ -423,17 +422,17 @@ impl fmt::Display for ErrorDisplay<'_> {
                  a name, lets the machine use it",
                 spell(path)
             ),
-            Error::TempNoPlainSpelling(path) => write!(
+            Error::SessionsNoPlainSpelling(path) => write!(
                 f,
-                "the temporary folder {} cannot hold the virtual machine's session: OpenVMM is \
+                "the folder {} cannot hold the virtual machine's session: OpenVMM is \
                  told every path in Windows' ordinary spelling, and in that spelling Windows \
-                 reads this one as a different path. {MOVE_TEMP}",
+                 reads this one as a different path. {MOVE_STATE}",
                 spell(path)
             ),
             Error::SocketPathTooLong { path } => write!(
                 f,
                 "the socket {} has a path longer than the 107 bytes Windows allows a local \
-                 socket, because the temporary folder's own path is long. {MOVE_TEMP}",
+                 socket. {MOVE_STATE}",
                 spell(path)
             ),
             Error::NotConstructed {
