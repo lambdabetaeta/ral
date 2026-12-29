@@ -4997,13 +4997,15 @@ A path opening with two separators that is no well-formed share or verbatim path
 
 ral confines each program by Windows 11's sandbox by path (`CreateProcessSecurityEnvironment`): the launch hands Windows a list, and nothing is written to any file.
 
-**Which Windows.** It needs Windows 11 24H2 or later with the updates of August 2026 (builds 26100.9278, 26200.9278, 28000.2804 or later). Windows Server has none. Elsewhere a confined launch is refused, naming this; there is no fallback.
+**Which Windows.** It needs Windows 11 24H2 or later with the updates of August 2026 (builds 26100.9278, 26200.9278, 28000.2804 or later). Windows Server has none. Elsewhere a confined launch is refused, naming this; there is no fallback. Before the update of October 2026 (builds 26100.9711 and 26200.9711) git and Node may fail in it.
 
 **The list.** At every place that the grant names, given or denied, and at the program's image, the list says what ral's rules give there: writable, readable or denied. Windows obeys the longest listed path that covers a name. Beside what the list gives:
 
 - the read floor is `%SystemRoot%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%ProgramData%\Microsoft\VisualStudio`, where the Rust toolchain looks for the linker;
 - a file whose own rights admit every sandbox (Windows' own, installed programs, what somebody opened to Store apps) is open as far as those rights go, unless denied;
 - the variables that the user has saved with `setx` or in the system's settings are readable: keep no secret there.
+
+Where a grant opens a place, the permissions of a folder in it keep no program out, though they name the person alone: a socket there is reached where the grant writes. Of a drive that is given whole to write, the folders are opened that are at its top when the command starts, but no file there.
 
 **Denials.**
 
@@ -5018,7 +5020,7 @@ ral confines each program by Windows 11's sandbox by path (`CreateProcessSecurit
 
 **The end.** Every confined program has a job of its own. When the program ends, whatever it left running is ended, and only then are the folders let go and the end reported. If Windows does not report the job empty within five seconds, ral says so and holds them until ral itself ends.
 
-**Other limits of a program.** The clipboard cannot be read. The network is open or shut as a whole. The GPU cannot be withheld. Windows has no path-based executable filter, so an admitted program may run any other it can see. A program can make no hard link and no junction, and meets no server that runs on this computer outside its sandbox (`localhost`).
+**Other limits of a program.** The clipboard cannot be read. The network is open or shut as a whole. The GPU cannot be withheld. Windows has no path-based executable filter, so an admitted program may run any other it can see. A program can make no hard link and no junction, starts no MSYS program such as Git Bash, and meets no server that runs on this computer outside its sandbox (`localhost`).
 
 **Refused.** A launch is refused for: a place on a network share, a removable drive, a volume without a letter or a drive made by `subst`; a place that is now a link or junction; a place that another program is moving; a denial of the program's own image; and a grant of every path, as under any grant that only denies files (exarch's `dangerous` with such a denial from `--extend` or `--restrict`). ral's own check still judges.
 
@@ -5030,5 +5032,5 @@ ral confines each program by Windows 11's sandbox by path (`CreateProcessSecurit
 - A hard link made during a command is seen by the next launch.
 - A file denied for writing alone is not asked for its hard links where no writable place meets it.
 - In a folder set to tell upper from lower case, a grant of `Foo` may admit `foo`.
-- Windows shares its console with the program, which can write on the screen and read keys meant for ral.
+- Windows shares its console with the program, which can write on the screen, and reads the keys where the console is its input.
 - Not measured: WebDAV, WSL, Windows' services that act for a program (COM), a OneDrive file that is not on the disk, and volumes without permission lists (FAT, exFAT).

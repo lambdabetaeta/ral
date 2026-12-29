@@ -57,12 +57,13 @@ What the sandbox does not hold:
 - **There is no kernel exec layer.** Exec is enforced in process alone, and an exec-only restriction projects nothing.
 - **`gpu: withheld` confines nothing.** The sandbox cannot withhold the GPU; the grant shown to the agent says it is in reach.
 - **The network is open or shut as a whole.**
+- **A folder's own permissions keep no program out of it**, private to the person or not, where a grant opens a place that holds it. So a grant that writes the person's temporary folder reaches the sockets of a machine that runs for synod, and one over his home those of other programs, as on macOS. exarch's own are denied, and it hangs up on a program in a sandbox.
 - **Files whose own rights admit every sandbox** (Windows' own, installed programs, what somebody opened to Store apps) are open as far as those rights go, unless denied.
 - **The variables that the user has saved are readable under every grant**, in `HKCU\Environment`, where `setx` and the system's settings put them, so keep no secret there.
 - **Windows is trusted.** Nothing proves at a launch that nothing denied is in reach: a closed component of Windows enforces the list, and tests on Windows 11 try to break out at every push. ral asks Windows whether it can deny a path, not whether it still does so as it did, and sees of each program only that it was made in a sandbox.
-- **Windows shares its console** with a confined program, which can write on the person's screen and read keys meant for ral. Whether it can type there is not known.
+- **Windows shares its console** with a confined program, which can write on the person's screen, and reads the keys where the console is its input. It cannot type there.
 - **Not measured:** WebDAV, WSL, Windows' services that act for a program (COM), a OneDrive file that is not on the disk, and volumes without permission lists (FAT, exFAT).
-- **If ral is killed,** Windows closes its handles in no promised order, so for an instant a folder may be free while the program still runs. In 40 tries nothing got out.
+- **If ral is killed,** Windows closes its handles in no promised order, so for an instant a folder may be free while the program still runs. In 80 tries nothing got out.
 - **A denied file that somebody else moves** during a command is not followed: where its new name lies in a given place, the program can open it there.
 - **A hard link made during a command** is seen by the next launch.
 - **A file denied for writing alone** is not asked for its hard links where no writable place meets it.
@@ -76,6 +77,9 @@ What the person notices while a command runs:
 
 What does not work in the sandbox:
 
+- **Git Bash and every other MSYS program fails** as it starts (`NtCreateDirectoryObject … 0xC0000022`), and with them what git does by a shell: cloning from a folder on this computer, hooks, aliases that begin with `!`. The rest of git works.
+- **Before the update of October 2026** (builds 26100.9711 and 26200.9711) git and Node may fail to find the folder they work in, as Microsoft's own tool has been reported to (microsoft/mxc, issue 1464). ral does not refuse these builds.
+- **A whole drive given to write** opens the folders that are at its top when the command starts, and what is in them. Files at the very top, and folders made there meanwhile, stay shut.
 - **No program may list the folders above the project.** So `cargo new` fails at `.git` unless given `--vcs none`, and on a Dev Drive (ReFS) git cannot find its folder in a project that lies beneath another folder. ral does not open them: it would show the agent every name there.
 - **A program can make no hard link and no junction.** Cargo copies instead, and rustc may warn of it.
 - **A program meets no server that runs on this computer outside its sandbox** (`localhost`), whether or not the network is open.

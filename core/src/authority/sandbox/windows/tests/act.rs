@@ -165,6 +165,7 @@ fn perform(act: &[&str]) -> io::Result<String> {
             let at = at.parse().map_err(io::Error::other)?;
             TcpStream::connect_timeout(&at, Duration::from_secs(5)).map(|_| String::new())
         }
+        ["meet-socket", path] => uds_windows::UnixStream::connect(path).map(|_| String::new()),
         ["type-key"] => type_key().map(done),
         _ => Err(io::Error::other(format!("no such act: {act:?}"))),
     }

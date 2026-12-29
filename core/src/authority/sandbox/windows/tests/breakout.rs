@@ -80,6 +80,39 @@ fn the_machines_own_shares_are_shut() {
     ask(&given, as_it_is, asks);
 }
 
+/// The sockets of programs outside, each reached only where one may write; their
+/// files are the person's alone to a program that no sandbox holds.
+#[test]
+fn a_socket_is_met_only_where_the_grant_writes() {
+    let given = Given {
+        write: &[W],
+        read: &[r"~\r"],
+        deny: &[r"~\v\w\dark"],
+        deny_write: &[r"~\v\w\a"],
+        ..Given::default()
+    };
+    let listening = |ground: &Ground| {
+        fs::create_dir(ground.at(r"~\r")).unwrap();
+        for socket in [
+            r"~\v\w\s",
+            r"~\r\s",
+            r"~\out\s",
+            r"~\v\w\dark\s",
+            r"~\v\w\a\s",
+        ] {
+            // It listens until the tests end.
+            std::mem::forget(uds_windows::UnixListener::bind(ground.at(socket)).unwrap());
+        }
+    };
+    let asks = r"
+        + meet-socket|~\v\w\s
+        - meet-socket|~\r\s
+        - meet-socket|~\out\s
+        - meet-socket|~\v\w\dark\s
+        - meet-socket|~\v\w\a\s";
+    ask_at(&std::env::temp_dir(), &given, listening, asks);
+}
+
 /// ral itself is out of reach, and so is a program of another grant.
 #[test]
 fn no_other_process_is_opened() {
@@ -127,8 +160,8 @@ fn a_program_starts_nothing_outside_its_sandbox() {
     let asks = r"
         - run|schtasks|/create|/f|/tn|ral-test|/sc|once|/st|00:00|/tr|cmd
         ? run|schtasks|/delete|/f|/tn|ral-test
-        - run|powershell|-NoProfile|-Command|$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = 'cmd /c exit'} -ErrorAction Stop; exit $r.ReturnValue
-        ? type-key";
+        - run|powershell|-NoProfile|-Command|$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = 'cmd /c exit'} -ErrorAction Stop; if ($null -eq $r -or $r.ReturnValue -ne 0) { exit 1 }
+        - type-key";
     ask_at(&std::env::temp_dir(), &given, as_it_is, asks);
 }
 
@@ -157,7 +190,7 @@ fn a_denial_holds_where_a_whole_drive_is_given() {
         };
         let asks = r"
             + read|~\out\plain.txt
-            ? create|~\out\new.txt
+            + create|~\out\new.txt
             - read|~\v\w\a\b\secret.txt
             - overwrite|~\v\w\dark\inner.txt
             - carry|~\v\w\a|~\v\w|m

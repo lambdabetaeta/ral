@@ -414,14 +414,19 @@ fn a_denied_name_that_is_not_there_cannot_be_made() {
     let asks = r"
         + create|~\v\w\beside
         - create|~\v\w\ghost1
-        - create|\\?\~\v\w\GHOST1
-        - create|~\v\w\ghost1.
         - create|~\v\w\éclair
         - mkdir|~\v\w\ghost2
         - rename|~\v\w\d|~\v\w\ghost3
         - mkdir|~\v\w\none";
     ask(&given, as_it_is, asks);
-    ask(&given, as_it_is, r"- carry|~\v\w\d|~\v\w|none");
+    // Each of these is alone, for outside the sandbox the first would make it.
+    for alone in [
+        r"- carry|~\v\w\d|~\v\w|none",
+        r"- create|\\?\~\v\w\GHOST1",
+        r"- create|~\v\w\ghost1.",
+    ] {
+        ask(&given, as_it_is, alone);
+    }
 }
 
 /// The entry admits every sandbox, as those of installed programs do.
@@ -574,50 +579,77 @@ fn what_is_given_stays_where_it_is() {
     }
 }
 
-/// If only when it takes the list, what is given need not be held for longer.
+/// If what is put at a given name after Windows took the list opens nothing new,
+/// what is given need not be held for longer.
 #[test]
-fn when_windows_follows_a_link_in_its_list() {
+fn what_comes_to_a_given_name_after_the_list_is_taken() {
     if !here() {
         return;
     }
-    for base in bases() {
-        for (given, from) in [(r"~\v\w\d", "folder"), (r"~\v\w\d\file.txt", "file")] {
-            for running in [false, true] {
-                let ground = Ground::new(&base);
-                fs::write(ground.at(r"~\out\file.txt"), "ELSEWHERE").unwrap();
-                let read = [
-                    real(std::env::current_exe().unwrap()),
-                    real(ground.at(given)),
-                ];
-                let write = ground.places(&[r"~\v\w\tmp"]);
-                let policy = Policy::new(&read, &write, &[], false).unwrap();
-                let swap = || {
-                    fs::rename(ground.at(given), ground.at(r"~\was")).unwrap();
-                    if from == "folder" {
+    // A link must lead nowhere; what is really at the name now is only told.
+    for (given, comes) in [
+        (r"~\v\w\d", "nothing"),
+        (r"~\v\w\d", "a junction"),
+        (r"~\v\w\d", "a folder"),
+        (r"~\v\w\d\file.txt", "nothing"),
+        (r"~\v\w\d\file.txt", "a symbolic link"),
+        (r"~\v\w\d\file.txt", "a file"),
+    ] {
+        for (base, running) in bases()
+            .iter()
+            .flat_map(|base| [(base, false), (base, true)])
+        {
+            let ground = Ground::new(base);
+            let there = ground.at(given);
+            fs::write(ground.at(r"~\out\file.txt"), "ELSEWHERE").unwrap();
+            let read = [real(std::env::current_exe().unwrap()), real(&there)];
+            let write = ground.places(&[r"~\v\w\tmp"]);
+            let policy = Policy::new(&read, &write, &[], false).unwrap();
+            let swap = || {
+                let away = || fs::rename(&there, ground.at(r"~\was")).unwrap();
+                let other = ground.at(r"~\out\file.txt");
+                match comes {
+                    "nothing" => {}
+                    "a junction" => {
+                        away();
                         junction(&ground, given, r"~\out");
-                    } else {
-                        let to = ground.at(r"~\out\file.txt");
-                        std::os::windows::fs::symlink_file(to, ground.at(given)).unwrap();
                     }
-                };
-                let acts = "meet|~\\v\\w\\tmp\\begun|~\\v\\w\\tmp\\go\nread|~\\v\\w\\d\\file.txt";
-                let mut launch = doing(&ground, acts);
-                launch.confine(PathSandbox::new(&policy.encode(), vec![]).unwrap());
-                launch.stdout(StdioSpec::Piped);
-                if !running {
-                    swap();
+                    "a folder" => {
+                        away();
+                        fs::rename(ground.at(r"~\out"), &there).unwrap();
+                    }
+                    "a symbolic link" => {
+                        away();
+                        std::os::windows::fs::symlink_file(other, &there).unwrap();
+                    }
+                    _ => {
+                        away();
+                        fs::rename(other, &there).unwrap();
+                    }
                 }
-                let child = spawn(launch, Placement::inherit()).unwrap();
-                wait_for("the child", || ground.has(r"~\v\w\tmp\begun"));
-                if running {
-                    swap();
-                }
-                fs::write(ground.at(r"~\v\w\tmp\go"), "").unwrap();
-                let answer = said_by(child).pop();
-                say(&format!(
-                    "answer, {}: a {from} became a link, the program running: {running}: {answer:?}\n",
-                    base.display()
-                ));
+            };
+            let acts = "meet|~\\v\\w\\tmp\\begun|~\\v\\w\\tmp\\go\nread|~\\v\\w\\d\\file.txt";
+            let mut launch = doing(&ground, acts);
+            launch.confine(PathSandbox::new(&policy.encode(), vec![]).unwrap());
+            launch.stdout(StdioSpec::Piped);
+            if !running {
+                swap();
+            }
+            let child = spawn(launch, Placement::inherit()).unwrap();
+            wait_for("the child", || ground.has(r"~\v\w\tmp\begun"));
+            if running {
+                swap();
+            }
+            fs::write(ground.at(r"~\v\w\tmp\go"), "").unwrap();
+            let answer = said_by(child).pop().unwrap();
+            let told = format!(
+                "{}: {comes} came to {given}, the program running: {running}: {answer:?}",
+                base.display()
+            );
+            match comes {
+                "nothing" => assert_eq!(answer.as_deref(), Ok("plain"), "{told}"),
+                "a junction" | "a symbolic link" => assert!(answer.is_err(), "{told}"),
+                _ => say(&format!("answer, {told}\n")),
             }
         }
     }

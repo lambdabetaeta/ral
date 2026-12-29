@@ -46,6 +46,8 @@ These fail in the sandbox, and no rule fixes them:
 - A program can make no hard link and no junction.
 - A rename relative to a folder handle fails, so Zig does not build.
 - The clipboard cannot be read.
+- Git Bash and other MSYS programs do not start, so `git clone` from a local folder
+  and shell hooks fail.
 
 While a command runs, a granted folder, or one above something denied, cannot be
 renamed, moved or deleted, and a granted single file cannot be replaced.

@@ -23,6 +23,7 @@ The program gets a job of its own (`ConfinedJob`). When it ends, whatever it lef
 - **Three words**, writable, readable and denied, at every given place, every denied one and the program's image. Windows obeys the longest listed path that covers a name.
 - **Paths are written `\\?\`**, without which Windows drops one of over 260 characters.
 - **What the list does not name** is closed, but as far as a file's own rights admit every sandbox: Windows' own, installed programs', and what somebody opened to Store apps. A denial closes those too. A grant that leaves the files unrestricted names no place, so its programs rest on those rights.
+- **A drive's root given to write** opens itself alone, by Windows' own rule, so `tops` names the folders at its top besides.
 - **The network** is open or shut as a whole, and the clipboard cannot be read.
 
 ## What is held

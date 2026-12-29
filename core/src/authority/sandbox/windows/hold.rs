@@ -51,7 +51,15 @@ pub(super) fn hold(
         }
         Ok(there)
     };
-    let (read, write) = (there(read)?, there(write)?);
+    let (read, mut write) = (there(read)?, there(write)?);
+    let mut named = Vec::new();
+    for root in write.iter().filter(|place| place.is_root()) {
+        for top in tops(root)? {
+            named.push(top.real().clone());
+            pins.push((top, None));
+        }
+    }
+    write.extend(named);
     let mut found = BTreeSet::new();
     let mut pending: Vec<_> = (denied.into_iter())
         .map(|(op, place)| (op, place, false))
@@ -128,6 +136,18 @@ fn given(place: &RealPath) -> Result<Option<Pin>, PlaceFailure> {
         }
         Some(object) => Ok(Some((folder, Some(pin(&object, place)?)))),
     }
+}
+
+/// The folders at the top of a drive. Windows takes a root given to write for
+/// itself alone, without what lies in it, so these are named besides; but no link,
+/// and none that the person may not enter.
+fn tops(root: &RealPath) -> Result<Vec<Dir<Installing>>, PlaceFailure> {
+    let Some((folder, _)) = given(root)? else {
+        return Ok(Vec::new());
+    };
+    let names = folder.names().map_err(refusal(root))?;
+    let entered = |name| root.child(&name).open_dir_nofollow(&TOKEN).ok().flatten();
+    Ok(names.into_iter().filter_map(entered).collect())
 }
 
 /// Pin `object`, and see that it is still at `place`.
