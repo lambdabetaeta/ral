@@ -59,7 +59,6 @@ pub(crate) enum DraftOperation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorWorkspaceStep {
-    TemporaryDirectory,
     CreateDirectory,
     CreateBuffer,
     WriteBuffer,
@@ -204,7 +203,6 @@ impl EditorFailure {
 impl EditorWorkspaceStep {
     fn describe(self) -> &'static str {
         match self {
-            Self::TemporaryDirectory => "find a temporary directory",
             Self::CreateDirectory => "create the editor workspace",
             Self::CreateBuffer => "create the draft file",
             Self::WriteBuffer => "write the draft file",

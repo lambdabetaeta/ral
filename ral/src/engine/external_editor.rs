@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use ral_core::external_editor::{EditorCommand, admit_draft, after_cleanup, read_
 use ral_core::fact::{
     InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf, Reason,
 };
+use ral_core::own::OwnDir;
 use ral_core::path::{Dir, EntryName, Kind, LeafMode, Reading, ScopedDir, Visibility, Writing};
 use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSignature, Mooring, Settled};
 use ral_core::text::quote_native;
@@ -86,10 +88,31 @@ fn joined(shell: &mut Shell, edit: Break, removal: Break) -> Break {
     }
 }
 
+const PREFIX: &str = ".ral-editor-";
+const LOCK: &str = ".lock";
+
+/// Remove the workspaces in `temp` that killed rals left: a [`LOCK`] has something in it from
+/// when a ral has locked it until one empties it, to remove the workspace.
+fn sweep(temp: &OwnDir) {
+    for name in temp.names().unwrap_or_default() {
+        if name.starts_with(PREFIX)
+            && let Ok(folder) = temp.private_dir(&name)
+            && let Ok(lock) = folder.open_update(LOCK)
+            && lock.try_lock().is_ok()
+            && lock.metadata().is_ok_and(|lock| lock.len() > 0)
+            && lock.set_len(0).is_ok()
+        {
+            drop(lock);
+            let _ = temp.remove(&name);
+        }
+    }
+}
+
 struct Workspace {
     directory: Dir,
     cleanup: ScopedDir,
     file: EntryName,
+    lock: Option<File>,
 }
 
 impl Workspace {
@@ -103,31 +126,28 @@ impl Workspace {
         let temp_path = ral_core::host::temp_dir();
         let temp = ral_core::path::utf8(&temp_path).map_err(|e| path_failure(&e))?;
         let parent = shell.locate_dir::<Writing>(&shell.resolve(temp))?;
-        let cleanup = loop {
-            let name = EntryName::fresh(".ral-editor-").map_err(|e| {
-                workspace_io(
-                    EditorWorkspaceStep::TemporaryDirectory,
-                    Some(quote_native(temp_path.as_os_str())),
-                    &io::Error::from(e),
-                )
-            })?;
-            let target = shell.judge::<Writing>(parent.absent(name))?;
-            match target.create_scoped_dir() {
-                Ok(directory) => break directory,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => {
-                    return Err(workspace_io(
-                        EditorWorkspaceStep::CreateDirectory,
-                        Some(quote_native(temp_path.as_os_str())),
-                        &e,
-                    ));
-                }
-            }
-        };
+        let io =
+            |step, e: &io::Error| workspace_io(step, Some(quote_native(temp_path.as_os_str())), e);
+        let cleanup = shell
+            .judge::<Writing>(parent.absent(EntryName::fresh(PREFIX).expect("an entry name")))?
+            .create_scoped_dir()
+            .map_err(|e| io(EditorWorkspaceStep::CreateDirectory, &e))?;
+        let lock = EntryName::parse(OsStr::new(LOCK)).expect("an entry name");
+        // Where this fails, the workspace is never swept.
+        let lock = shell
+            .judge::<Writing>(cleanup.directory().absent(lock))?
+            .create_new(Visibility::Secret)
+            .ok()
+            .filter(|lock| lock.try_lock().is_ok() && { lock }.write_all(b"1").is_ok());
+        // Only now is it known that no other user can put a folder of the user's here.
+        if let Ok(temp) = OwnDir::at_real(parent.real()) {
+            sweep(&temp);
+        }
         let workspace = Self {
             directory: cleanup.directory(),
             cleanup,
             file: EntryName::parse(OsStr::new("buffer.ral")).expect("an entry name"),
+            lock,
         };
         match workspace.write(shell, bytes) {
             Ok(()) => Ok(workspace),
@@ -160,6 +180,10 @@ impl Workspace {
     /// Judge the held tree now, even when the editor or readback failed.
     /// Consumes the workspace: removal is attempted once.
     fn finish<T>(self, shell: &mut Shell, edited: Settled<T>) -> Settled<T> {
+        // Closed too, since some file systems keep an open file, and so its directory.
+        if let Some(lock) = self.lock {
+            let _ = lock.set_len(0);
+        }
         let removed = shell
             .judge::<Writing>(self.cleanup.cleanup_target())
             .and_then(|target| {
@@ -387,6 +411,9 @@ mod tests {
             shell.with_layer(layer(all_but(&denied(&path))), |shell| {
                 assert!(workspace.finish(shell, Ok(())).is_err());
             });
+            // What a ral has named to the user is not swept.
+            let lock = std::fs::metadata(path.with_file_name(LOCK));
+            assert!(!lock.is_ok_and(|lock| lock.len() > 0));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
@@ -435,6 +462,51 @@ mod tests {
         assert!(!path.parent().unwrap().exists());
         #[cfg(unix)]
         assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
+    }
+
+    /// A workspace goes, but not one that is in use, that was never locked, that others may
+    /// enter, or that a link leads to.
+    #[test]
+    fn only_what_a_killed_ral_left_is_swept() {
+        let temp = OwnDir::for_test("editor").unwrap();
+        let workspace = |name: &str, said: &[u8]| {
+            let folder = temp.secret_dir(name).unwrap();
+            folder.open_write("buffer.ral").unwrap();
+            let mut lock = folder.open_write(LOCK).unwrap();
+            lock.write_all(said).unwrap();
+            lock
+        };
+        workspace(".ral-editor-left", b"1");
+        workspace(".ral-editor-begun", b"");
+        let held = workspace(".ral-editor-held", b"1");
+        held.try_lock().unwrap();
+        temp.secret_dir(".ral-editor-bare").unwrap();
+        workspace("elsewhere", b"1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt as _, symlink};
+            symlink("elsewhere", temp.path().join(".ral-editor-link")).unwrap();
+            workspace(".ral-editor-open", b"1");
+            let open = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(temp.path().join(".ral-editor-open"), open).unwrap();
+        }
+        let mut kept = temp.names().unwrap();
+        kept.retain(|name| name != ".ral-editor-left");
+        sweep(&temp);
+        assert_eq!(temp.names().unwrap(), kept);
+        assert!(temp.dir("elsewhere").unwrap().stat("buffer.ral").is_some());
+    }
+
+    #[test]
+    fn a_workspace_is_locked_while_its_ral_lives() {
+        let mut shell = shell();
+        let (workspace, path) = workspace(&mut shell, "draft");
+        let folder = path.parent().unwrap();
+        let lock = folder.join(LOCK);
+        assert!(std::fs::metadata(&lock).unwrap().len() > 0);
+        assert!(File::open(&lock).unwrap().try_lock().is_err());
+        workspace.finish(&mut shell, Ok(())).unwrap();
+        assert!(!folder.exists());
     }
 
     /// Run `script` as the editor of "original" under `grant`.

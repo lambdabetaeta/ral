@@ -505,6 +505,19 @@ impl OwnDir {
         Ok(dir)
     }
 
+    /// The user's own directory `name`, which nobody else may enter. Unlike [`Self::dir`], this
+    /// keeps nobody from removing it meanwhile, on Windows either.
+    ///
+    /// # Errors
+    /// `NotADirectory`; `PermissionDenied` where others may enter it.
+    pub fn private_dir(&self, name: &str) -> io::Result<Self> {
+        let name = self.entry(OwnAct::Open, name)?;
+        let found = self.find(OwnAct::Open, &name)?;
+        let dir = (found.into_dir()).map_err(|_| io::ErrorKind::NotADirectory)?;
+        dir.validate_private()?;
+        Ok(Self::new(dir, self.0.path.join(&name)))
+    }
+
     /// Create the directory `name` exclusively with private visibility. Does not sync.
     ///
     /// # Errors
@@ -539,6 +552,19 @@ impl OwnDir {
             }
         }
         Ok(entries)
+    }
+
+    /// The Unicode names here, in order. Unlike [`Self::list`], this asks nothing of the
+    /// entries, one of which may be a mount that does not answer.
+    ///
+    /// # Errors
+    /// The listing's.
+    pub fn names(&self) -> Result<Vec<String>, OwnError> {
+        let names = (self.0.dir.names()).map_err(|e| io_at(OwnAct::List, self.path(), e))?;
+        let text = |name: &EntryName| {
+            site!(Silent::ListEntryName, name.as_os_str() => to_str()).map(str::to_owned)
+        };
+        Ok(names.iter().filter_map(text).collect())
     }
 
     /// What is at `name`, not followed; `None` where nothing is, or nothing
@@ -805,6 +831,14 @@ impl OwnDir {
     #[cfg(any(test, feature = "test-util"))]
     pub fn temp_for_test() -> Result<Self, OwnError> {
         root(&host::temp_dir())
+    }
+
+    /// Hold the directory at `path`, which a walk has resolved.
+    ///
+    /// # Errors
+    /// The walk's.
+    pub fn at_real(path: &RealPath) -> Result<Self, OwnError> {
+        root(path.as_path())
     }
 
     /// A fresh directory of its own in the temp directory, for a test double

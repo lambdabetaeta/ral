@@ -81,6 +81,14 @@ impl<A: Vouched> Dir<A> {
         })
     }
 
+    /// The entries' names, sorted.
+    ///
+    /// # Errors
+    /// As [`Self::read_dir`].
+    pub(crate) fn names(&self) -> io::Result<Vec<EntryName>> {
+        host::names(&self.node.directory.file)
+    }
+
     /// # Errors
     /// `PermissionDenied` unless it is this user's and nobody else may enter: on Windows, by a
     /// protected DACL that names him alone.
