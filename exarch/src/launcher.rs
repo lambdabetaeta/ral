@@ -13,7 +13,6 @@ use ral_core::path::CwdPath;
 use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -89,22 +88,16 @@ impl Launcher {
         start::opened(flags, &self.stores.store.lock_ignore_poison())
     }
 
-    /// The exarchate that `--resume` names, or the last used that is fit; attached to if it lives.
-    pub(crate) fn resumed(
-        &self,
-        target: Option<&Path>,
-        deadline: Instant,
-    ) -> Result<NextWindow, String> {
-        let location = self.launch.location();
-        let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &location, deadline)?;
-        let name = crate::run_name(&run);
+    /// The exarchate of `run`, which `--resume` means; attached to if it lives.
+    pub(crate) fn resumed(&self, run: &OwnDir, deadline: Instant) -> Result<NextWindow, String> {
+        let name = crate::run_name(run);
         let Some(window) = attach::living(app::EXARCH, &name)? else {
-            runs::released(&run, deadline)?;
-            return Ok(self.restored(&run, &["resume", "file", "vi"]));
+            runs::released(run, deadline)?;
+            return Ok(self.restored(run, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "ask", "file", "vi"];
         // Its agents work there.
-        if recover::launch_header(&run).is_ok_and(|head| head.location == location) {
+        if recover::launch_header(run).is_ok_and(|head| head.location == self.launch.location()) {
             less.extend(["at", "vm", "chat"]);
         }
         let flags = cli::again(&self.matches, &less);
@@ -119,10 +112,8 @@ impl Launcher {
     }
 
     fn restored(&self, run: &OwnDir, less: &[&str]) -> NextWindow {
-        let mut resume = OsString::from("--resume=");
-        resume.push(run.path());
         let mut flags = cli::again(&self.matches, less);
-        flags.push(resume);
+        flags.push(resume_flag(run));
         NextWindow::Flags(flags)
     }
 
@@ -161,6 +152,12 @@ impl Launcher {
         less.extend(model.iter().map(String::as_str));
         Ok(self.restored(&claimed.run, &less))
     }
+}
+
+pub(crate) fn resume_flag(run: &OwnDir) -> OsString {
+    let mut flag = OsString::from("--resume=");
+    flag.push(run.path());
+    flag
 }
 
 /// The apps do not show that work is booked.

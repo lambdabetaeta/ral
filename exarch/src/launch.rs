@@ -11,7 +11,7 @@ use crate::cli::{self, Frontend};
 use crate::config::Stated;
 use crate::failure::McpFailure;
 use crate::host::{Host, Stage};
-use crate::launcher::{resume_options, resumes_on_reset};
+use crate::launcher::{resume_flag, resume_options, resumes_on_reset};
 use crate::mcp::{Address, McpServers, McpToken};
 use crate::product::{self, Product, Shells};
 use crate::provider::credential::CredentialStore;
@@ -147,23 +147,17 @@ pub(crate) fn dispatch(
         let words = cli::load_seed(c.prompt, c.launch.file.take())?;
         let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
         let deadline = app::RunLock::deadline();
-        let folder = (!product.shells.is_app()).then(|| works_in(&c.launch, &here, deadline));
-        if let Some(target) = &c.launch.resume {
-            let location = c.launch.location();
-            let (_, run) = runs::chosen(
-                here.as_path(),
-                target.as_deref(),
-                false,
-                &location,
-                deadline,
-            )?;
-            runs::released(&run, deadline)?;
+        let run = resumed_run(&c.launch, &here, deadline)?;
+        let folder = (!product.shells.is_app()).then(|| runs::works_in(run.as_ref(), &here));
+        if let Some(run) = &run {
+            runs::released(run, deadline)?;
         }
         let store = product
             .accounts(folder.as_ref(), Some(&c.launch))?
             .swept()?;
         // One that waits for words is not to outlive a starter who goes before they are heard.
-        let mut flags = cli::again(matches, &["prompt", "file"]);
+        let mut flags = cli::again(matches, &["prompt", "file", "resume"]);
+        flags.extend(run.as_ref().map(resume_flag));
         if words.is_some() {
             flags.push("--words-follow".into());
         }
@@ -175,14 +169,18 @@ pub(crate) fn dispatch(
     launch(product, c.launch, mode, c.prompt)
 }
 
-/// Where the shells of a launch from `here` are to work, as far as can be told before it begins:
-/// those of a run that it resumes where it had them.
-fn works_in(launch: &cli::Launch, here: &CwdPath, deadline: Instant) -> CwdPath {
-    let had = launch.resume.as_ref().and_then(|target| {
-        let location = launch.location();
-        runs::folder_of(here.as_path(), target.as_deref(), &location, deadline)
-    });
-    had.unwrap_or_else(|| here.clone())
+/// The run that the `--resume` of a launch from `here` means.
+fn resumed_run(
+    launch: &cli::Launch,
+    here: &CwdPath,
+    deadline: Instant,
+) -> Result<Option<OwnDir>, String> {
+    let Some(target) = &launch.resume else {
+        return Ok(None);
+    };
+    let (here, location) = (here.as_path(), launch.location());
+    let (_, run) = runs::chosen(here, target.as_deref(), false, &location, deadline)?;
+    Ok(Some(run))
 }
 
 /// The grants that the config files give the shells of `product`.

@@ -9,7 +9,7 @@ use crate::window::{
     self,
     attach::{Machine, dissolved, restored},
 };
-use crate::{app, boot, cli, product, tui};
+use crate::{app, boot, cli, product, runs, tui};
 use clap::ArgMatches;
 use ral_core::io::terminal::TerminalState;
 use ral_core::syntax::quoted_any;
@@ -26,8 +26,8 @@ pub(super) fn windowed(
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let deadline = app::RunLock::deadline();
-    let folder = super::works_in(&launch, &cwd, deadline);
-    let resume = launch.resume.take();
+    let run = super::resumed_run(&launch, &cwd, deadline)?;
+    let folder = runs::works_in(run.as_ref(), &cwd);
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
     let reread = || {
         let now = product::EXARCH_PRODUCT.accounts(Some(&folder), None);
@@ -39,7 +39,7 @@ pub(super) fn windowed(
         &launch.on,
         cwd.as_path(),
         &stores,
-        resume.is_some(),
+        run.is_some(),
     )?;
     let launcher = Launcher {
         matches,
@@ -49,8 +49,8 @@ pub(super) fn windowed(
         provider_source: opened.provider_source,
         tuning: opened.tuning,
     };
-    let mut next_window = match resume {
-        Some(target) => launcher.resumed(target.as_deref(), deadline)?,
+    let mut next_window = match run {
+        Some(run) => launcher.resumed(&run, deadline)?,
         None => launcher.start_new(opened.choice)?,
     };
     if !io::stdout().is_terminal() {

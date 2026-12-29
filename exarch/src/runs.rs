@@ -298,16 +298,12 @@ pub(crate) fn chosen(
     ))
 }
 
-/// Where the shells of the run that `--resume` means are to work, if its log says and the folder is
-/// there. What else is wrong with it, the resume says.
-pub(crate) fn folder_of(
-    cwd: &Path,
-    target: Option<&Path>,
-    launched: &ShellLocation,
-    deadline: Instant,
-) -> Option<CwdPath> {
-    let (_, run) = chosen(cwd, target, false, launched, deadline).ok()?;
-    recover::worked_in(&run).filter(|had| !gone(had.as_path()))
+/// Where the shells of a launch from `here` are to work: where the `run` that it resumes had them,
+/// if its log says and the folder is there. What else is wrong with it, the resume says.
+pub(crate) fn works_in(run: Option<&OwnDir>, here: &CwdPath) -> CwdPath {
+    run.and_then(recover::worked_in)
+        .filter(|had| !gone(had.as_path()))
+        .unwrap_or_else(|| here.clone())
 }
 
 /// Claim the run that `--resume` means.

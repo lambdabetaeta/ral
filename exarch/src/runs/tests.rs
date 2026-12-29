@@ -1,4 +1,4 @@
-use super::{RunDeclined, claim, clear_unbegun, folder_of, list, released, select, sweep_unbegun};
+use super::{RunDeclined, chosen, claim, clear_unbegun, list, released, select, sweep_unbegun};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::product::{EXARCH_PRODUCT, Product, Shells};
@@ -201,7 +201,7 @@ fn a_held_run_is_waited_for_once_in_all() {
         let began = Instant::now();
         let deadline = app::RunLock::deadline();
         let moment = deadline - began;
-        folder_of(cwd, None, here, deadline);
+        chosen(cwd, None, false, here, deadline).unwrap();
         let refused = released(&run, deadline).unwrap_err();
         let claimed = select(cwd, None, options(&c, None), here, deadline);
         let waited = began.elapsed();

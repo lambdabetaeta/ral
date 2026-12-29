@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 2d72bc5c5
+verified_at_commit: 99206dd03
 verified_at_date: 2026-12-29
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
 ---
@@ -17,6 +17,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `ShellLocation` than the launch.
 - **The `ShellLocation` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The first line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's shell location, and shows the others with the flag that they need.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
+- **A launch chooses its run once**, since without a target that scans whole logs. A window or `--detach` chooses, reads the folder of that run, waits for its lock, and hands the served process its path.
 - **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not start, and go with it. `--resume --model` names another in the same breath, and that is kept.
 - Its sandbox and folder are its own too, whatever the window has.
 
