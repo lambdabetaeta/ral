@@ -3,6 +3,7 @@
 use super::*;
 use crate::failure::ScheduleFailure;
 use crate::record::{Control, ScheduleOrigin};
+use ral_core::process::SessionScope;
 
 /// Every tag answers the table, so none needs a second call to learn what it
 /// did.  The table is the fold's, whatever becomes of the timers.
@@ -115,7 +116,7 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             .body
             .schedules
             .schedule(
-                mailbox,
+                (mailbox, &SessionScope::default()),
                 Trigger::At(at),
                 "real reset".into(),
                 label.into(),

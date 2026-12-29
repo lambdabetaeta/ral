@@ -25,7 +25,7 @@ pub(crate) trait Factory: Send + Sync {
     ///
     /// # Errors
     /// Why no engine came up.
-    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect>;
+    fn make(&self, origin: Origin, within: &Scope) -> Result<Engine, Disconnect>;
 
     /// The shell location that a resume needs again.
     fn location(&self) -> ShellLocation;
@@ -61,11 +61,7 @@ impl Dialled {
     ///
     /// # Errors
     /// A lost connection or a refused attach.
-    pub(crate) fn attach(
-        self,
-        origin: Origin,
-        within: Option<&Scope>,
-    ) -> Result<Engine, Disconnect> {
+    pub(crate) fn attach(self, origin: Origin, within: &Scope) -> Result<Engine, Disconnect> {
         let Self {
             stream,
             liveness,
@@ -81,7 +77,7 @@ impl Dialled {
             engine: EngineSpec::new(ENGINE_TAG),
             origin,
         });
-        (transport.await_attached(within)).map_err(WaitError::into_disconnect)?;
+        (transport.await_attached(Some(within))).map_err(WaitError::into_disconnect)?;
         let link = Link::Socket {
             transport: Box::new(transport),
             reaper,
@@ -129,7 +125,7 @@ impl LocalFactory {
 }
 
 impl Factory for LocalFactory {
-    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+    fn make(&self, origin: Origin, within: &Scope) -> Result<Engine, Disconnect> {
         let transport = IdentityTransport::make(Arc::clone(&self.runtime), self.definition, origin)
             .map_err(|refused| Disconnect::Refused(refused.into()))?;
         Engine::new(Link::Identity(Arc::new(transport)), within).map_err(WaitError::into_disconnect)

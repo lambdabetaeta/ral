@@ -15,17 +15,16 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
-use ral_core::process::Scope;
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use ral_core::process::{Scope, ScopeNode};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 /// Handles enquiries and renders surface events for one shell run.
 pub(crate) struct Dispatch<'a> {
     pub(crate) body: &'a mut Body,
     pub(crate) owner: &'a AgentMailbox,
     pub(crate) fleet: &'a Arc<Fleet>,
-    exchange: &'a Scope,
-    /// When the run's time is up.
-    until: Instant,
+    /// The scope of the shell call: the exchange's, timed out with the call.
+    call: ScopeNode,
     acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
     surface: SurfaceApplier,
 }
@@ -35,16 +34,15 @@ impl<'a> Dispatch<'a> {
         body: &'a mut Body,
         owner: &'a AgentMailbox,
         fleet: &'a Arc<Fleet>,
-        exchange: &'a Scope,
-        until: Instant,
+        exchange: &Scope,
+        limit: Duration,
     ) -> Self {
         let surface = SurfaceApplier::new(body.log.emitter().clone());
         Self {
             body,
             owner,
             fleet,
-            exchange,
-            until,
+            call: exchange.child_for(limit),
             acts: Vec::new(),
             surface,
         }

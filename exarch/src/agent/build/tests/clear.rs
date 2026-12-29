@@ -89,7 +89,11 @@ fn drive_clear(
     use crate::agent::command::{Decision, take_front};
 
     let decision = {
-        let Next::Command(mut offered) = agent.mailbox.next() else {
+        let Next::Command {
+            mut offered,
+            within,
+        } = agent.mailbox.next()
+        else {
             panic!("the queued clear command must be offered");
         };
         assert!(matches!(
@@ -105,7 +109,7 @@ fn drive_clear(
             &mut agent.body,
             &agent.state,
             &agent.fleet,
-            None,
+            &within,
         )
         .map_err(|why| why.to_string())?
     };
@@ -302,7 +306,8 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                     GrantStack::default(),
                     ral_core::host::cwd().unwrap(),
                     "rebound".into(),
-                    crate::record::Survivors::Stop
+                    crate::record::Survivors::Stop,
+                    &SessionScope::default(),
                 ),
                 crate::host::RebindOutcome::Rebound
             ),
@@ -441,7 +446,8 @@ impl Seeded {
         assert!(
             agent
                 .engine()
-                .read(None, |transport| transport.completion_names())
+                .read(&SessionScope::default(), |transport| transport
+                    .completion_names())
                 .unwrap()
                 .bindings
                 .iter()
@@ -505,6 +511,24 @@ fn clear_refuses_taken_parent_debt_without_retiring_the_shell() {
     assert!(owes(helper.address()));
     assert_eq!(parent.address().queued_posts(), []);
     assert_eq!(helper.generation(), 0);
+    assert_eq!(outgoing.session_ended().unwrap(), None);
+}
+
+#[test]
+fn a_clear_stopped_while_its_engine_boots_changes_nothing() {
+    let mut agent = Agent::for_test("system").unwrap();
+    let outgoing = identity(&agent);
+    post_clear(&agent);
+    let stopped = drive_clear(&mut agent, |address, _| {
+        address.act(UserAction::Stop(None)).unwrap();
+    });
+    assert!(stopped.is_err());
+    assert_eq!(
+        agent.address().queued_posts(),
+        [],
+        "it is not offered again"
+    );
+    assert_eq!(agent.generation(), 0);
     assert_eq!(outgoing.session_ended().unwrap(), None);
 }
 
@@ -701,7 +725,12 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
     hourly_ping(&mut agent);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
-    let builtins = |agent: &Agent| agent.engine().read(None, |t| t.builtin_names()).unwrap();
+    let builtins = |agent: &Agent| {
+        agent
+            .engine()
+            .read(&SessionScope::default(), |t| t.builtin_names())
+            .unwrap()
+    };
     let before = builtins(&agent);
 
     agent.clear().unwrap();

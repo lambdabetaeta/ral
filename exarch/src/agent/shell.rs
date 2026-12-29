@@ -9,7 +9,7 @@ use ral_core::carrier::{DispatchLoss, WaitError};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) struct Evaluated {
     pub text: String,
@@ -45,10 +45,9 @@ impl Agent {
         self.emitter()
             .transient(Transient::State(AgentState::Evaluating));
         let aside = self.body.nudges.asking();
-        // Capped, since the model names the timeout and the clock cannot name every instant.
-        let until = Instant::now() + Duration::from_secs(timeout_secs.min(u32::MAX.into()));
+        let limit = Duration::from_secs(timeout_secs);
         let mut dispatch =
-            Dispatch::new(&mut self.body, &self.mailbox, &self.fleet, exchange, until);
+            Dispatch::new(&mut self.body, &self.mailbox, &self.fleet, exchange, limit);
         let report = shell_eval::run_shell(
             engine.transport(),
             &source,
@@ -68,7 +67,7 @@ impl Agent {
         let (text, failed) = match report {
             Ok(Report::Ran(ran)) => {
                 // The worker probe is legal only at a run boundary, i.e. now.
-                let (workers, lost) = match engine.read(Some(exchange), |t| t.workers()) {
+                let (workers, lost) = match engine.read(exchange, |t| t.workers()) {
                     Ok(workers) => (workers, None),
                     Err(WaitError::GivenUp(_)) => (Vec::new(), None),
                     Err(WaitError::Disconnected(cause)) => (Vec::new(), Some(cause)),

@@ -900,7 +900,7 @@ impl PendingLaunch<'_> {
         let (c, headless) = (self.c, self.mode.is_headless());
         let (mcp_servers, mcp_token) = self.reach.clone();
         agent::LaunchConfig {
-            stop: Some(stop.clone()),
+            stop: stop.clone(),
             run_dir: self.run.clone(),
             returns: headless,
             folder_host: None,

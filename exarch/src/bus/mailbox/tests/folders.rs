@@ -102,7 +102,7 @@ fn events_start_nobody_during_a_change_and_hold_the_next_until_they_have() {
     };
     helper.address().hear("watch", heard);
     assert!(helper.take_heard().unwrap().is_none());
-    let waiting = parked(helper, |helper| matches!(helper.next(), Next::Fired));
+    let waiting = parked(helper, |helper| matches!(helper.next(), Next::Fired(_)));
     address.say("after").unwrap();
     drop(take(&mut root));
     let (helper, fired) = waiting.join().unwrap();

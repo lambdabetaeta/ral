@@ -13,7 +13,7 @@ fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
         let bar = barred.then(|| address.run().bar(address.id()));
         address.ring("timer".into(), ScheduleId::new(1));
         if bar.is_some() {
-            assert!(matches!(root.next(), Next::Fired));
+            assert!(matches!(root.next(), Next::Fired(_)));
             assert_eq!(root.take_fired().unwrap().len(), 1);
         }
         drop(bar);
@@ -28,7 +28,7 @@ fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
             )
         ));
         if !barred {
-            assert!(matches!(root.next(), Next::Fired));
+            assert!(matches!(root.next(), Next::Fired(_)));
         }
     }
 }

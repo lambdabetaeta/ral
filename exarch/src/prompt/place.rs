@@ -3,6 +3,7 @@
 use super::{host_body, render, skills_section};
 use ral_core::carrier::{Transport, dispatch_to_report};
 use ral_core::data::datum::Datum;
+use ral_core::process::Scope;
 use ral_core::protocol::{Ending, Report, Run, RunResult};
 use ral_core::source::SourceOrigin;
 use std::sync::Arc;
@@ -29,22 +30,26 @@ struct Facts {
 ///
 /// # Errors
 /// The place could not be read, which is also so where a program cannot start under its grants.
-pub(crate) fn furnish(template: &str, transport: &dyn Transport) -> Result<Arc<str>, String> {
+pub(crate) fn furnish(
+    template: &str,
+    transport: &dyn Transport,
+    within: &Scope,
+) -> Result<Arc<str>, String> {
     if !template.contains(PLACEHOLDER) {
         return Ok(template.into());
     }
-    let sections = sections(read(transport)?);
+    let sections = sections(read(transport, within)?);
     let filled = template.replace(PLACEHOLDER, render(&sections).trim_end());
     Ok(filled.into())
 }
 
-fn read(transport: &dyn Transport) -> Result<Facts, String> {
+fn read(transport: &dyn Transport, within: &Scope) -> Result<Facts, String> {
     let run = Run {
         wall: Some(PATIENCE),
         ..Run::captured(SOURCE, SourceOrigin::named("place"))
     };
     let unread = |why: &str| format!("the agent's place could not be read: {}", why.trim_end());
-    let ran = match dispatch_to_report(transport, run, &mut (), None) {
+    let ran = match dispatch_to_report(transport, run, &mut (), Some(within)) {
         Ok(Report::Ran(ran)) => ran,
         Ok(Report::Static { rendered, .. } | Report::Faulted { rendered, .. }) => {
             return Err(unread(&rendered));

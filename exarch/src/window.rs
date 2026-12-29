@@ -504,11 +504,10 @@ impl Window {
         self.send(agent, SentAction::Recall);
     }
 
-    /// Stop the job this window sees, if it sees one, and take the queued prompts back.
+    /// Stop the job this window sees, or what the agent does without one, and take the
+    /// queued prompts back.
     pub fn stop(&mut self, agent: AgentId) {
-        if let Some(job) = self.log.job(agent) {
-            self.send(agent, SentAction::Stop(job));
-        }
+        self.send(agent, SentAction::Stop(self.log.job(agent)));
     }
 
     /// The human prompts of `agent` that wait, those still on their way to it last.

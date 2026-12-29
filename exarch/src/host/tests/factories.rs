@@ -73,7 +73,13 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
             .contains("in the first")
     );
 
-    let rebound = root.rebind(regrants.clone(), recwd.clone(), system(), Survivors::Spare);
+    let rebound = root.rebind(
+        regrants.clone(),
+        recwd.clone(),
+        system(),
+        Survivors::Spare,
+        &SessionScope::default(),
+    );
     assert_eq!(rebound, RebindOutcome::Rebound, "{over}");
     let bounded = |root: &mut Agent| {
         assert!(view_text(root, &second).unwrap().contains("in the second"));
@@ -159,6 +165,7 @@ fn a_root_on_another_machine_is_not_rebound() {
         cwd,
         "system".into(),
         Survivors::Spare,
+        &SessionScope::default(),
     );
     assert!(
         matches!(&refused, RebindOutcome::Failed(why) if why.contains("another machine")),

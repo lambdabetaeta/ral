@@ -25,7 +25,7 @@ use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
 enum Work {
-    Fire,
+    Fire(Lease),
     /// Ask an agent at rest for gists.
     Ask,
     Settle {
@@ -33,7 +33,7 @@ enum Work {
         owes: bool,
     },
     Exchange(Lease),
-    Command(Decision),
+    Command(Decision, Lease),
 }
 
 pub(super) fn take_input(
@@ -103,15 +103,19 @@ impl Agent {
                         Err(_) => break,
                     }
                 }
-                Next::Command(mut offered) => {
+                Next::Command {
+                    mut offered,
+                    within,
+                } => {
                     crate::crash::hit(crate::crash::Point::ItemsTaken);
-                    match take_front(&mut offered, &mut self.body, &self.state, &self.fleet, None) {
-                        Ok(Some(decision)) => Work::Command(decision),
+                    let (body, state) = (&mut self.body, &self.state);
+                    match take_front(&mut offered, body, state, &self.fleet, &within) {
+                        Ok(Some(decision)) => Work::Command(decision, within),
                         Ok(None) | Err(Unavailable::Ended) => continue,
                         Err(Unavailable::Failed(_)) => break,
                     }
                 }
-                Next::Fired => Work::Fire,
+                Next::Fired(within) => Work::Fire(within),
                 Next::Rested => Work::Ask,
                 // The top of the loop looks.
                 Next::Look => continue,
@@ -121,21 +125,20 @@ impl Agent {
                 Work::Exchange(exchange) => {
                     last = Some(self.exchange(&exchange));
                 }
-                Work::Command(Decision::Clear { fresh, generation }) => {
+                Work::Command(Decision::Clear { fresh, generation }, _) => {
                     if let Err(error) = self.apply_clear(fresh, generation) {
                         self.note_error(&format!("clear failed: {error}"));
                     }
                 }
-                Work::Command(Decision::Close) => return Cause::Ended,
-                Work::Command(Decision::Folder(post, change)) => {
-                    let goes_on = self.change_folders(post, &change).unwrap_or(false);
+                Work::Command(Decision::Close, _) => return Cause::Ended,
+                Work::Command(Decision::Folder(post, change), within) => {
+                    let goes_on = (self.change_folders(post, &change, &within)).unwrap_or(false);
                     if !goes_on && !matches!(self.state, EngineState::Lost(_)) {
                         break;
                     }
                 }
-                Work::Fire => {
-                    let home = self.address().home().clone();
-                    if self.fire_schedules(&home).is_err() {
+                Work::Fire(within) => {
+                    if self.fire_schedules(&within).is_err() {
                         break;
                     }
                 }
@@ -241,7 +244,7 @@ impl Agent {
         loop {
             let outcome = match attempted {
                 Ok(outcome) => Ok(outcome),
-                Err(Fault::Provider(error)) => match self.record_failure(&error) {
+                Err(Fault::Provider(error)) => match self.record_failure(&error, exchange) {
                     Ok(()) => Err(error),
                     Err(failure) => return Err(unrecorded(&failure)),
                 },
@@ -332,7 +335,11 @@ impl Agent {
         }
     }
 
-    fn record_failure(&mut self, error: &ProviderError) -> Result<(), Unavailable> {
+    fn record_failure(
+        &mut self,
+        error: &ProviderError,
+        exchange: &Scope,
+    ) -> Result<(), Unavailable> {
         self.emitter().emit_or_end(Forensic::ProviderError {
             error: error.clone(),
         });
@@ -341,12 +348,17 @@ impl Agent {
             && self.resumes_at_reset()
             && let Some(at) = refusal.deferred()
         {
-            self.resume_at(at, refusal.limit)?;
+            self.resume_at(at, refusal.limit, exchange)?;
         }
         Ok(())
     }
 
-    fn resume_at(&mut self, resets_at: jiff::Timestamp, limit: Limit) -> Result<(), Unavailable> {
+    fn resume_at(
+        &mut self,
+        resets_at: jiff::Timestamp,
+        limit: Limit,
+        exchange: &Scope,
+    ) -> Result<(), Unavailable> {
         let now = jiff::Timestamp::now();
         let prompt = format!(
             "The provider refused requests at {} until {}; that time has passed. Carry on where you left off.",
@@ -362,7 +374,7 @@ impl Agent {
             ),
         };
         let scheduled = self.body.schedules.schedule(
-            &self.mailbox,
+            (&self.mailbox, exchange),
             Trigger::At(resets_at),
             prompt,
             RESUME_LABEL.into(),

@@ -279,7 +279,7 @@ impl Agent {
         if let Some(engine) = self.live_engine() {
             // The launch's, not the environment's, which may since name another folder.
             let scratch = &self.fleet.launch.scratch;
-            let bytes = engine.read(Some(exchange), |t| t.path_bytes(scratch))?;
+            let bytes = engine.read(exchange, |t| t.path_bytes(scratch))?;
             // The engine's figure is its own.
             total = total.saturating_add(bytes);
         }

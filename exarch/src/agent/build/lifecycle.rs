@@ -192,7 +192,7 @@ impl Agent {
                 .into(),
             )
             .ok()??;
-        match self.fleet.launch.factory.make(origin, Some(exchange)) {
+        match self.fleet.launch.factory.make(origin, exchange) {
             Ok(fresh) => Some((fresh, generation)),
             Err(why) => {
                 self.note_error(&format!(
@@ -222,12 +222,14 @@ impl Agent {
     /// Reboot this root's engine under `grants` and `cwd`, its prompt rendered
     /// from `template`, and swap it in only once every helper and the outgoing
     /// engine are certified stopped. The caller ends the agent, for it still has a line to write.
+    /// `within` stops a wait for the old shell's answer or the new one's start.
     pub(crate) fn rebind(
         &mut self,
         grants: GrantStack,
         cwd: CwdPath,
         template: String,
         survivors: Survivors,
+        within: &Scope,
     ) -> RebindOutcome {
         let roots = self.fleet.log.roots().len();
         if roots > 1 {
@@ -240,7 +242,7 @@ impl Agent {
             return self.ended();
         };
         if survivors == Survivors::Spare {
-            let workers = match engine.read(None, |t| t.workers()) {
+            let workers = match engine.read(within, |t| t.workers()) {
                 Ok(workers) => workers,
                 Err(lost) => {
                     return RebindOutcome::Failed(format!(
@@ -280,7 +282,7 @@ impl Agent {
         };
         let fresh = match launch.factory.make(
             recipe.fresh(self.body.log.grants().clone(), self.owns_console()),
-            None,
+            within,
         ) {
             Ok(fresh) => fresh,
             Err(why) => {

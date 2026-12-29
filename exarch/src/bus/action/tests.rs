@@ -75,7 +75,7 @@ fn a_stop_ends_the_exchange_and_takes_back_what_is_queued() {
         .inspect(|view| view.mail().job())
         .unwrap()
         .expect("an open job");
-    let stop = || UserAction::Stop(job);
+    let stop = || UserAction::Stop(Some(job));
     // A post that a stop does not take back.
     agent.mailbox.post_surface(0, None, Vec::new());
     agent.address().say("queued").unwrap();
@@ -113,11 +113,19 @@ fn a_refused_action_writes_nothing() {
         assert_eq!(written(&agent), before, "{why}");
         why
     };
-    assert!(matches!(refused(UserAction::Stop(job)), Declined::JobEnded));
+    assert!(matches!(
+        refused(UserAction::Stop(Some(job))),
+        Declined::JobEnded
+    ));
     assert!(matches!(refused(UserAction::Recall), Declined::Nothing));
     agent.fleet.log.exit_root(id, Cause::Cancelled);
     let command = UserAction::Command(Command::ContextRead(crate::bus::ContextRead::Context));
-    for action in [post(), command, UserAction::Recall, UserAction::Stop(job)] {
+    for action in [
+        post(),
+        command,
+        UserAction::Recall,
+        UserAction::Stop(Some(job)),
+    ] {
         assert!(matches!(refused(action), Declined::Ended(ended) if ended == id));
     }
 }
@@ -134,8 +142,18 @@ fn a_failed_run_answers_as_failed_after_its_owners_are_gone() {
         post(),
         command,
         UserAction::Recall,
-        UserAction::Stop(1.into()),
+        UserAction::Stop(Some(1.into())),
     ] {
         assert!(matches!(address.act(action), Err(Declined::Failed(_))));
     }
+}
+
+#[test]
+fn a_stop_that_saw_no_job_spares_one_that_opened_meanwhile() {
+    let (mut agent, agents) = fixture();
+    agent.address().say("go").unwrap();
+    let (_, exchange) = take_job(&mut agent.mailbox).expect("the prompt");
+    let why = agents.act(action_id("a", 1), agent.id(), UserAction::Stop(None));
+    assert!(matches!(why, Err(Declined::JobEnded)));
+    assert!(!exchange.is_cancelled());
 }

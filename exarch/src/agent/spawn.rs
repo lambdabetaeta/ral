@@ -138,7 +138,7 @@ impl PreparedFleet {
     ) -> io::Result<super::recover::PreparedRun> {
         let who = self.launch.root(FIRST_ID, FIRST_NAME.into(), &self.scope);
         let grants = first
-            .read(None, |t| t.recorded_grants())
+            .read(&self.launch.policy.stop, |t| t.recorded_grants())
             .map_err(|why| unstarted(&why.into_disconnect(), self.launch.run_dir()))?;
         let root = PreparedAgent::new(&self.launch, who, first, provider, grants)
             .map_err(io::Error::other)?;
@@ -221,7 +221,7 @@ fn prepare(
     name: &NameReservation,
     provider: Arc<Provider>,
     origin: Origin,
-    within: Option<&Scope>,
+    within: &Scope,
 ) -> Result<PreparedAgent, Error> {
     let attaching = match origin {
         Origin::Child(_) => EngineStep::Attach,
@@ -253,13 +253,13 @@ pub(crate) fn chosen(
     }
 }
 
-/// Child construction runs on the actor's thread, in its `exchange`, without borrowing its engine.
+/// Child construction runs on the actor's thread, under `within`, without borrowing its engine.
 pub(crate) fn helper(
     fleet: &Arc<Fleet>,
     actor: &AgentMailbox,
     body: &mut Body,
     Start { spec, parent }: Start,
-    exchange: &Scope,
+    within: &Scope,
     row: SideRow,
 ) -> Result<AgentAddress, BirthError> {
     if actor.address().who().fuel == 0 {
@@ -271,7 +271,7 @@ pub(crate) fn helper(
         task: spec.prompt,
         memory: spec.memory,
     };
-    child(fleet, actor, body, born, exchange, kind, row)
+    child(fleet, actor, body, born, within, kind, row)
 }
 
 /// Start an agent below `actor`, of this name, on this model and shell.
@@ -288,8 +288,8 @@ pub(super) fn child(
         .map_err(|why| unavailable(&why))?
         .map_err(agent_failure)?;
     let parent = Some(actor.address());
-    let child = prepare(fleet, parent, &name, provider, origin, Some(within))?;
-    birth(fleet, actor, body, (name, child), kind, vec![row])
+    let child = prepare(fleet, parent, &name, provider, origin, within)?;
+    birth(fleet, actor, body, (name, child), kind, vec![row], within)
 }
 
 pub(super) fn human_child(
@@ -298,7 +298,7 @@ pub(super) fn human_child(
     body: &mut Body,
     memory: Memory,
     requested: Option<&str>,
-    within: Option<&Scope>,
+    within: &Scope,
 ) -> Result<(), Unavailable> {
     let prepared = fleet
         .log
@@ -325,7 +325,7 @@ pub(super) fn human_child(
                     }
                     .into(),
                 ];
-                birth(fleet, actor, body, (name, child), kind, rows)
+                birth(fleet, actor, body, (name, child), kind, rows, within)
             });
             match born {
                 Ok(_) => return Ok(()),
@@ -349,6 +349,7 @@ fn birth(
     (name, child): (NameReservation, PreparedAgent),
     kind: BirthKind,
     rows: Vec<SideRow>,
+    within: &Scope,
 ) -> Result<AgentAddress, BirthError> {
     let id = child.who.id;
     let helper = child.who.parent().is_some();
@@ -360,8 +361,10 @@ fn birth(
             kind,
             child.system.clone(),
             rows,
+            within,
         )
-        .map_err(|why| unavailable(&why))?;
+        .map_err(|why| unavailable(&why))?
+        .map_err(|over| agent_failure(AgentFailure::NotStarted(over.cause)))?;
     let log = AgentLog::born(
         mailbox.emitter(),
         fleet.launch.run_dir(),

@@ -23,15 +23,16 @@ pub(crate) enum UserAction {
     Command(Command),
     /// Take back the queued human prompts.
     Recall,
-    /// Stop the job and take them back.
-    Stop(JobId),
+    /// Stop the job the window saw, or, where it saw none, the command or waking in
+    /// hand; and take them back.
+    Stop(Option<JobId>),
 }
 
 /// The reason the action was refused.
 #[derive(Debug)]
 pub(crate) enum Declined {
     Ended(AgentId),
-    /// The job to stop is not open.
+    /// What the window saw is not what there is to stop.
     JobEnded,
     /// No prompt is queued.
     Nothing,
@@ -42,7 +43,7 @@ impl fmt::Display for Declined {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ended(id) => write!(f, "agent {id} has ended; nothing was done"),
-            Self::JobEnded => f.write_str("that job is over; nothing was stopped"),
+            Self::JobEnded => f.write_str("that work is over; nothing was stopped"),
             Self::Nothing => f.write_str("no prompt is queued; nothing was taken back"),
             Self::Failed(why) => write!(
                 f,
@@ -87,8 +88,8 @@ impl Run {
                 let withdrawn = guard.withdrawal(agent).ok_or(Declined::Nothing)?;
                 (Some(withdrawn), None)
             }
-            UserAction::Stop(job) => {
-                if !guard.stoppable(agent, Some(job)) {
+            UserAction::Stop(seen) => {
+                if guard.job(agent) != seen || !guard.stoppable(agent) {
                     return Err(Declined::JobEnded);
                 }
                 guard.interrupt(agent);
@@ -153,7 +154,7 @@ impl AgentAddress {
     /// The texts a window that stops `job` gets back; `None` if it is not open.
     pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Declined> {
         let texts = self.recallable();
-        match self.act(UserAction::Stop(job)) {
+        match self.act(UserAction::Stop(Some(job))) {
             Ok(_) => Ok(Some(texts)),
             Err(Declined::JobEnded) => Ok(None),
             Err(why) => Err(why),

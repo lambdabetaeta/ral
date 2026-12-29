@@ -108,8 +108,16 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     let rows = vec![row("spawn")];
     let name = run.hold_name(id, &who.name);
     let (helper, commit) = parent
-        .birth((name, who), started("helper"), kind, "system".into(), rows)
-        .unwrap();
+        .birth(
+            (name, who),
+            started("helper"),
+            kind,
+            "system".into(),
+            rows,
+            &SessionScope::default(),
+        )
+        .unwrap()
+        .expect("nothing stops the birth");
     run.certify(commit.number()).unwrap();
     run.emitter(id).attach().unwrap();
     helper
@@ -175,7 +183,7 @@ fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<PostDetail>), Lease) {
 }
 
 fn next_command(mailbox: &mut AgentMailbox) -> Command {
-    let Next::Command(mut offered) = mailbox.next() else {
+    let Next::Command { mut offered, .. } = mailbox.next() else {
         panic!("expected a command")
     };
     let (_, OfferedItem::Command(_, command)) = offered

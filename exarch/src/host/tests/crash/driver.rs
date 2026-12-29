@@ -15,7 +15,7 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::XdgKind;
-use ral_core::process::CancelCause;
+use ral_core::process::{CancelCause, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
@@ -496,7 +496,7 @@ fn timer(run: &OwnDir) -> Host {
         .body
         .schedules
         .schedule(
-            &owner.mailbox,
+            (&owner.mailbox, &SessionScope::default()),
             crate::schedule::Trigger::After(Duration::from_millis(20)),
             "from the timer".into(),
             "alarm".into(),
@@ -513,7 +513,10 @@ fn timer(run: &OwnDir) -> Host {
 fn waking(run: &OwnDir) -> Host {
     let owner = dressed_owner(run);
     let watch = crate::record::tests::listening_schedule("c0", 0);
-    let booking = owner.mailbox.schedule("watch", watch, Vec::new()).unwrap();
+    let booking = owner
+        .mailbox
+        .schedule("watch", watch, Vec::new(), &SessionScope::default())
+        .unwrap();
     owner.emitter().certify().unwrap();
     let found = Ok(serde_json::from_str(r#"{"events":[1],"cursor":"c1"}"#).unwrap());
     owner.address().hear(

@@ -7,7 +7,7 @@
 - **What is unfinished is what no line holds**, and it is the line that ends it: the run says both in one, so a window sees no text twice, and none is missing. An answer's thoughts and prose are both unfinished until its one line comes ([[internals/session-record|session record]]).
 - **No action is sent twice.** A window numbers its actions, and the line an action causes bears the number, so the answer to "was it done?" is in the log, also after a cut link.
 - **Words wait for certification.** A prompt that a Stop, a recall or a close took out of the queue returns to the draft only once the line that took it is durable. Else a power cut could leave it both in the draft and with the agent. A queued `/new` or `/branch` that a close withdraws has no words to return, so the window that would get the words is told that it did not run. For the same reason one that still waits as the exarchate ends stays in the log, to be read when that is opened again: an app gives back only what no certified line bears.
-- **A Stop belongs to its moment:** it names the job, and its stream leads to one process of the run, so one that arrives late stops nothing.
+- **A Stop belongs to its moment:** it names the job that the window saw, or that there was none, and its stream leads to one process of the run. So one that arrives late, or crosses with a new job, stops nothing. One that saw no job is of the command or waking in hand as it arrives, which has no number.
 - **The end is said.** The run says that it is over; a stream that merely ends, or a far one that falls silent, is a lost link, and says nothing of the run.
 - **A line without its newline is the end of the stream**, on both sides: the run obeys no cut word, and a window calls no cut line damage.
 

@@ -23,9 +23,13 @@ pub(crate) enum Next<'a> {
         offered: OfferedItems<'a>,
         exchange: Lease,
     },
-    /// An offered command or join.
-    Command(OfferedItems<'a>),
-    Fired,
+    /// An offered command or join, and the scope it runs under.
+    Command {
+        offered: OfferedItems<'a>,
+        within: Lease,
+    },
+    /// A timer rang or a look brought news: the scope to wake under.
+    Fired(Lease),
     /// The agent's wake deadline passed without new work.
     Rested,
     /// The exarchate asks what its shell still runs.
@@ -174,26 +178,27 @@ impl Guard<'_> {
         if self
             .live_agents
             .get(&owner)
-            .is_some_and(|live| live.active || live.exchange.is_some())
+            .is_some_and(|live| live.active || live.exchange.is_some() || live.aside.is_some())
         {
             let live = self.live_agents.get_mut(&owner).expect("read above");
             live.active = false;
             live.bars = false;
             live.exchange = None;
+            live.aside = None;
         }
     }
 
-    /// Mark `unit` in hand; an input opens an exchange.
-    fn offer(&mut self, me: &AgentIdentity, unit: &OfferedItem) -> Option<Lease> {
+    /// Mark `unit` in hand under a new scope, which is an exchange for an `input`.
+    fn offer(&mut self, me: &AgentIdentity, unit: &OfferedItem, input: bool) -> Lease {
         let live = self
             .live_agents
             .get_mut(&me.id)
             .expect("a live owner has live state");
         live.offered_posts.extend(unit.posts());
-        let exchange = matches!(unit, OfferedItem::Input { .. }).then(|| Lease::under(&me.home));
-        live.begin(exchange.as_ref());
+        let lease = Lease::under(&me.home);
+        live.begin(&lease, input);
         live.bars = matches!(unit, OfferedItem::Command(_, Command::Folder(_)));
-        exchange
+        lease
     }
 }
 
@@ -211,18 +216,31 @@ impl AgentMailbox {
             match poll(&guard, me, guard.live_agent(me.id).ok()) {
                 Step::Ended => return Next::Ended,
                 Step::Offer(unit) => {
-                    let exchange = guard.offer(me, &unit);
+                    let input = matches!(*unit, OfferedItem::Input { .. });
+                    let lease = guard.offer(me, &unit, input);
                     drop(guard);
                     let offered = OfferedItems {
                         mailbox: self,
                         units: VecDeque::from([*unit]),
                     };
-                    return match exchange {
-                        Some(exchange) => Next::Take { offered, exchange },
-                        None => Next::Command(offered),
+                    return if input {
+                        Next::Take {
+                            offered,
+                            exchange: lease,
+                        }
+                    } else {
+                        Next::Command {
+                            offered,
+                            within: lease,
+                        }
                     };
                 }
-                Step::Fired => return Next::Fired,
+                Step::Fired => {
+                    let lease = Lease::under(&me.home);
+                    let live = guard.live_agents.get_mut(&me.id).expect("polled");
+                    live.aside = Some(lease.node());
+                    return Next::Fired(lease);
+                }
                 Step::Rested => return Next::Rested,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
@@ -296,7 +314,7 @@ impl AgentMailbox {
         let exchange = Lease::under(&me.home);
         let live = guard.live_agent_mut(me.id)?;
         live.stopped = false;
-        live.begin(Some(&exchange));
+        live.begin(&exchange, true);
         live.yields = true;
         drop(guard);
         Ok(Some(exchange))

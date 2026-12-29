@@ -368,13 +368,12 @@ impl Agent {
                     }
                 }));
             } else {
-                let within = Some(exchange);
                 let rewrite = take_front(
                     &mut offered,
                     &mut self.body,
                     &self.state,
                     &self.fleet,
-                    within,
+                    exchange,
                 )?;
                 assert!(rewrite.is_none(), "steering offers no rewrites");
             }

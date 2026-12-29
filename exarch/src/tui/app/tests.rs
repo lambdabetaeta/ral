@@ -408,7 +408,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some(job),
                 "Stop is not settlement"
             );
-            let Next::Command(mut offered) = mailbox.next() else {
+            let Next::Command { mut offered, .. } = mailbox.next() else {
                 panic!("the unrecalled command is offered");
             };
             assert!(matches!(
@@ -1203,7 +1203,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     assert!(app.overlay.is_none(), "Enter closes the overlay");
     let id = root.id();
     until(&mut app, |app| !app.window.log().queued(id).is_empty());
-    let Next::Command(mut offered) = root.mailbox.next() else {
+    let Next::Command { mut offered, .. } = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(

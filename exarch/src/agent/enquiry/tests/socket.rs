@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::test_helper::{FakeFactory, Guest};
+use ral_core::process::SessionScope;
 
 fn with_socket_enquiries<R>(
     factory: Arc<FakeFactory>,
@@ -71,11 +72,14 @@ fn a_marshalled_parent_reaches_the_child_engine() {
             .fleet
             .launch
             .factory
-            .make(ral_core::protocol::Origin::Child(parent.clone()), None)
+            .make(
+                ral_core::protocol::Origin::Child(parent.clone()),
+                &SessionScope::default(),
+            )
             .expect("a marshalled parent makes a child engine");
         assert_eq!(
             child
-                .read(None, |t| t.env_var("PARENT_MARK"))
+                .read(&SessionScope::default(), |t| t.env_var("PARENT_MARK"))
                 .expect("the child engine answers a probe"),
             Some("1".to_string()),
             "the parent's env var reached the child through marshalling"

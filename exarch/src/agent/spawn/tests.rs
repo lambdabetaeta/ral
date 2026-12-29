@@ -66,7 +66,7 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
 }
 
 fn next_join(parent: &mut Agent) -> AgentId {
-    let Next::Command(mut offered) = next(parent) else {
+    let Next::Command { mut offered, .. } = next(parent) else {
         panic!("a departing helper queues the join");
     };
     offered.join().unwrap().expect("a queued join")

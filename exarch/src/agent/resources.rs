@@ -78,7 +78,7 @@ fn resource_rows(
     engine: &Engine,
     fleet: &Fleet,
     address: &AgentAddress,
-    within: Option<&Scope>,
+    within: &Scope,
 ) -> Result<Vec<ProbeRow>, WaitError> {
     let mut rows = Vec::new();
 
@@ -223,7 +223,7 @@ pub(super) fn probe(
     state: &EngineState,
     fleet: &Fleet,
     address: &AgentAddress,
-    within: Option<&Scope>,
+    within: &Scope,
 ) -> Result<Card, String> {
     let engine = state.live(fleet.launch.run_dir())?;
     let rows = resource_rows(body, engine, fleet, address, within).map_err(|why| match why {

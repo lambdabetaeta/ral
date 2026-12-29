@@ -9,6 +9,8 @@ use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
 use crate::test_helper::{FakeFactory, Guest};
 #[cfg(unix)]
 use ral_core::carrier::Disconnect;
+#[cfg(unix)]
+use ral_core::process::RootCause;
 use ral_core::process::SessionScope;
 use ral_core::protocol::probe::Grants;
 use ral_core::test_access::worker_is_cancelled;
@@ -64,8 +66,14 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
         "an unstaged root cannot publish a reply"
     );
     assert_eq!(
-        branch.engine().read(None, |t| t.grants()).unwrap(),
-        parent.engine().read(None, |t| t.grants()).unwrap()
+        branch
+            .engine()
+            .read(&SessionScope::default(), |t| t.grants())
+            .unwrap(),
+        parent
+            .engine()
+            .read(&SessionScope::default(), |t| t.grants())
+            .unwrap()
     );
     assert_eq!(branch.address().who().fuel, parent.address().who().fuel);
     let (actor, id) = (parent.id(), branch.id());
@@ -177,7 +185,8 @@ fn a_root_runs_under_its_launch_grants() {
         assert_eq!(
             session
                 .engine()
-                .read(None, |t| t.path_entries(tmp.path().to_str().unwrap()))
+                .read(&SessionScope::default(), |t| t
+                    .path_entries(tmp.path().to_str().unwrap()))
                 .unwrap(),
             [] as [ral_core::protocol::probe::PathEntry; 0]
         );
@@ -232,7 +241,10 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     })
     .unwrap();
     assert_eq!(
-        parent.engine().read(None, |t| t.grants()).unwrap(),
+        parent
+            .engine()
+            .read(&SessionScope::default(), |t| t.grants())
+            .unwrap(),
         Grants::of(&grants, &ral_core::environ::EnvVars::new())
     );
     let c = format!(
@@ -241,9 +253,9 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         shown(&a)
     );
     let mut child = marshalled_child(&parent, "child", &c);
-    let scratch = parent
-        .engine()
-        .read(None, |t| t.env_var(crate::app::SCRATCH_VAR));
+    let scratch = parent.engine().read(&SessionScope::default(), |t| {
+        t.env_var(crate::app::SCRATCH_VAR)
+    });
     let scratch = ral_core::test_helper::real(scratch.unwrap().unwrap());
     let printed = format!("{scratch}/output");
     grants.push(ral_core::test_helper::layer(Grant {
@@ -258,7 +270,10 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         },
     }));
     assert_eq!(
-        child.engine().read(None, |t| t.grants()).unwrap(),
+        child
+            .engine()
+            .read(&SessionScope::default(), |t| t.grants())
+            .unwrap(),
         Grants::of(&grants, &ral_core::environ::EnvVars::new())
     );
     assert!(
@@ -276,7 +291,10 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         ..Grant::default()
     }));
     assert_eq!(
-        grandchild.engine().read(None, |t| t.grants()).unwrap(),
+        grandchild
+            .engine()
+            .read(&SessionScope::default(), |t| t.grants())
+            .unwrap(),
         Grants::of(&grants, &ral_core::environ::EnvVars::new())
     );
 }
@@ -308,7 +326,10 @@ fn a_shell_and_its_helpers_see_the_named_variable_and_no_other() {
             let heir = marshalled_child(&root, "heir", "`inherit");
             for agent in [&root, &narrowed, &heir] {
                 let seen = |name: &'static str| {
-                    agent.engine().read(None, move |t| t.env_var(name)).unwrap()
+                    agent
+                        .engine()
+                        .read(&SessionScope::default(), move |t| t.env_var(name))
+                        .unwrap()
                 };
                 assert_eq!(seen("EXARCH_NAMED").as_deref(), Some("1"));
                 assert_eq!(seen("EXARCH_UNNAMED"), None);
@@ -379,7 +400,7 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
             &mut parent.body,
             &parent.state,
             &parent.fleet,
-            None,
+            &SessionScope::default(),
         );
         fs::rename(&moved, &source).unwrap();
         result
@@ -595,4 +616,25 @@ fn uncertified_socket_reap_refuses_replacement_and_ends_cleanly() {
         matches!(f, Forensic::EngineDisconnected { .. })
     });
     assert_eq!((teardown, disconnected), (1, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_ends_a_launch_that_waits_for_a_silent_engine() {
+    let factory = FakeFactory::new([Guest::Freezes(Arc::new(true.into()))]);
+    let engine = LaunchEngine::remote(
+        factory,
+        ral_core::path::RemotePath::from_static("/work"),
+        ral_core::environ::EnvVars::new(),
+        vec![],
+    );
+    let scratch = Scratch::for_test(crate::app::EXARCH, "silent-launch").unwrap();
+    let mut cfg = launch_config(&scratch.test_sibling("run").unwrap(), 0);
+    let signal = SessionScope::default();
+    cfg.stop = Scope::clone(&signal);
+    signal.cancel(RootCause::Terminated);
+    let began = std::time::Instant::now();
+    let launched = Fleet::prepare(cfg, "system".into(), engine, RecordedGrants::default());
+    assert!(launched.is_err());
+    assert!(began.elapsed() < Duration::from_secs(10), "it waited on");
 }

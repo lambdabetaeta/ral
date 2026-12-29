@@ -84,7 +84,8 @@ fn a_booked_wakeup_holds_it() {
         origin: ScheduleOrigin::Agent,
         event: None,
     };
-    root.schedule("look", tomorrow, Vec::new()).unwrap();
+    root.schedule("look", tomorrow, Vec::new(), &SessionScope::default())
+        .unwrap();
     assert!(!dissolves(&root));
     assert!(root.unschedule("look", Vec::new()).unwrap());
     assert!(dissolves(&root));
@@ -123,7 +124,7 @@ fn work_that_opens_no_job_starts_the_count_as_it_is_put_down() {
     drop(offered);
     starts_the_count(address.run(), || {
         address.ring("on".into(), ScheduleId::new(0));
-        assert!(matches!(root.next(), Next::Fired));
+        assert!(matches!(root.next(), Next::Fired(_)));
         let _ = root.take_fired().unwrap();
     });
     assert!(dissolves(&root));

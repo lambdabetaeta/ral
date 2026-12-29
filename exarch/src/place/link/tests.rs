@@ -199,12 +199,19 @@ fn a_runs_engines_are_all_on_one_machine() {
         &ral_core::process::SessionScope::default(),
     )
     .unwrap();
-    let first = factory.dial(None).unwrap();
+    let first = factory
+        .dial(&ral_core::process::SessionScope::default())
+        .unwrap();
     let elsewhere = LocationError::Place {
         name: "box".into(),
         cause: PlaceFailure::Elsewhere,
     };
-    assert_eq!(factory.dial(None).map(drop), Err(elsewhere));
+    assert_eq!(
+        factory
+            .dial(&ral_core::process::SessionScope::default())
+            .map(drop),
+        Err(elsewhere)
+    );
     let parting = Instant::now();
     std::thread::scope(|threads| {
         threads.spawn(|| drop((first, factory)));

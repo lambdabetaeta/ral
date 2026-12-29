@@ -8,11 +8,14 @@ use crate::bus::{AgentAddress, Emitter, Heard, Refusal};
 use crate::failure::{McpFailure, reason};
 use crate::mcp::{McpToken, Polled, Server};
 use crate::provider::credential::Secret;
-use crate::record::{BirthKind, Forensic, Listening, Schedule, Unavailable, Waking, wakeup_text};
+use crate::record::{
+    AgentState, BirthKind, Forensic, Listening, Schedule, Transient, Unavailable, Waking,
+    wakeup_text,
+};
 use ral_core::process::Scope;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a server is waited for.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -125,8 +128,8 @@ fn look(
     stop: &Scope,
 ) -> Result<Polled, McpFailure> {
     let token: McpToken = Arc::new(move |_| Ok(token.clone()));
-    let until = Instant::now() + PATIENCE;
-    let server = Server::at(&event.server, &token, stop, until)?;
+    let within = stop.child_for(PATIENCE);
+    let server = Server::at(&event.server, &token, &within)?;
     server.poll(&event.event, &event.arguments, Some(cursor))
 }
 
@@ -187,6 +190,9 @@ impl Agent {
             Ok(provider) => {
                 let origin = launch.recipe().fresh(event.grants.clone(), false);
                 let born = (label, provider, origin);
+                // So a window sees something to stop while the engine starts.
+                let waking_up = Transient::State(AgentState::WaitingOnAgents);
+                self.emitter().transient(waking_up);
                 let (fleet, actor, body) = (&self.fleet, &self.mailbox, &mut self.body);
                 match spawn::child(fleet, actor, body, born, within, waking, row) {
                     Ok(_) => return Ok(()),

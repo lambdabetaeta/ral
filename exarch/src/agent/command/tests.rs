@@ -13,7 +13,7 @@ use crate::record::{
     ViewEvent,
 };
 use ral_core::own::OwnDir;
-use ral_core::process::RootCause;
+use ral_core::process::{RootCause, SessionScope};
 use ral_core::sync::LockExt as _;
 use std::sync::Arc;
 
@@ -61,7 +61,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
-    let Next::Command(mut offered) = session.mailbox.next() else {
+    let Next::Command { mut offered, .. } = session.mailbox.next() else {
         panic!("a queued command offers a hand");
     };
     assert!(
@@ -70,7 +70,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
             &mut session.body,
             &session.state,
             &session.fleet,
-            None
+            &SessionScope::default()
         )
         .unwrap()
         .is_none()
@@ -305,13 +305,22 @@ fn a_switch_that_cannot_be_certified_is_not_saved_and_that_is_told() {
     saved.lock_ignore_poison().project = Ok(project.clone());
     let command = Command::Model(routed_pick());
     session.address().act(UserAction::Command(command)).unwrap();
-    let Next::Command(mut offered) = session.mailbox.next() else {
+    let Next::Command { mut offered, .. } = session.mailbox.next() else {
         panic!("a queued command offers a hand");
     };
     let recorder = session.body.log.emitter();
     recorder.before_sync(|| Err(std::io::Error::other("the disk is full")));
     let (body, fleet) = (&mut session.body, &session.fleet);
-    assert!(super::take_front(&mut offered, body, &session.state, fleet, None).is_err());
+    assert!(
+        super::take_front(
+            &mut offered,
+            body,
+            &session.state,
+            fleet,
+            &SessionScope::default()
+        )
+        .is_err()
+    );
     assert_eq!(state::load(&project), None);
     let troubles = fleet.log.live().look(|state| state.troubles.clone());
     assert!(
@@ -366,7 +375,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
                 &mut session.body,
                 &session.state,
                 &session.fleet,
-                None,
+                &SessionScope::default(),
             )
             .unwrap();
             passes += 1;
@@ -386,4 +395,45 @@ fn a_drained_open_command_is_removed_with_its_post() {
         session.fleet.log.exit_run(RootCause::Cancelled);
         assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_with_no_job_ends_a_new_that_waits_for_an_engine() {
+    use crate::record::Memory;
+    use crate::test_helper::{FakeFactory, Guest};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let frozen = Arc::new(AtomicBool::new(false));
+    let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
+    let launch = crate::agent::TestLaunch::new("system");
+    let (mut session, _scratch) = Agent::socket_for_test(launch, factory);
+    let new = Command::ContextRead(ContextRead::Open {
+        memory: Memory::Amnemon,
+        name: Some("unopened".into()),
+    });
+    session.address().act(UserAction::Command(new)).unwrap();
+    frozen.store(true, Ordering::SeqCst);
+    let address = session.address().clone();
+    let Next::Command {
+        mut offered,
+        within,
+    } = session.mailbox.next()
+    else {
+        panic!("a queued command offers a hand");
+    };
+    address.act(UserAction::Stop(None)).unwrap();
+    let (body, state) = (&mut session.body, &session.state);
+    super::take_front(&mut offered, body, state, &session.fleet, &within).unwrap();
+    drop(offered);
+    frozen.store(false, Ordering::SeqCst);
+    assert_eq!(address.queued(), [] as [String; 0]);
+    assert!(session.fleet.log.named("unopened").is_err());
+    let told = crate::bus::commits(session.emitter());
+    let told = told.last().expect("the command's line");
+    assert!(
+        told.values()
+            .iter()
+            .any(|row| matches!(row, Record::Forensic(Forensic::Error { .. }))),
+        "{told:?}"
+    );
 }

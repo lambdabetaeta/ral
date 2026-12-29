@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// A run's time that no test lives to see.
-pub(super) fn later() -> std::time::Instant {
-    std::time::Instant::now() + Duration::from_secs(3600)
+pub(super) fn later() -> Duration {
+    Duration::from_secs(3600)
 }
 
 fn with_fleet_enquiries<R>(

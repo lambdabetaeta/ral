@@ -6,14 +6,14 @@ use super::super::run::Guard;
 use super::{AgentAddress, AgentIdentity, AgentMailbox, PostDetail, Refused};
 use crate::app::now_unix_ms;
 use crate::bus::{AgentLog, NameReservation};
-use crate::failure::notice;
+use crate::failure::{AgentFailure, notice};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
     NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status, Unavailable, message_text,
 };
 use ral_core::data::FOValue;
-use ral_core::process::{CancelCause, ScopeNode};
+use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use std::slice;
 use std::sync::Arc;
 
@@ -181,8 +181,8 @@ impl AgentAddress {
 }
 
 impl AgentMailbox {
-    /// Write the child's birth and install its live state under one lock.
-    /// Return the child's mailbox and its slice of the line.
+    /// Write the child's birth and install its live state under one lock, while `within`
+    /// stands. Return the child's mailbox and its slice of the line, or why it is over.
     pub(crate) fn birth(
         &self,
         (name, child): (NameReservation, Arc<AgentIdentity>),
@@ -190,7 +190,8 @@ impl AgentMailbox {
         kind: BirthKind,
         system: String,
         rows: Vec<SideRow>,
-    ) -> Result<(Self, Commit), Unavailable> {
+        within: &Scope,
+    ) -> Result<Result<(Self, Commit), Cancellation>, Unavailable> {
         let birth = Birth {
             child: child.id,
             actor: self.id(),
@@ -202,6 +203,10 @@ impl AgentMailbox {
         let born = {
             let mut guard = self.run().lock()?;
             let _ = guard.live_agent(self.id())?;
+            // A Stop strikes under this lock: it is before the birth or after it.
+            if let Err(over) = within.poll() {
+                return Ok(Err(over));
+            }
             if let Some(command) = birth.command() {
                 guard.require_taken_post(self.id(), command)?;
             }
@@ -219,7 +224,7 @@ impl AgentMailbox {
             _name: name,
             address: AgentAddress::new(child, Arc::clone(&self.run)),
         };
-        Ok((newborn, born))
+        Ok(Ok((newborn, born)))
     }
 
     /// Note `text` to `target`; `row` records, for this agent, whether it was
@@ -334,23 +339,34 @@ impl AgentMailbox {
     }
 
     /// Take the `/clear` command and start afresh: the new generation, or
-    /// `None` where the clear is refused.
+    /// `None` where the clear is refused, as it is once `within` is over.
     pub(crate) fn clear(
         &self,
         take: PostId,
         log: &mut AgentLog,
+        within: &Scope,
     ) -> Result<Option<u64>, Unavailable> {
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
             let _ = guard.live_agent(self.id())?;
             guard.require_taken_post(self.id(), take)?;
-            if self.parent().is_some() && guard.view(&self.who)?.mail().answering() {
+            let answers = self.parent().is_some() && guard.view(&self.who)?.mail().answering();
+            let refused = if answers {
+                Some("Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into())
+            } else {
+                let over = within.poll().err();
+                over.map(|over| {
+                    format!(
+                        "cannot clear: {}",
+                        AgentFailure::NotStarted(over.cause).describe()
+                    )
+                })
+            };
+            if let Some(text) = refused {
                 let taken = LocalControl::Taken {
                     posts: NonEmpty::one(take),
                 };
-                let refusal = Forensic::Error {
-                    text: "Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into(),
-                };
+                let refusal = Forensic::Error { text };
                 let rows = rows_of(NonEmpty::one(taken), [SideRow::from(refusal).into()]);
                 let _ = guard.local(self.id(), rows, None, None)?;
                 return Ok(None);

@@ -35,7 +35,7 @@ use ral_core::engine::EngineDefinition;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::CwdPath;
-use ral_core::process::Scope;
+use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::sync::LockExt;
@@ -181,7 +181,14 @@ pub(crate) fn test_agent(
         .into(),
     ];
     let birth = |actor: &AgentMailbox, kind| {
-        actor.birth((reserved, who), started, kind, String::new(), rows)
+        actor.birth(
+            (reserved, who),
+            started,
+            kind,
+            String::new(),
+            rows,
+            &SessionScope::default(),
+        )
     };
     let (mailbox, commit) = if let Some(parent) = parent {
         let kind = BirthKind::Helper {
@@ -211,7 +218,8 @@ pub(crate) fn test_agent(
         drop(fixture);
         born
     }
-    .expect("a synthetic agent's head records");
+    .expect("a synthetic agent's head records")
+    .expect("nothing stops a fixture birth");
     fleet
         .log
         .certify(commit.number())
@@ -441,7 +449,7 @@ pub(crate) fn schedule(
         .body
         .schedules
         .schedule(
-            &session.mailbox,
+            (&session.mailbox, &SessionScope::default()),
             trigger,
             prompt,
             label,
@@ -646,7 +654,10 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
                 .fleet
                 .launch
                 .factory
-                .make(ral_core::protocol::Origin::Child(parent), None)
+                .make(
+                    ral_core::protocol::Origin::Child(parent),
+                    &SessionScope::default(),
+                )
                 .expect("the parent this run marshalled");
             self.child = Some((engine, spec.memory));
             Ok(FOValue::Unit)
@@ -690,7 +701,10 @@ pub(crate) fn human_child(
     let engine = fleet
         .launch
         .factory
-        .make(recipe.fresh(RecordedGrants::default(), true), None)
+        .make(
+            recipe.fresh(RecordedGrants::default(), true),
+            &SessionScope::default(),
+        )
         .map_err(|why| failure(EngineStep::Starting, why).plain())?;
     let actor = session.address().clone();
     let post = actor
@@ -724,7 +738,9 @@ fn prepare_fixture(
     provider: Arc<Provider>,
 ) -> Result<(NameReservation, PreparedAgent), String> {
     let grants = engine
-        .read(None, |transport| transport.recorded_grants())
+        .read(&SessionScope::default(), |transport| {
+            transport.recorded_grants()
+        })
         .map_err(|why| why.to_string())?;
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
@@ -771,13 +787,16 @@ fn bind_fixture(
         .into(),
     ];
     let memory = kind.memory();
-    let (mailbox, commit) = actor.birth(
-        (name, Arc::clone(&prepared.who)),
-        prepared.started.clone(),
-        kind,
-        prepared.system.clone(),
-        rows,
-    )?;
+    let (mailbox, commit) = actor
+        .birth(
+            (name, Arc::clone(&prepared.who)),
+            prepared.started.clone(),
+            kind,
+            prepared.system.clone(),
+            rows,
+            &SessionScope::default(),
+        )?
+        .expect("nothing stops a fixture birth");
     let log = AgentLog::born(
         mailbox.emitter(),
         fleet.launch.run_dir(),
@@ -885,7 +904,10 @@ impl Agent {
             .fleet
             .launch
             .factory
-            .make(recipe.fresh(RecordedGrants::default(), false), None)
+            .make(
+                recipe.fresh(RecordedGrants::default(), false),
+                &SessionScope::default(),
+            )
             .map_err(|why| failure(EngineStep::Starting, why).plain())?;
         drive_birth(self, name, engine, Memory::Amnemon)
     }
@@ -896,11 +918,17 @@ impl Agent {
             .act(UserAction::Command(command))
             .map_err(|why| why.to_string())?;
         let decision = {
-            let Next::Command(mut offered) = self.mailbox.next() else {
+            let Next::Command { mut offered, .. } = self.mailbox.next() else {
                 return Err("the fixture did not offer the clear command".into());
             };
-            super::command::take_front(&mut offered, &mut self.body, &self.state, &self.fleet, None)
-                .map_err(|why| why.to_string())?
+            super::command::take_front(
+                &mut offered,
+                &mut self.body,
+                &self.state,
+                &self.fleet,
+                &SessionScope::default(),
+            )
+            .map_err(|why| why.to_string())?
         };
         match decision {
             Some(super::command::Decision::Clear { fresh, generation }) => {

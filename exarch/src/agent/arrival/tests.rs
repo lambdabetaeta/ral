@@ -201,7 +201,10 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     session.ral(&SessionScope::default().child(), "cancel $h_stop", 10);
 
     let states = || {
-        let rows = session.engine().read(None, |t| t.workers()).unwrap();
+        let rows = session
+            .engine()
+            .read(&SessionScope::default(), |t| t.workers())
+            .unwrap();
         let id = |title: &str, reached: fn(&WorkerState) -> bool| {
             let row = |r: &&ral_core::fact::WorkerRow| r.title == title && reached(&r.state);
             rows.iter().find(row).map(|row| row.id)

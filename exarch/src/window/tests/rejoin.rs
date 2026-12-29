@@ -426,7 +426,7 @@ fn without_a_link_nothing_is_sent_and_each_act_is_told_so() {
     while window.within(Duration::from_millis(100)).is_some() {}
     for action in [
         SentAction::Post("words".into()),
-        SentAction::Stop(JobId::from(1)),
+        SentAction::Stop(Some(JobId::from(1))),
         SentAction::Recall,
         SentAction::ContextRewrite(ContextRewrite::Clear),
     ] {

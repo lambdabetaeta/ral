@@ -180,7 +180,10 @@ pub(crate) fn preflight(
                     None => fleet
                         .launch
                         .factory
-                        .make(recipe.fresh(grants.clone(), above.is_none()), None)
+                        .make(
+                            recipe.fresh(grants.clone(), above.is_none()),
+                            &fleet.launch.policy.stop,
+                        )
                         .map_err(|why| unstarted(&why, fleet.launch.run_dir()).to_string())?,
                 };
                 let called = started.name.as_str().into();
@@ -276,7 +279,9 @@ impl PreparedRun {
     pub(super) fn probe_grants(&self, id: AgentId) -> ral_core::protocol::RecordedGrants {
         self.owners[&id]
             .engine
-            .read(None, |engine| engine.recorded_grants())
+            .read(&self.fleet.launch.policy.stop, |engine| {
+                engine.recorded_grants()
+            })
             .expect("an uninstalled recovery engine reports its grants")
     }
 

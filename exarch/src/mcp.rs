@@ -14,14 +14,13 @@ use crate::provider::credential::Secret;
 use crate::provider::{EXECUTOR, tls, wait_for_cancel};
 use ral_core::data::FOValue;
 use ral_core::data::json::{self, write::JsonDialect};
-use ral_core::process::Scope;
+use ral_core::process::{CancelCause, Scope};
 use reply::{MOST_EVENTS, Offer, Page, Refused, read, said};
 use reqwest::Request;
 use reqwest::header::{ACCEPT, HeaderMap};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Instant;
 
 const REVISION: &str = "2026-07-28";
 const EVENTS: &str = "io.modelcontextprotocol/events";
@@ -35,13 +34,12 @@ static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 pub(crate) type McpToken =
     Arc<dyn Fn(&Address) -> Result<Option<Secret>, McpFailure> + Send + Sync>;
 
-/// A server, what it is asked with, and until when.
+/// A server, what it is asked with, and the scope of the asking.
 pub(crate) struct Server<'a> {
     address: &'a Address,
     token: Option<Secret>,
     client: reqwest::Client,
-    stop: &'a Scope,
-    until: Instant,
+    within: Scope,
 }
 
 impl<'a> Server<'a> {
@@ -49,15 +47,13 @@ impl<'a> Server<'a> {
     pub(crate) fn at(
         address: &'a Address,
         token: &McpToken,
-        stop: &'a Scope,
-        until: Instant,
+        within: &Scope,
     ) -> Result<Self, McpFailure> {
         let mut server = Self {
             address,
             token: None,
             client: tls::client(address.is_here()),
-            stop,
-            until,
+            within: within.clone(),
         };
         let (saved, address) = (Arc::clone(token), address.clone());
         let read = EXECUTOR.spawn_blocking(move || saved(&address));
@@ -66,15 +62,18 @@ impl<'a> Server<'a> {
         Ok(server)
     }
 
-    /// `work`, dropped at a Stop or at the deadline, which closes its connection.
+    /// `work`, dropped when the scope ends, which closes its connection.
     fn wait<T>(&self, work: impl Future<Output = Result<T, McpFailure>>) -> Result<T, McpFailure> {
         EXECUTOR.block_on(async {
             tokio::select! {
                 biased;
-                () = wait_for_cancel(self.stop) => Err(McpFailure::Unsure("stopped".into())),
-                () = tokio::time::sleep_until(self.until.into()) => {
-                    Err(McpFailure::Unsure("the time allowed ran out".into()))
-                }
+                () = wait_for_cancel(&self.within) => Err(McpFailure::Unsure(
+                    match self.within.cause() {
+                        Some(CancelCause::TimedOut) => "the time allowed ran out",
+                        _ => "stopped",
+                    }
+                    .into(),
+                )),
                 done = work => done,
             }
         })
@@ -302,8 +301,8 @@ mod tests {
         }
 
         fn server(&self) -> Result<Server<'_>, McpFailure> {
-            let until = Instant::now() + self.time;
-            Server::at(&self.address, &self.token, &self.stop, until)
+            let within = self.stop.child_for(self.time);
+            Server::at(&self.address, &self.token, &within)
         }
 
         fn list(&self) -> Result<Listing, McpFailure> {

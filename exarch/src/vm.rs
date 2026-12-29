@@ -515,7 +515,7 @@ impl MachineFactory {
 }
 
 impl Factory for MachineFactory {
-    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+    fn make(&self, origin: Origin, within: &Scope) -> Result<Engine, Disconnect> {
         self.dial()
             .map_err(|cause| undialled(cause, &origin))?
             .attach(origin, within)

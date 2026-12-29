@@ -16,7 +16,7 @@ fn told(why: McpFailure, asked: &str) -> Error {
 impl Dispatch<'_> {
     pub(super) fn mcp_list(&self, address: &Address) -> Result<FOValue, Error> {
         let token = &self.fleet.launch.policy.mcp_token;
-        Server::at(address, token, self.exchange, self.until)
+        Server::at(address, token, &self.call)
             .and_then(|server| server.list())
             .map(Datum::encode)
             .map_err(|why| told(why, &format!("mcp-list {address}")))
@@ -28,7 +28,7 @@ impl Dispatch<'_> {
         let subject = format!("'{}' at {}", escape_line_breaks(&call.tool), call.address);
         let asked = format!("mcp-call {subject}");
         let token = &self.fleet.launch.policy.mcp_token;
-        let server = Server::at(&call.address, token, self.exchange, self.until);
+        let server = Server::at(&call.address, token, &self.call);
         let prepared = server.and_then(|server| {
             let request = server.prepare(&call.tool, &call.arguments)?;
             Ok((server, request))

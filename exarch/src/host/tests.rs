@@ -15,6 +15,7 @@ use crate::record::{
     AgentId, Commit, Control, Cursor, Forensic, Memory, Record, Sender, Survivors, Transcript,
     Voice,
 };
+use ral_core::process::SessionScope;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -285,7 +286,7 @@ fn a_due_wakeup_opens_a_job_at_rest() {
     root.body
         .schedules
         .schedule(
-            &root.mailbox,
+            (&root.mailbox, &SessionScope::default()),
             soon,
             "stir".into(),
             "soon".into(),

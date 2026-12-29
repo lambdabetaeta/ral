@@ -363,7 +363,9 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
         let at = now.checked_add(Duration::from_hours(hours)).unwrap();
         let since = here(&agent.fleet.log);
         let before = agent.emitter().sync_count();
-        agent.resume_at(at, Limit::Allowance).unwrap();
+        agent
+            .resume_at(at, Limit::Allowance, &SessionScope::default())
+            .unwrap();
         assert_eq!(agent.emitter().sync_count() - before, 1);
         let commit = only_commit(&agent.fleet.log, since);
         assert!(matches!(commit.values().as_slice(), [
@@ -673,7 +675,12 @@ fn a_refusal_met_unattended_books_no_resume_and_copies_nothing() {
         IdleQuestion::Quiet,
         "and nothing is asked again"
     );
-    agent.record_failure(&limit()).unwrap();
+    let stopped = SessionScope::default().child();
+    stopped.cancel(CancelCause::Interrupted);
+    agent.record_failure(&limit(), &stopped).unwrap();
+    assert!(!booked(&agent), "a stopped agent does not come back");
+    let stands = SessionScope::default();
+    agent.record_failure(&limit(), &stands).unwrap();
     assert!(booked(&agent), "as it would for a person");
 }
 

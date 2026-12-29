@@ -335,7 +335,8 @@ fn refusals() -> String {
             F::Resting { .. } => F::NoReturnRecipient,
             F::NoReturnRecipient => F::AtRest,
             F::AtRest => F::Woken,
-            F::Woken => F::ReplyPending(name()),
+            F::Woken => F::NotStarted(CancelCause::Interrupted),
+            F::NotStarted(_) => F::ReplyPending(name()),
             F::ReplyPending(_) => F::ReplyAbsent(name()),
             F::ReplyAbsent(_) => F::ReplyStopped(name()),
             F::ReplyStopped(_) => F::ReplyFailed {

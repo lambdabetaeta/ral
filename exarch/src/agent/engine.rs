@@ -63,14 +63,10 @@ impl Link {
 /// What `probe` reads over `transport`, unless the engine is silent and `within` is cancelled.
 fn read<T>(
     transport: &dyn Transport,
-    within: Option<&Scope>,
+    within: &Scope,
     probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
 ) -> Result<T, WaitError> {
-    let read = match within {
-        Some(within) => probe(&Stoppable { transport, within }),
-        None => probe(transport),
-    };
-    read.map_err(|e| match e {
+    probe(&Stoppable { transport, within }).map_err(|e| match e {
         ProbeError::Unanswered(why) => why,
         ProbeError::Rejected { probe, cause } => {
             let fault = ConnectionFault::ProbeRejected { probe, cause };
@@ -86,7 +82,7 @@ impl Engine {
     ///
     /// # Errors
     /// The engine did not answer, or `within` stopped the wait.
-    pub(crate) fn new(link: Link, within: Option<&Scope>) -> Result<Self, WaitError> {
+    pub(crate) fn new(link: Link, within: &Scope) -> Result<Self, WaitError> {
         let grants = read(link.transport(), within, |t| t.grants())?;
         Ok(Self { link, grants })
     }
@@ -132,7 +128,7 @@ impl Engine {
     /// [`read`] over this engine.
     pub(crate) fn read<T>(
         &self,
-        within: Option<&Scope>,
+        within: &Scope,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
     ) -> Result<T, WaitError> {
         read(self.transport(), within, probe)
@@ -142,7 +138,7 @@ impl Engine {
     pub(crate) fn workers_at_once(&self) -> Result<Vec<WorkerRow>, WaitError> {
         let over = SessionScope::default().child();
         over.cancel(CancelCause::Cancelled);
-        self.read(Some(&over), |transport| transport.workers())
+        self.read(&over, |transport| transport.workers())
     }
 
     /// End this engine and certify that its supervised work has stopped. Over an engine that is

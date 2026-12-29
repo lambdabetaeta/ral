@@ -2,6 +2,7 @@
 
 use super::recording::RecordingFailure;
 use ral_core::fact::{Count, NumberFault};
+use ral_core::process::CancelCause;
 use std::fmt::Write as _;
 use strum::IntoStaticStr;
 
@@ -10,6 +11,8 @@ pub(crate) enum ScheduleFailure {
     NoFutureOccurrence(String),
     DuplicateLiveLabel(String),
     Reserved(String),
+    /// The work that asked for it was over first.
+    NotBooked(CancelCause),
     Recording {
         label: Option<String>,
         trigger: Option<String>,
@@ -99,6 +102,9 @@ impl ScheduleFailure {
                 "'{}' is the harness's booking to resume after a provider limit",
                 label.escape_debug()
             ),
+            Self::NotBooked(cause) => {
+                format!("stopped before it was booked ({})", cause.message())
+            }
             Self::Recording {
                 label,
                 trigger,
@@ -125,7 +131,7 @@ impl ScheduleFailure {
             Self::Reserved(_) => vec![
                 "it retires itself when it fires; choose another label for your own wakeup".into(),
             ],
-            Self::NoFutureOccurrence(_) => Vec::new(),
+            Self::NoFutureOccurrence(_) | Self::NotBooked(_) => Vec::new(),
         }
     }
 }

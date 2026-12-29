@@ -31,6 +31,8 @@ pub(super) struct LiveAgent {
     pub(super) attached: bool,
     /// The exchange of an input in hand.
     pub(super) exchange: Option<ScopeNode>,
+    /// The scope of a command or a waking in hand, which is no exchange.
+    pub(super) aside: Option<ScopeNode>,
     /// That exchange is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
     pub(super) fired: BTreeMap<String, ScheduleId>,
@@ -62,6 +64,7 @@ impl LiveAgent {
             who,
             attached: false,
             exchange: None,
+            aside: None,
             yields: false,
             fired: BTreeMap::new(),
             heard: BTreeMap::new(),
@@ -77,17 +80,18 @@ impl LiveAgent {
         }
     }
 
-    /// Work is in hand, under `exchange` if it is one.
-    pub(super) fn begin(&mut self, exchange: Option<&Lease>) {
-        self.exchange = exchange.map(Lease::node);
+    /// Work is in hand under `lease`, an exchange or not.
+    pub(super) fn begin(&mut self, lease: &Lease, is_exchange: bool) {
+        self.exchange = is_exchange.then(|| lease.node());
+        self.aside = (!is_exchange).then(|| lease.node());
         self.yields = false;
         self.active = true;
     }
 
     pub(super) fn interrupt(&mut self) {
         self.stopped = true;
-        if let Some(exchange) = &self.exchange {
-            exchange.cancel(CancelCause::Interrupted);
+        for in_hand in self.exchange.iter().chain(&self.aside) {
+            in_hand.cancel(CancelCause::Interrupted);
         }
     }
 

@@ -20,7 +20,7 @@ impl Dispatch<'_> {
         let act = EnquiryAction::Spawn;
         let subject = Some(name.as_str());
         let row = Self::row(act, subject, Ok(start.spec.prompt.clone()));
-        match spawn::helper(self.fleet, self.owner, self.body, start, self.exchange, row) {
+        match spawn::helper(self.fleet, self.owner, self.body, start, &self.call, row) {
             Ok(child) => self.stood(act, subject, Some(child.id())),
             Err(BirthError::Refused(why)) => {
                 let why = why.with_context("exarch-agents `start");

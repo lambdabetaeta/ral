@@ -134,7 +134,8 @@ fn to_run() -> Vec<ToRun> {
         SentAction::ContextRewrite(ContextRewrite::Rewind(3)),
         SentAction::Model(named),
         SentAction::Recall,
-        SentAction::Stop(JobId::from(2)),
+        SentAction::Stop(Some(JobId::from(2))),
+        SentAction::Stop(None),
     ];
     let reads = [ContextRead::Context, ContextRead::Resources].map(SentAction::ContextRead);
     let rewrites = [ContextRewrite::Clear, ContextRewrite::Close].map(SentAction::ContextRewrite);

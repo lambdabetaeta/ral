@@ -4,6 +4,7 @@ use crate::agent::Agent;
 use crate::record::{Brief, FolderChange, FolderOutcome, PostId, Survivors, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::path::CwdPath;
+use ral_core::process::Scope;
 use ral_core::sync::LockExt;
 use std::sync::Arc;
 
@@ -40,6 +41,7 @@ impl Agent {
         &mut self,
         post: PostId,
         change: &FolderChange,
+        within: &Scope,
     ) -> Result<bool, Unavailable> {
         let fleet = Arc::clone(&self.fleet);
         let folder_host = fleet.launch.policy.folder_host.as_ref();
@@ -50,7 +52,7 @@ impl Agent {
         fleet.log.certify(post.get())?;
         crate::crash::hit(crate::crash::Point::FoldersAsked);
         let outcome = folder_host.change(change, &mut |grants, cwd, system, survivors| {
-            self.rebind(grants, cwd, system, survivors)
+            self.rebind(grants, cwd, system, survivors, within)
         });
         crate::crash::hit(crate::crash::Point::FoldersChanged);
         let ends = matches!(outcome, FolderOutcome::Ended { .. });

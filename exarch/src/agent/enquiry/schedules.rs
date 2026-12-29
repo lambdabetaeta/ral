@@ -53,7 +53,7 @@ impl Dispatch<'_> {
             .clamp(Duration::from_mins(1), Duration::from_hours(365 * 24));
         let selected = spawn::chosen(self.fleet, self.body, &on.model)?;
         let token = &self.fleet.launch.policy.mcp_token;
-        let polled = Server::at(&on.server, token, self.exchange, self.until)
+        let polled = Server::at(&on.server, token, &self.call)
             .and_then(|server| server.poll(&on.event, &on.arguments, None))
             .map_err(|why| super::failure(&ExarchFailure::Mcp(why)))?;
         Ok(Trigger::Event(Box::new(Listening {
@@ -84,7 +84,7 @@ impl Dispatch<'_> {
         let row = Self::row(act, subject, Ok(trigger.describe()));
         let listens = matches!(trigger, Trigger::Event(_));
         let result = self.body.schedules.schedule(
-            self.owner,
+            (self.owner, &self.call),
             trigger,
             prompt,
             label.into(),

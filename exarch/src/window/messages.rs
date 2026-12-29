@@ -13,7 +13,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 21;
+pub(crate) const SHAPE: u32 = 22;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -86,7 +86,7 @@ pub(crate) enum SentAction {
     Model(PickByName),
     Folder(FolderChange),
     Recall,
-    Stop(JobId),
+    Stop(Option<JobId>),
 }
 
 impl fmt::Display for SentAction {

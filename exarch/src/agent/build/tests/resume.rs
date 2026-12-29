@@ -10,6 +10,7 @@ use crate::record::{
     BirthKind, ModelSelection, Schedule, ScheduleOrigin, Started, Status, Transcript, Waking,
 };
 use genai::chat::ChatRole;
+use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 
 pub(super) fn scan_run(dir: &OwnDir) -> ValidatedTree {
@@ -125,7 +126,9 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         origin: ScheduleOrigin::Agent,
         event: None,
     };
-    let booked = helpers[2].mailbox.schedule("broken", booking, vec![]);
+    let booked = helpers[2]
+        .mailbox
+        .schedule("broken", booking, vec![], &SessionScope::default());
     let _ = booked.unwrap();
     let ids = helpers.each_ref().map(Agent::id);
     let (under, kept_id) = (grandchild.id(), kept.id());
@@ -405,7 +408,12 @@ fn a_resume_misses_no_look_and_reopens_a_woken_agent_as_woken() {
     let parent = started(&dir, "woken");
     let booking = parent
         .mailbox
-        .schedule("watch", listening_schedule("a", 0), vec![])
+        .schedule(
+            "watch",
+            listening_schedule("a", 0),
+            vec![],
+            &SessionScope::default(),
+        )
         .unwrap();
     let run = &parent.fleet.log;
     let name = run.reserve(Some("watch")).unwrap().unwrap();
@@ -426,8 +434,16 @@ fn a_resume_misses_no_look_and_reopens_a_woken_agent_as_woken() {
     });
     let (mailbox, commit) = parent
         .mailbox
-        .birth((name, who), born, kind, "system".into(), vec![])
-        .unwrap();
+        .birth(
+            (name, who),
+            born,
+            kind,
+            "system".into(),
+            vec![],
+            &SessionScope::default(),
+        )
+        .unwrap()
+        .expect("nothing stops the birth");
     run.certify(commit.number()).unwrap();
     drop((mailbox, parent));
 

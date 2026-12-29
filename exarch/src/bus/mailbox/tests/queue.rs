@@ -111,14 +111,14 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
             ContextRead::Resources,
         )))
         .unwrap();
-    let Next::Command(mut offered) = root.next() else {
+    let Next::Command { mut offered, .. } = root.next() else {
         panic!("expected clear")
     };
     assert!(
         matches!(offered.front(), Some(OfferedItem::Command(id, Command::ContextRewrite(ContextRewrite::Clear))) if *id == clear)
     );
     let generation = offered
-        .take_by(|owner, post| owner.clear(post, &mut log))
+        .take_by(|owner, post| owner.clear(post, &mut log, &SessionScope::default()))
         .unwrap();
     assert_eq!(generation, Some(1));
     drop(offered);

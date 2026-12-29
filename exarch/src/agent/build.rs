@@ -50,7 +50,7 @@ pub struct SavedModel {
 
 pub struct LaunchConfig {
     /// Stops the launch until there is a log.
-    pub stop: Option<Scope>,
+    pub stop: Scope,
     pub run_dir: OwnDir,
     pub returns: bool,
     /// `None` where the folders cannot be changed.
@@ -78,7 +78,7 @@ impl LaunchConfig {
     #[must_use]
     pub fn for_test(run_dir: &OwnDir) -> Self {
         Self {
-            stop: None,
+            stop: Scope::clone(&SessionScope::default()),
             run_dir: run_dir.clone(),
             returns: false,
             folder_host: None,
@@ -195,23 +195,24 @@ impl Fleet {
             template: Arc::from(system),
             engine: session,
         };
-        let engine = (factory.make(recipe.fresh(recorded, true), None))
+        let engine = (factory.make(recipe.fresh(recorded, true), &cfg.stop))
             .map_err(|why| unstarted(&why, run_dir))?;
-        recipe.template =
-            crate::prompt::furnish(&recipe.template, engine.transport()).map_err(|why| {
-                let _ = engine.end(&SessionScope::default());
-                io::Error::other(why)
-            })?;
-        let index = BuiltinIndex::resolve(engine.read(None, |t| t.builtin_names()).map_err(lost)?);
+        recipe.template = crate::prompt::furnish(&recipe.template, engine.transport(), &cfg.stop)
+            .map_err(|why| {
+            let _ = engine.end(&SessionScope::default());
+            io::Error::other(why)
+        })?;
+        let builtins = engine.read(&cfg.stop, |t| t.builtin_names());
+        let index = BuiltinIndex::resolve(builtins.map_err(lost)?);
         let scratch = engine
-            .read(None, |t| t.env_var(SCRATCH_VAR))
+            .read(&cfg.stop, |t| t.env_var(SCRATCH_VAR))
             .map_err(lost)?
             .ok_or_else(|| {
                 io::Error::other(format!(
                     "the engine has no {SCRATCH_VAR} environment variable"
                 ))
             })?;
-        let not_given = engine.read(None, |t| t.grants()).map_err(lost)?.not_given;
+        let not_given = engine.grants().not_given.clone();
         Ok((
             PreparedFleet::new(Launch {
                 policy: cfg,

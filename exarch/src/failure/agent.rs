@@ -7,6 +7,7 @@ use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::{Datum, as_datum};
 use ral_core::fact::ConnectionFailure;
+use ral_core::process::CancelCause;
 use ral_core::protocol::Fault;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, time::Duration};
@@ -35,6 +36,8 @@ pub(crate) enum AgentFailure {
     Woken,
     /// What is wrong with the grant of a `` `listen ``.
     Booking(String),
+    /// The work that asked for it was over first.
+    NotStarted(CancelCause),
     ReplyPending(String),
     ReplyAbsent(String),
     ReplyStopped(String),
@@ -149,7 +152,7 @@ pub(crate) fn describe_invalid_agent_name(name: &str) -> String {
 }
 
 impl AgentFailure {
-    pub(super) fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::NoFuel => "no spawn fuel remains at this depth. Fuel bounds how deep a chain of spawns may recurse, not how many helpers may be started at an allowed depth".into(),
             Self::NameMalformed(name) => describe_invalid_agent_name(name),
@@ -202,6 +205,9 @@ impl AgentFailure {
             Self::Booking(fault) => format!("`listen is refused: {fault}"),
             Self::AtRest => "until the next message only `exarch-context` is answered".into(),
             Self::Woken => "events woke you, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-agents `reply: keep what you found in your reply".into(),
+            Self::NotStarted(cause) => {
+                format!("stopped before it had started ({})", cause.message())
+            }
             Self::ReplyPending(name) => format!(
                 "agent '{}' has not replied yet; it is still working",
                 name.escape_debug()
@@ -276,6 +282,7 @@ impl AgentFailure {
             | Self::NoReturnRecipient
             | Self::AtRest
             | Self::Woken
+            | Self::NotStarted(_)
             | Self::ReplyAbsent(_) => Vec::new(),
         }
     }

@@ -7,6 +7,7 @@ use crate::agent::nursery::{ChildThread, Nursery};
 use crate::agent::testkit::{helper_of, replying, seen, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
+use ral_core::process::{CancelCause, SessionScope};
 use std::collections::BTreeMap;
 
 fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
@@ -576,7 +577,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         start_named(enquiries, "helper").unwrap();
         let newest = fleet.log.named("helper").unwrap();
         assert_ne!(old.id(), newest.id());
-        let Next::Command(mut offered) = agent.next() else {
+        let Next::Command { mut offered, .. } = agent.next() else {
             panic!("the dismissed helper's join precedes the new helper's report");
         };
         assert_eq!(offered.join().unwrap(), Some(old.id()));
@@ -649,5 +650,37 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         let records = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
         assert!(records.iter().any(|record| matches!(record,
             Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Message)));
+    });
+}
+
+/// What a guard's release meets after Esc, and after its call's time.
+#[test]
+fn a_call_that_is_over_starts_and_books_nothing_and_may_still_dismiss() {
+    with_spawnable_enquiries(3, |enquiries, fleet, _| {
+        set_enquiries_provider(enquiries, replying(&["'done'"]));
+        start_named(enquiries, "early").unwrap();
+        enquiries.call.cancel(CancelCause::Interrupted);
+        assert!(start_named(enquiries, "late").is_err());
+        let add = Add {
+            trigger: RequestedTrigger::After(Duration::from_secs(60)),
+            label: "later".into(),
+            prompt: "go on".into(),
+        };
+        let booked = enquiries.ask(Request::Schedules(SchedulesRequest::Add(add)));
+        assert!(booked.is_err());
+        enquiries.call = SessionScope::default().child_for(Duration::ZERO);
+        let over = || enquiries.call.cause();
+        let _ = ral_core::test_helper::eventually(Duration::from_secs(5), over).unwrap();
+        let timed_out = start_named(enquiries, "slow").unwrap_err();
+        assert_eq!(
+            timed_out.reason,
+            refusal(AgentFailure::NotStarted(CancelCause::TimedOut))
+        );
+        for name in ["late", "slow"] {
+            assert!(fleet.log.named(name).is_err(), "{name} was born");
+        }
+        let owner = enquiries.owner.address();
+        assert!(owner.inspect(|view| view.schedules().is_empty()).unwrap());
+        enquiries.ask(dismiss("early")).unwrap();
     });
 }

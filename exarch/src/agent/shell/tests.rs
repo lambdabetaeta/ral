@@ -271,7 +271,7 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
     });
     assert!(stopped.failed);
     assert!(stopped.text.contains("may run on"), "{}", stopped.text);
-    let probe = session.engine().read(Some(&stop), |t| t.workers());
+    let probe = session.engine().read(&stop, |t| t.workers());
     assert!(
         matches!(probe, Err(WaitError::GivenUp(_))),
         "{:?}",

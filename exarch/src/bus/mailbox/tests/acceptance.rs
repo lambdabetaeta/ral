@@ -70,7 +70,7 @@ fn a_join_does_not_split_a_human_run() {
     address.say("first").unwrap();
     address.queue_join(AgentId::new(19));
     address.say("second").unwrap();
-    let Next::Command(mut offered) = root.next() else {
+    let Next::Command { mut offered, .. } = root.next() else {
         panic!("expected join")
     };
     assert_eq!(offered.join().unwrap(), Some(AgentId::new(19)));
@@ -107,7 +107,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
             },
         )))
         .unwrap();
-    let Next::Command(mut offered) = first.next() else {
+    let Next::Command { mut offered, .. } = first.next() else {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
@@ -118,9 +118,17 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         .take_by(|owner, command| {
             let kind = BirthKind::New { command };
             let called = started("second");
-            owner.birth((name, who), called, kind, "system".into(), Vec::new())
+            owner.birth(
+                (name, who),
+                called,
+                kind,
+                "system".into(),
+                Vec::new(),
+                &SessionScope::default(),
+            )
         })
-        .unwrap();
+        .unwrap()
+        .expect("nothing stops the birth");
     drop(offered);
     let second = second.address();
     let written = || dir.read(crate::record::RECORD).unwrap();
@@ -220,8 +228,10 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
             kind,
             "system".into(),
             Vec::new(),
+            &SessionScope::default(),
         )
-        .unwrap();
+        .unwrap()
+        .expect("nothing stops the birth");
     child
 }
 
@@ -291,10 +301,11 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         ("clear", |root, log, _| {
             let rewrite = Command::ContextRewrite(ContextRewrite::Clear);
             let _ = root.address().act(UserAction::Command(rewrite)).unwrap();
-            let Next::Command(mut offered) = root.next() else {
+            let Next::Command { mut offered, .. } = root.next() else {
                 panic!("expected a command")
             };
-            let cleared = offered.take_by(|owner, command| owner.clear(command, log));
+            let cleared = offered
+                .take_by(|owner, command| owner.clear(command, log, &SessionScope::default()));
             assert!(cleared.unwrap().is_some());
         }),
         ("rebind", |root, log, _| {

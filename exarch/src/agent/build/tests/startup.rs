@@ -55,7 +55,10 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
     for (agent, sections) in [&root, &child, &chat].into_iter().zip(sections) {
         let system = system_of(agent);
         assert_eq!(taught(&system), sections);
-        let grants = agent.engine().read(None, |t| t.grants()).unwrap();
+        let grants = agent
+            .engine()
+            .read(&SessionScope::default(), |t| t.grants())
+            .unwrap();
         assert!(system.contains(&prompt::with_grant(GRANT_PLACEHOLDER, &grants)));
     }
     for (agent, name, other) in [
@@ -65,9 +68,9 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
         let system = system_of(agent);
         assert!(system.contains(name) && !system.contains(other), "{system}");
         assert!(!system.contains(PLACEHOLDER_PREFIX), "{system}");
-        let scratch = agent
-            .engine()
-            .read(None, |t| t.env_var(crate::app::SCRATCH_VAR));
+        let scratch = agent.engine().read(&SessionScope::default(), |t| {
+            t.env_var(crate::app::SCRATCH_VAR)
+        });
         let scratch = scratch.unwrap().expect("the engine names its scratch");
         assert!(system.contains(&scratch), "{system}");
     }
@@ -110,7 +113,10 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
 fn startup_preserves_disconnect_cause() {
     let lost = |guest, session| {
         let dialled = FakeFactory::new([guest]).dial().expect("a guest");
-        match dialled.attach(ral_core::protocol::Origin::Fresh(session), None) {
+        match dialled.attach(
+            ral_core::protocol::Origin::Fresh(session),
+            &ral_core::process::SessionScope::default(),
+        ) {
             Err(lost) => lost,
             Ok(_) => panic!("an engine that never attached"),
         }

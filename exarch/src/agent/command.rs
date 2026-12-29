@@ -27,13 +27,13 @@ pub(super) enum Decision {
 }
 
 /// Take the front command or join; inputs are the caller's. `within` stops a
-/// wait for an engine.
+/// wait for an engine, and a birth it is over for.
 pub(super) fn take_front(
     offered: &mut OfferedItems<'_>,
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
-    within: Option<&Scope>,
+    within: &Scope,
 ) -> Result<Option<Decision>, Unavailable> {
     let (post, command) = match offered.front() {
         Some(OfferedItem::Command(post, command)) => (*post, command),
@@ -140,7 +140,7 @@ pub(super) fn take_front(
             match prepared {
                 Ok(fresh) => {
                     let generation =
-                        offered.take_by(|owner, post| owner.clear(post, &mut body.log))?;
+                        offered.take_by(|owner, post| owner.clear(post, &mut body.log, within))?;
                     return Ok(generation.map(|generation| Decision::Clear { fresh, generation }));
                 }
                 Err(text) => refuse(offered, &mut body.log, format!("cannot clear: {text}"))?,

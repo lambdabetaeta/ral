@@ -86,7 +86,7 @@ fn dialler(
         run_dir,
     };
     // Nobody has the engine yet, so nothing is lost with the link.
-    let (first, machine, scratch) = route.dial(Some((stop, Duration::ZERO)))?;
+    let (first, machine, scratch) = route.dial((stop, Duration::ZERO))?;
     Ok(Dialler {
         route,
         machine,
@@ -142,7 +142,7 @@ impl Factory for Dialler {
         ShellLocation::At(self.route.name.clone())
     }
 
-    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+    fn make(&self, origin: Origin, within: &Scope) -> Result<Engine, Disconnect> {
         self.dial(within)
             .map_err(|cause| undialled(cause, &origin))?
             .attach(origin, within)
@@ -151,13 +151,12 @@ impl Factory for Dialler {
 
 impl Dialler {
     /// Give the first engine, and then others.
-    fn dial(&self, within: Option<&Scope>) -> Result<Dialled, LocationError> {
+    fn dial(&self, within: &Scope) -> Result<Dialled, LocationError> {
         let first = self.first.lock_ignore_poison().take();
         if let Some(first) = first {
             return Ok(first);
         }
-        let (dialled, machine, scratch) =
-            self.route.dial(within.map(|within| (within, PARTING)))?;
+        let (dialled, machine, scratch) = self.route.dial((within, PARTING))?;
         if machine == self.machine && scratch == self.scratch {
             Ok(dialled)
         } else {
@@ -175,10 +174,10 @@ fn mint(place: &str) -> Result<Token, LocationError> {
 
 impl Route {
     /// A new engine there, with its machine and its scratch.
-    fn dial(&self, within: Option<Stop<'_>>) -> Result<(Dialled, String, String), LocationError> {
+    fn dial(&self, within: Stop<'_>) -> Result<(Dialled, String, String), LocationError> {
         let (id, secret) = (mint(&self.name)?, mint(&self.name)?);
         let (link, stream, Greeting { here, scratch }) =
-            self.ask("run", &[&id], Some(&secret), PATIENCE, within)?;
+            self.ask("run", &[&id], Some(&secret), PATIENCE, Some(within))?;
         let machine = here.machine.clone();
         let reaper = Box::new(RemoteReaper {
             route: self.clone(),

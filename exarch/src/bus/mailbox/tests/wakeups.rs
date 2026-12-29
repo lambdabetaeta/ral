@@ -96,7 +96,9 @@ fn book(owner: &AgentMailbox, label: &str) -> u64 {
         origin: ScheduleOrigin::Agent,
         event: None,
     };
-    owner.schedule(label, schedule, Vec::new()).unwrap()
+    owner
+        .schedule(label, schedule, Vec::new(), &SessionScope::default())
+        .unwrap()
 }
 
 #[test]

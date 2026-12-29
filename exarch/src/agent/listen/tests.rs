@@ -8,6 +8,8 @@ use crate::provider::{EXECUTOR, ProviderSource};
 use crate::record::tests::listening_schedule;
 use crate::record::{Cursor, Record, Status, Transcript};
 use ral_core::data::FOValue;
+use ral_core::process::SessionScope;
+use std::time::Instant;
 
 const EVERY: u64 = 500;
 const LISTED: &str = r#"{"events":[{"name":"issues.changed","inputSchema":{}}]}"#;
@@ -25,7 +27,9 @@ fn book(agent: &Agent, server: &str) -> u64 {
     let mut schedule = listening_schedule("c0", 0);
     let event = schedule.event.as_mut().unwrap();
     (event.server, event.every_ms) = (server.parse().unwrap(), EVERY);
-    (agent.mailbox.schedule("watch", schedule, Vec::new())).unwrap()
+    (agent.mailbox)
+        .schedule("watch", schedule, Vec::new(), &SessionScope::default())
+        .unwrap()
 }
 
 fn heard(booking: u64, fires: u64, cursor: &str) -> Heard {
@@ -389,4 +393,31 @@ fn a_name_whose_last_agent_was_woken_and_rests_can_be_booked_again() {
     let home = agent.address().home().clone();
     let told = agent.ral(&home, &listen, 60).text;
     assert!(stands(&agent) && woken.is_live(), "{told}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_with_no_job_ends_a_waking_and_leaves_its_booking() {
+    use crate::bus::Next;
+    use crate::test_helper::{FakeFactory, Guest};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let frozen = Arc::new(AtomicBool::new(false));
+    let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
+    let mut launch = TestLaunch::new("system");
+    launch.policy.provider_source = Arc::new(ProviderSource::scripted([Script::new()]));
+    let (mut agent, _scratch) = Agent::socket_for_test(launch, factory);
+    let booking = book(&agent, "http://127.0.0.1:9/mcp");
+    agent.address().hear("watch", heard(booking, 0, "c1"));
+    let address = agent.address().clone();
+    let Next::Fired(within) = agent.mailbox.next() else {
+        panic!("what was heard wakes the owner");
+    };
+    frozen.store(true, Ordering::SeqCst);
+    // As a signal does, or an agent above.
+    assert!(address.stop_current());
+    agent.fire_schedules(&within).unwrap();
+    frozen.store(false, Ordering::SeqCst);
+    assert!(agent.newest().is_none(), "somebody woke");
+    let stands = address.inspect(|view| view.schedules().booking("watch", booking).is_some());
+    assert!(stands.unwrap());
 }

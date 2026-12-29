@@ -6,9 +6,10 @@ use super::super::{Heard, ScheduleId, surface_notice};
 use super::{AgentAddress, AgentMailbox, Command, PostDetail};
 use crate::card::Card;
 use crate::record::{
-    AgentId, Authored, Brief, Forensic, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
+    AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
+    PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
 };
+use ral_core::process::{Cancellation, Scope};
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
 
@@ -16,6 +17,8 @@ use std::collections::BTreeMap;
 pub(crate) enum ScheduleBookError {
     /// A live schedule bears the label.
     Duplicate,
+    /// The work that asked for it is over.
+    Over(Cancellation),
     Unavailable(Unavailable),
 }
 
@@ -103,12 +106,10 @@ impl Guard<'_> {
         posts.map(|posts| LocalControl::Withdrawn { posts })
     }
 
-    /// Whether `job`, or whichever job is open when `None`, can be stopped.
-    pub(in crate::bus) fn stoppable(&self, agent: AgentId, job: Option<JobId>) -> bool {
-        self.live_agent(agent).is_ok()
-            && self
-                .job(agent)
-                .is_some_and(|open| job.is_none_or(|job| job == open))
+    /// Whether `agent` has a job that can be stopped, or a command or waking in hand.
+    pub(in crate::bus) fn stoppable(&self, agent: AgentId) -> bool {
+        let live = self.live_agent(agent);
+        live.is_ok_and(|live| live.aside.is_some() || self.job(agent).is_some())
     }
 
     pub(in crate::bus) fn interrupt(&mut self, agent: AgentId) {
@@ -216,7 +217,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return false;
         };
-        let stopped = guard.stoppable(self.id(), None);
+        let stopped = guard.stoppable(self.id());
         if stopped {
             guard.interrupt(self.id());
         }
@@ -277,7 +278,7 @@ impl AgentMailbox {
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
         let attempt = match guard.living(target.id())? {
-            Some(_) if guard.stoppable(target.id(), None) => StopAttempt::Stopped,
+            Some(_) if guard.stoppable(target.id()) => StopAttempt::Stopped,
             Some(_) => StopAttempt::AtRest,
             None => StopAttempt::Ended,
         };
@@ -316,15 +317,18 @@ impl AgentMailbox {
         Ok(true)
     }
 
-    /// Book `schedule` under `label`, returning the booking. Only a provider
-    /// reset replaces a live one, keeping its count of fires.
+    /// Book `schedule` under `label` while `within` stands, returning the booking. Only a
+    /// provider reset replaces a live one, keeping its count of fires.
     pub(crate) fn schedule(
         &self,
         label: &str,
         mut schedule: Schedule,
         tail: Vec<SideRow>,
+        within: &Scope,
     ) -> Result<u64, ScheduleBookError> {
         let mut guard = self.run().lock()?;
+        // A Stop strikes under this lock: it is before the booking or after it.
+        within.poll().map_err(ScheduleBookError::Over)?;
         schedule.fires = match guard.view(&self.who)?.schedules().get(label) {
             None => 0,
             Some(current)

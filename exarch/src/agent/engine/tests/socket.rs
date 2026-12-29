@@ -11,7 +11,10 @@ use std::time::Duration;
 
 fn socket_engine() -> Engine {
     FakeFactory::new([Guest::Spawns])
-        .make(Origin::Fresh(crate::boot::test_session()), None)
+        .make(
+            Origin::Fresh(crate::boot::test_session()),
+            &SessionScope::default(),
+        )
         .expect("a freshly spawned engine attaches")
 }
 
@@ -78,7 +81,7 @@ fn socket_engine_enquiry_is_answered_through_the_drain_loop() {
         &parent.mailbox,
         &parent.fleet,
         &exchange,
-        std::time::Instant::now() + std::time::Duration::from_secs(3600),
+        std::time::Duration::from_secs(3600),
     );
     dispatched(&engine, "exarch-agents `list", &mut host);
     engine

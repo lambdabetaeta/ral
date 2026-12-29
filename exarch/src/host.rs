@@ -246,7 +246,7 @@ impl Launch {
                     .map_err(io::Error::other)?;
                 seeds.push((root, PostId::of(&commits[0])));
             }
-            check_stop(stop.as_ref())?;
+            check_stop(&stop)?;
             Ok((prepared, draft, seeds))
         };
         let (prepared, draft, seeds) =
@@ -271,7 +271,7 @@ impl Launch {
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
             let (sandbox, brief) = (sandbox.as_ref(), brief.as_ref());
             let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox, brief)?;
-            check_stop(stop.as_ref())?;
+            check_stop(&stop)?;
             Ok((prepared, recovery))
         };
         let (prepared, recovery) =
@@ -318,7 +318,7 @@ impl Launch {
         assembled
             .restore_timers()
             .map_err(|error| failed(&mut assembled, error))?;
-        check_stop(Some(fleet.log.scope())).map_err(|error| failed(&mut assembled, error))?;
+        check_stop(fleet.log.scope()).map_err(|error| failed(&mut assembled, error))?;
         assembled
             .activate()
             .map_err(|error| failed(&mut assembled, error.into()))?;
@@ -340,8 +340,8 @@ fn brief(cfg: &LaunchConfig) -> Option<Brief> {
 }
 
 /// Refuse to carry a launch past a stop; its forwarded cause may not have landed yet.
-fn check_stop(stop: Option<&Scope>) -> io::Result<()> {
-    if stop.is_some_and(Scope::is_cancelled) || ral_core::process::escalation_pending() {
+fn check_stop(stop: &Scope) -> io::Result<()> {
+    if stop.is_cancelled() || ral_core::process::escalation_pending() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "a signal stopped the launch",
