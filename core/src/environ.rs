@@ -28,6 +28,7 @@ use crate::fact::{DecodeCause, DecodeFailure};
 use crate::host::{self, HOME_VARS, TEMP_VARS, USER_VARS, first_bound};
 use crate::path::{CwdPath, XdgKind};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -36,11 +37,27 @@ use std::fmt;
 use std::path::PathBuf;
 use strum::{IntoStaticStr, VariantArray};
 
-/// A name as the host compares it: Windows ignores ASCII case.
-fn folded(name: &(impl AsRef<OsStr> + ?Sized)) -> impl Iterator<Item = u8> + '_ {
-    let fold = |byte: &u8| cfg!(windows).then(|| byte.to_ascii_uppercase());
-    let bytes = name.as_ref().as_encoded_bytes().iter();
-    bytes.map(move |byte| fold(byte).unwrap_or(*byte))
+/// How the host orders two names: Windows ignores case, by its own table.
+#[cfg(windows)]
+fn name_order(a: &OsStr, b: &OsStr) -> Ordering {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+    let [a, b] = [a, b].map(|name| name.encode_wide().collect::<Vec<_>>());
+    let len = |name: &[u16]| i32::try_from(name.len()).expect("no name is so long");
+    // SAFETY: each pointer is to as many units as the length beside it says.
+    let order = unsafe { CompareStringOrdinal(a.as_ptr(), len(&a), b.as_ptr(), len(&b), 1) };
+    assert_ne!(
+        order,
+        0,
+        "names compare: {}",
+        std::io::Error::last_os_error()
+    );
+    order.cmp(&CSTR_EQUAL)
+}
+
+#[cfg(not(windows))]
+fn name_order(a: &OsStr, b: &OsStr) -> Ordering {
+    a.cmp(b)
 }
 
 /// A variable's name, equal and ordered as the host compares names.
@@ -55,20 +72,20 @@ impl From<&str> for VarName {
 
 impl<T: AsRef<OsStr>> PartialEq for VarName<T> {
     fn eq(&self, other: &Self) -> bool {
-        folded(&self.0).eq(folded(&other.0))
+        self.cmp(other).is_eq()
     }
 }
 
 impl<T: AsRef<OsStr>> Eq for VarName<T> {}
 
 impl<T: AsRef<OsStr>> Ord for VarName<T> {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        folded(&self.0).cmp(folded(&other.0))
+    fn cmp(&self, other: &Self) -> Ordering {
+        name_order(self.0.as_ref(), other.0.as_ref())
     }
 }
 
 impl<T: AsRef<OsStr>> PartialOrd for VarName<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
@@ -109,7 +126,7 @@ pub(crate) fn is_common(name: &VarName) -> bool {
             .chain(XdgKind::VARIANTS.iter().map(|kind| kind.env_var()))
             .chain(Reserved::VARIANTS.iter().map(|reserved| reserved.name()))
             .chain(toolchains::variables())
-            .any(|common| folded(common).eq(folded(&name.0)))
+            .any(|common| VarName(common) == VarName(name.0.as_str()))
 }
 
 /// A variable ral manages itself, so no overlay may bind it.
@@ -123,7 +140,7 @@ pub enum Reserved {
 impl Reserved {
     /// `name`, if it is reserved, compared as [`VarName`].
     pub fn of(name: &str) -> Option<Self> {
-        (Self::VARIANTS.iter().copied()).find(|reserved| folded(reserved.name()).eq(folded(name)))
+        (Self::VARIANTS.iter().copied()).find(|reserved| VarName(reserved.name()) == VarName(name))
     }
 
     pub const fn name(self) -> &'static str {
@@ -448,6 +465,7 @@ mod tests {
             VarName::from("path") == VarName::from("PATH"),
             cfg!(windows)
         );
+        assert_eq!(VarName::from("é") == VarName::from("É"), cfg!(windows));
         let mut env = env_of(&[("Path", "a")]);
         env.insert("PATH".into(), "b".into()).unwrap();
         assert_eq!(env.get("Path"), Some(if cfg!(windows) { "b" } else { "a" }));
