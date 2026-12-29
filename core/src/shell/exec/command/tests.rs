@@ -175,7 +175,7 @@ mod lookup {
         let mut shell = shell_in(tmp.path());
         let looping = real(tmp.path()).as_path().join("loop");
         let looping = crate::text::quote_native(looping.as_os_str());
-        let cycle = crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::Loop(Some(looping)));
+        let cycle = crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::Loop(looping));
         let cycle = Unrunnable::Io(Box::new(crate::fact::IoCause::new(cycle)));
         for (shown, why, code) in [
             ("./plain", Some(Unrunnable::NotExecutable), 126),

@@ -54,13 +54,14 @@ impl FrozenPin {
         let name = utf8(real.as_path())
             .map_err(|_| DaclFailure::NotUnicode(quote_native(real.as_path().as_os_str())))?
             .to_owned();
-        if !held.is_local().map_err(|e| {
+        let local = held.local_name().map_err(|e| {
             unheld(
                 real.as_path(),
                 crate::fact::DaclOperation::ProbeLocalVolume,
                 &e,
             )
-        })? {
+        })?;
+        if local.is_none() {
             return Err(DaclFailure::NotLocal(shown(real.as_path())).into());
         }
         // Keep the handle without denied stamping rights. A write that needs

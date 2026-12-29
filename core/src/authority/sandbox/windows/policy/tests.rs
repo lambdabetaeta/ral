@@ -86,7 +86,7 @@ fn the_list_says_what_the_rules_say() {
         let exclusions: Vec<_> = (denied.iter())
             .map(|(op, name)| (*op, place(&tree, name)))
             .collect();
-        let policy = Policy::new(&places(&read), &places(&write), &exclusions, None, false)
+        let policy = Policy::new(&places(&read), &places(&write), &exclusions, false)
             .expect("a test tree is UTF-8");
         let taken = |op| {
             (denied.iter())
@@ -124,27 +124,9 @@ fn the_list_says_what_the_rules_say() {
 fn a_write_denial_in_another_case_gives_less() {
     let tree = Tree::nowhere();
     let denied = [(FsOp::Write, place(&tree, "/n/A"))];
-    let policy = Policy::new(&[], &[place(&tree, "/n/a")], &denied, None, false).unwrap();
+    let policy = Policy::new(&[], &[place(&tree, "/n/a")], &denied, false).unwrap();
     assert_eq!(policy.paths[&key(&tree, "/n/a")], Access::Readable);
     assert_eq!(policy.paths[&key(&tree, "/n/A")], Access::Denied);
-}
-
-#[test]
-fn a_listed_folder_is_listed_only_where_nothing_else_is_said() {
-    let tree = Tree::nowhere();
-    let (above, folder) = (place(&tree, "/n"), place(&tree, "/n/l"));
-    let word = |write: &[RealPath], denied: &[(FsOp, RealPath)]| {
-        let policy = Policy::new(&[], write, denied, Some(&folder), false).unwrap();
-        policy.paths[&key(&tree, "/n/l")]
-    };
-    let above_of = std::slice::from_ref(&above);
-    assert_eq!(word(&[], &[]), Access::Listed);
-    assert_eq!(word(above_of, &[]), Access::Writable);
-    assert_eq!(word(&[], &[(FsOp::Write, above.clone())]), Access::Listed);
-    assert_eq!(
-        word(above_of, &[(FsOp::Read, above.clone())]),
-        Access::Denied
-    );
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> usize {
@@ -184,38 +166,27 @@ fn the_bytes_read_back() {
     let tree = Tree::nowhere();
     let at = |name| place(&tree, name);
     let denied = [(FsOp::Read, at("/n/d"))];
-    let full = Policy::new(
-        &[at("/n/r")],
-        &[at("/n/w")],
-        &denied,
-        Some(&at("/n/l")),
-        true,
-    );
-    let empty = Policy::new(&[], &[], &[], None, false);
+    let full = Policy::new(&[at("/n/r")], &[at("/n/w")], &denied, true);
+    let empty = Policy::new(&[], &[], &[], false);
     for (policy, names) in [
-        (
-            full,
-            [Some("/n/w"), Some("/n/r"), Some("/n/d"), Some("/n/l")],
-        ),
-        (empty, [None; 4]),
+        (full, [Some("/n/w"), Some("/n/r"), Some("/n/d")]),
+        (empty, [None; 3]),
     ] {
-        let mut policy = policy.unwrap();
-        policy.clipboard_shut = policy.online;
+        let policy = policy.unwrap();
         let bytes = policy.encode();
         assert_eq!(&bytes[4..8], b"PSEC");
         let root = follow(&bytes, 0);
         let version = field(&bytes, root, 0).unwrap();
-        assert_eq!(bytes[version..version + 4], [1, 0, 1, 0]);
+        assert_eq!(bytes[version..version + 4], [1, 0, 0, 0]);
         let ui = field(&bytes, root, 3).unwrap();
         assert_eq!(ui % 8, 0);
-        let shut = if policy.clipboard_shut { 2u64 } else { 0 };
-        assert_eq!(bytes[ui..ui + 8], shut.to_le_bytes());
+        assert_eq!(bytes[ui..ui + 8], 2u64.to_le_bytes());
         assert_eq!(
             field(&bytes, root, 1).map(|at| string(&bytes, at)),
             (policy.online).then_some("internetClient,privateNetworkClientServer")
         );
         assert_eq!(field(&bytes, root, 2), None);
-        for (index, name) in [4, 5, 6, 8].into_iter().zip(names) {
+        for (index, name) in [4, 5, 6].into_iter().zip(names) {
             let path = name.map(|name| key(&tree, name));
             assert_eq!(
                 field(&bytes, root, index).map(|at| strings(&bytes, at)),

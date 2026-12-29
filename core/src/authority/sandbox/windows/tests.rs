@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use windows_sys::Win32::Security::GetFileSecurityW;
 
 use super::environment::Environment;
-use super::hold::{self, Held, hold};
+use super::hold::{Held, hold};
 use super::policy::Policy;
 use crate::authority::policy::FsOp;
 use crate::authority::sandbox::ProgramLaunch;
@@ -42,7 +42,7 @@ fn child() {
 
 /// Whether this Windows has the sandbox; if not, the calling test must stop.
 fn here() -> bool {
-    let nothing = Policy::new(&[], &[], &[], None, false).unwrap();
+    let nothing = Policy::new(&[], &[], &[], false).unwrap();
     match Environment::new(&nothing) {
         Ok(_) => true,
         Err(LaunchFailure::Unavailable(why)) => {
@@ -98,6 +98,12 @@ impl Ground {
         Path::new(&self.at(place)).exists()
     }
 
+    /// The places by their own names, a link not followed.
+    fn names(&self, places: &[&str]) -> Vec<RealPath> {
+        let name = |place: &&str| RealPath::unwalked_for_test(self.at(place));
+        places.iter().map(name).collect()
+    }
+
     fn places(&self, places: &[&str]) -> Vec<RealPath> {
         let place = |place: &&str| trace(self.at(place)).real().clone();
         places.iter().map(place).collect()
@@ -111,7 +117,6 @@ struct Given<'a> {
     read: &'a [&'a str],
     deny: &'a [&'a str],
     deny_write: &'a [&'a str],
-    list: Option<&'a str>,
 }
 
 /// Where Rust's own programs and libraries lie.
@@ -148,27 +153,24 @@ fn doing(ground: &Ground, acts: &str) -> Launch {
     launch
 }
 
+fn holding(
+    read: Vec<RealPath>,
+    write: Vec<RealPath>,
+    denied: Vec<(FsOp, RealPath)>,
+) -> Result<Held, Unstarted> {
+    hold(read, write, denied, &SessionScope::default().child())
+}
+
 /// Confine `launch` to what is `given`. The caller must keep what is held until
 /// the child has ended.
 #[must_use]
 fn confine(launch: &mut Launch, ground: &Ground, given: &Given<'_>) -> Held {
     let mut read = ground.places(given.read);
     read.push(real(std::env::current_exe().unwrap()));
-    let write = ground.places(given.write);
-    for place in read.iter().chain(&write) {
-        assert!(
-            hold::stands(place).unwrap(),
-            "{}",
-            place.as_path().display()
-        );
-    }
-    let denials = |op, places| ground.places(places).into_iter().map(move |at| (op, at));
-    let denied = denials(FsOp::Read, given.deny)
-        .chain(denials(FsOp::Write, given.deny_write))
-        .collect();
-    let held = hold(denied, &write, &SessionScope::default().child()).unwrap();
-    let list = given.list.map(|place| real(ground.at(place)));
-    let policy = Policy::new(&read, &write, &held.denied, list.as_ref(), false).unwrap();
+    let denials = |op, places| ground.names(places).into_iter().map(move |at| (op, at));
+    let denied = denials(FsOp::Read, given.deny).chain(denials(FsOp::Write, given.deny_write));
+    let held = holding(read, ground.places(given.write), denied.collect()).unwrap();
+    let policy = Policy::new(&held.read, &held.write, &held.denied, false).unwrap();
     launch.confine(Box::new(Environment::new(&policy).unwrap()));
     held
 }
@@ -379,7 +381,7 @@ fn a_child_gives_a_denied_file_no_other_name() {
         - run|cmd|/d|/c|mklink|/J|~\v\w\d\junction|~\v\w\a\b
         - read|~\v\w\d\junction\secret.txt
         ? symlink|~\v\w\a\b\secret.txt|~\v\w\d\symbolic.txt
-        ? read|~\v\w\d\symbolic.txt";
+        - read|~\v\w\d\symbolic.txt";
     ask(&given, as_it_is, asks);
 }
 
@@ -426,49 +428,182 @@ fn a_denial_beats_a_files_own_rights() {
     ask(&given, opened, r"- read|~\v\w\a\b\secret.txt");
 }
 
+/// What `hold` makes of the denials of `places`, `~\v` being readable.
+fn held(ground: &Ground, places: &[&str]) -> Held {
+    let denied = ground.names(places).into_iter().map(|at| (FsOp::Read, at));
+    holding(ground.places(&[r"~\v"]), vec![], denied.collect()).unwrap()
+}
+
+fn junction(ground: &Ground, link: &str, to: &str) {
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/d", "/c", "mklink", "/J", &ground.at(link), &ground.at(to)]);
+    assert!(cmd.output().unwrap().status.success());
+}
+
+/// Where the program can only read, somebody else might move what is denied.
 #[test]
-fn a_listed_folder_shows_names_alone_and_none_of_a_denied_one() {
-    let asks = r"
-        + list|~\out
-        - read|~\out\plain.txt
-        - create|~\out\new.txt
-        - list|~\v\w\dark";
-    for write in [W, r"~\v\w\d"] {
-        let given = Given {
-            write: &[write],
-            deny: &[r"~\v\w\dark"],
-            list: Some("~"),
-            ..Given::default()
-        };
-        ask(&given, as_it_is, asks);
+fn what_is_denied_in_a_readable_place_stays_where_it_is() {
+    for base in bases() {
+        let ground = Ground::new(&base);
+        let held = held(&ground, &[SECRET_AT, r"~\v\w\dark"]);
+        let moved = |from: &str| fs::rename(ground.at(from), ground.at(r"~\moved"));
+        for folder in [r"~\v\w\a\b", r"~\v\w\a", r"~\v\w\dark", W, r"~\v"] {
+            assert!(moved(folder).is_err(), "{folder}");
+        }
+        fs::rename(ground.at(r"~\v\w\d"), ground.at(r"~\v\w\free")).unwrap();
+        drop(held);
+        moved(W).unwrap();
     }
 }
 
-/// ral refuses it before Windows is asked, for what Windows makes of it is unknown.
+#[test]
+fn a_denied_link_is_denied_with_what_it_leads_to() {
+    let given = Given {
+        write: &[W],
+        deny: &[r"~\v\w\link"],
+        ..Given::default()
+    };
+    let linked = |ground: &Ground| junction(ground, r"~\v\w\link", r"~\v\w\dark");
+    let asks = r"
+        + read|~\v\w\a\file.txt
+        - list|~\v\w\link
+        - read|~\v\w\link\inner.txt
+        - read|~\v\w\dark\inner.txt";
+    ask(&given, linked, asks);
+}
+
+/// A short name that the file has only since the grant was made; not every drive
+/// gives one.
+#[test]
+fn a_file_denied_by_its_short_name_is_denied_by_its_long_one() {
+    for base in bases() {
+        let ground = Ground::new(&base);
+        let short = ground.path.join(r"v\w\alongs~1.txt");
+        let long = ground.path.join(r"v\w\a long secret name.txt");
+        fs::write(&long, SECRET).unwrap();
+        if !short.exists() {
+            say(&format!("answer, {}: no short names\n", base.display()));
+            continue;
+        }
+        let place = RealPath::unwalked_for_test(&short);
+        let held = holding(vec![], vec![], vec![(FsOp::Read, place)]).unwrap();
+        let long = real(long);
+        assert!(
+            held.denied.iter().any(|(_, at)| *at == long),
+            "{:?}",
+            held.denied
+        );
+    }
+}
+
+/// `subst` gives a folder, or a whole drive, a second letter.
+#[test]
+fn a_place_on_a_drive_that_subst_made_is_refused() {
+    let ground = Ground::new(&std::env::temp_dir());
+    let root = ground.path.ancestors().last().unwrap();
+    for target in [&*ground.path, root] {
+        let subst = |drive: &str, to: &str| {
+            let said = Command::new("subst").args([drive, to]).output().unwrap();
+            said.status.success()
+        };
+        let mut letters = ('G'..='Z').rev().map(|letter| format!("{letter}:"));
+        let drive = letters.find(|drive| subst(drive, target.to_str().unwrap()));
+        let drive = drive.expect("a free letter");
+        let beneath = ground.path.join("v");
+        let beneath = beneath.strip_prefix(target).unwrap().display();
+        let place = RealPath::unwalked_for_test(format!(r"{drive}\{beneath}"));
+        let refused = holding(vec![place], vec![], vec![]);
+        assert!(subst(&drive, "/d"));
+        let refused = why(refused);
+        assert!(refused.contains("which Windows calls"), "{refused}");
+    }
+}
+
+fn why(refused: Result<Held, Unstarted>) -> String {
+    match refused.map(|_| ()) {
+        Err(Unstarted::Refused(why)) => why.to_string(),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
 #[test]
 fn a_grant_that_now_names_a_junction_is_refused() {
+    for base in bases() {
+        let ground = Ground::new(&base);
+        junction(&ground, r"~\link", r"~\out");
+        for place in [r"~\link", r"~\link\plain.txt"] {
+            let refused = why(holding(ground.names(&[place]), vec![], vec![]));
+            assert!(refused.contains("junction"), "{refused}");
+        }
+    }
+}
+
+/// Nobody puts something else where the grant opens a folder or a file.
+#[test]
+fn what_is_given_stays_where_it_is() {
+    for base in bases() {
+        let ground = Ground::new(&base);
+        let given = ground.places(&[r"~\v\w\d", r"~\out\plain.txt", r"~\none\there"]);
+        let held = holding(given.clone(), vec![], vec![]).unwrap();
+        assert_eq!(held.read, given[..2]);
+        let moved = |from: &str| fs::rename(ground.at(from), ground.at(r"~\moved"));
+        for place in [r"~\v\w\d", r"~\v", r"~\out\plain.txt", r"~\out"] {
+            assert!(moved(place).is_err(), "{place}");
+        }
+        fs::write(ground.at(r"~\out\plain.txt"), "written").unwrap();
+        fs::write(ground.at(r"~\v\w\d\new.txt"), "made").unwrap();
+        drop(held);
+        moved(r"~\out").unwrap();
+    }
+}
+
+/// If only when it takes the list, what is given need not be held for longer.
+#[test]
+fn when_windows_follows_a_link_in_its_list() {
     if !here() {
         return;
     }
     for base in bases() {
-        let ground = Ground::new(&base);
-        let (link, out) = (ground.at(r"~\link"), ground.at(r"~\out"));
-        let mut cmd = Command::new("cmd");
-        let made = cmd.args(["/d", "/c", "mklink", "/J", &link, &out]).output();
-        assert!(made.unwrap().status.success());
-        let link = RealPath::unwalked_for_test(&link);
-        let refused = hold::stands(&link).unwrap_err().to_string();
-        assert!(refused.contains("junction"), "{refused}");
-
-        let read = [real(std::env::current_exe().unwrap()), link];
-        let policy = Policy::new(&read, &[], &[], None, false).unwrap();
-        let mut launch = doing(&ground, r"read|~\link\plain.txt");
-        launch.confine(Box::new(Environment::new(&policy).unwrap()));
-        let answer = answers(launch);
-        say(&format!(
-            "answer, {}: Windows, given a junction to read: {answer:?}\n",
-            base.display()
-        ));
+        for (given, from) in [(r"~\v\w\d", "folder"), (r"~\v\w\d\file.txt", "file")] {
+            for running in [false, true] {
+                let ground = Ground::new(&base);
+                fs::write(ground.at(r"~\out\file.txt"), "ELSEWHERE").unwrap();
+                let read = [
+                    real(std::env::current_exe().unwrap()),
+                    real(ground.at(given)),
+                ];
+                let write = ground.places(&[r"~\v\w\tmp"]);
+                let policy = Policy::new(&read, &write, &[], false).unwrap();
+                let environment = Environment::new(&policy).unwrap();
+                let swap = || {
+                    fs::rename(ground.at(given), ground.at(r"~\was")).unwrap();
+                    if from == "folder" {
+                        junction(&ground, given, r"~\out");
+                    } else {
+                        let to = ground.at(r"~\out\file.txt");
+                        std::os::windows::fs::symlink_file(to, ground.at(given)).unwrap();
+                    }
+                };
+                let acts = "meet|~\\v\\w\\tmp\\begun|~\\v\\w\\tmp\\go\nread|~\\v\\w\\d\\file.txt";
+                let mut launch = doing(&ground, acts);
+                launch.confine(Box::new(environment));
+                launch.stdout(StdioSpec::Piped);
+                if !running {
+                    swap();
+                }
+                let child = spawn(launch, Placement::inherit()).unwrap();
+                wait_for("the child", || ground.has(r"~\v\w\tmp\begun"));
+                if running {
+                    swap();
+                }
+                fs::write(ground.at(r"~\v\w\tmp\go"), "").unwrap();
+                let answer = said_by(child).pop();
+                say(&format!(
+                    "answer, {}: a {from} became a link, the program running: {running}: {answer:?}\n",
+                    base.display()
+                ));
+            }
+        }
     }
 }
 
@@ -620,51 +755,30 @@ fn what_cargo_and_git_can_do() {
     let given = Given {
         write: &[W],
         read: &read,
-        list: Some(r"~\v"),
         ..Given::default()
     };
     let asks = r"
         + run|cargo|new|-q|--vcs|none|~\v\w\hello
-        ? run|cargo|build|-q|--manifest-path|~\v\w\hello\Cargo.toml
-        ? run|~\v\w\hello\target\debug\hello.exe
-        ? run|cargo|new|-q|~\v\w\shop
-        ? run|git|init|-q|~\v\w\repo
-        ? run|git|-C|~\v\w\repo|commit|-q|--allow-empty|-m|one";
+        + run|cargo|build|-q|--manifest-path|~\v\w\hello\Cargo.toml
+        + run|~\v\w\hello\target\debug\hello.exe
+        + run|git|init|-q|~\v\w\repo
+        + run|git|-C|~\v\w\repo|commit|-q|--allow-empty|-m|one";
     ask_at(&std::env::temp_dir(), &given, as_it_is, asks);
 }
 
-/// With Windows' own limit on it and without, and whether that limit suffers the
-/// job of ral's own that every program is to have.
 #[test]
-fn whether_the_clipboard_can_be_read() {
-    if !here() {
-        return;
-    }
-    let ground = Ground::new(&std::env::temp_dir());
-    let mut powershell = Command::new("powershell");
-    let fill = ["-NoProfile", "-Command", "Set-Clipboard ral-clipboard"];
-    let filled = powershell.args(fill).output().unwrap().status;
-    let read = r"run|powershell|-NoProfile|-Command|Get-Clipboard";
-    let outside = answers(doing(&ground, read));
-    say(&format!(
-        "answer, the clipboard: filled {filled}, outside {outside:?}\n"
-    ));
-
-    let own = real(std::env::current_exe().unwrap());
-    let write = ground.places(&[W]);
-    for shut in [false, true] {
-        for placement in [Placement::inherit(), Placement::NewSession] {
-            let how = format!("limit {shut}, {placement:?}");
-            let mut policy =
-                Policy::new(std::slice::from_ref(&own), &write, &[], None, false).unwrap();
-            policy.clipboard_shut = shut;
-            let answer = Environment::new(&policy).map(|environment| {
-                let mut launch = doing(&ground, read);
-                launch.confine(Box::new(environment));
-                launch.stdout(StdioSpec::Piped);
-                spawn(launch, placement).map(said_by)
-            });
-            say(&format!("answer, the clipboard, {how}: {answer:?}\n"));
-        }
-    }
+fn the_clipboard_cannot_be_read() {
+    let filled = |_: &Ground| {
+        let mut powershell = Command::new("powershell");
+        let fill = ["-NoProfile", "-Command", "Set-Clipboard ral-clipboard"];
+        assert!(powershell.args(fill).output().unwrap().status.success());
+    };
+    let given = Given {
+        write: &[W],
+        ..Given::default()
+    };
+    let asks = r"
+        + run|powershell|-NoProfile|-Command|Get-Date
+        - run|powershell|-NoProfile|-Command|Get-Clipboard";
+    ask_at(&std::env::temp_dir(), &given, filled, asks);
 }

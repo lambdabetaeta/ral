@@ -1,6 +1,4 @@
-use super::super::super::error::{
-    LOOP_MESSAGE, dangling, directory_refused, is_loop, loop_error, loop_trace,
-};
+use super::super::super::error::{LOOP_MESSAGE, dangling, directory_refused, is_loop, loop_trace};
 use super::super::super::names::EntryName;
 use super::super::super::trace::{Kind, ObjectId, Step, Trace};
 use super::super::resolve::{
@@ -246,8 +244,6 @@ fn a_loop_carries_the_actual_link_not_the_unresolved_continuation() {
             assert_eq!(trace.last_id(), dir.named(actual).trace().last_id());
         }
     }
-    assert!(is_loop(&loop_error()));
-    assert!(loop_trace(&loop_error()).is_none());
 }
 
 #[test]
@@ -276,7 +272,9 @@ fn a_walk_that_refuses_links_refuses_the_first_it_meets() {
     };
     assert!(refusing("real").is_ok());
     for rel in ["link", "link/x"] {
-        assert!(is_loop(&refusing(rel).err().unwrap()), "{rel}");
+        let refused = refusing(rel).err().unwrap();
+        let link = loop_trace(&refused).expect("a refused link is named");
+        assert_eq!(link.real().as_path(), dir.join("link"), "{rel}");
     }
 }
 
@@ -1259,7 +1257,6 @@ fn dangling_reads_a_missing_target_folder() {
     let plain = walked("missing/f");
     assert_eq!(plain.kind(), ErrorKind::NotFound);
     assert_eq!(dangling(&plain), None);
-    assert_eq!(dangling(&loop_error()), None);
 }
 
 /// Removal takes a tree with it, a link as the link: what a link leads to is

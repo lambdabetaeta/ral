@@ -15,8 +15,6 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Access {
     Denied,
-    /// Names may be listed, contents not read.
-    Listed,
     Readable,
     Writable,
 }
@@ -25,19 +23,15 @@ pub(super) struct Policy {
     /// Keyed by the `\\?\` spelling: one word per spelling.
     paths: BTreeMap<String, Access>,
     online: bool,
-    /// Whether the clipboard cannot be read.
-    pub(super) clipboard_shut: bool,
 }
 
 impl Policy {
     /// `denied` holds every place where something denied lies, with the least
-    /// op taken away there. `listed` is a folder whose names alone may be seen,
-    /// where nothing else is given.
+    /// op taken away there.
     pub(super) fn new(
         read: &[RealPath],
         write: &[RealPath],
         denied: &[(FsOp, RealPath)],
-        listed: Option<&RealPath>,
         online: bool,
     ) -> Result<Self, PlaceFailure> {
         let allowed = |places: &[RealPath], at: &RealPath| places.iter().any(|p| p.contains(at));
@@ -56,22 +50,11 @@ impl Policy {
                 Access::Denied
             }
         };
-        let named = (read.iter().chain(write))
-            .chain(denied.iter().map(|(_, at)| at))
-            .map(|at| (at, given(at)));
-        let listed = listed.map(|at| match given(at) {
-            Access::Denied if !taken(FsOp::Read, at) => (at, Access::Listed),
-            access => (at, access),
-        });
-        // `listed` comes last, so its word stands.
-        let paths = (named.chain(listed))
-            .map(|(at, access)| Ok((verbatim(at)?, access)))
+        let named = (read.iter().chain(write)).chain(denied.iter().map(|(_, at)| at));
+        let paths = named
+            .map(|at| Ok((verbatim(at)?, given(at))))
             .collect::<Result<_, _>>()?;
-        Ok(Self {
-            paths,
-            online,
-            clipboard_shut: false,
-        })
+        Ok(Self { paths, online })
     }
 
     pub(super) fn encode(&self) -> Vec<u8> {
@@ -83,15 +66,14 @@ impl Policy {
         // Default action allow; absent is deny.
         let egress = Field::Table(vec![online(Field::Inline(&[1]))]);
         let root = [
-            Field::Inline(&[1, 0, 1, 0]), // version 1.1
+            Field::Inline(&[1, 0, 0, 0]), // version 1.0
             online(Field::String("internetClient,privateNetworkClientServer")),
-            Field::Absent, // disallow_win32k_system_calls
-            Field::Inline(&[2 * u8::from(self.clipboard_shut), 0, 0, 0, 0, 0, 0, 0]), // ui_restrictions
+            Field::Absent,                            // disallow_win32k_system_calls
+            Field::Inline(&[2, 0, 0, 0, 0, 0, 0, 0]), // ui_restrictions: no clipboard reads
             listed(Access::Writable),
             listed(Access::Readable),
             listed(Access::Denied),
             Field::Table(vec![Field::Absent, egress]), // network_policy: no proxy
-            listed(Access::Listed),
         ];
         let mut buffer = Buffer(b"\0\0\0\0PSEC".to_vec());
         buffer.table(0, &root);

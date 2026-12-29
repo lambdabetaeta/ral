@@ -323,11 +323,8 @@ pub enum PathIoLeaf {
         class: WindowsInformationClass,
         cause: OsFailure,
     },
-    #[error(
-        "too many levels of symbolic links{}",
-        .0.as_ref().map_or_else(String::new, |at| format!(" at {at}"))
-    )]
-    Loop(Option<String>),
+    #[error("too many levels of symbolic links at {0}")]
+    Loop(String),
 }
 
 fn action(operation: IoOperation, subject: &IoSubject) -> String {

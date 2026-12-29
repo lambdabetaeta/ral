@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 /// `ELOOP`'s wording; `io::ErrorKind::FilesystemLoop` is not yet stable.
 pub(super) const LOOP_MESSAGE: &str = "too many levels of symbolic links";
 
-/// A walk's refusal of a link, or of a name still splicing past the budget.
+/// A walk's refusal of a link, or of a name still splicing past the budget, with
+/// the trace of that link.
 #[derive(Debug)]
-struct LinkLoop {
-    trace: Option<Box<Trace>>,
-}
+struct LinkLoop(Box<Trace>);
 
 impl fmt::Display for LinkLoop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -22,19 +21,14 @@ impl fmt::Display for LinkLoop {
 
 impl std::error::Error for LinkLoop {}
 
-pub(super) fn loop_error() -> io::Error {
-    io::Error::other(LinkLoop { trace: None })
-}
-
 pub(super) fn loop_at(trace: Trace) -> io::Error {
-    io::Error::other(LinkLoop {
-        trace: Some(Box::new(trace)),
-    })
+    io::Error::other(LinkLoop(Box::new(trace)))
 }
 
-/// The actual link where the splice budget ran out, never its unresolved tail.
+/// The link that was refused, or where the splice budget ran out, never its
+/// unresolved tail.
 pub(crate) fn loop_trace(e: &io::Error) -> Option<&Trace> {
-    e.get_ref()?.downcast_ref::<LinkLoop>()?.trace.as_deref()
+    Some(&e.get_ref()?.downcast_ref::<LinkLoop>()?.0)
 }
 
 /// The trace to judge before a failed walk of `path` is reported: the link it
@@ -184,12 +178,9 @@ pub(crate) fn io_failure(error: &io::Error) -> Option<crate::fact::IoCause> {
     let leaf = if let Some(leaf) = inner.downcast_ref::<PathIoLeaf>() {
         leaf.clone()
     } else if let Some(looped) = inner.downcast_ref::<LinkLoop>() {
-        PathIoLeaf::Loop(
-            looped
-                .trace
-                .as_ref()
-                .map(|trace| crate::text::quote_native(trace.real().as_path().as_os_str())),
-        )
+        PathIoLeaf::Loop(crate::text::quote_native(
+            looped.0.real().as_path().as_os_str(),
+        ))
     } else if let Some(dangling) = inner.downcast_ref::<Dangling>() {
         return Some(crate::io::failure(&dangling.error).at(IoContext::Path(
             PathIoContext::Dangling(crate::text::quote_native(dangling.target.as_os_str())),
@@ -238,9 +229,11 @@ mod projection_tests {
                 IoContext::Path(PathIoContext::Dangling(r#""target""#.into())),
             ]
         );
+        let link = crate::test_helper::trace(crate::host::temp_dir());
+        let named = crate::text::quote_native(link.real().as_path().as_os_str());
         assert_eq!(
-            *crate::io::failure(&loop_error()).leaf,
-            IoLeaf::Path(PathIoLeaf::Loop(None))
+            *crate::io::failure(&loop_at(link)).leaf,
+            IoLeaf::Path(PathIoLeaf::Loop(named))
         );
     }
 }

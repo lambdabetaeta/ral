@@ -57,6 +57,8 @@ pub use handle::{
 pub(crate) use handle::{Standing, chmod_by, mutable_by, standing};
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};
+#[cfg(all(windows, test))]
+pub(crate) use handle::{local_name, loop_trace};
 pub use identity::MatchedBy;
 #[cfg(windows)]
 pub(crate) use identity::windows_collision_key;

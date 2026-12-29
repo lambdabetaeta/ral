@@ -45,16 +45,16 @@ impl Dir<Installing> {
         host::reopen_shared(&self.node.directory.file, access)
     }
 
-    /// Where Windows says the directory is; `None` off a local fixed volume.
+    /// A handle that keeps the directory in its place ([`host::pin`]).
     ///
     /// # Errors
-    /// The query's.
+    /// The reopen's.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "only the sandbox to come asks it")
     )]
-    pub(crate) fn local_name(&self) -> io::Result<Option<RealPath>> {
-        host::local_name(&self.node.directory.file)
+    pub(crate) fn pin(&self) -> io::Result<File> {
+        host::pin(&self.node.directory.file, Kind::Dir)
     }
 }
 

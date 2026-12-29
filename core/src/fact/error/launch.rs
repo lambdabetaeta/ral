@@ -542,20 +542,18 @@ pub enum PlaceFailure {
     NotLocal(String),
     #[error("Windows is told of places by text, but {0} is not valid Unicode")]
     NotUnicode(String),
-    #[error("the grant names '{named}', but '{at}' {target_kind}")]
-    Redirected {
-        named: String,
-        at: String,
-        target_kind: RedirectedTargetKind,
-    },
+    #[error(
+        "the grant names '{named}', but '{at}' is now a junction, a symbolic link or a mounted volume"
+    )]
+    Redirected { named: String, at: String },
     #[error(
         "the grant names '{named}', which Windows calls '{found}'; ral cannot compare the two names"
     )]
     Renamed { named: String, found: String },
     #[error(
-        "'{folder}' must stay in place while the program runs, since the grant denies something in it, but another program is moving or deleting it"
+        "'{0}' must stay where it is while the program runs, since the grant denies something there, but another program is moving it, or holds it open so that it can"
     )]
-    Moving { folder: String },
+    Moving(String),
     #[error("cannot tell what lies at '{at}', which the grant names: {cause}")]
     Unseen { at: String, cause: Box<IoCause> },
 }
@@ -1254,25 +1252,14 @@ impl SeatbeltFailure {
     }
 }
 
-impl RedirectedTargetKind {
-    fn advice(self) -> Vec<String> {
-        match self {
-            Self::MountedVolume => {
-                vec!["Would giving the volume a drive letter and granting that do?".into()]
-            }
-            Self::JunctionOrLink | Self::ReparsePoint => vec![FROZEN_ALLOWANCE_ADVICE.into()],
-        }
-    }
-}
-
 impl PlaceFailure {
     fn advice(&self) -> Vec<String> {
         match self {
             Self::NotLocal(_) => vec!["Name a folder on a local disk instead.".into()],
             Self::NotUnicode(_) | Self::Unseen { .. } => Vec::new(),
-            Self::Redirected { target_kind, .. } => target_kind.advice(),
+            Self::Redirected { .. } => vec![FROZEN_ALLOWANCE_ADVICE.into()],
             Self::Renamed { found, .. } => vec![format!("Name it '{found}' in the grant.")],
-            Self::Moving { .. } => vec!["Run it again once that has ended.".into()],
+            Self::Moving(_) => vec!["Run it again once that program has let it go.".into()],
         }
     }
 }
@@ -1281,7 +1268,14 @@ impl DaclFailure {
     pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::NotLocal(_) => vec!["Grant a folder on a local disk.".into()],
-            Self::Redirected { target_kind, .. } => target_kind.advice(),
+            Self::Redirected { target_kind, .. } => match target_kind {
+                RedirectedTargetKind::MountedVolume => {
+                    vec!["Would giving the volume a drive letter and granting that do?".into()]
+                }
+                RedirectedTargetKind::JunctionOrLink | RedirectedTargetKind::ReparsePoint => {
+                    vec![FROZEN_ALLOWANCE_ADVICE.into()]
+                }
+            },
             Self::NoPermissionList(path) => vec![format!(
                 "Give it one (`icacls \"{path}\" /reset` puts there what it inherits from its folder), or leave it out of the grant, as you must on a FAT or exFAT drive, which keeps no permission lists."
             )],

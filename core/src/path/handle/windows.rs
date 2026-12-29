@@ -43,13 +43,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_NAME_INFO, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE,
-    FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_TRAVERSE, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo,
     FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
     FileNormalizedNameInfo, FileStandardInfo, FindClose, FindFirstFileNameW, FindNextFileNameW,
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, SYNCHRONIZE,
-    SetFileInformationByHandle, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    SetFileInformationByHandle, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
@@ -248,51 +248,24 @@ pub(super) fn reopen_shared(f: &File, access: u32) -> io::Result<File> {
     reopen(f, access, SHARED)
 }
 
-/// The path of the object `f` holds, under the volume name that `volume` asks for.
-fn final_path(f: &File, volume: u32) -> io::Result<Vec<u16>> {
-    let mut path = vec![0u16; 512];
-    loop {
-        let capacity = u32::try_from(path.len()).expect("a path buffer is under four gibibytes");
-        // SAFETY: `f` is a live handle, and `path` is `capacity` units long.
-        let len = unsafe {
-            site!(
-                Silent::WalkVolume,
-                GetFinalPathNameByHandleW(f.as_raw_handle(), path.as_mut_ptr(), capacity, volume)
-            )
-        } as usize;
-        match len {
-            0 => return Err(io::Error::last_os_error()),
-            n if n >= path.len() => path.resize(n + 1, 0),
-            n => {
-                path.truncate(n);
-                return Ok(path);
-            }
-        }
-    }
+/// A new handle on the object `f` holds, of `kind`, not sharing deletion: while
+/// it is open nobody moves or deletes the object, or puts another in its place.
+/// It asks for a right to data, since one to attributes alone shares everything.
+pub(super) fn pin(f: &File, kind: Kind) -> io::Result<File> {
+    let right = if kind == Kind::Dir {
+        FILE_TRAVERSE
+    } else {
+        FILE_READ_DATA
+    };
+    reopen(
+        f,
+        FILE_READ_ATTRIBUTES | right,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
 }
 
-/// Whether the object `f` holds is on a local fixed volume: the volume's GUID
-/// path asked of the handle, then that volume's drive type.  A share has no
-/// GUID path, so it is not local, nor is a volume that cannot be named.
-pub(super) fn is_local(f: &File) -> bool {
-    let Ok(path) = final_path(f, VOLUME_NAME_GUID) else {
-        return false;
-    };
-    // `\\?\Volume{GUID}\…`: the volume's root runs through the fourth separator.
-    let root_len = path
-        .iter()
-        .enumerate()
-        .filter(|&(_, &unit)| unit == SEPARATOR)
-        .nth(3)
-        .map(|(at, _)| at + 1);
-    let Some(root_len) = root_len else {
-        return false;
-    };
-    let mut root = path[..root_len].to_vec();
-    root.push(0);
-    // SAFETY: `root` is a NUL-terminated wide string that outlives the call.
-    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
-}
+/// No path of Windows' is longer, its NUL included.
+const LONGEST: u32 = 1 << 15;
 
 fn position(name: &[u16]) -> io::Result<RealPath> {
     RealPath::parse(&OsString::from_wide(name))
@@ -300,55 +273,63 @@ fn position(name: &[u16]) -> io::Result<RealPath> {
 }
 
 /// Where Windows says the object `f` holds is; `None` off a local fixed volume.
-pub(super) fn local_name(f: &File) -> io::Result<Option<RealPath>> {
-    if !is_local(f) {
+/// A drive made by `subst` is another name for a place, and never the answer.
+pub(crate) fn local_name(f: &File) -> io::Result<Option<RealPath>> {
+    const COLON: u16 = 0x3a;
+    let mut path = vec![0u16; LONGEST as usize];
+    // SAFETY: `f` is a live handle, and `path` is `LONGEST` units long.
+    let len = unsafe {
+        site!(
+            Silent::WalkVolume,
+            GetFinalPathNameByHandleW(
+                f.as_raw_handle(),
+                path.as_mut_ptr(),
+                LONGEST,
+                VOLUME_NAME_DOS,
+            )
+        )
+    };
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // `\\?\C:\…`, or `\\?\UNC\…` for a share.
+    let path = path.get(..len as usize).ok_or_else(short)?;
+    let Some(path @ [drive, COLON, ..]) =
+        path.strip_prefix(&[SEPARATOR, SEPARATOR, 0x3f, SEPARATOR])
+    else {
         return Ok(None);
-    }
-    let path = final_path(f, VOLUME_NAME_DOS)?;
-    let verbatim = [SEPARATOR, SEPARATOR, u16::from(b'?'), SEPARATOR];
-    position(path.strip_prefix(&verbatim).unwrap_or(&path)).map(Some)
+    };
+    // SAFETY: the root is NUL-terminated and outlives the call.
+    let kind = unsafe { GetDriveTypeW([*drive, COLON, SEPARATOR, 0].as_ptr()) };
+    (kind == DRIVE_FIXED).then(|| position(path)).transpose()
 }
 
-/// Runs `call`, which writes a NUL-terminated name into a buffer of the length
-/// it is told, until the buffer holds it.
-fn name_into(mut call: impl FnMut(&mut u32, *mut u16) -> bool) -> io::Result<Vec<u16>> {
-    let mut name = vec![0u16; 512];
-    loop {
-        let mut len = u32::try_from(name.len()).expect("a path buffer is under four gibibytes");
-        if call(&mut len, name.as_mut_ptr()) {
-            name.truncate(name.iter().position(|&u| u == 0).unwrap_or(name.len()));
-            return Ok(name);
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_MORE_DATA.cast_signed()) {
-            return Err(error);
-        }
-        name.resize(len as usize, 0);
-    }
-}
-
-/// Every name of the file `f` holds where it has several; none where it has one.
-pub(super) fn link_names(f: &File) -> io::Result<Vec<RealPath>> {
-    let standard: FILE_STANDARD_INFO = query(f, FileStandardInfo)?;
-    if standard.NumberOfLinks < 2 {
+/// Every name of the file that `f` holds at `at`, on a lettered drive, where it
+/// has several; none where it has one.
+pub(super) fn link_names(f: &File, at: &RealPath) -> io::Result<Vec<RealPath>> {
+    if query::<FILE_STANDARD_INFO>(f, FileStandardInfo)?.NumberOfLinks < 2 {
         return Ok(Vec::new());
     }
-    // `\\?\C:\…`; the names found start at that drive's root.
-    let mut path = final_path(f, VOLUME_NAME_DOS)?;
-    let drive = path.get(4..6).ok_or_else(short)?.to_vec();
-    path.push(0);
-    let mut search = INVALID_HANDLE_VALUE;
-    let first = name_into(|len, name| {
-        // SAFETY: `path` is NUL-terminated and `name` is `*len` units long.
-        search = unsafe { FindFirstFileNameW(path.as_ptr(), 0, len, name) };
-        search != INVALID_HANDLE_VALUE
-    })?;
-    let mut found = vec![first];
+    let at: Vec<u16> = at.as_path().as_os_str().encode_wide().collect();
+    let drive = at.get(..2).ok_or_else(short)?;
+    let path = [r"\\?\".encode_utf16().collect(), at.clone(), vec![0]].concat();
+    let (mut name, mut len) = (vec![0u16; LONGEST as usize], LONGEST);
+    // SAFETY: `path` is NUL-terminated, and `name` is `len` units long.
+    let search = unsafe { FindFirstFileNameW(path.as_ptr(), 0, &raw mut len, name.as_mut_ptr()) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let mut found = Vec::new();
     let end = loop {
-        // SAFETY: `search` is open and `name` is `*len` units long.
-        match name_into(|len, name| unsafe { FindNextFileNameW(search, len, name) != 0 }) {
-            Ok(next) => found.push(next),
-            Err(end) => break end,
+        // Each begins at the drive's root.
+        let past = name.iter().take_while(|&&unit| unit != 0);
+        found.push(position(
+            &drive.iter().chain(past).copied().collect::<Vec<_>>(),
+        ));
+        len = LONGEST;
+        // SAFETY: `search` is open, and `name` is `len` units long.
+        if unsafe { FindNextFileNameW(search, &raw mut len, name.as_mut_ptr()) } == 0 {
+            break io::Error::last_os_error();
         }
     };
     // SAFETY: `search` is open and not used again.
@@ -356,9 +337,7 @@ pub(super) fn link_names(f: &File) -> io::Result<Vec<RealPath>> {
     if end.raw_os_error() != Some(ERROR_HANDLE_EOF.cast_signed()) {
         return Err(end);
     }
-    (found.iter())
-        .map(|name| position(&[drive.as_slice(), name].concat()))
-        .collect()
+    found.into_iter().collect()
 }
 
 /// The root a walk descends from, held without delete sharing, with its own

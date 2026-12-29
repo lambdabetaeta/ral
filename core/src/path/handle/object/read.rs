@@ -89,15 +89,20 @@ impl Located<Installing> {
             .and_then(|file| host::reopen_shared(file, access))
     }
 
-    /// Whether the leaf is on a local fixed volume.
+    /// A handle that keeps the leaf in its place ([`host::pin`]).
     ///
     /// # Errors
-    /// `NotFound` for a leaf that is not held.
+    /// The reopen's; `NotFound` for a leaf that is not held.
     #[cfg(windows)]
-    pub(crate) fn is_local(&self) -> io::Result<bool> {
-        self.handle()
-            .map(host::is_local)
-            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the sandbox to come asks it")
+    )]
+    pub(crate) fn pin(&self) -> io::Result<File> {
+        let (file, stat) = (self.handle())
+            .zip(self.observed())
+            .ok_or(io::ErrorKind::NotFound)?;
+        host::pin(file, stat.kind)
     }
 
     /// Where Windows says the leaf is; `None` off a local fixed volume.
@@ -105,14 +110,8 @@ impl Located<Installing> {
     /// # Errors
     /// The query's; `NotFound` for a leaf that is not held.
     #[cfg(windows)]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the sandbox to come asks it")
-    )]
     pub(crate) fn local_name(&self) -> io::Result<Option<RealPath>> {
-        self.handle()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            .and_then(host::local_name)
+        (self.handle()).map_or_else(|| Err(io::ErrorKind::NotFound.into()), host::local_name)
     }
 
     /// Every name of a file that has several; none for a file of one name.
@@ -125,9 +124,8 @@ impl Located<Installing> {
         expect(dead_code, reason = "only the sandbox to come asks it")
     )]
     pub(crate) fn link_names(&self) -> io::Result<Vec<RealPath>> {
-        self.handle()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            .and_then(host::link_names)
+        let file = self.handle().ok_or(io::ErrorKind::NotFound)?;
+        host::link_names(file, self.real())
     }
 }
 

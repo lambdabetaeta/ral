@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::super::error::{dangling_error, loop_at, loop_error, loop_trace, unsynced_error};
+use super::super::error::{dangling_error, loop_at, loop_trace, unsynced_error};
 use super::super::exclusion::{Excluded, ExclusionEvidence};
 use super::super::names::{EntryName, Name, Origin, RootName, rooted, split};
 use super::super::trace::{Kind, ObjectId, RealPath, Step, Trace};
@@ -524,7 +524,9 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
             return Err(Self::refused());
         }
         match child.step.kind {
-            Kind::Symlink if self.links == Links::Refuse => return Err(loop_error()),
+            Kind::Symlink if self.links == Links::Refuse => {
+                return Err(loop_at(self.cursor.trace(Some(child.step), Vec::new())));
+            }
             Kind::Symlink if last && self.mode == Mode::NoFollow => {
                 return Ok(ControlFlow::Break(Ended::Leaf(child)));
             }

@@ -24,8 +24,8 @@ type Create = unsafe extern "system" fn(*const c_void, u32, u32, *mut HANDLE) ->
 type Close = unsafe extern "system" fn(HANDLE);
 type QuerySupport = unsafe extern "system" fn(*mut u64) -> HRESULT;
 
-/// Paths that are denied, and paths that may only be listed.
-const NEEDED: u64 = 0x1 | 0x4;
+/// That a policy may deny a path.
+const DENIAL: u64 = 0x1;
 
 struct Api {
     create: Create,
@@ -33,7 +33,7 @@ struct Api {
 }
 
 impl Api {
-    /// `None` on a Windows that lacks the call, or what a [`Policy`] says by it.
+    /// `None` on a Windows that lacks the call, or denies no path by it.
     fn find() -> Option<Self> {
         // SAFETY: the name is a literal.
         let library = unsafe {
@@ -61,7 +61,7 @@ impl Api {
         let mut supported = 0;
         // SAFETY: the pointer is to a local.
         let answered = unsafe { query_support(&raw mut supported) } >= 0;
-        (answered && supported & NEEDED == NEEDED).then_some(Self { create, close })
+        (answered && supported & DENIAL != 0).then_some(Self { create, close })
     }
 }
 

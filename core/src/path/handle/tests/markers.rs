@@ -32,7 +32,7 @@ macro_rules! withheld {
     };
 }
 withheld! {
-    read() stat() read_link() read_dir() leaf_fd() is_local() clone() remove()
+    read() stat() read_link() read_dir() leaf_fd() local_name() clone() remove()
     open_dir(()) reopen(()) open_streaming(()) stage(()) create_dir(())
     remove_all(()) rename(()) locate((), ()) target((), ()) open_data((), ()) create_new(())
 }
@@ -73,7 +73,7 @@ fn an_unjudged_object_offers_its_trace_and_nothing_more() {
     let (_tmp, located, _) = walked();
     let _: &Trace = located.trace();
     let _: &RealPath = located.real();
-    absent!(located: read() stat() read_link() leaf_fd() reopen(()) is_local() clone());
+    absent!(located: read() stat() read_link() leaf_fd() reopen(()) local_name() clone());
     no_write!(located);
 }
 
@@ -83,7 +83,7 @@ fn an_unjudged_directory_lists_nothing_and_states_nothing() {
     let _: &Trace = dir.trace();
     let _: &RealPath = dir.real();
     absent!(dir: read_dir() stat() open_dir(()) locate((), ()) target((), ()));
-    absent!(dir: reopen(()) is_local() clone());
+    absent!(dir: reopen(()) local_name() clone());
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn a_read_judged_object_reads_and_states_and_has_no_write_operation() {
     let _: io::Result<File> = located.read();
     let _: Option<&Stat> = located.stat();
     let _: io::Result<PathBuf> = located.read_link();
-    absent!(located: leaf_fd() reopen(()) is_local());
+    absent!(located: leaf_fd() reopen(()) local_name());
     no_write!(located);
 }
 
@@ -104,7 +104,7 @@ fn a_read_judged_directory_descends_to_an_unjudged_one() {
     let dir: Dir<Reading> = dir.marked();
     let _: io::Result<Listing<'_>> = dir.read_dir();
     let _: io::Result<Dir<Unjudged>> = dir.open_dir(&sub());
-    absent!(dir: reopen(()) is_local());
+    absent!(dir: reopen(()) local_name());
 }
 
 /// The sandbox side keeps its authority down a tree, and reads nothing.
