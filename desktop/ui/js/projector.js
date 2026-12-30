@@ -21,6 +21,11 @@ export function onRewind(fn) {
 
 // Unchanged revisions retain their nodes and animations; replacements are marked settled.
 const memo = new WeakMap();
+/** The button that stands for the one that had the keyboard. @type {HTMLElement | undefined} */
+let refocus;
+
+/** @param {Block[]} group */
+const costsOf = (group) => group.filter((block) => block.kind === "cost").map((block) => block.text);
 
 /** @param {Block[]} group @param {number} helpers */
 function project(group, helpers) {
@@ -32,11 +37,16 @@ function project(group, helpers) {
   // Update prose in place; settled markdown and typeset math must not be rebuilt.
   if (first.kind === "answer" && known) {
     growProse(/** @type {HTMLElement} */ (known.el.firstElementChild), first);
+    known.el.querySelector(".msg-cost").textContent = costsOf(group).join(", ");
     known.key = key;
     return known.el;
   }
   const el = /** @type {HTMLElement} */ (renderGroup(group, helpers));
-  if (known) el.classList.add("settled");
+  if (known) {
+    el.classList.add("settled");
+    const at = [...known.el.querySelectorAll("button")].indexOf(document.activeElement);
+    if (at >= 0) refocus = el.querySelectorAll("button")[at];
+  }
   memo.set(first, { el, key });
   return el;
 }
@@ -75,6 +85,8 @@ function renderNow() {
     // The loop guard guarantees a last child exists.
     /** @type {Element} */ (transcriptEl.lastElementChild).remove();
   }
+  refocus?.focus({ preventScroll: true });
+  refocus = undefined;
   if (showArmillary !== armillaryShown) {
     (showArmillary ? startArmillary : stopArmillary)();
     armillaryShown = showArmillary;
@@ -108,7 +120,9 @@ export function renderGroup(group, helpers = 0) {
     case "answer": {
       const { msg, bubble } = messageShell("msg assistant");
       growProse(bubble, block);
-      msg.appendChild(messageActions(() => block.text, null));
+      const actions = messageActions(() => block.text, null);
+      actions.append(span("msg-cost", costsOf(group).join(", ")));
+      msg.append(actions);
       return msg;
     }
     case "system":
@@ -144,7 +158,7 @@ const RUNG_LABELS = ["", "all steps", "all scripts"];
 function renderDial(group, helpers) {
   const [first] = group;
   const entries = group.flatMap((block) => block.entries);
-  const costs = group.filter((block) => block.kind === "cost");
+  const costs = costsOf(group);
   const el = document.createElement("div");
   el.className = "dial";
   el.dataset.rung = String(first.rung);
@@ -170,7 +184,7 @@ function renderDial(group, helpers) {
   }
   if (first.rung === 2 && costs.length) {
     const box = span("dial-notes", "");
-    box.append(...costs.map(({ text }) => span("dial-note", text)));
+    box.append(...costs.map((text) => span("dial-note", text)));
     body.appendChild(box);
   }
 

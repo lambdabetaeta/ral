@@ -498,6 +498,19 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
     assert!(births.eq([main, kept, later]));
     let told: BTreeSet<_> = slices(&events).map(Commit::agent).collect();
     assert_eq!(told, BTreeSet::from([main, shut, kept]));
+
+    // One that was there from the start, and to which nothing is certified.
+    let mut said = Vec::new();
+    send(&mut said, &ToWindow::Greeting(said_greeting())).unwrap();
+    let input = std::io::Cursor::new([said, record].concat());
+    let mut window = Window::on((Box::new(input), Box::new(std::io::sink())), None).unwrap();
+    window.in_one_place();
+    let events = until(&mut window, |window, _| {
+        window.log().written().commit == last && window.events.is_empty()
+    });
+    assert!(slices(&events).map(Commit::number).is_sorted());
+    let told: BTreeSet<_> = slices(&events).map(Commit::agent).collect();
+    assert_eq!(told, BTreeSet::from([main, shut, kept, later]));
 }
 
 /// No line says that a root was cut.

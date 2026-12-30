@@ -1,4 +1,5 @@
-const DIFF_PEEK_ROWS = 10;
+// As the terminal has them: rows shared by a half-open card, and those that each file has at the least.
+const DIFF_PEEK_ROWS = 10, DIFF_LEAST_ROWS = 5;
 
 /**
  * @param {import("./bindings/MarkDto.ts").MarkDto[]} marks
@@ -8,11 +9,11 @@ const DIFF_PEEK_ROWS = 10;
 export function renderMarkCard(marks, rung = 2, onCycle = null) {
   const card = document.createElement("div");
   card.className = "mark-card";
-  let room = rung === 0 ? 0 : rung === 1 ? DIFF_PEEK_ROWS : Infinity;
+  let room = rung === 2 ? Infinity : DIFF_PEEK_ROWS;
   for (const m of marks || []) {
     if (m.mark === "diff") {
       const el = diffFrame(m.path, diffRows(m.hunks), m.added, m.removed, rung > 0, onCycle);
-      if (rung > 0) room -= appendDiffRows(el, m.hunks, m.added + m.removed, room);
+      if (rung > 0) room -= appendDiffRows(el, m.hunks, m.added + m.removed, Math.max(room, DIFF_LEAST_ROWS));
       card.appendChild(el);
     } else {
       card.appendChild(renderMark(m));

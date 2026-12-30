@@ -62,18 +62,29 @@ export function setLive(next) {
 }
 
 /** What each kind is drawn with, where that stands last. @type {Partial<Record<Block["kind"], Block["kind"]>>} */
-const joins = { picture: "prompt", step: "step", cost: "step" };
+const joins = { picture: "prompt", step: "step" };
 
-/** What is drawn, in order, a list for each element. Blanks open no bubble, and a cost no dial. */
+/** What is drawn, in order, a list for each element. Blanks open no bubble, and a cost no dial: it
+ * stands in the last one since the prompt, or else with the first step or answer that comes. */
 export function groups() {
   /** @type {Block[][]} */
   const drawn = [];
+  /** @type {Block[] | null} */
+  let dial = null;
+  /** @type {Block[]} */
+  const costs = [];
   for (const block of [...top, ...blocks.flatMap((b) => [b, ...b.notes]), unfinished]) {
     if (block.kind === "step" ? !block.entries.length : block.kind === "answer" && !block.text.trim()) continue;
-    // The window's own words do not part a cost from its step.
-    const last = block.kind === "cost" ? drawn.findLast(([{ kind }]) => kind !== "system" && kind !== "notice") : drawn.at(-1);
-    if (last && last[0].kind === joins[block.kind]) last.push(block);
-    else if (block.kind !== "cost") drawn.push([block]);
+    if (block.kind === "cost") {
+      (dial ?? costs).push(block);
+      continue;
+    }
+    let group = drawn.at(-1);
+    if (group && group[0].kind === joins[block.kind]) group.push(block);
+    else drawn.push(group = [block]);
+    if (block.kind === "prompt") dial = null;
+    if (block.kind === "step") dial = group;
+    if (block.kind === "step" || block.kind === "answer") group.push(...costs.splice(0));
   }
   return drawn;
 }

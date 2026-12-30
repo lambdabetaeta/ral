@@ -15,6 +15,8 @@ use ratatui::{
 /// Diff rows a `Summary` shows before the elision: enough to read the change,
 /// not enough to bury the transcript under it.
 pub(super) const DIFF_PEEK_ROWS: usize = 10;
+/// What each file of a run shows at the least, past the two lines of context.
+const DIFF_LEAST_ROWS: usize = 5;
 
 /// A [`crate::card::Mark::Diff`]'s body at `width`, graded by disclosure: `Tally` the header
 /// alone, `Summary` its first [`DIFF_PEEK_ROWS`] rows, `Full` every row kept.  No
@@ -35,7 +37,7 @@ pub(super) fn diff_body(path: &str, diff: &Diff, width: usize, at: Detail) -> Ve
 /// A run of file changes at `width`: each file once, in the order it was first
 /// touched, its changes stacked under one header.  Every header shows at every
 /// rung, since a write is never folded away; `Summary` shares
-/// [`DIFF_PEEK_ROWS`] across the run, and `Full` shows every row the source
+/// [`DIFF_PEEK_ROWS`] across the run, with [`DIFF_LEAST_ROWS`] for each file, and `Full` shows every row the source
 /// kept.
 pub(super) fn changes_body(changes: &[Change], width: usize, at: Detail) -> Vec<Line<'static>> {
     let mut room = match at {
@@ -58,7 +60,7 @@ pub(super) fn changes_body(changes: &[Change], width: usize, at: Detail) -> Vec<
         if at > Detail::Tally {
             let hunks: Vec<&Hunk> = diffs.iter().flat_map(|d| &d.hunks).collect();
             let cut = diffs.iter().map(|d| d.cut()).sum();
-            ls.extend(hunk_rows(&hunks, width, room, cut));
+            ls.extend(hunk_rows(&hunks, width, room.max(DIFF_LEAST_ROWS), cut));
             room = room.saturating_sub(hunks.iter().map(|h| h.rows.len()).sum());
         }
     }
@@ -176,4 +178,28 @@ fn diff_row(gutter: Col, width: usize, number: u32, row: &Row) -> Vec<Line<'stat
         Span::styled(format!("{sign} "), ink),
     ];
     hang(&head, text, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::text;
+
+    /// A long change before it does not use up the rows of a short one.
+    #[test]
+    fn every_file_of_a_run_shows_its_first_changed_rows() {
+        let change = |path: &str, diff| Change {
+            path: path.into(),
+            outcome: WriteOutcome::Committed,
+            diff: Some(diff),
+        };
+        let long = Diff::between("", &"x\n".repeat(50));
+        let short = Diff::between("a\nb\nold\nc\nd\n", "a\nb\nnew\nmore\nc\nd\n");
+        let run = [change("long", long), change("short", short)];
+        let lines = changes_body(&run, 80, Detail::Summary);
+        let shown: String = lines.iter().map(|line| text::text(line) + "\n").collect();
+        for row in ["old", "new", "more"] {
+            assert!(shown.contains(row), "{shown}");
+        }
+    }
 }

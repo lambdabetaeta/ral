@@ -313,7 +313,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         };
         match opening.poll() {
             Err(opening) => self.run = DriverPhase::Starting(opening),
-            Ok(Ok(window)) => {
+            Ok(Ok(mut window)) => {
+                window.in_one_place();
                 let run = (!self.elsewhere()).then(|| window.run().to_owned());
                 let picture = PageView::new(run);
                 self.run =
@@ -453,15 +454,18 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         self.more = incoming == BATCH;
         self.flush();
         // Only of a drained window: the slice of unfinished text may yet be to draw.
-        if (incoming > 0 || cut)
-            && !self.more
-            && self.behind.is_empty()
-            && let DriverPhase::Live(live) = &mut self.run
+        if (incoming > 0 || cut) && !self.more && self.behind.is_empty() {
+            self.show_live();
+        }
+        self.leave_to_a_terminal();
+    }
+
+    fn show_live(&mut self) {
+        if let DriverPhase::Live(live) = &mut self.run
             && let Some(now) = live.picture.live(&live.window)
         {
             self.say(ConversationUpdate::Live { now });
         }
-        self.leave_to_a_terminal();
     }
 
     /// The page shows the first agent alone, so one elsewhere that needs more is left.
@@ -711,6 +715,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     /// What was taken back and never certified goes last, so that it stands first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {
         self.flush();
+        self.show_live();
         let (mut unread, mut unsure, others) = match mem::replace(&mut self.run, DriverPhase::Ended)
         {
             DriverPhase::Drawing(live, _) | DriverPhase::Live(live) => {

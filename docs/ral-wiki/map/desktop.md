@@ -31,7 +31,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Page narration and IPC
 
-- `page/page_view.rs`: `PageView` steps the fold that the terminal has, `exarch::record::Blocks`, and `news` says which places of it have changed ([[invariants/a-block-is-known-by-its-place|a-block-is-known-by-its-place]]). **It alone decides what the page is silent about**: the root's records are folded, of any other agent only what it changed, surfaced and spent. A slot says what is drawn where the kind of a block does not: a picture under its message, a file with a Save (only where the run's folder is on this computer), an urgent failure, what a request cost. `live` is what no line says: the unfinished answer, the state, how many helpers work.
+- `page/page_view.rs`: `PageView` steps the fold that the terminal has, `exarch::record::Blocks`, and `news` says which places of it have changed ([[invariants/a-block-is-known-by-its-place|a-block-is-known-by-its-place]]). **It alone decides what the page is silent about**: the root's records are folded, of any other agent only what it changed, surfaced and spent. A slot says what is drawn where the kind of a block does not: a picture under its message, a file with a Save (only where the run's folder is on this computer), an urgent failure, what a request cost. `live` is what no line says: the unfinished answer, the state, how many helpers work. The page reads a cost at the foot of the last dial since the prompt, or else beside the answer's copy button.
 - `page/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window

@@ -178,6 +178,7 @@ pub struct Window {
     /// The slices of the agents yet to be born here: each waits for its birth to
     /// be certified.
     held: BTreeMap<AgentId, Vec<Commit>>,
+    one_place: bool,
     live: BTreeMap<AgentId, LiveState>,
     events: VecDeque<WindowEvent>,
     stream: Stream,
@@ -327,6 +328,7 @@ impl Window {
             greeted: Instant::now(),
             born: BTreeSet::new(),
             held: BTreeMap::new(),
+            one_place: false,
             live: BTreeMap::new(),
             events: VecDeque::new(),
             stream,
@@ -334,6 +336,12 @@ impl Window {
             away: None,
             replica: None,
         }
+    }
+
+    /// All agents are shown in one place, so every slice comes in the order of the log, and none
+    /// waits for a birth to be certified.
+    pub fn in_one_place(&mut self) {
+        self.one_place = true;
     }
 
     /// From now on a lost stream is dialled again, if there is a way.
@@ -722,8 +730,9 @@ impl Window {
 
     /// Hand out the birth of each held agent whose first line is certified, and all held of it.
     fn announce_births(&mut self) {
-        let certified = self.greeting.certified;
-        let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= certified);
+        let (certified, one_place) = (self.greeting.certified, self.one_place);
+        let due =
+            (self.held).extract_if(.., |_, slices| one_place || slices[0].number() <= certified);
         for (agent, slices) in due {
             let _ = self.born.insert(agent);
             self.events.push_back(WindowEvent::Born(agent));

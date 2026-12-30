@@ -237,5 +237,6 @@
       border-radius: 6px;
     }
     .msg-action:hover { color: var(--accent); }
+    .msg-cost { font-size: 11.5px; padding: 1px 6px; color: var(--ink-faint); white-space: nowrap; }
     .msg-rewind { display: none; }
     .transcript.rewindable .msg-rewind { display: inline-block; }

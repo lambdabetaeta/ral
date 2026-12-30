@@ -47,17 +47,19 @@ Deno.test("steps in a row are one dial which stays open as it grows, and a cut t
   equal(kinds(), ["step"]);
 });
 
-Deno.test("a cost stands in the dial before it and opens none", () => {
+Deno.test("a cost stands in the last dial since the prompt, or with what comes, and opens none", () => {
   resetDocument();
   const cost: PageBlock = { kind: "cost", text: "1 in" };
   setBlocks(0, [[0, card], [1, cost], [2, { kind: "step", keep: 0, entries: [] }]]);
   equal(kinds(), ["card"]);
-  setBlocks(1, [[1, step("read")], [2, cost], [3, step("grep")]]);
-  equal(kinds(), ["card", "step cost step"]);
+  setBlocks(2, [[2, step("read")], [3, cost], [4, step("grep")]]);
+  equal(kinds(), ["card", "step cost cost step"]);
   setBlocks(0, [[0, step("read")]]);
   addSystemMessage("no picture");
   setBlocks(1, [[1, cost]]);
   equal([body(1), body(2)], [["read"], ["read", "1 in"]]);
+  setBlocks(1, [[1, { kind: "prompt", text: "next", turn: 2 }], [2, cost], [3, { kind: "answer", text: "done" }]]);
+  equal(kinds(), ["step", "system", "prompt", "answer cost"]);
 });
 
 Deno.test("an unfinished answer is hidden by no block, and its bubble is the answer's", () => {

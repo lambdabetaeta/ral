@@ -21,8 +21,6 @@ pub(crate) struct PageView {
     run: Option<String>,
     /// A slot says what is drawn of its block where the kind does not; such a block never changes.
     blocks: Blocks<Option<PageBlock>>,
-    /// The line of the root's last clear or rewind: a helper's older line is taken away too.
-    cut: u64,
     /// How many blocks the page has rightly.
     keep: usize,
     /// Those below `keep` that have moved, each from which entry on.
@@ -42,9 +40,6 @@ impl PageView {
     }
 
     pub(crate) fn slice(&mut self, commit: &Commit) {
-        if commit.number() < self.cut {
-            return;
-        }
         let line = self.blocks.blocks().len();
         for row in commit.records() {
             match row.value() {
@@ -89,7 +84,6 @@ impl PageView {
             Delta::Observed(at) => self.touch(at),
             // A burst may have been cut within.
             Delta::Rewound | Delta::Cleared => {
-                self.cut = row.locus().seq().commit();
                 self.keep = self.keep.min(last);
                 self.touch(last.saturating_sub(1));
             }
@@ -453,27 +447,15 @@ mod tests {
         for seed in 1..=500 {
             let mut dice = Dice(seed * 0x9E37_79B9 + 1);
             let (mut watching, mut late) = (view(), view());
-            let (mut page, mut turn, mut held) = (Vec::new(), 0, Vec::new());
+            let (mut page, mut turn) = (Vec::new(), 0);
             for line in 1..=60 {
                 let agent = if dice.below(4) == 0 { HELPER } else { ROOT };
                 let records = (0..=dice.below(2))
                     .map(|_| any(&mut dice, &mut turn))
                     .collect();
                 let said = commit(agent, line, records);
-                let mut heard = Vec::new();
-                // A helper's line may come after later ones.
-                if agent == ROOT {
-                    heard.push(said);
-                } else {
-                    held.push(said);
-                }
-                if dice.below(3) == 0 {
-                    heard.append(&mut held);
-                }
-                for said in heard {
-                    watching.slice(&said);
-                    late.slice(&said);
-                }
+                watching.slice(&said);
+                late.slice(&said);
                 if dice.below(2) == 0 {
                     set(&mut page, &mut watching);
                 }
@@ -486,18 +468,16 @@ mod tests {
     }
 
     #[test]
-    fn what_was_withdrawn_is_gone_and_a_helper_s_older_line_adds_nothing() {
+    fn what_was_withdrawn_is_gone() {
         for withdraw in [Transcript::Cleared, Transcript::Rewound { anchor: 1 }] {
             let (mut view, mut page) = (view(), Vec::new());
             let asked = vec![prompt(1, "withdrawn", Voice::Wakeup), answer("withdrawn")];
             slice(&mut view, ROOT, 1, asked);
             set(&mut page, &mut view);
-            slice(&mut view, ROOT, 3, vec![withdraw.into()]);
+            slice(&mut view, ROOT, 2, vec![withdraw.into()]);
             set(&mut page, &mut view);
             assert_eq!(page.len(), 1);
             assert!(!json!(page).to_string().contains("withdrawn"), "{page:?}");
-            slice(&mut view, HELPER, 2, vec![card()]);
-            assert!(view.news().is_none());
         }
     }
 
@@ -506,9 +486,8 @@ mod tests {
         let (mut view, mut page) = (view(), Vec::new());
         slice(&mut view, ROOT, 1, vec![call(Some("look"))]);
         set(&mut page, &mut view);
-        // Older than the root's last line, and shown.
-        slice(&mut view, ROOT, 3, vec![read("a")]);
-        slice(&mut view, HELPER, 2, vec![change("found")]);
+        slice(&mut view, ROOT, 2, vec![read("a")]);
+        slice(&mut view, HELPER, 3, vec![change("found")]);
         set(&mut page, &mut view);
         slice(&mut view, ROOT, 4, vec![read("b")]);
         set(&mut page, &mut view);
