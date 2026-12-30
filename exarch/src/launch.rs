@@ -889,7 +889,6 @@ impl PendingLaunch<'_> {
                         &host.directory(),
                         &info,
                         selected.as_ref(),
-                        host.not_given(),
                         run,
                         format,
                     )
@@ -919,7 +918,7 @@ impl PendingLaunch<'_> {
                 let run_info = window::messages::RunInfo {
                     folder: shown(info.folder),
                     run: shown(run.path()),
-                    card: card::session::session_card(&info, at.not_given()),
+                    card: card::session::session_card(&info),
                     resumed: at.resumed().clone(),
                     alone,
                 };

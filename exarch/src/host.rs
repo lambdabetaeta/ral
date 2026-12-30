@@ -85,11 +85,6 @@ impl Host {
         &self.resumed
     }
 
-    /// The variables set outside that the run's grants hold back.
-    pub(crate) fn not_given(&self) -> &[String] {
-        &self.fleet.launch.not_given
-    }
-
     /// The human's children, in birth order, until they are joined.
     #[cfg(any(test, feature = "test-util"))]
     pub fn children(&self) -> Vec<AgentId> {

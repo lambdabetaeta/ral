@@ -221,13 +221,11 @@ impl Fleet {
                     "the engine has no {SCRATCH_VAR} environment variable"
                 ))
             })?;
-        let not_given = engine.grants().not_given.clone();
         Ok((
             PreparedFleet::new(Launch {
                 policy: cfg,
                 factory,
                 scratch: scratch.into(),
-                not_given,
                 recipe: Mutex::new(recipe),
                 index,
                 threads: Mutex::default(),

@@ -26,8 +26,6 @@ pub(crate) struct Launch {
     pub(crate) policy: LaunchConfig,
     pub(crate) factory: Arc<dyn Factory>,
     pub(crate) scratch: Arc<str>,
-    /// The variables that the first engine holds back.
-    pub(crate) not_given: Vec<String>,
     pub(crate) recipe: Mutex<Recipe>,
     pub(crate) index: Arc<BuiltinIndex>,
     /// Every agent's thread until it is joined. Never locked together with the run.
@@ -175,7 +173,6 @@ impl Fleet {
             ))
             .factory,
             scratch: Arc::from(""),
-            not_given: Vec::new(),
             recipe: Mutex::new(Recipe {
                 template: Arc::from(""),
                 engine: FreshSession::new(ral_core::path::EnginePath::Host(cwd.into_inner())),
