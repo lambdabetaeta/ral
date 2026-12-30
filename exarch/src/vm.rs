@@ -38,9 +38,8 @@ use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
-    BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Hypervisor, MAX_FOLDERS,
-    Machine, MountError, RootfsFlavor, Share, StopEvidence, Survivors, UnmountError,
-    WithdrawalProof, media,
+    BootMedia, Booted, DialBackend, DialError, FolderName, Hypervisor, MAX_FOLDERS, Machine,
+    MountError, RootfsFlavor, Share, StopEvidence, Survivors, UnmountError, WithdrawalProof, media,
 };
 
 /// The media `app` boots a `flavor` guest from, found beside this executable and unpacked into
@@ -403,8 +402,8 @@ impl Mounts {
             fn connect_guest(&self, port: u32) -> Result<vm_manager::Socket, DialError> {
                 Err(DialError::Unanswered { port })
             }
-            fn console(&self) -> GuestConsole {
-                GuestConsole::Unkept
+            fn console(&self) -> vm_manager::GuestConsole {
+                vm_manager::GuestConsole::Unkept
             }
             fn mount(&mut self, name: &FolderName, _: &Share) -> Result<(), MountError> {
                 (self.0)(name)

@@ -25,7 +25,7 @@ use ral_core::error::Error;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, RemotePath};
-use ral_core::process::{Scope, SessionScope};
+use ral_core::process::Scope;
 use ral_core::protocol::{FreshSession, RecordedGrants};
 use std::{
     io,
@@ -86,7 +86,7 @@ impl LaunchConfig {
     #[must_use]
     pub fn for_test(run_dir: &OwnDir) -> Self {
         Self {
-            stop: Scope::clone(&SessionScope::default()),
+            stop: Scope::clone(&ral_core::process::SessionScope::default()),
             run_dir: run_dir.clone(),
             returns: false,
             folder_host: None,

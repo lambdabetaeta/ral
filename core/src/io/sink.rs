@@ -936,7 +936,7 @@ mod tests {
         let mut words = Words::new(&scope, full);
         scope.cancel(CancelCause::Terminated);
         let begun = Instant::now();
-        words.write_all(&[0; 1 << 20]).unwrap_err();
+        words.write_all(&vec![0; 1 << 20]).unwrap_err();
         let waited = begun.elapsed();
         assert!(waited >= crate::process::TEARDOWN_GRACE, "{waited:?}");
         words.write_all(b"more").unwrap_err();

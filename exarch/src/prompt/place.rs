@@ -97,14 +97,8 @@ fn sections(facts: Facts) -> Vec<(Option<&'static str>, String)> {
         agents,
         skills,
     } = facts;
-    let known = [
-        ("os", os),
-        ("started in", cwd),
-        ("user", user),
-        ("home", home),
-    ];
-    let known: Vec<String> = known
-        .into_iter()
+    let known: Vec<String> = (["os", "started in", "user", "home"].into_iter())
+        .zip([os, cwd, user, home])
         .filter(|(_, value)| !value.is_empty())
         .map(|(name, value)| format!("- {name}: {value}\n"))
         .collect();
