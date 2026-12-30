@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e3f210e01
-generated_at_date: 2026-12-28
+generated_at_commit: a20913dfd
+generated_at_date: 2026-12-30
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -55,7 +55,7 @@ Machines and media; the crate root is the public facade.
 - `spec.rs` — `Share`, `Resources`, `SIZE`, `BootArtifact`, `boot_line`.
 - `machine.rs` — `Hypervisor`, `Machine`, `Booted`, `TunnelHandler` (takes each stream to `ports::NET` for the machine's life), `MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `WithdrawalProof`, `HALT_DIAL_PATIENCE` (1 s), `send_halt` (best-effort one-way `Request::Halt` on `ports::INIT`).
 - `shares.rs` — `Shares`, `ShareBackend`, `ChangeFailure`, `numbered`: the backend-independent order of every sharing change; `REQUEST_PATIENCE`, `PLUG_PATIENCE`.
-- `media.rs` — `locate`, `Layout::ready`, `RootfsFlavor` ([[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]]).
+- `media.rs` — `locate`, `Layout::ready`, `RootfsFlavor` ([[invariants/a-boot-image-is-cached-only-verified|a-boot-image-is-cached-only-verified]]).
 - `lifecycle.rs` — `await_control`, `stop_within`, `SessionDisk`, `sweep`.
 - `dial.rs` — `DialBackend`, `DialError`; `error.rs` — the data-only `Error`, worded at the boundary by `Error::worded`, and `GuestConsole`.
 - `vz/{mod,config,queue}.rs` — macOS arm64 over Virtualization.framework.

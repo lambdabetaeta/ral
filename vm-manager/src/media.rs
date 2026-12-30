@@ -1,5 +1,5 @@
-//! Guest-media discovery and immutable cache publication.
-//! Inflation writes only into unpublished files.
+//! Guest-media discovery and the immutable image cache.
+//! Inflation writes only into files that have no image's name yet.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -18,7 +18,7 @@ pub const ROOTFS_WINDOW: u64 = 1 << 27;
 /// How long a cached image stays after the last start that asked for it.
 const IMAGE_LIFETIME: Duration = Duration::from_hours(30 * 24);
 
-/// Inflate into an unpublished file, verifying its SHA-256.
+/// Inflate into a half-made file, verifying its SHA-256.
 fn inflate(archive: &Path, into: &mut File, expected: &str) -> Result<(), Error> {
     let source = site!(Silent::RootfsInflate, File::open(archive)).map_err(Error::host_file(
         HostFile::GuestImage,
@@ -66,8 +66,8 @@ fn inflate(archive: &Path, into: &mut File, expected: &str) -> Result<(), Error>
     Ok(())
 }
 
-/// Publish a complete, synced file once under an identity-derived name.
-fn publish(
+/// Write a complete, synced file once under an identity-derived name.
+fn write_once(
     cache: &Path,
     leaf: &str,
     prepare: impl FnOnce(&mut File) -> Result<(), Error>,
@@ -89,15 +89,15 @@ fn publish(
     if site!(Silent::RootfsInflate, &path => try_exists()).map_err(failed(FileOp::Read, &path))? {
         return Ok(path);
     }
+    // A fixed name under the lock: the next start writes over what a killed one left. Made before
+    // `stage`, so removed after that is closed.
+    let half = tempfile::TempPath::try_from_path(cache.join(format!("{leaf}.part")))
+        .map_err(failed(FileOp::Create, cache))?;
     let mut stage =
-        tempfile::NamedTempFile::new_in(cache).map_err(failed(FileOp::Create, cache))?;
-    prepare(stage.as_file_mut())?;
-    stage
-        .as_file()
-        .sync_all()
-        .map_err(failed(FileOp::Flush, stage.path()))?;
-    stage
-        .persist_noclobber(&path)
+        site!(Silent::RootfsInflate, File::create(&half)).map_err(failed(FileOp::Create, &half))?;
+    prepare(&mut stage)?;
+    stage.sync_all().map_err(failed(FileOp::Flush, &half))?;
+    half.persist_noclobber(&path)
         .map_err(|cause| failed(FileOp::Place, &path)(cause.error))?;
     Ok(path)
 }
@@ -229,7 +229,7 @@ fn is_file(path: &Path) -> bool {
 
 impl Layout {
     /// # Errors
-    /// Returns the checksum, inflation or cache-publication refusal.
+    /// Returns the checksum, inflation or cache refusal.
     pub fn ready(self, cache: &Path) -> Result<BootArtifact, Error> {
         let rootfs = match self.rootfs {
             Rootfs::Plain(path) => path,
@@ -248,7 +248,7 @@ impl Layout {
                         )
                     })?
                     .to_ascii_lowercase();
-                let image = publish(cache, &format!("rootfs-{expected}.img"), |stage| {
+                let image = write_once(cache, &format!("rootfs-{expected}.img"), |stage| {
                     inflate(&archive, stage, &expected)
                 })?;
                 // What cannot be removed now stays for a later start.
@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_checksum_tokens_are_refused_before_publication() {
+    fn invalid_checksum_tokens_are_refused_before_inflation() {
         for token in ["", &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)] {
             let packed = Packed::new(token);
             assert!(matches!(
@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mismatched_checksum_publishes_no_image() {
+    fn a_mismatched_checksum_caches_no_image() {
         let checksum = "0".repeat(64);
         let packed = Packed::new(&checksum);
         assert!(matches!(
@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn uppercase_checksums_publish_and_ready_reuses_the_image() {
+    fn uppercase_checksums_are_accepted_and_ready_reuses_the_image() {
         let checksum = hex(&Sha256::digest(b"rootfs\n"));
         let upper = checksum.to_ascii_uppercase();
         let packed = Packed::new(&format!("{upper}  rootfs.img\n"));
@@ -447,7 +447,8 @@ mod tests {
     fn failed_preparation_leaves_no_image_and_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rootfs-key.img");
-        let result = publish(dir.path(), "rootfs-key.img", |stage| {
+        std::fs::write(dir.path().join("rootfs-key.img.part"), b"of a killed start").unwrap();
+        let result = write_once(dir.path(), "rootfs-key.img", |stage| {
             stage.write_all(b"partial").unwrap();
             Err(Error::CorruptGuestImage {
                 archive: PathBuf::from("rootfs.img.zst"),
@@ -460,7 +461,7 @@ mod tests {
             1,
             "only the lock remains"
         );
-        publish(dir.path(), "rootfs-key.img", |stage| {
+        write_once(dir.path(), "rootfs-key.img", |stage| {
             stage.write_all(b"complete").unwrap();
             Ok(())
         })
@@ -469,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_publishers_prepare_one_complete_image() {
+    fn concurrent_writers_prepare_one_complete_image() {
         use std::sync::Barrier;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -480,7 +481,7 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     barrier.wait();
-                    let path = publish(dir.path(), "rootfs-key.img", |stage| {
+                    let path = write_once(dir.path(), "rootfs-key.img", |stage| {
                         prepared.fetch_add(1, Ordering::SeqCst);
                         stage.write_all(b"complete").unwrap();
                         Ok(())
@@ -491,8 +492,8 @@ mod tests {
             }
         });
         assert_eq!(prepared.load(Ordering::SeqCst), 1);
-        publish(dir.path(), "rootfs-key.img", |_| {
-            panic!("published media is immutable")
+        write_once(dir.path(), "rootfs-key.img", |_| {
+            panic!("cached media is immutable")
         })
         .unwrap();
     }

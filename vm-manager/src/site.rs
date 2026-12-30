@@ -9,7 +9,7 @@ pub(crate) enum Silent {
     SharedFolderStat,
     /// Resolve boot files before any engine exists; no shell handles host setup.
     BootMediaResolve,
-    /// Inflation and locked publication in the image cache, before any engine exists.
+    /// Inflation and the locked write in the image cache, before any engine exists.
     RootfsInflate,
     /// The removal of images that no start asks for any more.
     ImageSweep,
