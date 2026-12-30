@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::task::block_in_place;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 /// Bounds waiting for the store lease and the decision to submit.
@@ -295,15 +296,18 @@ impl CredentialHandle {
             lease.retire(&self.snapshot());
             return Err(self.failure(CredentialCause::Removed).into());
         };
+        // In place, so that no other task of the runtime waits for the disk.
+        let persist = |tokens: &[OAuthToken], operation| {
+            block_in_place(|| write_all_at(&lease.store, host.as_deref(), tokens))
+                .map_err(|error| self.store_failure(operation, &error))
+        };
         let current = match self.reconcile(&tokens[index]) {
             TokenState::Uncertain(_) => {
                 return Err(self.failure(CredentialCause::UnresolvedRotation).into());
             }
             TokenState::Unsaved { successor, .. } => {
                 tokens[index] = successor.clone();
-                write_all_at(&lease.store, host.as_deref(), &tokens).map_err(|error| {
-                    self.store_failure(CredentialStoreOperation::PersistSuccessor, &error)
-                })?;
+                persist(&tokens, CredentialStoreOperation::PersistSuccessor)?;
                 lease.publish(&successor);
                 successor
             }
@@ -322,9 +326,7 @@ impl CredentialHandle {
             successor: fresh.clone(),
         });
         tokens[index] = fresh.clone();
-        write_all_at(&lease.store, host.as_deref(), &tokens).map_err(|error| {
-            self.store_failure(CredentialStoreOperation::PersistFreshRotation, &error)
-        })?;
+        persist(&tokens, CredentialStoreOperation::PersistFreshRotation)?;
         lease.publish(&fresh);
         drop(lease);
         Ok(())
@@ -523,7 +525,7 @@ pub(super) fn transaction<R: Send + 'static>(
             let lease = lease(&store, Instant::now() + DEADLINE)
                 .await
                 .map_err(|cause| cause.to_string())?;
-            change(&lease)
+            block_in_place(|| change(&lease))
         }
         .await;
         let _ = send.send(result);

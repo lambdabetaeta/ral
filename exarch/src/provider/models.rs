@@ -68,8 +68,8 @@ pub struct ProviderEndpoint {
 /// Which kept listing will do.
 #[derive(Clone, Copy)]
 pub enum ListingNeed<'a> {
-    /// Any, while it is fresh.
-    AnyFresh,
+    /// Any, though an old one is served only when a fresh one cannot be had.
+    Any,
     /// One that names this model: a service, or a plan, may have gained it since.
     Containing(&'a str),
 }
@@ -77,7 +77,7 @@ pub enum ListingNeed<'a> {
 impl ListingNeed<'_> {
     fn accepts(self, listed: &[ListedModel]) -> bool {
         match self {
-            Self::AnyFresh => true,
+            Self::Any => true,
             Self::Containing(model) => names_model(listed, model),
         }
     }
@@ -450,7 +450,7 @@ pub fn resolve_model_provider(
     let label = |account: &Account| identity::label(account, available);
     let mut listings: Vec<_> = available
         .iter()
-        .map(|account| (account, listing(account, ListingNeed::AnyFresh)))
+        .map(|account| (account, listing(account, ListingNeed::Any)))
         .collect();
     let names_it = |listed: &Result<Vec<ListedModel>, String>| {
         listed.as_ref().is_ok_and(|l| names_model(l, name))
@@ -576,7 +576,7 @@ mod tests {
         for _ in 0..2 {
             for account in &accounts {
                 assert_eq!(
-                    catalog.listing(account, ListingNeed::AnyFresh, &unrecorded()),
+                    catalog.listing(account, ListingNeed::Any, &unrecorded()),
                     Ok(vec![ListedModel::bare(account.id.as_str())])
                 );
             }
@@ -585,7 +585,7 @@ mod tests {
         let refused = Account::built_in("deepseek");
         refused.save("sk-test".into());
         assert_eq!(
-            catalog.listing(&refused, ListingNeed::AnyFresh, &unrecorded()),
+            catalog.listing(&refused, ListingNeed::Any, &unrecorded()),
             Err("no resolved credential".into())
         );
         assert_eq!(refused.listing(), None);
@@ -631,7 +631,7 @@ mod tests {
         let account = Account::built_in("openrouter");
         account.save("sk-old".into());
         let list = || {
-            let listed = catalog.listing(&account, ListingNeed::AnyFresh, &unrecorded());
+            let listed = catalog.listing(&account, ListingNeed::Any, &unrecorded());
             listed.unwrap()
         };
 
@@ -659,7 +659,7 @@ mod tests {
         let accounts = [Account::declared("local")];
         accounts[0].save("sk-test".into());
         let need = |need| catalog.listing(&accounts[0], need, &unrecorded());
-        need(ListingNeed::AnyFresh).unwrap();
+        need(ListingNeed::Any).unwrap();
         assert_eq!(
             need(ListingNeed::Containing("1")),
             Ok(vec![ListedModel::bare("1")])

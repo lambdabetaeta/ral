@@ -72,11 +72,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             let first = account("near");
             assert_eq!(
-                launch(slice::from_ref(&first)).listing(
-                    &first,
-                    ListingNeed::AnyFresh,
-                    &unrecorded(),
-                ),
+                launch(slice::from_ref(&first)).listing(&first, ListingNeed::Any, &unrecorded(),),
                 Ok(listed())
             );
             assert_eq!(fetches(), 1);
@@ -89,7 +85,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             // A second account lands beside the first rather than over it.
             let late = account("far");
             session
-                .listing(&late, ListingNeed::AnyFresh, &unrecorded())
+                .listing(&late, ListingNeed::Any, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 2);
             let mut file = read_cache();
@@ -100,7 +96,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // The file is read at launch: a later credential gets nothing of it.
             session
-                .listing(&account("far"), ListingNeed::AnyFresh, &unrecorded())
+                .listing(&account("far"), ListingNeed::Any, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 3);
 
@@ -117,7 +113,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let both = [later.clone(), account("far")];
             let offline = ModelCatalog::new(offline, EXARCH, &both);
             let need = |need| offline.listing(&later, need, &unrecorded());
-            assert_eq!(need(ListingNeed::AnyFresh), Ok(listed()));
+            assert_eq!(need(ListingNeed::Any), Ok(listed()));
             assert_eq!(
                 need(ListingNeed::Containing("model-c")),
                 Err("offline".into())
@@ -131,7 +127,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
                 "{shared}"
             );
             assert_eq!(
-                session.listing(&later, ListingNeed::AnyFresh, &unrecorded()),
+                session.listing(&later, ListingNeed::Any, &unrecorded()),
                 Ok(listed())
             );
             assert_eq!(fetches(), 4);
@@ -144,7 +140,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let session = launch(slice::from_ref(&moved));
             assert_eq!(moved.listing(), None);
             session
-                .listing(&moved, ListingNeed::AnyFresh, &unrecorded())
+                .listing(&moved, ListingNeed::Any, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 5);
         }

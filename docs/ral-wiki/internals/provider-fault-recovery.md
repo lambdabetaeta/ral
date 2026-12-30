@@ -12,7 +12,7 @@ anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, 
 
 `Fault::of` maps a `genai::Error` to one of three leaves ([[invariants/provider-recovery-reads-types|provider-recovery-reads-types]]):
 
-- `Response { status, headers, body }`: a provider answered. Status and headers are optional; the body is the parsed JSON, with a gateway's relay envelope replaced by the upstream body it carries.
+- `Response { status, headers, body }`: a provider answered. Status and headers are optional; the body is the parsed JSON, with a gateway's relay envelope replaced by the upstream body it carries, which keeps the gateway's headers; a bare string is read as its message.
 - `Transport`: a request that never produced a response, or a body that failed mid-flight. A re-issue can succeed, though the model may have been at work and its words be billed.
 - `Terminal`: a request built wrong, an auth gap, a contract breach or a parse corruption. Retrying cannot help.
 
@@ -36,7 +36,7 @@ What `Fault::of` does not name is `Terminal`. The match of the wording is exhaus
 | `Response` 429 otherwise | `Refused(Refusal)` | unless `Refusal::deferred` |
 | `Response` 408 or 5xx | `Transient` | yes |
 | `Response` 413, or whose message says so (`too_large`) | `TooLarge` | no |
-| `Response`, any other status or none, whose message matches a context-overflow phrasing or whose `type` or `code` is one of `OVERFLOW_NAMES` | `Overflow` | no |
+| `Response`, any other status or none, whose message or whole body matches a context-overflow phrasing or whose `type` or `code` is one of `OVERFLOW_NAMES` | `Overflow` | no |
 | `Response` otherwise | `Api` | no |
 | `Transport` | `Transient` | yes |
 | `Terminal` | `Terminal(ServiceFailure)` | no |

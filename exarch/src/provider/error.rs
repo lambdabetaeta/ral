@@ -477,7 +477,7 @@ fn overflow(body: Option<&serde_json::Value>, msg: &str) -> Option<(Option<u64>,
     let count = |c: &regex::Captures, name| c.name(name).and_then(|m| m.as_str().parse().ok());
     OVERFLOW_PHRASINGS
         .iter()
-        .find_map(|re| re.captures(text))
+        .find_map(|re| re.captures(text).or_else(|| re.captures(msg)))
         .map(|c| (count(&c, "sent"), count(&c, "limit")))
         .or_else(|| {
             let o = response::error_object(body?)?;

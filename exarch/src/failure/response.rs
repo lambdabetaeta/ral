@@ -1,7 +1,7 @@
 //! A service's failure, and what its response body says.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// What a service did wrong, and the response it did it with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +49,12 @@ pub(crate) fn message(body: &Value) -> Option<&str> {
 /// `OpenRouter` answers an upstream provider's failure with a frame of its own
 /// — `{"error":{"message":"Provider returned error","metadata":{"raw":"…"}}}` —
 /// whose `raw` is that provider's own body, verbatim, as a JSON string.  The
-/// result names the upstream as `provider`.
+/// result names the upstream as `provider` and keeps the gateway's `headers`,
+/// which may say when a limit resets. A bare string is a message.
 pub(crate) fn unwrap_relay(body: Value) -> Value {
+    if body.is_string() {
+        return json!({ "message": body });
+    }
     let Some(metadata) = error_object(&body).and_then(|o| o.get("metadata")) else {
         return body;
     };
@@ -63,16 +67,16 @@ pub(crate) fn unwrap_relay(body: Value) -> Value {
         return body;
     };
     let provider = metadata.get("provider_name").cloned();
+    let headers = metadata.get("headers").cloned();
     let mut inner = unwrap_relay(inner);
-    if let Some(provider) = provider {
-        let object = if inner.get("error").is_some_and(Value::is_object) {
-            inner.get_mut("error").and_then(Value::as_object_mut)
-        } else {
-            inner.as_object_mut()
-        };
-        if let Some(object) = object {
-            object.insert("provider".into(), provider);
-        }
+    let object = if inner.get("error").is_some_and(Value::is_object) {
+        inner.get_mut("error").and_then(Value::as_object_mut)
+    } else {
+        inner.as_object_mut()
+    };
+    if let Some(object) = object {
+        object.extend(provider.map(|name| ("provider".into(), name)));
+        object.extend(headers.map(|h| ("metadata".into(), json!({ "headers": h }))));
     }
     inner
 }

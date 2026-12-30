@@ -139,8 +139,10 @@ async fn json_body<T: DeserializeOwned>(
 ) -> Result<T, String> {
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        let detail = response::detail(&redacted(&body, secrets));
+        let detail = match response.text().await {
+            Ok(body) => response::detail(&redacted(&body, secrets)),
+            Err(e) => format!("its body broke off: {}", worded_struck(&e, secrets).message),
+        };
         return Err(format!("HTTP {status}: {detail}"));
     }
     let unreadable = |why: String| format!("unreadable response: {why}");

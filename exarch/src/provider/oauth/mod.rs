@@ -16,16 +16,18 @@ pub use session::CredentialHandle;
 pub(super) use session::PrepareError;
 use store::{read_at, state};
 
+use crate::app::EXARCH;
 use crate::failure::{RefreshFailure, RefreshTokenField, response};
-use crate::provider::EXECUTOR;
 use crate::provider::credential::{Secret, redacted};
 use crate::provider::error::worded;
 use crate::provider::identity::{self, Account, AccountId, Login};
+use crate::provider::{CREDENTIALS, EXECUTOR};
 use crate::site::{Silent, site};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ral_core::data::json as typed_json;
 use ral_core::own::OwnDir;
+use ral_core::path::XdgKind;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -453,8 +455,12 @@ fn joined_labels(tokens: &[OAuthToken]) -> String {
 /// # Errors
 /// The store cannot be read.
 pub fn stored() -> Result<Vec<OAuthToken>, String> {
-    let read = state().and_then(|state| read_at(&state));
-    read.map(|(_, tokens)| tokens).map_err(|e| e.to_string())
+    // `state` makes the folder, so it is asked only where there is one.
+    let read = OwnDir::xdg_existing(EXARCH.name(), XdgKind::State).and_then(|own| match own {
+        Some(own) if own.try_stat(CREDENTIALS)?.is_some() => Ok(read_at(&state()?)?.1),
+        _ => Ok(Vec::new()),
+    });
+    read.map_err(|e| e.to_string())
 }
 
 /// The accounts of [`stored`].
@@ -763,10 +769,9 @@ pub(super) fn refresh_failure(
             let held = [&current.access_token, &current.refresh_token];
             let held: Vec<_> = held.into_iter().chain(id_token).collect();
             let body = redacted(&body, &held);
-            let detail = response::detail(&body);
             (
                 "refused the credential refresh",
-                detail,
+                response::detail(&body),
                 refusal_code(&body),
             )
         }

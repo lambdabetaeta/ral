@@ -234,6 +234,42 @@ fn a_json_reply_is_judged_by_the_status_its_body_names() {
 }
 
 #[test]
+fn a_bare_string_in_a_stream_frame_is_the_message() {
+    let error = classify(&stream(genai::Error::ChatResponse {
+        model_iden: iden(),
+        body: json!("model requires more memory"),
+    }));
+    assert_eq!(
+        error.summary(),
+        r#"api error for model "m": model requires more memory"#
+    );
+    assert_eq!(
+        error.body().as_deref(),
+        Some(&json!({"message": "model requires more memory"}))
+    );
+}
+
+#[test]
+fn a_relayed_refusal_keeps_its_reset() {
+    let body = json!({"error": {"message": "Provider returned error", "metadata": {
+        "raw": json!({"error": {"message": "slow down"}}).to_string(),
+        "headers": {"X-RateLimit-Reset": "4102444800000"}
+    }}});
+    let error = classify(&http(
+        StatusCode::TOO_MANY_REQUESTS,
+        &body.to_string(),
+        HeaderMap::new(),
+    ));
+    let ProviderError::Refused(refusal) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        refusal.resets_at,
+        Some(jiff::Timestamp::from_second(4_102_444_800).unwrap())
+    );
+}
+
+#[test]
 fn from_genai_relay_view_preserves_original_service_reply() {
     let raw = json!({"error":{"message":"unsupported schema keyword","param":"tools","type":"invalid_request_error"}});
     let body = json!({"error":{"code":"400","message":"Provider returned error", "metadata":{"raw":raw.to_string(),"provider_name":"ModelRun"}}});
@@ -296,6 +332,10 @@ fn an_overflow_is_read_from_every_providers_wording() {
         (
             r#"{"message":"maximum context length is 40 tokens; requested about 41 tokens"}"#,
             Some((Some(41), Some(40))),
+        ),
+        (
+            r#"{"error":"Bad Request","details":"maximum context length is 80 tokens, you requested 81 tokens"}"#,
+            Some((Some(81), Some(80))),
         ),
         (
             "prompt is too long: 21 tokens > 20 maximum",

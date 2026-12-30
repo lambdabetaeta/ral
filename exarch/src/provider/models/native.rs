@@ -144,8 +144,8 @@ fn record_cursor(cursor: Option<&str>, seen: &mut HashSet<String>) -> Result<(),
     Ok(())
 }
 
-/// The `data` array of Anthropic's and `OpenAI`'s shapes, a window at `window_at`.
-fn listed(body: &Value, window_at: &str) -> Result<Vec<ListedModel>, String> {
+/// The `data` array of Anthropic's and `OpenAI`'s shapes, a window at the first of `window_at` with one.
+fn listed(body: &Value, window_at: &[&str]) -> Result<Vec<ListedModel>, String> {
     body.get("data")
         .and_then(Value::as_array)
         .ok_or("invalid model listing: `data` must be an array")?
@@ -153,7 +153,7 @@ fn listed(body: &Value, window_at: &str) -> Result<Vec<ListedModel>, String> {
         .map(|m| {
             Ok(ListedModel {
                 id: id_of(m, "id")?,
-                context_window: window(&m[window_at]),
+                context_window: window_at.iter().find_map(|at| window(&m[at])),
             })
         })
         .collect()
@@ -161,7 +161,7 @@ fn listed(body: &Value, window_at: &str) -> Result<Vec<ListedModel>, String> {
 
 /// One page of Anthropic's `GET /models`, and the `after_id` of the next.
 fn anthropic_page(body: &Value) -> Result<Page, String> {
-    let models = listed(body, "max_input_tokens")?;
+    let models = listed(body, &["max_input_tokens"])?;
     let has_more = body["has_more"]
         .as_bool()
         .ok_or("invalid model listing: `has_more` must be a boolean")?;
@@ -171,7 +171,9 @@ fn anthropic_page(body: &Value) -> Result<Page, String> {
 
 /// The `OpenAI` shape of `GET /models`, which has no paging.
 fn openai_page(body: &Value) -> Result<Page, String> {
-    Ok((listed(body, "context_window")?, None))
+    // OpenRouter says `context_length`, vLLM `max_model_len`.
+    let window_at = ["context_window", "context_length", "max_model_len"];
+    Ok((listed(body, &window_at)?, None))
 }
 
 /// One page of Gemini's `GET /models`, and the `pageToken` of the next.
@@ -238,6 +240,12 @@ mod tests {
                 &OPENAI,
                 json!({"data": [{"id": "flash", "context_window": 1_000_000}, {"id": "bare"}]}),
                 vec![("flash", Some(1_000_000)), ("bare", None)],
+                None,
+            ),
+            (
+                &OPENAI,
+                json!({"data": [{"id": "routed", "context_length": 8}, {"id": "local", "max_model_len": 9}]}),
+                vec![("routed", Some(8)), ("local", Some(9))],
                 None,
             ),
             (
@@ -311,6 +319,23 @@ mod tests {
         assert_eq!(
             why,
             "HTTP 403 Forbidden: the endpoint returned a web page, not an error message"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_whose_body_breaks_off_says_so() {
+        let peer = Peer::start().await;
+        peer.say("HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\nshort");
+        peer.hang_up();
+        let mut account = Account::built_in("openai");
+        account.service.endpoint = format!("{}/v1/", peer.url);
+        let why = Native::of(AdapterKind::OpenAIResp)
+            .list(&client(), &account, &"key".into(), &unrecorded())
+            .await
+            .unwrap_err();
+        assert!(
+            why.starts_with("HTTP 403 Forbidden: its body broke off"),
+            "{why}"
         );
     }
 

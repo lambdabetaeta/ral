@@ -94,6 +94,7 @@ fn the_credentials_of_an_earlier_version_are_moved_into_their_folder() {
         let done = here.done(&["accounts"]);
         String::from_utf8_lossy(&done.stderr).into_owned()
     };
+    assert!(list().contains("No accounts") && !state.join("credentials").exists());
     let old = r#"{"host":"urn:uuid:old","accounts":{}}"#;
     for file in ["oauth.json", "keys.json"] {
         std::fs::write(state.join(file), old).unwrap();
