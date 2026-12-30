@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 164800151
+verified_at_commit: 58f68d0da
 verified_at_date: 2026-12-30
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
 ---
@@ -65,11 +65,12 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 
 ## Plan obligations, not execution
 
-The planner does no I/O. It seals into a draft, under the same checks as a live append:
+The planner does no I/O. Before any shell is booted the host asks the board for the posts that no line names, without making one; a board that is there and cannot be read refuses the resume, and the refusal says how to go on without it. A board that is gone or older is taken as it is. The planner seals into a draft, under the same checks as a live append:
 
-1. a close for each lost helper, highest ID first;
-2. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt, for a root a changed model, once the sandbox if `--base` changed it, and the folders of a machine;
-3. one staging line for the new seeds, if any.
+1. a line for each such post, which tells those whom it tags ([[invariants/a-post-is-durable-before-a-line-names-it|a-post-is-durable-before-a-line-names-it]]);
+2. a close for each lost helper, highest ID first;
+3. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt, for a root a changed model, once the sandbox if `--base` changed it, and the folders of a machine;
+4. one staging line for the new seeds, if any.
 
 - Each due booking yields at most one pending wakeup: a one-shot is consumed, a recurring one advances past the resume time.
 - A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report, answer or abandoned prompt input suffices. A stopping job does not: the person ended it. Wakeups, commands and surfaces alone do not.
@@ -86,6 +87,9 @@ What a cut at each point leaves:
 | the yes's line written, the files changed in part, wholly or not at all | the agent is told that the yes was given and not confirmed; the start reads the files, and asks about a project's text that is not approved |
 | an answer written, not yet read | the agent reads it |
 | `/model` queued | withdrawn with a note, the old model stands |
+| a post, before its line is certified | those whom it tags are told; the author hears that its call was cut, and finds the post on the board |
+| a parent's private post, so | the helper has the request, which fails as `Restarted` |
+| a post that answers, or a reply, before the payment | the parent has the notice and can read the value; the debt is paid `Restarted` |
 | a reply, in its batch | it stands, and the call in hand may have run; if the parent has asked again, that debt fails as `Restarted` |
 | a Stop whose line a power loss took | interrupted, as if it was not stopped |
 | `Stopped`, not yet settled | not interrupted, unless input or a report waits; a debt is paid `Restarted` and a helper's bookings stand |

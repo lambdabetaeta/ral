@@ -5,7 +5,7 @@
 ## What an agent is
 
 - A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's. All engines of a run live at one location; at a [[design/places|place]] a helper is born beside its parent.
-- An address admits messages and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory.
+- An address admits posts and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory.
 - A human root answers to the human, not to another agent; a helper answers to the agent that launched it; a listener has a parent too, but returns nothing and rests without limit, its events being its own mail ([[design/mcp|mcp]]). Birth assigns a spawn budget and whether the agent returns.
 - Lives nest: the fleet contains the human roots, a parent's life contains its helpers', and a life contains its exchanges.
 
@@ -28,25 +28,38 @@
 
 - **A returning agent's value is the argument of its `reply`; prose is never scraped from a step** ([[invariants/a-returning-agent-returns-only-its-reply|reply by value]]). Helpers and the headless root return. A headless root answers its staged submission rather than owing a report to a parent.
 - **A reply is paid where it is said**, in one line with its row on the screen: the parent has it before the batch is over, and no later Stop or crash takes it back. The rest of the batch still runs, then the exchange ends and the helper rests, still addressable. A helper's later reply stands in place of the earlier, unless the parent has asked again in between; a headless run takes one. The parent awaits the value under the type it demands.
-- Only helpers owe durable reports. Debts follow parent edges, so waits descend a finite tree. A peer message creates no debt, since peer debts could form cycles.
+- A reply is a private post to the parent as well, so it can be read again on the board; if the board fails, it is paid all the same.
+- **A post that tags the parent answers too**, if the agent's own turn made it after it took up the request ([[invariants/a-post-answers-only-a-request-its-author-had-taken|a-post-answers-only-a-request-its-author-had-taken]]). It pays when the job ends and not before, so a failure after "half done" is told as a failure; the parent has the notice at once, so that a question does not wait.
+- Only helpers owe durable reports. Debts follow parent edges, so waits descend a finite tree. A peer's post creates no debt, since peer debts could form cycles.
+
+## The board
+
+**All agents of an exarchate share one board, where a post tells whom it tags** ([[decisions/261230_a-board-for-what-agents-say|a-board-for-what-agents-say]]).
+
+- `@name` tags an agent, `#word` a theme. Whoever is tagged gets a notice with the ID and the first two lines, as a telephone shows one, between two steps of its work or, at rest, as a job. So any agent may wake any other, and what a post says is read only by those who ask for it.
+- A post is public, or private to those whom it tags ([[invariants/a-private-post-is-shown-only-to-whom-it-names|a-private-post-is-shown-only-to-whom-it-names]]). A parent's private post to its helper is a request, which is owed a reply; every other post is a note.
+- One looks up what tags one, a theme, or all, twenty at a time and the newest first. A post may carry a value of first-order data, which its notice names and does not show.
+- A name that nobody has refuses the post. So code that holds an `@` goes in the value, which is not searched for tags.
+- The person reads the board, private posts too, and does not write on it.
 
 ## A script waits
 
 - **One waits by name, and only for a helper of one's own.** `` `await `` gives how the helper ended last, once it owes nothing: at once if it has replied, and after a follow-up the answer to that. A handle would die with the shell; a name stands in the log, also after a restart. Every wait goes one step down the tree, so no two agents wait for each other.
-- **A worker may ask for what needs the fleet and the log alone**: `list`, `start` (`amnemon`), `message`, `stop`, `dismiss`, `await`. What needs the turn or the conversation stays in the foreground. So a whole workflow runs in one `spawn`, with `par`, `race` and `cancel` as its words, while the agent rests or talks.
+- **A worker may ask for what needs the fleet and the log alone**: `list`, `start` (`amnemon`), `stop`, `dismiss`, `await`, and the whole board. What needs the turn or the conversation stays in the foreground. So a whole workflow runs in one `spawn`, with `par`, `race` and `cancel` as its words, while the agent rests or talks.
 - **To wait for an answer is to be told of it.** While a script waits, the notice is offered to nobody, and the script takes it; the agent hears of the script's end, as of any worker's. A wait that is cancelled leaves the notice. An agent that returns keeps its notice: its job would else look finished between two stages.
 - A helper that a worker starts lies under what the worker lies under. It outlives the script; a `/clear` closes it, and the worker of the old shell can then start nothing.
 - Esc ends a wait in the foreground, and leaves a worker's alone as it does every loose worker.
 
 ## Harness acts are builtins
 
-- **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, messaging, scheduling, pinning and replying are ral builtins that enquire of the host.
-- `exarch-agents` offers `list`, `start`, `listen`, `message`, `stop`, `dismiss`, `reply` and `await`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows the agents descended from the reader's root, the agent started by the human.
+- **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, posting, scheduling, pinning and replying are ral builtins that enquire of the host.
+- `exarch-agents` offers `list`, `start`, `listen`, `stop`, `dismiss`, `reply` and `await`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows every living agent of the exarchate, for each may be tagged.
+- `exarch-board` offers `post`, `post-value`, `browse` and `read`.
 - `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]). `exarch-config` asks the person for a change of the config ([[design/exarch-config-dir|exarch-config-dir]]). `mcp-list` and `mcp-call` enquire of the host too, but act on the world ([[design/mcp|mcp]]).
 
 ## Names
 
-- **A name is an agent's only model-facing identity** ([[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]]). The model chooses it at `start` and addresses the agent by it thereafter.
+- **A name is an agent's only model-facing identity** ([[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]]). The model chooses it at `start` and addresses the agent by it thereafter. The first agent is `exarch`. A name ends in a letter or a digit, as a tag does.
 - Schedule labels are a separate namespace, so a call aimed at the wrong family fails loudly.
 
 ## Stop is not end

@@ -2,7 +2,7 @@
 
 **A window is a fold of the run's log and a sender of actions, and an accepted action is a line of that log, so for the conversation a window needs nothing that only the run's process has.**
 
-- **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run for none of these, and holds no other account of them. What it asks for is what only the exarchate's machine has: its accounts.
+- **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run for none of these, and holds no other account of them. What it asks for is what only the exarchate's machine has: its accounts, and for `/board` the posts of its board, which the log names and does not hold.
 - **The conversation is worked out once.** One fold makes blocks of the lines, for the terminal and the apps alike. An app keeps it beside its window, and its page is only told which places of it have changed, so it draws and decides nothing. A window that opens late is told every place at once, and so shows what the others show.
 - **What no line says is a state, not a history:** the unfinished text of an answer, what an agent is doing, whether it is gone. A window that fell behind is told what is, so one that does not read costs nothing that grows.
 - **What is unfinished is what no line holds**, and it is the line that ends it: the run says both in one, so a window sees no text twice, and none is missing. An answer's thoughts and prose are both unfinished until its one line comes ([[internals/session-record|session record]]).
@@ -43,7 +43,7 @@
 - **A run knows the windows that it has greeted in this life.** One that comes back to another life is refused (`ToWindow::Refused`) and ends: its log is the same, but not what no line says. `exarch window NAME` says the same word where it cannot reach the socket, and a run whose log cannot be read says it too.
 - **Only what is said ends a window**: a refusal, another shape, a line that is whole and wrong. Silence, an end without a word and a dial in vain say nothing of the run, and are reasons to try again.
 - **Each connection has a reading thread of its own, which the window starts.** The error is the last thing that a thread hands on, so by then the window knows itself how far it has read. Its wait before a dial ends with the window, and it hands on the writing end before it reads; so whoever drops the window ends the thread.
-- **A question about the accounts is no action.** It is answered over the link that it was asked on, or not at all: a lost `/limits` is named, and an open `/model` asks again once the link is back. Each has a number, so that no late answer to a closed `/model` reaches the next one.
+- **A question about the accounts or the board is no action.** It is answered over the link that it was asked on, or not at all: a lost `/limits` is named, and an open `/model` asks again once the link is back. Each has a number, so that no late answer to a closed `/model` reaches the next one.
 - `/export` reads the log as it is at that moment. One begun again after a power cut may not reach to the last line that the window shows; then it is refused.
 - `/quit` needs a link, for a run that was not told goes on; and after it nothing is dialled again.
 

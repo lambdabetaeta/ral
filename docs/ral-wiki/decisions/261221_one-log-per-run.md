@@ -1,7 +1,8 @@
 ---
 status: active
-verified_at_commit: c4651e40e
-verified_at_date: 2026-12-22
+amended_by: [decisions/261230_a-board-for-what-agents-say]
+verified_at_commit: 58f68d0da
+verified_at_date: 2026-12-30
 anchors: [Run, Line, Decision, Line::apply, Forest, AgentMailbox::close, Run::cut_open, recover::scan, recover::admit, recover::plan]
 ---
 
@@ -11,11 +12,11 @@ anchors: [Run, Line, Decision, Line::apply, Forest, AgentMailbox::close, Run::cu
 
 ## Context
 
-One host process owns every agent of a run, even when its engines live elsewhere. A birth, message, report or epoch can change several agents at once. Recording the participants independently leaves a crash free to preserve one side but not the other. In memory, their states restate that one log.
+One host process owns every agent of a run, even when its engines live elsewhere. A birth, post, report or epoch can change several agents at once. Recording the participants independently leaves a crash free to preserve one side but not the other. In memory, their states restate that one log.
 
 ## Decision
 
-- **A line decides for all its participants.** One append-only run log records both sides of a cross-agent decision on one line. A line is a typed decision, checked field by field against the pre-state, or a local batch of one agent; the same check serves live appends, recovery scans and the recovery plan. Control and transcript facts authorize the decision; presentation and forensic rows confer no authority.
+- **A line decides for all its participants.** One append-only run log records both sides of a cross-agent decision on one line. A line is a typed decision, checked field by field against the pre-state, or a local batch of one agent; the same check serves live appends, recovery scans and the recovery plan. What agents say lies in a board beside the log, and a line names each post; no decision rests on the board. Control and transcript facts authorize the decision; presentation and forensic rows confer no authority.
 - **One lock surrounds the run.** The log is a plain value; one mutex holds it with the volatile part of every living agent. An operation checks, writes, folds and queues in one critical section.
 - **An orderly end decides before cancellation.** A close or epoch closes every open descendant it supersedes on the deciding line. The append makes those lives unavailable for new work; certification precedes cancellation and joins. Every open helper thus belongs to its parent's current epoch.
 - **A volatile fault cuts, without deciding.** A refused line cuts the human-root trees it names. A writer fault, or a panic under the run lock, cuts the whole run: the lock guards one file and the state that restates it, so afterwards no root can be trusted. Neither writes a close or turns resource teardown into a durable decision.

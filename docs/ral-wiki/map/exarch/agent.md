@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 164800151
+generated_at_commit: 58f68d0da
 generated_at_date: 2026-12-30
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/main_loop.rs, exarch/src/agent/main_loop/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/living_grant.rs, exarch/src/agent/living_grant/, exarch/src/agent/listen.rs, exarch/src/agent/listen/, exarch/src/agent/exchange.rs, exarch/src/agent/exchange/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/folder_host.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/live_agent.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -18,17 +18,17 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `bus/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether its birth is told, its `offered_posts` and `PostDetail`s, `InHand` (what its owner has in hand), and `View`, a borrow of one agent's node, folds and live state.
-- `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `Actor` (who acts as an agent on others: its owner, or a worker of its shell), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail` and `Refused`; `AgentAddress::inspect` lends a `View`.
+- `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `Actor` (who acts as an agent on others: its owner, or a worker of its shell), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail`; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{wait, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
 - `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`, `hear`; on `Actor`, `stop_descendant`; on `AgentMailbox`, `take_heard`, `briefed`, `schedule`, `unschedule`, `fire_schedule`, `narrow_window`.
-- `bus/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `message`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`; `DismissError`.
+- `bus/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`; `DismissError`. `bus/mailbox/board.rs`: `Actor::{post, publish}`, the one way to the board.
 - `bus/name.rs`: `NameReservation`, an agent's hold on its name and `Run::{reserve, hold_name}`.
 - `bus/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
 
 ## Attending
 
-- `agent/main_loop.rs`: `Agent::run`, `Work`, `take_input`, `exchange`, `cause_of` and `end_after_work`.
+- `agent/main_loop.rs`: `Agent::run`, `Work`, `take_input`, `exchange`, `answered` and `end_after_work`.
 - `agent/arrival.rs`: `prepare`, `admit` and `vet`, for prompts and completion notices.
 - `agent/exchange.rs`: `deliberate`, `round_trip` (provider admission), `run_batch` and `answer`; `agent/outcome.rs`: `Outcome` and `Fault`.
 - `agent/nudge.rs`: `Nudges`, `Facts`, `BUDGET`, `REPLY_MESSAGE`. `agent/gauge.rs`: `Gauges` and the conditions its measurements climb (`gauge/judge.rs` decides what to do about the context, `gauge/ration.rs` the allowance gauge and `ModelReminders`). `agent/digest.rs`: caps on model-visible results.

@@ -6,6 +6,7 @@
 
 - `failure` is a leaf module: it holds exarch's own `HostCause` failures and `record.jsonl` persistence error families, importing no other `crate::*` module ([[invariants/core-names-no-host|core-names-no-host]]).
 - `provider` below `record`: a provider handles requests and knows nothing of the durable log. `record` below `bus`: the log is a plain value that holds no lock or handle, and `bus` writes it and publishes.
+- `board` above `record` and below `bus`: it holds what was said and knows of no agent that lives; `bus` writes the line that names a post. `window` reads it for the person.
 - `mcp` above `provider`, whose transport and secrets it borrows, and below `agent`: a client that knows of no agent, grant or vault.
 - `bus` below `agent` and `schedule`: the bus owns the run lock and the mailbox, so `schedule` and `shell_eval` reach an agent without depending on it.
 - `agent` below `agent_directory`, `host`, `tui` and `headless`; `agent_directory` below `host`, `headless`, `window` and `vm`: the host launches and joins roots, and the agent directory addresses them without retaining their launch.

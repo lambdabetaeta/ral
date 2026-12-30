@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 164800151
+generated_at_commit: 58f68d0da
 generated_at_date: 2026-12-30
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/action/, exarch/src/bus/emitter.rs, exarch/src/bus/emitter/, exarch/src/bus/live.rs, exarch/src/bus/live/, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/agent_log.rs, exarch/src/bus/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -13,7 +13,7 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/actio
 The flow is [[internals/session-record|session-record]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts, and outbound the log and `Live`; `WORKER_PANIC_PREFIX` and `panic_msg`.
-- `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope and `Live` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, exit_run}`.
+- `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope, `Live` and the `Board` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, exit_run}`.
 - `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`, among them pictures for a model that cannot see and more than four waiting. `Run::admits` makes void what a window had sent before it came back; `Run::answered` says what came of a yes.
 - `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
@@ -32,7 +32,7 @@ The flow is [[internals/session-record|session-record]].
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping and the `/context` card (`Context::card`); `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
-- `record/mail.rs`: `UserMessage`, and the texts of a message and a wakeup, each made and read back in one place.
+- `record/mail.rs`: `UserMessage`, and the text of a wakeup, made and read back in one place. `record/posting.rs`: `Said`, `Posting`, `tags`, and the notice of a post, likewise.
 - `record/event.rs`: `Event::of` and `Sign` ([[design/transcript-graphic|transcript-graphic]]).
 - `record/view.rs`: `Blocks`, `BlockKind`, `Delta`, with no cap on blocks: only a clear or a rewind drops one, and memory grows by about 0.8 kB a block (75 MB at 100,000, measured Dec 2026). The view fold alone decides what a block is, what a call owns and how long a block lives; a printer keeps only what it derives, in the block's slot, so its cache lives and dies with the block. A rewind and its preview share one cut rule, `rewind_at`, which may cut inside a burst (`a_rewind_cuts_inside_a_burst`). `record/fault.rs`: a provider failure as an `Event`, and its `Remedy`. `record/non_empty.rs`: `NonEmpty`.
 

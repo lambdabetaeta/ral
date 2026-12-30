@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 164800151
+verified_at_commit: 58f68d0da
 verified_at_date: 2026-12-30
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, AgentDirectory::act, Window, Hub]
 ---
@@ -21,7 +21,9 @@ A listener's birth (`BirthKind::Listener`) holds what it listens to. Each post o
 
 The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value.
 
-**A payment is one line with what it goes with**: the agent's status and the parent's notice, and with them the settlement of its job or the row of its reply.
+**A payment is one line with what it goes with**: the agent's status and the parent's notice, and with them the settlement of its job or the row of its reply, and the ID of the reply's post.
+
+A `Decision::Post` names a post on the board by its ID and holds the notice that each of those tagged reads; the post itself is in the board's file beside the log, `board.sqlite`, and no fold reads it ([[decisions/261230_a-board-for-what-agents-say|a-board-for-what-agents-say]]). It shows its author a row only if that still lives, and may name nobody. The ledger keeps the greatest ID that a line has named ([[invariants/a-post-is-durable-before-a-line-names-it|a-post-is-durable-before-a-line-names-it]]).
 
 A local batch may carry `LocalControl::Asked`, the number of a window's action, by which that window learns that it was taken. The row moves no agent's state and no view shows it, so a line of it alone is legal.
 
@@ -52,7 +54,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context (an opening's turn among them: it is the next), writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses. The builders hold the policy and `apply` only the laws the folds and readers rely on, so an older line stays readable after a choice changes ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
 - A window's action is judged under the same lock (`AgentDirectory::act`). What a window had sent before it came back over a new link is void, and dropped ([[design/window|window]]). An action that cannot be done (the agent has ended, the job to stop is over, or nothing is queued to take back) is refused and writes nothing. Otherwise one line bears `Asked` and the effect of the action, written before the lock is let go and certified by the caller, so a stop waits for no sync. A Stop's line holds `Stopped`, and a queue's withdrawal beside it.
 - A failed run returns its failure. A line that names a closed agent returns `Ended`, and one that names a cut agent the cut's cause. Neither cuts anything, since a thread may still write before its scope is cancelled. A refused line is an authorship bug: it returns the refusal and cuts the human-root trees it names. A failed write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]). The latch is set under the run lock and checked before every append, so no line follows a partial one.
-- A birth records only that its child inherits; the child's context is made from its actor's ([[internals/context-fold|context fold]]). A message, report or subtree close cannot leave half its durable effects on another line.
+- A birth records only that its child inherits; the child's context is made from its actor's ([[internals/context-fold|context fold]]). A post's notices, a report or a subtree close cannot leave half its durable effects on another line.
 - A recovery scan folds each line with `Replay::accept`, through the same `Line::apply` and ledger step as the writer; it runs no effects.
 
 ## Publication and certification
