@@ -37,7 +37,12 @@ fn a_malformed_call_is_recorded_and_answered_without_dispatch() {
         ),
         "{records:?}"
     );
-    assert_eq!(session.body.reply, None, "nothing ran");
+    assert!(unreplied(&session), "nothing ran");
+}
+
+fn unreplied(session: &Agent) -> bool {
+    let address = session.address();
+    address.inspect(|view| view.report().is_none()).unwrap()
 }
 
 /// A call whose row cannot be recorded is not made, valid or not.
@@ -55,6 +60,6 @@ fn an_unrecordable_call_neither_runs_nor_answers() {
         session.emitter().fail_after(0);
         let result = call(&mut session, &input);
         assert!(matches!(result, Err(Uncommitted::Unavailable(_))));
-        assert_eq!(session.body.reply, None, "nothing ran");
+        assert!(unreplied(&session), "nothing ran");
     }
 }

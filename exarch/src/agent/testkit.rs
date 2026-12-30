@@ -992,7 +992,6 @@ impl Agent {
     ) -> Result<Outcome, Fault> {
         let Prompt { text, voice } = prompt;
         if let Err(refused) = self.body.log.append_user(text, voice) {
-            self.body.reply = None;
             self.abort_unready()?;
             return Err(refused.into());
         }

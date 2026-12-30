@@ -127,7 +127,7 @@ fn answer(lines: impl IntoIterator<Item = Line>, restarted: bool) -> String {
     .unwrap()
 }
 
-fn act_lines(restarted: bool) -> String {
+fn act_lines() -> String {
     use EnquiryAction as A;
     let child = Some(AgentId::new(23));
     let mut told = String::new();
@@ -156,7 +156,7 @@ fn act_lines(restarted: bool) -> String {
             A::Config => (Some("your global config.ral"), None, Some(A::Give)),
             A::Give => (Some("poster.pdf"), None, None),
         };
-        writeln!(told, "{}", act_line(act, subject, born, restarted)).unwrap();
+        writeln!(told, "{}", act_line(act, subject, born)).unwrap();
     }
     told
 }
@@ -377,8 +377,7 @@ fn refusals() -> String {
 #[test]
 fn the_words_the_model_reads() {
     let told = [
-        ("act_line", act_lines(false)),
-        ("act_line, restarted", act_lines(true)),
+        ("act_line", act_lines()),
         ("evidence", witnessed(false)),
         ("evidence, restarted", witnessed(true)),
         ("evidence of a birth", born(false)),

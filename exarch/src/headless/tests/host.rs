@@ -152,6 +152,41 @@ fn a_headless_root_is_asked_to_reply_while_a_worker_runs() {
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
+/// The run ends once the reply's batch is over, and waits for no helper.
+#[test]
+fn what_follows_a_headless_reply_in_its_batch_is_done_before_the_run_ends() {
+    let mut launch = TestLaunch {
+        definition: testkit::dressed(|runtime| {
+            runtime.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
+        }),
+        ..TestLaunch::new("system")
+    };
+    launch.policy.returns = true;
+    let mut root = Agent::for_test_with(launch).unwrap();
+    let dir = testkit::tmp("headless-reply");
+    let to = dir.path().join("written").display().to_string();
+    let call = format!(
+        "exarch-agents `reply 'x'; to-string done > {}",
+        ral_core::syntax::quote_word(&to)
+    );
+    let script = Script::new().then(Reply::tool_calls(vec![ral_call("reply", &call)]));
+    set_provider(&mut root, scripted("test-model", script));
+    let mut child = marshalled_child(&root, "helper", "`inherit");
+    let block = ral_call("block", "test-clear-block-forever");
+    let blocked = Script::new().then(Reply::tool_calls(vec![block]));
+    set_provider(&mut child, scripted("test-model", blocked));
+    take_task(&mut child.mailbox);
+    let helper = child.address().clone();
+    launch_child(&mut root, child, None);
+    helper.say("work").unwrap();
+    let seed = stage(&root, "please work");
+    let host = testkit::host(root);
+    let shown = run_frontend(&host, seed, OutputFormat::Text);
+    assert_eq!((shown.verdict, shown.out.trim()), (Ok(()), "x"));
+    assert_eq!(std::fs::read_to_string(to).unwrap(), "done");
+    assert_eq!(host.end(), [] as [String; 0]);
+}
+
 #[test]
 fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() {
     let root = frontend_root(reply_script("'unasked'").then(Reply::text("prose")), false);

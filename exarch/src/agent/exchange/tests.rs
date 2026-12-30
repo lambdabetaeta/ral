@@ -16,6 +16,7 @@ use crate::record::{
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::Transport as _;
+use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::{Shell, Value};
@@ -478,10 +479,9 @@ fn what_a_count_holds_beside_the_text_does_not_grow_with_it() {
     assert!((7_000..14_000).contains(&used), "{used}");
 }
 
-/// A stop drops the reply staged before it: it neither ends this exchange nor
-/// the next.
+/// A reply is paid before a later Stop of its batch, which cannot take it back.
 #[test]
-fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation() {
+fn a_stop_after_a_reply_in_the_same_batch_leaves_it_replied() {
     let mut session = hooked_trunk();
     session.seed("go".into());
     let exchange = session.take_exchange().expect("the seed is taken");
@@ -489,21 +489,18 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     on_call(move || assert!(handle.stop_current()));
     run_script(
         &mut session,
-        calling(&[
-            &["r1: exarch-agents `reply 'stale'", "c2: test-hook"],
-            &["c3: 1"],
-        ])
-        .then(Reply::text("done")),
+        calling(&[&["r1: exarch-agents `reply 'done'", "c2: test-hook"]]),
     );
     let outcome = session.deliberate(&exchange);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     assert_eq!(dispatched(&records(&session)), ["r1", "c2"]);
-    let staged = |r: &Record| matches!(r, Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Reply);
-    assert!(records(&session).iter().any(staged));
-    let reported = session.address().inspect(|view| view.report().is_some());
-    assert!(!reported.unwrap());
-    let outcome = deliberate(&mut session, "continue");
-    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    let reply = Status::Replied(FOValue::String {
+        value: "done".into(),
+    });
+    let reported = session
+        .address()
+        .inspect(|view| view.report() == Some(&reply));
+    assert!(reported.unwrap());
 }
 
 #[test]
@@ -694,17 +691,8 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                 recipient.say("boundary delivery").unwrap();
             }
             Source::Wakeup => {
-                let booked = recipient.inspect(|view| {
-                    let next = view.schedules().get("follow-up").unwrap().next_unix_ms;
-                    (view.schedules().booked("follow-up").unwrap(), next)
-                });
-                let (booking, at) = booked.unwrap();
-                let text = "boundary delivery".into();
-                let fired =
-                    recipient
-                        .as_owner()
-                        .fire_schedule("follow-up", booking, at, None, text);
-                assert!(fired.unwrap());
+                let unbooked = recipient.inspect(|view| view.schedules().is_empty());
+                assert!(unbooked.unwrap(), "the reply took the booking");
             }
             Source::Report => helper
                 .as_owner()

@@ -65,7 +65,7 @@ impl<'a> Dispatch<'a> {
         let done = self
             .acts
             .iter()
-            .map(|(act, subject, newborn)| act_line(*act, subject.as_deref(), *newborn, false))
+            .map(|(act, subject, newborn)| act_line(*act, subject.as_deref(), *newborn))
             .collect::<Vec<_>>()
             .join("; ");
         Some(format!(

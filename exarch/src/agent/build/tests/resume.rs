@@ -356,7 +356,7 @@ fn resumed_root_keeps_the_seed_reply_without_reporting_again() {
     root.seed("go".into());
     let _exchange = root.take_exchange().unwrap();
     let status = Status::Replied(ral_core::data::FOValue::Unit);
-    root.report(status.clone());
+    root.mailbox.deliver_report(status.clone()).unwrap();
     let before = root
         .address()
         .inspect(|view| view.status_at().map(|(line, _)| line))

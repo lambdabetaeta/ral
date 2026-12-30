@@ -54,7 +54,6 @@ use crate::provider::Provider;
 use crate::record::AgentId;
 use crate::schedule::ScheduleRegistry;
 use ral_core::carrier::Disconnect;
-use ral_core::data::FOValue;
 use ral_core::own::OwnDir;
 use std::sync::Arc;
 
@@ -119,7 +118,6 @@ pub(crate) struct Body {
     pub(crate) log: AgentLog,
     pub(crate) client: Arc<Provider>,
     pub(crate) nursery: Nursery,
-    pub(crate) reply: Option<FOValue>,
     pub(crate) failures: Vec<String>,
     pub(crate) schedules: ScheduleRegistry,
     pub(crate) gauges: gauge::Gauges,

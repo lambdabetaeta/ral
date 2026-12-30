@@ -176,7 +176,7 @@ fn a_non_zero_exit_carries_the_audit_of_what_already_stands() {
     assert!(result.contains("EXIT: 3"), "{result}");
     let (remedy, audit) = (
         result.find("recovery: this non-zero exit raised"),
-        result.find("audit: this call had already staged your reply"),
+        result.find("audit: this call had already given your reply"),
     );
     assert!(audit.is_some(), "a committed act must be audited: {result}");
     assert!(remedy < audit, "the audit comes last: {result}");

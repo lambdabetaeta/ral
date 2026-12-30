@@ -5,7 +5,7 @@ use crate::bus::UserAction;
 use crate::bus::{AgentAddress, commits_after};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{AgentCommand, Control, Cursor, Record, Transcript, ViewEvent, Voice};
+use crate::record::{AgentCommand, Control, Cursor, Record, Status, Transcript, ViewEvent, Voice};
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -394,7 +394,8 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
         let mut child = parent.fresh_child().unwrap();
         take_task(&mut child.mailbox);
         if !owed {
-            child.report(Status::Replied(FOValue::Unit));
+            let paid = Status::Replied(FOValue::Unit);
+            child.mailbox.deliver_report(paid).unwrap();
             let _report = drain_one(&mut parent.mailbox);
         }
         let handle = child.address();

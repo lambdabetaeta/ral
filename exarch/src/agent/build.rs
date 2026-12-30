@@ -300,7 +300,6 @@ impl PreparedAgent {
                 log,
                 client: self.provider,
                 nursery: Nursery::default(),
-                reply: None,
                 failures: Vec::new(),
                 schedules: crate::schedule::ScheduleRegistry::new(),
                 gauges: gauge::Gauges::after(self.before),

@@ -22,7 +22,6 @@ pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::B
         log: AgentLog::born(emitter, fleet.launch.run_dir(), started, birth, None),
         client: replying(&[]),
         nursery: Nursery::default(),
-        reply: None,
         failures: Vec::new(),
         schedules: crate::schedule::ScheduleRegistry::new(),
         gauges: Gauges::default(),
@@ -594,28 +593,26 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
     });
 }
 
-/// Each call also puts a subject-less act on the rail, carrying its value.
+/// A reply is paid as it is said, its act and status on one line, and a headless run takes one.
 #[test]
-fn reply_stages_the_payload_last_write_wins() {
+fn reply_is_paid_where_it_is_said() {
     with_enquiries(|enquiries, agent| {
         take_seed(agent, enquiries.fleet);
-        let (start, syncs) = cursor(enquiries);
-        for payload in ["first", "second"] {
-            enquiries.ask(reply_req(text(payload))).unwrap();
-        }
-        assert_eq!(cursor(enquiries), (start + 2, syncs));
-        assert_eq!(enquiries.body.reply.take(), Some(text("second")));
-        let lines = commits(enquiries.body.log.emitter());
-        for (line, expected) in lines[start..].iter().zip(["first", "second"]) {
-            assert!(matches!(line.values().as_slice(), [
-                Record::Display(ViewEvent::HarnessCall { verb, subject: None, outcome: Ok(said) }),
-            ] if *verb == EnquiryAction::Reply && said == expected));
-        }
+        let (start, _) = cursor(enquiries);
+        enquiries.ask(reply_req(text("first"))).unwrap();
+        let line = &commits(enquiries.body.log.emitter())[start];
+        assert!(matches!(line.values().as_slice(), [
+            Record::Display(ViewEvent::HarnessCall { verb, subject: None, outcome: Ok(said) }),
+            Record::Control(Control::Status { status: Status::Replied(value) }),
+        ] if *verb == EnquiryAction::Reply && said == "first" && *value == text("first")));
+        let refused = enquiries.ask(reply_req(text("second"))).unwrap_err();
+        let why = crate::failure::reason(&refused);
+        assert!(why.contains("you have replied already"), "{why}");
     });
 }
 
 #[test]
-fn reply_refuses_a_poisoned_run_without_staging_a_value() {
+fn reply_refuses_a_poisoned_run() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     with_enquiries(|enquiries, agent| {
         let poison = || {
@@ -626,7 +623,6 @@ fn reply_refuses_a_poisoned_run_without_staging_a_value() {
         assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
         let error = enquiries.ask(reply_req(text("not staged"))).unwrap_err();
         assert_eq!(error.reason, recording_failure(enquiries));
-        assert!(enquiries.body.reply.is_none());
     });
 }
 

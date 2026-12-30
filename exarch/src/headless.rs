@@ -59,7 +59,8 @@ pub struct Headless<'a> {
 enum Seed {
     Pending(PostId),
     Taken,
-    Settled(u64, Status<FOValue>),
+    /// The line, the status, and whether the run is over: a reply's batch goes on after it.
+    Settled(u64, Status<FOValue>, bool),
     Withdrawn,
     /// The root died first: why, and what went wrong in that.
     Orphaned(Cause, Vec<String>),
@@ -216,7 +217,8 @@ impl<'a> Headless<'a> {
                 self.seed = Seed::Withdrawn;
             }
             (Seed::Taken, Record::Control(Control::Status { status })) => {
-                self.seed = Seed::Settled(rec.locus().seq().commit(), status.clone());
+                let over = !matches!(status, Status::Replied(_));
+                self.seed = Seed::Settled(rec.locus().seq().commit(), status.clone(), over);
             }
             _ => {}
         }
@@ -224,9 +226,12 @@ impl<'a> Headless<'a> {
             Record::Transcript(Transcript::AssistantMessage { stop_reason, .. }) => {
                 let notable = |raw: &String| notable_stop(&StopReason::from(raw.clone()));
                 self.last_stop = stop_reason.clone().filter(notable);
+                self.over();
             }
+            Record::Control(Control::JobSettled { .. }) => self.over(),
             Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX) => {
                 self.panicked = true;
+                self.over();
             }
             // Text printed until now is of an attempt that broke.
             Record::Forensic(Forensic::TurnStarted { .. } | Forensic::Retried { .. }) => {
@@ -270,13 +275,23 @@ impl<'a> Headless<'a> {
 
     /// Once the seed's fate is known, the root's death is no part of the verdict.
     fn die(&mut self, (reason, failures): (Cause, Vec<String>)) {
-        if !self.finished() {
-            self.seed = Seed::Orphaned(reason, failures);
+        match self.seed {
+            Seed::Pending(_) | Seed::Taken => self.seed = Seed::Orphaned(reason, failures),
+            _ => self.over(),
+        }
+    }
+
+    fn over(&mut self) {
+        if let Seed::Settled(.., over) = &mut self.seed {
+            *over = true;
         }
     }
 
     fn finished(&self) -> bool {
-        !matches!(self.seed, Seed::Pending(_) | Seed::Taken)
+        !matches!(
+            self.seed,
+            Seed::Pending(_) | Seed::Taken | Seed::Settled(.., false)
+        )
     }
 
     fn verdict(
@@ -284,7 +299,7 @@ impl<'a> Headless<'a> {
         certify: impl FnOnce(u64) -> Result<(), Unavailable>,
     ) -> Result<(), String> {
         match &self.seed {
-            Seed::Settled(line, status) => {
+            Seed::Settled(line, status, _) => {
                 certify(*line).map_err(|why| {
                     format!("the reply was recorded but could not be certified: {why}")
                 })?;

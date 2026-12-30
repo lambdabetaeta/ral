@@ -76,7 +76,7 @@ pub(crate) fn evidence(
                     let text = if outcome.is_err() {
                         format!("refused `{}`{}", verb.verb(), named(subject.as_deref()))
                     } else {
-                        act_line(*verb, subject.as_deref(), born, restarted)
+                        act_line(*verb, subject.as_deref(), born)
                     };
                     answer.line(&text);
                 }
@@ -168,28 +168,16 @@ impl Evidence {
     }
 }
 
-pub(crate) fn act_line(
-    act: EnquiryAction,
-    subject: Option<&str>,
-    born: Option<AgentId>,
-    restarted: bool,
-) -> String {
-    let ephemeral = if restarted {
-        " (not restored after restart)"
-    } else {
-        ""
-    };
+pub(crate) fn act_line(act: EnquiryAction, subject: Option<&str>, born: Option<AgentId>) -> String {
     let what = match act {
         EnquiryAction::Spawn => "started agent",
         EnquiryAction::New | EnquiryAction::Branch => "opened agent",
-        EnquiryAction::Stop => {
-            return format!("requested a stop for agent{}{ephemeral}", named(subject));
-        }
+        EnquiryAction::Stop => "requested a stop for agent",
         EnquiryAction::Dismiss => "dismissed agent",
         EnquiryAction::Message => "posted a message for agent",
         EnquiryAction::Schedule => "armed the wakeup",
         EnquiryAction::Unschedule => "removed the wakeup",
-        EnquiryAction::Reply => return format!("staged your reply{ephemeral}"),
+        EnquiryAction::Reply => return "given your reply".into(),
         EnquiryAction::Pin => "set pin",
         EnquiryAction::Unpin => "cleared pin",
         EnquiryAction::Gist => "given gists over",

@@ -131,6 +131,18 @@ fn status_row(id: AgentId, number: u64, status: Status<FOValue>) -> Commit {
     row(id, number, Record::Control(Control::Status { status }))
 }
 
+/// The row that closes the batch of a reply.
+fn closed(number: u64) -> Commit {
+    let message = genai::chat::ChatMessage::assistant(genai::chat::MessageContent::default());
+    let answer = Transcript::AssistantMessage {
+        turn: 1,
+        message,
+        stop_reason: None,
+        reply_author: None,
+    };
+    row(ROOT, number, Record::Transcript(answer))
+}
+
 fn seed_post() -> PostId {
     PostId::of(&row(
         ROOT,
@@ -305,7 +317,7 @@ fn what_the_root_does_after_its_reply_is_not_shown() {
     let reply = status_row(ROOT, 5, Status::Replied(FOValue::Unit));
     // It goes on with a helper's report before anyone looks.
     run.happen(ROOT, Transient::Token("noted".into()));
-    run.look(&mut h, &[reply]);
+    run.look(&mut h, &[reply, closed(6)]);
     assert_eq!(h.verdict(certifies), Ok(()));
     assert_eq!(String::from_utf8(err).unwrap(), "");
 }
@@ -390,6 +402,8 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     assert!(!h.finished());
     h.commit(&status_row(root, 6, Status::Replied(FOValue::Unit)));
     h.commit(&status_row(root, 7, Status::Stopped));
+    assert!(!h.finished(), "the reply's batch goes on");
+    h.commit(&closed(8));
     assert!(h.finished());
     let verdict = h.verdict(|line| {
         assert_eq!(
@@ -433,6 +447,8 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
         ));
         if died {
             headless.die((Cause::Ended, vec!["sync failed".into()]));
+        } else {
+            headless.commit(&closed(6));
         }
         assert!(headless.finished());
         let why = headless
@@ -473,10 +489,9 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
         };
         launch.policy.returns = true;
         let mut root = Agent::for_test_with(launch).unwrap();
-        set_provider(
-            &mut root,
-            scripted("test-model", reply_script("'not durable'; test-break-sync")),
-        );
+        let call = "test-break-sync; exarch-agents `reply 'not durable'";
+        let script = Script::new().then(Reply::tool_calls(vec![ral_call("reply", call)]));
+        set_provider(&mut root, scripted("test-model", script));
         let recorder = recorder.get_or_init(|| root.emitter().clone()).clone();
         let seed = stage(&root, "please work");
         let host = testkit::host(root);

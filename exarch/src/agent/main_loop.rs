@@ -15,8 +15,8 @@ use crate::clock;
 use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError};
 use crate::record::{
-    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Status,
-    Transient, Unavailable,
+    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Transient,
+    Unavailable,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::carrier::WaitError;
@@ -325,13 +325,6 @@ impl Agent {
                     panic_msg(&payload)
                 )))
             })
-    }
-
-    pub(super) fn report(&mut self, status: Status<ral_core::data::FOValue>) {
-        let helper = self.address().parent().is_some();
-        if self.mailbox.deliver_report(status).is_ok() && helper {
-            self.body.schedules.clear();
-        }
     }
 
     fn record_failure(

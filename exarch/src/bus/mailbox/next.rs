@@ -216,12 +216,6 @@ impl Guard<'_> {
 }
 
 impl AgentMailbox {
-    /// [`Self::wait`], after no exchange.
-    #[cfg(test)]
-    pub(crate) fn next(&mut self) -> Next<'_> {
-        self.wait(&Cause::NoReply)
-    }
-
     /// Wait for what the owner does next; `last` is how its last exchange failed.
     pub(crate) fn wait(&mut self, last: &Cause) -> Next<'_> {
         let address = self.address();

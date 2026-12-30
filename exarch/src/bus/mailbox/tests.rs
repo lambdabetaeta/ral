@@ -28,6 +28,23 @@ mod rest;
 mod sync;
 mod wakeups;
 
+impl AgentMailbox {
+    /// [`Self::wait`], after no exchange.
+    pub(crate) fn next(&mut self) -> Next<'_> {
+        self.wait(&Cause::NoReply)
+    }
+
+    /// Pay without [`Self::reply`]'s rules.
+    pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
+        let guard = self.run().lock()?;
+        let _ = guard.live_agent(self.id())?;
+        if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
+            return Ok(());
+        }
+        guard.write_pay(self, status, None, Vec::new())
+    }
+}
+
 const WAIT: Duration = Duration::from_secs(5);
 
 fn started(name: &str) -> Started {

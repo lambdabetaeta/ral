@@ -286,23 +286,7 @@ impl AgentMailbox {
         self.run().certify(line).map_err(Refused::Unsynced)
     }
 
-    pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
-        let guard = self.run().lock()?;
-        let _ = guard.live_agent(self.id())?;
-        if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
-            return Ok(());
-        }
-        guard.write_pay(self, status, None, Vec::new())
-    }
-
     /// Pay `value` as this agent's reply, shown by `row`, unless it is refused.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "`reply` of exarch-agents still pays at the batch's end"
-        )
-    )]
     pub(crate) fn reply(
         &self,
         value: FOValue,

@@ -185,26 +185,21 @@ impl Dispatch<'_> {
             .map_err(|why| message_error(&to, &why))
     }
 
-    /// The loop takes the staged reply after this batch returns.
     pub(super) fn agent_reply(&mut self, value: FOValue) -> Result<FOValue, Error> {
-        let unowed = self
-            .owner
-            .address()
-            .inspect(|view| view.who().parent().is_none() && !view.owes())
-            .map_err(|why| recording(&why))?;
         let act = EnquiryAction::Reply;
-        if unowed {
-            let error = agent_failure(AgentFailure::NoReturnRecipient);
-            return Err(refuse(&mut self.body.log, act, None, error));
-        }
         let display = shell_eval::ral_value_to_text(&value).unwrap_or_default();
         let payload = if display.is_empty() {
             "(empty reply)".into()
         } else {
             display
         };
-        self.stand(None, act, None, payload)?;
-        self.body.reply = Some(value);
+        let row = Self::row(act, None, Ok(payload));
+        let paid = self.owner.reply(value, row);
+        if let Err(why) = paid.map_err(|why| recording(&why))? {
+            let why = agent_failure(why);
+            return Err(refuse(&mut self.body.log, act, None, why));
+        }
+        self.stood(act, None, None);
         Ok(self.summary())
     }
 

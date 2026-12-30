@@ -26,7 +26,6 @@ use crate::record::{
     AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
 use genai::chat::{ChatMessage, ContentPart};
-use ral_core::data::FOValue;
 use ral_core::process::Scope;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -57,7 +56,6 @@ impl Agent {
     /// A provider round-trip failed, the engine was lost, a session-log mutation
     /// was refused, or recording failed ([`Fault::Unavailable`]), which has ended the session.
     pub(super) fn deliberate(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
-        self.body.reply = None;
         let deliberated = self.deliberation(exchange);
         // Every return repairs; an unwind is `attempt`'s.
         self.abort_unready()?;
@@ -340,16 +338,20 @@ impl Agent {
         exchange: &Scope,
         calls: Vec<ToolCall>,
     ) -> Result<ControlFlow<Outcome>, Fault> {
+        // A reply is paid as it is said: the line of the status moves.
+        let address = self.address().clone();
+        let paid_at = || address.inspect(|view| view.status_at().map(|(line, _)| line));
+        let before = paid_at()?;
         let ran = self.run_batch(exchange, calls)?;
-        let reply = self.body.reply.take();
         // A cancelled or lost batch admits nothing: a read run or a steer recorded
         // here would belong to the exchange being dropped.
         if exchange.is_cancelled() || self.live_engine().is_none() {
             return self.halted(String::new()).map(ControlFlow::Break);
         }
         // A reply leaves arrivals queued for the next exchange.
-        if let Some(payload) = reply {
-            return self.replied(payload).map(ControlFlow::Break);
+        if paid_at()? != before {
+            self.body.log.quiesce(QuiesceReason::Replied)?;
+            return Ok(ControlFlow::Break(Outcome::Replied));
         }
         // The results say why; a round without a call that ran spends a repair.
         if ran {
@@ -561,13 +563,6 @@ impl Agent {
             }
         }
         Ok(ran)
-    }
-
-    /// A reply ends this exchange, leaving helpers and queued input intact.
-    fn replied(&mut self, payload: FOValue) -> Result<Outcome, Fault> {
-        self.body.log.quiesce(QuiesceReason::Replied)?;
-        self.report(crate::record::Status::Replied(payload));
-        Ok(Outcome::Replied)
     }
 
     /// The exchange halted: its engine was terminally lost, or it was cancelled.
