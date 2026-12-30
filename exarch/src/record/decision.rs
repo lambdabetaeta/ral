@@ -954,7 +954,7 @@ impl LineEffect {
             } => {
                 let parent = pre.node(*agent)?.lineage.parent();
                 let mail = pre.state(*agent)?.mail();
-                if parent.is_none() && !mail.answering() {
+                if parent.is_none() && mail.answering().is_none() {
                     return Err(pre.refuse("a root may reply only to a taken, unanswered seed"));
                 }
                 let (_, state) = self.touch(pre, *agent)?;
@@ -1041,7 +1041,7 @@ impl LineEffect {
                 ) {
                     return Err(pre.refuse("clear: field `command` names no pending /clear"));
                 }
-                if parent.is_some() && mail.answering() {
+                if parent.is_some() && mail.answering().is_some() {
                     return Err(pre.refuse("a clear requires no taken parent request"));
                 }
                 pre.expect("clear", "closed", closed, &pre.below(*owner))?;

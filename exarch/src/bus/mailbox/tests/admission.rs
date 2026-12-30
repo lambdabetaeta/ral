@@ -77,11 +77,12 @@ fn a_parent_post_racing_expiry_is_taken_or_untold() {
         std::thread::scope(|scope| {
             let posting = scope.spawn(|| {
                 start.wait();
-                root.post(Said {
+                let said = Said {
                     audience: Audience::Private,
                     text: format!("@{} racing", address.name()),
                     value: None,
-                })
+                };
+                root.post(said, true)
             });
             start.wait();
             let was_taken = match helper.next() {

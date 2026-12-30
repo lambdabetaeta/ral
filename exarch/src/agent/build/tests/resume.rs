@@ -469,7 +469,7 @@ fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
         text: "#note".into(),
         value: None,
     };
-    let _ = root.mailbox.post(said()).unwrap();
+    let _ = root.mailbox.post(said(), true).unwrap();
     drop(root);
     let mut board = dir.open_update(BOARD).unwrap();
     board.write_all(&[b'x'; 200]).unwrap();
@@ -490,6 +490,6 @@ fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
     board.set_len(0).unwrap();
     let host = resume(&dir, "resume-board");
     let root = host.fleet().log.address(AgentId::new(0)).unwrap();
-    assert_eq!(root.as_owner().post(said()).unwrap().id, PostingId(2));
+    assert_eq!(root.as_owner().post(said(), true).unwrap().id, PostingId(2));
     assert_eq!(host.end(), [] as [String; 0]);
 }

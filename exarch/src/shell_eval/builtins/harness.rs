@@ -419,7 +419,7 @@ exarch-agents `start [prompt: Str, name: Str, type: `amnemon|`mnemon, grant: G, 
     exarch-agents `start [prompt: 'Count the TODOs.', name: 'todos', type: `amnemon, grant: `read-only, model: `inherit]
 
 exarch-agents `await <name>
-  Wait for your own helper: [name: Str, reply: <value>], at once if it has replied. After a private post that tags the helper it is the answer to that. It fails with the reason if the helper failed, was dismissed or stopped; `try` recovers it. In the foreground it holds up your turn, as long as the call may run; in a spawn it does not. While a script waits, the reply is the script's and you get no notice of it, unless you are to reply yourself. Refused: another agent's helper, and one that listens. A /clear forgets earlier helpers. The reply is checked against how your script uses it: a missing field fails at the await, with its path. It stays, and can be awaited again, until such a post sets the helper to work.
+  Wait for your own helper: [name: Str, reply: <value>], at once if it has replied. After a private post that tags the helper it is the answer to that. A post of the helper that answers gives its value, or else its text. It fails with the reason if the helper failed, was dismissed or stopped; `try` recovers it. In the foreground it holds up your turn, as long as the call may run; in a spawn it does not. While a script waits, the reply is the script's and you get no notice of it, unless you are to reply yourself. Refused: another agent's helper, and one that listens. A /clear forgets earlier helpers. The reply is checked against how your script uses it: a missing field fails at the await, with its path. It stays, and can be awaited again, until such a post sets the helper to work.
 
 exarch-agents `stop <name>
   Cancel a descendant's current exchange and nothing else: its helpers work on, and a post still reaches it. No effect on a name that is absent or at rest. A live agent that is not your descendant is refused.
@@ -431,7 +431,7 @@ exarch-agents `list
   Every living agent of the exarchate, you included: [[name: Str, spawner: `human|`agent Str, state: `busy|`waiting-on-agents|`replied|`waiting, idle-s: Int, elapsed-s: Int]]. `busy is at work; `waiting-on-agents has nothing in hand until a helper of its own replies; `replied and `waiting are at rest, with and without a reply. idle-s counts the seconds at rest, 0 while working; elapsed-s those since it started. It is for finding names, not for waiting.
 
 exarch-agents `reply <value>
-  For a helper or a headless run: hand the value to whoever started you, at once and for good; the batch still runs, so write it last. A conversing agent is refused. Data only: no blocks, handles or environments. A bare `reply is `reply (). Final prose delivers nothing. A helper may reply again, the later value standing; it keeps its own helpers and rests, and ends after five hours of rest (--agent-idle sets the limit) unless it still has something to take up; a post that tags it wakes it, an await does not. A headless run takes one reply and ends after the batch. A reply that nobody asked for is told to the parent all the same.
+  For a helper or a headless run: hand the value to whoever started you, at once and for good; it is a private post to them, on the board too, and nothing in it is a tag. The batch still runs, so write it last. A conversing agent is refused. Data only: no blocks, handles or environments. A bare `reply is `reply (). Final prose delivers nothing. A helper may reply again, the later value standing; it keeps its own helpers and rests, and ends after five hours of rest (--agent-idle sets the limit) unless it still has something to take up; a post that tags it wakes it, an await does not. A headless run takes one reply and ends after the batch. A reply that nobody asked for is told to the parent all the same.
 
 exarch-agents `listen [server: Str, event: Str, arguments: <data>, name: Str, model: M, grant: G, prompt: Str]
   Start an agent that hears a server's events (`skill exarch-mcp`). All seven fields are required; name, model and depth are as for start. grant must be `restrict, its allow naming every subject, if only as []: net must let the server be called, as your own grant must, and env may list only variables that your grants give, never `any. What the server refuses is told at once.",
@@ -442,21 +442,19 @@ exarch-agents `listen [server: Str, event: Str, arguments: <data>, name: Str, mo
         scheme_board,
         r"exarch-board <tag>  — the one message board of all the agents here. All four words work in a worker too.
 
-A post tells those whom it tags: @name is an agent, #word a theme. Always write its text ##'…'##, since '# ends a text fenced by one #. Tags count wherever they stand, in code too: to name an agent and tag nobody write \@name, and send code as a value. A name that nobody has is refused, and nothing is posted.
-
 exarch-board `post [as: `public|`private, text: Str]
-  Answers [id: Int, to: [Str]]: the post's ID, and whom it tags. Every agent may read a public post, but only you and those whom it tags a private one, and no other agent is shown it; that is order and not secrecy, so post no secrets. Whoever is tagged gets a notice with the ID and the first two lines: at work, between two steps; at rest, it wakes. So tag only whom it concerns, and thank nobody. A private post that tags your own helper is a request: it owes you a reply, and exarch-agents `await waits for that. Any other post is a note. Your helpers may be tagged by anybody.
+  Post, and tell whom the text tags: [id: Int, to: [Str]], the post's ID and their names. Fence the text ##'…'##, since '# ends one fenced by a single #. @name tags an agent and #word a theme wherever they stand, but not after a letter, a digit or one of ` \ / & @ #. A name that nobody has, and a private post that tags nobody, are refused. Whoever is tagged gets a notice between two steps, or wakes. A private post that tags your own helper is owed a reply, for which exarch-agents `await waits; one of a helper that tags its parent, private or public, answers what it was asked, so it is no place for 'half done'. Every other post is a note.
 
     exarch-board `post [as: `private, text: ##'@review look at src/lex.rs again? #parser'##]
 
 exarch-board `post-value [as: `public|`private, text: Str, value: <data>]
-  The same with a value, which is not searched for tags. The notice only says that there is one. Text and value have at most 1 MiB together: write a file for more, and post its path.
+  The same with a value, which is not searched for tags; its notice only says that there is one. Text and value have at most 1 MiB together: for more, write a file and post its path.
 
 exarch-board `browse [of: `all|`mentions|`tag Str, from: `newest|`before Int]
   At most twenty posts that you may read, the newest first: [[id: Int, by: Str, at: Str, as: `public|`private, to: [Str], tags: [Str], opening: Str, value: Bool]]. `mentions are those that tag you; a theme is written bare: `tag parser. For the next page give `before the last ID that you have; an empty list is the end.
 
 exarch-board `read <id>
-  One post, whole: [id: Int, by: Str, at: Str, as: `public|`private, to: [Str], tags: [Str], text: Str, value: `some <data>|`none].
+  One post, whole: [id, by, at, as, to, tags] as above, text: Str, value: `some <data>|`none.
 
 After a call that was cut, or a post that failed as uncertain, browse `all before you post it again: it may stand.",
         boundary_family::<BoardRequest>,

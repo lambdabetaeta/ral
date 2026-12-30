@@ -28,7 +28,7 @@ fn human_exchange(agent: &mut Agent, text: &str) -> Result<Outcome, Cause> {
 
 fn settle(agent: &mut Agent, last: Result<Outcome, Cause>) {
     assert!(
-        matches!(agent.mailbox.wait(&cause_of(last)), Next::Settled),
+        matches!(agent.mailbox.wait(&status_of(last)), Next::Settled),
         "an empty job with no pending helpers settles"
     );
 }
@@ -882,4 +882,35 @@ fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
     address.say("I am back").unwrap();
     assert!(settled(2).is_some(), "their prompt");
     drop(host);
+}
+
+#[test]
+fn a_post_to_the_parent_quiets_the_nudge_and_pays_unless_the_job_failed() {
+    let failed = ProviderError::silent("test", "m");
+    let found = FOValue::String {
+        value: "@exarch found".into(),
+    };
+    for (last, shut, paid) in [
+        (Reply::text("done"), false, Some(found.clone())),
+        (Reply::empty(), true, Some(found)),
+        (Reply::error(failed), false, None),
+    ] {
+        let parent = trunk(false);
+        let mut helper = parent.fresh_child().unwrap();
+        set_provider(&mut helper, scripted("m", Script::default().then(last)));
+        let exchange = helper.take_exchange().expect("the task is taken up");
+        let _ = post(&helper.mailbox, parent.address(), "found");
+        let ended = helper.exchange(&exchange);
+        // The payment is by the reading of the attempt, not by the board.
+        if shut {
+            helper.address().run().board().shut();
+        }
+        settle(&mut helper, ended);
+        let report = helper.address().inspect(|view| view.report().cloned());
+        match (report.unwrap().unwrap(), paid) {
+            (Status::Replied(value), Some(paid)) => assert_eq!(value, paid),
+            (Status::Failed(Cause::Provider { .. }), None) => {}
+            (status, _) => panic!("{status:?}"),
+        }
+    }
 }

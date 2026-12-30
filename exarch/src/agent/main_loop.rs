@@ -8,6 +8,7 @@ use crate::agent::nudge::{IdleQuestion, ask_at_rest};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
+use crate::board::Topic;
 use crate::bus::{
     FollowUp, Lease, Next, OfferedItem, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
 };
@@ -15,11 +16,12 @@ use crate::clock;
 use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError};
 use crate::record::{
-    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Transient,
-    Unavailable,
+    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Status,
+    Transient, Unavailable,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::carrier::WaitError;
+use ral_core::data::FOValue;
 use ral_core::process::Scope;
 use std::time::Instant;
 
@@ -74,7 +76,7 @@ impl Agent {
                 .contains(&self.id());
             assert!(!injected, "injected panic in run");
         }
-        let mut last = Cause::NoReply;
+        let mut last = Status::Failed(Cause::NoReply);
         loop {
             let waits = (self.address()).inspect(|view| view.is_live().then(|| view.waits()));
             if let Ok(Some(waits)) = waits {
@@ -120,7 +122,7 @@ impl Agent {
             };
             match work {
                 Work::Exchange(exchange) => {
-                    last = cause_of(self.exchange(&exchange));
+                    last = status_of(self.exchange(&exchange));
                 }
                 Work::Command(Decision::Clear { fresh, generation }, within) => {
                     if let Err(error) = self.apply_clear(fresh, generation, &within) {
@@ -141,7 +143,7 @@ impl Agent {
                 }
                 Work::Ask => match self.ask_at_rest() {
                     Ok(Some(exchange)) => {
-                        last = cause_of(self.exchange(&exchange));
+                        last = status_of(self.exchange(&exchange));
                     }
                     Ok(None) => {}
                     Err(_) => break,
@@ -226,7 +228,11 @@ impl Agent {
     /// is not followed by another request unasked, nor is exarch's own question.
     fn exchange(&mut self, exchange: &Scope) -> Result<Outcome, Cause> {
         let ended = self.carry(exchange);
-        if matches!(ended, Ok(Outcome::Complete | Outcome::Replied)) && !self.body.nudges.asking() {
+        if matches!(
+            ended,
+            Ok(Outcome::Complete | Outcome::Replied | Outcome::Answered(_))
+        ) && !self.body.nudges.asking()
+        {
             let text = "the model answers again, so nothing is resumed at the reset: if work is \
                         left, say so";
             let note = vec![Forensic::SystemNote { text: text.into() }.into()];
@@ -246,6 +252,11 @@ impl Agent {
         let mut attempted = self.attempt(exchange);
         loop {
             let outcome = match attempted {
+                Ok(Outcome::Complete | Outcome::Empty | Outcome::Unrun)
+                    if let Some(value) = self.answered() =>
+                {
+                    Ok(Outcome::Answered(value))
+                }
                 Ok(outcome) => Ok(outcome),
                 Err(Fault::Provider(error)) => match self.record_failure(&error, exchange) {
                     Ok(()) => Err(error),
@@ -267,10 +278,11 @@ impl Agent {
                 return outcome.map_err(|error| error.to_cause());
             }
             let returns = self.address().who().returns();
+            let answered = matches!(outcome, Ok(Outcome::Answered(_)));
             let Ok((must_reply, schedules, waits, has_input, pinned)) =
                 self.address().inspect(|view| {
                     (
-                        view.owes(),
+                        view.owes() && !answered,
                         returns && !view.schedules().is_empty(),
                         view.waits(),
                         view.has_input(),
@@ -299,6 +311,16 @@ impl Agent {
                 .map_err(Fault::from)
                 .and_then(|()| self.attempt(exchange));
         }
+    }
+
+    /// The newest post that answers the request in hand: its value, or else its text. A board
+    /// that cannot be read answers nothing.
+    fn answered(&self) -> Option<FOValue> {
+        let request = self.address().inspect(|view| view.mail().answering());
+        let (run, topic) = (self.address().run(), Topic::Answers(request.ok()??));
+        let found = run.board().find(Some(self.id()), &topic, None);
+        let post = found.ok()?.into_iter().next()?;
+        Some(post.value.unwrap_or(FOValue::String { value: post.text }))
     }
 
     /// Whether the shell is known to have no worker still running.
@@ -409,9 +431,10 @@ fn unrecorded(failure: &Unavailable) -> Cause {
     }
 }
 
-/// Why a job that ends at rest after `ended` has failed.
-fn cause_of(ended: Result<Outcome, Cause>) -> Cause {
-    match ended {
+/// What a job that ends at rest after `ended` pays.
+fn status_of(ended: Result<Outcome, Cause>) -> Status<FOValue> {
+    Status::Failed(match ended {
+        Ok(Outcome::Answered(value)) => return Status::Replied(value),
         // After a reply nothing is owed.
         Ok(Outcome::Replied | Outcome::Complete | Outcome::Empty | Outcome::Unrun) => {
             Cause::NoReply
@@ -419,7 +442,7 @@ fn cause_of(ended: Result<Outcome, Cause>) -> Cause {
         Ok(Outcome::Stopped { reason }) => Cause::stopped(&reason),
         Ok(Outcome::Cancelled) => Cause::Cancelled,
         Err(cause) => cause,
-    }
+    })
 }
 
 #[cfg(test)]

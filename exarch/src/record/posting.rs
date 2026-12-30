@@ -2,6 +2,7 @@
 
 use super::{AgentId, Audience, PostId, PostingId};
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
 use ral_core::syntax::printable;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -9,9 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 /// What an agent says.
+#[derive(Datum)]
 pub(crate) struct Said {
+    #[datum("as")]
     pub audience: Audience,
     pub text: String,
+    #[datum(optional)]
     pub value: Option<FOValue>,
 }
 

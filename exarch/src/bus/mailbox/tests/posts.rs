@@ -1,7 +1,7 @@
 use super::*;
 use crate::failure::{BoardFailure, ExarchFailure};
-use crate::record::posting::{Posting, Said};
-use crate::record::{Audience, PostingId};
+use crate::record::Audience;
+use crate::record::posting::Said;
 
 fn said(audience: Audience, text: String) -> Said {
     Said {
@@ -37,20 +37,10 @@ fn posts_made_at_once_are_told_once_each_in_the_order_of_their_ids() {
 fn an_author_closed_between_its_post_and_its_line_still_tells_whom_it_tags() {
     let (_dir, root) = mailbox();
     let author = helper_of(&root, "task", WAIT);
-    let new = Posting {
-        id: PostingId(1),
-        at_ms: 0,
-        author: author.id(),
-        name: author.name().into(),
-        audience: Audience::Private,
-        answers: None,
-        mentions: [("root".into(), root.id())].into(),
-        themes: std::collections::BTreeSet::new(),
-        text: "@root bye".into(),
-        value: None,
-    };
+    let said = said(Audience::Private, "@root bye".into());
+    let mentions = [("root".into(), root.id())].into();
     author
-        .publish(new, |guard, posting| {
+        .publish(said, mentions, [].into(), None, |guard, posting| {
             let _ = guard.write_close(author.address(), Cause::Ended, None)?;
             author.tell(guard, posting)
         })
@@ -68,14 +58,14 @@ fn whom_a_post_may_tag_and_who_may_post() {
     let peer = helper_of(&root, "task", WAIT);
     let (born, ear) = (unattached(&root, "task", WAIT), listener_of(&root));
     for name in [born.name(), ear.name()] {
-        let refused = peer.post(said(Audience::Public, format!("@{name} hi")));
+        let refused = peer.post(said(Audience::Public, format!("@{name} hi")), true);
         assert!(matches!(
             refused,
             Err(ExarchFailure::Board(BoardFailure::NotTaggable { .. }))
         ));
     }
     let worker = root.address().worker(0);
-    let posts = || worker.post(said(Audience::Public, "#note".into())).is_ok();
+    let posts = || (worker.post(said(Audience::Public, "#note".into()), false)).is_ok();
     assert!(posts());
     let _ = root.fence(rows("clear")).unwrap();
     assert!(!posts());
@@ -90,7 +80,21 @@ fn only_a_private_post_of_the_parent_is_owed_a_reply() {
     helper.deliver_report(Status::Stopped).unwrap();
     let text = format!("@{} more", address.name());
     for (audience, owed) in [(Audience::Public, false), (Audience::Private, true)] {
-        let _ = root.post(said(audience, text.clone())).unwrap();
+        let _ = root.post(said(audience, text.clone()), true).unwrap();
         assert_eq!(owes(&address), owed, "{audience}");
     }
+}
+
+#[test]
+fn a_post_answers_the_request_that_its_authors_own_turn_had_taken() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", WAIT);
+    let answers = |from: &Actor, turn| {
+        let said = said(Audience::Public, "@root x".into());
+        from.post(said, turn).unwrap().answers
+    };
+    assert_eq!(answers(&helper, true), None, "the request waits unread");
+    let _task = take_with(&mut helper, FollowUp::Job);
+    assert!(answers(&helper, true).is_some());
+    assert_eq!(answers(&helper, false), None);
 }

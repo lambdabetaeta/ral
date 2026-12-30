@@ -9,6 +9,7 @@ use crate::provider::ProviderError;
 use crate::record::Unavailable;
 use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
+use ral_core::data::FOValue;
 
 /// [`Self::Empty`] and [`Self::Stopped`] become nudges, [`Self::Cancelled`]
 /// does not.
@@ -20,6 +21,8 @@ pub enum Outcome {
     /// for its consumer to read.  Distinct from [`Self::Complete`] so the
     /// nudge layer never re-nudges an agent that already answered.
     Replied,
+    /// A post of the turn answered the request in hand: its value, or else its text.
+    Answered(FOValue),
     Empty,
     /// None of the model's calls could run, once too often.
     Unrun,

@@ -8,7 +8,8 @@ use super::{Decision, PreState, Refusal};
 use crate::record::context::Context;
 use crate::record::posting::{Posting, notice_text};
 use crate::record::{
-    AgentId, Cause, ControlState, JobId, Life, Mail, PostId, SeedKind, Sender, SideRow, Status,
+    AgentId, Cause, ControlState, JobId, Life, Mail, PostId, PostingId, SeedKind, Sender, SideRow,
+    Status,
 };
 use ral_core::data::FOValue;
 
@@ -24,6 +25,7 @@ impl PreState<'_> {
         report: String,
         settles: Option<(JobId, bool)>,
         rows: Vec<SideRow>,
+        posting: Option<PostingId>,
     ) -> Result<Decision, Refusal> {
         Ok(Decision::Pay {
             agent,
@@ -31,13 +33,20 @@ impl PreState<'_> {
             rows,
             report: self.owed(agent, matches!(status, Status::Replied(_)), report)?,
             status,
-            posting: None,
+            posting,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn pay_stopped(&self, agent: AgentId) -> Result<Decision, Refusal> {
-        self.pay(agent, Status::Stopped, "done".into(), None, Vec::new())
+        self.pay(
+            agent,
+            Status::Stopped,
+            "done".into(),
+            None,
+            Vec::new(),
+            None,
+        )
     }
 
     /// The close of `target` and all below it. A reply it owes fails with `cause`,

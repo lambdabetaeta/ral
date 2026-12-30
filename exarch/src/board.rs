@@ -42,7 +42,6 @@ pub(crate) enum Topic {
     Mentions(AgentId),
     Tag(String),
     /// The reader's own posts that answer the request at this line.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no post answers yet"))]
     Answers(PostId),
 }
 
@@ -176,6 +175,13 @@ impl Board {
             *open = Some(made);
         }
         Ok(open.as_mut().expect("opened above"))
+    }
+}
+
+#[cfg(test)]
+impl Board {
+    pub(crate) fn shut(&self) {
+        *self.db.lock_ignore_poison() = Err("shut by a test".into());
     }
 }
 

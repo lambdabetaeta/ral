@@ -321,29 +321,6 @@ impl Family for BoardRequest {
     }
 }
 
-/// `[as, text]`, and `value` when the post has one.
-impl Datum for Said {
-    fn encode(self) -> FOValue {
-        let value = self.value.map(|value| ("value".into(), value));
-        let said = [
-            ("as".into(), self.audience.encode()),
-            ("text".into(), self.text.encode()),
-        ];
-        record_map(said.into_iter().chain(value).collect())
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let value = v.field("value").cloned();
-        let keys = ["as", "text", "value"];
-        exact_keys(v, &keys[..2 + usize::from(value.is_some())])?;
-        Ok(Self {
-            audience: field(v, "as")?,
-            text: field(v, "text")?,
-            value,
-        })
-    }
-}
-
 /// Which posts, and from where on.
 #[derive(Datum, Typed)]
 pub(crate) struct Browse {

@@ -174,7 +174,7 @@ impl Nudges {
                 EARLY_STOP_MESSAGE,
             ),
             _ if !facts.quiet => return None,
-            Ok(Outcome::Complete) => return self.on_complete(facts, log),
+            Ok(Outcome::Complete | Outcome::Answered(_)) => return self.on_complete(facts, log),
             Ok(Outcome::Empty) => ("empty answer".into(), EMPTY_MESSAGE),
             // A reply is final; a cancel was asked for; an unrun round has spent
             // the count; every other provider error is the transport's own.
@@ -410,8 +410,8 @@ const ONE_IS_ENOUGH: &str = "\n\nLittle room is left, so here one gist over ever
 const REPLY_MESSAGE: &str = "You ended your turn without calling `reply`, so nothing has been \
     returned. Return your result now with `` exarch-agents `reply <value> ``: a string for a \
     markdown report, or a record/list for structured findings; if the value carries `$`, `!`, \
-    or a quote, write it as a raw string `#'…'#`. This is the only way to hand your work back; \
-    a final message on its own is not delivered.";
+    or a quote, write it as a raw string `#'…'#`. A question to your parent goes in a \
+    post that tags it. A final message on its own is not delivered.";
 
 const EMPTY_MESSAGE: &str = "Your previous turn produced no text and no tool calls. \
     If you are finished, say so explicitly; otherwise continue.";

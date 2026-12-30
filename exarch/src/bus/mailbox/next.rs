@@ -12,6 +12,7 @@ use crate::record::{
     AgentCommand, AgentId, Authored, Cause, JobId, Life, LocalControl, LocalRow, LocalTranscript,
     Mail, NonEmpty, Post, Sender, Status, Unavailable, grouped,
 };
+use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -120,7 +121,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     // Schedules hold a returning agent's job open.
     let scheduled = !control.schedules().is_empty()
         && match me.reports_to {
-            ReportsTo::Human { returns, .. } => returns && mail.answering(),
+            ReportsTo::Human { returns, .. } => returns && mail.answering().is_some(),
             ReportsTo::Parent { .. } => true,
             ReportsTo::Listener(_) => false,
         };
@@ -212,8 +213,8 @@ impl Guard<'_> {
 }
 
 impl AgentMailbox {
-    /// Wait for what the owner does next; `last` is how its last exchange failed.
-    pub(crate) fn wait(&mut self, last: &Cause) -> Next<'_> {
+    /// Wait for what the owner does next; `last` is what a job pays after its last exchange.
+    pub(crate) fn wait(&mut self, last: &Status<FOValue>) -> Next<'_> {
         let address = self.address();
         let me = &address.who;
         let run = address.run();
@@ -251,15 +252,17 @@ impl AgentMailbox {
                     let live = guard.live_agents.get_mut(&me.id).expect("polled");
                     live.since = Instant::now();
                     // A request that waits unread is the next job's debt.
-                    let answers =
-                        me.returns() && guard.view(me).is_ok_and(|view| view.mail().answering());
+                    let answers = me.returns()
+                        && (guard.view(me)).is_ok_and(|view| view.mail().answering().is_some());
                     let written = if answers {
                         let status = if stopped {
                             Status::Stopped
                         } else {
-                            Status::Failed(last.clone())
+                            last.clone()
                         };
-                        guard.write_pay(address, status, Some((job, stopped)), Vec::new())
+                        let line = guard.pay(me, status, Some((job, stopped)), Vec::new(), None);
+                        drop(guard);
+                        line.and_then(|line| run.certify(line))
                     } else {
                         let settled = LocalRow::Control(LocalControl::JobSettled { job, stopped });
                         (guard.local(me.id, NonEmpty::one(settled), None, None)).map(drop)

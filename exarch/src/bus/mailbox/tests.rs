@@ -32,17 +32,19 @@ mod wakeups;
 impl AgentMailbox {
     /// [`Self::wait`], after no exchange.
     pub(crate) fn next(&mut self) -> Next<'_> {
-        self.wait(&Cause::NoReply)
+        self.wait(&Status::Failed(Cause::NoReply))
     }
 
     /// Pay without [`Self::reply`]'s rules.
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
-        let guard = self.run().lock()?;
+        let mut guard = self.run().lock()?;
         let _ = guard.live_agent(self.id())?;
-        if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
+        if self.parent().is_none() && guard.view(&self.who)?.mail().answering().is_none() {
             return Ok(());
         }
-        guard.write_pay(self, status, None, Vec::new())
+        let line = guard.pay(&self.who, status, None, Vec::new(), None)?;
+        drop(guard);
+        self.run().certify(line)
     }
 }
 

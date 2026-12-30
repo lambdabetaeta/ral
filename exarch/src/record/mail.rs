@@ -54,7 +54,7 @@ impl fmt::Display for UserMessage {
 pub struct Mail {
     life: Life,
     pending: BTreeMap<PostId, Post>,
-    answering: bool,
+    answering: Option<PostId>,
     status: Option<(u64, Status<FOValue>)>,
     named: u64,
     opening_due: bool,
@@ -65,7 +65,7 @@ impl Mail {
         Self {
             life: Life::Idle,
             pending: BTreeMap::new(),
-            answering: false,
+            answering: None,
             status: None,
             named: 0,
             opening_due: true,
@@ -95,10 +95,12 @@ impl Mail {
     /// Whether this agent, a helper of `parent`, owes it a reply.
     pub fn owes(&self, parent: Option<AgentId>) -> bool {
         parent.is_some()
-            && (self.answering || self.pending.values().any(|p| Self::by_parent(parent, p)))
+            && (self.answering.is_some()
+                || self.pending.values().any(|p| Self::by_parent(parent, p)))
     }
 
-    pub fn answering(&self) -> bool {
+    /// The latest request, or seed, that was taken and is not paid.
+    pub fn answering(&self) -> Option<PostId> {
         self.answering
     }
 
@@ -196,8 +198,11 @@ impl Mail {
     /// Take a pending post as input; a parent's request or a root's seed is then answering.
     pub(super) fn take_one(&mut self, id: PostId, parent: Option<AgentId>) -> Result<(), String> {
         let post = self.withdraw_one(id)?;
-        self.answering |= Self::by_parent(parent, &post)
-            || (parent.is_none() && matches!(post.sender, Sender::Seed(_)));
+        if Self::by_parent(parent, &post)
+            || (parent.is_none() && matches!(post.sender, Sender::Seed(_)))
+        {
+            self.answering = Some(id);
+        }
         Ok(())
     }
 
@@ -216,7 +221,7 @@ impl Mail {
             self.answer(line, Status::Failed(cause));
         }
         self.life = Life::Idle;
-        self.answering = false;
+        self.answering = None;
         self.pending.clear();
     }
 
@@ -228,7 +233,7 @@ impl Mail {
     ) -> Result<(), String> {
         let _ = self.withdraw_one(command)?;
         self.withdraw(withdrawn)?;
-        self.answering = false;
+        self.answering = None;
         self.life = Life::Idle;
         self.opening_due = true;
         Ok(())
@@ -254,7 +259,7 @@ impl Mail {
         }
         self.withdraw(imported)?;
         self.withdraw(discarded)?;
-        self.answering = false;
+        self.answering = None;
         self.life = if interrupted {
             Life::Interrupted
         } else {
@@ -266,7 +271,7 @@ impl Mail {
 
     fn answer(&mut self, line: u64, status: Status<FOValue>) {
         self.status = Some((line, status));
-        self.answering = false;
+        self.answering = None;
     }
 
     fn name(&mut self, line: u64) -> Result<(), String> {

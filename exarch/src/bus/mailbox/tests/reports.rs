@@ -1,5 +1,5 @@
 use super::*;
-use crate::failure::AgentFailure;
+use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::SeedKind;
 
 #[test]
@@ -192,14 +192,16 @@ fn a_reply_is_refused_once_the_parent_asks_again_or_the_job_is_stopped() {
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, FollowUp::Job);
-    let reply = || helper.reply(FOValue::Unit, row("reply")).unwrap();
+    let reply = || helper.reply(FOValue::Unit, row("reply"));
     post(&parent, &address, "again");
     assert_eq!(reply(), Ok(()));
-    assert_eq!(reply(), Err(AgentFailure::AskedAgain));
+    assert_eq!(reply(), Err(ExarchFailure::Agent(AgentFailure::AskedAgain)));
     assert!(address.stop_current());
     assert_eq!(
         reply(),
-        Err(AgentFailure::OverFirst(CancelCause::Interrupted))
+        Err(ExarchFailure::Agent(AgentFailure::OverFirst(
+            CancelCause::Interrupted
+        )))
     );
 }
 
@@ -254,4 +256,73 @@ fn a_cancelled_wait_leaves_the_notice_to_whoever_still_waits() {
     assert!(worker.settled(id, &cut).unwrap().is_err());
     reply().unwrap();
     assert_eq!((of.awaited(), of.queued_posts().len()), (0, 2));
+}
+
+#[test]
+fn a_reply_tells_the_parent_once_with_its_post_and_is_paid_without_a_board() {
+    for (shut, long) in [(false, false), (true, false), (false, true)] {
+        let (_dir, parent) = mailbox();
+        let mut helper = helper_of(&parent, "task", WAIT);
+        let _task = take_with(&mut helper, FollowUp::Job);
+        if shut {
+            parent.address().run().board().shut();
+        }
+        let word = if long {
+            "x".repeat((1 << 20) + 1)
+        } else {
+            "found".into()
+        };
+        for value in [FOValue::Unit, FOValue::String { value: word }] {
+            helper.reply(value.clone(), row("reply")).unwrap();
+            let paid = Status::Replied(value);
+            assert!(
+                (helper
+                    .address()
+                    .inspect(|view| view.report() == Some(&paid)))
+                .unwrap()
+            );
+        }
+        let told = parent.address().inspect(|view| {
+            let posts = view.mail().pending().map(|(_, post)| post.text.clone());
+            posts.collect::<Vec<_>>()
+        });
+        let told = told.unwrap();
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[1].ends_with("> found"), !shut && !long);
+        let noted = commits(&journal_of(helper.address())).iter().any(|line| {
+            (line.values().iter()).any(|row| format!("{row:?}").contains("not on the board"))
+        });
+        assert_eq!(noted, shut || long);
+    }
+}
+
+#[test]
+fn what_comes_between_a_replys_post_and_its_line_may_leave_a_mere_post() {
+    for (change, paid) in [
+        ("stop", false),
+        ("dismiss", false),
+        ("ask", true),
+        ("late", false),
+    ] {
+        let (_dir, parent) = mailbox();
+        let mut helper = helper_of(&parent, "task", WAIT);
+        let _task = take_with(&mut helper, FollowUp::Job);
+        if change == "late" {
+            helper.reply(FOValue::Unit, row("reply")).unwrap();
+        }
+        let before = parent.address().queued_posts().len();
+        let answers = helper.may_reply(&helper.run().lock().unwrap()).unwrap();
+        match change {
+            "stop" => assert!(helper.address().stop_current()),
+            "dismiss" => assert!(parent.dismiss(helper.id(), |_| row("dismiss")).unwrap()),
+            _ => drop(post(&parent, helper.address(), "again")),
+        }
+        let sent = helper.send_reply(answers, FOValue::Unit, row("reply"));
+        assert_eq!(sent.is_ok(), paid, "{change}");
+        assert_eq!(
+            parent.address().queued_posts().len() - before,
+            1,
+            "{change}"
+        );
+    }
 }

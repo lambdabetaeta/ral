@@ -1093,12 +1093,12 @@ pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
 pub(crate) fn post(from: &Actor, to: &AgentAddress, words: &str) -> Posting {
     let text = format!("@{} {words}", to.name());
     let audience = Audience::Private;
-    from.post(Said {
+    let said = Said {
         audience,
         text,
         value: None,
-    })
-    .expect("the post is made")
+    };
+    from.post(said, true).expect("the post is made")
 }
 
 /// Join the one thread of `id` at the fleet: its failures.

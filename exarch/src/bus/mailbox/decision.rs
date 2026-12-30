@@ -7,15 +7,17 @@ use super::{Actor, AgentAddress, AgentIdentity, AgentMailbox, PostDetail};
 use crate::app::now_unix_ms;
 use crate::bus::{AgentLog, NameReservation};
 use crate::crash::Point;
-use crate::failure::{AgentFailure, notice};
+use crate::failure::{AgentFailure, ExarchFailure, notice};
 use crate::record::context::Context;
+use crate::record::posting::{Posting, Said, notice_text};
 use crate::record::{
-    AgentId, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision, End, Forensic,
-    JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal, Sender,
-    SideRow, Started, Status, Unavailable,
+    AgentId, Audience, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision, End,
+    Forensic, JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal,
+    Sender, SideRow, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,25 +94,30 @@ impl Guard<'_> {
         Ok((text, extra))
     }
 
-    /// Write `actor`'s payment, posting what it owes its parent, then certify it unlocked.
-    pub(super) fn write_pay(
-        mut self,
-        actor: &AgentAddress,
+    /// Write `who`'s payment, posting what it owes its parent, with the notice of its post
+    /// under that: the line, which the caller certifies unlocked.
+    pub(super) fn pay(
+        &mut self,
+        who: &Arc<AgentIdentity>,
         status: Status<FOValue>,
         settles: Option<(JobId, bool)>,
         rows: Vec<SideRow>,
-    ) -> Result<(), Unavailable> {
-        let id = actor.id();
-        let (text, extra) = self.report(&actor.who, status.clone())?;
-        let arrival = actor.who.parent_id().map(|parent| (parent, extra));
+        posting: Option<&Posting>,
+    ) -> Result<u64, Unavailable> {
+        let id = who.id;
+        let (mut text, extra) = self.report(who, status.clone())?;
+        if let Some(posting) = posting {
+            text = format!("{text}\n{}", notice_text(posting));
+        }
+        let arrival = who.parent_id().map(|parent| (parent, extra));
+        let posting = posting.map(|posting| posting.id);
         let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
-                pre.pay(id, status, text, settles, rows)
+                pre.pay(id, status, text, settles, rows, posting)
             })?
             .number;
-        drop(self);
         crate::crash::hit(Point::ReportCommitted);
-        actor.run().certify(line)
+        Ok(line)
     }
 
     /// Write `actor`'s close, posting what it owes its parent: the line, and the
@@ -327,28 +334,68 @@ impl Actor {
 }
 
 impl AgentMailbox {
-    /// Pay `value` as this agent's reply, shown by `row`, unless it is refused.
-    pub(crate) fn reply(
-        &self,
-        value: FOValue,
-        row: SideRow,
-    ) -> Result<Result<(), AgentFailure>, Unavailable> {
-        let guard = self.run().lock()?;
+    /// The request that a reply would answer now, if one is in hand; or why there may be none.
+    pub(super) fn may_reply(&self, guard: &Guard<'_>) -> Result<Option<PostId>, ExarchFailure> {
         let _ = guard.live_agent(self.id())?;
         let parent = self.who.parent_id();
         let mail = guard.view(&self.who)?.mail();
-        let refused = match mail.life() {
+        Err(ExarchFailure::Agent(match mail.life() {
             _ if !self.who.returns() => AgentFailure::NoReturnRecipient,
             Life::Stopping(_) => AgentFailure::OverFirst(CancelCause::Interrupted),
-            _ if mail.answering() || parent.is_some() && !mail.owes(parent) => {
-                let status = Status::Replied(value);
-                return guard.write_pay(self, status, None, vec![row]).map(Ok);
+            _ if mail.answering().is_some() || parent.is_some() && !mail.owes(parent) => {
+                return Ok(mail.answering());
             }
             _ if parent.is_none() => AgentFailure::AlreadyReplied,
             _ => AgentFailure::AskedAgain,
+        }))
+    }
+
+    /// Pay `value` as this agent's reply, shown by `row`, unless it is refused.
+    pub(crate) fn reply(&self, value: FOValue, row: SideRow) -> Result<(), ExarchFailure> {
+        let answers = self.may_reply(&self.run().lock()?)?;
+        self.send_reply(answers, value, row)
+    }
+
+    /// Post `value` to the parent, with its payment for a line; if it may no longer be paid by then,
+    /// it is a mere post. A board that fails holds up no payment.
+    pub(super) fn send_reply(
+        &self,
+        answers: Option<PostId>,
+        value: FOValue,
+        row: SideRow,
+    ) -> Result<(), ExarchFailure> {
+        let (text, held) = match value.clone() {
+            FOValue::String { value } => (value, None),
+            value => (String::new(), Some(value)),
         };
-        drop(guard);
-        Ok(Err(refused))
+        let said = Said {
+            audience: Audience::Private,
+            text,
+            value: held,
+        };
+        let parent = self.who.parent().map(|up| (up.name.to_string(), up.id));
+        let (mentions, themes) = (parent.into_iter().collect(), BTreeSet::new());
+        let status = Status::Replied(value);
+        let mut judged = Ok(());
+        let posted = self.publish(said, mentions, themes, answers, |guard, posting| {
+            judged = self.may_reply(guard).map(drop);
+            if judged.is_err() {
+                return guard.tell(posting, Vec::new());
+            }
+            let (status, rows) = (status.clone(), vec![row.clone()]);
+            guard.pay(&self.who, status, None, rows, Some(posting))
+        });
+        let Err(ExarchFailure::Board(why)) = posted else {
+            return posted.and(judged);
+        };
+        let text = format!("the reply is not on the board: {why}");
+        let rows = vec![row, Forensic::SystemNote { text }.into()];
+        let line = {
+            let mut guard = self.run().lock()?;
+            let _ = self.may_reply(&guard)?;
+            guard.pay(&self.who, status, None, rows, None)?
+        };
+        Ok(self.run().certify(line)?)
     }
 
     /// End this agent and its open descendants.
@@ -369,7 +416,8 @@ impl AgentMailbox {
             let mut guard = self.run().lock()?;
             let _ = guard.live_agent(self.id())?;
             guard.require_taken_post(self.id(), take)?;
-            let answers = self.parent().is_some() && guard.view(&self.who)?.mail().answering();
+            let mail = guard.view(&self.who)?.mail();
+            let answers = self.parent().is_some() && mail.answering().is_some();
             let refused = if answers {
                 Some("Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into())
             } else {

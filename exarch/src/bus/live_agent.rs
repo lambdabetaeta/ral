@@ -158,7 +158,7 @@ impl<'a> View<'a> {
     /// root to its launch.
     pub(crate) fn owes(&self) -> bool {
         let mail = self.mail();
-        self.who.returns() && (mail.answering() || mail.owes(self.node.lineage.parent()))
+        self.who.returns() && (mail.answering().is_some() || mail.owes(self.node.lineage.parent()))
     }
     /// Whether a helper owes this agent a reply.
     pub(crate) fn waits(&self) -> bool {

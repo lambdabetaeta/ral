@@ -146,11 +146,8 @@ impl Dispatch<'_> {
             display
         };
         let row = Self::row(act, None, Ok(payload));
-        let paid = self.owner.reply(value, row);
-        if let Err(why) = paid.map_err(|why| recording(&why))? {
-            let why = agent_failure(why);
-            return Err(refuse(self.owner, act, None, why));
-        }
+        (self.owner.reply(value, row))
+            .map_err(|why| refuse(self.owner, act, None, super::failure(&why)))?;
         self.stood(act, None, None);
         Ok(summary(self.owner, self.fleet).encode())
     }

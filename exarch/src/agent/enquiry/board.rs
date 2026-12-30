@@ -22,7 +22,7 @@ pub(crate) fn answer(by: Asker<'_>, asked: BoardRequest) -> (Result<FOValue, Err
     let answer = match asked {
         BoardRequest::Post(said) | BoardRequest::PostValue(said) => {
             let act = EnquiryAction::Post;
-            return match by.actor.post(said) {
+            return match by.actor.post(said, by.turn.is_some()) {
                 Ok(post) => {
                     let answer =
                         record_map(vec![("id".into(), id(&post)), ("to".into(), to(&post))]);
