@@ -436,6 +436,7 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
         false,
     );
     assert!(cache.try_stat(name).unwrap().is_none());
+    assert_eq!(old.read("old-marker").unwrap(), b"before restart");
     let mut child = Child::start(
         &fixture,
         FRESH,
@@ -447,11 +448,7 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
     let fresh = cache.dir(name).unwrap();
     assert!(!old.same_directory(&fresh));
     assert!(fresh.dir("tmp").is_ok());
-    old.write_new("old-fd", b"after replacement", Visibility::Private)
-        .unwrap();
-    assert_eq!(old.read("old-marker").unwrap(), b"before restart");
     assert!(fresh.try_stat("old-marker").unwrap().is_none());
-    assert!(fresh.try_stat("old-fd").unwrap().is_none());
     child.kill();
     finish(&fixture, FRESH, Action::Resume);
     assert_eq!(run.read("scratch").unwrap(), binding);

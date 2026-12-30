@@ -166,6 +166,10 @@ impl Scratch {
                 )
             })?;
         }
+        // Before anything is made, so that a full disk is cleared first, of this run's old one too.
+        if let Err(why) = sweep(root, &item) {
+            ral_core::errln!("exarch: {why}");
+        }
         let dir = root.create_dir(&item)?;
         let tmp = dir.create_dir("tmp");
         drop(dir);
@@ -178,9 +182,6 @@ impl Scratch {
         }
         drop(tmp);
         crate::crash::hit(crate::crash::Point::ScratchMade);
-        if let Err(why) = sweep(root, &item) {
-            ral_core::errln!("exarch: {why}");
-        }
         Ok(Self {
             spelling,
             env,
