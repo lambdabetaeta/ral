@@ -3,7 +3,8 @@
 //! decides from the record. No text for the model is made from one.
 
 use super::fault::{self, Remedy};
-use super::mail::{read_events, read_message, read_wakeup};
+use super::mail::{read_events, read_wakeup};
+use super::posting::read_notice;
 use super::{EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
 use crate::card::{self, DrawnObservation, Field, FieldVal, Mark, Role, Span};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
@@ -190,7 +191,7 @@ impl Event {
         })
     }
 
-    /// A message, a wakeup or a listener's events, read back; one that cannot be is shown whole.
+    /// A post, a wakeup or a listener's events, read back; one that cannot be is shown whole.
     fn arrived(text: &str, voice: Voice) -> Option<Self> {
         let (verb, read) = match voice {
             Voice::Peer => {
@@ -201,7 +202,7 @@ impl Event {
                     event.beneath = parted.skip(1).collect();
                     return Some(event);
                 }
-                ("message", read_message(text))
+                ("post", read_notice(text))
             }
             Voice::Wakeup => ("wakeup", read_wakeup(text)),
             Voice::Human | Voice::Relay => return None,
@@ -221,7 +222,7 @@ impl Event {
             (EnquiryAction::Look, Err(why)) => looked(Sign::Fault, &format!("refused: {why}")),
             (_, Err(why)) => Self::new(Sign::Fault, verb, subject, &format!("refused: {why}")),
             (EnquiryAction::Look, Ok(shape)) => looked(Sign::Out, shape),
-            (EnquiryAction::Spawn | EnquiryAction::Message | EnquiryAction::Config, Ok(said)) => {
+            (EnquiryAction::Spawn | EnquiryAction::Post | EnquiryAction::Config, Ok(said)) => {
                 bare().under(Role::Plain, said)
             }
             (EnquiryAction::Reply, Ok(value)) => bare().under(Role::Code, value),

@@ -1,11 +1,9 @@
 //! An agent's ral engine, in-process or over a socket.
 
 use crate::agent::Reaper;
-use crate::agent::enquiry::Asker;
-use crate::agent::enquiry::{agents, decode};
+use crate::agent::enquiry::{Asker, answer, decode};
 use crate::agent::fleet::Fleet;
 use crate::bus::AgentAddress;
-use crate::enquiry::Request;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
 use crate::record::{RemoteEngine, Transient};
 use crate::shell_eval::surface;
@@ -37,19 +35,15 @@ impl SessionHost for ShellHost {
     }
 
     fn enquire(&self, req: FOValue, within: &Scope) -> Result<FOValue, Error> {
-        let within = &within.unshielded();
-        match (decode(&req, self.address.who())?, self.fleet.upgrade()) {
-            (Request::Agents(asked), Some(fleet)) => {
-                let by = Asker {
-                    fleet: &fleet,
-                    actor: &self.address.worker(self.generation),
-                    turn: None,
-                    within,
-                };
-                agents::answer(by, asked).0
-            }
-            _ => Err(no_enquiry_handler()),
-        }
+        let asked = decode(&req, self.address.who())?;
+        let fleet = self.fleet.upgrade().ok_or_else(no_enquiry_handler)?;
+        let by = Asker {
+            fleet: &fleet,
+            actor: &self.address.worker(self.generation),
+            turn: None,
+            within: &within.unshielded(),
+        };
+        answer(by, asked).0
     }
 }
 

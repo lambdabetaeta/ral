@@ -24,7 +24,6 @@ mod mail;
 mod message;
 mod model;
 mod non_empty;
-#[expect(dead_code, reason = "no agent posts yet")]
 pub(crate) mod posting;
 pub(crate) mod recover;
 mod remote;
@@ -60,7 +59,7 @@ pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line, sample_lines};
 pub use mail::{Mail, UserMessage};
-pub(crate) use mail::{grouped, joined, listed, message_text, or_a_picture, said, wakeup_text};
+pub(crate) use mail::{grouped, joined, listed, or_a_picture, said, wakeup_text};
 pub use message::prose;
 pub use model::Model;
 pub use non_empty::NonEmpty;
@@ -129,7 +128,18 @@ impl fmt::Display for PostingId {
 }
 
 /// Who may read a post on the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum, strum::Display)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Datum,
+    ral_core::ty::Typed,
+    strum::Display,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Audience {
@@ -395,6 +405,7 @@ pub enum Sender {
     Human,
     Agent {
         from: AgentId,
+        audience: Audience,
     },
     Report {
         child: AgentId,
@@ -627,7 +638,7 @@ pub enum EnquiryAction {
     Branch,
     Stop,
     Dismiss,
-    Message,
+    Post,
     Schedule,
     Unschedule,
     Reply,

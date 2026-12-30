@@ -1,0 +1,96 @@
+use super::*;
+use crate::failure::{BoardFailure, ExarchFailure};
+use crate::record::posting::{Posting, Said};
+use crate::record::{Audience, PostingId};
+
+fn said(audience: Audience, text: String) -> Said {
+    Said {
+        audience,
+        text,
+        value: None,
+    }
+}
+
+#[test]
+fn posts_made_at_once_are_told_once_each_in_the_order_of_their_ids() {
+    let (_dir, root) = mailbox();
+    let peers = [(); 2].map(|()| helper_of(&root, "task", WAIT));
+    std::thread::scope(|threads| {
+        for peer in &peers {
+            threads.spawn(|| {
+                for _ in 0..10 {
+                    post(peer, root.address(), "again");
+                }
+            });
+        }
+    });
+    let ids = root.address().inspect(|view| {
+        (view.mail().pending())
+            .filter_map(|(_, post)| post.text.strip_prefix("[EXARCH // post "))
+            .map(|rest| rest.split_once(',').unwrap().0.parse().unwrap())
+            .collect::<Vec<u64>>()
+    });
+    assert_eq!(ids.unwrap(), Vec::from_iter(1..=20));
+}
+
+#[test]
+fn an_author_closed_between_its_post_and_its_line_still_tells_whom_it_tags() {
+    let (_dir, root) = mailbox();
+    let author = helper_of(&root, "task", WAIT);
+    let new = Posting {
+        id: PostingId(1),
+        at_ms: 0,
+        author: author.id(),
+        name: author.name().into(),
+        audience: Audience::Private,
+        answers: None,
+        mentions: [("root".into(), root.id())].into(),
+        themes: std::collections::BTreeSet::new(),
+        text: "@root bye".into(),
+        value: None,
+    };
+    author
+        .publish(new, |guard, posting| {
+            let _ = guard.write_close(author.address(), Cause::Ended, None)?;
+            author.tell(guard, posting)
+        })
+        .unwrap();
+    let line = commits(&journal_of(root.address())).pop().unwrap();
+    assert!(matches!(
+        line.values().as_slice(),
+        [Record::Control(Control::Posted(post))] if post.text.ends_with("> @root bye")
+    ));
+}
+
+#[test]
+fn whom_a_post_may_tag_and_who_may_post() {
+    let (_dir, root) = mailbox();
+    let peer = helper_of(&root, "task", WAIT);
+    let (born, ear) = (unattached(&root, "task", WAIT), listener_of(&root));
+    for name in [born.name(), ear.name()] {
+        let refused = peer.post(said(Audience::Public, format!("@{name} hi")));
+        assert!(matches!(
+            refused,
+            Err(ExarchFailure::Board(BoardFailure::NotTaggable { .. }))
+        ));
+    }
+    let worker = root.address().worker(0);
+    let posts = || worker.post(said(Audience::Public, "#note".into())).is_ok();
+    assert!(posts());
+    let _ = root.fence(rows("clear")).unwrap();
+    assert!(!posts());
+}
+
+#[test]
+fn only_a_private_post_of_the_parent_is_owed_a_reply() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", WAIT);
+    let address = helper.address().clone();
+    let _task = take_with(&mut helper, FollowUp::Job);
+    helper.deliver_report(Status::Stopped).unwrap();
+    let text = format!("@{} more", address.name());
+    for (audience, owed) in [(Audience::Public, false), (Audience::Private, true)] {
+        let _ = root.post(said(audience, text.clone())).unwrap();
+        assert_eq!(owes(&address), owed, "{audience}");
+    }
+}

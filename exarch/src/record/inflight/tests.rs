@@ -1,7 +1,7 @@
 use super::*;
 use crate::bus::surface_notice;
 use crate::card::Diff;
-use crate::failure::{AgentFailure, ExarchFailure, RecordingFailure};
+use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
     Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, ModelSelection,
     NonEmpty, RECORD, Seq, SideRow, Started, Status, commit_line, notice, parse_line,
@@ -9,8 +9,8 @@ use crate::record::{
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{
-    Check, Command, CommandOrigin, Done, ErrorRecord, Grep, IoCause, IoKind, IoLeaf, Observation,
-    Observed, OsFailure, Read, Reason, Resource, Worker, WorkerId,
+    Check, Command, CommandOrigin, Done, ErrorRecord, Grep, Observation, Observed, Read, Reason,
+    Resource, Worker, WorkerId,
 };
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
@@ -139,8 +139,8 @@ fn act_lines() -> String {
             A::New => (Some("scratch"), child, Some(A::Branch)),
             A::Branch => (Some("fork"), child, Some(A::Stop)),
             A::Stop => (Some("hunter"), None, Some(A::Dismiss)),
-            A::Dismiss => (Some("hunter"), None, Some(A::Message)),
-            A::Message => (Some("hunter"), None, Some(A::Schedule)),
+            A::Dismiss => (Some("hunter"), None, Some(A::Post)),
+            A::Post => (Some("17"), None, Some(A::Schedule)),
             A::Schedule => (Some("check-ci"), None, Some(A::Unschedule)),
             A::Unschedule => (Some("check-ci"), None, Some(A::Reply)),
             A::Reply => (None, None, Some(A::Pin)),
@@ -196,7 +196,7 @@ fn witnessed(restarted: bool) -> String {
         change("aborted", WriteOutcome::Aborted, None),
         change("failed", WriteOutcome::Failed, None),
         enquiry(EnquiryAction::Schedule, Some("check-ci"), false),
-        enquiry(EnquiryAction::Message, Some("bob"), true),
+        enquiry(EnquiryAction::Post, Some("17"), true),
         enquiry(EnquiryAction::Reply, None, true),
     ];
     // Neither of these is a witness.
@@ -234,11 +234,7 @@ fn born(restarted: bool) -> String {
         birth,
         local(
             sibling,
-            [enquiry(
-                EnquiryAction::Message,
-                Some("not the actor's"),
-                false,
-            )],
+            [enquiry(EnquiryAction::Post, Some("not the actor's"), false)],
         ),
         rows([
             enquiry(EnquiryAction::Pin, Some("plan"), false),
@@ -306,15 +302,6 @@ fn status_notices() -> String {
 fn refusals() -> String {
     use AgentFailure as F;
     let name = || String::from("hunter");
-    let lost = || RecordingFailure::Recording {
-        record: "log".into(),
-        stage: crate::failure::RecordingStage::Sync,
-        cause: IoCause::new(IoLeaf::Os(OsFailure {
-            kind: IoKind::PermissionDenied,
-            raw: None,
-            detail: None,
-        })),
-    };
     let after = |failure: &F| {
         Some(match failure {
             F::NoFuel => F::NameMalformed("bad name".into()),
@@ -331,31 +318,19 @@ fn refusals() -> String {
             }
             F::UnknownProviderRole { .. } => F::NotDescendant(name()),
             F::NotDescendant(_) => F::NotOwned(name()),
-            F::NotOwned(_) => F::SelfMessage(name()),
-            F::SelfMessage(_) => F::NoLiveAgent(name()),
-            F::NoLiveAgent(_) => F::Ended(name()),
-            F::Ended(_) => F::Resting {
-                name: name(),
-                parent: "main".into(),
-            },
-            F::Resting { .. } => F::NoReturnRecipient,
+            F::NotOwned(_) => F::NoReturnRecipient,
             F::NoReturnRecipient => F::AlreadyReplied,
             F::AlreadyReplied => F::AskedAgain,
             F::AskedAgain => F::AtRest,
             F::AtRest => F::Listener,
-            F::Listener => F::Listens(name()),
-            F::Listens(_) => F::OverFirst(CancelCause::Interrupted),
+            F::Listener => F::OverFirst(CancelCause::Interrupted),
             F::OverFirst(_) => F::ReplyAbsent(name()),
             F::ReplyAbsent(_) => F::ReplyStopped(name()),
             F::ReplyStopped(_) => F::ReplyFailed {
                 name: name(),
                 cause: Box::new(Cause::NoReply),
             },
-            F::ReplyFailed { .. } => F::QueuedUnsynced {
-                name: name(),
-                cause: lost(),
-            },
-            F::QueuedUnsynced { .. } => F::ListenGrant("`allow` is silent about env".into()),
+            F::ReplyFailed { .. } => F::ListenGrant("`allow` is silent about env".into()),
             F::ListenGrant(_) => F::Unproposed("it says that already".into()),
             F::Unproposed(_) => F::NoModel("unknown account".into()),
             F::NoModel(_) => return None,

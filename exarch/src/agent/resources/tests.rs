@@ -116,16 +116,11 @@ fn resource_rows_survey_the_agents_accumulators() {
     run(&mut session, "let probe_marker = 1");
     session.address().say("hold").unwrap();
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");
-    let note = |_: Result<(), &crate::bus::Refused>| {
-        let text = "fixture message".into();
-        crate::record::Forensic::SystemNote { text }.into()
-    };
-    peer.mailbox
-        .message(session.address(), "go on", note)
-        .unwrap();
+    post(&peer.mailbox, session.address(), "go on");
     let depths = session.address().source_depths();
     let record = session.run_dir().open(crate::record::RECORD).unwrap();
-    let record_bytes = record.metadata().unwrap().len();
+    let board = session.run_dir().open(crate::app::BOARD).unwrap();
+    let run_bytes = record.metadata().unwrap().len() + board.metadata().unwrap().len();
     let rows = probe_rows(&session);
     for (name, current) in [
         ("bindings.count", before + 1),
@@ -133,7 +128,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         ("workers.settled", 1),
         // Shell-only work has not entered the model's view.
         ("log.events", 0),
-        ("disk.run_dir", record_bytes),
+        ("disk.run_dir", run_bytes),
         ("inbox[user]", 1),
         ("inbox[message]", 1),
         ("inbox[agent]", 0),

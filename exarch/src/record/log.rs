@@ -5,11 +5,13 @@ use super::decision::{Decision, LineEffect, PreState};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
     AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, Forensic, Forest, Line,
-    Locus, Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal,
-    RemoteEngine, Sandbox, Seq, ShellLocation, Started, Transcript, fold_transcripts,
+    Locus, Node, NonEmpty, Post, PostId, PostingId, RECORD, Record, Recorded, RecordedFolder,
+    Refusal, RemoteEngine, Sandbox, Seq, ShellLocation, Started, Transcript, fold_transcripts,
     transcript_witness,
 };
-use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
+use crate::failure::{
+    ExarchFailure, RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage,
+};
 use crate::policy::Profile;
 use crate::provider::Usage;
 use ral_core::data::json::decode_structural;
@@ -331,6 +333,12 @@ impl fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+impl From<Unavailable> for ExarchFailure {
+    fn from(why: Unavailable) -> Self {
+        Self::Recording(why.failure())
+    }
+}
+
 impl From<Unavailable> for io::Error {
     fn from(failure: Unavailable) -> Self {
         Self::new(failure.kind(), failure)
@@ -344,6 +352,8 @@ pub(crate) struct Ledger {
     agents: BTreeMap<AgentId, ControlState>,
     /// The last line in which a human said anything to an agent, or zero.
     spoken: u64,
+    /// The greatest post on the board that a line has named, or zero.
+    postings: PostingId,
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
     usage: Usage,
@@ -381,6 +391,7 @@ impl Ledger {
             forest: Forest::default(),
             agents: BTreeMap::new(),
             spoken: 0,
+            postings: PostingId::default(),
             briefed: None,
             usage: Usage::default(),
             asking: BTreeSet::new(),
@@ -474,6 +485,11 @@ impl Ledger {
         self.spoken
     }
 
+    /// The greatest post on the board that a line has named, or zero.
+    pub(crate) fn postings(&self) -> PostingId {
+        self.postings
+    }
+
     /// What all its lines say was spent.
     pub(crate) fn usage(&self) -> Usage {
         self.usage
@@ -489,6 +505,7 @@ impl Ledger {
     /// Step the folds over an applied line that ends at `written`.
     fn step(&mut self, written: Cursor, stepped: LineEffect, commits: &[Commit]) {
         self.written = written;
+        self.postings = self.postings.max(stepped.postings);
         for commit in commits {
             self.usage += commit.usage();
         }
@@ -541,6 +558,11 @@ impl Replay {
     /// As [`Ledger::spoken`].
     pub(crate) fn spoken(&self) -> u64 {
         self.ledger.spoken()
+    }
+
+    /// As [`Ledger::postings`].
+    pub(crate) fn postings(&self) -> PostingId {
+        self.ledger.postings()
     }
 
     /// The replay of no line, of the run in `run_dir`.
@@ -899,6 +921,11 @@ impl Log {
     /// As [`Ledger::spoken`].
     pub(crate) fn spoken(&self) -> u64 {
         self.ledger.spoken()
+    }
+
+    /// As [`Ledger::postings`].
+    pub(crate) fn postings(&self) -> PostingId {
+        self.ledger.postings()
     }
 
     pub(crate) fn forest(&self) -> &Forest {

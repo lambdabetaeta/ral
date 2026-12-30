@@ -4,7 +4,7 @@ opened agent 'scratch' (agent 23)
 opened agent 'fork' (agent 23)
 requested a stop for agent 'hunter'
 dismissed agent 'hunter'
-posted a message for agent 'hunter'
+written post '17'
 armed the wakeup 'check-ci'
 removed the wakeup 'check-ci'
 given your reply
@@ -30,7 +30,7 @@ gave the user 'poster.pdf'
 - aborted: write aborted
 - failed: write failed
 - armed the wakeup 'check-ci'
-- refused `message` 'bob'
+- refused `post` '17'
 - refused `reply`
 [EXARCH // nothing else of this call was recorded.]
 
@@ -48,7 +48,7 @@ gave the user 'poster.pdf'
 - aborted: write aborted
 - failed: write failed
 - armed the wakeup 'check-ci'
-- refused `message` 'bob'
+- refused `post` '17'
 - refused `reply`
 [EXARCH // nothing else of this call was recorded.]
 
@@ -136,7 +136,7 @@ errand #4 (tests) finished after 47 secs (panicked): index out of bounds. If you
 ## notice
 [agent 'hunter' replied after 1 min 12 secs: run `` exarch-agents `await 'hunter' `` for its reply]
 [agent 'hunter' failed after 1 min 12 secs: ended without calling `reply`]
-[agent 'hunter' stopped after 1 min 12 secs: message it to continue]
+[agent 'hunter' stopped after 1 min 12 secs: tag it in a private post to have it go on]
 
 ## refusals
 exarch: agent: no spawn fuel remains at this depth. Fuel bounds how deep a chain of spawns may recurse, not how many helpers may be started at an allowed depth
@@ -153,26 +153,16 @@ exarch: agent: agent 'hunter' is not a descendant of yours; exarch-agents `stop 
 exarch: agent: agent 'hunter' is not one of your own helpers
 hint: exarch-agents `await hears only your own helpers, and /clear forgets earlier ones
 hint: dismiss only an agent you started; its parent may dismiss it
-exarch: agent: agent 'hunter' is you; exarch-agents `message reaches another agent
-hint: to wake yourself, arm an exarch-schedules fire
-exarch: agent: no live agent named 'hunter'; did it finish already?
-exarch: agent: agent 'hunter' has ended; nothing was queued
-hint: start a new agent
-exarch: agent: agent 'hunter' has answered 'main' and rests; only 'main' can message it now; nothing was queued
 exarch: agent: you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn
 exarch: agent: you have replied already
 exarch: agent: your parent has asked again; end this turn, and answer that
 exarch: agent: until the next message only `exarch-context` is answered
 exarch: agent: strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules
-exarch: agent: 'hunter' listens to strangers, so no agent writes to it: a person may, and exarch-agents `dismiss ends it
 exarch: agent: stopped before this was done (interrupted)
 exarch: agent: agent 'hunter' has no reply
 exarch: agent: agent 'hunter' stopped without a reply
-hint: message it to continue
+hint: tag it in a private post to have it go on
 exarch: agent: agent 'hunter' failed without a reply: ended without calling `reply`
-exarch: agent: message to "hunter" was queued, but recording failed; it may already have been read: run ended because record 'log' sync failed: permission denied
-hint: the message was queued and may already have been read; do not automatically resend it
-hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
 exarch: agent: `listen is refused: `allow` is silent about env
 hint: write for example: grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]]
 exarch: agent: the person was not asked: it says that already

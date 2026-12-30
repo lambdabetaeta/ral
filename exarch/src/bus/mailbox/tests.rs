@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::testkit::{input, owes, settle_next};
+use crate::agent::testkit::{input, owes, post, settle_next};
 use crate::bus::IdleLimit;
 use crate::bus::post::Source;
 use crate::bus::{Emitter as Recorder, Lease, Run, ScheduleId, commits};
@@ -22,6 +22,7 @@ mod folders;
 mod idle;
 mod jobs;
 mod offered;
+mod posts;
 mod queue;
 mod reports;
 mod rest;
@@ -111,13 +112,21 @@ fn rows(text: &str) -> NonEmpty<SideRow> {
 }
 
 fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
+    let helper = unattached(parent, text, idle);
+    journal_of(helper.address()).attach().unwrap();
+    helper
+}
+
+/// A helper whose birth is certified and no more.
+fn unattached(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
     let run = parent.address().run();
     let id = run.allocate().unwrap();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(idle),
     };
-    let who = identity(id, "helper", parent.home().child(), reports_to);
+    let name = format!("helper-{}", id.get());
+    let who = identity(id, &name, parent.home().child(), reports_to);
     let kind = BirthKind::Helper {
         task: text.into(),
         memory: crate::record::Memory::Amnemon,
@@ -136,7 +145,6 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
         .unwrap()
         .expect("nothing stops the birth");
     run.certify(commit.number()).unwrap();
-    run.emitter(id).attach().unwrap();
     helper
 }
 
@@ -164,18 +172,11 @@ fn listener_of(parent: &AgentMailbox) -> AgentMailbox {
     listener
 }
 
-/// Post `text` from a peer of `target`'s, which the caller keeps alive.
+/// Post `text` privately from a peer of `target`'s, which the caller keeps alive.
 #[must_use]
-fn peer_message(target: &AgentMailbox, text: &str) -> AgentMailbox {
+fn peer_post(target: &AgentMailbox, text: &str) -> AgentMailbox {
     let peer = helper_of(target, "fixture task", WAIT);
-    peer.message(target.address(), text, |accepted| {
-        row(if accepted.is_ok() {
-            "posted"
-        } else {
-            "refused"
-        })
-    })
-    .unwrap();
+    post(&peer, target.address(), text);
     peer
 }
 

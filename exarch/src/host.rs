@@ -8,6 +8,8 @@ pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 pub use crate::agent::{EngineLost, FolderHost, LocationError, ReapRefusal, Rebind, RebindOutcome};
 pub use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::agent_directory::AgentDirectory;
+use crate::app::BOARD;
+use crate::board::Board;
 use crate::bus::Run;
 use crate::provider::Provider;
 #[cfg(any(test, feature = "test-util"))]
@@ -19,6 +21,7 @@ use crate::record::{
 };
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::own::OwnDir;
+use ral_core::path::shown;
 use ral_core::process::{AmbientForward, RootCause, Scope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt;
@@ -253,12 +256,20 @@ impl Launch {
         engine: LaunchEngine,
         provider: Option<&Arc<Provider>>,
         tree: recover::ValidatedTree,
-        admitted: recover::ResumeEvidence,
+        mut admitted: recover::ResumeEvidence,
         options: &recover::ResumeOptions,
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
         let (stop, sandbox, brief) = (cfg.stop.clone(), cfg.sandbox.clone(), brief(&cfg));
         let prepare = || {
+            let board = Board::new(tree.replay.run_dir().clone());
+            admitted.posts = board.since(tree.replay.postings()).map_err(|why| {
+                let board = shown(tree.replay.run_dir().path().join(BOARD));
+                io::Error::other(format!(
+                    "{why}; to go on without the board, move {board} away, and its -journal if \
+                     there is one"
+                ))
+            })?;
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
             let (sandbox, brief) = (sandbox.as_ref(), brief.as_ref());

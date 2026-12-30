@@ -2,8 +2,8 @@
 ↗ spawn [hunter]
   audit every unwrap
 
-↗ message [hunter]
-  leave the tests out
+↗ post [17]
+  @exarch leave the tests out
 
 ↗ reply
   [count: 3]
@@ -12,7 +12,7 @@
 
 ↗ dismiss [hunter]
 
-╳ message [bob] refused: no live agent named 'bob'
+╳ post refused: nobody whom you can tag is called 'bob'
 
 ↗ look [image/png, 96×64]
   /tmp/seen.png
@@ -38,13 +38,13 @@
 
 ╳ errand [#4 tests] failed after 47 secs: exited with status 101
 
-↘ message [hunter]
-  are you there?
+↘ post [hunter]
+  > are you there?
 
 ↘ wakeup [check-ci]
   look at CI again
 
-↘ message
+↘ post
   no header
 
 ▪ request failed, and is made again for up to 10 minutes: connection failed:
@@ -87,7 +87,7 @@
 
 ↗ spawn [hunter]
   audit every unwrap in exarch/src and report the ones that can actually fire, …
-↗ message [hunter]
+↗ post [17]
   leave the tests…
   three tests fail
 

@@ -107,11 +107,7 @@ fn what_the_terminal_prints() {
     let joined = vec![
         call.clone(),
         act(EnquiryAction::Spawn, "hunter", Ok(long)),
-        act(
-            EnquiryAction::Message,
-            "hunter",
-            Ok("leave the tests\nout of it"),
-        ),
+        act(EnquiryAction::Post, "17", Ok("leave the tests\nout of it")),
         card("three tests fail"),
         call,
         card("three tests fail"),

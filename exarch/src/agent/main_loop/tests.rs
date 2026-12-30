@@ -26,14 +26,6 @@ fn human_exchange(agent: &mut Agent, text: &str) -> Result<Outcome, Cause> {
     agent.exchange(&exchange)
 }
 
-fn fixture_message(from: &crate::bus::AgentMailbox, to: &crate::bus::AgentAddress, text: &str) {
-    let note = |_: Result<(), &crate::bus::Refused>| {
-        let text = "fixture message".into();
-        Forensic::SystemNote { text }.into()
-    };
-    from.message(to, text, note).unwrap();
-}
-
 fn settle(agent: &mut Agent, last: Result<Outcome, Cause>) {
     assert!(
         matches!(agent.mailbox.wait(&cause_of(last)), Next::Settled),

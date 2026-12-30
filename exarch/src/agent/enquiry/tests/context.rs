@@ -268,8 +268,8 @@ fn the_answer_to_gist_tells_the_tokens_and_what_is_still_whole() {
         let [answer] = &exchange_in(&mut session, Some(window), "gist it", &[call])[..] else {
             panic!("one call")
         };
-        let told = "1 gist taken.\nOnce all your gists are shown, your context goes from 25K to \
-                    about 15K tokens.";
+        let told = "1 gist taken.\nOnce all your gists are shown, your context goes from 26K to \
+                    about 16K tokens.";
         assert!(answer.contains(told), "{answer}");
         let target = "The aim is 12K; the largest stretch still whole is turns 3–5, 15K.";
         assert_eq!(answer.contains(target), missed, "{answer}");

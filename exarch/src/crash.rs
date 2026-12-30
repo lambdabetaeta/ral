@@ -40,8 +40,10 @@ pub(crate) enum Point {
     BirthCommitted,
     #[strum(serialize = "birth.bound")]
     BirthBound,
-    #[strum(serialize = "message.committed")]
-    MessageCommitted,
+    #[strum(serialize = "post.written")]
+    PostWritten,
+    #[strum(serialize = "post.committed")]
+    PostCommitted,
     #[strum(serialize = "dismiss.committed")]
     DismissCommitted,
     #[strum(serialize = "report.committed")]

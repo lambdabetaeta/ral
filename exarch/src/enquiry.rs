@@ -3,6 +3,7 @@
 use crate::card::Card;
 use crate::failure::{DecodeRefusal, check_name};
 use crate::mcp::{self, Address};
+use crate::record::posting::Said;
 use crate::record::{
     ConfigFile, Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn,
 };
@@ -31,6 +32,7 @@ pub(crate) enum Request {
     McpList(Address),
     McpCall(McpCall),
     Config(ConfigRequest),
+    Board(BoardRequest),
 }
 
 /// The argument codec for `exarch-<class>`.
@@ -56,6 +58,8 @@ impl Request {
             Self::Look(_) | Self::Config(_) => is::<()>,
             Self::McpList(_) => is::<mcp::Listing>,
             Self::McpCall(_) => is::<mcp::Answer>,
+            // `agent::enquiry::board` makes records of posts, which have no type here.
+            Self::Board(_) => is::<FOValue>,
         }
     }
 }
@@ -72,7 +76,6 @@ pub(crate) enum AgentsRequest {
     Start(Start),
     /// With what its grant comes to.
     Listen((Watch, RecordedGrants)),
-    Message(Message),
     Stop(String),
     Dismiss(String),
     Reply(FOValue),
@@ -252,12 +255,6 @@ impl Datum for Selection {
     }
 }
 
-#[derive(Datum)]
-pub(crate) struct Message {
-    pub(crate) to: String,
-    pub(crate) text: String,
-}
-
 /// An `` `await `` answer carries the descendant's name and result.
 #[derive(Datum)]
 pub(crate) struct Deposit {
@@ -303,6 +300,68 @@ pub enum RosterState {
     Replied,
     /// Parked with no reply — a child a human is talking to.
     Waiting,
+}
+
+// ── `exarch-board` ───────────────────────────────────────────────────────
+
+#[derive(Datum)]
+pub(crate) enum BoardRequest {
+    Post(Said),
+    /// A post whose value goes with it: [`Said`] reads both.
+    PostValue(Said),
+    Browse(Browse),
+    Read(UnsignedInt<u64>),
+}
+
+impl Family for BoardRequest {
+    const CLASS: &'static str = "board";
+
+    fn request(self) -> Request {
+        Request::Board(self)
+    }
+}
+
+/// `[as, text]`, and `value` when the post has one.
+impl Datum for Said {
+    fn encode(self) -> FOValue {
+        let value = self.value.map(|value| ("value".into(), value));
+        let said = [
+            ("as".into(), self.audience.encode()),
+            ("text".into(), self.text.encode()),
+        ];
+        record_map(said.into_iter().chain(value).collect())
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let value = v.field("value").cloned();
+        let keys = ["as", "text", "value"];
+        exact_keys(v, &keys[..2 + usize::from(value.is_some())])?;
+        Ok(Self {
+            audience: field(v, "as")?,
+            text: field(v, "text")?,
+            value,
+        })
+    }
+}
+
+/// Which posts, and from where on.
+#[derive(Datum, Typed)]
+pub(crate) struct Browse {
+    pub(crate) of: Of,
+    pub(crate) from: Page,
+}
+
+#[derive(Datum, Typed)]
+pub(crate) enum Of {
+    All,
+    Mentions,
+    Tag(String),
+}
+
+#[derive(Datum, Typed)]
+pub(crate) enum Page {
+    Newest,
+    Before(i64),
 }
 
 // ── `exarch-schedules` ───────────────────────────────────────────────────
@@ -691,6 +750,11 @@ mod tests {
             text: "done".into(),
             by: crate::record::Author::Agent,
         }));
+        let said = |value| Said {
+            audience: crate::record::Audience::Private,
+            text: "@scout hi".into(),
+            value,
+        };
         for request in [
             Request::Context(ContextRequest::List),
             Request::Context(ContextRequest::Open(span)),
@@ -701,10 +765,13 @@ mod tests {
             Request::Agents(AgentsRequest::List),
             start(Memory::Amnemon, Selection::Inherit),
             start(Memory::Mnemon, Selection::Role("other-model".into())),
-            Request::Agents(AgentsRequest::Message(Message {
-                to: "parent".into(),
-                text: "hi".into(),
+            Request::Board(BoardRequest::Post(said(None))),
+            Request::Board(BoardRequest::PostValue(said(Some(restriction())))),
+            Request::Board(BoardRequest::Browse(Browse {
+                of: Of::Tag("parser".into()),
+                from: Page::Before(3),
             })),
+            Request::Board(BoardRequest::Read(UnsignedInt(3))),
             Request::Agents(AgentsRequest::Stop("scout".into())),
             Request::Agents(AgentsRequest::Dismiss("scout".into())),
             Request::Agents(AgentsRequest::Reply(FOValue::Unit)),
@@ -746,7 +813,7 @@ mod tests {
                 Word::decode(&tag("reply", payload.clone())),
                 Ok(Word::Ask(AgentsRequest::Reply(FOValue::Unit)))
             ));
-            for label in ["start", "message", "stop", "dismiss", "await"] {
+            for label in ["start", "stop", "dismiss", "await"] {
                 assert_eq!(
                     cause(AgentsRequest::decode(&tag(label, payload.clone()))),
                     DecodeFailure::new(DecodeCause::MissingPayload(label.into()))

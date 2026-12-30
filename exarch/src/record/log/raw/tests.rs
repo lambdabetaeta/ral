@@ -741,9 +741,11 @@ fn decisions() -> Vec<Decision> {
         birth(BirthKind::Listener(Box::new(listening("c")))),
         birth(BirthKind::New { command: PostId(2) }),
         birth(BirthKind::Branch { command: PostId(2) }),
-        Decision::Message {
-            actor: id(1),
-            target: id(0),
+        Decision::Post {
+            posting: PostingId(1),
+            from: id(1),
+            audience: Audience::Private,
+            to: vec![id(0)],
             text: "hi".into(),
             rows: row(),
         },
@@ -798,6 +800,7 @@ fn decisions() -> Vec<Decision> {
         rows: row(),
         status,
         report: report(),
+        posting: None,
     }));
     decisions
 }
@@ -898,7 +901,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             decision(r#"{"retire":{}}"#),
-            r#"field "line": tag "decision": unknown tag "retire"; expected "start", "birth", "message", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
+            r#"field "line": tag "decision": unknown tag "retire"; expected "start", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
         ),
         (
             local(r#"{"record":{}}"#),

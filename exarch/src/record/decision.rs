@@ -8,9 +8,10 @@ pub(super) mod build;
 
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forensic, Forest, JobId,
-    Lineage, Listening, LocalControl, LocalRow, Mail, Memory, NonEmpty, Picture, Post, PostId,
-    Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started, Status, Transcript,
+    AgentCommand, AgentId, Audience, Cause, Control, ControlState, EnquiryAction, Forensic, Forest,
+    JobId, Lineage, Listening, LocalControl, LocalRow, Mail, Memory, NonEmpty, Picture, Post,
+    PostId, PostingId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started,
+    Status, Transcript,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -115,7 +116,10 @@ impl Birth {
     /// What the child is born to do, and who asks.
     fn task(&self) -> Option<(Sender, &str)> {
         match &self.kind {
-            BirthKind::Helper { task, .. } => Some((Sender::Agent { from: self.actor }, task)),
+            BirthKind::Helper { task, .. } => {
+                let (from, audience) = (self.actor, Audience::Private);
+                Some((Sender::Agent { from, audience }, task))
+            }
             BirthKind::Listener(_) | BirthKind::New { .. } | BirthKind::Branch { .. } => None,
         }
     }
@@ -186,9 +190,12 @@ pub(crate) enum Decision {
         system: String,
     },
     Birth(Birth),
-    Message {
-        actor: AgentId,
-        target: AgentId,
+    /// `text` for each of `to`; `rows` are the author's, and none once it has ended.
+    Post {
+        posting: PostingId,
+        from: AgentId,
+        audience: Audience,
+        to: Vec<AgentId>,
         text: String,
         rows: Vec<SideRow>,
     },
@@ -202,6 +209,9 @@ pub(crate) enum Decision {
         rows: Vec<SideRow>,
         status: Status<FOValue>,
         report: Option<(AgentId, String)>,
+        /// The reply's post, if it is on the board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        posting: Option<PostingId>,
     },
     Close {
         target: AgentId,
@@ -273,7 +283,7 @@ impl Line {
         match decision {
             Decision::Start { started, .. } => Some((AgentId::new(0), started)),
             Decision::Birth(birth) => Some((birth.child, &birth.started)),
-            Decision::Message { .. }
+            Decision::Post { .. }
             | Decision::Pay { .. }
             | Decision::Close { .. }
             | Decision::Dismiss { .. }
@@ -327,7 +337,10 @@ impl Decision {
         match self {
             Self::Start { .. } => vec![AgentId::new(0)],
             Self::Birth(birth) => vec![birth.child, birth.actor],
-            Self::Message { actor, target, .. } => vec![*actor, *target],
+            Self::Post { from, to, rows, .. } => {
+                let author = (!rows.is_empty()).then_some(from);
+                author.into_iter().chain(to).copied().collect()
+            }
             Self::Pay { agent, .. } | Self::Fire { agent, .. } | Self::Open { agent, .. } => {
                 vec![*agent]
             }
@@ -377,23 +390,27 @@ impl Decision {
                     .chain([(child, system_row(system))])
                     .collect()
             }
-            Self::Message {
-                actor,
-                target,
+            Self::Post {
+                posting: _,
+                from,
+                audience,
+                to,
                 text,
                 rows,
-            } => part(*actor, rows.iter().cloned())
-                .chain([(
-                    *target,
-                    posted(Sender::Agent { from: *actor }, text.clone()),
-                )])
-                .collect(),
+            } => {
+                let (from, audience) = (*from, *audience);
+                let told = |&to| (to, posted(Sender::Agent { from, audience }, text.clone()));
+                part(from, rows.iter().cloned())
+                    .chain(to.iter().map(told))
+                    .collect()
+            }
             Self::Pay {
                 agent,
                 settles,
                 rows,
                 status,
                 report,
+                posting: _,
             } => settles
                 .map(|(job, stopped)| (*agent, Control::JobSettled { job, stopped }.into()))
                 .into_iter()
@@ -605,6 +622,13 @@ impl PreState<'_> {
         )))
     }
 
+    /// The parent that hears of `child`'s end: one that is owed a reply, and any of a reply.
+    fn hearer(&self, child: AgentId, replied: bool) -> Result<Option<AgentId>, Refusal> {
+        let parent = self.node(child)?.lineage.parent();
+        let owes = self.state(child)?.mail().owes(parent);
+        Ok(parent.filter(|_| replied || owes))
+    }
+
     fn node(&self, id: AgentId) -> Result<&Node, Refusal> {
         self.forest
             .get(id)
@@ -695,6 +719,8 @@ fn stepped_state<'a>(
 pub(crate) struct LineEffect {
     pub(super) delta: ForestDelta,
     pub(crate) touched: BTreeMap<AgentId, ControlState>,
+    /// The post that the line names.
+    pub(super) postings: PostingId,
 }
 
 impl LineEffect {
@@ -724,22 +750,17 @@ impl LineEffect {
             .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))
     }
 
-    /// Post `child`'s report: its parent is told exactly when it is owed a reply.
+    /// Post `child`'s report to whoever hears of its end.
     fn report(
         &mut self,
         pre: &PreState<'_>,
         act: &str,
         child: AgentId,
         report: Option<&(AgentId, String)>,
+        replied: bool,
     ) -> Result<(), Refusal> {
-        let parent = pre.node(child)?.lineage.parent();
-        let owes = pre.state(child)?.mail().owes(parent);
-        pre.expect(
-            act,
-            "report",
-            &report.map(|(to, _)| *to),
-            &parent.filter(|_| owes),
-        )?;
+        let to = report.map(|(to, _)| *to);
+        pre.expect(act, "report", &to, &pre.hearer(child, replied)?)?;
         report.map_or(Ok(()), |(parent, text)| {
             self.post(pre, *parent, Sender::Report { child }, text.clone())
         })
@@ -904,17 +925,24 @@ impl LineEffect {
                 self.newborn(pre, root, Lineage::Start, started, root)
             }
             Decision::Birth(birth) => self.birth(pre, birth),
-            Decision::Message {
-                actor,
-                target,
+            Decision::Post {
+                posting,
+                from,
+                audience,
+                to,
                 text,
-                rows: _,
+                rows,
             } => {
-                if actor == target {
-                    return Err(pre.refuse("a message needs two distinct endpoints"));
+                if to.contains(from) {
+                    return Err(pre.refuse("a post is not posted to its author"));
                 }
-                let _ = self.touch(pre, *actor)?;
-                self.post(pre, *target, Sender::Agent { from: *actor }, text.clone())
+                if !rows.is_empty() {
+                    let _ = self.touch(pre, *from)?;
+                }
+                self.postings = *posting;
+                let (from, audience) = (*from, *audience);
+                let agent = || Sender::Agent { from, audience };
+                (to.iter()).try_for_each(|&to| self.post(pre, to, agent(), text.clone()))
             }
             Decision::Pay {
                 agent,
@@ -922,6 +950,7 @@ impl LineEffect {
                 rows: _,
                 status,
                 report,
+                posting,
             } => {
                 let parent = pre.node(*agent)?.lineage.parent();
                 let mail = pre.state(*agent)?.mail();
@@ -935,10 +964,12 @@ impl LineEffect {
                         .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))?;
                 }
                 state.mail.pay(pre.number, parent, status.clone());
+                let replied = matches!(status, Status::Replied(_));
                 if parent.is_some() {
                     state.schedules.clear();
                 }
-                self.report(pre, "payment", *agent, report.as_ref())
+                self.postings = posting.unwrap_or_default();
+                self.report(pre, "payment", *agent, report.as_ref(), replied)
             }
             Decision::Close {
                 target,
@@ -972,7 +1003,7 @@ impl LineEffect {
                 self.seal_ended(pre, closed)?;
                 self.seal(pre, *target, report.as_ref().map(|(why, _)| why.clone()))?;
                 let told = report.as_ref().map(|(_, told)| told);
-                self.report(pre, "close", *target, told)
+                self.report(pre, "close", *target, told, false)
             }
             Decision::Dismiss {
                 actor,
@@ -1130,7 +1161,7 @@ impl LineEffect {
                     .mail
                     .reopen(pre.number, parent, *interrupted, imported, discarded)
                     .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))?;
-                self.report(pre, "opening", *agent, report.as_ref())
+                self.report(pre, "opening", *agent, report.as_ref(), false)
             }
         }
     }

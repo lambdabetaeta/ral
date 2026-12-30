@@ -21,7 +21,7 @@ mod run;
 pub use agent_log::{AgentLog, Uncommitted};
 pub use emitter::Emitter;
 pub use live::{LogCursors, Vitals};
-pub use mailbox::{AgentAddress, IdleLimit, Refused};
+pub use mailbox::{AgentAddress, IdleLimit};
 pub use post::ScheduleId;
 
 pub(crate) use action::{ActionId, Declined, UserAction};

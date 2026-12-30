@@ -9,6 +9,7 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
     Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
 };
+use crate::bus::Actor;
 use crate::bus::UserAction;
 use crate::bus::{
     AgentAddress, AgentLog, AgentMailbox, Declined, FollowUp, Lease, LiveStates, NameReservation,
@@ -20,12 +21,13 @@ use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
+use crate::record::posting::{Posting, Said};
 use crate::record::{
     AgentCommand, AgentId, BirthKind, Brief, Cause, Commit, Cursor, FolderChange, FolderOutcome,
     Forensic, Listening, Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender,
     Started, Survivors, Transcript, Transient, Voice,
 };
-use crate::record::{Life, LocalControl, Proposal};
+use crate::record::{Audience, Life, LocalControl, Proposal};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -1085,6 +1087,18 @@ pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
         .expect("a queued task");
     assert!(matches!(single_input(unit).0.sender, Sender::Agent { .. }));
     assert!(offered.front().is_none());
+}
+
+/// A private post by `from` that tags `to` and says `words`.
+pub(crate) fn post(from: &Actor, to: &AgentAddress, words: &str) -> Posting {
+    let text = format!("@{} {words}", to.name());
+    let audience = Audience::Private;
+    from.post(Said {
+        audience,
+        text,
+        value: None,
+    })
+    .expect("the post is made")
 }
 
 /// Join the one thread of `id` at the fleet: its failures.

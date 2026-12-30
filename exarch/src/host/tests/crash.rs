@@ -5,7 +5,7 @@
 mod driver;
 
 use self::driver::{Action, Child, Fixture};
-use crate::app::RunLock;
+use crate::app::{BOARD, RunLock};
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
     AgentCommand, AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded,
@@ -475,6 +475,38 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
     );
 }
 
+/// A post that the board has is told once, on whichever side of its line the run is cut, and
+/// however far the resume that tells it gets.
+#[test]
+fn a_post_cut_on_either_side_of_its_line_is_told_once() {
+    let fixture = Fixture::new();
+    let told = |run: &OwnDir| {
+        let record = run.read(RECORD).unwrap();
+        (record.split(|&byte| byte == b'\n'))
+            .filter_map(crate::record::parse_line)
+            .filter(|(_, line)| matches!(line, Line::Decision(Decision::Post { .. })))
+            .count()
+    };
+    for point in [Point::PostWritten, Point::PostCommitted] {
+        let name = point.as_ref();
+        let source = fixture.make_run(name);
+        cut(&fixture, name, Action::Tree, point, true);
+        let before = source.read(RECORD).unwrap();
+        finish(&fixture, name, Action::Resume);
+        assert_eq!(told(&source), 1, "{name}");
+        let after = source.read(RECORD).unwrap();
+        let batch = after.iter().enumerate().skip(before.len());
+        for (end, _) in batch.filter(|&(_, &byte)| byte == b'\n') {
+            let prefix = format!("{name}-{end}");
+            let run = copy_run(&fixture, &prefix, &source, &after[..=end]);
+            let board = source.read(BOARD).unwrap();
+            run.write_new(BOARD, &board, Visibility::Private).unwrap();
+            finish(&fixture, &prefix, Action::Resume);
+            assert_eq!(told(&run), 1, "{prefix}");
+        }
+    }
+}
+
 fn last_line(run: &OwnDir) -> Line {
     read_last_line(&run.path().join(RECORD)).unwrap()
 }
@@ -488,7 +520,7 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
         Point::BirthCommitted,
         Point::BirthBound,
         Point::ReportCommitted,
-        Point::MessageCommitted,
+        Point::PostCommitted,
         Point::CloseCommitted,
         Point::DismissCommitted,
     ] {
@@ -524,15 +556,9 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
                     ..
                 }),
             ) => *agent == first && reaches_root(report),
-            (
-                Point::MessageCommitted,
-                Line::Decision(Decision::Message {
-                    actor,
-                    target,
-                    text,
-                    ..
-                }),
-            ) => *actor == ROOT && *target == first && text.contains("a second task"),
+            (Point::PostCommitted, Line::Decision(Decision::Post { from, to, text, .. })) => {
+                *from == ROOT && *to == [first] && text.contains("a second task")
+            }
             (
                 Point::CloseCommitted,
                 Line::Decision(Decision::Close {

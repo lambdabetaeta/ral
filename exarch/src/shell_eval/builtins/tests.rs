@@ -153,7 +153,12 @@ fn a_result_only_variable_in_the_exarch_tables_is_a_boundary() {
         .collect();
     assert_eq!(
         boundaries,
-        ["exarch-agents", "exarch-pins", "exarch-context"]
+        [
+            "exarch-agents",
+            "exarch-board",
+            "exarch-pins",
+            "exarch-context"
+        ]
     );
 }
 

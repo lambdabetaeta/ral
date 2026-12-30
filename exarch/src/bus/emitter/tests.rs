@@ -5,8 +5,8 @@ use crate::failure::RecordingFailure;
 use crate::provider::ModelSelection;
 use crate::record::context::Context;
 use crate::record::{
-    Birth, BirthKind, Cause, Cursor, Decision, Draft, Forensic, Ledger, LocalControl,
-    LocalTranscript, RECORD,
+    Audience, Birth, BirthKind, Cause, Cursor, Decision, Draft, Forensic, Ledger, LocalControl,
+    LocalTranscript, PostingId, RECORD,
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
@@ -142,9 +142,11 @@ fn a_line_is_written_once_with_ordered_participants() {
         .attach_for_test("helper", Some(ROOT), &home.child())
         .unwrap();
     let since = testkit::here(&run);
-    let message = Decision::Message {
-        actor: child,
-        target: ROOT,
+    let message = Decision::Post {
+        posting: PostingId(1),
+        from: child,
+        audience: Audience::Private,
+        to: vec![ROOT],
         text: "message".into(),
         rows: vec![
             Forensic::SystemNote {

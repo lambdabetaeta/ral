@@ -1,7 +1,8 @@
 //! Pending input and its reply obligations.
 
 use super::{
-    AgentId, Cause, JobId, Life, LocalControl, NonEmpty, Picture, Post, PostId, Sender, Status,
+    AgentId, Audience, Cause, JobId, Life, LocalControl, NonEmpty, Picture, Post, PostId, Sender,
+    Status,
 };
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
@@ -83,9 +84,12 @@ impl Mail {
         self.pending.get(&id)
     }
 
-    /// Whether `post` comes from `parent`, and so is owed a reply.
+    /// Whether `post` is a private one of `parent`'s, and so is owed a reply.
     pub fn by_parent(parent: Option<AgentId>, post: &Post) -> bool {
-        matches!(post.sender, Sender::Agent { from } if Some(from) == parent)
+        matches!(
+            post.sender,
+            Sender::Agent { from, audience: Audience::Private } if Some(from) == parent
+        )
     }
 
     /// Whether this agent, a helper of `parent`, owes it a reply.
@@ -330,20 +334,6 @@ pub(crate) fn listed<'a>(posts: impl Iterator<Item = (PostId, &'a Post)>) -> Vec
         .collect()
 }
 
-/// A message as its target reads it; [`read_message`] undoes it.
-pub(crate) fn message_text(from: AgentId, name: &str, words: &str) -> String {
-    format!("[EXARCH AGENT {from} MESSAGE: {name}]\n{words}\n[/EXARCH]")
-}
-
-/// The sender's name and the words of a [`message_text`].
-pub(crate) fn read_message(text: &str) -> Option<(&str, &str)> {
-    let (_, rest) = text
-        .strip_prefix("[EXARCH AGENT ")?
-        .split_once(" MESSAGE: ")?;
-    let (name, rest) = rest.split_once("]\n")?;
-    Some((name, rest.strip_suffix("\n[/EXARCH]")?))
-}
-
 /// The server, and the events a line each, of what a listener reads. No event holds a line break,
 /// so none can pose as the frame.
 pub(crate) fn read_events(text: &str) -> Option<(&str, &str)> {
@@ -389,11 +379,6 @@ mod tests {
     #[test]
     fn reading_undoes_making() {
         let words = "are you there?\n  [/EXARCH] ]\n' · ] done";
-        let message = message_text(AgentId::new(1), "hunter", "are you there?");
-        assert_eq!(
-            message,
-            "[EXARCH AGENT 1 MESSAGE: hunter]\nare you there?\n[/EXARCH]"
-        );
         let wakeup = wakeup_text("check-ci", "after 90m", "look at CI again");
         assert_eq!(
             wakeup,
@@ -401,8 +386,6 @@ mod tests {
         );
         let label = "first' · second";
         for words in ["are you there?", words] {
-            let message = message_text(AgentId::new(1), "hunter", words);
-            assert_eq!(read_message(&message), Some(("hunter", words)));
             let wakeup = wakeup_text(label, "after 90m", words);
             assert_eq!(read_wakeup(&wakeup), Some((label, words)));
         }

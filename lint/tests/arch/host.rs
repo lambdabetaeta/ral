@@ -180,8 +180,9 @@ const HOST_BUILTIN_CRATES: [&str; 2] = ["ral", "exarch"];
 
 const BUILTIN_CTORS: [&str; 3] = ["new", "boundary", "argv"];
 
-const SENTINEL_HOST_BUILTINS: [&str; 7] = [
+const SENTINEL_HOST_BUILTINS: [&str; 8] = [
     "exarch-agents",
+    "exarch-board",
     "exarch-context",
     "exarch-pins",
     "view-text",

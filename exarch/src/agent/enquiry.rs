@@ -15,7 +15,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::Scope;
-use ral_core::shell::runtime::Surfaced;
+use ral_core::shell::runtime::{Surfaced, no_enquiry_handler};
 use std::{collections::HashSet, sync::Arc};
 
 /// Who asks for agents, and until when.
@@ -131,14 +131,14 @@ impl Host for Dispatch<'_> {
         }
         match request {
             Request::Agents(AgentsRequest::Reply(value)) => self.agent_reply(value),
-            Request::Agents(asked) => {
+            request @ (Request::Agents(_) | Request::Board(_)) => {
                 let by = Asker {
                     fleet: self.fleet,
                     actor: self.owner,
                     turn: Some(self.body),
                     within: scope,
                 };
-                let (answer, act) = agents::answer(by, asked);
+                let (answer, act) = answer(by, request);
                 self.acts.extend(act);
                 answer
             }
@@ -164,6 +164,7 @@ impl Host for Dispatch<'_> {
 }
 
 pub(crate) mod agents;
+mod board;
 mod config;
 mod context;
 mod give;
@@ -194,6 +195,18 @@ pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Erro
         return Err(failure(&ExarchFailure::Agent(AgentFailure::Listener)));
     }
     Ok(request)
+}
+
+/// Answer what a worker may ask too; the act is what stands, though the answer be an error.
+pub(crate) fn answer(
+    by: Asker<'_>,
+    asked: Request,
+) -> (Result<FOValue, Error>, Option<agents::Act>) {
+    match asked {
+        Request::Agents(asked) => agents::answer(by, asked),
+        Request::Board(asked) => board::answer(by, asked),
+        _ => (Err(no_enquiry_handler()), None),
+    }
 }
 
 /// Record a refusal's row; the act did not happen.

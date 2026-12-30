@@ -1,12 +1,12 @@
 ↗ spawn [hunter]
   audit every unwrap
-↗ message [hunter]
-  leave the tests out
+↗ post [17]
+  @exarch leave the tests out
 ↗ reply
   [count: 3]
 ↗ stop [hunter] its current exchange is cancelled
 ↗ dismiss [hunter]
-╳ message [bob] refused: no live agent named 'bob'
+╳ post refused: nobody whom you can tag is called 'bob'
 ↗ look [image/png, 96×64]
   /tmp/seen.png
 ╳ look [refused: grant does not allow read access]
@@ -20,11 +20,11 @@
 ↘ errand [#4 tests] returned after 47 secs
 ╳ errand [#4 tests] panicked after 47 secs: index out of bounds
 ╳ errand [#4 tests] failed after 47 secs: exited with status 101
-↘ message [hunter]
-  are you there?
+↘ post [hunter]
+  > are you there?
 ↘ wakeup [check-ci]
   look at CI again
-↘ message
+↘ post
   no header
 ▪ request failed, and is made again for up to 10 minutes: connection failed: service "fixture" ended the stream for model "model-a" before the end of the answer
 ╳ error api error

@@ -242,7 +242,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
         (Some("missing"), "no agent matches"),
     ] {
         let error = export_run(&held, selector, Some(&dest)).unwrap_err();
-        for expected in [message, "id:0 (main)", "id:1 (2)", "id:2 (later)"] {
+        for expected in [message, "id:0 (exarch)", "id:1 (2)", "id:2 (later)"] {
             assert!(error.contains(expected), "{error}");
         }
         assert!(!dest.exists());

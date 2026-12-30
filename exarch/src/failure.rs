@@ -104,9 +104,8 @@ pub(crate) enum ExarchFailure {
     Give(GiveFailure),
     #[error("mcp: {0}")]
     Mcp(McpFailure),
-    #[expect(dead_code, reason = "no call reaches the board yet")]
     #[error("board: {0}")]
-    Board(BoardFailure),
+    Board(#[from] BoardFailure),
     /// A search's hits passed what ral holds of a text.
     #[error("search: the matches come to more than 64 MiB")]
     TooManyMatches,
@@ -213,43 +212,27 @@ mod tests {
                 cause: Box::new(cause),
             })
         };
-        let resend = "the message was queued and may already have been read; \
-                      do not automatically resend it";
-        for (failure, before) in [
-            (ExarchFailure::Recording(recording.clone()), None),
-            (
-                ExarchFailure::Schedule(ScheduleFailure::Recording {
-                    label: None,
-                    trigger: None,
-                    cause: recording.clone(),
-                }),
-                None,
-            ),
-            (failed(Cause::Recording(recording.clone())), None),
-            (
-                failed(Cause::Provider {
-                    message: "unavailable".into(),
-                    advice: recording.advice(),
-                }),
-                None,
-            ),
-            (
-                ExarchFailure::Agent(AgentFailure::QueuedUnsynced {
-                    name: "a".into(),
-                    cause: recording,
-                }),
-                Some(resend.to_owned()),
-            ),
+        for failure in [
+            ExarchFailure::Recording(recording.clone()),
+            ExarchFailure::Schedule(ScheduleFailure::Recording {
+                label: None,
+                trigger: None,
+                cause: recording.clone(),
+            }),
+            failed(Cause::Recording(recording.clone())),
+            failed(Cause::Provider {
+                message: "unavailable".into(),
+                advice: recording.advice(),
+            }),
         ] {
-            let expected: Vec<_> = before.into_iter().chain(advice.clone()).collect();
             let reason = Reason::host(&failure);
             assert_eq!(
                 Reason::decode(&reason.clone().encode()).as_ref(),
                 Ok(&reason)
             );
-            assert_eq!(reason.advice(), expected);
+            assert_eq!(reason.advice(), advice);
             let plain = Error::new(reason).plain();
-            assert_eq!(plain.matches("\nhint: ").count(), expected.len(), "{plain}");
+            assert_eq!(plain.matches("\nhint: ").count(), advice.len(), "{plain}");
         }
     }
 

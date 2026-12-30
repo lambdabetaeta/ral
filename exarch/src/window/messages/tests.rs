@@ -36,7 +36,7 @@ macro_rules! kinds {
 kinds! {
     born: BirthKind { Helper, Listener, New, Branch }
     decision: Decision {
-        Start, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
+        Start, Birth, Post, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
     }
     control: LocalControl {
         JobOpened, JobSettled, Stopped, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,

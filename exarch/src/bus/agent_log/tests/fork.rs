@@ -70,7 +70,7 @@ fn a_mnemon_child_reads_an_ancestors_gisted_turns_and_mints_ids_above_it() {
             if started.selected == selected && *lineage == (Lineage::Helper { parent: parent.id() })
     ));
     assert!(
-        matches!(task.value(), Record::Control(Control::Posted(Post { sender: Sender::Agent { from }, .. })) if *from == parent.id())
+        matches!(task.value(), Record::Control(Control::Posted(Post { sender: Sender::Agent { from, .. }, .. })) if *from == parent.id())
     );
     assert!(
         matches!(system.value(), Record::Transcript(Transcript::System { text }) if text.is_empty())

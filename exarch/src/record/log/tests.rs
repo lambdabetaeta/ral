@@ -4,13 +4,14 @@ use crate::provider::{ProviderError, Tuning};
 use crate::record::Token;
 use crate::record::context::Row;
 use crate::record::decision::build::{opening_mail, opens};
+use crate::record::posting::Posting;
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, listening, on_a_tiny_stack};
 use crate::record::{
-    AgentCommand, Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome,
-    Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript,
-    ModelSelection, RecordedFolder, Schedule, ScheduleOrigin, SeedKind, Sender, SideRow, Started,
-    Status, Survivors,
+    AgentCommand, Audience, Birth, BirthKind, Brief, Control, Decision, FolderChange,
+    FolderOutcome, Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender,
+    LocalTranscript, ModelSelection, PostingId, RecordedFolder, Schedule, ScheduleOrigin, SeedKind,
+    Sender, SideRow, Started, Status, Survivors,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -49,9 +50,11 @@ fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
     let one = encoded(29, &row("root"));
     let two = encoded(
         11,
-        &Line::Decision(Decision::Message {
-            actor: child,
-            target: root,
+        &Line::Decision(Decision::Post {
+            posting: PostingId(1),
+            from: child,
+            audience: Audience::Private,
+            to: vec![root],
             text: "second".into(),
             rows: vec![
                 SideRow::Forensic(Forensic::SystemNote {
@@ -104,6 +107,7 @@ fn a_deep_reply_round_trips_through_a_physical_line() {
                 rows: Vec::new(),
                 status: Status::Replied(reply.clone()),
                 report: None,
+                posting: None,
             }),
         );
         let line =
@@ -672,6 +676,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
                 rows: Vec::new(),
                 status: Status::Stopped,
                 report: None,
+                posting: None,
             },
             "taken, unanswered seed",
         ),
@@ -694,13 +699,15 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             "not the pending command",
         ),
         (
-            Decision::Message {
-                actor: ROOT,
-                target: ROOT,
+            Decision::Post {
+                posting: PostingId(1),
+                from: ROOT,
+                audience: Audience::Private,
+                to: vec![ROOT],
                 text: "hello".into(),
                 rows: Vec::new(),
             },
-            "two distinct endpoints",
+            "not posted to its author",
         ),
         (
             Decision::Dismiss {
@@ -948,7 +955,14 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
     let id = AgentId::new(1);
     let posts = [
         (Sender::Human, true, true),
-        (Sender::Agent { from: id }, true, true),
+        (
+            Sender::Agent {
+                from: id,
+                audience: Audience::Private,
+            },
+            true,
+            true,
+        ),
         (Sender::Report { child: id }, true, true),
         (Sender::Seed(SeedKind::Prompt), true, true),
         (Sender::Answer { done: false }, true, true),
@@ -993,7 +1007,10 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
     mail.reopen(1, Some(id), false, &[], &[]).unwrap();
     assert!(!opens(&reopened, Some(id), &[], &[]));
     let request = Post {
-        sender: Sender::Agent { from: id },
+        sender: Sender::Agent {
+            from: id,
+            audience: Audience::Private,
+        },
         text: "task".into(),
         pictures: Vec::new(),
     };
@@ -1095,9 +1112,11 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         Some("* * * * *"),
         ScheduleOrigin::Agent,
     ));
-    let from_child = append(Line::Decision(Decision::Message {
-        actor: CHILD,
-        target: ROOT,
+    let from_child = append(Line::Decision(Decision::Post {
+        posting: PostingId(1),
+        from: CHILD,
+        audience: Audience::Private,
+        to: vec![ROOT],
         text: "hello".into(),
         rows: Vec::new(),
     }));
@@ -1252,9 +1271,11 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
             rows,
         })
     };
-    let message = |rows| Decision::Message {
-        actor: ROOT,
-        target: CHILD,
+    let posted = |rows| Decision::Post {
+        posting: PostingId(1),
+        from: ROOT,
+        audience: Audience::Private,
+        to: vec![CHILD],
         text: "hello".into(),
         rows,
     };
@@ -1270,13 +1291,12 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         )
         .unwrap()
     };
-    let cases: [(Build<'_>, &[AgentId]); 5] = [
+    let cases: [(Build<'_>, &[AgentId]); 4] = [
         (
             &|rows| helper(unborn, ROOT, rows),
             &[ROOT, unborn, unborn, unborn],
         ),
         (&hatch, &[ROOT, ROOT, unborn, unborn]),
-        (&message, &[ROOT, CHILD]),
         (&dismiss, &[GRAND, CHILD, ROOT]),
         (&open, &[ROOT; 4]),
     ];
@@ -1288,6 +1308,9 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         assert_eq!(bare.touched, shown.touched);
         assert_eq!(bare.delta, shown.delta);
     }
+    let row = SideRow::Forensic(Forensic::Cancelled);
+    assert_eq!(owners(&posted(vec![row])), [ROOT, CHILD]);
+    assert_eq!(owners(&posted(Vec::new())), [CHILD]);
 }
 
 #[test]
@@ -1491,4 +1514,35 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
             "case {case}: the running total, and that at the end"
         );
     }
+}
+
+#[test]
+fn a_post_is_not_told_to_an_ancestor_that_has_begun_afresh() {
+    let mut run = Seeded::new();
+    let posting = Posting {
+        id: PostingId(1),
+        at_ms: 0,
+        author: GRAND,
+        name: "helper".into(),
+        audience: Audience::Private,
+        answers: None,
+        mentions: [("main".into(), ROOT), ("peer".into(), AgentId::new(3))].into(),
+        themes: std::collections::BTreeSet::new(),
+        text: "hello".into(),
+        value: None,
+    };
+    let told = |log: &Log| {
+        let line = log.pre(AT).post(&posting, Vec::new(), |_| true);
+        let Decision::Post { to, .. } = line else {
+            panic!("a post's line");
+        };
+        to
+    };
+    assert_eq!(told(&run.log), [ROOT]);
+    let clear = run.log.pre(AT).clear(ROOT, run.clear).unwrap();
+    let line = Line::Decision(clear);
+    drop(run.log.append(line, Some(&mut run.context), AT).unwrap());
+    let born = Line::Decision(helper(AgentId::new(3), ROOT, Vec::new()));
+    drop(run.log.append(born, Some(&mut run.context), AT).unwrap());
+    assert_eq!(told(&run.log), [AgentId::new(3)]);
 }

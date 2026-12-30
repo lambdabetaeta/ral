@@ -6,6 +6,7 @@ use crate::agent::gauge::Gauges;
 use crate::agent::testkit::{helper_of, join_one, replying, seen, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
+use ral_core::data::datum::UnsignedInt;
 use ral_core::process::{CancelCause, SessionScope};
 use std::collections::BTreeMap;
 
@@ -107,7 +108,10 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
             if *lineage == (crate::record::Lineage::Helper { parent }))
         );
         assert!(matches!(controls.next(), Some(Control::Posted(post))
-            if post.sender == (Sender::Agent { from: parent }) && post.text == TASK));
+            if post.sender == (Sender::Agent {
+                from: parent,
+                audience: Audience::Private,
+            }) && post.text == TASK));
         let prompts = records.iter().filter_map(|record| match record {
             Record::Transcript(crate::record::Transcript::UserPrompt { voice, text, .. }) => {
                 Some((*voice, text.as_str()))
@@ -228,7 +232,7 @@ fn await_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
         assert_waits(enquiries);
         helper.mailbox.deliver_report(reply.clone()).unwrap();
         assert_answers(enquiries);
-        post_message(agent, &helper, "follow up");
+        post(agent, helper.mailbox.address(), "follow up");
         assert_waits(enquiries);
         take_task(&mut helper.mailbox);
         helper.mailbox.deliver_report(reply).unwrap();
@@ -292,7 +296,7 @@ fn await_refuses_each_status_that_is_no_reply() {
         helper.mailbox.deliver_report(Status::Stopped).unwrap();
         let error = enquiries.ask(awaited("helper")).unwrap_err();
         assert_eq!(error.reason, refusal(AgentFailure::ReplyStopped(name())));
-        assert!(error.plain().contains("hint: message it to continue"));
+        assert!(error.plain().contains("hint: tag it in a private post"));
 
         let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
         grandchild
@@ -533,27 +537,35 @@ fn dismiss_ends_an_own_helper_only() {
 }
 
 #[test]
-fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() {
+fn a_post_is_answered_and_read_back_by_those_who_may() {
     with_spawnable_enquiries(3, |_, fleet, root| {
         let mid = helper_of(&fleet, root, "mid");
-        let mut sibling = helper_of(&fleet, root, "sibling");
+        let other = helper_of(&fleet, root, "other");
         let mut body = actor_body(&fleet, &mid);
         let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, false);
-        let (_, syncs) = cursor(&enquiries);
-        enquiries.ask(message_req("exarch", "hi")).unwrap();
-        assert_eq!(cursor(&enquiries).1, syncs + 1);
-        for (to, says) in [
-            ("mid", "is you"),
-            ("sibling", "rests; only 'exarch' can message it now"),
-        ] {
-            let why = enquiries.ask(message_req(to, "hi")).unwrap_err();
-            assert!(why.describe().contains(says), "{}", why.describe());
-        }
-        let _task = take_job(&mut sibling.mailbox).expect("its task");
-        enquiries.ask(message_req("sibling", "hi")).unwrap();
-        assert!(
-            matches!(next_input(&mut sibling.mailbox, &fleet), (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nhi\n[/EXARCH]"))
-        );
+        let posted = enquiries.ask(post_req("exarch", "#Parser hi")).unwrap();
+        let to = text("exarch");
+        assert_eq!(posted.field("to"), Some(&vec![to].encode()));
+        let why = enquiries.ask(post_req("nobody", "hi")).unwrap_err();
+        assert!(why.describe().contains("there are exarch, mid, other"));
+        let browse = Request::Board(BoardRequest::Browse(Browse {
+            of: Of::Tag("#PARSER".into()),
+            from: Page::Newest,
+        }));
+        let rows = enquiries.ask(browse).unwrap();
+        assert_eq!(Vec::<FOValue>::decode(&rows).unwrap().len(), 1);
+        let read = || Request::Board(BoardRequest::Read(UnsignedInt(1)));
+        let post = enquiries.ask(read()).unwrap();
+        assert_eq!(str_field(&post, "text"), Some("@exarch #Parser hi"));
+        let mut body = actor_body(&fleet, &other);
+        let mut hidden = Dispatch::new(&mut body, &other.mailbox, &fleet, false);
+        let why = hidden.ask(read()).unwrap_err();
+        assert!(why.describe().contains("no post 1 that you may read"));
+        // What a `guard`'s release asks after a Stop.
+        let stopped = SessionScope::default().child();
+        stopped.cancel(CancelCause::Interrupted);
+        let released = post_req("exarch", "done");
+        assert!(hidden.ask_under(released, &stopped).is_ok());
     });
 }
 
@@ -643,33 +655,5 @@ fn reply_refuses_a_poisoned_run() {
         assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
         let error = enquiries.ask(reply_req(text("not staged"))).unwrap_err();
         assert_eq!(error.reason, recording_failure(enquiries));
-    });
-}
-
-#[test]
-fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() {
-    with_enquiries(|enquiries, agent| {
-        let child = helper_of(enquiries.fleet, agent, "helper");
-        let recorder = enquiries.fleet.log.emitter(child.id());
-        let existing = child.queued_posts().len();
-        recorder.before_sync(|| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
-        let error = enquiries
-            .ask(message_req("helper", "admitted once"))
-            .unwrap_err();
-        let cause = recorder.check_available().unwrap_err().failure();
-        assert_eq!(
-            error.reason,
-            refusal(AgentFailure::QueuedUnsynced {
-                name: "helper".into(),
-                cause
-            })
-        );
-        assert_eq!(error.hints(), [], "no advice to send it again");
-        assert_eq!(child.queued_posts().len(), existing + 1);
-        assert!(enquiries.audit().unwrap().contains("helper"));
-        let dir = enquiries.fleet.launch.run_dir();
-        let records = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
-        assert!(records.iter().any(|record| matches!(record,
-            Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Message)));
     });
 }

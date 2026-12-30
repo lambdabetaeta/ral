@@ -3,7 +3,7 @@
 
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::{Actor, AgentAddress, AgentIdentity, AgentMailbox, PostDetail, Refused};
+use super::{Actor, AgentAddress, AgentIdentity, AgentMailbox, PostDetail};
 use crate::app::now_unix_ms;
 use crate::bus::{AgentLog, NameReservation};
 use crate::crash::Point;
@@ -12,7 +12,7 @@ use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision, End, Forensic,
     JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal, Sender,
-    SideRow, Started, Status, Unavailable, message_text,
+    SideRow, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
@@ -211,7 +211,7 @@ impl AgentAddress {
         &self,
         kind: crate::record::SeedKind,
         text: String,
-    ) -> Result<PostId, Refused> {
+    ) -> Result<PostId, Unavailable> {
         let (line, post) = {
             let mut guard = self.run().lock()?;
             let _ = guard.live_agent(self.id())?;
@@ -220,7 +220,7 @@ impl AgentAddress {
             drop(guard);
             (appended.number, PostId::of(&appended.commits[0]))
         };
-        self.run().certify(line).map_err(Refused::Unsynced)?;
+        self.run().certify(line)?;
         Ok(post)
     }
 }
@@ -300,47 +300,6 @@ impl Actor {
         }
         drop(guard);
         ended
-    }
-
-    /// Note `text` to `target`; `row` records, for this agent, whether it was
-    /// accepted, and must not call back into the bus.
-    pub(crate) fn message(
-        &self,
-        target: &AgentAddress,
-        text: &str,
-        row: impl FnOnce(Result<(), &Refused>) -> SideRow,
-    ) -> Result<(), Refused> {
-        let line = {
-            let mut guard = self.run().lock()?;
-            let _ = self.stands(&guard)?;
-            if self.id() == target.id() {
-                let refused = Refused::SelfTarget;
-                let _ = guard.local(self.id(), shown(row(Err(&refused))), None, None)?;
-                return Err(refused);
-            }
-            let working = (guard.log.control(target.id()))
-                .is_some_and(|control| matches!(control.mail().life(), Life::Working(_)));
-            let refused = if guard.living(target.id())?.is_none() {
-                Some(Refused::Ended)
-            } else if !working && target.parent().is_some_and(|parent| parent.id != self.id()) {
-                Some(Refused::Resting)
-            } else {
-                None
-            };
-            if let Some(refused) = refused {
-                let _ = guard.local(self.id(), shown(row(Err(&refused))), None, None)?;
-                return Err(refused);
-            }
-            let decision = Decision::Message {
-                actor: self.id(),
-                target: target.id(),
-                text: message_text(self.id(), self.name(), text),
-                rows: vec![row(Ok(()))],
-            };
-            guard.append(Line::Decision(decision), None, None)?.number
-        };
-        crate::crash::hit(crate::crash::Point::MessageCommitted);
-        self.run().certify(line).map_err(Refused::Unsynced)
     }
 
     /// Close a direct helper; `false` if it had already ended. `row` records,

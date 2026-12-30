@@ -1,17 +1,18 @@
 use super::*;
 use crate::agent::roster::summary;
-use crate::agent::testkit::{TestAgent, ral_call, single_input};
+use crate::agent::testkit::{TestAgent, post, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::AgentAddress;
 use crate::bus::{AgentLog, AgentMailbox, FollowUp, Next, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
-use crate::enquiry::{Add, Message, Name, Pin, Selection, Spec, Start};
+use crate::enquiry::{Add, BoardRequest, Browse, Name, Of, Page, Pin, Selection, Spec, Start};
 use crate::provider::{
     Provider,
     scripted::{Reply, Script},
 };
-use crate::record::Status;
+use crate::record::posting::Said;
+use crate::record::{Audience, Status};
 use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Line, Record, ViewEvent};
 use crate::record::{Post, Sender};
@@ -72,17 +73,6 @@ fn agent_records(emitter: &crate::bus::Emitter) -> Vec<Record> {
         .collect()
 }
 
-fn post_message(actor: &AgentMailbox, target: &AgentAddress, text: &str) {
-    actor
-        .message(target, text, |_| {
-            crate::record::Forensic::SystemNote {
-                text: format!("fixture message to {}", target.name()),
-            }
-            .into()
-        })
-        .unwrap();
-}
-
 impl Dispatch<'_> {
     /// `request` as a socket peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
@@ -122,10 +112,11 @@ pub(super) fn start_req(parent: Marshalled, prompt: &str, name: &str) -> Request
     start(parent, spec(prompt, name))
 }
 
-pub(super) fn message_req(to: &str, text: &str) -> Request {
-    Request::Agents(AgentsRequest::Message(Message {
-        to: to.to_string(),
-        text: text.to_string(),
+pub(super) fn post_req(to: &str, words: &str) -> Request {
+    Request::Board(BoardRequest::Post(Said {
+        audience: Audience::Private,
+        text: format!("@{to} {words}"),
+        value: None,
     }))
 }
 
@@ -271,10 +262,7 @@ fn run_start<R>(
 #[test]
 fn an_unknown_tag_is_refused_at_its_place_offering_the_written_ones() {
     for (class, offered) in [
-        (
-            "agents",
-            "list start listen message stop dismiss reply await",
-        ),
+        ("agents", "list start listen stop dismiss reply await"),
         ("schedules", "list add remove"),
         ("pins", "set clear read list"),
     ] {
@@ -311,7 +299,7 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
         assert_eq!(recorder.sync_count(), syncs);
 
         enquiries
-            .ask(message_req("nobody", "hi"))
+            .ask(post_req("nobody", "hi"))
             .expect_err("no such helper");
         assert_eq!(enquiries.body.log.emitter().sync_count(), syncs);
         assert!(enquiries.audit().is_none());
@@ -328,7 +316,7 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
         };
         assert!(matches!(refusal.values().as_slice(), [
             Record::Display(ViewEvent::HarnessCall { verb, outcome: Err(_), .. }),
-        ] if *verb == EnquiryAction::Message));
+        ] if *verb == EnquiryAction::Post));
         assert!(matches!(booking.values().as_slice(), [
             Record::Control(Control::Scheduled { label, .. }),
             Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }),

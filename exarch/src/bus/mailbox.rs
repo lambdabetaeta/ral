@@ -18,6 +18,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod board;
 mod decision;
 mod next;
 mod offered;
@@ -213,25 +214,6 @@ impl AgentIdentity {
     pub(crate) fn is_below(&self, above: AgentId) -> bool {
         self.parent()
             .is_some_and(|parent| parent.id == above || parent.is_below(above))
-    }
-}
-
-#[derive(Debug)]
-pub enum Refused {
-    Ended,
-    Resting,
-    SelfTarget,
-    Failed(Unavailable),
-    /// Committed and queued, but stable storage failed; it may already have been read.
-    Unsynced(Unavailable),
-}
-
-impl From<Unavailable> for Refused {
-    fn from(why: Unavailable) -> Self {
-        match why {
-            Unavailable::Ended => Self::Ended,
-            failure @ Unavailable::Failed(_) => Self::Failed(failure),
-        }
     }
 }
 

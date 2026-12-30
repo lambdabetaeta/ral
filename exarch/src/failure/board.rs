@@ -4,7 +4,6 @@ use super::escaped;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[expect(dead_code, reason = "no agent posts or reads yet")]
 pub(crate) enum BoardFailure {
     #[error("the board cannot be used: {0}")]
     Unusable(String),

@@ -302,7 +302,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
 
 #[test]
 fn a_reused_helper_keeps_its_thread() {
-    let again = "exarch-agents `message [to: 'helper', text: 'again']";
+    let again = "exarch-board `post [as: `private, text: ##'@helper again'##]";
     let mut script = Script::new()
         .then(Reply::text("waiting for help"))
         .then(Reply::text("thanks for the first reply"))

@@ -6,6 +6,7 @@
 
 use super::{Decision, PreState, Refusal};
 use crate::record::context::Context;
+use crate::record::posting::{Posting, notice_text};
 use crate::record::{
     AgentId, Cause, ControlState, JobId, Life, Mail, PostId, SeedKind, Sender, SideRow, Status,
 };
@@ -28,8 +29,9 @@ impl PreState<'_> {
             agent,
             settles,
             rows,
+            report: self.owed(agent, matches!(status, Status::Replied(_)), report)?,
             status,
-            report: self.owed(agent, report)?,
+            posting: None,
         })
     }
 
@@ -50,7 +52,7 @@ impl PreState<'_> {
         cause: Cause,
         report: String,
     ) -> Result<Decision, Refusal> {
-        let report = self.owed(target, report)?.map(|told| (cause, told));
+        let report = self.owed(target, false, report)?.map(|told| (cause, told));
         Ok(Decision::Close {
             target,
             closed: self.below(target),
@@ -143,31 +145,57 @@ impl PreState<'_> {
             received,
             pictures,
             rows,
-            report: self.owed(agent, report)?,
+            report: self.owed(agent, false, report)?,
         })
     }
 
-    /// `text` addressed to `agent`'s parent, if `agent` owes it a reply.
-    fn owed(&self, agent: AgentId, text: String) -> Result<Option<(AgentId, String)>, Refusal> {
-        let parent = self.node(agent)?.lineage.parent();
-        let mail = self.state(agent)?.mail();
-        Ok(parent
-            .filter(|_| mail.owes(parent))
-            .map(|parent| (parent, text)))
+    /// `text` addressed to the parent that hears of `agent`'s end.
+    fn owed(
+        &self,
+        agent: AgentId,
+        replied: bool,
+        text: String,
+    ) -> Result<Option<(AgentId, String)>, Refusal> {
+        Ok(self.hearer(agent, replied)?.map(|parent| (parent, text)))
+    }
+
+    /// The line that tells of `posting`: whom it tags hear it, those that are open and `live`,
+    /// but no ancestor of the author that began afresh after the author was born.
+    pub(crate) fn post(
+        &self,
+        posting: &Posting,
+        rows: Vec<SideRow>,
+        live: impl Fn(AgentId) -> bool,
+    ) -> Decision {
+        let author = posting.author;
+        let born = self.forest.get(author).map_or(0, |node| node.birth);
+        let hears = |&to: &AgentId| {
+            to != author
+                && self.forest.get(to).is_some_and(|node| {
+                    node.is_open() && (node.epoch <= born || !self.is_below(author, to))
+                })
+                && live(to)
+        };
+        Decision::Post {
+            posting: posting.id,
+            from: author,
+            audience: posting.audience,
+            to: posting.mentions.values().copied().filter(hears).collect(),
+            text: notice_text(posting),
+            rows,
+        }
+    }
+
+    /// Whether `from` descends from `above`.
+    fn is_below(&self, from: AgentId, above: AgentId) -> bool {
+        std::iter::successors(Some(from), |&id| self.forest.get(id)?.lineage.parent())
+            .skip(1)
+            .any(|id| id == above)
     }
 
     /// The pending posts a clear, or else a rebind, of `owner` withdraws: what
     /// the epoch it ends can no longer answer.
     fn superseded(&self, owner: AgentId, clearing: bool) -> Result<Vec<PostId>, Refusal> {
-        let below = |mut from| {
-            while let Some(parent) = self.forest.get(from).and_then(|node| node.lineage.parent()) {
-                if parent == owner {
-                    return true;
-                }
-                from = parent;
-            }
-            false
-        };
         Ok(self
             .state(owner)?
             .mail()
@@ -175,7 +203,7 @@ impl PreState<'_> {
             .filter(|(_, post)| match post.sender {
                 Sender::Report { .. } | Sender::Surface => true,
                 Sender::Wakeup { .. } | Sender::Answer { .. } => clearing,
-                Sender::Agent { from } => below(from),
+                Sender::Agent { from, .. } => self.is_below(from, owner),
                 Sender::Human | Sender::Server | Sender::Command(_) | Sender::Seed(_) => false,
             })
             .map(|(id, _)| id)

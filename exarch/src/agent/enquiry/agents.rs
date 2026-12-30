@@ -2,9 +2,9 @@
 
 use crate::agent::roster::{listing, summary};
 use crate::agent::spawn::{self, BirthError};
-use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
-use crate::enquiry::{AgentsRequest, Deposit, Message, Watch};
-use crate::failure::{AgentFailure, ExarchFailure, reason};
+use crate::bus::{DismissError, StopAttempt};
+use crate::enquiry::{AgentsRequest, Deposit, Watch};
+use crate::failure::{AgentFailure, ExarchFailure};
 use crate::mcp::Server;
 use crate::record::{AgentId, BirthKind, Cause, Listening, Status};
 use crate::shell_eval;
@@ -23,7 +23,7 @@ pub(super) type Act = (EnquiryAction, Option<String>, Option<AgentId>);
 pub(crate) fn answer(by: Asker<'_>, asked: AgentsRequest) -> (Result<FOValue, Error>, Option<Act>) {
     let mut done = None;
     let stood = match asked {
-        AgentsRequest::List => return (Ok(listing(by.actor, by.fleet).encode()), None),
+        AgentsRequest::List => return (Ok(listing(by.fleet).encode()), None),
         AgentsRequest::Await(name) => return (await_reply(by, name), None),
         AgentsRequest::Start(start) => {
             let name = start.spec.name.0.clone();
@@ -38,7 +38,6 @@ pub(crate) fn answer(by: Asker<'_>, asked: AgentsRequest) -> (Result<FOValue, Er
             born(by, child, &name, "exarch-agents `listen", &mut done)
         }
         AgentsRequest::Listen(_) | AgentsRequest::Reply(_) => Err(no_enquiry_handler()),
-        AgentsRequest::Message(asked) => message(by, asked, &mut done),
         AgentsRequest::Stop(name) => stop(by, &name, &mut done),
         AgentsRequest::Dismiss(name) => dismiss(by, &name, &mut done),
     };
@@ -137,34 +136,6 @@ fn dismiss(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Erro
     Ok(())
 }
 
-fn message(
-    by: Asker<'_>,
-    Message { to: name, text }: Message,
-    done: &mut Option<Act>,
-) -> Result<(), Error> {
-    let act = EnquiryAction::Message;
-    let to = match by.fleet.log.named(&name) {
-        Ok(to) if !to.who().listens() => to,
-        found => {
-            let why = if found.is_ok() {
-                AgentFailure::Listens(name.clone())
-            } else {
-                AgentFailure::NoLiveAgent(name.clone())
-            };
-            return Err(refuse(by.actor, act, Some(&name), agent_failure(why)));
-        }
-    };
-    let outcome = by.actor.message(&to, &text, |posted| {
-        let posted = posted
-            .map(|()| text.clone())
-            .map_err(|why| reason(&message_error(&to, why)));
-        Dispatch::row(act, Some(&name), posted)
-    });
-    let stands = matches!(outcome, Ok(()) | Err(Refused::Unsynced(_)));
-    *done = stands.then_some((act, Some(name), None));
-    outcome.map_err(|why| message_error(&to, &why))
-}
-
 impl Dispatch<'_> {
     pub(super) fn agent_reply(&mut self, value: FOValue) -> Result<FOValue, Error> {
         let act = EnquiryAction::Reply;
@@ -209,27 +180,6 @@ fn await_reply(by: Asker<'_>, name: String) -> Result<FOValue, Error> {
             cause: Box::new(cause),
         })),
     }
-}
-
-fn message_error(to: &AgentAddress, why: &Refused) -> Error {
-    let name = to.name().to_owned();
-    agent_failure(match why {
-        Refused::Ended => AgentFailure::Ended(name),
-        Refused::SelfTarget => AgentFailure::SelfMessage(name),
-        Refused::Failed(why) => return recording(why),
-        Refused::Unsynced(why) => AgentFailure::QueuedUnsynced {
-            name,
-            cause: why.failure(),
-        },
-        Refused::Resting => AgentFailure::Resting {
-            name,
-            parent: to
-                .parent()
-                .expect("a resting helper has a parent")
-                .name
-                .to_string(),
-        },
-    })
 }
 
 pub(crate) fn agent_failure(cause: AgentFailure) -> Error {

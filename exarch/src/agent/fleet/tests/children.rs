@@ -1,6 +1,7 @@
 use crate::agent::fleet::ChildThread;
-use crate::agent::testkit::{owes, take_task, trunk};
-use crate::record::{Forensic, Status};
+use crate::agent::testkit::{owes, post, take_task, trunk};
+use crate::record::Status;
+use ral_core::test_helper::eventually;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,20 +38,13 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
     let (sent, sending) = mpsc::channel();
     parent.emitter().before_sync(move || {
         let paid = child.inspect(|view| view.status_at().unwrap().0).unwrap();
-        let (author, authored) = mpsc::channel();
         let (from, to) = (actor.clone(), child.clone());
         std::thread::spawn(move || {
-            let outcome = from
-                .as_owner()
-                .message(&to, "follow up during payment", |_| {
-                    author.send(()).unwrap();
-                    let text = "racing follow-up".into();
-                    Forensic::SystemNote { text }.into()
-                });
-            let _ = sent.send(outcome.is_ok());
+            post(&from.as_owner(), &to, "follow up during payment");
+            let _ = sent.send(());
         });
         let blocked = "the follow-up must not wait for the sync";
-        authored.recv_timeout(WAIT).expect(blocked);
+        eventually(WAIT, || (!child.queued_posts().is_empty()).then_some(())).expect(blocked);
         let lines = |posts: Vec<crate::record::PostId>| {
             posts.iter().map(|post| post.get()).collect::<Vec<_>>()
         };
@@ -61,5 +55,5 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
     });
     let reply = Status::Replied(ral_core::data::FOValue::Unit);
     helper.mailbox.deliver_report(reply).unwrap();
-    assert!(sending.recv_timeout(WAIT).expect("the message returns"));
+    sending.recv_timeout(WAIT).expect("the post returns");
 }

@@ -58,7 +58,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
     assert_eq!(next_child(&mut parent), replied(1));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
-    fixture_message(&parent.mailbox, &handle, "another question");
+    post(&parent.mailbox, &handle, "another question");
     assert_eq!(next_child(&mut parent), replied(2));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
     handle.as_owner().close(Cause::Ended, None).unwrap();

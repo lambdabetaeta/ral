@@ -97,11 +97,11 @@ fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
-    assert_eq!(roster::listing(&root, &fleet).len(), 2);
+    assert_eq!(roster::listing(&fleet).len(), 3);
     child.mailbox.close(Cause::Ended, None).unwrap();
     assert!(fleet.log.emitter(child.id()).is_synced());
     assert!(fleet.log.named("child").is_err());
-    assert_eq!(roster::listing(&root, &fleet).len(), 1);
+    assert_eq!(roster::listing(&fleet).len(), 2);
     assert_eq!(fleet.log.living(), [STARTER, root.id()]);
     assert!(!fleet.log.all_names_free());
     assert_eq!(
@@ -190,7 +190,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     child.say("a quiet human follow-up").unwrap();
     let _job = take_job(&mut child.mailbox).expect("the follow-up starts a job");
     assert_eq!(counts(&mid), (2, 0));
-    let last = roster::listing(&mid, &fleet).pop().unwrap();
+    let last = roster::listing(&fleet).pop().unwrap();
     assert_eq!(last.state, RosterState::Busy);
     assert!(matches!(child.mailbox.next(), Next::Settled));
     child.mailbox.deliver_report(Status::Stopped).unwrap();
@@ -198,16 +198,16 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
 }
 
 #[test]
-fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
+fn a_second_root_is_outside_the_first_roots_tree_but_is_listed() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     let branch = agent(&fleet, "branch", None);
-    let names: Vec<_> = roster::listing(&root, &fleet)
+    let names: Vec<_> = roster::listing(&fleet)
         .into_iter()
         .map(|row| row.name)
         .collect();
-    assert_eq!(names, ["root", "child"]);
+    assert_eq!(names[1..], ["root", "child", "branch"]);
     assert!(!branch.who().is_below(root.id()));
     assert_eq!(
         fleet.log.living(),

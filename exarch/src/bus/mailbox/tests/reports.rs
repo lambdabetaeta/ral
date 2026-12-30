@@ -41,15 +41,13 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, FollowUp::Job);
-    parent
-        .message(&address, "follow up", |_| row("message"))
-        .unwrap();
+    post(&parent, &address, "follow up");
     helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert!(owes(&address));
     assert!(
-        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\nfollow up\n[/EXARCH]"))
+        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with(" follow up"))
     );
     helper.deliver_report(Status::Stopped).unwrap();
     assert!(!owes(&address));
@@ -88,9 +86,7 @@ fn one_report_answers_every_parent_post_taken_up() {
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, FollowUp::Job);
-    parent
-        .message(&address, "second", |_| row("message"))
-        .unwrap();
+    post(&parent, &address, "second");
     let _second = take(&mut helper);
     let sibling = helper_of(&parent, "other", WAIT);
     helper
@@ -197,9 +193,7 @@ fn a_reply_is_refused_once_the_parent_asks_again_or_the_job_is_stopped() {
     let address = helper.address().clone();
     let _task = take_with(&mut helper, FollowUp::Job);
     let reply = || helper.reply(FOValue::Unit, row("reply")).unwrap();
-    parent
-        .message(&address, "again", |_| row("message"))
-        .unwrap();
+    post(&parent, &address, "again");
     assert_eq!(reply(), Ok(()));
     assert_eq!(reply(), Err(AgentFailure::AskedAgain));
     assert!(address.stop_current());
@@ -256,7 +250,7 @@ fn a_cancelled_wait_leaves_the_notice_to_whoever_still_waits() {
     });
     assert_eq!(of.queued_posts(), [change]);
     // Nobody waits any more, so the agent is told.
-    let _ = parent.message(helper.address(), "more", |_| row("message"));
+    post(&parent, helper.address(), "more");
     assert!(worker.settled(id, &cut).unwrap().is_err());
     reply().unwrap();
     assert_eq!((of.awaited(), of.queued_posts().len()), (0, 2));

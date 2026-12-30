@@ -140,13 +140,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     let (generation, begun) = (parent.generation(), std::time::Instant::now());
     drive_clear(&mut parent, |address, _| {
         address.say("human before clear").unwrap();
-        let note = |_: Result<(), &crate::bus::Refused>| {
-            let text = "peer message".into();
-            Forensic::SystemNote { text }.into()
-        };
-        peer.mailbox
-            .message(address, "peer before clear", note)
-            .unwrap();
+        post(&peer.mailbox, address, "peer before clear");
         helper.as_owner().deliver_report(Status::Stopped).unwrap();
         address.post_surface(generation, None, Vec::new());
     })
@@ -184,7 +178,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     let (ids, senders): (Vec<_>, Vec<_>) =
         mail.pending().map(|(id, post)| (id, &post.sender)).unzip();
     assert!(
-        matches!(senders.as_slice(), [Sender::Human, Sender::Agent { from }] if *from == peer.id())
+        matches!(senders.as_slice(), [Sender::Human, Sender::Agent { from, .. }] if *from == peer.id())
     );
     assert_eq!(parent.address().queued_posts(), ids);
 }

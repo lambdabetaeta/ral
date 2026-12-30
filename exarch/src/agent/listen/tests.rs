@@ -225,7 +225,7 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
         "exarch-agents `list",
         "exarch-agents `start [prompt: 'p', name: 'n', type: `amnemon, grant: `inherit, \
          model: `inherit]",
-        "exarch-agents `message [to: 'exarch', text: 'hi']",
+        "exarch-board `post [as: `private, text: ##'@exarch hi'##]",
         "exarch-pins `list",
         "exarch-config [file: `project, text: '', rationale: 'why']",
         "exarch-give 'Cargo.toml'",
@@ -251,8 +251,11 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
             || call.contains("`listen") && result.contains("denied");
         assert_eq!(walled, refused.contains(call), "{call}: {result}");
     }
-    let told = run(&mut root, "exarch-agents `message [to: 'chat', text: 'hi']");
-    assert!(told.contains("listens to strangers"), "{told}");
+    let told = run(
+        &mut root,
+        "exarch-board `post [as: `private, text: ##'@chat hi'##]",
+    );
+    assert!(told.contains("can tag is called 'chat'"), "{told}");
 
     let command = |command| ear.act(UserAction::Command(command)).unwrap();
     command(AgentCommand::Branch { name: None });

@@ -33,11 +33,9 @@ impl AgentInfo {
         }
     }
 }
-pub(crate) fn listing(reader: &AgentAddress, fleet: &Fleet) -> Vec<AgentInfo> {
-    let root = reader.who().root().id;
-    fleet
-        .log
-        .survey(|view| (view.who().root().id == root).then(|| AgentInfo::of(view)))
+/// Every living agent of the exarchate, so that one finds whom to tag.
+pub(crate) fn listing(fleet: &Fleet) -> Vec<AgentInfo> {
+    fleet.log.survey(|view| Some(AgentInfo::of(view)))
 }
 pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
     let root = reader.who().root().id;

@@ -1,15 +1,19 @@
 use super::*;
 use crate::agent::recover::{Assembled, preflight, reopenable};
+use crate::app::BOARD;
 use crate::provider::credential::CredentialStore;
 use crate::provider::{ProviderSource, ProviderStores};
+use crate::record::posting::Said;
 use crate::record::recover::{
     Outcome, ResumeEvidence, ResumeOptions, ValidatedTree, admit, plan, scan,
 };
 use crate::record::tests::listening;
+use crate::record::{Audience, PostingId};
 use crate::record::{ModelSelection, Schedule, ScheduleOrigin, Sender, Status, Transcript};
 use genai::chat::ChatRole;
 use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
+use std::io::Write as _;
 
 pub(super) fn scan_run(dir: &OwnDir) -> ValidatedTree {
     scan(dir.open_update(RECORD).unwrap(), dir).unwrap()
@@ -454,4 +458,38 @@ fn a_cut_neither_loses_nor_doubles_what_a_listener_heard() {
             );
         }
     }
+}
+
+#[test]
+fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
+    let dir = tmp("resume-board");
+    let root = started(&dir, "resume-board");
+    let said = || Said {
+        audience: Audience::Public,
+        text: "#note".into(),
+        value: None,
+    };
+    let _ = root.mailbox.post(said()).unwrap();
+    drop(root);
+    let mut board = dir.open_update(BOARD).unwrap();
+    board.write_all(&[b'x'; 200]).unwrap();
+    let written = dir.read(RECORD).unwrap();
+    let (tree, admitted, options) = planned(&dir);
+    let refused = crate::host::Host::resume(
+        resume_config(&dir),
+        "system".into(),
+        identity_engine("resume-board"),
+        None,
+        tree,
+        admitted,
+        &options,
+    );
+    let why = refused.err().expect("an unreadable board").to_string();
+    assert!(why.contains(BOARD), "{why}");
+    assert_eq!(dir.read(RECORD).unwrap(), written);
+    board.set_len(0).unwrap();
+    let host = resume(&dir, "resume-board");
+    let root = host.fleet().log.address(AgentId::new(0)).unwrap();
+    assert_eq!(root.as_owner().post(said()).unwrap().id, PostingId(2));
+    assert_eq!(host.end(), [] as [String; 0]);
 }

@@ -42,6 +42,7 @@ pub(crate) enum Topic {
     Mentions(AgentId),
     Tag(String),
     /// The reader's own posts that answer the request at this line.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no post answers yet"))]
     Answers(PostId),
 }
 

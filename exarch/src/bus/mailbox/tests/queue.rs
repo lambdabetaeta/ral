@@ -10,7 +10,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     let address = root.address().clone();
     address.say("one").unwrap();
     address.say("two").unwrap();
-    let _peer = peer_message(&root, "peer");
+    let _peer = peer_post(&root, "peer");
     address.say("three").unwrap();
     address
         .act(UserAction::Command(AgentCommand::Resources))
@@ -18,7 +18,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
     assert_eq!(address.recall().unwrap(), ["one\ntwo", "three"]);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
+        matches!(take(&mut root).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with(" peer"))
     );
     assert!(matches!(next_command(&mut root), AgentCommand::Resources));
 }

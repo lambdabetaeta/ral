@@ -673,15 +673,9 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         let helper = (*grandchild).clone();
         on_call(move || match source {
             Source::Parent => {
-                let note = |_: Result<(), &crate::bus::Refused>| {
-                    let text = "fixture message".into();
-                    Forensic::SystemNote { text }.into()
-                };
                 let parent = recipient.parent().unwrap().clone();
-                crate::bus::AgentAddress::new(parent, recipient.run().clone())
-                    .as_owner()
-                    .message(&recipient, "boundary delivery", note)
-                    .unwrap();
+                let parent = crate::bus::AgentAddress::new(parent, recipient.run().clone());
+                post(&parent.as_owner(), &recipient, "boundary delivery");
             }
             Source::Human => {
                 recipient.say("boundary delivery").unwrap();

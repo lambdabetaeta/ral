@@ -35,19 +35,6 @@ pub(crate) enum AgentFailure {
     NotDescendant(String),
     #[error("agent '{}' is not one of your own helpers", .0.escape_debug())]
     NotOwned(String),
-    #[error("agent '{}' is you; exarch-agents `message reaches another agent", .0.escape_debug())]
-    SelfMessage(String),
-    #[error("no live agent named '{}'; did it finish already?", .0.escape_debug())]
-    NoLiveAgent(String),
-    #[error("agent '{}' has ended; nothing was queued", .0.escape_debug())]
-    Ended(String),
-    #[error(
-        "agent '{}' has answered '{}' and rests; only '{}' can message it now; nothing was queued",
-        .name.escape_debug(),
-        .parent.escape_debug(),
-        .parent.escape_debug()
-    )]
-    Resting { name: String, parent: String },
     #[error(
         "you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn"
     )]
@@ -63,12 +50,6 @@ pub(crate) enum AgentFailure {
         "strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules"
     )]
     Listener,
-    /// Only a person speaks to one that listens to strangers.
-    #[error(
-        "'{}' listens to strangers, so no agent writes to it: a person may, and exarch-agents `dismiss ends it",
-        .0.escape_debug()
-    )]
-    Listens(String),
     /// What is wrong with the grant of a `` `listen ``.
     #[error("`listen is refused: {0}")]
     ListenGrant(String),
@@ -84,13 +65,6 @@ pub(crate) enum AgentFailure {
     ReplyStopped(String),
     #[error("agent '{}' failed without a reply: {cause}", .name.escape_debug())]
     ReplyFailed { name: String, cause: Box<Cause> },
-    #[error(
-        "message to {name:?} was queued, but recording failed; it may already have been read: {cause}"
-    )]
-    QueuedUnsynced {
-        name: String,
-        cause: RecordingFailure,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +143,9 @@ pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> St
         Status::Failed(reason) => {
             format!("[agent '{name}' failed after {took}: {}]", reason.explain())
         }
-        Status::Stopped => format!("[agent '{name}' stopped after {took}: message it to continue]"),
+        Status::Stopped => format!(
+            "[agent '{name}' stopped after {took}: tag it in a private post to have it go on]"
+        ),
     }
 }
 
@@ -237,28 +213,15 @@ impl AgentFailure {
                     .into(),
                 "dismiss only an agent you started; its parent may dismiss it".into(),
             ],
-            Self::SelfMessage(_) => vec!["to wake yourself, arm an exarch-schedules fire".into()],
-            Self::Ended(_) => vec!["start a new agent".into()],
-            Self::QueuedUnsynced { cause, .. } => {
-                let mut advice = vec![
-                    "the message was queued and may already have been read; do not automatically resend it"
-                        .into(),
-                ];
-                advice.extend(cause.advice());
-                advice
-            }
-            Self::ReplyStopped(_) => vec!["message it to continue".into()],
+            Self::ReplyStopped(_) => vec!["tag it in a private post to have it go on".into()],
             Self::ReplyFailed { cause, .. } => cause.advice(),
             Self::NameMalformed(_)
             | Self::NotDescendant(_)
-            | Self::NoLiveAgent(_)
-            | Self::Resting { .. }
             | Self::NoReturnRecipient
             | Self::AlreadyReplied
             | Self::AskedAgain
             | Self::AtRest
             | Self::Listener
-            | Self::Listens(_)
             | Self::OverFirst(_)
             | Self::Unproposed(_)
             | Self::NoModel(_)

@@ -9,6 +9,7 @@ use super::live_agent::{LiveAgent, View};
 use super::mailbox::{AgentAddress, AgentIdentity, PostDetail};
 use super::name::NameEntry;
 use crate::app::now_unix_ms;
+use crate::board::Board;
 use crate::failure::{RecordingFailure, RecordingStage};
 #[cfg(test)]
 use crate::provider::ModelSelection;
@@ -43,6 +44,7 @@ pub(crate) struct Run {
     root: SessionScope,
     /// The log's directory, readable without the lock.
     dir: OwnDir,
+    board: Board,
     /// What times this run's idleness and its agents' schedules.
     pub(crate) deadlines: Deadlines,
     #[cfg(test)]
@@ -521,6 +523,7 @@ impl Run {
             failure: FirstFailure::default(),
             live: Live::new(certified),
             root: scope.clone(),
+            board: Board::new(dir.clone()),
             dir,
             deadlines,
             #[cfg(test)]
@@ -557,6 +560,10 @@ impl Run {
         let commit = commits.pop().expect("a start line has one slice");
         run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
+    }
+
+    pub(crate) const fn board(&self) -> &Board {
+        &self.board
     }
 
     pub(super) fn lock(&self) -> Result<Guard<'_>, Unavailable> {

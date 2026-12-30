@@ -174,7 +174,7 @@ pub(crate) fn act_line(act: EnquiryAction, subject: Option<&str>, born: Option<A
         EnquiryAction::New | EnquiryAction::Branch => "opened agent",
         EnquiryAction::Stop => "requested a stop for agent",
         EnquiryAction::Dismiss => "dismissed agent",
-        EnquiryAction::Message => "posted a message for agent",
+        EnquiryAction::Post => "written post",
         EnquiryAction::Schedule => "armed the wakeup",
         EnquiryAction::Unschedule => "removed the wakeup",
         EnquiryAction::Reply => return "given your reply".into(),

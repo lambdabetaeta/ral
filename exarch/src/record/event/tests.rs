@@ -2,10 +2,8 @@ use super::*;
 use crate::card::{Field, FieldVal};
 use crate::failure::ServiceFailure;
 use crate::provider::ProviderError;
-use crate::record::AgentId;
 use crate::record::{
-    BlockId, Cause, EnquiryAction as A, NonEmpty, RecordedGist, Seq, Span as Turns, message_text,
-    wakeup_text,
+    BlockId, Cause, EnquiryAction as A, NonEmpty, RecordedGist, Seq, Span as Turns, wakeup_text,
 };
 use genai::chat::ChatMessage;
 use ral_core::data::datum::Datum as _;
@@ -121,7 +119,7 @@ pub(crate) fn table() -> Vec<Record> {
     };
     vec![
         act(A::Spawn, Some("hunter"), Ok("audit every unwrap")),
-        act(A::Message, Some("hunter"), Ok("leave the tests out")),
+        act(A::Post, Some("17"), Ok("@exarch leave the tests out")),
         act(A::Reply, None, Ok("[count: 3]")),
         act(
             A::Stop,
@@ -129,7 +127,11 @@ pub(crate) fn table() -> Vec<Record> {
             Ok("its current exchange is cancelled"),
         ),
         act(A::Dismiss, Some("hunter"), Ok("")),
-        act(A::Message, Some("bob"), Err("no live agent named 'bob'")),
+        act(
+            A::Post,
+            None,
+            Err("nobody whom you can tag is called 'bob'"),
+        ),
         act(A::Look, Some("/tmp/seen.png"), Ok("image/png, 96×64")),
         act(
             A::Look,
@@ -150,7 +152,7 @@ pub(crate) fn table() -> Vec<Record> {
         errand(Done::Err(failed)),
         prompt(
             Voice::Peer,
-            message_text(AgentId::new(1), "hunter", "are you there?"),
+            "[EXARCH // post 17, private, by hunter, tags you]\n> are you there?".into(),
         ),
         prompt(
             Voice::Wakeup,

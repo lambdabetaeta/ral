@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, drain_one, helper_of, test_agent};
+use crate::agent::testkit::{TestAgent, drain_one, helper_of, post, test_agent};
 use crate::bus::PostDetail;
-use crate::record::{Cause, Control, Forensic, Post, Record, Sender, Status};
+use crate::record::{Cause, Control, Post, Record, Sender, Status};
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
     test_agent(fleet, name, None).unwrap()
@@ -15,27 +15,16 @@ fn family() -> (Arc<Fleet>, TestAgent, TestAgent) {
     (fleet, parent, helper)
 }
 
-fn message(from: &AgentMailbox, to: &AgentAddress, text: &str) {
-    from.message(to, text, |posted| {
-        assert!(posted.is_ok());
-        Forensic::SystemNote {
-            text: "fixture message".into(),
-        }
-        .into()
-    })
-    .unwrap();
-}
-
 #[test]
-fn an_accepted_message_survives_its_senders_end() {
+fn an_accepted_post_survives_its_authors_end() {
     let (fleet, parent, sender) = family();
     let mut receiver = root(&fleet, "receiver");
-    message(&sender.mailbox, &receiver, "already said");
+    post(&sender.mailbox, &receiver, "already said");
     fleet.log.exit_root(parent.id(), Cause::Cancelled);
     assert!(!sender.is_live());
     assert!(
-        matches!(drain_one(&mut receiver.mailbox), (Post { sender: Sender::Agent { from }, text, .. }, _)
-        if text.ends_with("]\nalready said\n[/EXARCH]") && from == sender.id())
+        matches!(drain_one(&mut receiver.mailbox), (Post { sender: Sender::Agent { from, .. }, text, .. }, _)
+        if text.ends_with(" already said") && from == sender.id())
     );
 }
 
@@ -75,7 +64,7 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
 #[test]
 fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     let (fleet, mut parent, helper) = family();
-    message(&parent.mailbox, &helper, "unread");
+    post(&parent.mailbox, &helper, "unread");
     let pending = helper.queued_posts();
     helper.mailbox.close(Cause::Ended, None).unwrap();
     assert_eq!(helper.queued_posts(), []);

@@ -17,7 +17,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let exchange = start(&mut mailbox);
     log.append_user("start".into(), Voice::Human).unwrap();
     address.say("A").unwrap();
-    let _peer1 = peer_message(&mailbox, "B");
+    let _peer1 = peer_post(&mailbox, "B");
     address.say("C").unwrap();
     let [a, b, c]: [_; 3] = address.queued_posts().try_into().unwrap();
     let before = commits(&journal).len();
@@ -69,7 +69,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     assert!(
         matches!(taken.values().as_slice(), [Record::Control(Control::Taken { posts }),
         Record::Transcript(Transcript::Steering { text, voice: Voice::Peer })]
-        if posts == &NonEmpty::one(b) && text.ends_with("]\nB\n[/EXARCH]"))
+        if posts == &NonEmpty::one(b) && text.ends_with(" B"))
     );
     journal.assert_synced_through(withdrawal.number());
 }
@@ -82,7 +82,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let exchange = start(&mut mailbox);
     log.append_user("start".into(), Voice::Human).unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
-    let peer = peer_message(&mailbox, "peer");
+    let peer = peer_post(&mailbox, "peer");
     let pending = address.queued_posts();
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
@@ -128,7 +128,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 
     let (input, resumed) = take(&mut mailbox);
     assert!(
-        matches!(input, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
+        matches!(input, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with(" peer"))
     );
     assert!(!resumed.is_cancelled());
     peer.close(Cause::Ended, None).unwrap();
@@ -148,7 +148,7 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
             .act(UserAction::Command(AgentCommand::Context))
             .unwrap();
         address.say("withdrawn").unwrap();
-        let _peer3 = peer_message(&mailbox, "keep");
+        let _peer3 = peer_post(&mailbox, "keep");
         let rewrite = address
             .act(UserAction::Command(AgentCommand::Clear))
             .unwrap();
@@ -192,6 +192,6 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
             [Taken::Command(AgentCommand::Context),
-             Taken::Input(Post { sender: Sender::Agent { .. }, text, .. })] if text.ends_with("]\nkeep\n[/EXARCH]")));
+             Taken::Input(Post { sender: Sender::Agent { .. }, text, .. })] if text.ends_with(" keep")));
     }
 }

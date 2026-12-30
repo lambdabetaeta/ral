@@ -473,9 +473,7 @@ fn tree(run: &OwnDir) -> Host {
     let row = SideRow::Forensic(Forensic::SystemNote {
         text: "test decision".into(),
     });
-    root.mailbox
-        .message(first.address(), "a second task", |_| row.clone())
-        .unwrap();
+    let _ = testkit::post(&root.mailbox, first.address(), "a second task");
     first.mailbox.close(Cause::Ended, None).unwrap();
     drop(first);
     let second = testkit::marshalled_child(&root, "second", "`inherit");

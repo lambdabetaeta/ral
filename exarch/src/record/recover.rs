@@ -8,6 +8,7 @@ use super::context::Context;
 use super::decision::build::{opening_mail, opens};
 use super::inflight::evidence;
 use super::log::{PhysicalLine, read_lines, write_through};
+use super::posting::Posting;
 use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
@@ -287,6 +288,8 @@ pub(crate) struct ResumeEvidence {
     evidence: BTreeMap<AgentId, String>,
     /// The pending copy of the submitted seed at each root it addresses.
     reserved: BTreeMap<AgentId, PostId>,
+    /// The posts on the board that no line names.
+    pub(crate) posts: Vec<Posting>,
 }
 
 impl ResumeEvidence {
@@ -367,7 +370,11 @@ pub(crate) fn admit(
     let path = tree.path();
     let written = tree.replay.written();
     let evidence = evidence(&mut tree.file, &path, written, &dispatches, true)?;
-    Ok(ResumeEvidence { evidence, reserved })
+    Ok(ResumeEvidence {
+        evidence,
+        reserved,
+        posts: Vec::new(),
+    })
 }
 
 /// Each booking due at the resume time, with its successor if it recurs.
@@ -416,9 +423,15 @@ pub(crate) fn plan(
     let ResumeEvidence {
         mut evidence,
         reserved: pending,
+        posts,
     } = admitted;
     let written = replay.written();
     let mut draft = Draft::new(replay, options.now);
+
+    for posting in &posts {
+        let line = draft.pre().post(posting, Vec::new(), |_| true);
+        let _ = push(&mut draft, Line::Decision(line))?;
+    }
 
     for (&id, outcome) in outcomes.iter().rev() {
         if let Outcome::Lost(why) = outcome
@@ -802,7 +815,7 @@ fn opening(
 fn describe(post: &Post) -> String {
     match &post.sender {
         Sender::Human => format!("[human]\n{}", joined([post].into_iter())),
-        Sender::Agent { from } => format!("[agent {from}]\n{}", post.text),
+        Sender::Agent { from, .. } => format!("[agent {from}]\n{}", post.text),
         Sender::Report { child } => format!("[report from agent {child}]\n{}", post.text),
         Sender::Seed(SeedKind::Prompt) => format!("[previous prompt]\n{}", post.text),
         Sender::Wakeup { .. } => format!("[wakeup]\n{}", post.text),
