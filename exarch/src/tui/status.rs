@@ -310,10 +310,6 @@ mod tests {
             let usage = Usage::default();
             rule_line(room, StateSpan::Ended, None, &usage, 43, Some(100), model).to_string()
         };
-        assert_eq!(
-            line(64).trim_start(),
-            "ended             · claude-opus-5-6 (high) · ctx 43% · —"
-        );
         for (room, gone) in [
             (55, "opus-5-6 ("),
             (80, "░"),

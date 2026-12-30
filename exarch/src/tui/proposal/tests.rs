@@ -27,7 +27,7 @@ pub(in crate::tui) fn app() -> (App, impl Sized, TestAgent, mpsc::Receiver<bool>
     (app, served, root, answers)
 }
 
-pub(in crate::tui) fn propose(app: &mut App, root: &TestAgent, rationale: &str) {
+fn propose(app: &mut App, root: &TestAgent, rationale: &str) {
     let proposal = Proposal {
         model: "m".into(),
         of: ConfigFile::Project,

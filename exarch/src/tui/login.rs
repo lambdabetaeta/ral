@@ -664,6 +664,8 @@ mod tests {
             expires_in: "15 minutes".into(),
         });
         draw(&overlay);
+        let device = text(&overlay.body_lines(64, 20));
+        assert!(device.contains("ABCD-EFGH") && device.contains("15 minutes"));
         assert_eq!(overlay.body_lines(64, 0), Vec::<Line<'_>>::new());
         for _ in 0..overlay.rows.len() * 2 {
             let _ = overlay.body_lines(64, 1);

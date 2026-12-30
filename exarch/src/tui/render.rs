@@ -464,26 +464,22 @@ fn footer_hint(navigating: bool, leaves: bool, width: usize) -> Line<'static> {
     let st = Style::default()
         .fg(SLATE)
         .add_modifier(Modifier::DIM | Modifier::ITALIC);
-    let hints: &[_] = if navigating {
-        &["Esc leave", "↑↓ select", "Enter attach"]
-    } else if leaves {
-        &[
-            "/detach to leave",
-            "/quit to end",
-            "Tab agents",
-            "Ctrl-C copy/cancel",
-            "drag copy (⇧ native)",
-            "Ctrl-G editor",
-        ]
+    let leave: &[_] = if leaves {
+        &["/detach to leave", "/quit to end"]
     } else {
-        &[
-            "/quit to leave",
-            "Tab agents",
-            "Ctrl-C copy/cancel",
-            "drag copy (⇧ native)",
-            "Ctrl-G editor",
-        ]
+        &["/quit to leave"]
     };
-    let hint = whole(hints, " | ", width.saturating_sub(2));
+    let rest = [
+        "Tab agents",
+        "Ctrl-C copy/cancel",
+        "drag copy (⇧ native)",
+        "Ctrl-G editor",
+    ];
+    let hints = if navigating {
+        vec!["Esc leave", "↑↓ select", "Enter attach"]
+    } else {
+        [leave, &rest].concat()
+    };
+    let hint = whole(&hints, " | ", width.saturating_sub(2));
     Line::from(Span::styled(format!(" {hint}"), st))
 }

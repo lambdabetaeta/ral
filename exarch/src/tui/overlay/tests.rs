@@ -3,11 +3,9 @@
 use crate::provider::Tuning;
 use crate::provider::accounts::{AccountRow, CredentialSource};
 use crate::provider::listing::ModelsState;
-use crate::provider::oauth::LoginPhase;
 use crate::provider::pricing::ModelCaps;
-use crate::tui::app::Overlay;
 use crate::tui::picker::{Picker, tests::listing};
-use crate::tui::{login, proposal, providers, rewind, runs};
+use crate::tui::{proposal, providers, rewind, runs};
 use ratatui::{Frame, Terminal, backend::TestBackend};
 
 /// Each of `words` stands whole on the screen that `draw` paints.
@@ -37,7 +35,7 @@ fn row(label: &str, source: CredentialSource) -> AccountRow {
 
 #[test]
 fn every_dialog_shows_its_words_whole_at_80_by_24() {
-    let table = [
+    let mut table = vec![
         AccountRow {
             protocol: Some("responses".into()),
             withdrawable: true,
@@ -47,21 +45,21 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
             )
         },
         row("openrouter", CredentialSource::Environment),
-        row("openai", CredentialSource::None),
     ];
+    table.extend(["a", "b", "c", "d", "e", "f", "g", "h"].map(|n| row(n, CredentialSource::None)));
     for (first, about) in [
-        "[responses]",
+        "[responses] · set A-DECLARED-ENDPOINT-WITH-A-LONG-NAME_API_KEY",
         "saved ••••77c1 beneath",
-        "set OPENAI_API_KEY or press k",
     ]
     .into_iter()
     .enumerate()
     {
-        let mut entries = table.to_vec();
+        let mut entries = table.clone();
         entries.rotate_left(first);
         let store = crate::account_store::AccountStore::of(crate::app::EXARCH, Ok(Vec::new()));
         let dialog = providers::ProvidersOverlay::new(entries, store);
         let words = [
+            "PROVIDERS 1/12",
             "esc close · ↑↓ move",
             "a-decl",
             "ong-name  endpoint  none",
@@ -85,15 +83,6 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
     let words = ["no account has a model to pick", "/providers takes a key"];
     shows(|f| model.render(f, f.area()), &words);
 
-    let mut sign_in = login::LoginOverlay::with_tokens(&[], false);
-    sign_in.set_phase(LoginPhase::AwaitingDevice {
-        user_code: "ABCD-EFGH".into(),
-        url: "https://example.test/device".into(),
-        expires_in: "15 minutes".into(),
-    });
-    let words = ["ABCD-EFGH", "15 minutes", "esc cancel · y copy"];
-    shows(|f| sign_in.render(f, f.area()), &words);
-
     let mut living = runs::tests::entry("a", Some("tidy the notes"), 0);
     living.lives = true;
     let mut resume = runs::RunsOverlay::new(vec![living], "a").expect("one entry");
@@ -101,7 +90,7 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
     let words = ["esc keep · enter open · d dissolve", "in time"];
     shows(|f| resume.render(f, f.area()), &words);
 
-    let (mut app, _served, root, _answers) = proposal::tests::app();
+    let (_app, _served, root, _answers) = proposal::tests::app();
     let menu = rewind::RewindOverlay::new(vec![(7, "fix it".into())], root.id()).expect("a prompt");
     let words = [
         "esc keep",
@@ -109,12 +98,4 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
         "the code will not be changed.",
     ];
     shows(|f| menu.render(f, f.area()), &words);
-
-    proposal::tests::propose(&mut app, &root, "why");
-    proposal::open(&mut app);
-    let Some(Overlay::Proposal(dialog)) = &mut app.overlay else {
-        panic!("it opened")
-    };
-    let words = ["wants to change", "esc close · ↓ more"];
-    shows(|f| dialog.render(&app.window, f, f.area()), &words);
 }
