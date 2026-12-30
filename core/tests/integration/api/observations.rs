@@ -18,9 +18,9 @@ use ral_core::shell::boot::{Builtins, boot_shell};
 #[cfg(unix)]
 use ral_core::shell::run::RunReport;
 use ral_core::shell::run::RunRequest;
+use ral_core::shell::runtime::Shell;
 #[cfg(unix)]
-use ral_core::shell::runtime::Settled;
-use ral_core::shell::runtime::{Observation, Shell};
+use ral_core::shell::runtime::{Observation, Settled};
 use ral_core::source::SourceOrigin;
 #[cfg(unix)]
 use ral_core::test_helper::fresh_shell;
