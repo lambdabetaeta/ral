@@ -10,6 +10,7 @@ fn reading(window: Option<u64>, used: u64) -> Reading {
     Reading {
         window: Reading::assumed_window(window),
         used,
+        bytes: 0,
         folded: None,
         turn: 1,
         tools: true,

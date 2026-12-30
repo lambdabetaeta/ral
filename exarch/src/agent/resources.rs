@@ -28,8 +28,13 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
 
 /// The context rows: the very figures the judgment before a request reads, and
 /// the first line past which it acts.
-fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
-    let Reading { window, used, .. } = reading;
+fn pressure_rows(reading: Reading) -> Vec<ProbeRow> {
+    let Reading {
+        window,
+        used,
+        bytes,
+        ..
+    } = reading;
     let (mark, forced_at) = (reading.mark(), reading.forced_at());
     vec![
         ProbeRow::new(
@@ -43,7 +48,7 @@ fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
         ),
         ProbeRow::new(
             "log.bytes",
-            sent,
+            bytes as u64,
             None,
             Policy::Fold,
             Some("bytes of the next request, without its tools".to_string()),
@@ -150,8 +155,7 @@ fn resource_rows(
     let window = address.inspect(|view| view.model().window()).ok().flatten();
     let search = fleet.may_search(Some(engine));
     let reader = body.client.reader(fleet.launch.policy.tools, search);
-    let sent = body.sent(&reader) as u64;
-    rows.extend(pressure_rows(body.reading(&reader, window), sent));
+    rows.extend(pressure_rows(body.reading(&reader, window)));
 
     rows.push(ProbeRow::new(
         "bindings.count",

@@ -499,14 +499,10 @@ impl Ledger {
                 Record::Control(Control::Posted(post)) if post.is_spoken() => {
                     self.spoken = written.commit;
                 }
-                Record::Forensic(Forensic::TurnStarted { .. }) => self.asking.extend([agent]),
+                Record::Forensic(Forensic::TurnStarted { .. }) => _ = self.asking.insert(agent),
                 Record::Transcript(Transcript::AssistantMessage { .. })
                 | Record::Forensic(Forensic::ProviderError { .. } | Forensic::Cancelled) => {
-                    self.asking.retain(|&asks| asks != agent);
-                }
-                // A retry may follow the row of a broken attempt.
-                Record::Forensic(Forensic::UsageDelta { usage, .. }) if usage.unreported == 0 => {
-                    self.asking.retain(|&asks| asks != agent);
+                    _ = self.asking.remove(&agent);
                 }
                 Record::Control(Control::SessionClosed | Control::SessionResumed { .. }) => {
                     self.usage.unreported += u32::from(self.asking.remove(&agent));

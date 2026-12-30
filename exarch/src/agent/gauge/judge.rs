@@ -19,11 +19,13 @@ const REMIND_EVERY: u64 = 5;
 /// Forced nudges before copying begins; the model may miss one.
 const MAX_FORCED_NUDGES: u8 = 2;
 
-/// The figures a judgment reads, in tokens.
+/// The figures a judgment reads, in tokens unless said otherwise.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Reading {
     pub window: u64,
     pub used: u64,
+    /// The bytes of the request that would be sent now.
+    pub bytes: usize,
     /// Tokens left after folding pending gists; `None` if there are none.
     pub folded: Option<u64>,
     /// The newest turn.
@@ -117,6 +119,7 @@ pub(crate) fn judge(
         folded,
         turn,
         tools,
+        ..
     } = reading;
     if lost && folded.is_some() {
         return (ContextAction::Fold, history);

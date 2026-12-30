@@ -155,11 +155,12 @@ fn the_context_row_holds_the_judgments_own_figures() {
     let reading = Reading {
         window: 200_000,
         used: 12_345,
+        bytes: 4_096,
         folded: None,
         turn: 1,
         tools: true,
     };
-    let rows = pressure_rows(reading, 4_096);
+    let rows = pressure_rows(reading);
     let tokens = row(&rows, "context.tokens");
     assert_eq!(tokens.current, 12_345);
     assert_eq!(tokens.cap, Some(160_000));

@@ -181,9 +181,11 @@ impl Body {
         let folded = context
             .any_waiting()
             .then(|| rate.request_tokens(context.bytes_folded(reader)));
+        let bytes = self.sent(reader);
         Reading {
             window: Reading::assumed_window(window),
-            used: rate.request_tokens(self.sent(reader)),
+            used: rate.request_tokens(bytes),
+            bytes,
             folded,
             turn: context.current_turn().unwrap_or_default(),
             tools: self.nudges.steers,

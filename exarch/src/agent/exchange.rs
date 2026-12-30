@@ -497,7 +497,7 @@ impl Agent {
         let reading = self.body.reading(&reader, self.window()?);
         let rate = self.body.gauges.rate();
         let body = &mut self.body;
-        let before = body.sent(&reader);
+        let before = reading.bytes;
         let folded = body.log.context().bytes_folded(&reader);
         if folded < before {
             body.fold(None)?;
@@ -612,10 +612,8 @@ fn admit_assistant(msg: &mut ChatMessage) -> Vec<ToolCall> {
 #[cfg(test)]
 thread_local! {
     /// Runs once, after the next drained line is recorded.
-    static AFTER_STEERING: Cell<Option<Box<dyn FnOnce()>>> =
-        const { Cell::new(None) };
-    static AFTER_RESULT: Cell<Option<Box<dyn FnOnce()>>> =
-        const { Cell::new(None) };
+    static AFTER_STEERING: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    static AFTER_RESULT: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]

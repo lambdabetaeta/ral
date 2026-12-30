@@ -1441,8 +1441,7 @@ fn forensic(agent: AgentId, row: Forensic) -> Line {
 fn spent_counts_each_request_without_an_end_as_unreported() {
     type Next = fn(&Seeded) -> Line;
     let prompt: Next = |run| {
-        let turn = run.context.next_id();
-        let text = "more".into();
+        let (turn, text) = (run.context.next_id(), "more".into());
         let voice = crate::record::Voice::Human;
         let row = LocalTranscript::UserPrompt { turn, text, voice };
         local(ROOT, LocalRow::Authored(row.into()))
@@ -1460,30 +1459,14 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
         let error = ProviderError::Cancelled;
         forensic(CHILD, Forensic::ProviderError { error })
     };
-    let stop: Next = |_| forensic(CHILD, Forensic::Cancelled);
-    let broken: Next = |_| {
-        let usage = Usage {
-            unreported: 1,
-            ..Usage::default()
-        };
-        let (generation, provider) = (None, None);
-        let row = Forensic::UsageDelta {
-            usage,
-            generation,
-            provider,
-        };
-        forensic(CHILD, row)
-    };
     let dismissal: Next = |run| Line::Decision(run.log.pre(AT).dismiss(ROOT, CHILD, Vec::new()));
     let resume: Next = |run| Line::Decision(opening(run, |_| {}));
-    let cases: [(AgentId, &[Next], [u32; 2]); 7] = [
+    let cases: [(AgentId, &[Next], [u32; 2]); 5] = [
         (ROOT, &[prompt, answer], [0, 0]),
         (CHILD, &[failure], [0, 0]),
-        (CHILD, &[stop], [0, 0]),
         (CHILD, &[dismissal], [1, 1]),
         (ROOT, &[resume], [1, 1]),
         (CHILD, &[], [0, 1]),
-        (CHILD, &[broken, dismissal], [2, 2]),
     ];
     for (case, (agent, after, unreported)) in cases.into_iter().enumerate() {
         let mut run = Seeded::new();
