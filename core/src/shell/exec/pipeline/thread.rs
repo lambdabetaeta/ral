@@ -214,6 +214,7 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
             collect
                 .fold(
                     None,
+                    None,
                     &Mooring::adrift(),
                     &mut crate::test_helper::core_shell(),
                 )
@@ -369,7 +370,7 @@ mod tests {
                     Ok(Value::bool(matches!(shell.io.stdin, Source::Terminal)))
                 };
                 let stages = [compile_one("echo unused")];
-                super::super::run(&stages, &env, innermost, mooring, shell)
+                super::super::run(&stages, &env, innermost, None, mooring, shell)
             };
             let owner = prepared_group();
             for (input, readable) in [
@@ -384,7 +385,8 @@ mod tests {
                 shell.local.stage = Some(owner.membership(&stage));
                 let env = shell.env.clone();
                 let stages = [compile_one("echo unused")];
-                let seen = super::super::run(&stages, &env, nested, &Mooring::adrift(), &mut shell);
+                let seen =
+                    super::super::run(&stages, &env, nested, None, &Mooring::adrift(), &mut shell);
                 assert_eq!(seen.expect("the pipelines run"), Value::bool(readable));
             }
         });

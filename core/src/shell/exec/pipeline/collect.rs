@@ -2,7 +2,7 @@
 //! commands use the same collector, with separate terminal settlement.
 
 use super::super::command::{self, Started};
-use super::super::redirect::{PendingWrite, settle};
+use super::super::redirect::{Left, PendingWrite, settle};
 use super::group::PipelineGroup;
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
@@ -780,6 +780,7 @@ impl CollectState {
     pub(super) fn fold(
         mut self,
         unstarted: Option<Break>,
+        left: Left<'_>,
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<Value> {
@@ -826,7 +827,13 @@ impl CollectState {
                 .map(|c| c.owner);
             verdict = verdict.or_else(|| Some(Break::stopped(cause, owner)));
         }
-        settle(writes, verdict.map_or(Ok(last), Err), Some(mooring), shell)
+        settle(
+            writes,
+            verdict.map_or(Ok(last), Err),
+            left,
+            Some(mooring),
+            shell,
+        )
     }
 
     /// Reclaim the terminal and attribute the child's death before settling

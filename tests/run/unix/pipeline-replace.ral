@@ -17,7 +17,8 @@ let after = { |a p|
 # The law holds for every stage that ends in a `>`: new beside 0, old beside 1.
 for [
     [name: sort,     p: { sort > $f }],
-    [name: if,       p: { if true { sort > $f } }]
+    [name: if,       p: { if true { sort > $f } }],
+    [name: pipeline, p: { cat | sort > $f }]
 ] { |row| echo $row[name] !{after $ok $row[p]} !{after $one $row[p]} }
 echo SIGKILL !{after $killed { sort > $f }}
 

@@ -37,6 +37,7 @@ pub(crate) fn run(
     stages: &[Arc<Comp>],
     env: &Env,
     eval: StageEval,
+    left: Left<'_>,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -93,7 +94,7 @@ pub(crate) fn run(
     let launched = launch(stages, launches, &mut pipeline, &mut collect, &tx);
     // Let the channel close when the last producer drops its sender.
     drop(tx);
-    finish(group, collect, launched, mooring, shell)
+    finish(group, collect, launched, left, mooring, shell)
 }
 
 /// Roll back before settling a failed start's output, including when no
@@ -102,6 +103,7 @@ fn finish(
     group: PipelineGroup,
     mut collect: CollectState,
     launched: Result<(), StartFailure>,
+    left: Left<'_>,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -111,7 +113,7 @@ fn finish(
         (*failure.reason, failure.drains)
     });
     let (unstarted, drains) = failed.unzip();
-    let value = join(collect, group, unstarted, mooring, shell);
+    let value = join(collect, group, unstarted, left, mooring, shell);
     // A failed joined launch may leave descendants holding its streams.
     // The owner must finish rollback before we wait for those drains.
     if let Some(drains) = drains {
@@ -127,6 +129,7 @@ fn join(
     mut collect: CollectState,
     mut group: PipelineGroup,
     unstarted: Option<Break>,
+    left: Left<'_>,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -136,7 +139,7 @@ fn join(
     if let Some(cause) = shell.scope.cause() {
         collect.cancel_all(cause);
     }
-    let value = collect.fold(unstarted, mooring, shell);
+    let value = collect.fold(unstarted, left, mooring, shell);
     drop(group);
     value
 }
@@ -240,7 +243,7 @@ mod tests {
                 panic!("the startup report must refuse or cancel");
             };
             failed_tx.send(()).expect("the start returned its drains");
-            let ending = finish(group, collect, Err(failure), &mooring, &mut shell);
+            let ending = finish(group, collect, Err(failure), None, &mooring, &mut shell);
             settled_tx.send(()).expect("settled");
             ending
         });
@@ -313,7 +316,14 @@ mod tests {
                 staged: Vec::new(),
             };
             StageSender { ix: 0, tx }.send(Event::Returned(0, obs));
-            let ending = finish(group, collect, Err(unstarted.into()), &mooring, &mut shell);
+            let ending = finish(
+                group,
+                collect,
+                Err(unstarted.into()),
+                None,
+                &mooring,
+                &mut shell,
+            );
             let said = ending.expect_err("no stage ran well").to_string();
             assert!(said.contains(expected), "{said} is not {expected}");
         }

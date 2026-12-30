@@ -70,29 +70,22 @@ impl RedirectState {
                     prior: shell.io.swap(patch),
                     writes,
                 }),
-                Err(b) => settle(writes, Err(b), Some(mooring), shell)
+                Err(b) => settle(writes, Err(b), None, Some(mooring), shell)
                     .map_err(|b| b.locate("redirect", span, shell)),
             }
         })
     }
 
-    /// Restore the streams, then [`settle`] the writes, but for the staged ones
-    /// of a body that ended well if they can be `left`.
+    /// Restore the streams, then [`settle`] the writes.
     pub(crate) fn end<T>(
-        mut self,
+        self,
         ending: Settled<T>,
         left: Left<'_>,
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<T> {
         restore_streams(self.prior, shell);
-        if let (Ok(_), Some(left)) = (&ending, left) {
-            left.extend(
-                self.writes
-                    .extract_if(.., |write| matches!(write.handle, WriteHandle::Atomic(_))),
-            );
-        }
-        settle(self.writes, ending, Some(mooring), shell)
+        settle(self.writes, ending, left, Some(mooring), shell)
     }
 
     /// For a panic: restore the streams and drop the writes unobserved.
@@ -111,15 +104,20 @@ fn restore_streams(prior: IoPatch, shell: &mut Shell) {
 }
 
 /// Commit each of `writes` while `ending` is a value and no stop is in force,
-/// else drop it: the ending, or the failure that took its place.
+/// else drop it: the ending, or the failure that took its place.  With `left`,
+/// what is staged goes there instead of being committed.
 pub(crate) fn settle<T>(
-    writes: Vec<PendingWrite>,
+    mut writes: Vec<PendingWrite>,
     ending: Settled<T>,
+    left: Left<'_>,
     mooring: Option<&Mooring>,
     shell: &mut Shell,
 ) -> Settled<T> {
     // A program may end well on the signal that cut it short.
     let ending = ending.and_then(|value| shell.poll().map(|()| value));
+    if let (Ok(_), Some(left)) = (&ending, left) {
+        left.extend(writes.extract_if(.., |write| matches!(write.handle, WriteHandle::Atomic(_))));
+    }
     writes.into_iter().fold(ending, |ending, write| {
         let span = write.span;
         shell.at_site("redirect", span, |shell| {
@@ -515,7 +513,7 @@ impl Shell {
         let target = write.as_ref().map(|write| write.handle.trace());
         let written =
             (written.map_err(Break::from)).and_then(|()| self.still_holds(path, seen, target));
-        settle(write.into_iter().collect(), written, None, self)
+        settle(write.into_iter().collect(), written, None, None, self)
     }
 
     /// Whether `path` still leads to `target`, and that to the text `seen`.

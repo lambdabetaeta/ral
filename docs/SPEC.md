@@ -1489,7 +1489,7 @@ A stage after a `|` may not take its standard input from elsewhere on the stage 
 
 **Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, named `.ral-write-…`, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. An `exit` or a stop discards it too, even if the program ends with status 0 on the stop's signal. A commit that fails is an error. For a device or other non-regular destination `>` streams instead.
 
-A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `false | sort > f` keeps the old `f`, as `!{ false | sort } > f` does. One that is not the stage's last act, or stands in a `try`, a `within` or a `grant`, is decided when its own command ends. Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
+A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `false | sort > f` keeps the old `f`, as `!{ false | sort } > f` does. A pipeline that is itself the last act of a stage leaves its files to the outer one. One that is not the stage's last act, or stands in a `try`, a `within` or a `grant`, is decided when its own command ends. Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
 
 Atomic `>` protects against failure; it is not a lock, and concurrent writers may still race. The rename comes when the command ends, or its pipeline. What a process that the command left behind writes later is added to the new file, or is lost if the command failed or another `>` has replaced that file since.
 
@@ -3867,7 +3867,7 @@ With a trail open, a program that the grant didn't refuse is recorded with its e
 ⟨(cap snk) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S[out ↦ snk]⟩ ⊳ X                                                  (Cap-break)
 ```
 
-(Hold) applies in the stack that a stage starts with, not in one nested in it, where `κ` holds only frames of calls and `seq (return V)`. `S'` is `S[io]` with the temporary files of `ts` added to `S.held` and the rest of `ts` committed. (Commit) and (Commit-fail) apply where (Hold) does not.
+(Hold) applies in the stack that a stage starts with, where `κ` holds only frames of calls and `seq (return V)`. `S'` is `S[io]` with the temporary files of `ts` added to `S.held` and the rest of `ts` committed. (Commit) and (Commit-fail) apply where (Hold) does not.
 
 `commit` restores the streams, renames each temporary file over its destination in order, up to the first failure, and drops those after it; streamed targets it leaves as they are. `abort` drops the temporaries. Each notes a write per target, except the null device. `Cap-return` ignores `v`. `Cap-break` drops the buffer, so a capture that does not become its value commits nothing; an error halting through it records how many bytes were dropped. A buffer keeps 16 MiB and counts the rest, and the body runs on. Everything that the body writes goes to the buffer: a command's output, every statement of an arm that stands in for a command, a pipeline's final stage.
 
@@ -3954,7 +3954,8 @@ A worker stopped by a cancel or a deadline from inside the session ends in an *e
      Si is S with in the pipe from i-1 and out the pipe to i+1, a new scope below S.scope, and trail ↦ [] unless off, held ↦ [];
      S1 has S's in, Sn has S's out;  S' is S with their trails added, in the order of the stages, and then hi = Si.held settled:
      h1 ... hn in order, by commit while verdict(o1, ..., on) and every commit before are values, else by abort;
-     o is the verdict, or the first failed commit in its place
+     o is the verdict, or the first failed commit in its place;
+     but if κ is as in (Hold) and the verdict a value, h1 ... hn are added to S.held instead
 ⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
      if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes
         (a ^ head that those binds make is none);
