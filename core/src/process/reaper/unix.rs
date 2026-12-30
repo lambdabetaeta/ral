@@ -46,7 +46,7 @@ pub(crate) fn ensure_installed() -> io::Result<()> {
         install_sigchld()?;
         // XNU may have left an earlier exit's signal with a thread that blocks
         // it. The reaper reads this byte only once it has unblocked SIGCHLD.
-        wake();
+        kick();
         *runs = true;
     }
     drop(runs);
@@ -65,9 +65,9 @@ fn install_sigchld() -> io::Result<()> {
     Ok(())
 }
 
-/// Async-signal-safe: one relaxed load and one `write(2)`, ignoring both the
-/// fd not yet being set and the write's own result.
-fn wake() {
+/// Wake the reaper.  Async-signal-safe: one relaxed load and one `write(2)`,
+/// ignoring both the fd not yet being set and the write's own result.
+pub(crate) fn kick() {
     let fd = WAKE_WRITE_FD.load(Ordering::Relaxed);
     if fd >= 0 {
         let byte: u8 = 0;
@@ -78,12 +78,7 @@ fn wake() {
 }
 
 extern "C" fn sigchld_handler(_sig: libc::c_int) {
-    wake();
-}
-
-/// Wake the reaper with an async-signal-safe write for ambient forwarding.
-pub(crate) fn kick() {
-    wake();
+    kick();
 }
 
 /// Restart after a scan panic. Abort if the wake pipe read fails.
