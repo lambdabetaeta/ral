@@ -4,6 +4,7 @@ use crate::agent::Successor;
 use crate::record::{LocalTranscript, Voice};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
+use std::io::Write as _;
 use std::time::Duration;
 
 /// When the engine disconnected: before the session started, mid-session and being
@@ -22,8 +23,7 @@ enum EnginePhase {
 /// A short fixed sentence for the window, plus the run directory to read.
 ///
 /// The engine's own words and [`Disconnect::code`] go to the log through
-/// [`Self::logged`]. An [`Error`](std::error::Error), so `Fleet::prepare` can
-/// carry it whole inside an [`io::Error`](std::io::Error).
+/// [`Self::logged`].
 #[derive(Debug)]
 pub struct EngineLost {
     phase: EnginePhase,
@@ -52,17 +52,17 @@ impl EngineLost {
         }
     }
 
-    #[cfg(any(test, feature = "vm"))]
-    #[must_use]
-    pub fn run_dir(&self) -> &OwnDir {
-        &self.run_dir
-    }
-
     /// The sentence, then the code and the engine's own account: for a log.
-    #[cfg(any(test, feature = "vm"))]
     #[must_use]
     pub fn logged(&self) -> String {
         format!("{self}\n\n({}) {}", self.cause.code(), self.cause)
+    }
+
+    /// Appends `entry` to the run's `engine.log`. Best-effort: no failure here may hide the loss.
+    pub(crate) fn log(&self, entry: &str) {
+        if let Ok(mut log) = self.run_dir.append(crate::app::ENGINE_LOG) {
+            let _ = writeln!(log, "{entry}");
+        }
     }
 
     pub(crate) fn replaced_before_run(cause: &Disconnect, successor: Successor) -> String {
@@ -163,8 +163,6 @@ fn replaced(when: &str, cause: &Disconnect, aftermath: &str, successor: Successo
         successor.words()
     )
 }
-
-impl std::error::Error for EngineLost {}
 
 /// No dash and no code: what happened, what to do, then the path.
 impl std::fmt::Display for EngineLost {

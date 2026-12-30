@@ -39,19 +39,6 @@ pub(crate) enum EngineCause {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum ReapRefusal {
-    #[error("guest init has never minted engine serial {0}")]
-    Unknown(u64),
-    #[error(
-        "guest init could not certify that the engine and its session stopped: they outlasted \
-         its patience, or the machine began to stop first"
-    )]
-    TimedOut,
-    #[error("guest init could not certify that the engine left no remnants: {0}")]
-    Remnants(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LocationError {
     #[error("{0}")]
     Dial(EngineFactoryFailure),
@@ -62,7 +49,7 @@ pub enum LocationError {
     #[error("guest init protocol error: {0}")]
     InitProtocol(String),
     #[error("{0}")]
-    NotReaped(ReapRefusal),
+    NotReaped(guest_abi::init::NotReaped),
     #[error(
         "{} remained after session shutdown",
         ral_core::text::plural(.0.get(), "worker thread")

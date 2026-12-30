@@ -30,8 +30,11 @@ pub(crate) trait Factory: Send + Sync {
     /// The shell location that a resume needs again.
     fn location(&self) -> ShellLocation;
 
-    /// Hears an agent's engine loss, whether replaced or terminal.
-    fn lost(&self, _lost: &EngineLost) {}
+    /// Hears an agent's engine loss, and keeps in the run's `engine.log` what its sentence
+    /// leaves out.
+    fn lost(&self, lost: &EngineLost) {
+        lost.log(&lost.logged());
+    }
 }
 
 /// Certifies that one socket engine and every process in its session have ended.

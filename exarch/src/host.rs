@@ -5,7 +5,7 @@ use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 #[cfg(feature = "vm")]
 pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 #[cfg(feature = "vm")]
-pub use crate::agent::{EngineLost, FolderHost, LocationError, ReapRefusal, Rebind, RebindOutcome};
+pub use crate::agent::{EngineLost, FolderHost, LocationError, Rebind, RebindOutcome};
 pub use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::agent_directory::AgentDirectory;
 use crate::app::BOARD;

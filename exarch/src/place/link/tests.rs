@@ -255,3 +255,31 @@ fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
     );
     assert!(run_dir.path().join("alone").exists());
 }
+
+/// An answered `clear` goes on after the run has ended, and a refused engine's link is heard.
+#[test]
+fn a_link_is_heard_when_unreaped_and_left_to_clear_when_answered() {
+    let run_dir = OwnDir::for_test("place-leave").unwrap();
+    let said = ral_core::data::json::to_datum_vec(Greeting {
+        here: here("box", "a", None),
+        scratch: "/scratch".into(),
+    });
+    let answer = String::from_utf8(ral_core::data::json::to_datum_vec(())).unwrap();
+    let script = format!(
+        "if [ $2 = clear ]; then echo 'exarch {PROTOCOL_VERSION} {answer}'; sleep 1; : > {}; exit; fi; \
+         echo refused >&2; echo 'exarch {PROTOCOL_VERSION} {}'; cat > /dev/null",
+        run_dir.path().join("cleared").display(),
+        String::from_utf8(said).unwrap(),
+    );
+    let place = Place {
+        run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
+        cwd: "/".into(),
+        replica: None,
+    };
+    let scope = ral_core::process::SessionScope::default();
+    drop(dialler("box", place, run_dir.clone(), &scope).unwrap());
+    let log = std::fs::read_to_string(run_dir.path().join(crate::app::ENGINE_LOG)).unwrap();
+    assert_eq!(log, "box: refused\n");
+    let cleared = || run_dir.path().join("cleared").exists().then_some(());
+    assert!(ral_core::test_helper::eventually(Duration::from_secs(5), cleared).is_some());
+}

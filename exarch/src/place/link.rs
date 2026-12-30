@@ -17,7 +17,8 @@ use ral_core::process::Scope;
 use ral_core::protocol::Origin;
 use ral_core::protocol::channel;
 use ral_core::sync::LockExt;
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::io::retry_on_intr;
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -116,14 +117,11 @@ pub(crate) fn retire(
         run: run.clone(),
         run_dir,
     };
-    let mut unsaid = None;
-    for ended in route.end(engines, Some((stop, PARTING)))? {
-        match ended {
-            Ok(()) => {}
-            Err(PlaceFailure::Alive) => return Err(route.failed(PlaceFailure::Alive)),
-            Err(why) => unsaid = Some(route.failed(why)),
-        }
-    }
+    let unsaid = match route.end(engines, Some((stop, PARTING)))? {
+        Ok(()) => None,
+        Err(PlaceFailure::Alive) => return Err(route.failed(PlaceFailure::Alive)),
+        Err(why) => Some(route.failed(why)),
+    };
     route.clear();
     Ok(unsaid)
 }
@@ -197,30 +195,37 @@ impl Route {
         Ok((dialled, machine, scratch))
     }
 
-    /// Have `engines` ended, and judge of each whether it is gone.
+    /// Have `engines` ended, and judge whether all are gone: one that lives outweighs any that
+    /// nobody can account for.
     fn end(
         &self,
         engines: &[RemoteEngine],
         within: Option<Stop<'_>>,
-    ) -> Result<Vec<Result<(), PlaceFailure>>, LocationError> {
-        let mut judged = Vec::new();
+    ) -> Result<Result<(), PlaceFailure>, LocationError> {
+        let mut judged = Ok(());
         for engines in engines.chunks(AT_ONCE) {
             let ids: Vec<&Token> = engines.iter().map(|engine| &engine.id).collect();
             let (_link, _stream, told): (_, _, Verdict) =
                 self.ask("end", &ids, None, PATIENCE, within)?;
             let mut marks = told.engines.iter();
-            judged.extend(engines.iter().map(|engine| {
-                (marks.next()).map_or(Err(PlaceFailure::Unsaid), |mark| {
+            for engine in engines {
+                let one = (marks.next()).map_or(Err(PlaceFailure::Unsaid), |mark| {
                     judge(engine, &told.here, mark)
-                })
-            }));
+                });
+                if judged.is_ok() || one == Err(PlaceFailure::Alive) {
+                    judged = one;
+                }
+            }
         }
         Ok(judged)
     }
 
     /// The run's scratch goes, if the place is to be had.
     fn clear(&self) {
-        let _ = self.ask::<()>("clear", &[], None, PARTING, None);
+        // Once it has answered, it is clearing.
+        if let Ok((link, ..)) = self.ask::<()>("clear", &[], None, PARTING, None) {
+            link.leave();
+        }
     }
 
     /// Run `exarch place VERB` there for this run and its engine `ids`, and read its first line,
@@ -340,7 +345,18 @@ impl Link {
         self.kept.last_words()
     }
 
-    /// The child is waited for in the drop alone, so its group's number is still its own.
+    /// Let the child end by itself, on a thread that then drops the link.
+    fn leave(self) {
+        let _ = std::thread::Builder::new().spawn(move || {
+            let child = WaitId::Pid(Pid::from_child(&self.child));
+            // Left unreaped for the drop.
+            let unreaped = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            let _ = retry_on_intr(|| waitid(child.clone(), unreaped));
+            drop(self);
+        });
+    }
+
+    /// The child is reaped in the drop alone, so its group's number is still its own.
     pub(crate) fn kill(&self) {
         let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
     }
@@ -376,7 +392,18 @@ impl Reaper for RemoteReaper {
         if let Some(link) = link {
             self.route.log(&link);
         }
-        (ended.into_iter().collect::<Result<(), _>>()).map_err(|cause| self.route.failed(cause))
+        ended.map_err(|cause| self.route.failed(cause))
+    }
+}
+
+/// A link that nobody reaped is ended, and its last words are kept.
+impl Drop for RemoteReaper {
+    fn drop(&mut self) {
+        let link = self.link.lock_ignore_poison().take();
+        if let Some(link) = link {
+            link.kill();
+            self.route.log(&link);
+        }
     }
 }
 

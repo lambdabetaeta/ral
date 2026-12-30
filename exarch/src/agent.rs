@@ -31,7 +31,7 @@ pub(crate) mod testkit;
 pub(crate) mod tools;
 
 #[cfg(feature = "vm")]
-pub use crate::failure::{LocationError, ReapRefusal};
+pub use crate::failure::LocationError;
 #[cfg(test)]
 pub(crate) use arrival::Prompt;
 pub(crate) use build::Propose;

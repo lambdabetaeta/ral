@@ -7,7 +7,7 @@ use crate::agent::factory::{Factory, LocalFactory};
 use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
 use crate::agent::spawn::{PendingAgent, park};
-use crate::agent::{Agent, Body, EngineState, FolderHost, gauge, nudge};
+use crate::agent::{Agent, Body, EngineLost, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::IdleLimit;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
@@ -35,8 +35,11 @@ use std::{
 pub(crate) const FIRST_NAME: &str = "exarch";
 pub(super) const FIRST_ID: AgentId = AgentId::new(0);
 
-pub(super) fn unstarted(why: &Disconnect, run_dir: &OwnDir) -> io::Error {
-    io::Error::other(crate::agent::EngineLost::starting(why, run_dir))
+/// The error of an engine that did not start, which `factory` hears of first.
+pub(super) fn unstarted(factory: &dyn Factory, why: &Disconnect, run_dir: &OwnDir) -> io::Error {
+    let lost = EngineLost::starting(why, run_dir);
+    factory.lost(&lost);
+    io::Error::other(lost.to_string())
 }
 
 /// The project's folder, or why no model can be saved in it, and the number of the last line
@@ -195,17 +198,17 @@ impl Fleet {
         recorded: RecordedGrants,
     ) -> io::Result<(PreparedFleet, Engine)> {
         let run_dir = &cfg.run_dir;
-        let lost = |why: WaitError| unstarted(&why.into_disconnect(), run_dir);
         let LaunchEngine { factory, session } = launch_engine;
+        let lost = |why: WaitError| unstarted(&*factory, &why.into_disconnect(), run_dir);
         let mut recipe = Recipe {
             template: Arc::from(system),
             engine: session,
         };
         let engine = (factory.make(recipe.fresh(recorded, true), &cfg.stop))
-            .map_err(|why| unstarted(&why, run_dir))?;
+            .map_err(|why| unstarted(&*factory, &why, run_dir))?;
         recipe.template = crate::prompt::furnish(&recipe.template, engine.transport(), &cfg.stop)
             .map_err(|why| {
-            let _ = engine.end(&SessionScope::default());
+            let _ = engine.end(&cfg.stop);
             io::Error::other(why)
         })?;
         let builtins = engine.read(&cfg.stop, |t| t.builtin_names());

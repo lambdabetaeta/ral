@@ -148,7 +148,10 @@ impl PreparedFleet {
         let who = self.launch.root(FIRST_ID, FIRST_NAME.into(), &self.scope);
         let grants = first
             .read(&self.launch.policy.stop, |t| t.recorded_grants())
-            .map_err(|why| unstarted(&why.into_disconnect(), self.launch.run_dir()))?;
+            .map_err(|why| {
+                let why = why.into_disconnect();
+                unstarted(&*self.launch.factory, &why, self.launch.run_dir())
+            })?;
         let root = PreparedAgent::new(&self.launch, who, first, provider, grants)
             .map_err(io::Error::other)?;
         Ok(super::recover::PreparedRun::start(self, root))

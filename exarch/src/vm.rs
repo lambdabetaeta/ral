@@ -4,7 +4,6 @@
 //! changes, engine dials and reaps share its lock.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
@@ -12,8 +11,7 @@ use std::time::Duration;
 use crate::app::{App, RunLock, SCRATCH_VAR};
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
-    Dialled, Engine, EngineLost, Factory, Host, LaunchEngine, LocationError, ReapRefusal, Reaper,
-    undialled,
+    Dialled, Engine, EngineLost, Factory, Host, LaunchEngine, LocationError, Reaper, undialled,
 };
 use crate::policy::{CapabilityFile, Ceiling};
 #[cfg(test)]
@@ -22,7 +20,7 @@ use crate::record::{Proof, RecordedFolder, ShellLocation};
 use crate::site::{Silent, site};
 use guest_abi::egress::NetPolicy;
 use guest_abi::init::{
-    Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
+    Answer, HOST_REAP_TIMEOUT, ReadError, Request, Serial, read_answer, write_request,
 };
 use netgate::Gate;
 #[cfg(any(test, feature = "test-util"))]
@@ -30,7 +28,6 @@ use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
 use ral_core::environ::EnvVars;
-use ral_core::own::OwnDir;
 use ral_core::path::{
     RealPath, RemotePath, XdgKind, shown, spelled, to_text, walk_dir, whereabouts,
 };
@@ -352,16 +349,6 @@ pub fn opening_folders<'a>(
 
 const PROLOGUE_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl From<NotReaped> for ReapRefusal {
-    fn from(refusal: NotReaped) -> Self {
-        match refusal {
-            NotReaped::Unknown(serial) => Self::Unknown(serial.0),
-            NotReaped::TimedOut => Self::TimedOut,
-            NotReaped::Remnants(why) => Self::Remnants(why),
-        }
-    }
-}
-
 fn read_prologue(mut stream: channel::Stream) -> Result<(channel::Stream, Serial), LocationError> {
     let mut read = || -> std::io::Result<Serial> {
         stream.set_read_timeout(Some(PROLOGUE_TIMEOUT))?;
@@ -477,7 +464,7 @@ impl Reaper for GuestReaper {
         write_request(&mut stream, &Request::Reap(self.serial)).map_err(init_packet_error)?;
         match read_answer(&mut stream).map_err(init_read_error)? {
             Answer::Reaped => Ok(()),
-            Answer::NotReaped(why) => Err(LocationError::NotReaped(why.into())),
+            Answer::NotReaped(why) => Err(LocationError::NotReaped(why)),
         }
     }
 }
@@ -534,13 +521,15 @@ impl Factory for MachineFactory {
         ShellLocation::Machine
     }
 
-    /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first
-    /// loss only: one machine has one console, and each loss would append all of it again.
+    /// Logs every loss, and the guest's console with the first alone: one machine has one
+    /// console, and each loss would append all of it again.
     fn lost(&self, lost: &EngineLost) {
+        let mut entry = lost.logged();
         self.console.call_once(|| {
             let console = self.machine.lock_ignore_poison().console();
-            capture(lost.run_dir(), &lost.logged(), &console);
+            entry = console.report(&entry, |path| shown(path));
         });
+        lost.log(&entry);
     }
 }
 
@@ -704,10 +693,7 @@ impl Guest {
         };
         match begin(mounts, launch_engine) {
             Ok((host, begun)) => Ok((Self { factory, host, net }, begun)),
-            Err(why) => {
-                let why = start_failed(&factory, &why);
-                Err(amid(why, finish_guest(factory, &net)))
-            }
+            Err(why) => Err(amid(why.to_string(), finish_guest(factory, &net))),
         }
     }
 
@@ -802,37 +788,12 @@ fn unshared(name: &FolderName, share: &Share, error: MountError) -> String {
     }
 }
 
-fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
-    let mut error: &(dyn std::error::Error + 'static) = why;
-    loop {
-        if let Some(lost) = error.downcast_ref::<EngineLost>() {
-            factory.lost(lost);
-            return why.to_string();
-        }
-        let next = error
-            .downcast_ref::<std::io::Error>()
-            .and_then(|io| io.get_ref().map(|source| source as &dyn std::error::Error))
-            .or_else(|| error.source());
-        let Some(source) = next else {
-            return format!("the assistant could not be set up: {why}");
-        };
-        error = source;
-    }
-}
-
-/// Capture is best-effort: failure must not hide the engine's original error.
-fn capture(run_dir: &OwnDir, why: &str, console: &GuestConsole) -> Option<()> {
-    let mut file = run_dir.append(crate::app::ENGINE_LOG).ok()?;
-    file.write_all(console.report(why, |p| shown(p)).as_bytes())
-        .ok()?;
-    file.flush().ok()
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
     use guest_abi::init::{read_request, write_answer};
+    use ral_core::own::OwnDir;
     use ral_core::process::{RootCause, SessionScope};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1094,6 +1055,7 @@ mod tests {
         let log = std::fs::read_to_string(run_dir.path().join(crate::app::ENGINE_LOG))
             .expect("captured loss");
         assert_eq!(log.matches("Assistant engine lost").count(), 1, "{log}");
+        assert_eq!(log.matches("(engine-closed)").count(), 2, "{log}");
     }
 
     #[test]

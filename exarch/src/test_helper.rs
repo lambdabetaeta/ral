@@ -1,7 +1,7 @@
 //! A real engine on a local socket, shared by socket tests.
 
 use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
-use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
+use crate::failure::{EngineFactoryFailure, LocationError};
 use crate::record::RemoteEngine;
 use crate::record::ShellLocation;
 use guest_abi::layout::ENGINE_FD;
@@ -194,7 +194,9 @@ impl Reaper for FakeReaper {
         }
         self.reaps.fetch_add(1, Ordering::SeqCst);
         if self.lingers.load(Ordering::SeqCst) {
-            return Err(LocationError::NotReaped(ReapRefusal::TimedOut));
+            return Err(LocationError::NotReaped(
+                guest_abi::init::NotReaped::TimedOut,
+            ));
         }
         self.kill()
             .map_err(|e| LocationError::Wait(ral_core::io::failure(&e)))

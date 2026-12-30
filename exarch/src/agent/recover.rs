@@ -177,7 +177,10 @@ pub(crate) fn preflight(
                             recipe.fresh(grants.clone(), above.is_none()),
                             &fleet.launch.policy.stop,
                         )
-                        .map_err(|why| unstarted(&why, fleet.launch.run_dir()).to_string())?,
+                        .map_err(|why| {
+                            let launch = &fleet.launch;
+                            unstarted(&*launch.factory, &why, launch.run_dir()).to_string()
+                        })?,
                 };
                 let called = started.name.as_str().into();
                 let who = match &above {

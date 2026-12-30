@@ -554,10 +554,12 @@ fn a_remote_engine_is_certified_in_the_log_before_the_agent_has_it() {
 #[cfg(unix)]
 #[test]
 fn a_stop_ends_the_wait_for_a_lost_engine_that_has_no_successor() {
-    use crate::failure::{LocationError, ReapRefusal};
+    use crate::failure::LocationError;
     let factory = FakeFactory::new([
         Guest::Lingers,
-        Guest::Refuses(LocationError::NotReaped(ReapRefusal::TimedOut)),
+        Guest::Refuses(LocationError::NotReaped(
+            guest_abi::init::NotReaped::TimedOut,
+        )),
     ]);
     let (mut root, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory.clone());
     let lost = disconnect(&root);
