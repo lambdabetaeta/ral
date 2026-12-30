@@ -41,21 +41,21 @@ pub(super) fn windowed(
     let opened = prepare_provider(
         app::EXARCH,
         &launch.on,
-        cwd.as_path(),
+        folder.as_path(),
         &stores,
         run.is_some(),
     )?;
     let launcher = Launcher {
         matches,
         launch,
-        cwd,
+        folder: folder.clone(),
         stores,
         provider_source: opened.provider_source,
         tuning: opened.tuning,
     };
     let mut next_window = match run {
         Some(run) => launcher.resumed(&run, deadline)?,
-        None => launcher.start_new(opened.choice)?,
+        None => launcher.start_new(opened.provider)?,
     };
     if !io::stdout().is_terminal() {
         return Err("a window needs a terminal, and --prompt or --detach none".into());
@@ -65,9 +65,10 @@ pub(super) fn windowed(
     let mut stop = boot::face_process_signals(&terminal).map_err(crate::signals::unheard)?;
     let (mut picked, mut unsent) = (None::<Box<PickByName>>, Vec::new());
     loop {
-        let window = match next_window {
-            NextWindow::Window(window) => Ok(*window),
-            NextWindow::Flags(flags) => launcher.start(&flags, &stop),
+        // Whether this window started the exarchate, or only visits it.
+        let (window, ours) = match next_window {
+            NextWindow::Window(window) => (Ok(*window), false),
+            NextWindow::Flags(flags) => (launcher.start(&flags, &stop), true),
         };
         let begin = |window: &mut window::Window, root| {
             if window.started() {
@@ -87,7 +88,7 @@ pub(super) fn windowed(
         let left = window.and_then(|window| {
             watch(
                 &here,
-                Some(&launcher),
+                Some((&launcher, ours)),
                 window,
                 accounts,
                 vi,
@@ -102,8 +103,7 @@ pub(super) fn windowed(
         match left? {
             tui::WindowExit::For(next) => (next_window, picked) = (next, None),
             tui::WindowExit::Picked(pick, text) => {
-                let choice = launcher.provider_source.choice(&pick).map_err(Some);
-                next_window = launcher.start_new(choice)?;
+                next_window = launcher.start_new(launcher.picked(&pick).map_err(Some))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
             tui::WindowExit::Ended if words.is_some() => {
@@ -173,7 +173,7 @@ type Accounts<'a> = (
 /// the rest as [`tui::run`].
 fn watch(
     machine: &window::attach::Machine,
-    launcher: Option<&Launcher>,
+    launcher: Option<(&Launcher, bool)>,
     window: window::Window,
     (account_store, reread, provider_source): Accounts<'_>,
     vi: bool,
@@ -181,6 +181,8 @@ fn watch(
     begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<UserMessage>,
 ) -> Result<tui::WindowExit, String> {
     use tui::WindowExit;
+    let ours = launcher.is_some_and(|(_, ours)| ours);
+    let launcher = launcher.map(|(launcher, _)| launcher);
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let window::messages::RunInfo { run, alone, .. } = window.run_info().clone();
     let name = window::start::named(&run);
@@ -217,7 +219,7 @@ fn watch(
             ral_core::outln!("{}", dissolved(&run, &log));
         }
         WindowExit::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
-        _ if launcher.is_some() && !log.said() || alone.is_some() => {
+        _ if ours && !log.said() || alone.is_some() => {
             let restored = restored(&log);
             ral_core::outln!("The exarchate ends with this window{restored}.");
         }

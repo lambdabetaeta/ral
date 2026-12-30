@@ -18,7 +18,7 @@ use crate::provider::credential::CredentialStore;
 use crate::provider::identity::Login;
 use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
-use crate::provider::{self, Choice, Provider, ProviderSource, ProviderStores, Tuning};
+use crate::provider::{self, Provider, ProviderSource, ProviderStores, Tuning};
 use crate::record::{AgentId, PostId, ShellLocation, recover};
 use crate::runs::Resume;
 use crate::window::{self, attach::Machine, serve::Finally};
@@ -33,9 +33,9 @@ use clap::ArgMatches;
 use guest_abi::egress::NetPolicy;
 use ral_core::authority::grant::value::{Item, Server};
 use ral_core::io::terminal::TerminalState;
+use ral_core::io::{Sink, Words};
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, XdgKind, shown, spelled};
-use ral_core::io::{Sink, Words};
 use ral_core::process::{Scope, ScopeNode, until_a_signal};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
@@ -108,7 +108,7 @@ pub(crate) fn dispatch(
                 product
                     .account_store()
                     .forget_mcp_token(&address.parse()?)?;
-                ral_core::errln!("No token is saved for {address} now.");
+                ral_core::errln!("exarch sends no saved token to {address} from now on.");
                 Ok(())
             }
             cli::Command::Logout { account, all } => provider::oauth::logout(account, all),
@@ -469,6 +469,8 @@ struct Process {
     product: &'static Product,
     /// Over the config files as they were read when this launch began.
     account_store: AccountStore,
+    /// The grants that those files give.
+    granted: Vec<policy::CapabilityFile>,
     mcp_servers: BTreeSet<Address>,
     stores: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
@@ -482,19 +484,23 @@ struct Process {
 type StarterPipes = (PipeReader, File);
 
 impl Process {
-    /// The accounts, and what the project of `folder` runs on.
+    /// The accounts, and what the project of `folder` runs on. With no screen to pick a model on, a
+    /// new run that has none ends here.
     fn opened(
         &self,
         on: &cli::ModelFlags,
         folder: &Path,
         resumed: bool,
+        mode: Frontend,
     ) -> Result<LaunchAccounts, String> {
-        prepare_provider(self.product.app, on, folder, &self.stores, resumed)
-    }
-
-    /// The grants that the config files give now.
-    fn granted(&self) -> Result<Vec<policy::CapabilityFile>, String> {
-        granted(self.product, &self.account_store.stated()?)
+        let opened = prepare_provider(self.product.app, on, folder, &self.stores, resumed)?;
+        if let (Err(why), false) = (&opened.provider, resumed) {
+            return Err(unchosen(
+                why.as_deref().unwrap_or("no model is chosen"),
+                mode,
+            ));
+        }
+        Ok(opened)
     }
 
     /// Read the vault, which may hang, so a signal or the starter's going ends the wait.
@@ -506,7 +512,7 @@ impl Process {
         stop: ScopeNode,
     ) -> Result<Self, String> {
         // A refused grant ends the launch before the vault is read.
-        granted(product, &account_store.stated()?)?;
+        let granted = granted(product, &account_store.stated()?)?;
         let starter = matches!(mode, Frontend::Served { .. })
             .then(|| window::start::aside(stop.clone()))
             .transpose()
@@ -519,6 +525,7 @@ impl Process {
         Ok(Self {
             product,
             account_store,
+            granted,
             mcp_servers,
             stores: ProviderStores::new(store, product.app),
             stop,
@@ -543,14 +550,12 @@ fn run_local(
     );
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let opened = process.opened(&c.on, cwd.as_path(), resume.is_some())?;
+    let opened = process.opened(&c.on, cwd.as_path(), resume.is_some(), mode)?;
     // Bound first, so that it goes last.
-    let (_unbegun, run, lock, resumed) = run_of(product.app, resume, cwd.as_path(), mode)?;
+    let (_unbegun, run, lock, resumed, log) = run_of(product.app, resume, cwd.as_path(), mode)?;
     let scratch = scratch_of(product.app, bound, &run, lock)?;
-    let uncleared = scratch.uncleared.clone();
     let own = ral_core::authority::sandbox::pinned_arg0();
-    let config = process.granted()?;
-    let stack = policy::for_invocation(scratch.spelling(), sandbox, &config, own)
+    let stack = policy::for_invocation(scratch.spelling(), sandbox, &process.granted, own)
         .map_err(|e| e.with_hints(kept).plain())?;
     // Asked where offline too, since a yes may give the network.
     let search = net_policy::load()?.search;
@@ -585,7 +590,9 @@ fn run_local(
         }))
     });
     let launching = PendingLaunch {
-        info: session_info(product, c, sandbox, &config, cwd.as_path(), &system),
+        sandbox,
+        folder: cwd.as_path(),
+        log: Cell::new(log),
         c,
         mode,
         run: &run,
@@ -594,7 +601,6 @@ fn run_local(
         search,
         reach,
         configs,
-        uncleared,
         process,
     };
     launching.host(stage, resumed, system, None, |_| Ok(engine))
@@ -627,10 +633,9 @@ fn run_given(
     let project = folders::project_of(folders.first().map(|first| &first.folder)).to_owned();
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let opened = process.opened(&c.on, &project, resume.is_some())?;
-    let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &project, mode)?;
+    let opened = process.opened(&c.on, &project, resume.is_some(), mode)?;
+    let (_unbegun, run, lock, resumed, log) = run_of(product.app, resume, &project, mode)?;
     let scratch = scratch_of(product.app, bound, &run, lock)?;
-    let uncleared = scratch.uncleared.clone();
     let floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("this computer cannot run a shell").plain())?;
     let here = folders::HostShells {
@@ -638,8 +643,8 @@ fn run_given(
         scratch: Arc::clone(&scratch),
         baseline: floor.baseline().clone(),
     };
-    let files = process.granted()?;
-    let config = folders::config_over(&files, &folders);
+    let files = &process.granted;
+    let config = folders::config_over(files, &folders);
     let (stack, cwd, system) = here.grants_for(product, profile, &config, &folders)?;
     let search = !stack.offline() && net_policy::load()?.search;
     let reach = reach(process, sandbox, &config, false, false);
@@ -647,7 +652,9 @@ fn run_given(
     let place = folders::ShellBackend::Here(here);
     let shares = folders::Shares::new(product, profile, place, files.clone(), folders);
     let launching = PendingLaunch {
-        info: session_info(product, c, sandbox, &files, &project, &system),
+        sandbox,
+        folder: &project,
+        log: Cell::new(log),
         c,
         mode,
         run: &run,
@@ -656,7 +663,6 @@ fn run_given(
         search,
         reach,
         configs: None,
-        uncleared,
         process,
     };
     let folder_host: Shared = Mutex::new(Box::new(shares));
@@ -693,15 +699,22 @@ type ResumeInput = (
     recover::ResumeOptions,
 );
 
+/// Bound in this order, so that they fall in the other: stderr is the person's again, and the run is
+/// let go, before its folder is cleared and what the log had is told.
 type RunParts = (
     Option<runs::NewRunDir>,
     OwnDir,
     app::RunLock,
     Option<ResumeInput>,
+    Option<Log>,
 );
 
-/// The run that `resume` opens again, or a new one of the project at `cwd`. A detached one that no
-/// window could come to is refused here, before anything of it is touched.
+/// A served exarchate's stderr, on the run's log, and how long that was before.
+type Log = (redirect::Stderr, usize);
+
+/// The run that `resume` opens again, or a new one of the project at `cwd`. A served one's stderr
+/// goes to its log, and a detached one that no window could come to is refused here, before anything
+/// of it is touched.
 fn run_of(
     app: app::App,
     resume: Option<Resume>,
@@ -717,18 +730,26 @@ fn run_of(
         let (run, lock) = app.new_run(cwd)?;
         (runs::NewRunDir::of(app, cwd, &run), run, lock, None)
     };
-    if matches!(mode, Frontend::Served { detached: true, .. }) {
-        window::socket::Socket::bind(app, &run_name(&run))
-            .map_err(|why| format!("no window could ever come to a detached exarchate: {why}"))?;
+    let mut log = None;
+    if let Frontend::Served { detached, .. } = mode {
+        let had = run.read(app::STDERR_LOG).map_or(0, |log| log.len());
+        let stderr = redirect::stderr_to(&run)
+            .map_err(|why| format!("could not redirect the output for {run}: {why}"))?;
+        log = Some((stderr, had));
+        if detached {
+            window::socket::Socket::bind(app, &run_name(&run)).map_err(|why| {
+                format!("no window could ever come to a detached exarchate: {why}")
+            })?;
+        }
     }
-    Ok((unbegun, run, lock, from))
+    Ok((unbegun, run, lock, from, log))
 }
 
 /// The accounts of a launch, and what it is to run on.
 struct LaunchAccounts {
     provider_source: Arc<ProviderSource>,
-    /// Or why the launch names none, where that is news.
-    choice: Result<Choice, Option<String>>,
+    /// Or why the launch has none, where that is news.
+    provider: Result<Arc<Provider>, Option<String>>,
     tuning: Tuning,
     roles: provider::roles::Roles,
 }
@@ -738,15 +759,17 @@ struct PendingLaunch<'a> {
     c: &'a cli::Launch,
     mode: Frontend,
     run: &'a OwnDir,
-    info: SessionInfo<'a>,
+    sandbox: &'a policy::Sandbox,
+    /// Whose project it is.
+    folder: &'a Path,
+    /// Taken when serving begins.
+    log: Cell<Option<Log>>,
     opened: LaunchAccounts,
     disk_warn_bytes: Option<u64>,
     search: bool,
     reach: Reach,
     /// `None` where no agent may ask for a change of the config.
     configs: Option<Arc<Mutex<configs::Configs>>>,
-    /// As [`app::Scratch::uncleared`].
-    uncleared: Option<String>,
     process: &'a Process,
 }
 
@@ -754,7 +777,7 @@ struct PendingLaunch<'a> {
 enum ReadyFrontend {
     Headless(headless::OutputFormat),
     Served {
-        stderr: redirect::Stderr,
+        log: Log,
         /// The socket for other windows, or the reason they cannot attach.
         socket: Result<window::socket::Socket, String>,
         starter: StarterPipes,
@@ -780,13 +803,6 @@ impl PendingLaunch<'_> {
         self.attend(entered, host, &staged, |host| host, Host::end)
     }
 
-    fn build(&self, choice: &Choice, tuning: &Tuning) -> Result<Arc<Provider>, String> {
-        let (cap, admit) = (self.c.on.max_tokens, provider::unrecorded());
-        self.opened
-            .provider_source
-            .build(choice, tuning, cap, &admit)
-    }
-
     /// Ready the frontend, and `open` a new run with its model and its first words, or the one
     /// `resumed`.
     fn begin<T>(
@@ -795,10 +811,7 @@ impl PendingLaunch<'_> {
         resumed: Option<ResumeInput>,
         open: impl FnOnce(agent::LaunchConfig, StartFn<'_>) -> Result<T, String>,
     ) -> Result<(ReadyFrontend, T), String> {
-        let named = match &self.opened.choice {
-            Ok(choice) => Ok(self.build(choice, &self.opened.tuning)?),
-            Err(why) => Err(why.as_deref().unwrap_or("no model is chosen")),
-        };
+        let named = self.opened.provider.as_ref().ok().cloned();
         let provider = named.clone();
         let begin: StartFn<'_> = if let Some((tree, admitted, options)) = resumed {
             // A window shows it from the log.
@@ -808,11 +821,11 @@ impl PendingLaunch<'_> {
                 ral_core::errln!("exarch: {warning}");
             }
             Box::new(move |cfg, system, engine| {
-                let named = provider.as_ref().ok();
+                let named = provider.as_ref();
                 Host::resume(cfg, system, engine, named, tree, admitted, &options)
             })
         } else {
-            let provider = provider.map_err(|why| unchosen(why, self.mode))?;
+            let provider = provider.ok_or("no model is chosen")?;
             Box::new(move |config, system, engine| {
                 let grants = RecordedGrants::default();
                 Host::start(config, system, engine, provider, grants, stage)
@@ -820,7 +833,7 @@ impl PendingLaunch<'_> {
         };
         let entered = self.enter()?;
         let begun = open(self.config(&self.process.stop), begin)?;
-        if let Ok(provider) = named {
+        if let Some(provider) = named {
             self.remember(&provider);
         }
         Ok((entered, begun))
@@ -831,13 +844,12 @@ impl PendingLaunch<'_> {
         Ok(match self.mode {
             Frontend::Headless(format) => ReadyFrontend::Headless(format),
             Frontend::Served { .. } => {
-                let unredirected = |e| format!("could not redirect the output for {run}: {e}");
-                let stderr = redirect::stderr_to(run).map_err(unredirected)?;
-                window::start::console(run).map_err(unredirected)?;
+                window::start::console(run)
+                    .map_err(|e| format!("could not redirect the output for {run}: {e}"))?;
                 let starter = self.process.starter.take();
                 let socket = window::socket::Socket::bind(self.process.product.app, &run_name(run));
                 ReadyFrontend::Served {
-                    stderr,
+                    log: self.log.take().expect("a served one's log is redirected"),
                     socket: socket.map_err(|why| why.to_string()),
                     starter: starter.expect("a served one is entered once"),
                 }
@@ -847,7 +859,7 @@ impl PendingLaunch<'_> {
 
     /// Save the model that the run began on, for the next launch here.
     fn remember(&self, provider: &Provider) {
-        if let Ok(project) = self.process.product.app.project(self.info.folder) {
+        if let Ok(project) = self.process.product.app.project(self.folder) {
             let _ = provider::state::save(&project, &State::of(provider.selected()));
         }
     }
@@ -861,10 +873,11 @@ impl PendingLaunch<'_> {
         host: impl Fn(&L) -> &Host,
         end: impl FnOnce(L) -> Vec<String>,
     ) -> Result<(), String> {
-        let (run, info, provider_source) = (self.run, &self.info, &self.opened.provider_source);
+        let (run, provider_source) = (self.run, &self.opened.provider_source);
+        let info = self.info(host(&living).system_size);
         match entered {
             ReadyFrontend::Headless(format) => {
-                for why in self.uncleared.iter().chain(&self.info.differs) {
+                if let Some(why) = &info.differs {
                     ral_core::errln!("exarch: {why}");
                 }
                 let host = host(&living);
@@ -875,7 +888,7 @@ impl PendingLaunch<'_> {
                     let selected = host.directory().selected(root);
                     headless::Headless::new(root, seed, &mut out, &mut err, terminal).run(
                         &host.directory(),
-                        info,
+                        &info,
                         selected.as_ref(),
                         host.not_given(),
                         run,
@@ -887,7 +900,7 @@ impl PendingLaunch<'_> {
                 combine_failures(result, &end(living))
             }
             ReadyFrontend::Served {
-                stderr,
+                log: (stderr, had),
                 socket,
                 starter: (input, output),
             } => {
@@ -907,7 +920,7 @@ impl PendingLaunch<'_> {
                 let run_info = window::messages::RunInfo {
                     folder: shown(info.folder),
                     run: shown(run.path()),
-                    card: card::session::session_card(info, at.not_given()),
+                    card: card::session::session_card(&info, at.not_given()),
                     resumed: at.resumed().clone(),
                     alone,
                 };
@@ -916,8 +929,11 @@ impl PendingLaunch<'_> {
                 let source = Arc::clone(provider_source);
                 let directory = self.answering(at);
                 let hub = window::serve::Hub::new(directory, source, run_info, reread);
-                if let Some(why) = &self.uncleared {
-                    host(&living).directory().live().trouble(why.clone());
+                // What the start had to say, which only its log heard.
+                let log = run.read(app::STDERR_LOG).unwrap_or_default();
+                let new = String::from_utf8_lossy(log.get(had..).unwrap_or_default());
+                for why in new.lines().filter_map(|line| line.strip_prefix("exarch: ")) {
+                    host(&living).directory().live().trouble(why.to_owned());
                 }
                 let idle = IdleLimit::After(product.exarchate_idle);
                 if let IdleLimit::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
@@ -971,6 +987,23 @@ impl PendingLaunch<'_> {
         }))
     }
 
+    /// The launch details shown on the opening card.
+    fn info(&self, system_size: usize) -> SessionInfo<'_> {
+        let product = self.process.product;
+        SessionInfo {
+            system_size,
+            system_files: &self.c.system_files,
+            sandbox: self.sandbox,
+            config: &self.process.granted,
+            folder: self.folder,
+            at: self.c.at.as_deref(),
+            // Synod takes no project's file.
+            differs: (!matches!(product.shells, Shells::MachineOnly))
+                .then(|| config::change::differs(product.app, self.folder))
+                .flatten(),
+        }
+    }
+
     /// The launch's configuration under the parsed command line, which `stop` stops.
     fn config(&self, stop: &Scope) -> agent::LaunchConfig {
         let (c, headless) = (self.c, self.mode.is_headless());
@@ -985,7 +1018,7 @@ impl PendingLaunch<'_> {
                     configs.lock_ignore_poison().propose(of, text, why, model)
                 })
             }),
-            sandbox: (!self.process.product.shells.is_app()).then(|| self.info.sandbox.clone()),
+            sandbox: (!self.process.product.shells.is_app()).then(|| self.sandbox.clone()),
             agent_idle: c
                 .agent_idle
                 .unwrap_or(IdleLimit::After(agent::fleet::AGENT_IDLE)),
@@ -1004,7 +1037,7 @@ impl PendingLaunch<'_> {
             provider_source: Arc::clone(&self.opened.provider_source),
             roles: self.opened.roles.clone(),
             saved_model: Mutex::new(agent::SavedModel {
-                project: (self.process.product.app.project(self.info.folder))
+                project: (self.process.product.app.project(self.folder))
                     .map_err(|error| error.to_string()),
                 line: 0,
             }),
@@ -1058,18 +1091,16 @@ fn prepare_provider(
     )?;
     let provider_source = Arc::new(ProviderSource::Live(stores.clone()));
     let roles = provider::roles::Roles::mint(roles, &provider_source, &tuning, on.max_tokens)?;
-    let choice = match opening {
-        InitialChoice::Named(choice) => {
-            // A wrong name ends the launch before anything is made.
-            let _ = provider_source.build(&choice, &tuning, on.max_tokens, &admit)?;
-            Ok(choice)
-        }
-        InitialChoice::Restored(choice) => Ok(choice),
+    let build = |choice| provider_source.build(&choice, &tuning, on.max_tokens, &admit);
+    let provider = match opening {
+        // A wrong name ends the launch before anything is made.
+        InitialChoice::Named(choice) => Ok(build(choice)?),
+        InitialChoice::Restored(choice) => build(choice).map_err(Some),
         InitialChoice::Choose(why) => Err(why),
     };
     Ok(LaunchAccounts {
         provider_source,
-        choice,
+        provider,
         tuning,
         roles,
     })
@@ -1088,29 +1119,6 @@ fn unchosen(why: &str, mode: Frontend) -> String {
     )
 }
 
-/// The launch details shown on the opening card.
-fn session_info<'a>(
-    product: &Product,
-    c: &'a cli::Launch,
-    sandbox: &'a policy::Sandbox,
-    config: &'a [policy::CapabilityFile],
-    folder: &'a Path,
-    system: &str,
-) -> SessionInfo<'a> {
-    SessionInfo {
-        system_size: system.len(),
-        system_files: &c.system_files,
-        sandbox,
-        config,
-        folder,
-        at: c.at.as_deref(),
-        // Synod takes no project's file.
-        differs: (!matches!(product.shells, Shells::MachineOnly))
-            .then(|| config::change::differs(product.app, folder))
-            .flatten(),
-    }
-}
-
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
 #[cfg(unix)]
 fn run_at(
@@ -1124,17 +1132,16 @@ fn run_at(
 ) -> Result<(), String> {
     let cwd = &sandbox.cwd;
     let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
-    let config = process.granted()?;
-    let ceiling =
-        policy::ceiling(profile, &config, sandbox.extend.as_deref()).map_err(|e| e.plain())?;
+    let ceiling = policy::ceiling(profile, &process.granted, sandbox.extend.as_deref())
+        .map_err(|e| e.plain())?;
     let offline = policy::offline(&ceiling);
     let search = !offline && net_policy::for_profile(profile)?.search;
     let place = process.account_store.place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let opened = process.opened(&c.on, cwd.as_path(), resume.is_some())?;
+    let opened = process.opened(&c.on, cwd.as_path(), resume.is_some(), mode)?;
     let system = prompt::assemble_remote(&c.system_files, !mode.is_headless(), c.edit)?;
     let app = process.product.app;
-    let (_unbegun, run, _lock, mut resumed) = run_of(app, resume, cwd.as_path(), mode)?;
+    let (_unbegun, run, _lock, mut resumed, log) = run_of(app, resume, cwd.as_path(), mode)?;
     let stop = &process.stop;
     if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
@@ -1150,7 +1157,9 @@ fn run_at(
         };
     }
     let launching = PendingLaunch {
-        info: session_info(process.product, c, sandbox, &config, cwd.as_path(), &system),
+        sandbox,
+        folder: cwd.as_path(),
+        log: Cell::new(log),
         c,
         mode,
         run: &run,
@@ -1159,7 +1168,6 @@ fn run_at(
         search,
         reach: reach(process, sandbox, &[], true, offline),
         configs: None,
-        uncleared: None,
         process,
     };
     let reach = |stop: &Scope| {
@@ -1203,8 +1211,7 @@ fn run_vm(
     };
     // A machine has another `cwd` than the files mean.
     let at = CwdPath::new(folder.clone()).unwrap_or_else(|_| sandbox.cwd.clone());
-    let files = process.granted()?;
-    let global = (files.iter())
+    let global = (process.granted.iter())
         .map(|read| read.clone().moored(&at))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|why| why.plain())?;
@@ -1219,7 +1226,7 @@ fn run_vm(
     } else {
         (product.net_policy)(profile)?
     };
-    let opened = process.opened(&c.on, &folder, resume.is_some())?;
+    let opened = process.opened(&c.on, &folder, resume.is_some(), mode)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
     let media = vm::boot_media(product.app, product.rootfs)?;
@@ -1228,14 +1235,16 @@ fn run_vm(
         .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
     // Until here a signal ends the process.
     boot::face_process_signals(&terminal).map_err(signals::unheard)?;
-    let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &folder, mode)?;
+    let (_unbegun, run, lock, resumed, log) = run_of(product.app, resume, &folder, mode)?;
     let host_folders: Vec<_> = folders.iter().map(|had| had.folder.root()).collect();
     let system = (product.prompt)(&|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile, offline)
     })?;
     let launching = PendingLaunch {
-        info: session_info(product, c, sandbox, &files, &folder, &system),
+        sandbox,
+        folder: &folder,
+        log: Cell::new(log),
         c,
         mode,
         run: &run,
@@ -1244,7 +1253,6 @@ fn run_vm(
         search: net_policy.search,
         reach: reach(process, sandbox, &config, true, offline),
         configs: None,
-        uncleared: None,
         process,
     };
     let shared = vm::shared_of(&folders);
@@ -1330,7 +1338,7 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{LaunchAccounts, PendingLaunch, Process, Reach, reach, session_info};
+    use super::{LaunchAccounts, PendingLaunch, Process, Reach, reach};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::bus::IdleLimit;
@@ -1356,6 +1364,7 @@ mod tests {
             stores: ProviderStores::offline_for_test(CredentialStore::default()),
             stop: until_a_signal(),
             starter: std::cell::Cell::default(),
+            granted: Vec::new(),
             mcp_servers: BTreeSet::new(),
             account_store: crate::product::EXARCH_PRODUCT.account_store(),
         }
@@ -1567,17 +1576,12 @@ mod tests {
                 c: &c.launch,
                 mode: Frontend::of(&c),
                 run: &scratch.test_sibling("run").unwrap(),
-                info: session_info(
-                    process.product,
-                    &c.launch,
-                    &sandbox,
-                    &[],
-                    sandbox.cwd.as_path(),
-                    "",
-                ),
+                sandbox: &sandbox,
+                folder: sandbox.cwd.as_path(),
+                log: std::cell::Cell::default(),
                 opened: LaunchAccounts {
                     provider_source: Arc::new(ProviderSource::scripted([])),
-                    choice: Err(None),
+                    provider: Err(None),
                     tuning: Tuning::default(),
                     roles: Roles::default(),
                 },
@@ -1585,7 +1589,6 @@ mod tests {
                 search: false,
                 reach: reach(&process, &sandbox, &[], false, false),
                 configs: None,
-                uncleared: None,
                 process: &process,
             }
             .config(&until_a_signal());

@@ -31,8 +31,6 @@ pub const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 pub struct Scratch {
     spelling: String,
     env: EnvVars,
-    /// Why some scratch of a dead run is still there.
-    pub(crate) uncleared: Option<String>,
     hold: Hold,
 }
 
@@ -180,11 +178,12 @@ impl Scratch {
         }
         drop(tmp);
         crate::crash::hit(crate::crash::Point::ScratchMade);
-        let uncleared = sweep(root, &item).err();
+        if let Err(why) = sweep(root, &item) {
+            ral_core::errln!("exarch: {why}");
+        }
         Ok(Self {
             spelling,
             env,
-            uncleared,
             hold: Hold::Run {
                 root: root.clone(),
                 item,
@@ -233,7 +232,6 @@ impl Scratch {
                 .map_err(non_unicode)?
                 .to_owned(),
             env: scratch_env(dir.path()).map_err(non_unicode)?,
-            uncleared: None,
             hold: Hold::Test(root),
         })
     }

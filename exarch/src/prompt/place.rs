@@ -97,16 +97,17 @@ fn sections(facts: Facts) -> Vec<(Option<&'static str>, String)> {
         agents,
         skills,
     } = facts;
-    let known: Vec<String> = [
+    let known = [
         ("os", os),
         ("started in", cwd),
         ("user", user),
         ("home", home),
-    ]
-    .into_iter()
-    .filter(|(_, value)| !value.is_empty())
-    .map(|(name, value)| format!("- {name}: {value}\n"))
-    .collect();
+    ];
+    let known: Vec<String> = known
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("- {name}: {value}\n"))
+        .collect();
     let mut sections = vec![(Some("Host"), host_body(&known.concat()))];
     if !agents.is_empty() {
         sections.push((Some("Workspace"), agents.join("\n\n")));

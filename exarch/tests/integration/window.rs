@@ -3,6 +3,7 @@
 
 use crate::model::{Model, declare, keep_endpoint, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
+use crate::scripted_home::{FAKE, ScriptedHome};
 use crate::starting::Home;
 use ral_core::test_helper::{eventually, heeding_signals};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -688,4 +689,18 @@ fn no_confined_command_at_a_place_connects_to_the_socket_of_a_run_there() {
         };
         assert!(heard.contains(expected), "{base}: {heard}");
     }
+}
+
+#[test]
+fn a_start_tells_its_window_what_it_skipped_and_a_visitor_leaves_the_exarchate_be() {
+    let here = ScriptedHome::new();
+    std::fs::create_dir(here.home.path().join("work/AGENTS.md")).unwrap();
+    let first = here.open(&FAKE);
+    first.shows("skipped");
+    let run = here.home.folders().remove(0);
+    let mut visitor = Pane::open(&mut here.exarch(&["--resume", run.to_str().unwrap()]));
+    visitor.shows("fake/scripted");
+    visitor.enter("/detach");
+    let (well, screen) = visitor.ended();
+    assert!(well && screen.contains("You have left"), "{screen}");
 }

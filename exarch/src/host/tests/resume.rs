@@ -242,8 +242,7 @@ fn stopped_resume_child() {
     .expect("a stopped launch writes nothing");
     let message = error.to_string();
     assert!(
-        message.contains("a signal stopped the launch")
-            && message.contains("submission not staged"),
+        message.contains("the launch was stopped") && message.contains("submission not staged"),
         "{message}"
     );
 }

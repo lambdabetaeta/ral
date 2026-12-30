@@ -3,7 +3,9 @@
 use crate::cli::Frontend;
 use crate::host::Stage;
 use crate::product::{EXARCH_PRODUCT, Product};
-use crate::provider::{self, Choice, ProviderSource, ProviderStores, Tuning};
+use crate::provider::{
+    self, ModelSelection, PickByName, Provider, ProviderSource, ProviderStores, Tuning,
+};
 use crate::record::recover;
 use crate::window::{Window, attach, messages::RunInfo, start};
 use crate::{app, card, cli, runs};
@@ -24,7 +26,8 @@ pub(crate) const NO_MODEL: &str = "There is no agent without a model: /model pic
 pub(crate) struct Launcher {
     pub(crate) matches: ArgMatches,
     pub(crate) launch: cli::Launch,
-    pub(crate) cwd: CwdPath,
+    /// Where the run works.
+    pub(crate) folder: CwdPath,
     pub(crate) stores: ProviderStores,
     pub(crate) provider_source: Arc<ProviderSource>,
     /// Initial tuning for the model picker.
@@ -39,13 +42,13 @@ pub(crate) enum NextWindow {
 }
 
 impl Launcher {
-    /// Start with `choice`, or show the model picker with the reason it is needed.
+    /// Start on `provider`'s model, or show the model picker with the reason it is needed.
     pub(crate) fn start_new(
         &self,
-        choice: Result<Choice, Option<String>>,
+        provider: Result<Arc<Provider>, Option<String>>,
     ) -> Result<NextWindow, String> {
-        let why = match choice.and_then(|choice| self.flags_on(&choice).map_err(Some)) {
-            Ok(flags) => return Ok(NextWindow::Flags(flags)),
+        let why = match provider {
+            Ok(provider) => return Ok(NextWindow::Flags(self.flags_on(provider.selected()))),
             Err(why) => why.unwrap_or_else(|| "no model is chosen".into()),
         };
         let wait = if self.matches.contains_id("file") {
@@ -59,7 +62,7 @@ impl Launcher {
             value: card::FieldVal::inline(vec![why]),
         };
         let window = Window::before(RunInfo {
-            folder: ral_core::path::shown(&self.cwd),
+            folder: ral_core::path::shown(&self.folder),
             run: String::new(),
             card: card::Card(vec![card::Mark::Fields { rows: vec![model] }]),
             resumed: BTreeMap::new(),
@@ -69,15 +72,20 @@ impl Launcher {
         Ok(NextWindow::Window(Box::new(window)))
     }
 
-    fn flags_on(&self, choice: &Choice) -> Result<Vec<OsString>, String> {
+    /// The provider of the model picked.
+    pub(crate) fn picked(&self, pick: &PickByName) -> Result<Arc<Provider>, String> {
+        let choice = self.provider_source.choice(pick)?;
         let (cap, admit) = (self.launch.on.max_tokens, provider::unrecorded());
-        let _ = (self.provider_source).build(choice, &self.tuning, cap, &admit)?;
+        (self.provider_source).build(&choice, &self.tuning, cap, &admit)
+    }
+
+    fn flags_on(&self, on: &ModelSelection) -> Vec<OsString> {
         let mut flags = cli::again(&self.matches, &["file", "vi", "provider", "model", "via"]);
-        flags.push(format!("--provider={}", choice.account.id.as_str()).into());
-        flags.push(format!("--model={}", choice.model).into());
-        let via = choice.via.as_ref();
+        flags.push(format!("--provider={}", on.account).into());
+        flags.push(format!("--model={}", on.model).into());
+        let via = on.via.as_ref();
         flags.extend(via.map(|via| format!("--via={}", via.tags().join(",")).into()));
-        Ok(flags)
+        flags
     }
 
     pub(crate) fn start(&self, flags: &[OsString], stop: &Scope) -> Result<Window, String> {
@@ -120,7 +128,7 @@ impl Launcher {
 
     /// Those of this folder that a terminal began, but for `but`.
     pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::RunSummary>, String> {
-        let Some(project) = app::EXARCH.existing_project(self.cwd.as_path())? else {
+        let Some(project) = app::EXARCH.existing_project(self.folder.as_path())? else {
             return Ok(Vec::new());
         };
         let location = self.launch.location();
@@ -130,7 +138,7 @@ impl Launcher {
     }
 
     fn folder(&self, name: &str) -> Result<OwnDir, String> {
-        let project = app::EXARCH.existing_project(self.cwd.as_path())?;
+        let project = app::EXARCH.existing_project(self.folder.as_path())?;
         Ok(project.ok_or("it is gone")?.dir(name)?)
     }
 

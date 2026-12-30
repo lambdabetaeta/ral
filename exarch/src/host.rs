@@ -32,6 +32,8 @@ pub struct Host {
     signals: Option<AmbientForward>,
     fleet: Arc<Fleet>,
     resumed: BTreeMap<AgentId, Resumed>,
+    /// The length of the first open agent's system prompt.
+    pub(crate) system_size: usize,
 }
 
 impl Host {
@@ -74,6 +76,7 @@ impl Host {
             signals: Some(signals),
             fleet,
             resumed: BTreeMap::new(),
+            system_size: 0,
         }
     }
 
@@ -185,6 +188,7 @@ struct Launch {
     assembled: Assembled,
     signals: AmbientForward,
     resumed: BTreeMap<AgentId, Resumed>,
+    system_size: usize,
     /// The submissions the run records.
     staged: Vec<(AgentId, PostId)>,
 }
@@ -299,11 +303,14 @@ impl Launch {
         // Faced before any owner exists. A shutdown already raised is replayed.
         let signals = crate::signals::face(&run).map_err(failed)?;
         let resumed = prepared.resumed();
+        // The lowest open id is a root's.
+        let system_size = contexts.values().next().map_or(0, |c| c.system().len());
         let assembled = prepared.assemble(run, contexts);
         Ok(Self {
             assembled,
             signals,
             resumed,
+            system_size,
             staged,
         })
     }
@@ -314,6 +321,7 @@ impl Launch {
             mut assembled,
             signals,
             resumed,
+            system_size,
             mut staged,
         } = self;
         let fleet = Arc::clone(assembled.fleet());
@@ -336,6 +344,7 @@ impl Launch {
                 signals: Some(signals),
                 fleet,
                 resumed,
+                system_size,
             },
             staged,
         ))
@@ -352,7 +361,7 @@ fn check_stop(stop: &Scope) -> io::Result<()> {
     if stop.is_cancelled() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "a signal stopped the launch",
+            "the launch was stopped",
         ))
     } else {
         Ok(())
