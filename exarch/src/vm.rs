@@ -147,12 +147,21 @@ impl Folder {
     /// Refuse to a machine a root that meets the logs, settings or keys of an app, which decide
     /// what later agents may do: no exclusion holds in a guest.
     pub(crate) fn clear_of_apps(self) -> Result<Self, String> {
-        let kept = |app: &App| [XdgKind::State, XdgKind::Config].map(|kind| app.xdg_dir(kind));
+        // The file is named too, since it may be a link.
+        let kept = |app: &App| {
+            let config = app.xdg_dir(XdgKind::Config);
+            let file = config.as_ref().map(|dir| dir.join(app.config_file));
+            [app.xdg_dir(XdgKind::State), config, file]
+        };
         for dir in crate::app::APPS.iter().flat_map(kept).flatten() {
             let (root, kept) = (&self.root, shown(&dir));
             let why = match whereabouts(&dir) {
                 Ok(at) if !at.meets(root) => continue,
-                Ok(_) => "Choose the one folder to work on, apart from it.".to_owned(),
+                Ok(at) => format!(
+                    "It lies at {}. Choose the one folder to work on, one that does not hold it, \
+                     or move it elsewhere.",
+                    at.real()
+                ),
                 Err(why) => format!("It could not be looked up: {why}."),
             };
             return Err(format!(
@@ -1172,6 +1181,16 @@ mod tests {
                 refused(&dots.join("exarch"));
                 std::fs::rename(base.join("synod"), home.join("synod")).expect("moved");
                 refused(&base);
+                let app = crate::app::EXARCH;
+                let config = app.xdg_dir(XdgKind::Config).expect("a directory");
+                let dotfiles = home.join("dotfiles");
+                std::fs::create_dir_all(dotfiles.join("below")).expect("fixture folder");
+                std::fs::write(dotfiles.join("settings"), "").expect("fixture file");
+                std::os::unix::fs::symlink(dotfiles.join("settings"), config.join(app.config_file))
+                    .expect("a link");
+                refused(&dotfiles);
+                (folder(&dotfiles.join("below")).clear_of_apps())
+                    .expect("it does not hold the file");
             }
         });
     }
