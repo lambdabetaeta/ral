@@ -492,8 +492,9 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                 let _ = self.ending.get_or_insert(End::Failed);
             }
             WindowEvent::Fault(_, message) | WindowEvent::Trouble(message) => {
-                let event = Event::error(&message);
-                self.events.push(DesktopEvent::event(event, true));
+                let event = DesktopEvent::event(Event::error(&message), true);
+                live.picture.drawn(std::slice::from_ref(&event));
+                self.events.push(event);
             }
             WindowEvent::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
             WindowEvent::Link => {

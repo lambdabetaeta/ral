@@ -63,7 +63,7 @@ impl PageView {
         events
     }
 
-    fn drawn(&mut self, events: &[DesktopEvent]) {
+    pub(crate) fn drawn(&mut self, events: &[DesktopEvent]) {
         if events
             .iter()
             .any(|e| matches!(e, DesktopEvent::Answer { .. }))
@@ -167,8 +167,9 @@ fn project(
 /// else, and what it cost. (That it works is of the present.)
 fn of_helper(record: &Record) -> Option<DesktopEvent> {
     match record {
-        Record::Display(ViewEvent::Change { change, deferred }) => {
-            Some(in_step(*deferred, change_card(change)))
+        // The step that is open is the root's.
+        Record::Display(ViewEvent::Change { change, .. }) => {
+            Some(standalone_card(change_card(change)))
         }
         Record::Display(ViewEvent::Card { card }) => Some(process_card(card.clone())),
         Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
@@ -459,7 +460,7 @@ mod tests {
             (
                 change(false).into(),
                 json!([["card", "write result.txt committed"]]),
-                json!([["process_card", "write result.txt committed"]]),
+                json!([["card", "write result.txt committed"]]),
             ),
             (
                 change(true).into(),

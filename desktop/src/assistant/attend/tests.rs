@@ -457,9 +457,7 @@ fn a_past_shows_what_a_closed_helper_changed() {
     let _ = out.line("\"dismiss\"", 0);
     let events = out.of("events").into_iter();
     let mut events = events.flat_map(|update| update["events"].as_array().unwrap());
-    assert!(
-        events.any(|event| event["type"] == "process_card" && event.to_string().contains("b.txt"))
-    );
+    assert!(events.any(|event| event["type"] == "card" && event.to_string().contains("b.txt")));
 }
 
 #[test]

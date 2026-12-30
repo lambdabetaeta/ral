@@ -4,10 +4,12 @@ import { answers, asked } from "./page.ts";
 import { fileRow } from "../js/projector.js";
 import {
   addAnswer,
+  addCardBlock,
   addUserMessage,
   blocks,
   dialAddCall,
   dialAddEvent,
+  dialAddHelpers,
   dialAddProcessCard,
   renderDialBlock,
   resetDocument,
@@ -40,6 +42,14 @@ Deno.test("a process card is drawn also where no dial is open", () => {
   dialAddProcessCard([{ mark: "second" }]);
   equal(blocks.map((b) => b.kind), ["dial"]);
   equal(blocks[0].entries[0].cards, [[{ mark: "first" }], [{ mark: "second" }]]);
+});
+
+Deno.test("busy helpers are counted in the dial that shows them, though a card has closed it", () => {
+  resetDocument();
+  dialAddHelpers(1);
+  addCardBlock([{ mark: "card" }]);
+  dialAddHelpers(0);
+  equal(blocks.map((b) => [b.kind, b.helpers]), [["dial", 0], ["card", undefined]]);
 });
 
 /** As much of an element as a dial or a file's row is built from. */

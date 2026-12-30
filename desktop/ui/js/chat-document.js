@@ -299,9 +299,10 @@ export function dialAddProcessCard(marks) {
   bump(dial);
 }
 
-// Busy helpers belong to the exchange.
+// Busy helpers are counted in one dial, though others have opened since.
 export function dialAddHelpers(busy) {
-  const dial = ensureDial();
+  const dial = blocks.findLast((b) => b.helpers) ?? (busy ? ensureDial() : null);
+  if (!dial) return;
   dial.helpers = busy;
   bump(dial);
 }
