@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e36798343
-generated_at_date: 2026-12-29
+generated_at_commit: 776944f94
+generated_at_date: 2026-12-30
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
 
@@ -27,8 +27,8 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 ## `surface.rs`
 
-- `decode_surface` is the one decoder both delivery regimes share: the live drain (`SurfaceApplier`, a `Host` whose `enquire` answers `no_enquiry_handler()`) and the deferred batch (`deferred`). Each class is a variant with its own label, so arm order carries no meaning.
-- Arms and where each decodes: an observation through `Observation::from_surface`, then `Change::of` or `DrawnObservation::of` (`card/change.rs`, `card/observation.rs`); an edit or a loaded skill through `HostSurface` (`card/codec.rs`); a `Notice`; a card through `Card::read`; a worker's completion through `DoneEvent::from_surface`. `Decoded::Landed` is an observation the host keeps off the rail; a value of no class is a card of its printing, so nothing surfaced is dropped.
+- What a run surfaces is `ral_core`'s `Surfaced`, a sum that no ral value makes: the engine's facts (`Observed`, `Notice`, `Done`, `Watch`, `Overflow`), the host builtins' own (`Host`) and a script's value (`Script`). `row` turns one into its record row, for both the live drain (`SurfaceApplier`, a `Host` whose `enquire` answers `no_enquiry_handler()`) and the deferred batch (`deferred`).
+- An observation goes to `Change::of`, else `DrawnObservation::of` (`card/change.rs`, `card/observation.rs`), and one that neither wants has no row. `Host` is an edit or a loaded skill, read by `HostSurface` (`card/codec.rs`). `Script` is a card if `Card::read` reads it, else the card of its printing, whatever its tag. A watched line and the overflow mark are cards of their printing.
 - No pin arm: `exarch-pins` is answered by the enquiry handler ([[design/pins|pins]]).
 - `SurfaceApplier` writes foreground records and collects worker births in its `HashSet`; `deferred` collects a `Vec<SideRow>` and the last completion for `SurfacePoster` ([[map/exarch/agent|agent]]). Observation cards are built in [[map/exarch/cards|cards]] and grouping is the view fold's ([[map/exarch/frontend|frontend]]).
 - `vet` and `admit` for the completion are in `agent/arrival.rs` ([[map/exarch/agent|agent]]).

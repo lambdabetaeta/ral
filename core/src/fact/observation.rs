@@ -1,6 +1,6 @@
-//! Audit records. The surface channel carries them under the `observed` tag.
+//! Audit records.
 
-use crate::data::datum::{Datum, UnsignedInt, field, tag, untag};
+use crate::data::datum::{Datum, UnsignedInt, field};
 use crate::data::{Bytes, FOValue};
 use crate::fact::{DecodeCause, DecodeFailure};
 use crate::io::{Retained, Streams};
@@ -240,23 +240,4 @@ pub enum WriteOutcome {
     Aborted,
     /// The open never succeeded, or the atomic rename failed at commit.
     Failed,
-}
-
-impl Observation {
-    /// The tag an observation carries on the surface channel.
-    pub const SURFACE_TAG: &str = "observed";
-
-    /// The record tagged for the surface channel, so a host dispatches on the
-    /// tag alone.
-    pub fn to_surface(self) -> FOValue {
-        tag(Self::SURFACE_TAG, Some(self.encode()))
-    }
-
-    /// Inverse of [`Self::to_surface`]; `None` for any other surface event.
-    pub fn from_surface(v: &FOValue) -> Option<Self> {
-        match untag(v)? {
-            (Self::SURFACE_TAG, Some(record)) => Self::decode(record).ok(),
-            _ => None,
-        }
-    }
 }

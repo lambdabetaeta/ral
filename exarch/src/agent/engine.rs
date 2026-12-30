@@ -9,13 +9,12 @@ use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{
     Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
 };
-use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason, WorkerRow};
 use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::protocol::probe::Grants;
-use ral_core::shell::runtime::DeferredSink;
+use ral_core::shell::runtime::{DeferredSink, Surfaced};
 use std::sync::Arc;
 
 struct SurfacePoster {
@@ -24,8 +23,8 @@ struct SurfacePoster {
 }
 
 impl DeferredSink for SurfacePoster {
-    fn deliver(&self, values: Vec<FOValue>) -> std::io::Result<()> {
-        let (tail, done) = surface::deferred(&values);
+    fn deliver(&self, values: Vec<Surfaced>) -> std::io::Result<()> {
+        let (tail, done) = surface::deferred(values);
         self.address.post_surface(self.generation, done, tail);
         Ok(())
     }

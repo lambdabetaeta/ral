@@ -3,7 +3,6 @@
 use std::sync::{Arc, Mutex};
 
 use crate::authority::policy::{GrantStack, Layer};
-use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure};
 use crate::path::CwdPath;
@@ -14,7 +13,7 @@ use crate::protocol::{
 };
 use crate::shell::grant::ProfileResolver;
 use crate::shell::run::RunRequest;
-use crate::shell::runtime::{Runtime, Shell, SurfaceSink};
+use crate::shell::runtime::{Runtime, Shell, SurfaceSink, Surfaced};
 use crate::sync::LockExt as _;
 
 pub(crate) mod probe;
@@ -56,7 +55,7 @@ pub(crate) fn surface(id: DispatchId, send_event: DispatchEventSender) -> Surfac
 }
 
 impl crate::shell::runtime::EventSink for Surface {
-    fn emit(&self, ev: FOValue) {
+    fn emit(&self, ev: Surfaced) {
         if let Err(WriteError::Unencodable(e)) = (self.send_event)(self.id, Event::Surface(ev)) {
             crate::errln!("engine: dropped a surface value: {}", e.to_string());
         }
@@ -272,6 +271,7 @@ mod tests {
     use super::*;
     use crate::authority::grant::value::{AnyWord, Grant, Item, Side};
     use crate::carrier::testkit::{BARE, attach, definition};
+    use crate::data::FOValue;
     use crate::fact::ProtocolData;
     use crate::fact::Reason;
     use crate::path::EnginePath;

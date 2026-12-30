@@ -15,7 +15,7 @@ use crate::process::domain::RetainedCgroupRow;
 use crate::process::{Ambient, CancelCause, FirstFailure, RootCause, Scope, interrupt_epoch};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
 use crate::protocol::{Control, DispatchId, Fault, Frame, RecordedGrants, Report, Run};
-use crate::shell::runtime::{DeferredSink, no_enquiry_handler};
+use crate::shell::runtime::{DeferredSink, Surfaced, no_enquiry_handler};
 use crate::sync::LockExt as _;
 
 mod identity;
@@ -136,7 +136,7 @@ impl DispatchLoss {
 
 /// Receives a run's surfaced values and answers its enquiries on the dispatching thread.
 pub trait Host {
-    fn surface(&mut self, val: &FOValue);
+    fn surface(&mut self, val: Surfaced);
 
     /// Answer one enquiry.
     ///
@@ -147,7 +147,7 @@ pub trait Host {
 
 /// The mute host: renders nothing, answers nothing.
 impl Host for () {
-    fn surface(&mut self, _val: &FOValue) {}
+    fn surface(&mut self, _val: Surfaced) {}
 
     fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())

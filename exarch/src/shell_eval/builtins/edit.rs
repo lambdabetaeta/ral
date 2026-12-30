@@ -6,7 +6,7 @@ use crate::failure::{EditFailure, ExarchFailure, LiteralMiss};
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{Count, InvalidFailure, Reason};
-use ral_core::shell::runtime::{Mooring, Settled};
+use ral_core::shell::runtime::{Mooring, Settled, Surfaced};
 use ral_core::ty::{Binders, Ty, Typed};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
 use ral_core::{Shell, Value};
@@ -245,7 +245,9 @@ fn surface_edit(mooring: &Mooring, path: &str, old: &str, new: &str) {
     let diff = Diff::between(old, new);
     if !diff.hunks.is_empty() {
         let path = path.to_owned();
-        mooring.surface_data(HostSurface::Edit(FileDiff { path, diff }).encode());
+        mooring.surface_data(Surfaced::Host(
+            HostSurface::Edit(FileDiff { path, diff }).encode(),
+        ));
     }
 }
 

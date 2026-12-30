@@ -8,6 +8,7 @@ use crate::record::{
     AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
     PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
 };
+use ral_core::data::datum::Datum as _;
 use ral_core::process::{Cancellation, Scope};
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
@@ -129,7 +130,7 @@ impl AgentAddress {
         mut tail: Vec<SideRow>,
     ) {
         let ending = |done: Option<&DoneEvent>| {
-            let words = done.map_or(0, |done| weight(&done.clone().to_surface()));
+            let words = done.map_or(0, |done| weight(&done.clone().encode()));
             POST_WEIGHT.saturating_add(words)
         };
         let mut size = ending(done.as_ref()).saturating_add(weight(&tail));

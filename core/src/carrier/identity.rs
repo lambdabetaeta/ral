@@ -107,7 +107,7 @@ impl IdentityHost<'_> {
         let mut host = self.host.borrow_mut();
         for event in self.events.try_iter() {
             if let Event::Surface(value) = event {
-                host.surface(&value);
+                host.surface(value);
             }
         }
     }

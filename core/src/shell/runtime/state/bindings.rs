@@ -3,7 +3,7 @@
 //!
 //! The ledger is local to each shell; mutations require `&mut Shell`.
 
-use crate::data::datum::Datum;
+use crate::fact::Pruned;
 use crate::shell::concurrency::pins_live_work;
 use crate::shell::runtime::{Env, Value};
 use std::collections::HashSet;
@@ -18,16 +18,6 @@ use std::sync::Arc;
 pub struct BindingLease {
     pub idle_calls: u64,
     pub large_binding_bytes: u64,
-}
-
-/// The transcript facts of one pruned name.
-#[derive(Clone, Debug, PartialEq, Eq, Datum)]
-pub struct Pruned {
-    pub name: String,
-    /// Epochs elapsed since last use at prune time (`>= lease.idle_calls`).
-    pub idle_calls: u64,
-    /// The pruned value's [`Value::type_name`](crate::Value::type_name).
-    pub kind: String,
 }
 
 /// Warning for a session-scope install at or above the shallow-size threshold.

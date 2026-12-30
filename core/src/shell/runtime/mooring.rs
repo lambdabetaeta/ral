@@ -2,7 +2,8 @@
 
 use super::flow::Settled;
 use super::{Error, Value};
-use crate::fact::StateFailure;
+use crate::data::FOValue;
+use crate::fact::{StateFailure, Surfaced};
 use crate::process::{DEFAULT_CLEANUP_GRACE, ScopeNode, SessionScope, TerminalAccess};
 use crate::protocol::TitlePolicy;
 use std::sync::Arc;
@@ -11,13 +12,13 @@ use std::time::Duration;
 /// A sink for first-order host events. Loose workers use a bounded buffer for
 /// deferred delivery at completion.
 pub trait EventSink: Send + Sync {
-    fn emit(&self, ev: crate::data::FOValue);
+    fn emit(&self, ev: Surfaced);
 }
 
 /// The no-op surface, for a caller with no rail to speak into; an absent
 /// sink (`None`) behaves identically.
 impl EventSink for () {
-    fn emit(&self, _ev: crate::data::FOValue) {}
+    fn emit(&self, _ev: Surfaced) {}
 }
 
 /// Shared handle to the run-local structured-event sink.
@@ -56,7 +57,7 @@ pub trait DeferredSink: Send + Sync {
     ///
     /// # Errors
     /// A line's write failed; a broken pipe says its reader has gone.
-    fn deliver(&self, batch: Vec<crate::data::FOValue>) -> std::io::Result<()>;
+    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()>;
 }
 
 /// Fixed run interfaces, owner scope and terminal authority. A call borrows
@@ -153,16 +154,14 @@ impl Mooring<'_> {
         self.surface.is_some()
     }
 
-    /// Emit `ev` as [`FOValue`](crate::data::FOValue), replacing closures and
-    /// handles with opaque placeholders. A missing sink makes emission a no-op.
+    /// Emit a script's value, replacing closures and handles with opaque
+    /// placeholders. A missing sink makes emission a no-op.
     pub fn surface(&self, ev: &Value) {
-        if let Some(sink) = self.surface.as_ref() {
-            sink.emit(crate::data::FOValue::scrubbed(ev));
-        }
+        self.surface_data(Surfaced::Script(FOValue::scrubbed(ev)));
     }
 
-    /// Emit an event already encoded as first-order data, if a sink is installed.
-    pub fn surface_data(&self, ev: crate::data::FOValue) {
+    /// Emit an event, if a sink is installed.
+    pub fn surface_data(&self, ev: Surfaced) {
         if let Some(sink) = self.surface.as_ref() {
             sink.emit(ev);
         }
@@ -177,14 +176,14 @@ impl Mooring<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{FOValue, Opaque};
+    use crate::data::Opaque;
 
     /// A handle reaches the sink as a placeholder, and does not sink its event.
     #[test]
     fn surface_scrubs_a_handle_instead_of_dropping() {
-        struct Recorder(std::sync::mpsc::Sender<FOValue>);
+        struct Recorder(std::sync::mpsc::Sender<Surfaced>);
         impl EventSink for Recorder {
-            fn emit(&self, event: FOValue) {
+            fn emit(&self, event: Surfaced) {
                 self.0.send(event).unwrap();
             }
         }
@@ -197,7 +196,7 @@ mod tests {
         let items = vec![Opaque::Handle.placeholder()].into();
         assert_eq!(
             emitted.try_iter().collect::<Vec<_>>(),
-            [FOValue::List { items }]
+            [Surfaced::Script(FOValue::List { items })]
         );
     }
 }

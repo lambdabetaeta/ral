@@ -8,7 +8,6 @@ mod dynamic_env;
 pub(crate) mod hooks;
 mod host;
 mod inherit;
-pub(crate) mod notice;
 mod scope;
 
 use self::bindings::BindingLedger;

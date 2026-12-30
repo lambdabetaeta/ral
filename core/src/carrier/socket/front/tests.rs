@@ -6,6 +6,7 @@ use crate::carrier::testkit::foreign_frame;
 use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::{Control, PROTOCOL_VERSION};
+use crate::shell::runtime::Surfaced;
 use crate::source::SourceOrigin;
 use crate::test_helper::eventually;
 use std::os::unix::net::UnixStream;
@@ -180,11 +181,11 @@ fn heard(peer: &mut channel::Channel) -> Frame {
     }
 }
 
-struct SurfaceLog(Vec<FOValue>);
+struct SurfaceLog(Vec<Surfaced>);
 
 impl Host for SurfaceLog {
-    fn surface(&mut self, value: &FOValue) {
-        self.0.push(value.clone());
+    fn surface(&mut self, value: Surfaced) {
+        self.0.push(value);
     }
     fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
         Ok(FOValue::Unit)
@@ -232,7 +233,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
         });
         let refused = |why| Report::refused(Reason::raised(std::num::NonZeroU8::MIN, why));
         let last = |peer: &mut channel::Channel, id, surfaced, event| {
-            let surface = Event::Surface(value(surfaced));
+            let surface = Event::Surface(Surfaced::Script(value(surfaced)));
             peer.write_frame(Frame::Event { id, event: surface })
                 .unwrap();
             // Nothing follows on the heartbeat until the last event.
@@ -258,7 +259,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
         assert_eq!(report, Ok(refused("next")));
         assert_eq!(reading, Ok(value(3)));
     });
-    assert_eq!(told.0, [value(2)]);
+    assert_eq!(told.0, [Surfaced::Script(value(2))]);
 }
 
 /// It tells without end of what it was asked and of what it was not, and never gets done: a
@@ -278,7 +279,7 @@ fn no_wait_goes_on_for_ever_over_an_engine_that_is_heard() {
         threads.spawn(|| {
             let mut babble = || {
                 let id = DispatchId(asked.load(order));
-                let event = Event::Surface(FOValue::Unit);
+                let event = Event::Surface(Surfaced::Overflow);
                 babbling.write_frame(Frame::Event { id, event })
             };
             while babble().is_ok() {}
@@ -370,7 +371,7 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
     const SIZE: usize = 8 << 20;
     struct Busy(mpsc::Receiver<()>, usize);
     impl Host for Busy {
-        fn surface(&mut self, _: &FOValue) {
+        fn surface(&mut self, _: Surfaced) {
             if self.1 == 0 {
                 self.0.recv().unwrap();
             }
@@ -391,9 +392,9 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
             let Frame::Dispatch { id, .. } = heard(&mut peer) else {
                 panic!("expected the dispatch")
             };
-            let surface = Event::Surface(FOValue::String {
+            let surface = Event::Surface(Surfaced::Script(FOValue::String {
                 value: "x".repeat(SIZE),
-            });
+            }));
             let frame = encode(Frame::Event { id, event: surface }).unwrap();
             begun.send(()).unwrap();
             for _ in 0..EVENTS {
@@ -459,9 +460,9 @@ fn a_failed_control_write_marks_the_transport_dead() {
 
 #[test]
 fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
-    struct Forwarding(Mutex<mpsc::Sender<Vec<FOValue>>>);
+    struct Forwarding(Mutex<mpsc::Sender<Vec<Surfaced>>>);
     impl DeferredSink for Forwarding {
-        fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
+        fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
             self.0.lock().unwrap().send(batch).unwrap();
             Ok(())
         }
@@ -469,7 +470,7 @@ fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
     let (transport, mut peer) = quiet();
     let (sender, delivered) = mpsc::channel();
     transport.set_deferred_sink(Arc::new(Forwarding(Mutex::new(sender))));
-    let batch = vec![FOValue::Int { value: 7 }];
+    let batch = vec![Surfaced::Script(FOValue::Int { value: 7 })];
     peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(batch.clone())))
         .unwrap();
     assert_eq!(delivered.recv_timeout(Duration::from_secs(5)), Ok(batch));
@@ -576,7 +577,7 @@ fn a_refused_probe_names_itself() {
 fn a_reader_panic_is_recorded() {
     struct Panicking;
     impl DeferredSink for Panicking {
-        fn deliver(&self, _: Vec<FOValue>) -> std::io::Result<()> {
+        fn deliver(&self, _: Vec<Surfaced>) -> std::io::Result<()> {
             panic!("test sink panicked");
         }
     }

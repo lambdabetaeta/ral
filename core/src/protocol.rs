@@ -12,7 +12,7 @@ use crate::environ::EnvVars;
 use crate::error::{Error, under_context};
 use crate::fact::{
     ErrorFact, ExitCode as _, FrameKind, HookName, OWN_FAILURE, Probe, ProbeFailure, ProtocolData,
-    ProtocolFailure, Reason,
+    ProtocolFailure, Reason, Surfaced,
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
@@ -29,7 +29,7 @@ mod tests;
 /// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 108;
+pub const PROTOCOL_VERSION: u32 = 109;
 
 // ── Session policies & identity ──────────────────────────────────────────
 
@@ -352,7 +352,7 @@ impl From<String> for Program {
 pub enum Event {
     /// A live surface value from the foreground run, ordered before this
     /// dispatch's Report.
-    Surface(FOValue),
+    Surface(Surfaced),
     /// A host enquiry, ordered before this dispatch's report and answered
     /// by `Frame::Answer` with the same `EnquiryId`.
     Enquiry { id: EnquiryId, request: FOValue },
@@ -376,7 +376,7 @@ pub enum SessionEvent {
     Ended,
     /// A deferred worker's surface batch, delivered when it settles and
     /// rendered by the host at the next run boundary.
-    DeferredSurface(Vec<FOValue>),
+    DeferredSurface(Vec<Surfaced>),
 }
 
 /// A refusal's portable reason and ordered report facts. An enquiring

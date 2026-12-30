@@ -35,7 +35,7 @@ impl Observation {
 mod tests {
     use super::*;
     use crate::data::FOValue;
-    use crate::data::datum::{Datum, UnsignedInt, tag, untag};
+    use crate::data::datum::{Datum, UnsignedInt, tag};
     use crate::fact::{
         Act, AuditIo, Check, Command, CommandOrigin, Decision, DecodeCause, DecodeFailure,
         ErrorFact, Grep, Read, Reason, Resource, Worker, Write, WriteOutcome,
@@ -89,10 +89,10 @@ mod tests {
         ]
     }
 
-    /// An observation survives the surface and its JSON; an absent side of a
+    /// An observation survives its JSON; an absent side of a
     /// write stays distinct from an empty one.
     #[test]
-    fn an_observation_survives_the_surface_as_json() {
+    fn an_observation_survives_as_json() {
         let write = |new_bytes, old_bytes| {
             Observed::Write(Write {
                 path: "out.txt".into(),
@@ -110,16 +110,9 @@ mod tests {
             let site = crate::test_helper::site();
             let dir = "/work".into();
             let seen = Observation::spanning(site, 10, 20, dir, Some("alex".into()), what);
-            let surfaced = seen.clone().to_surface();
-            let record = seen.clone().encode();
-            assert_eq!(
-                untag(&surfaced),
-                Some((Observation::SURFACE_TAG, Some(&record)))
-            );
-            assert!(Observation::from_surface(&record).is_none());
-            let json = serde_json::to_vec(&surfaced).unwrap();
+            let json = serde_json::to_vec(&seen.clone().encode()).unwrap();
             let back: FOValue = serde_json::from_slice(&json).unwrap();
-            assert_eq!(Observation::from_surface(&back), Some(seen));
+            assert_eq!(Observation::decode(&back), Ok(seen));
         }
     }
 

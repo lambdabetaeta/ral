@@ -603,9 +603,9 @@ fn a_missing_hook_is_refused_before_evaluation() {
 /// Run `src` under a capturing surface sink, answering the notices it pushed.
 fn surfaced_notices(shell: &mut Shell, src: &str) -> Vec<Notice> {
     #[derive(Default)]
-    struct CapturingSink(Mutex<Vec<crate::data::FOValue>>);
+    struct CapturingSink(Mutex<Vec<Surfaced>>);
     impl crate::shell::runtime::EventSink for CapturingSink {
-        fn emit(&self, ev: crate::data::FOValue) {
+        fn emit(&self, ev: Surfaced) {
             self.0.lock().unwrap().push(ev);
         }
     }
@@ -615,7 +615,13 @@ fn surfaced_notices(shell: &mut Shell, src: &str) -> Vec<Notice> {
         ..captured(src).into()
     });
     let events = sink.0.lock().unwrap();
-    events.iter().filter_map(Notice::from_surface).collect()
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Surfaced::Notice(notice) => Some(notice.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]

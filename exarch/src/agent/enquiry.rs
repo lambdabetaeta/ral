@@ -16,6 +16,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::{Scope, ScopeNode};
+use ral_core::shell::runtime::Surfaced;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 /// Handles enquiries and renders surface events for one shell run.
@@ -122,7 +123,7 @@ impl<'a> Dispatch<'a> {
 }
 
 impl Host for Dispatch<'_> {
-    fn surface(&mut self, val: &FOValue) {
+    fn surface(&mut self, val: Surfaced) {
         self.surface.surface(val);
     }
 

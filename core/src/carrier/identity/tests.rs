@@ -6,6 +6,7 @@ use crate::fact::{ConnectionFailure, ConnectionFault};
 use crate::path::EnginePath;
 use crate::protocol::{Ending, FreshSession, Report, RunResult};
 use crate::shell::grant::SpawnGrant;
+use crate::shell::runtime::Surfaced;
 use crate::source::SourceOrigin;
 use std::time::Duration;
 
@@ -45,7 +46,7 @@ struct Reentrant<'a> {
 }
 
 impl Host for Reentrant<'_> {
-    fn surface(&mut self, _: &FOValue) {}
+    fn surface(&mut self, _: Surfaced) {}
     fn enquire(&mut self, request: FOValue) -> Result<FOValue, Error> {
         (self.reenter)(self.transport);
         Ok(request)

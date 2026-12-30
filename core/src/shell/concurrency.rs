@@ -13,8 +13,8 @@ pub(crate) use group::{WorkerGroupGuard, WorkerGroupOwner, WorkerParent};
 pub use handle::{Handle, HandleInner};
 pub(crate) use handle::{Sample, pins_live_work};
 pub(crate) use join::{await_handle, first_settled, race};
+pub use registry::WorkerEntry;
 pub(crate) use registry::WorkerRegistryHandle;
-pub use registry::{DoneEvent, Owner, ReapCause, ReapNotice, WatchEvent, WorkerEntry};
 
 #[cfg(test)]
 pub(crate) use birth::convert_own_stop;

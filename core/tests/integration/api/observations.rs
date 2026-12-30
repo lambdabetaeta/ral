@@ -24,7 +24,7 @@ use ral_core::shell::runtime::{Observation, Shell};
 use ral_core::source::SourceOrigin;
 #[cfg(unix)]
 use ral_core::test_helper::fresh_shell;
-use ral_core::{EventSink, SurfaceSink, Value};
+use ral_core::{EventSink, SurfaceSink, Surfaced, Value};
 use std::sync::{Arc, Mutex};
 
 /// Install the host's `surface` builtin.
@@ -42,17 +42,17 @@ fn host_shell() -> Shell {
 }
 
 /// A sink that records every surfaced value.
-struct RawRecorder(Arc<Mutex<Vec<FOValue>>>);
+struct RawRecorder(Arc<Mutex<Vec<Surfaced>>>);
 
 impl EventSink for RawRecorder {
-    fn emit(&self, ev: FOValue) {
+    fn emit(&self, ev: Surfaced) {
         self.0.lock().unwrap().push(ev);
     }
 }
 
 /// A fresh recording sink plus the shared buffer the test inspects.
-fn recording() -> (Arc<Mutex<Vec<FOValue>>>, SurfaceSink) {
-    let log: Arc<Mutex<Vec<FOValue>>> = Arc::new(Mutex::new(Vec::new()));
+fn recording() -> (Arc<Mutex<Vec<Surfaced>>>, SurfaceSink) {
+    let log: Arc<Mutex<Vec<Surfaced>>> = Arc::new(Mutex::new(Vec::new()));
     let sink: SurfaceSink = Arc::new(RawRecorder(Arc::clone(&log)));
     (log, sink)
 }
@@ -80,7 +80,10 @@ fn surface_forwards_the_event_to_the_sink() {
     // Core's own observations share the sink.
     let surfaced: Vec<_> = events
         .iter()
-        .filter(|ev| !matches!(untag(ev), Some((Observation::SURFACE_TAG, _))))
+        .filter_map(|ev| match ev {
+            Surfaced::Script(value) => Some(value),
+            _ => None,
+        })
         .collect();
     let [event] = surfaced[..] else {
         panic!("exactly one event surfaced: {surfaced:?}");

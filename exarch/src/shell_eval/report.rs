@@ -12,10 +12,11 @@ use super::clip::clip;
 use super::{ToolResult, ral_value_to_text};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
-use ral_core::data::datum::tag;
+use ral_core::data::datum::Datum as _;
 use ral_core::fact::{ExitCode as _, Failure, Observation, WorkerRow};
 use ral_core::process::CancelCause;
 use ral_core::protocol::{Ending, RunResult};
+use ral_core::shell::runtime::Surfaced;
 use std::collections::HashSet;
 
 /// Enough of one call's fan-out to name without crowding the stderr it rides
@@ -136,8 +137,8 @@ fn render(
 
 /// Check-time observations have no live surface delivery.
 pub(crate) fn record_trail(trail: &[FOValue], host: &mut dyn Host) {
-    for observation in trail {
-        host.surface(&tag(Observation::SURFACE_TAG, Some(observation.clone())));
+    for observation in trail.iter().filter_map(|v| Observation::decode(v).ok()) {
+        host.surface(Surfaced::Observed(Box::new(observation)));
     }
 }
 

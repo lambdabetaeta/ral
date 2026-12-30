@@ -10,6 +10,7 @@ mod error;
 mod fs;
 mod hook;
 mod observation;
+mod surfaced;
 mod worker;
 
 pub use ending::{Done, Ending, ExitCode, FailureCode, OWN_FAILURE, PANIC_CODE, tag};
@@ -25,6 +26,7 @@ pub use observation::{
     Act, AuditIo, Check, Command, CommandOrigin, Decision, Grep, Observation, Observed, Read,
     Resource, Worker, Write, WriteOutcome,
 };
+pub use surfaced::{DoneEvent, Notice, Pruned, ReapCause, ReapNotice, Surfaced, WatchEvent};
 pub use worker::{Owner, WorkerRow, WorkerState};
 
 use crate::data::Bytes;

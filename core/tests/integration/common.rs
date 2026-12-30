@@ -9,7 +9,7 @@ use ral_core::shell::boot::{BakedPrelude, Builtins};
 use ral_core::shell::run::RunRequest;
 use ral_core::shell::runtime::{Observation, Settled, Shell};
 use ral_core::source::SourceOrigin;
-use ral_core::{EventSink, SurfaceSink, Value, View};
+use ral_core::{EventSink, SurfaceSink, Surfaced, Value, View};
 use std::sync::{Arc, Mutex};
 
 pub fn prelude() -> &'static BakedPrelude {
@@ -46,9 +46,9 @@ pub fn no_modules(
 pub struct Recorder(pub Arc<Mutex<Vec<Value>>>);
 
 impl EventSink for Recorder {
-    fn emit(&self, ev: ral_core::data::FOValue) {
-        if let Some(obs) = Observation::from_surface(&ev) {
-            self.0.lock().unwrap().push(Value::from_datum(obs));
+    fn emit(&self, ev: Surfaced) {
+        if let Surfaced::Observed(obs) = ev {
+            self.0.lock().unwrap().push(Value::from_datum(*obs));
         }
     }
 }

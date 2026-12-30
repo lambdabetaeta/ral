@@ -73,7 +73,7 @@ fn frames() -> Vec<Frame> {
         Frame::Session(SessionEvent::Attached),
         Frame::Session(SessionEvent::Ended),
         Frame::Session(SessionEvent::Refused(refusal.clone())),
-        Frame::Session(SessionEvent::DeferredSurface(vec![FOValue::Unit])),
+        Frame::Session(SessionEvent::DeferredSurface(vec![Surfaced::Overflow])),
         Frame::Control(Control::Strike {
             dispatch: DispatchId(1),
             cause: CancelCause::TimedOut,
@@ -97,7 +97,7 @@ fn frames() -> Vec<Frame> {
     }));
     let trail = || vec![FOValue::Int { value: 3 }];
     let events = [
-        Event::Surface(FOValue::Unit),
+        Event::Surface(Surfaced::Script(FOValue::Unit)),
         Event::Enquiry {
             id: EnquiryId(u64::MAX),
             request: FOValue::Unit,

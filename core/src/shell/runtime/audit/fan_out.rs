@@ -1,7 +1,7 @@
 //! Deliver observations to the host's sink and the active audit trail.
 
 use crate::fact::{Check, Observation, Observed};
-use crate::shell::runtime::{Mooring, Shell};
+use crate::shell::runtime::{Mooring, Shell, Surfaced};
 
 impl Shell {
     /// Stamp `what` with the current time, dispatch site, directory and principal.
@@ -26,10 +26,10 @@ impl Shell {
         let audit = &mut self.local.audit;
         match (mooring.filter(|m| m.has_surface()), audit.active()) {
             (Some(m), true) => {
-                m.surface_data(obs.clone().to_surface());
+                m.surface_data(Surfaced::Observed(Box::new(obs.clone())));
                 audit.push(obs);
             }
-            (Some(m), false) => m.surface_data(obs.to_surface()),
+            (Some(m), false) => m.surface_data(Surfaced::Observed(Box::new(obs))),
             (None, _) => audit.push(obs),
         }
     }

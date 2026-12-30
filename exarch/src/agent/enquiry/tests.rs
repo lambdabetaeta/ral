@@ -217,7 +217,7 @@ struct Capture<F, R> {
 }
 
 impl<F: FnOnce(Marshalled) -> R, R> Host for Capture<F, R> {
-    fn surface(&mut self, _val: &FOValue) {}
+    fn surface(&mut self, _val: Surfaced) {}
 
     fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
         let Ok(Request::Agents(AgentsRequest::Start(Start { parent, .. }))) = Request::decode(&req)

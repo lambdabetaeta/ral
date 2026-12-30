@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8e0c82e09
-generated_at_date: 2026-12-28
+generated_at_commit: 776944f94
+generated_at_date: 2026-12-30
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
 
@@ -26,23 +26,22 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`; `with_layer`, `push_session_capabilities`, `push_session_stack`, `meet_session_capabilities`, and `recorded_grants`, the narrowings above `ceiling_len`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
 - `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).
 - `state/hooks.rs` — `Hook`, checked against a `HookSignature` (event vocabulary `hook_events!`/`HookEvent`/`HookPayload`/`Guard` lives in `fact/hook.rs`, `HookName` in `fact/error/state.rs`, both re-exported through `shell::runtime`; [[map/repl/plugins|plugins]]).
-- `state/notice.rs` — ready-boundary notices.
 
 ## The mooring
 
-- `mooring.rs` — `Mooring<'a>` holds the run-invariant state beside `&mut Shell` and borrows its optional `EnquiryHandler`. `Mooring::for_thread` builds a `ThreadMooring` with no enquiry or terminal authority; `ThreadMooring::into_mooring` makes the child-local `Mooring<'static>`. `Mooring::adrift` supports builtin calls outside runs.
+- `mooring.rs` — `Mooring<'a>` holds the run-invariant state beside `&mut Shell` and borrows its optional `EnquiryHandler`. `Mooring::for_thread` builds a `ThreadMooring` with no enquiry or terminal authority; `ThreadMooring::into_mooring` makes the child-local `Mooring<'static>`. `Mooring::adrift` supports builtin calls outside runs. It also declares `EventSink` and `DeferredSink`, which carry `Surfaced` (`fact/surfaced.rs`); `Mooring::surface`, the builtin's road, alone makes `Surfaced::Script`.
 - The run that loans `io` and `scope` is `shell/run.rs` (`IoLoan`, `run_under`): [[internals/a-run-end-to-end|a-run-end-to-end]], [[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]].
 - The terminal permit a mooring carries comes from the session's lease ([[map/core/process|process]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 
 ## Workers
 
-`shell/concurrency.rs` is the module root: private submodules, one re-exported path per item, and `legible_title`. `Handle` and `HandleInner` are `ral_core`'s; `DoneEvent`, `Owner`, `ReapCause`, `ReapNotice`, `WatchEvent` and `WorkerEntry` are also named through `shell::runtime`. It imports neither the machine nor the builtins. The lifecycle is [[internals/workers|workers]]; the builtin rows over it are [[map/core/builtins|builtins]].
+`shell/concurrency.rs` is the module root: private submodules, one re-exported path per item, and `legible_title`. `Handle` and `HandleInner` are `ral_core`'s; `WorkerEntry` is also named through `shell::runtime`. It imports neither the machine nor the builtins. The lifecycle is [[internals/workers|workers]]; the builtin rows over it are [[map/core/builtins|builtins]].
 
 - `concurrency/handle.rs` — `Handle::Live(HandleInner)` and `Handle::Withheld`. `HandleInner` wraps one `Arc<HandleData>` and exposes `id`, `title`, `started` and `home`. `CompletionPermit` publishes the ending; `Sample` describes the observed state; `pins_live_work` serves binding leases.
 - `concurrency/group.rs` — `WorkerParent` (parent scope and optional group), `WorkerGroup` (enrolment), `WorkerGroupOwner` and `WorkerGroupGuard` (teardown); `stop_and_drain`.
 - `concurrency/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1).
-- `concurrency/surface.rs` — `DeferredSurface`, a worker's surface buffered until it settles, then handed once to the deferred sink.
-- `concurrency/registry.rs` — `WorkerRegistry` and `WorkerRegistryHandle`, the per-session registry with its cap, retention and `Owned`/`Shared` teardown; `WorkerEntry`, `DoneEvent`, `WatchEvent`, `ReapNotice` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`).
+- `concurrency/surface.rs` — `DeferredSurface`, a worker's `Surfaced` buffered until it settles, then handed once to the deferred sink; past the cap, one `Surfaced::Overflow` marks the cut.
+- `concurrency/registry.rs` — `WorkerRegistry` and `WorkerRegistryHandle`, the per-session registry with its cap, retention and `Owned`/`Shared` teardown; `WorkerEntry` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`; `DoneEvent`, `WatchEvent`, `ReapNotice` in `fact/surfaced.rs`).
 - `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_worker_group`, the exit rule for gather and worker bodies.
 - `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`.
 

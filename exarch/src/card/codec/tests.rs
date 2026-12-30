@@ -104,7 +104,6 @@ fn a_wrong_part_is_refused_by_name() {
         (mark("raw", vec![("bytes", list(vec![int(256)]))]), "bytes"),
         (variant("measure", int(1)), "label"),
         (variant("diff", int(1)), "path"),
-        (mark("edit", vec![("path", s("a"))]), "hunks"),
     ] {
         let said = refusal(&wrong);
         assert!(said.contains(names), "{names}: {said}");

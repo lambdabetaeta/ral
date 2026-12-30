@@ -9,98 +9,52 @@ use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Worker;
 use ral_core::shell::runtime::{
-    DoneEvent, Notice, Observation, Observed, WriteOutcome, no_enquiry_handler,
+    DoneEvent, Notice, Observed, Surfaced, WriteOutcome, no_enquiry_handler,
 };
 use std::collections::HashSet;
 
-/// The decoded facts the `surface` channel carries, before rendering.
-pub enum Surface {
-    Observation(Box<Observation>),
-    /// The effect of a write or edit.
-    Change(Change),
-    Card(crate::card::Card),
-    /// The name of a skill that was loaded.
-    Skill(String),
-    Notice(Notice),
-    Done(DoneEvent),
-}
-
-pub enum Decoded {
-    /// A surface class, ready to apply.
-    Surface(Surface),
-    /// An observation `DrawnObservation::of` keeps off the rail.
-    Undrawn,
-}
-
-/// Decode one surfaced `Value` into the [`Surface`] it names — the single
-/// decoder both delivery regimes share, so the live sink's events and the
-/// deferred sink's later `deliver` cannot drift.
-///
-/// Every class riding the one `exarch-surface` channel is a variant with a
-/// distinct label, so only the last arm's place matters: anything else is a
-/// card of its printing, so nothing surfaced is lost.
-///
-/// The register is not among them: a pin is *state*, keyed to a slot and
-/// overwritten in place, and `exarch-pins` is the only way to set it.
-pub fn decode_surface(ev: &FOValue) -> Decoded {
-    if let Some(event) = Observation::from_surface(ev) {
-        // Core reports every observation it makes and judges none of them;
-        // `DrawnObservation::of` is where this host says which it wants, and a write is
-        // wanted as the change it made.  One core dispatch is one
-        // observation, so a rejected one is dropped outright rather than
-        // offered to the decoders below, so never shown as its printing.
-        if let Some(change) = Change::of(&event.what) {
-            Decoded::Surface(Surface::Change(change))
-        } else if DrawnObservation::of(&event.what).is_some() {
-            Decoded::Surface(Surface::Observation(Box::new(event)))
-        } else {
-            Decoded::Undrawn
+/// The row `surfaced` is recorded as; none for an observation that
+/// `DrawnObservation::of` keeps off the rail.
+fn row(surfaced: Surfaced, deferred: bool) -> Option<SideRow> {
+    let card = |card| ViewEvent::Card { card }.into();
+    let change = |change| ViewEvent::Change { change, deferred }.into();
+    Some(match surfaced {
+        // Core judges none of its observations; a write is wanted as the change it made.
+        Surfaced::Observed(event) => {
+            if let Some(made) = Change::of(&event.what) {
+                change(made)
+            } else {
+                DrawnObservation::of(&event.what)?;
+                let value = event.encode();
+                ViewEvent::Observation { value, deferred }.into()
+            }
         }
-    } else if let Ok(surfaced) = HostSurface::decode(ev) {
-        Decoded::Surface(match surfaced {
-            HostSurface::Edit(FileDiff { path, diff }) => Surface::Change(Change {
+        Surfaced::Host(v) => match HostSurface::decode(&v) {
+            Ok(HostSurface::Edit(FileDiff { path, diff })) => change(Change {
                 path,
                 outcome: WriteOutcome::Committed,
                 diff: Some(diff),
             }),
-            HostSurface::Skill(name) => Surface::Skill(name),
-        })
-    } else if let Some(notice) = Notice::from_surface(ev) {
-        Decoded::Surface(Surface::Notice(notice))
-    } else if let Some(Ok(card)) = Card::read(ev) {
-        Decoded::Surface(Surface::Card(card))
-    } else if let Some(done) = DoneEvent::from_surface(ev) {
-        Decoded::Surface(Surface::Done(done))
-    } else {
-        Decoded::Surface(Surface::Card(printed_card(ev)))
-    }
-}
-
-impl Decoded {
-    fn into_row(self, deferred: bool) -> Option<SideRow> {
-        Some(match self {
-            Self::Undrawn => return None,
-            Self::Surface(Surface::Observation(event)) => ViewEvent::Observation {
-                value: event.encode(),
-                deferred,
-            }
-            .into(),
-            Self::Surface(Surface::Change(change)) => ViewEvent::Change { change, deferred }.into(),
-            Self::Surface(Surface::Card(card)) => ViewEvent::Card { card }.into(),
-            Self::Surface(Surface::Skill(name)) => ViewEvent::Skill { name }.into(),
-            Self::Surface(Surface::Done(done)) => completion_display(done).into(),
-            Self::Surface(Surface::Notice(Notice::Reap(reap))) => Forensic::Reap {
-                title: reap.title,
-                cause: <&str>::from(reap.cause).to_string(),
-            }
-            .into(),
-            Self::Surface(Surface::Notice(Notice::Prune(pruned))) => {
-                let (names, idle_calls) =
-                    pruned.into_iter().map(|p| (p.name, p.idle_calls)).unzip();
-                Forensic::Prune { names, idle_calls }.into()
-            }
-        })
-    }
+            Ok(HostSurface::Skill(name)) => ViewEvent::Skill { name }.into(),
+            Err(_) => card(printed_card(&v)),
+        },
+        Surfaced::Script(v) => card(
+            Card::read(&v)
+                .and_then(Result::ok)
+                .unwrap_or_else(|| printed_card(&v)),
+        ),
+        Surfaced::Done(done) => completion_display(done).into(),
+        Surfaced::Notice(Notice::Reap(reap)) => Forensic::Reap {
+            title: reap.title,
+            cause: <&str>::from(reap.cause).to_string(),
+        }
+        .into(),
+        Surfaced::Notice(Notice::Prune(pruned)) => {
+            let (names, idle_calls) = pruned.into_iter().map(|p| (p.name, p.idle_calls)).unzip();
+            Forensic::Prune { names, idle_calls }.into()
+        }
+        other @ (Surfaced::Watch(_) | Surfaced::Overflow) => card(printed_card(&other.encode())),
+    })
 }
 
 pub(crate) fn completion_display(done: DoneEvent) -> ViewEvent {
@@ -144,14 +98,13 @@ impl SurfaceApplier {
 /// An applier alone is the mute host the bare harness runs under:
 /// nothing answers.
 impl Host for SurfaceApplier {
-    fn surface(&mut self, val: &FOValue) {
-        let decoded = decode_surface(val);
-        if let Decoded::Surface(Surface::Observation(event)) = &decoded
+    fn surface(&mut self, val: Surfaced) {
+        if let Surfaced::Observed(event) = &val
             && let Observed::Worker(Worker { id, .. }) = &event.what
         {
             self.births.insert(id.0);
         }
-        if let Some(row) = decoded.into_row(false) {
+        if let Some(row) = row(val, false) {
             self.recorder.emit_or_end(row);
         }
     }
@@ -162,13 +115,13 @@ impl Host for SurfaceApplier {
 }
 
 /// Keep a worker's rows in order, leaving its last completion for take-up.
-pub(crate) fn deferred(values: &[FOValue]) -> (Vec<SideRow>, Option<DoneEvent>) {
+pub(crate) fn deferred(values: Vec<Surfaced>) -> (Vec<SideRow>, Option<DoneEvent>) {
     let mut tail = Vec::new();
     let mut done = None;
     for value in values {
-        match decode_surface(value) {
-            Decoded::Surface(Surface::Done(event)) => done = Some(event),
-            decoded => tail.extend(decoded.into_row(true)),
+        match value {
+            Surfaced::Done(event) => done = Some(event),
+            other => tail.extend(row(other, true)),
         }
     }
     (tail, done)

@@ -21,7 +21,7 @@ use ral_core::io::{TEXT_LIMIT, read_whole};
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LeafMode, LexicalPath, Reading, basename};
 use ral_core::shell::builtins::builtin_surface;
-use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled};
+use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled, Surfaced};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
@@ -100,7 +100,7 @@ fn surface_read(shell: &Shell, mooring: &Mooring, path: &str) {
     let read = Observed::Read(Read {
         path: path.to_string(),
     });
-    mooring.surface_data(shell.observation(read).to_surface());
+    mooring.surface_data(Surfaced::Observed(Box::new(shell.observation(read))));
 }
 
 /// The whole number `arg`, which `tool` calls `which` and wants at least `minimum`.
@@ -451,7 +451,7 @@ fn grep(hidden: bool, args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
         scope: path.to_string(),
         pattern: pattern.to_string(),
     });
-    mooring.surface_data(shell.observation(grep).to_surface());
+    mooring.surface_data(Surfaced::Observed(Box::new(shell.observation(grep))));
 
     let results = search_tree(shell, hidden, pattern, path)?
         .into_iter()
@@ -696,7 +696,7 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
     let place = found.place();
     let body = skill::read_skill_body(&found)?;
     // Only once the body is in hand, so no load is claimed that did not happen.
-    mooring.surface_data(HostSurface::Skill(name.to_owned()).encode());
+    mooring.surface_data(Surfaced::Host(HostSurface::Skill(name.to_owned()).encode()));
     Ok(Value::string(format!("// skill root: {place}\n\n{body}")))
 }
 

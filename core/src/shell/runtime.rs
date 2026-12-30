@@ -72,9 +72,9 @@ pub use state::hooks::{DefaultPolicy, Hook};
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{SessionImage, Terms};
 
-pub use crate::shell::concurrency::{
-    DoneEvent, Owner, ReapCause, ReapNotice, WatchEvent, WorkerEntry,
+pub use crate::fact::{
+    DoneEvent, Notice, Owner, Pruned, ReapCause, ReapNotice, Surfaced, WatchEvent,
 };
+pub use crate::shell::concurrency::WorkerEntry;
 
-pub use state::bindings::{BindingLease, Pruned};
-pub use state::notice::Notice;
+pub use state::bindings::BindingLease;

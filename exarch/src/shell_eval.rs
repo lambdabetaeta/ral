@@ -146,7 +146,7 @@ fn payload(value: &FOValue, params: &PrintParams) -> Option<Vec<u8>> {
     match value {
         FOValue::Unit => None,
         FOValue::String { value } => Some(value.clone().into_bytes()),
-        FOValue::Bytes { value } => Some(value.to_vec()),
+        FOValue::Bytes { value } => Some(value.clone()),
         other => Some(pretty_print(other, params).into_bytes()),
     }
 }

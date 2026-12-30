@@ -1,22 +1,28 @@
 //! Surfaced values ral's front-ends print themselves: a watched worker's
 //! lines, and at the REPL the note a value of no known class is dropped with.
 
-use ral_core::data::FOValue;
-use ral_core::data::datum::untag;
-use ral_core::shell::runtime::{Observation, WatchEvent};
+use ral_core::data::datum::{Datum as _, untag};
+use ral_core::shell::runtime::Surfaced;
 
-/// `'watch {label, line}`'s printed line, if `v` is one.
-pub(crate) fn watch_line(v: &FOValue) -> Option<String> {
-    WatchEvent::from_surface(v).map(|w| format!("[{}] {}", w.label, w.line))
+/// A watched line as it is printed, if `v` is one.
+pub(crate) fn watch_line(v: &Surfaced) -> Option<String> {
+    match v {
+        Surfaced::Watch(w) => Some(format!("[{}] {}", w.label, w.line)),
+        _ => None,
+    }
 }
 
 /// The note `v` is dropped with; none for an observation, which neither
 /// front-end renders by choice.
-pub(crate) fn dropped(v: &FOValue) -> Option<String> {
-    let class = match untag(v) {
-        Some((Observation::SURFACE_TAG, _)) => return None,
+pub(crate) fn dropped(v: &Surfaced) -> Option<String> {
+    let value = match v {
+        Surfaced::Observed(_) => return None,
+        Surfaced::Script(value) | Surfaced::Host(value) => value.clone(),
+        fact => fact.clone().encode(),
+    };
+    let class = match untag(&value) {
         Some((label, _)) => format!("`{label}"),
-        None => v.shape(),
+        None => value.shape(),
     };
     Some(format!(
         "note: dropped a surfaced value ({class}): this front-end renders no such value"

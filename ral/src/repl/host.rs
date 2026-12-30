@@ -15,7 +15,7 @@ use ral_core::io::terminal::ui_color;
 use ral_core::process::CancelCause;
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
 use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
-use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
+use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload, Surfaced};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
@@ -155,7 +155,7 @@ impl ReplHost {
         }
     }
 
-    fn render(&self, v: &FOValue) {
+    fn render(&self, v: &Surfaced) {
         if let Some(line) = crate::surface::watch_line(v) {
             return self.above.print(line + "\n");
         }
@@ -208,8 +208,8 @@ impl ReplCall<'_> {
 }
 
 impl Host for ReplCall<'_> {
-    fn surface(&mut self, val: &FOValue) {
-        self.host.render(val);
+    fn surface(&mut self, val: Surfaced) {
+        self.host.render(&val);
     }
 
     fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
@@ -250,12 +250,11 @@ impl Host for ReplCall<'_> {
 }
 
 impl DeferredSink for ReplHost {
-    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
-        for v in &batch {
-            if let Some(done) = DoneEvent::from_surface(v) {
-                self.settled.lock_ignore_poison().push(done);
-            } else {
-                self.render(v);
+    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
+        for v in batch {
+            match v {
+                Surfaced::Done(done) => self.settled.lock_ignore_poison().push(done),
+                v => self.render(&v),
             }
         }
         Ok(())

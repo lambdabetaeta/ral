@@ -25,7 +25,7 @@ use crate::protocol::{
     Report, Run, SessionEvent,
 };
 use crate::shell::run::{ReportFault, RunRequest};
-use crate::shell::runtime::{Break, DeferredSink, EnquiryHandler, Settled};
+use crate::shell::runtime::{Break, DeferredSink, EnquiryHandler, Settled, Surfaced};
 use crate::site::{Silent, site};
 use crate::sync::LockExt;
 
@@ -99,7 +99,7 @@ struct ChannelDeferredSink {
 }
 
 impl DeferredSink for ChannelDeferredSink {
-    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
+    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
         engine_send(
             &self.writer,
             &self.fault,

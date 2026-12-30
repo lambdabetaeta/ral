@@ -738,6 +738,22 @@ fn a_value_of_no_known_class_is_shown_as_its_printing() {
     assert_eq!(card_lines(&records), ["`tally [count: 3]"]);
 }
 
+#[test]
+fn a_scripts_value_is_a_card_whatever_its_tag() {
+    let engine = fresh();
+    for (tag, body) in [
+        ("observed", "[what: `read [path: 'a']]"),
+        ("done", "[id: 1, title: 't']"),
+        ("notice", "`reap [id: 1, title: 't', cause: `retention]"),
+        ("watch", "[label: 'l', line: 'x']"),
+        ("edit", "[path: 'a', hunks: []]"),
+        ("skill", "'exarch-sandbox'"),
+    ] {
+        let records = surfaced(&engine, &format!("exarch-surface `{tag} {body}"));
+        assert_eq!(card_lines(&records).len(), 1, "{tag}");
+    }
+}
+
 fn observations(records: &[Record]) -> Vec<Observed> {
     records
         .iter()

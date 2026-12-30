@@ -1,10 +1,8 @@
 //! Card composition over core's one observation vocabulary
 //! (`ral_core::shell::runtime::Observed`): a command settled, a redirect read opened,
 //! a grep ran, a capability check was denied.  A write lands as a
-//! [`Change`](super::Change) instead.  Decoding
-//! the surfaced value back into an `Observation` is core's own
-//! `Observation::from_surface`, called at `shell_eval::surface::decode_surface`;
-//! this module only renders what core already decoded.
+//! [`Change`](super::Change) instead.  This
+//! module only renders what `shell_eval::surface` is handed.
 
 use std::borrow::Cow;
 

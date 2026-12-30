@@ -3,9 +3,11 @@ use crate::agent::{Agent, Factory as _};
 use crate::record::{Control, PostId, Record, Sender};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
+use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, SessionScope};
 use ral_core::protocol::{Ending, Origin, Report, RunResult};
+use ral_core::shell::runtime::Surfaced;
 use std::time::Duration;
 
 fn socket_engine() -> Engine {
@@ -19,8 +21,8 @@ fn socket_engine() -> Engine {
 
 struct SurfaceHost<F>(F);
 
-impl<F: FnMut(&FOValue)> Host for SurfaceHost<F> {
-    fn surface(&mut self, val: &FOValue) {
+impl<F: FnMut(Surfaced)> Host for SurfaceHost<F> {
+    fn surface(&mut self, val: Surfaced) {
         (self.0)(val);
     }
     fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
@@ -61,9 +63,9 @@ fn dispatched(engine: &Engine, source: &str, host: &mut dyn Host) {
 fn socket_engine_run_round_trips_and_surfaces_a_value() {
     let engine = socket_engine();
     let mut surfaced = Vec::new();
-    let mut host = SurfaceHost(|value: &FOValue| surfaced.push(value.clone()));
+    let mut host = SurfaceHost(|value| surfaced.push(value));
     dispatched(&engine, "exarch-surface `ping", &mut host);
-    let ping = ral_core::data::datum::tag("ping", None);
+    let ping = Surfaced::Script(ral_core::data::datum::tag("ping", None));
     assert!(surfaced.contains(&ping), "{surfaced:?}");
     engine
         .end(&SessionScope::default())
@@ -104,8 +106,8 @@ fn cancelled_within_settles_an_in_flight_socket_run_promptly() {
     let engine = socket_engine();
     let within = SessionScope::default().child();
     let started = std::time::Instant::now();
-    let mut host = SurfaceHost(|value: &FOValue| {
-        if *value == ral_core::data::datum::tag("running", None) {
+    let mut host = SurfaceHost(|value| {
+        if value == Surfaced::Script(ral_core::data::datum::tag("running", None)) {
             within.cancel(CancelCause::Cancelled);
         }
     });

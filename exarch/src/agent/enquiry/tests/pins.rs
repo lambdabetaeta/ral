@@ -98,7 +98,8 @@ fn a_failed_append_stages_nothing() {
 fn live_surfaces_record_their_log_twins() {
     use crate::card::testkit::card_value;
     use ral_core::shell::runtime::{
-        Done, DoneEvent, Notice, Observation, Observed, Pruned, ReapCause, ReapNotice, WorkerId,
+        Done, DoneEvent, Notice, Observation, Observed, Pruned, ReapCause, ReapNotice, Surfaced,
+        WorkerId,
     };
 
     with_enquiries(|d, _agent| {
@@ -123,15 +124,19 @@ fn live_surfaces_record_their_log_twins() {
             kind: "Int".into(),
         }]);
         for value in [
-            Observation::instant(ral_core::test_helper::site(), "/work".into(), None, read)
-                .to_surface(),
-            card_value(vec![]),
-            done.to_surface(),
-            reap.to_surface(),
-            prune.to_surface(),
-            text("nope"),
+            Surfaced::Observed(Box::new(Observation::instant(
+                ral_core::test_helper::site(),
+                "/work".into(),
+                None,
+                read,
+            ))),
+            Surfaced::Script(card_value(vec![])),
+            Surfaced::Done(done),
+            Surfaced::Notice(reap),
+            Surfaced::Notice(prune),
+            Surfaced::Script(text("nope")),
         ] {
-            d.surface(&value);
+            d.surface(value);
         }
         d.ask(pin_set_req("tasks", "hi")).unwrap();
         d.ask(pin_clear_req("tasks")).unwrap();

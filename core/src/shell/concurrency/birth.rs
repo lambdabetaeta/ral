@@ -10,8 +10,8 @@ use crate::fact::{Reason, StateFailure, Worker};
 use crate::io::{Sink, Streams, new_buffer};
 use crate::process::{Scope, SessionScope};
 use crate::shell::runtime::{
-    DoneEvent, End, Mooring, Observed, Owner, Settled, Shell, SurfaceSink, Value, WatchEvent,
-    WorkerEntry, WorkerId,
+    DoneEvent, End, Mooring, Observed, Owner, Settled, Shell, SurfaceSink, Surfaced, Value,
+    WatchEvent, WorkerEntry, WorkerId,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,7 +161,7 @@ fn watch(label: String, handle: &HandleInner, mooring: &Mooring) -> Sink {
         line: Arc::new(move |line| match &deferred {
             Some(deferred) if !handle.is_muted() => {
                 let (label, line) = (label.clone(), String::from_utf8_lossy(line).into_owned());
-                deferred.deliver(vec![WatchEvent { label, line }.to_surface()])
+                deferred.deliver(vec![Surfaced::Watch(WatchEvent { label, line })])
             }
             _ => Ok(()),
         }),

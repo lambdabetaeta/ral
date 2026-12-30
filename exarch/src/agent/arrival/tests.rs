@@ -9,6 +9,7 @@ use crate::card::testkit::card_value;
 use crate::record::{Cause, Commit, Control, Record, Sender, Status, Transcript};
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
+use ral_core::shell::runtime::Surfaced;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use ral_core::test_access::cancel_worker_for_cleanup;
 use ral_core::test_helper::eventually;
@@ -69,7 +70,8 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
 #[test]
 fn surface_batch_without_done_event_records_cards_and_wakes_model() {
     let mut session = Agent::for_test("system").unwrap();
-    let (tail, done) = crate::shell_eval::surface::deferred(&[card_value(vec![])]);
+    let (tail, done) =
+        crate::shell_eval::surface::deferred(vec![Surfaced::Script(card_value(vec![]))]);
     let recorder = session.emitter();
     let before = recorder.sync_count();
     let since = here(&session.fleet.log);

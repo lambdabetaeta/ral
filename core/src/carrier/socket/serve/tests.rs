@@ -4,13 +4,14 @@ use crate::carrier::testkit::{
     BARE, assert_normalized, definition, enquiring_runtime, foreign_frame, host_error,
 };
 use crate::carrier::{Host, IdentityTransport, SocketTransport, Transport, dispatch_to_report};
-use crate::data::datum::untag;
+use crate::data::datum::tag;
 use crate::fact::{ExitCode as _, FrameTooLarge, OWN_FAILURE, Reason, WorkerState};
 use crate::path::EnginePath;
 use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::channel::Liveness;
 use crate::protocol::{Control, Ending, PROTOCOL_VERSION, RunResult};
+use crate::shell::runtime::Surfaced;
 use crate::source::SourceOrigin;
 use crate::test_helper::{SLEEP, eventually};
 
@@ -393,8 +394,7 @@ fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
         Frame::Session(SessionEvent::DeferredSurface(batch)) => Some(batch.clone()),
         _ => None,
     });
-    let last = batch.last().and_then(untag);
-    assert!(matches!(last, Some(("done", _))), "{batch:?}");
+    assert!(matches!(batch.last(), Some(Surfaced::Done(_))), "{batch:?}");
     assert_eq!(front.hang_up(), 0);
 }
 
@@ -476,8 +476,8 @@ struct Answering {
 }
 
 impl Host for Answering {
-    fn surface(&mut self, value: &FOValue) {
-        self.surfaced |= untag(value) == Some(("surface-first", None));
+    fn surface(&mut self, value: Surfaced) {
+        self.surfaced |= value == Surfaced::Script(tag("surface-first", None));
     }
 
     fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {

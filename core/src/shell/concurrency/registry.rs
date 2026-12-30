@@ -5,10 +5,7 @@
 
 use super::compacting::Compacting;
 use super::handle::{HandleInner, Sample};
-use crate::data::FOValue;
-use crate::data::datum::{Datum, tag, untag};
-pub use crate::fact::Owner;
-use crate::fact::{Done, StateFailure, WorkerId, WorkerRow};
+use crate::fact::{Owner, ReapCause, ReapNotice, StateFailure, WorkerId};
 use crate::process::{DEFAULT_CLEANUP_GRACE, TEARDOWN_GRACE, wait_ended};
 use crate::sync::LockExt as _;
 use std::collections::HashSet;
@@ -16,7 +13,6 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use strum::IntoStaticStr;
 
 /// The default drain grace: the default cleanup grace plus the teardown
 /// grace, so a shielded cleanup's child is not orphaned by the session's end.
@@ -28,80 +24,6 @@ impl WorkerId {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
-}
-
-/// Why policy removed a worker's entry.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Datum, IntoStaticStr)]
-#[strum(serialize_all = "kebab-case")]
-pub enum ReapCause {
-    /// A settled entry whose unclaimed result outlived the retention bound.
-    Retention,
-}
-
-/// The event a worker appends at completion.
-#[derive(Clone, Debug, PartialEq, Eq, Datum)]
-pub struct DoneEvent {
-    pub id: WorkerId,
-    pub title: String,
-    pub elapsed_ms: u64,
-    pub outcome: Done,
-}
-
-impl DoneEvent {
-    /// The tag a completion carries on the surface channel.
-    pub const SURFACE_TAG: &str = "done";
-
-    pub fn to_surface(self) -> FOValue {
-        tag(Self::SURFACE_TAG, Some(self.encode()))
-    }
-
-    /// Whether a host may announce this `done`: its worker still has an
-    /// unclaimed row.  A consumed worker has no row, so absence reads as
-    /// claimed.
-    pub fn unclaimed_in(&self, rows: &[WorkerRow]) -> bool {
-        rows.iter()
-            .any(|row| row.id == self.id.0 && row.state.unclaimed())
-    }
-
-    /// Inverse of [`Self::to_surface`]; `None` for any other surface event.
-    pub fn from_surface(v: &FOValue) -> Option<Self> {
-        match untag(v)? {
-            (Self::SURFACE_TAG, Some(body)) => Self::decode(body).ok(),
-            _ => None,
-        }
-    }
-}
-
-/// One line of a watched stream, as it crosses the surface channel.
-#[derive(Clone, Debug, PartialEq, Eq, Datum)]
-pub struct WatchEvent {
-    pub label: String,
-    pub line: String,
-}
-
-impl WatchEvent {
-    /// The tag a watched line carries on the surface channel.
-    pub const SURFACE_TAG: &str = "watch";
-
-    pub fn to_surface(self) -> FOValue {
-        tag(Self::SURFACE_TAG, Some(self.encode()))
-    }
-
-    /// Inverse of [`Self::to_surface`]; `None` for any other surface event.
-    pub fn from_surface(v: &FOValue) -> Option<Self> {
-        match untag(v)? {
-            (Self::SURFACE_TAG, Some(body)) => Self::decode(body).ok(),
-            _ => None,
-        }
-    }
-}
-
-/// Retention notices are emitted only for entries removed by reaping.
-#[derive(Clone, Debug, PartialEq, Eq, Datum)]
-pub struct ReapNotice {
-    pub id: WorkerId,
-    pub title: String,
-    pub cause: ReapCause,
 }
 
 /// A registered worker and its handle.
@@ -407,6 +329,7 @@ impl WorkerRegistry {
 mod tests {
     use super::super::compacting::MIN_SWEEP_AT;
     use super::*;
+    use crate::fact::Done;
     use crate::io::Streams;
     use crate::process::SessionScope;
     use crate::shell::runtime::{End, Value};
@@ -435,27 +358,6 @@ mod tests {
             settled_epoch: None,
             handle,
         }
-    }
-
-    #[test]
-    fn worker_events_round_trip_full_width_ids() {
-        let done = DoneEvent {
-            id: WorkerId(u64::MAX),
-            title: "job".into(),
-            elapsed_ms: u64::MAX,
-            outcome: Done::Ok(()),
-        };
-        assert_eq!(
-            DoneEvent::from_surface(&done.clone().to_surface()),
-            Some(done)
-        );
-
-        let reap = ReapNotice {
-            id: WorkerId(u64::MAX),
-            title: "job".into(),
-            cause: ReapCause::Retention,
-        };
-        assert_eq!(ReapNotice::decode(&reap.clone().encode()), Ok(reap));
     }
 
     /// Hold every successful reservation until all eight threads have tried.

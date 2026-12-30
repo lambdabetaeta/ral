@@ -14,7 +14,7 @@ use crate::protocol::{Program, Run};
 use crate::shell::concurrency::{WorkerGroupOwner, WorkerParent, gathered};
 use crate::shell::runtime::{
     DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
-    Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
+    Provenance, Settled, Shell, SurfaceSink, Surfaced, TrailScope, Value, panic_text,
 };
 use crate::source::{CallSite, Source as SourceText, Span};
 use crate::typecheck::Unit;
@@ -524,11 +524,11 @@ impl Shell {
             return;
         }
         for reap in self.take_worker_reap_notices() {
-            mooring.surface_data(Notice::Reap(reap).to_surface());
+            mooring.surface_data(Surfaced::Notice(Notice::Reap(reap)));
         }
         let pruned = self.session.bindings.prune(&mut self.env);
         if !pruned.is_empty() {
-            mooring.surface_data(Notice::Prune(pruned).to_surface());
+            mooring.surface_data(Surfaced::Notice(Notice::Prune(pruned)));
         }
     }
 }

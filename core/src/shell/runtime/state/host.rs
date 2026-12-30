@@ -151,7 +151,7 @@ impl Shell {
 
     /// Enable expiry of eligible workers `retention` ral calls after a sweep
     /// first sees them settled. Expiry emits a
-    /// [`ReapCause::Retention`](crate::shell::concurrency::ReapCause::Retention)
+    /// [`ReapCause::Retention`](crate::fact::ReapCause::Retention)
     /// notice. Expiry is disabled by default.
     pub fn arm_worker_retention(&mut self, retention: u64) {
         self.session.workers.arm_retention(retention);

@@ -42,9 +42,11 @@ fn screen(sb: &mut Scrollback) -> String {
 #[test]
 fn every_row_fits_the_pane_and_shows_all_it_holds() {
     let long = "x".repeat(200);
-    let list: String = (1..=12)
-        .map(|n| format!("{n}. {}\n", "y".repeat(34)))
-        .collect();
+    let item = |n: u32| format!("{n}. {}", "y".repeat(34));
+    let list = Vec::from_iter((1..=12).map(item)).join(
+        "
+",
+    );
     let failed = ViewEvent::Change {
         change: Change {
             path: format!("/{long}"),

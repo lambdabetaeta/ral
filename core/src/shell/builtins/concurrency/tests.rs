@@ -15,8 +15,8 @@ use crate::shell::concurrency::{
 };
 use crate::shell::run::RunReport;
 use crate::shell::runtime::{
-    Break, DeferredSink, DoneEvent, End, Escape, Owner, Provenance, ReapCause, Stop, TitlePolicy,
-    WatchEvent, WorkerId,
+    Break, DeferredSink, DoneEvent, End, Escape, Owner, Provenance, ReapCause, Stop, Surfaced,
+    TitlePolicy, WatchEvent, WorkerId,
 };
 use crate::source::{Source, SourceOrigin};
 use crate::test_helper::{BOOM, SLEEP, core_shell, eventually, shell_with};
@@ -141,17 +141,31 @@ fn ran(shell: &mut Shell, run: Run) -> (End, String) {
     }
 }
 
+fn watch(surfaced: &Surfaced) -> Option<&WatchEvent> {
+    match surfaced {
+        Surfaced::Watch(line) => Some(line),
+        _ => None,
+    }
+}
+
+fn done(surfaced: &Surfaced) -> Option<&DoneEvent> {
+    match surfaced {
+        Surfaced::Done(done) => Some(done),
+        _ => None,
+    }
+}
+
 /// A deferred sink that records what it is handed, then panics as `panics`
 /// says of a watched line.
 #[derive(Default)]
 struct Deferred {
-    batches: Mutex<Vec<Vec<FOValue>>>,
+    batches: Mutex<Vec<Vec<Surfaced>>>,
     panics: Option<fn(&WatchEvent) -> Option<&'static str>>,
 }
 
 impl DeferredSink for Deferred {
-    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
-        let line = batch.iter().find_map(WatchEvent::from_surface);
+    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
+        let line = batch.iter().find_map(watch).cloned();
         self.batches.lock().unwrap().push(batch);
         if let (Some(line), Some(panics)) = (line, self.panics)
             && let Some(message) = panics(&line)
@@ -173,12 +187,12 @@ impl Deferred {
     }
 
     /// The first settled worker's batch without its `done`, and that `done`.
-    fn settled(&self) -> (Vec<FOValue>, DoneEvent) {
+    fn settled(&self) -> (Vec<Surfaced>, DoneEvent) {
         eventually(WITHIN, || {
             let batches = self.batches.lock().unwrap();
             batches.iter().find_map(|batch| {
                 let (last, before) = batch.split_last()?;
-                Some((before.to_vec(), DoneEvent::from_surface(last)?))
+                Some((before.to_vec(), done(last)?.clone()))
             })
         })
         .expect("a worker reports its end")
@@ -187,7 +201,7 @@ impl Deferred {
     /// The watched lines so far, as `label: line`.
     fn lines(&self) -> Vec<String> {
         let surfaced = self.batches.lock().unwrap().concat();
-        let lines = surfaced.iter().filter_map(WatchEvent::from_surface);
+        let lines = surfaced.iter().filter_map(watch);
         lines.map(|w| format!("{}: {}", w.label, w.line)).collect()
     }
 }
@@ -650,7 +664,7 @@ fn a_session_workers_birth_is_announced_with_its_title() {
     shell.session.workers.cancel_all();
     let announced = |title: &str| {
         let surfaced = sink.batches.lock().unwrap().concat();
-        let dones = surfaced.iter().filter_map(DoneEvent::from_surface);
+        let dones = surfaced.iter().filter_map(done);
         dones.filter(|done| done.title == title).count()
     };
     assert_eq!(
@@ -1090,7 +1104,10 @@ fn a_worker_flushes_its_surface_then_done() {
             body()
         });
         let (before, done) = sink.settled();
-        assert_eq!(before, [FOValue::try_from(&card).unwrap()]);
+        assert_eq!(
+            before,
+            [Surfaced::Script(FOValue::try_from(&card).unwrap())]
+        );
         assert_eq!((done.id, &*done.title), (worker.id(), "w"));
         let (outcome, _) = crate::data::datum::untag(&done.outcome.encode())
             .map(|(label, body)| (label.to_owned(), body.is_some()))
@@ -1109,7 +1126,7 @@ fn a_deferred_sink_cannot_hold_up_an_await() {
         release: Mutex<Option<mpsc::Receiver<()>>>,
     }
     impl DeferredSink for Misbehaving {
-        fn deliver(&self, _: Vec<FOValue>) -> std::io::Result<()> {
+        fn deliver(&self, _: Vec<Surfaced>) -> std::io::Result<()> {
             self.entered.lock().unwrap().send(()).unwrap();
             let release = self
                 .release

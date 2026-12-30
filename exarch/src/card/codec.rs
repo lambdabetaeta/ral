@@ -53,15 +53,12 @@ impl Datum for Card {
     }
 }
 
-/// What is wrong with `v`, where its tag claims a card, an edit or a skill.
+/// What is wrong with `v`, where its tag claims a card.
 pub(crate) fn fault(v: &FOValue) -> Option<DecodeFailure> {
-    match untag(v)?.0 {
-        "edit" | "skill" => HostSurface::decode(v).err().map(advised),
-        _ => Card::read(v)?.err(),
-    }
+    Card::read(v)?.err()
 }
 
-/// The card of a value no surface class knows: its printing.
+/// The card of a value that is no card: its printing.
 pub(crate) fn printed_card(v: &FOValue) -> Card {
     let printed = ral_core::Value::from(v.clone()).to_string();
     Card(vec![Mark::Text {

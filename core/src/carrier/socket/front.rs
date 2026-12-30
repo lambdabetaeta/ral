@@ -253,7 +253,7 @@ impl Transport for SocketTransport {
             (self.line.ask(id, true, frame, within)).map_err(DispatchLoss::NotSent)?;
         loop {
             match request.next().map_err(DispatchLoss::InFlight)? {
-                Event::Surface(value) => host.surface(&value),
+                Event::Surface(value) => host.surface(value),
                 Event::Enquiry { id, request: asked } => {
                     let answer = answering(id, host.enquire(asked));
                     request.answer(answer).map_err(DispatchLoss::InFlight)?;

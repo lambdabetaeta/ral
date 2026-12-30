@@ -650,6 +650,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     use ral_core::data::datum::Datum as _;
     use ral_core::error::Error;
     use ral_core::protocol::Run;
+    use ral_core::shell::runtime::Surfaced;
     use ral_core::source::SourceOrigin;
 
     struct Capture<'a> {
@@ -658,7 +659,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     }
 
     impl ral_core::carrier::Host for Capture<'_> {
-        fn surface(&mut self, _val: &FOValue) {}
+        fn surface(&mut self, _val: Surfaced) {}
 
         fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
             let Ok(Request::Agents(AgentsRequest::Start(Start { spec, parent }))) =
