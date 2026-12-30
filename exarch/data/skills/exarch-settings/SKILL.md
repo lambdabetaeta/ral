@@ -44,7 +44,7 @@ A resumed session takes the person's file as it then is, and the project's as la
 
 ## Instructions and skills
 
-`AGENTS.md` files are read into your prompt in this order: `~/.config/exarch/AGENTS.md`, then each one from the repository root down to the starting folder. Outside a repository, only the starting folder's. A chat reads none. A change counts from the next start or resume. With `--at` they are the other machine's; with `--vm`, the person's own and those of each shared folder.
+`AGENTS.md` files are read into your prompt in this order: `~/.config/exarch/AGENTS.md`, then each one from the repository root down to the starting folder. Outside a repository, only the starting folder's. A chat reads none. A change counts from the next start or resume. With `--at` they are the other machine's; with `--vm`, the person's own and those of each shared folder, where a link to a file outside the shared folders is skipped.
 
 `--system FILE` replaces your persona; see `skill exarch-flags`.
 

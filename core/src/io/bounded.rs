@@ -28,7 +28,7 @@ pub fn read_whole(reader: impl Read) -> io::Result<Vec<u8>> {
 ///
 /// # Errors
 /// As [`read_whole`]; `InvalidData` for other bytes.
-pub(crate) fn read_text(reader: impl Read) -> io::Result<String> {
+pub fn read_text(reader: impl Read) -> io::Result<String> {
     io::read_to_string(&*read_whole(reader)?)
 }
 

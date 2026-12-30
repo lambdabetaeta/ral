@@ -19,9 +19,11 @@ use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{CodecFailure, InvalidCause, InvalidFailure, Reason, Utf8Subject};
-use ral_core::path::{CwdPath, Dir, Kind, LeafMode, LexicalPath, Located, Reading, Resolver};
+use ral_core::path::{
+    CwdPath, Dir, Kind, LeafMode, LexicalPath, Located, Reading, Resolver, Trace,
+};
 use std::collections::HashSet;
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 /// A skill's frontmatter — the `name: description` pair the prompt lists.
@@ -124,11 +126,31 @@ impl<'a> Boot<'a> {
         let held = self
             .grants
             .locate::<Reading, Located>(self.baseline, &self.resolver.anchor(path))?;
-        let mut text = String::new();
-        (held.read().map_err(LocateError::Io)?)
-            .read_to_string(&mut text)
-            .map_err(LocateError::Io)?;
-        Ok(text)
+        (held.read().and_then(io::read_to_string)).map_err(LocateError::Io)
+    }
+
+    /// The text of the regular file `path`; if its walk met a link, only where `links` admits
+    /// that walk.
+    ///
+    /// # Errors
+    /// As [`Self::read`], and past [`ral_core::io::TEXT_LIMIT`]; `PermissionDenied` where `links` does not admit it.
+    pub(crate) fn read_guidance(
+        &self,
+        path: &Path,
+        links: impl FnOnce(&Trace) -> bool,
+    ) -> Result<String, LocateError> {
+        let held = self
+            .grants
+            .locate::<Reading, Located>(self.baseline, &self.resolver.anchor(path))?;
+        let trace = held.trace();
+        let file = if trace.passed().is_empty() || links(trace) {
+            held.read_regular()
+        } else {
+            let why = format!("a link leads to {}, which is not shared", trace.real());
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
+        };
+        file.and_then(ral_core::io::read_text)
+            .map_err(LocateError::Io)
     }
 }
 

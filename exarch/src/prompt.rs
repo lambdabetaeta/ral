@@ -9,9 +9,10 @@ pub(crate) use place::furnish;
 use crate::skill::{self, Boot};
 use ral_core::authority::policy::{Baseline, GrantStack, LocateError};
 use ral_core::environ::EnvVars;
-use ral_core::path::CwdPath;
+use ral_core::path::{CwdPath, RealPath, Trace};
 use ral_core::protocol::probe::Grants;
 use std::fmt::Write;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const RAL_REFERENCE: &str = include_str!("../data/ral.md");
@@ -45,8 +46,7 @@ pub enum EditScheme {
 /// resolved as an agent is constructed, once its own bits and grants exist.
 ///
 /// # Errors
-/// If reading a `--system` file or a discovered `AGENTS.md` fails, or the
-/// stack refuses a `--system` file.
+/// If reading a `--system` file fails.
 pub fn assemble(
     files: &[PathBuf],
     stack: &GrantStack,
@@ -66,7 +66,7 @@ pub fn assemble(
 /// look.  `Host` is probed at `cwd`.
 ///
 /// # Errors
-/// If reading a `--system` file or a discovered `AGENTS.md` fails, or the stack refuses a file.
+/// As [`assemble`].
 pub fn assemble_workspace(
     files: &[PathBuf],
     stack: &GrantStack,
@@ -84,7 +84,7 @@ pub fn assemble_workspace(
     } else {
         folders.iter().map(|(path, _)| path.as_path()).collect()
     };
-    let workspace = read_agents(&roots, &reader)?;
+    let workspace = read_agents(&roots, &reader, &|_| true);
     let skills = skill::discover_metadata(&skill::roots(cwd.as_path()), &mut reader);
     let mut middle = vec![(Some("Host"), host_section(cwd.as_path()))];
     if !folders.is_empty() {
@@ -108,16 +108,16 @@ pub fn assemble_workspace(
 /// Assemble the guest system prompt for `exarch --vm` and `exarch-gui` in VM mode.
 ///
 /// `--system` files and each host folder's `AGENTS.md` are read on the host,
-/// relative paths against its working directory.  Skills are the built-in
+/// relative paths against its working directory; a link is followed to a file
+/// inside a folder of `host_folders` alone.  Skills are the built-in
 /// ones alone: no host skill folder is in the guest, where `skill` looks.
 /// The Network section is `profile`'s.
 ///
 /// # Errors
-/// Fails if the working directory is unavailable, or reading any `--system`
-/// file or host workspace `AGENTS.md` fails.
+/// The working directory is unavailable; else as [`assemble`].
 pub fn assemble_guest(
     files: &[PathBuf],
-    host_folders: &[PathBuf],
+    host_folders: &[&RealPath],
     interactive: bool,
     edit: EditScheme,
     profile: crate::policy::Profile,
@@ -145,8 +145,9 @@ pub fn assemble_guest(
         )
     };
 
-    let folder_refs: Vec<&Path> = host_folders.iter().map(PathBuf::as_path).collect();
-    let workspace = read_agents(&folder_refs, &reader)?;
+    let roots: Vec<&Path> = host_folders.iter().map(|root| root.as_path()).collect();
+    let shared = |at: &RealPath| host_folders.iter().any(|root| root.contains(at));
+    let workspace = read_agents(&roots, &reader, &shared);
     let skills = skill::builtin_metadata();
 
     Ok(assemble_spine(
@@ -289,29 +290,29 @@ pub(crate) fn with_grant(template: &str, grants: &Grants) -> String {
 /// down to `cwd`.  Outside a repo, only `cwd/AGENTS.md`.
 ///
 /// The repo files sit in the agent's own writable tree, so unlike `config.ral`
-/// they are untrusted: each is a read the stack judges, and one it refuses is
-/// skipped and said so, never an error — prompt text is a convenience, as an
-/// ignore file is.  They add prompt text, never capabilities, and cannot widen
-/// the grant.
-///
-/// # Errors
-/// A file that exists and cannot be read.
-fn read_agents(roots: &[&Path], reader: &Boot<'_>) -> Result<String, String> {
+/// they are untrusted: each is a read the reader's stack judges, and where a
+/// link leads, `links` as well.  One that cannot be read is skipped and said
+/// so — prompt text is a convenience, as an ignore file is.  They add prompt
+/// text, never capabilities, and cannot widen the grant.
+fn read_agents(roots: &[&Path], reader: &Boot<'_>, links: &dyn Fn(&RealPath) -> bool) -> String {
     read_agents_in(
         roots,
         crate::app::EXARCH
             .xdg_dir(ral_core::path::XdgKind::Config)
             .as_deref(),
         reader,
+        links,
     )
 }
 
-/// [`read_agents`] with the operator's file in `config_dir`.
+/// [`read_agents`] with the operator's file in `config_dir`.  A link of his own may lead anywhere,
+/// but one that lies where `links` admits may be an agent's, and is held to it.
 fn read_agents_in(
     roots: &[&Path],
     config_dir: Option<&Path>,
     reader: &Boot<'_>,
-) -> Result<String, String> {
+    links: &dyn Fn(&RealPath) -> bool,
+) -> String {
     let mut dirs = Vec::new();
     for dir in config_dir.into_iter().chain(
         roots
@@ -323,20 +324,18 @@ fn read_agents_in(
         }
     }
     let mut texts = Vec::new();
-    for file in dirs.into_iter().map(|dir| dir.join("AGENTS.md")) {
-        match reader.read(&file) {
+    for dir in dirs {
+        let file = dir.join("AGENTS.md");
+        let shown = ral_core::path::shown(&file);
+        let own = config_dir == Some(&*dir);
+        let led = |at: &Trace| links(at.real()) || own && !at.passed().iter().any(links);
+        match reader.read_guidance(&file, led) {
             Ok(text) => texts.push(text),
-            Err(LocateError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(LocateError::Refused(refused)) => {
-                ral_core::errln!(
-                    "exarch: skipped {}: {refused}",
-                    ral_core::path::shown(&file)
-                );
-            }
-            Err(e) => return Err(format!("{}: {e}", ral_core::path::shown(&file))),
+            Err(LocateError::Io(e)) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => ral_core::errln!("exarch: skipped {shown}: {e}"),
         }
     }
-    Ok(texts.join("\n\n"))
+    texts.join("\n\n")
 }
 
 /// Concatenate the `--system` files into one section body, blank-line
@@ -592,12 +591,12 @@ mod tests {
         };
         let agents = |stack: &GrantStack| {
             let reader = Boot::new(stack, &baseline, &env, &cwd);
-            read_agents_in(&[work.as_path()], Some(&root.join("config")), &reader)
+            read_agents_in(&[&work], None, &reader, &|_| true)
         };
-        assert_eq!(agents(&reading(Vec::new())), Ok("linked text".to_owned()));
+        assert_eq!(agents(&reading(Vec::new())), "linked text");
         assert_eq!(
             agents(&reading(vec![absolute(root.join("notes.md"))])),
-            Ok(String::new()),
+            "",
             "a refused file is skipped, not an error"
         );
     }
@@ -606,7 +605,7 @@ mod tests {
     fn assemble_guest_includes_guest_sections_and_gates_surfacing() {
         let prompt_offline = assemble_guest(
             &[],
-            &[PathBuf::from("/tmp")],
+            &[&ral_core::test_helper::real(std::env::temp_dir())],
             true,
             EditScheme::Replace,
             crate::policy::Profile::Confined,
@@ -624,7 +623,7 @@ mod tests {
 
         let prompt_online = assemble_guest(
             &[],
-            &[PathBuf::from("/tmp")],
+            &[&ral_core::test_helper::real(std::env::temp_dir())],
             false,
             EditScheme::Replace,
             crate::policy::Profile::Reasonable,
@@ -665,7 +664,7 @@ mod tests {
         lay_skill(tmp.path(), "host-only");
         let prompt = assemble_guest(
             &[],
-            &[tmp.path().to_path_buf()],
+            &[&ral_core::test_helper::real(tmp.path())],
             false,
             EditScheme::Replace,
             crate::policy::Profile::Reasonable,

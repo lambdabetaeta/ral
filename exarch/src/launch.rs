@@ -1224,7 +1224,7 @@ fn run_vm(
     // Until here a signal ends the process.
     boot::face_process_signals(&terminal).map_err(signals::unheard)?;
     let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &folder, mode)?;
-    let host_folders: Vec<_> = folders.iter().map(|had| had.share().folder).collect();
+    let host_folders: Vec<_> = folders.iter().map(|had| had.folder.root()).collect();
     let system = (product.prompt)(&|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)

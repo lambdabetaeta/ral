@@ -11,8 +11,8 @@ mod source;
 mod state;
 mod streams;
 pub mod terminal;
-pub use bounded::{TEXT_LIMIT, read_bounded, read_whole};
-pub(crate) use bounded::{read_text, too_large};
+pub(crate) use bounded::too_large;
+pub use bounded::{TEXT_LIMIT, read_bounded, read_text, read_whole};
 pub(crate) use edge::Edge;
 #[cfg(unix)]
 pub(crate) use poll::poll_slice;

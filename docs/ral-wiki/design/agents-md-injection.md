@@ -15,12 +15,15 @@
 
 - One `Workspace` section, present whenever any file is found. It follows the host-specific middle of the prompt (Host, The folders, Network) and precedes Skills and Surfacing.
 - It is loaded regardless of `--system`, which replaces only the persona.
-- A file that is absent is skipped; any other read failure is an error.
+- A file that is absent is passed over in silence. Any other that cannot be read, such as a folder, a pipe, a link in a loop, a file past 64 MiB or one that is not UTF-8, is skipped with a notice, and the start goes on.
 
 ## Who judges the read
 
-- **On the host**, each file is a read the session's grant stack judges. A file the stack refuses is skipped with a notice, never an error: prompt text is a convenience.
-- **In the VM**, the prompt is assembled on the host before the guest exists, and the host folders' files (and the config home's) are read under an empty grant stack: no grant judges those reads, so none is refused. The result is still text; the guest's authority is its own grant's.
+- **On the host**, each file is a read the session's grant stack judges. A file the stack refuses is skipped with a notice: prompt text is a convenience.
+- **In the VM**, the prompt is assembled on the host before the guest exists, so no grant of the guest's judges these reads. A file under its own name is read, in a shared folder and in the folders of its repository above it. Where the walk to it met a link, at the file or in a folder on the way, it is read only if it lies in a shared folder, and else skipped with a notice. It is the object held for reading that is judged, against the places where the folders were admitted; those are not looked up again, so a link put in a folder's place afterwards gives the prompt nothing ([[invariants/grants-judge-objects|grants-judge-objects]]).
+  - A second name of a file (a hard link) is a file under its own name, as under a grant's allowance.
+  - The user's own global file may be a link to anywhere. If the way leads through a link that lies in a shared folder, an agent may have laid that one, so the file must lie in a shared folder too.
+  - A `--system` file is read wherever it leads: the user named it.
 
 ## See also
 
