@@ -74,13 +74,13 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-/// For what outlives its asker or may hang, so it is never dropped.
+/// The one runtime. What it runs may hang or outlive its asker, so it is never dropped.
 pub(crate) static EXECUTOR: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
-        .expect("build the shared runtime")
+        .expect("build the one runtime")
 });
 
 /// A model request or an auxiliary request.

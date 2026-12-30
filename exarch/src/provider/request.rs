@@ -203,7 +203,7 @@ pub(super) fn complete_options(
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, greet};
-    use crate::provider::{Account, Pool, UpstreamList};
+    use crate::provider::{Account, EXECUTOR, Pool, UpstreamList};
     use serde_json::json;
 
     #[test]
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn a_router_is_sent_the_whole_name_and_a_claudes_cache_mark() {
         let engine = Pool::direct_for_test();
-        let mut peer = engine.block_on(Peer::start());
+        let mut peer = EXECUTOR.block_on(Peer::start());
         let mut account = Account::built_in("openrouter");
         account.service.endpoint = format!("{}/v1/", peer.url);
         for (model, mark) in [
@@ -279,7 +279,7 @@ mod tests {
         ] {
             peer.reply(400, "{}");
             greet(&engine.keyed_for_test(&account, "key", model), &|| {});
-            let sent = engine.block_on(peer.request()).body;
+            let sent = EXECUTOR.block_on(peer.request()).body;
             let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
             assert_eq!(sent["model"], model);
             assert_eq!(sent.get("reasoning_effort"), None, "{model}");

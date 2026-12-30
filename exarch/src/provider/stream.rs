@@ -8,7 +8,7 @@ use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
 use super::thinking::Order;
 use super::usage::{Usage, usage_from};
-use super::{Admission, Backend, Provider, ProviderError, ReplyAuthor, Submission};
+use super::{Admission, Backend, EXECUTOR, Provider, ProviderError, ReplyAuthor, Submission};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
 use genai::chat::{
@@ -188,7 +188,7 @@ impl Provider {
         );
         let lasting = mark == Some(CacheControl::Ephemeral1h);
 
-        engine.block_on(retry_with_backoff(cancel, on_delta, async |on_delta| {
+        EXECUTOR.block_on(retry_with_backoff(cancel, on_delta, async |on_delta| {
             // Asked for each attempt: a key taken back while a retry waited is
             // not sent.
             let Some(credential) = self.account.credential() else {
@@ -423,7 +423,7 @@ mod tests {
             ("gemini", "gemini-3-pro", blocked, "api error", "SAFETY"),
         ] {
             let mut account = Account::built_in(service);
-            let peer = engine.block_on(Peer::start());
+            let peer = EXECUTOR.block_on(Peer::start());
             account.service.endpoint = format!("{}/v1/", peer.url);
             peer.say(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -469,7 +469,7 @@ mod tests {
             ("anthropic", "claude-opus-5-6", claude.concat()),
         ] {
             let mut account = Account::built_in(service);
-            let peer = engine.block_on(Peer::start());
+            let peer = EXECUTOR.block_on(Peer::start());
             account.service.endpoint = format!("{}/v1/", peer.url);
             peer.say(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",

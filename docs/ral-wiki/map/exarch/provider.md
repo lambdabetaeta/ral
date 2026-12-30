@@ -10,7 +10,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 
 ## Facade
 
-- `provider.rs`: `Provider`, `Backend`, `ModelSelection`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send and given 30 s, over `sent_json`, which a sign-in uses too, and `json_body`, the status check and decode (pricing sends its own request); `named`; `credentials_dir`, the folder that holds an app's keys and sign-ins, `move_credentials`, which a program's start calls for what an earlier version kept outside it, and `credential_places`, what a sandbox hides.
+- `provider.rs`: `Provider`, `Backend`, `ModelSelection`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send and given 30 s, over `sent_json`, which a sign-in uses too, and `json_body`, the status check and decode (pricing sends its own request); `EXECUTOR`, the one tokio runtime; `named`; `credentials_dir`, the folder that holds an app's keys and sign-ins, `move_credentials`, which a program's start calls for what an earlier version kept outside it, and `credential_places`, what a sandbox hides.
 - `source.rs`: `PickByName` is the model that a person picks, and `ProviderSource::choice` finds its account; `ProviderSource::build` mints providers from a `Choice` and `ProviderSource::reopen` rebuilds a recorded `ModelSelection`, offline; `ProviderStores` bundles the engine, the credential store and the model catalog that an application shares.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
@@ -41,7 +41,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 
 ## Streaming, retry and errors
 
-- `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it; `await_pricing`. The prompt-cache key names the agent and its exarchate, and comes with each request (`Agent::cache_key`).
+- `transport.rs`: `Pool`, the one HTTP client and genai over it; `await_pricing`. The prompt-cache key names the agent and its exarchate, and comes with each request (`Agent::cache_key`).
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta` (whose `Spent` says what an attempt used, once as it ends), `StepOut`, `Served`, and `Seen`, what the raw frames of one attempt say beyond genai's events; `SILENCE`.
 - `thinking.rs`: `Reader`, who reads a request and so writes its reply under `Reader::label`; `Reader::fit`, what of a past turn he takes: the ids of its calls, a line for each picture he cannot see, and the thoughts he takes back, by their `ReplyAuthor`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be sent back.
 - `genai_request.rs`: `manufacture`, the one builder of a `genai::ChatRequest`, which sends exarch's system messages in place as bracketed user ones; `tool_defs`.

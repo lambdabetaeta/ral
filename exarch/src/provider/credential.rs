@@ -512,7 +512,7 @@ mod tests {
     use super::*;
     use crate::failure::CredentialCause;
     use crate::provider::fixture::{self, Peer, greet, token};
-    use crate::provider::{Admission, Pool};
+    use crate::provider::{Admission, EXECUTOR, Pool};
     use identity::{AccountId, Login};
     use ral_core::own::{OwnDir, TestDir};
     use ral_core::process::{CancelCause, SessionScope};
@@ -682,8 +682,8 @@ mod tests {
     }
 
     /// The `authorization` of the request `peer` heard next, and its body, which names the signer.
-    fn bearer(engine: &Pool, peer: &mut Peer) -> (String, String) {
-        let request = engine.block_on(peer.request());
+    fn bearer(peer: &mut Peer) -> (String, String) {
+        let request = EXECUTOR.block_on(peer.request());
         let mut lines = request.head.lines();
         let value = lines.find_map(|line| line.strip_prefix("authorization: bearer "));
         (value.expect("a bearer").to_owned(), request.body)
@@ -710,7 +710,7 @@ mod tests {
                 (keyed(typed()), save, "from-env", Some("from-env")),
                 (keyed(typed()), Account::withdraw, "from-env", None),
             ] {
-                let mut peer = engine.block_on(Peer::start());
+                let mut peer = EXECUTOR.block_on(Peer::start());
                 account.service.endpoint = format!("{}/v1/", peer.url);
                 let provider = engine.keyed_for_test(&account, "sk-first", "m");
                 let status = if retried { 429 } else { 400 };
@@ -724,10 +724,10 @@ mod tests {
                     change(&account);
                     ask(&|| {})
                 };
-                let (sent, body) = bearer(&engine, &mut peer);
+                let (sent, body) = bearer(&mut peer);
                 assert_eq!(sent, first);
                 if let Some(next) = next {
-                    let (sent, other) = bearer(&engine, &mut peer);
+                    let (sent, other) = bearer(&mut peer);
                     assert_eq!(sent, next);
                     assert_eq!(body == other, first == next, "made for each signer");
                 } else {
@@ -745,7 +745,7 @@ mod tests {
     fn a_refusal_of_a_request_sent_without_a_key_says_so() {
         let engine = Pool::direct_for_test();
         let mut account = Account::declared("local");
-        let peer = engine.block_on(Peer::start());
+        let peer = EXECUTOR.block_on(Peer::start());
         account.service.endpoint = format!("{}/v1/", peer.url);
         let provider = engine.keyed_for_test(&account, "sk-typed", "m");
         account.forget();

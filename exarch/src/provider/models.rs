@@ -15,7 +15,7 @@
 
 use crate::provider::credential::{Credential, Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, Login};
-use crate::provider::{Admission, Pool, fetch_json, oauth};
+use crate::provider::{Admission, EXECUTOR, Pool, fetch_json, oauth};
 use native::Native;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
@@ -127,7 +127,7 @@ impl ModelSource for LiveSource {
         admit: &Admission,
     ) -> Result<Vec<ListedModel>, String> {
         let http = self.0.http();
-        self.0.block_on(async {
+        EXECUTOR.block_on(async {
             match &credential.kind {
                 Kind::Key(key) => list_keyed(http, account, key, admit).await,
                 Kind::Keyless => list_keyed(http, account, &NO_AUTH_PLACEHOLDER.into(), admit)
@@ -149,8 +149,7 @@ impl ModelSource for LiveSource {
         let key = (credential.as_ref().and_then(|held| held.key()))
             .ok_or("the account has no key now")?;
         let request = self.0.http().get(&url).bearer_auth(key.expose());
-        let body: EndpointsResponse = self
-            .0
+        let body: EndpointsResponse = EXECUTOR
             .block_on(fetch_json(request, &[key], admit))
             .map_err(|e| format!("list providers for {model}: {e}"))?;
         Ok(body
@@ -804,7 +803,7 @@ mod tests {
     fn a_withdrawn_account_asks_for_no_upstreams() {
         use crate::provider::fixture::Peer;
         let engine = Pool::direct_for_test();
-        let peer = engine.block_on(Peer::start());
+        let peer = EXECUTOR.block_on(Peer::start());
         let mut account = Account::built_in("openrouter");
         account.service.endpoint = format!("{}/v1/", peer.url);
         account.save("sk-test".into());

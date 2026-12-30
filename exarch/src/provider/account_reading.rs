@@ -167,7 +167,7 @@ mod tests {
     use crate::provider::allowance::Consumption;
     use crate::provider::credential::Kind;
     use crate::provider::fixture::{Peer, greet};
-    use crate::provider::{Account, Pool};
+    use crate::provider::{Account, EXECUTOR, Pool};
     use ral_core::test_helper::eventually;
     use std::sync::mpsc::{self, TryRecvError};
 
@@ -310,13 +310,13 @@ mod tests {
         const HOUR: &str = r#"{"error":{"retry_after":3600,"message":"no"}}"#;
         const NOW: &str = r#"{"error":{"retry_after":0,"message":"no"}}"#;
         let engine = Pool::direct_for_test();
-        let mut peer = engine.block_on(Peer::start());
+        let mut peer = EXECUTOR.block_on(Peer::start());
         let mut account = Account::declared("local");
         account.service.endpoint = format!("{}/v1/", peer.url);
         let provider = engine.keyed_for_test(&account, "sk-first", "m");
         let ask = |on_retry: &dyn Fn()| greet(&provider, on_retry);
         let heard = |peer: &mut Peer, key: &str| {
-            let head = engine.block_on(peer.request()).head;
+            let head = EXECUTOR.block_on(peer.request()).head;
             assert!(
                 head.contains(&format!("authorization: bearer {key}\r")),
                 "{head}"
@@ -356,7 +356,7 @@ mod tests {
         peer.reply(429, NOW);
         peer.reply(429, HOUR);
         ask(&|| account.save("sk-fourth".into()));
-        engine.block_on(peer.request());
+        EXECUTOR.block_on(peer.request());
         heard(&mut peer, "sk-fourth");
         held(ask(&|| {}));
 

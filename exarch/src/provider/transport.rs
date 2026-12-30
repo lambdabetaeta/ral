@@ -1,16 +1,14 @@
-//! The process's async runtime and HTTP client, shared by everything that asks a
-//! service.
+//! The process's HTTP client, shared by everything that asks a service.
 
+use super::EXECUTOR;
 use crate::app::App;
 use ral_core::own::OwnDir;
 use ral_core::path::XdgKind;
-use std::future::Future;
 use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
-/// One runtime and one client; who asks, and where, ride each request.
+/// One client; who asks, and where, ride each request.
 pub struct Pool {
-    runtime: tokio::runtime::Runtime,
     http: reqwest::Client,
     /// genai over `http`.
     chat: genai::Client,
@@ -26,23 +24,18 @@ impl Pool {
     pub(super) fn new(app: App) -> Arc<Self> {
         let mut pool = Self::with_client(super::tls::client(false));
         pool.catalog_dir = app.own(XdgKind::State).ok();
-        pool.runtime
-            .spawn(super::pricing::keep_asking(pool.catalog_dir.clone()));
+        EXECUTOR.spawn(super::pricing::keep_asking(pool.catalog_dir.clone()));
         Arc::new(pool)
     }
 
     /// Wait until the price catalog, which also says what each model admits, came
     /// or failed to come once. Never from within a runtime.
     pub fn await_pricing(&self) {
-        self.block_on(super::pricing::asked(self.catalog_dir.as_ref()));
+        EXECUTOR.block_on(super::pricing::asked(self.catalog_dir.as_ref()));
     }
 
     pub(super) fn with_client(http: reqwest::Client) -> Self {
         Self {
-            runtime: tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("build tokio multi-thread runtime"),
             chat: genai::Client::builder()
                 .with_reqwest(http.clone())
                 .build()
@@ -50,10 +43,6 @@ impl Pool {
             http,
             catalog_dir: None,
         }
-    }
-
-    pub(super) fn block_on<F: Future>(&self, future: F) -> F::Output {
-        self.runtime.block_on(future)
     }
 
     pub(super) fn http(&self) -> &reqwest::Client {
@@ -135,7 +124,7 @@ mod tests {
     fn accounts_alike_but_for_their_address_each_reach_their_own() {
         let key = "sk-the-same-key";
         let engine = Pool::direct_for_test();
-        let peers = [(); 2].map(|()| engine.block_on(Peer::start()));
+        let peers = [(); 2].map(|()| EXECUTOR.block_on(Peer::start()));
         let providers = peers.each_ref().map(|peer| {
             // Twice, so a misdirected request is answered rather than awaited.
             for _ in 0..2 {

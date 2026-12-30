@@ -4,7 +4,7 @@
 
 use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::provider::credential::Credential;
-use crate::provider::{Admission, Pool, fetch_json};
+use crate::provider::{Admission, EXECUTOR, Pool, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::time::Duration;
@@ -23,7 +23,7 @@ pub(in crate::provider::allowance) fn read(
                 .into(),
         );
     };
-    engine.block_on(async {
+    EXECUTOR.block_on(async {
         let token = cell
             .prepare(admit)
             .await

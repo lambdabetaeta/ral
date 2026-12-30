@@ -2,7 +2,7 @@
 
 use super::identity::Login;
 use super::oauth::{Grant, OAuthToken};
-use super::{Delta, Provider, ProviderError, Toolset, unrecorded};
+use super::{Delta, EXECUTOR, Provider, ProviderError, Toolset, unrecorded};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use genai::chat::ChatMessage;
@@ -204,7 +204,7 @@ pub(crate) fn sent(service: &str, model: &str, transcript: &[ChatMessage]) -> se
         }
     }
     let engine = super::Pool::direct_for_test();
-    let mut peer = engine.block_on(Peer::start());
+    let mut peer = EXECUTOR.block_on(Peer::start());
     let mut account = super::Account::built_in(service);
     account.service.endpoint = format!("{}/v1/", peer.url);
     let provider = engine.keyed_for_test(&account, "key", model);
@@ -219,7 +219,7 @@ pub(crate) fn sent(service: &str, model: &str, transcript: &[ChatMessage]) -> se
     };
     let cancel = SessionScope::default().child();
     let _ = provider.complete(request, &mut |_| {}, &unrecorded(), &cancel);
-    let body = engine.block_on(peer.request()).body;
+    let body = EXECUTOR.block_on(peer.request()).body;
     let mut body = serde_json::from_str(&body).expect("a request is JSON");
     unmarked(&mut body);
     body

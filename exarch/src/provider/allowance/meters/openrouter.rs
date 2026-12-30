@@ -2,7 +2,7 @@
 
 use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope};
 use crate::provider::credential::{Credential, Kind};
-use crate::provider::{Admission, Pool, fetch_json};
+use crate::provider::{Admission, EXECUTOR, Pool, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -22,7 +22,7 @@ pub(in crate::provider::allowance) fn read(
     };
     let failed = |e| format!("read budget: {e}");
     let request = engine.http().get(KEY_URL).bearer_auth(key.expose());
-    let body: KeyResponse = engine
+    let body: KeyResponse = EXECUTOR
         .block_on(fetch_json(request, &[key], admit))
         .map_err(failed)?;
     key_to_allowances(&body).map_err(failed)
