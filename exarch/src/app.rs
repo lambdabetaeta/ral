@@ -12,7 +12,7 @@ pub(crate) use slug::project_slug;
 use crate::file_lock::FileLock;
 use ral_core::own::{Entry, OwnDir, OwnError};
 use ral_core::path::{Kind, XdgKind, app_dir, file_name, shown, spelled_parent};
-use std::fs::{File, TryLockError};
+use std::fs::TryLockError;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -53,13 +53,13 @@ impl RunLock {
     /// # Errors
     /// `WouldBlock` while another exarch holds it, or a file error.
     pub(crate) fn try_acquire(run: &OwnDir) -> io::Result<Self> {
-        Self::acquire(run, run.open_write(RUN_LOCK)?)
+        Self::taken(run, FileLock::attempt(run.open_write(RUN_LOCK)?))
     }
 
     /// As [`Self::by`], but at once.
     #[cfg(test)]
     pub(crate) fn try_existing(run: &OwnDir) -> io::Result<Self> {
-        Self::acquire(run, run.open_update(RUN_LOCK)?)
+        Self::taken(run, FileLock::attempt(run.open_update(RUN_LOCK)?))
     }
 
     /// By when an exarch that is ending now has let its lock go. A command takes this once and
@@ -74,10 +74,6 @@ impl RunLock {
         let lock = run.open_update(RUN_LOCK)?;
         let left = deadline.saturating_duration_since(Instant::now());
         Self::taken(run, FileLock::within(left, lock))
-    }
-
-    fn acquire(run: &OwnDir, lock: File) -> io::Result<Self> {
-        Self::taken(run, FileLock::attempt(lock))
     }
 
     fn taken(run: &OwnDir, lock: Result<FileLock, TryLockError>) -> io::Result<Self> {

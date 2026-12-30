@@ -530,6 +530,8 @@ impl Home {
 
 const TOOL_HOMES: &[(&str, Home)] = &[
     ("TMPDIR", Home::Dir("tmp")),
+    ("TMP", Home::Dir("tmp")),
+    ("TEMP", Home::Dir("tmp")),
     ("XDG_CACHE_HOME", Home::Dir("xdg-cache")),
     ("CARGO_HOME", Home::Dir("cargo")),
     ("GRADLE_USER_HOME", Home::Dir("gradle")),

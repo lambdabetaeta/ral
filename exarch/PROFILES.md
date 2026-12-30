@@ -389,6 +389,7 @@ inherited, with a value under the scratch:
 | variable                 | tool                                             | value under the scratch          |
 |--------------------------|--------------------------------------------------|----------------------------------|
 | `TMPDIR`                 | every program's temporary files                  | `tmp`                            |
+| `TMP`, `TEMP`            | the same, on Windows                             | `tmp`                            |
 | `XDG_CACHE_HOME`         | everything that honours it (uv, Deno, pre-commit, Yarn 1, Corepack, pip and Go's build cache on Linux) | `xdg-cache` |
 | `CARGO_HOME`             | Cargo                                            | `cargo`                          |
 | `GRADLE_USER_HOME`       | Gradle                                           | `gradle`                         |

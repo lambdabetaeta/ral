@@ -120,9 +120,11 @@ impl Launcher {
 
     /// Those of this folder that a terminal began, but for `but`.
     pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::RunSummary>, String> {
-        let project = app::EXARCH.existing_project(self.cwd.as_path())?;
+        let Some(project) = app::EXARCH.existing_project(self.cwd.as_path())? else {
+            return Ok(Vec::new());
+        };
         let location = self.launch.location();
-        let mut others = runs::list(app::EXARCH, project.as_slice(), false, Some(&location))?;
+        let mut others = runs::list(app::EXARCH, &project, false, Some(&location))?;
         others.retain(|entry| entry.folders.is_none() && entry.name != but);
         Ok(others)
     }

@@ -9,7 +9,7 @@ use crate::site::{Silent, site};
 use crate::window::socket;
 use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir, download};
-use ral_core::path::{CwdPath, XdgKind, file_name, shown, spelled, walk_dir};
+use ral_core::path::{CwdPath, Kind, XdgKind, file_name, shown, spelled, walk_dir};
 use ral_core::syntax::quoted_any;
 use std::cmp::Reverse;
 use std::io;
@@ -50,21 +50,21 @@ pub(crate) struct Resume {
     pub(crate) options: recover::ResumeOptions,
 }
 
-/// Every one of `app`'s `projects` that the human may take up, the last used first; with `headless`
+/// `app`'s exarchates in `project` that the human may take up, the last used first; with `headless`
 /// those too that had no window.
 ///
 /// `launched` is the location of the launch, and `None` finds no location unfit. It takes no lock and
 /// writes nothing there.
 ///
 /// # Errors
-/// A project cannot be listed.
+/// The project cannot be listed.
 pub(crate) fn list(
     app: app::App,
-    projects: &[OwnDir],
+    project: &OwnDir,
     headless: bool,
     launched: Option<&ShellLocation>,
 ) -> Result<Vec<RunSummary>, String> {
-    let entry = |project: &OwnDir, name: String| {
+    let entry = |name: String| {
         let log = (project.dir(&name)).and_then(|run| Ok((run.try_stat(record::RECORD)?, run)));
         let (used, head) = match log {
             Ok((Some(stat), run)) => (stat.mtime, recover::launch_header(&run)),
@@ -93,18 +93,20 @@ pub(crate) fn list(
                 (entry.profile, entry.words, entry.folders) =
                     (head.profile, head.words, head.folders);
             }
-            Err(why) if why.kind() == io::ErrorKind::PermissionDenied => {
-                entry.unfit = Some(format!("it may not be read: {why}"));
+            Err(why) => {
+                entry.unfit = Some(match why.kind() {
+                    // The latter where the first line was torn before its newline.
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
+                        "made by another version, or damaged".into()
+                    }
+                    _ => format!("it cannot be read: {why}"),
+                });
             }
-            Err(_) => entry.unfit = Some("made by another version, or damaged".into()),
         }
         Some(entry)
     };
-    let mut entries = Vec::new();
-    for project in projects {
-        let names = app::resume_candidates(project)?.into_iter();
-        entries.extend(names.filter_map(|name| entry(project, name)));
-    }
+    let names = app::resume_candidates(project)?.into_iter();
+    let mut entries: Vec<_> = names.filter_map(entry).collect();
     entries.sort_by_key(|entry| Reverse(entry.used));
     Ok(entries)
 }
@@ -113,15 +115,22 @@ pub(crate) fn list(
 /// only those that an app began. One that worked where the product does not is unfit.
 ///
 /// # Errors
-/// A project cannot be listed.
+/// A project cannot be opened or listed.
 pub fn of_app(product: &Product) -> Result<Vec<RunSummary>, String> {
     let app = product.app;
     let Some(state) = OwnDir::xdg_existing(app.name(), XdgKind::State)? else {
         return Ok(Vec::new());
     };
-    let project = |entry: Stored| state.dir(&entry.name).ok();
-    let projects: Vec<_> = state.list()?.into_iter().filter_map(project).collect();
-    let mut entries = list(app, &projects, false, None)?;
+    let mut entries = Vec::new();
+    let projects = state.list()?.into_iter();
+    for Stored { name, .. } in projects.filter(|entry| entry.stat.kind == Kind::Dir) {
+        match state.dir(&name) {
+            // It has gone since.
+            Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+            project => entries.extend(list(app, &project?, false, None)?),
+        }
+    }
+    entries.sort_by_key(|entry| Reverse(entry.used));
     entries.retain(|entry| app != app::EXARCH || entry.folders.is_some());
     if matches!(product.shells, Shells::MachineOnly) {
         for entry in entries.iter_mut().filter(|entry| !entry.machine) {
@@ -271,8 +280,7 @@ pub(crate) fn chosen(
     let project = app::EXARCH
         .existing_project(cwd)?
         .ok_or("--resume found no state directory for this project")?;
-    let projects = std::slice::from_ref(&project);
-    for entry in list(app::EXARCH, projects, headless, Some(launched))? {
+    for entry in list(app::EXARCH, &project, headless, Some(launched))? {
         if !headless && entry.folders.is_some() {
             continue;
         }

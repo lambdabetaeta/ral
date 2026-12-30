@@ -530,8 +530,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 run.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
-            let projects = [project];
-            let listed = list(app::EXARCH, &projects, false, Some(&ShellLocation::Here)).unwrap();
+            let listed = list(app::EXARCH, &project, false, Some(&ShellLocation::Here)).unwrap();
             assert_eq!(listed.len(), 7);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
@@ -541,7 +540,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 let why = entry.unfit.as_deref().unwrap_or_default();
                 assert!(why.contains(unfit) && why.is_empty() == unfit.is_empty());
             }
-            let at_place = list(app::EXARCH, &projects, false, Some(&at("jail"))).unwrap();
+            let at_place = list(app::EXARCH, &project, false, Some(&at("jail"))).unwrap();
             assert_eq!(at_place[1].unfit, None);
             assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
         },
@@ -649,7 +648,15 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             let terminals = nth(&app::EXARCH.project(&other).unwrap(), 3);
             start(&terminals);
             said(&terminals, "gamma");
+            let third = begun(&cwd.join("third"), 4, ShellLocation::Machine, Some("delta"));
+            for (run, used) in [(&ended, 2), (&elsewhere, 3), (&third, 1)] {
+                let used = SystemTime::UNIX_EPOCH + Duration::from_secs(used);
+                run.append(app::RECORD).unwrap().set_modified(used).unwrap();
+            }
             assert!(app::EXARCH.windows().is_ok());
+            // A file beside the projects' folders is no project.
+            let state = app::EXARCH.xdg_dir(XdgKind::State).unwrap();
+            std::fs::write(state.join("kept.json"), "{}").unwrap();
 
             let shown = |run: &OwnDir| ral_core::path::shown(run.path());
             let fit = |shells| {
@@ -660,11 +667,14 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
                 let listed = super::of_app(&product).unwrap().into_iter();
                 listed
                     .map(|entry| (entry.run, entry.unfit.is_none()))
-                    .collect::<BTreeMap<_, _>>()
+                    .collect::<Vec<_>>()
             };
-            let both = |ends| [(shown(&ended), ends), (shown(&elsewhere), true)].into();
-            assert_eq!(fit(Shells::LaunchDirectory), both(true));
-            assert_eq!(fit(Shells::MachineOnly), both(false));
+            let all = |ends| {
+                [(&elsewhere, true), (&ended, ends), (&third, true)]
+                    .map(|(run, fit)| (shown(run), fit))
+            };
+            assert_eq!(fit(Shells::LaunchDirectory), all(true));
+            assert_eq!(fit(Shells::MachineOnly), all(false));
 
             let used = |run| {
                 let lock = app::RunLock::try_existing(run).unwrap();
@@ -727,12 +737,7 @@ fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
             };
             shut(0);
             let here = &ShellLocation::Here;
-            let listed = list(
-                app::EXARCH,
-                std::slice::from_ref(&project),
-                false,
-                Some(here),
-            );
+            let listed = list(app::EXARCH, &project, false, Some(here));
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             let chosen = select(cwd, None, options(&c, None), here, app::RunLock::deadline());
             shut(0o700);
@@ -742,7 +747,7 @@ fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
                 .unfit
                 .as_ref()
                 .expect("the newer cannot be resumed");
-            assert!(why.contains("may not be read"), "{why}");
+            assert!(why.contains("cannot be read"), "{why}");
             let why = chosen.err().expect("the older is not taken for it");
             assert!(why.contains("120001-42"), "{why}");
         },
