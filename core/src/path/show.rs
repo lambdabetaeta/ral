@@ -32,6 +32,15 @@ pub fn to_text(p: impl AsRef<Path>) -> Result<String, NotUtf8> {
     Ok(shown(p))
 }
 
+/// `path` as a program's argument: its option parser would read a leading `-`.
+pub(crate) fn as_argument(path: String) -> String {
+    if path.starts_with('-') {
+        format!("./{path}")
+    } else {
+        path
+    }
+}
+
 /// The separator fold: a Windows path reads `/`-separated unless
 /// [`parse_bytes`] finds it opening with a namespace head as the OS returns
 /// one (`Parsed::has_os_namespace_head`), past which `/` is not a separator.

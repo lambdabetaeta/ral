@@ -2741,6 +2741,7 @@ ral asks structured questions rather than parsing `ls` or `stat`.
 - `absolute-path` is lexical: it resolves `.` and `..` against the working directory without requiring the result to exist.
 - `resolve-path` canonicalises through the filesystem, follows links, requires existence, and reads `..` after the links before it. A path ending in a separator names a directory, so a file, or a link to one, under that name is refused. `/` is a directory every query may ask about.
 - `abbreviate-home` folds a leading home to `~` for display.
+- An empty path is an error to `list-dir`, `file-info`, `exists`, `is-file`, `is-dir`, `is-link`, `resolve-path` and `absolute-path`: it names no folder.
 - `temp-dir` and `temp-file` return the path they create. They use the environment's temporary directory (§10.3), and refuse, before creating anything, one whose real path is not valid UTF-8.
 
 Reads and creations are checked against the filesystem grant.
@@ -2755,7 +2756,7 @@ A relative path is read against the working directory, which is always absolute.
 
 `xdg:NAME` is the absolute `XDG_NAME_HOME` of the effective environment, else the base's usual place under home. An unknown `NAME` is text. `~` and `xdg:` keep the subpath as written past one separator, so `xdg:config//etc` names `etc` under the base and `xdg:config/../x` names `x` beside it. For `use`, the environment is the session's at check time (§14.2). Where nothing is found at a name holding `~` or `xdg:`, the error says a quoted one is text.
 
-`list-dir` returns records. It leaves out an entry that the grant withholds, and fails on one whose name is not UTF-8, naming it.
+`list-dir` returns records. It leaves out an entry that the grant withholds, and fails on one that it cannot examine or whose name is not UTF-8, naming it.
 
 `file-info` uses link metadata: name, type (`` `file ``, `` `dir ``, `` `symlink ``, `` `other ``), size, times (`Float` seconds since 1970 with their fraction; negative before 1970, 0.0 where unavailable), readonly and, for a link, its `target`.
 

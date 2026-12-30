@@ -4,6 +4,9 @@
 ## $name, or `default` when it is unset or empty: sh's ${name:-default}.
 let var = { |name default| let v = get !{env} $name ''; if $[$v == ''] { $default } else { $v } }
 
+## A picked path as the word to type: never an option.
+let path-word = { |p| ral-quote !{re-replace-all '^-' './-' $p} }
+
 ## Run fzf as fzf's own widgets do — `ours` before the user's options file and
 ## FZF_DEFAULT_OPTS, `theirs` after, in a tmux popup when $FZF_TMUX asks — over
 ## `walk $command (fzf's walker when '') or `items $list: the picks, none if cancelled.

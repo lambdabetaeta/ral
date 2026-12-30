@@ -39,7 +39,7 @@ within [dir: $lexroot] {
     echo $[!{absolute-path 'no/such/./dir/../leaf'} == "$lexroot/no/such/leaf"]
     echo $[!{absolute-path 'link'} == "$lexroot/link"]
     echo $[!{absolute-path 'link/../x'} == "$lexroot/x"]
-    echo $[!{absolute-path ''} == $lexroot]
+    echo $[!{absolute-path .} == $lexroot]
     echo $[!{absolute-path 'sub/'} == "$lexroot/sub"]
 }
 echo !{absolute-path '/..'}

@@ -83,6 +83,7 @@ pub(crate) use render::rendered_ancestors;
 pub(crate) use render::{Object, Rendered, pinned_dirs, render_excluded, render_objects};
 pub use resolver::{Resolver, spelled, whereabouts};
 pub use rules::PathRules;
+pub(crate) use show::as_argument;
 pub use show::{shown, to_text};
 #[cfg(windows)]
 pub(crate) use which::with_exec_extensions;

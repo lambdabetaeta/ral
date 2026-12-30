@@ -2,7 +2,7 @@
 # key-bindings.zsh does.  Reads $FZF_CTRL_T_COMMAND and $FZF_CTRL_T_OPTS.
 # Options: `key k (default ctrl-t).
 
-let [pick: _pick, var: _var] = use 'lib/fzf.ral'
+let [pick: _pick, var: _var, path-word: _path-word] = use 'lib/fzf.ral'
 
 let plugin = { |options|
     let key = fold { |_ o| case $o [`key: { |k| $k }] } ctrl-t $options
@@ -10,7 +10,7 @@ let plugin = { |options|
         key: $key, guard: `always, handler: { |[line: l]|
             let paths = _pick '--reverse --walker=file,dir,follow,hidden --scheme=path' "!{_var FZF_CTRL_T_OPTS ''} -m" `walk !{_var FZF_CTRL_T_COMMAND ''} []
             if !{is-empty $paths} { [] } else {
-                [`edit [...$l, left: "$l[left]!{intercalate ' ' !{map $ral-quote $paths}} "]]
+                [`edit [...$l, left: "$l[left]!{intercalate ' ' !{map $_path-word $paths}} "]]
             }
         },
     ]]]

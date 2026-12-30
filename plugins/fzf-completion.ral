@@ -6,7 +6,7 @@
 #
 # Options: `trigger t, the text before tab that asks for fzf (default $FZF_COMPLETION_TRIGGER, else `**`).
 
-let [pick: _pick, var: _var] = use 'lib/fzf.ral'
+let [pick: _pick, var: _var, path-word: _path-word] = use 'lib/fzf.ral'
 
 ## The word becomes the picks, each rendered, joined, and closed with `tail`.
 let _complete = { |ours src args render tail [before: before, right: right]|
@@ -34,8 +34,8 @@ let _walk = { |flags walker opts render tail word|
     let [root, q] = _split $dir ''
     _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $word
 }
-let _files = _walk [-m] file,dir,follow,hidden FZF_COMPLETION_PATH_OPTS $ral-quote ' '
-let _dirs = _walk [] dir,follow FZF_COMPLETION_DIR_OPTS { |d| ral-quote "!{re-replace-all '/+$' '' $d}/" } ''
+let _files = _walk [-m] file,dir,follow,hidden FZF_COMPLETION_PATH_OPTS $_path-word ' '
+let _dirs = _walk [] dir,follow FZF_COMPLETION_DIR_OPTS { |d| _path-word "!{re-replace-all '/+$' '' $d}/" } ''
 
 ## Pick from `items`; the word is the query.
 let _list = { |args items render word| _complete --reverse `items $items [...$args, -q, $word[prefix]] $render ' ' $word }

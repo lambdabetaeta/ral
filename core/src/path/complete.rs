@@ -80,9 +80,9 @@ impl<'a> PartialPath<'a> {
     }
 
     /// The word completing to `entry` (a [`spell_entry`] spelling): the typed
-    /// directory as ral shows it, then the entry.
+    /// directory as ral shows it, then the entry, never an option.
     pub fn completed(&self, entry: &str) -> String {
-        super::shown(self.dir) + entry
+        super::as_argument(super::shown(self.dir) + entry)
     }
 
     /// `word`, a spelling this partial path [`completed`](Self::completed),
@@ -136,6 +136,7 @@ mod tests {
         let bare = typed("wa");
         assert_eq!((bare.needle(), bare.is_bare()), ("wa", true));
         assert_eq!(bare.listing(), PathBuf::from("./"));
+        assert_eq!(typed("-").completed("-rf"), "./-rf");
     }
 
     #[test]

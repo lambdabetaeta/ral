@@ -19,7 +19,7 @@ use crate::path::lex::spelled_names;
 use crate::path::site::Silent;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, ObjectStat,
-    Reading, Stat, Unjudged, failure_trace, git, to_text, utf8, walk, walk_dir,
+    Reading, Stat, Unjudged, as_argument, failure_trace, git, to_text, utf8, walk, walk_dir,
 };
 use crate::process::{Cancellation, Scope, SessionScope};
 use crate::site::site;
@@ -298,12 +298,7 @@ impl WalkEntry {
             Some(spelled) => to_text(spelled_names(spelled, &self.names)),
             None => to_text(self.shown.as_path()),
         }?;
-        // A program's option parser would read a leading `-`.
-        Ok(if text.starts_with('-') {
-            format!("./{text}")
-        } else {
-            text
-        })
+        Ok(as_argument(text))
     }
 
     /// The names beneath the root, `/`-joined: a key that needs no root to be

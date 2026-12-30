@@ -5,8 +5,8 @@ use crate::fact::{DirEntry, FileInfo};
 use crate::fact::{GlobFailure, InvalidCause, IoOperation, IoSubject, PathFailure};
 use crate::path::tree::Glob;
 use crate::path::{
-    Dir, EntryName, Kind, LeafMode, Located, Reading, Visibility, Writing, file_name, shown,
-    to_text,
+    Dir, EntryName, Kind, LeafMode, LexicalPath, Located, Reading, Visibility, Writing, file_name,
+    shown, to_text,
 };
 use crate::shell::exec::command::would_run;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value};
@@ -15,8 +15,16 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
+/// The path that `arg` of `who` names. An empty one, a variable left unset say, would name the cwd.
+fn path_of(who: &str, arg: &Value, shell: &Shell) -> Settled<LexicalPath> {
+    match arg.as_str(who)? {
+        "" => Err(Error::invalid(who, InvalidCause::EmptyPath).into()),
+        path => Ok(shell.resolve(path)),
+    }
+}
+
 pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let rp = shell.resolve(args[0].as_str("list-dir")?);
+    let rp = path_of("list-dir", &args[0], shell)?;
     let dir = shell.locate_dir::<Reading>(&rp)?;
     let region = shell.dynamic_env.grants.read_region(shell.baseline());
     let mut entries: Vec<DirEntry> = Vec::new();
@@ -24,8 +32,12 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
         .read_dir()
         .map_err(|e| io_err("list-dir", dir.real().as_path(), &e))?
     {
+        let stat = match entry.stat() {
+            Ok(stat) => stat,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_err("list-dir", entry.real().as_path(), e).into()),
+        };
         // An admitted directory's entries are judged individually.
-        let Ok(stat) = entry.stat() else { continue };
         if region.admits(&entry) {
             let name = text("list-dir", entry.name().as_os_str().as_ref())?;
             entries.push(DirEntry::of(name, &stat.stat));
@@ -207,7 +219,7 @@ fn io_err(ctx: &str, path: &Path, e: &std::io::Error) -> Error {
 /// `resolve-path` for the latter.
 pub(super) fn builtin_file_info(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("file-info")?;
-    let rp = shell.resolve(raw);
+    let rp = path_of("file-info", &args[0], shell)?;
     let path = rp.as_path().to_path_buf();
     let missing = || {
         Error::io(
@@ -233,7 +245,7 @@ pub(super) fn builtin_file_info(args: &[Value], shell: &mut Shell) -> Settled<Va
 
 pub(super) fn builtin_resolve_path(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let s = args[0].as_str("resolve-path")?;
-    let rp = shell.resolve(s);
+    let rp = path_of("resolve-path", &args[0], shell)?;
     // Not `locate_existing`, to which a path through a file is merely absent.
     let located = shell
         .locate_for::<Reading, Located>(IoOperation::Stat, &rp)
@@ -258,7 +270,7 @@ pub(super) fn builtin_resolve_path(args: &[Value], shell: &mut Shell) -> Settled
 /// not exist — and no grant is asked, since that guard covers a stat this
 /// never does.
 pub(super) fn builtin_absolute_path(args: &[Value], shell: &Shell) -> Settled<Value> {
-    let resolved = shell.resolve(args[0].as_str("absolute-path")?).folded();
+    let resolved = path_of("absolute-path", &args[0], shell)?.folded();
     Ok(Value::string(text("absolute-path", resolved.as_path())?))
 }
 
@@ -277,7 +289,7 @@ fn fs_probe(
     leaf: LeafMode,
     probe: impl FnOnce(&Located<Reading>) -> bool,
 ) -> Settled<Value> {
-    let rp = shell.resolve(args[0].as_str(name)?);
+    let rp = path_of(name, &args[0], shell)?;
     let held = shell.locate_existing::<Reading>(&rp, leaf)?;
     Ok(Value::bool(held.is_some_and(|located| probe(&located))))
 }
