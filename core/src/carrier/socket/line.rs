@@ -163,6 +163,15 @@ impl Line {
         self.bell.notify_all();
     }
 
+    /// The engine is to hear of a stop before the error that it made of an answer.
+    fn post_answer(&self, state: &mut State, answer: Encoded) {
+        let asked = (state.asked.as_ref()).map(|asked| (asked.id, asked.scope.cause()));
+        if let Some((dispatch, Some(cause))) = asked {
+            self.post(state, small(Frame::Strike { dispatch, cause }));
+        }
+        self.post(state, answer);
+    }
+
     /// Latch `cause`, first cause winning, and shut the socket: the engine reads EOF and every
     /// wait here ends.
     pub(super) fn disconnect(&self, cause: Disconnect) -> Disconnect {
@@ -241,7 +250,7 @@ impl Line {
     pub(super) fn settle(&self, id: EnquiryId, answer: Encoded) {
         let mut state = self.lock();
         state.asking.remove(&id);
-        self.post(&mut state, answer);
+        self.post_answer(&mut state, answer);
         drop(state);
     }
 
@@ -491,7 +500,7 @@ impl Request<'_> {
         self.wait.until(|state, stop| {
             strikes.tell(line, state, stop);
             state.outbox.is_empty().then_some(())?;
-            line.post(state, frame.take()?);
+            line.post_answer(state, frame.take()?);
             Some(())
         })
     }

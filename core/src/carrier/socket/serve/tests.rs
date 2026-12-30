@@ -13,6 +13,7 @@ use crate::protocol::{Ending, PROTOCOL_VERSION, RunResult};
 use crate::shell::runtime::Surfaced;
 use crate::source::SourceOrigin;
 use crate::test_helper::{SLEEP, eventually};
+use std::sync::atomic::AtomicUsize;
 
 const WAIT: Duration = Duration::from_secs(10);
 /// Longer than any test here.
@@ -98,6 +99,31 @@ fn an_answer_already_in_hand_outranks_cancellation() {
     let error = ready(Err(refusal().into())).unwrap_err();
     assert_normalized(&refusal(), &error);
     assert_drained(&host);
+}
+
+#[test]
+fn two_askers_at_once_each_get_their_own_answer() {
+    let (host, mut peer) = channel_host();
+    let value = |EnquiryId(id)| FOValue::Int {
+        value: id.cast_signed(),
+    };
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                let mut mine = None;
+                let frame = |id| question(*mine.insert(id));
+                let got = host.ask(frame, &SessionScope::default()).unwrap();
+                assert_eq!(Some(got), mine.map(value));
+            });
+        }
+        let asked = [(); 2].map(|()| peer.read_frame().unwrap());
+        for frame in asked.into_iter().rev() {
+            let Some(Frame::Session(SessionEvent::Enquiry { id, .. })) = frame else {
+                panic!("{frame:?}");
+            };
+            host.answer(id, Ok(value(id)));
+        }
+    });
 }
 
 #[test]
@@ -649,11 +675,58 @@ fn both_carriers_answer_workers_and_stages_from_the_session_host() {
     assert_eq!(engine.join().unwrap(), 0);
 }
 
-/// `run` over a bare socket engine, and the frames the front end sent it. The
-/// relay records each before the engine can answer it.
-fn relayed<R>(run: impl FnOnce(&SocketTransport) -> R) -> (R, Vec<Frame>) {
+/// The front end ends an answer once the run is stopped, before the engine knows.
+#[test]
+fn a_stop_outranks_the_error_that_it_made_of_an_answer() {
+    let own = "try { ask-host } { |_| ask-host }";
+    let staged = "!{ let x = try { ask-host } { |_| ask-host }; to-string \"$x\" } | from-string";
+    let wall = Some(Duration::from_millis(200));
+    for (source, wall, cause) in [
+        (own, wall, CancelCause::TimedOut),
+        (staged, wall, CancelCause::TimedOut),
+        (staged, None, CancelCause::Interrupted),
+    ] {
+        let within = SessionScope::default().child();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (count, esc) = (asked.clone(), within.clone());
+        let mut host = Answers(move |_, scope: &Scope| {
+            count.fetch_add(1, Ordering::SeqCst);
+            if wall.is_none() {
+                esc.cancel(cause);
+            } else {
+                while scope.cause().is_none() {
+                    std::hint::spin_loop();
+                }
+            }
+            let no = Reason::raised(std::num::NonZeroU8::MIN, "no");
+            Err(host_error(no))
+        });
+        let run = Run {
+            wall,
+            ..captured(source)
+        };
+        let (report, _) = relayed(&ASKING, "asking", |transport| {
+            transport.set_session_host(Arc::new(host.clone()));
+            dispatch_to_report(transport, run, &mut host, &within).unwrap()
+        });
+        let Report::Ran(RunResult { ending, .. }) = report else {
+            panic!("{source} runs");
+        };
+        assert_eq!(ending, Ending::Stopped(cause), "{source}");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "{source}: the handler ran");
+    }
+}
+
+/// `run` over a socket engine, and the frames the front end sent it. The relay records
+/// each before the engine can answer it, which hears of a run and of its stop late.
+fn relayed<R>(
+    definitions: &'static [EngineDefinition],
+    tag: &str,
+    run: impl FnOnce(&SocketTransport) -> R,
+) -> (R, Vec<Frame>) {
     let (front, relay_front) = crate::process::cloexec_socketpair().unwrap();
-    let (relay_back, engine) = session(&BARE, PATIENCE);
+    let (relay_back, engine) = session(definitions, PATIENCE);
+    let traffic = |f: &Frame| matches!(f, Frame::Dispatch { .. } | Frame::Strike { .. });
     let end = relay_back.try_clone().unwrap();
     let mut from_front = channel::Channel::from_stream(relay_front);
     let mut to_front = from_front.try_clone().unwrap();
@@ -663,6 +736,9 @@ fn relayed<R>(run: impl FnOnce(&SocketTransport) -> R) -> (R, Vec<Frame>) {
         let mut frames = Vec::new();
         while let Ok(Some(frame)) = from_front.read_frame() {
             frames.push(frame.clone());
+            if traffic(&frame) {
+                std::thread::sleep(POLL_SLICE * 3);
+            }
             if to_back.write_frame(frame).is_err() {
                 break;
             }
@@ -688,13 +764,12 @@ fn relayed<R>(run: impl FnOnce(&SocketTransport) -> R) -> (R, Vec<Frame>) {
         }
         to_front.shutdown();
     });
-    let transport = adopt(front, "bare");
+    let transport = adopt(front, tag);
     let result = run(&transport);
     drop(transport);
     let frames = uplink.join().unwrap();
     downlink.join().unwrap();
     assert_eq!(engine.join().unwrap(), 0);
-    let traffic = |f: &Frame| matches!(f, Frame::Dispatch { .. } | Frame::Strike { .. });
     (result, frames.into_iter().filter(traffic).collect())
 }
 
@@ -708,7 +783,7 @@ fn cancelling_within_strikes_its_socket_dispatch_once_and_not_the_next() {
     let running = tmp.path().join("running");
     let source = format!("sh -c 'touch {}; exec sleep 30'", running.display());
     let within = SessionScope::default().child();
-    let ((first, next), frames) = relayed(|transport| {
+    let ((first, next), frames) = relayed(&BARE, "bare", |transport| {
         let first = std::thread::scope(|threads| {
             threads.spawn(|| {
                 let started = eventually(WAIT, || running.exists().then_some(()));
@@ -751,7 +826,7 @@ fn a_dispatch_under_a_cancelled_scope_is_struck_first_and_runs_no_effect() {
         CancelCause::Terminated,
         CancelCause::Aborted,
     ];
-    let ((), frames) = relayed(|transport| {
+    let ((), frames) = relayed(&BARE, "bare", |transport| {
         for cause in causes {
             let within = SessionScope::default().child();
             within.cancel(cause);
