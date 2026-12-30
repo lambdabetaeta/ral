@@ -152,7 +152,10 @@
         border-top: 1px solid var(--line-strong);
         margin: 1em 0;
       }
+      /* A block, so that one wider than the bubble scrolls. */
       table {
+        display: block;
+        overflow-x: auto;
         border-collapse: collapse;
         margin: 0 0 0.7em;
         font-size: 14px;
@@ -160,9 +163,9 @@
       th, td {
         border: 1px solid var(--line);
         padding: 5px 9px;
-        text-align: left;
       }
       th { background: var(--raised-2); font-weight: 650; }
+      th:not([align]) { text-align: left; }
 
       /* Match prose size instead of KaTeX's 1.21em; scroll wide display formulae.
          Keep inline formulae whole despite the bubble's break-anywhere wrapping. */
