@@ -1304,3 +1304,16 @@ fn a_value_that_is_not_data_succeeds_with_a_note() {
     let data = run("let h = spawn 'w' { return 1 }; return 5");
     assert_eq!((stderr(&data).as_str(), data.exit), ("", 0));
 }
+
+/// What the model reads is cut to its context; what a program reads is whole.
+#[test]
+fn a_reply_is_whole_where_no_context_bounds_it() {
+    let list = Vec::from_iter(0..9000i64).encode();
+    assert!(ral_value_to_text(&list).unwrap().contains("more"));
+    let whole = String::from_utf8(ral_value_whole(&list).unwrap()).unwrap();
+    assert_eq!(whole.matches(',').count(), 8999, "{whole}");
+    let bytes = FOValue::Bytes {
+        value: vec![0xFF, 0xFE],
+    };
+    assert_eq!(ral_value_whole(&bytes).unwrap(), [0xFF, 0xFE]);
+}

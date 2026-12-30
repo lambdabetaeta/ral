@@ -128,11 +128,26 @@ const VALUE_PRINT_PARAMS: PrintParams = PrintParams {
 /// string or byte string is a payload and passes through raw, so file windows,
 /// markdown reports, and captured byte text keep their exact lines.
 pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
+    let text = payload(value, &VALUE_PRINT_PARAMS)?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// `value` as [`ral_value_to_text`] has it, but whole: for a reader that no context bounds.
+pub(crate) fn ral_value_whole(value: &FOValue) -> Option<Vec<u8>> {
+    let whole = PrintParams {
+        max_depth: usize::MAX,
+        max_bytes: usize::MAX,
+        ..VALUE_PRINT_PARAMS
+    };
+    payload(value, &whole)
+}
+
+fn payload(value: &FOValue, params: &PrintParams) -> Option<Vec<u8>> {
     match value {
         FOValue::Unit => None,
-        FOValue::String { value } => Some(value.clone()),
-        FOValue::Bytes { value } => Some(String::from_utf8_lossy(value).into_owned()),
-        other => Some(pretty_print(other, &VALUE_PRINT_PARAMS)),
+        FOValue::String { value } => Some(value.clone().into_bytes()),
+        FOValue::Bytes { value } => Some(value.to_vec()),
+        other => Some(pretty_print(other, params).into_bytes()),
     }
 }
 

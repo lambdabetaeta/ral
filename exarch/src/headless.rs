@@ -221,11 +221,9 @@ impl<'a> Headless<'a> {
             _ => {}
         }
         match rec.value() {
-            Record::Transcript(Transcript::AssistantMessage {
-                stop_reason: Some(raw),
-                ..
-            }) if notable_stop(&StopReason::from(raw.clone())) => {
-                self.last_stop = Some(raw.clone());
+            Record::Transcript(Transcript::AssistantMessage { stop_reason, .. }) => {
+                let notable = |raw: &String| notable_stop(&StopReason::from(raw.clone()));
+                self.last_stop = stop_reason.clone().filter(notable);
             }
             Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX) => {
                 self.panicked = true;
@@ -312,19 +310,18 @@ impl<'a> Headless<'a> {
         }
     }
 
-    /// Write the deliberate reply as ral's existing `VALUE` projection, and
-    /// report whether it still owes a newline.  A unit reply has no textual
-    /// projection and therefore writes nothing.
+    /// Write the deliberate reply whole, a string or bytes as they are, and
+    /// report whether it still owes a newline.  A unit reply writes nothing.
     fn write_reply(&mut self) -> io::Result<bool> {
         let Some(reply) = &self.reply else {
             return Ok(false);
         };
-        let Some(text) = crate::shell_eval::ral_value_to_text(reply) else {
+        let Some(text) = crate::shell_eval::ral_value_whole(reply) else {
             return Ok(false);
         };
-        self.out.write_all(text.as_bytes())?;
+        self.out.write_all(&text)?;
         self.out.flush()?;
-        Ok(!text.ends_with('\n'))
+        Ok(!text.ends_with(b"\n"))
     }
 }
 
@@ -348,7 +345,10 @@ fn card_stderr(marks: &[Mark]) -> Vec<String> {
             }
             Mark::Diff(FileDiff { path, diff }) => {
                 out.push(format!("[diff: {path}]"));
-                for h in &diff.hunks {
+                for (i, h) in diff.hunks.iter().enumerate() {
+                    if i > 0 {
+                        out.push("    …".into());
+                    }
                     for row in &h.rows {
                         let text = row.text();
                         out.push(match row.tag {
