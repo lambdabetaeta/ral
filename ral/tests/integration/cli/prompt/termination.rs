@@ -3,8 +3,8 @@
 
 use super::WAIT;
 use crate::common::pty::PtySession;
-use crate::common::{output, ral_command, wait_with_timeout};
-use ral_core::test_helper::eventually;
+use crate::common::{output, plugins_ral, ral_command, wait_with_timeout};
+use ral_core::test_helper::{eventually, plugins_source, rc_source};
 use rustix::termios::LocalModes;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -14,7 +14,8 @@ use tempfile::TempDir;
 
 fn command(dir: &TempDir, editor: &str) -> Command {
     let mut cmd = ral_command();
-    cmd.args(["-i", "--norc", "--editor", editor])
+    cmd.args(["-i", "--editor", editor])
+        .current_dir(dir.path())
         .env("TERM", "xterm-256color")
         .env("RAL_INTERACTIVE_MODE", "full")
         .env("HOME", dir.path())
@@ -153,6 +154,41 @@ fn minimal_continuation_can_be_terminated() {
     session.signal(libc::SIGQUIT);
     assert_eq!(exit_code(&mut session), Some(131));
     assert!(!session.finish().contains("invalid utf-8"));
+}
+
+/// Give the session at `dir` one plugin, with the `pre-exec` hooks `hooks`.
+fn hook(dir: &TempDir, hooks: &[&str]) {
+    let adds: Vec<_> = (hooks.iter())
+        .map(|hook| format!("`pre-exec {{ |ev| {hook}; return $ev[src] }}"))
+        .collect();
+    let plugins = format!("[[name: p, adds: [{}]]]", adds.join(", "));
+    plugins_ral(dir.path(), &plugins_source(&plugins));
+    std::fs::write(dir.path().join("ral/rc"), rc_source(&[])).unwrap();
+}
+
+#[test]
+fn a_ctrl_c_during_a_pre_exec_hook_ends_the_line() {
+    for editor in ["minimal", "readline"] {
+        let dir = TempDir::new().unwrap();
+        let first = "/usr/bin/touch first; /bin/sleep 30";
+        hook(&dir, &[first, "/usr/bin/touch second"]);
+        let mut hooked = session(&dir, editor);
+        type_line(&mut hooked, editor, "/usr/bin/touch MARK");
+        let up = hooked.poll_until(WAIT, |_| dir.path().join("first").exists());
+        assert!(up, "{editor}: {}", hooked.text());
+        hooked.send([3]);
+        prompt(&mut hooked, 2);
+        for never in ["second", "MARK"] {
+            assert!(!dir.path().join(never).exists(), "{editor}: {never}");
+        }
+
+        // A hook's pipeline has no terminal, so its read of one fails and ends.
+        let dir = TempDir::new().unwrap();
+        hook(&dir, &["/bin/cat /dev/tty | /bin/cat"]);
+        let mut unkeyed = session(&dir, editor);
+        type_line(&mut unkeyed, editor, "echo typed");
+        prompt(&mut unkeyed, 2);
+    }
 }
 
 #[test]

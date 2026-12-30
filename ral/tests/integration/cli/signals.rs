@@ -4,14 +4,18 @@
 
 #![cfg(unix)]
 
+use crate::common::pty::PtySession;
 use crate::common::{
-    Output, diagnostics, fresh_tmp_path, mkfifo, ral_command, spawn_script, wait_with_timeout,
+    Output, Scratch, diagnostics, fresh_tmp_path, heeding_signals, mkfifo, ral_bin, ral_command,
+    spawn_script, wait_with_timeout,
 };
 use ral_core::test_helper::eventually;
-use std::io::{BufRead as _, Write as _};
+use std::fs::File;
+use std::io::{BufRead as _, Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const SIGINT_STATUS: i32 = 130;
 const SIGQUIT_STATUS: i32 = 131;
@@ -350,4 +354,149 @@ fn a_program_that_failed_while_its_output_was_read_keeps_its_status() {
     let out = wait_with_timeout(child, Duration::from_secs(10)).expect("ends with its pipeline");
     assert_eq!(out.status, 0, "{out:?}");
     assert_eq!(diagnostics(&out.stderr), "caught");
+}
+
+/// `ral -c script` in `dir` on a terminal, started by a shell that first does `before` and then
+/// redirects by `after`, once it has made `READY`.
+fn under_sh(dir: &Scratch, before: &str, after: &str, script: &str) -> PtySession {
+    let mut sh = Command::new("/bin/sh");
+    let exec = format!("{before}exec \"$0\" -c \"$1\" {after}");
+    heeding_signals(sh.args(["-c", &exec]).arg(ral_bin()).arg(script))
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&dir.0);
+    let mut session = PtySession::spawn_command(sh);
+    let ready = dir.join("READY");
+    let up = session.poll_until(Duration::from_secs(10), |_| ready.exists());
+    assert!(up, "never ready: {}", session.text());
+    session
+}
+
+#[test]
+fn a_script_leaves_ignored_what_its_parent_ignored() {
+    const GATE: &str = ": > READY; while [ ! -e GATE ]; do /bin/sleep 0.01; done";
+    // `None`: the key, which reaches a pipeline's group, whose anchor hears it whatever it
+    // inherited. The last sleep leaves a strike, were there one, the time to tell.
+    for (name, signal) in [
+        ("HUP", Some(libc::SIGHUP)),
+        ("INT", Some(libc::SIGINT)),
+        ("QUIT", Some(libc::SIGQUIT)),
+        ("TERM", Some(libc::SIGTERM)),
+        ("INT", None),
+    ] {
+        let dir = Scratch::new("ral_ignored");
+        let script = match signal {
+            Some(_) => format!("/bin/sh -c '{GATE}'; /bin/sh -c 'kill -{name} $$; echo child'"),
+            None => format!("/bin/sh -c '{GATE}; /bin/sleep 0.2; echo child' | /bin/cat"),
+        };
+        let script = format!("{script}; echo spared");
+        let mut session = under_sh(&dir, &format!("trap '' {name}; "), "", &script);
+        if let Some(signal) = signal {
+            session.signal(signal);
+        } else {
+            session.send([3]);
+            session.wait_for_taken_keys(Duration::from_secs(10));
+        }
+        std::fs::write(dir.join("GATE"), "").unwrap();
+        let status = session.wait_for_exit(Duration::from_secs(10));
+        let text = session.finish();
+        assert!(status.success(), "{name}: {status}: {text}");
+        assert!(
+            text.contains("child") && text.contains("spared"),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn an_early_ctrl_c_ends_the_script() {
+    for delay in (0..=60).step_by(2) {
+        let mark = fresh_tmp_path("ral_early", "mark");
+        let script = format!("/bin/sleep 5; touch '{}'", mark.display());
+        let (child, _file) = spawn_script("ral_early", &[], &[], &script);
+        std::thread::sleep(Duration::from_millis(delay));
+        unsafe { libc::kill(child.id().cast_signed(), libc::SIGINT) };
+        let out = wait_with_timeout(child, Duration::from_secs(20)).expect("ral hung");
+        assert!(!mark.exists(), "after {delay} ms: {out:?}");
+    }
+}
+
+/// `script`, run with `fd` a pipe that is full and unread, held open by the handle returned,
+/// which never blocks. Stderr is filled once ready, for a debug build's boot writes there.
+fn stalled(dir: &Scratch, fd: i32, script: &str) -> (PtySession, File) {
+    mkfifo(&dir.join("full"));
+    let mut both = File::options();
+    both.read(true).write(true).custom_flags(libc::O_NONBLOCK);
+    let pipe = both.open(dir.join("full")).unwrap();
+    let fill = || {
+        for chunk in [&[0; 4096][..], &[0]] {
+            while (&pipe).write(chunk).is_ok() {}
+        }
+    };
+    if fd == 1 {
+        fill();
+    }
+    let session = under_sh(dir, "", &format!("{fd}>full"), script);
+    if fd == 2 {
+        fill();
+    }
+    (session, pipe)
+}
+
+const SLEEPER: &str = "/bin/sh -c ': > READY; exec /bin/sleep 30'";
+
+#[test]
+fn one_signal_ends_a_script_whose_readers_have_stalled() {
+    const WATCHED: &str = "let w = watch 'w' { echo worker }";
+    let echoing = format!("{WATCHED}; touch READY; echo main");
+    let lent = format!("{WATCHED}; {SLEEPER}");
+    // `None`: the key reaches the program alone, and ral learns of it by the death.
+    for (signal, fd, script, status) in [
+        (Some(libc::SIGINT), 2, SLEEPER, 130),
+        (Some(libc::SIGINT), 1, &echoing, 130),
+        (Some(libc::SIGTERM), 2, SLEEPER, 143),
+        (Some(libc::SIGTERM), 1, &echoing, 143),
+        (None, 2, SLEEPER, 130),
+        (None, 1, &lent, 130),
+    ] {
+        let dir = Scratch::new("ral_stalled");
+        let (mut session, _pipe) = stalled(&dir, fd, script);
+        if let Some(signal) = signal {
+            session.signal(signal);
+        } else {
+            session.send([3]);
+        }
+        let ended = session.wait_for_exit(Duration::from_secs(5));
+        assert_eq!(ended.code(), Some(status), "{signal:?}, fd {fd}");
+    }
+    // A reader that is slow, not gone, gets the last words.
+    let dir = Scratch::new("ral_stalled");
+    let (mut session, mut pipe) = stalled(&dir, 2, SLEEPER);
+    session.signal(libc::SIGTERM);
+    let (mut read, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(30));
+    while !read.windows(10).any(|word| word == b"terminated") {
+        assert!(Instant::now() < deadline, "never told");
+        std::thread::sleep(Duration::from_millis(100));
+        let mut piece = [0; 4096];
+        let n = pipe.read(&mut piece).unwrap_or(0);
+        read.extend_from_slice(&piece[..n]);
+    }
+    let ended = session.wait_for_exit(Duration::from_secs(5));
+    assert_eq!(ended.code(), Some(143));
+}
+
+/// Two signals at once count as one, so they are sent apart; 4 s is under the cleanup's 5 s grace.
+#[test]
+fn the_third_signal_ends_a_script_at_once() {
+    let dir = Scratch::new("ral_third");
+    // The cleanup's program has the terminal, so the exit hangs it up.
+    let script = format!("guard {{ () }} {{ |_| () }} {{ |_ _| {SLEEPER} }}");
+    let mut session = under_sh(&dir, "", "", &script);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut ended = None;
+    while ended.is_none() && Instant::now() < deadline {
+        session.signal(libc::SIGTERM);
+        std::thread::sleep(Duration::from_millis(50));
+        ended = session.child.try_wait().unwrap();
+    }
+    assert_eq!(ended.and_then(|status| status.code()), Some(143));
 }

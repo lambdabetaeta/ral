@@ -12,7 +12,8 @@
 //!     `Error::with_hint`, so core never string-matches a host builtin name or
 //!     host environment variable.
 //!
-//! A third holds every member to spawns that can be refused, bar a list.
+//! A third holds every member to spawns that can be refused, bar a list, and a
+//! fourth keeps `core` and `ral` to listed places for std's streams and handlers.
 //!
 //! This test file lives under `lint/tests/`, outside every scanned `src/`
 //! tree, so it never matches itself.
@@ -135,6 +136,41 @@ fn only_the_listed_files_panic_for_want_of_a_thread() {
         "use `std::thread::Builder::spawn`: `thread::spawn` panics where the system has no \
          thread to give. A mended file leaves `STILL_PANIC`. The sites:\n{}",
         shown_sites(&sites),
+    );
+}
+
+/// No `hit` in `core/src` or `ral/src` but in a file whose path holds a word of `allowed`.
+fn keep_to(hit: fn(&[TokenTree], usize) -> bool, allowed: &str, instead: &str) {
+    let mut sites = matching_sites(|tts, i| hit(tts, i).then(|| tts[i].span().start().line));
+    sites.retain(|(path, _)| {
+        (path.starts_with("core/src/") || path.starts_with("ral/src/"))
+            && !allowed.split(' ').any(|file| path.contains(file))
+    });
+    assert!(sites.is_empty(), "use {instead}:\n{}", shown_sites(&sites));
+}
+
+/// Std's `stdout()` and `stderr()` block past a Stop, and only `process::signal` knows
+/// what the parent had ignored.
+#[test]
+fn std_streams_and_signal_handlers_stay_in_their_files() {
+    let streams = |tts: &[TokenTree], i: usize| {
+        let at = |j: usize| tts.get(j).map_or_default(ToString::to_string);
+        let before = i.checked_sub(1).map_or_default(at);
+        // Not a method, a definition, or rustix's `stdio::`, which is a descriptor.
+        let std = before != "." && before != "fn" && !(i >= 3 && at(i - 3) == "stdio");
+        let taken = matches!(at(i).as_str(), "stdout" | "stderr") && at(i + 1) == "()";
+        std && taken && at(i + 3) != "is_terminal"
+    };
+    keep_to(
+        streams,
+        "io/sink.rs io/child.rs src/uutils.rs pipeline/anchor.rs sandbox/warrant/ \
+         sandbox/diag/ repl/session/boot.rs",
+        "`write_stdout`, `say`, `out!` or `err!`",
+    );
+    keep_to(
+        |tts, i| matches!(&tts[i], TokenTree::Ident(f) if f == "sigaction" || f == "SetConsoleCtrlHandler"),
+        "process/signal/ pipeline/anchor.rs",
+        "`install` or `hear_signals`",
     );
 }
 
