@@ -8,16 +8,17 @@ pub(super) mod build;
 
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forensic, Forest, Lineage,
-    Listening, LocalRow, Mail, Memory, NonEmpty, Picture, Post, PostId, Record, Schedule,
-    ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started, Status, Transcript, Verb,
+    AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forensic, Forest, JobId,
+    Lineage, Listening, LocalControl, LocalRow, Mail, Memory, NonEmpty, Picture, Post, PostId,
+    Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started, Status, Transcript,
+    Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::{fmt, iter};
+use std::fmt;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -195,6 +196,11 @@ pub(crate) enum Decision {
     /// A payment, or a root's reply. `report` is the parent owed and what it is told.
     Pay {
         agent: AgentId,
+        /// The job that this ends, and whether it was stopped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settles: Option<(JobId, bool)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rows: Vec<SideRow>,
         status: Status<FOValue>,
         report: Option<(AgentId, String)>,
     },
@@ -385,17 +391,17 @@ impl Decision {
                 .collect(),
             Self::Pay {
                 agent,
+                settles,
+                rows,
                 status,
                 report,
-            } => iter::once((
-                *agent,
-                Control::Status {
-                    status: status.clone(),
-                }
-                .into(),
-            ))
-            .chain(report.as_ref().map(|report| report_row(*agent, report)))
-            .collect(),
+            } => settles
+                .map(|(job, stopped)| (*agent, Control::JobSettled { job, stopped }.into()))
+                .into_iter()
+                .chain(part(*agent, rows.iter().cloned()))
+                .chain([(*agent, status_row(status.clone()))])
+                .chain(report.as_ref().map(|report| report_row(*agent, report)))
+                .collect(),
             Self::Close {
                 target,
                 closed,
@@ -407,7 +413,7 @@ impl Decision {
                 .chain(
                     report
                         .as_ref()
-                        .map(|(why, _)| (*target, failed_row(why.clone()))),
+                        .map(|(why, _)| (*target, status_row(Status::Failed(why.clone())))),
                 )
                 .chain(withdrawn_row(*target, withdrawn))
                 .chain([(*target, Control::SessionClosed.into())])
@@ -479,7 +485,7 @@ impl Decision {
                 report,
             } => report
                 .iter()
-                .map(|_| (*agent, failed_row(Cause::Restarted)))
+                .map(|_| (*agent, status_row(Status::Failed(Cause::Restarted))))
                 .chain([(
                     *agent,
                     Control::SessionResumed {
@@ -551,11 +557,8 @@ fn taken(id: PostId) -> Record {
     .into()
 }
 
-fn failed_row(why: Cause) -> Record {
-    Control::Status {
-        status: Status::Failed(why),
-    }
-    .into()
+fn status_row(status: Status<FOValue>) -> Record {
+    Control::Status { status }.into()
 }
 
 fn closed_rows(closed: &[AgentId]) -> impl Iterator<Item = (AgentId, Record)> {
@@ -917,6 +920,8 @@ impl LineEffect {
             }
             Decision::Pay {
                 agent,
+                settles,
+                rows: _,
                 status,
                 report,
             } => {
@@ -926,6 +931,11 @@ impl LineEffect {
                     return Err(pre.refuse("a root may reply only to a taken, unanswered seed"));
                 }
                 let (_, state) = self.touch(pre, *agent)?;
+                if let Some((job, stopped)) = *settles {
+                    let settled = LocalControl::JobSettled { job, stopped };
+                    (state.mail.step_local(pre.number, parent, &settled))
+                        .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))?;
+                }
                 state.mail.pay(pre.number, parent, status.clone());
                 if parent.is_some() {
                     state.schedules.clear();

@@ -307,6 +307,7 @@ fn local_rows() -> Vec<LocalRow> {
                 job: JobId(1),
                 stopped: true,
             },
+            LocalControl::Stopped,
             LocalControl::Taken {
                 posts: NonEmpty::one(PostId(1)),
             },
@@ -786,6 +787,8 @@ fn decisions() -> Vec<Decision> {
     };
     decisions.extend(statuses(nested).map(|status| Decision::Pay {
         agent: id(1),
+        settles: Some((JobId(1), true)),
+        rows: row(),
         status,
         report: report(),
     }));
@@ -896,7 +899,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "proposed", "briefed", "window_narrowed", "engine_made", "sandboxed", "asked""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "stopped", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "proposed", "briefed", "window_narrowed", "engine_made", "sandboxed", "asked""#,
         ),
         (
             transcript(r#"{"resumed":{}}"#),

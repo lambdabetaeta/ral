@@ -104,7 +104,7 @@ impl Mail {
 
     pub fn job(&self) -> Option<JobId> {
         match self.life {
-            Life::Working(job) => Some(job),
+            Life::Working(job) | Life::Stopping(job) => Some(job),
             Life::Idle | Life::Interrupted => None,
         }
     }
@@ -128,14 +128,24 @@ impl Mail {
                 self.life = Life::Working(JobId::from(line));
                 self.opening_due = true;
             }
-            LocalControl::JobSettled { job, .. } => {
-                if self.job() != Some(*job) {
+            LocalControl::JobSettled { job, stopped } => {
+                let open = if *stopped {
+                    Life::Stopping
+                } else {
+                    Life::Working
+                }(*job);
+                if self.life != open {
+                    let life = self.life;
                     return Err(format!(
-                        "JobSettled names {job:?}, but the open job is {:?}",
-                        self.job()
+                        "JobSettled needs {open:?}, but the agent is {life:?}"
                     ));
                 }
                 self.life = Life::Idle;
+            }
+            LocalControl::Stopped => {
+                if let Life::Working(job) = self.life {
+                    self.life = Life::Stopping(job);
+                }
             }
             LocalControl::Posted(post) => self.enqueue(line, post.clone().into())?,
             LocalControl::Taken { posts } => {

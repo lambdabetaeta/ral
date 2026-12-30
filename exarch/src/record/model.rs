@@ -58,6 +58,7 @@ impl Model {
             } => self.narrow(model, *context_window)?,
             LocalControl::JobOpened
             | LocalControl::JobSettled { .. }
+            | LocalControl::Stopped
             | LocalControl::Posted(_)
             | LocalControl::Taken { .. }
             | LocalControl::Withdrawn { .. }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::bus::AgentLog;
+use crate::bus::{AgentLog, UserAction};
 use crate::record::{LocalTranscript, Transcript, Voice};
 
 #[test]
@@ -101,6 +101,28 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
         drop(offered);
         settled(&mut mailbox, true);
     }
+}
+
+#[test]
+fn a_parents_stop_leaves_a_persons_command_alone() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", WAIT);
+    let _ = helper.drain().take(FollowUp::Nothing, Vec::new(), None);
+    let address = helper.address().clone();
+    let command = UserAction::Command(AgentCommand::Context);
+    address.act(command).unwrap();
+    let Next::Command {
+        offered: _offered,
+        within,
+    } = helper.next()
+    else {
+        panic!("expected a command")
+    };
+    let attempt = root.stop_descendant(&address, |_| row("stop")).unwrap();
+    assert_eq!(attempt, StopAttempt::AtRest);
+    assert!(!within.is_cancelled());
+    assert!(address.stop_current());
+    assert!(within.is_cancelled());
 }
 
 #[test]

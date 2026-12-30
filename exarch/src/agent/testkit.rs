@@ -965,7 +965,7 @@ impl Agent {
         };
         match decision {
             Some(super::command::Decision::Clear { fresh, generation }) => {
-                self.apply_clear(fresh, generation)
+                self.apply_clear(fresh, generation, &SessionScope::default())
             }
             _ => Err("the fixture's clear command did not commit".into()),
         }

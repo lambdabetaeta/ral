@@ -37,7 +37,7 @@ pub enum Guest {
 }
 
 /// A [`Factory`] standing in for the guest daemon. It counts dials and
-/// reaps; its reaps kill the child and certify, unless it [`Guest::Lingers`].
+/// reaps; its reaps kill the child and certify, unless it [`Guest::Lingers`] or its link is frozen.
 pub struct FakeFactory {
     /// Who answers each dial, the last from then on.
     guests: Vec<Guest>,
@@ -110,7 +110,10 @@ impl FakeFactory {
             liveness,
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
-                remote: matches!(answers, Guest::Freezes(_)),
+                frozen: match answers {
+                    Guest::Freezes(frozen) => Some(Arc::clone(frozen)),
+                    _ => None,
+                },
                 certifies: !matches!(answers, Guest::Lingers),
                 reaps: Arc::clone(&self.reaps),
                 before_reap: Arc::clone(&self.before_reap),
@@ -158,7 +161,8 @@ fn freezing(far: &UnixStream, frozen: &Arc<AtomicBool>) -> UnixStream {
 struct FakeReaper {
     /// Until its wait has succeeded.
     child: Mutex<Option<Child>>,
-    remote: bool,
+    /// Of a [`Guest::Freezes`], which is remote and whose reap certifies nothing while this holds.
+    frozen: Option<Arc<AtomicBool>>,
     certifies: bool,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -180,7 +184,7 @@ impl FakeReaper {
 
 impl Reaper for FakeReaper {
     fn remote(&self) -> Option<RemoteEngine> {
-        self.remote.then(RemoteEngine::for_test)
+        self.frozen.as_ref().map(|_| RemoteEngine::for_test())
     }
 
     fn reap(&self, _within: Option<&Scope>) -> Result<(), LocationError> {
@@ -189,7 +193,11 @@ impl Reaper for FakeReaper {
             hook();
         }
         self.reaps.fetch_add(1, Ordering::SeqCst);
-        if !self.certifies {
+        let frozen = self
+            .frozen
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::SeqCst));
+        if !self.certifies || frozen {
             return Err(LocationError::NotReaped(ReapRefusal::TimedOut));
         }
         self.kill()

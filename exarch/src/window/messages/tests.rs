@@ -40,7 +40,7 @@ kinds! {
         Start, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
     }
     control: LocalControl {
-        JobOpened, JobSettled, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,
+        JobOpened, JobSettled, Stopped, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,
         Pinned, Proposed, Briefed, WindowNarrowed, EngineMade, Sandboxed, Asked,
     }
     transcript: LocalTranscript {

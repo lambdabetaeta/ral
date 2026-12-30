@@ -240,6 +240,8 @@ pub enum Control {
         job: JobId,
         stopped: bool,
     },
+    /// What the agent has in hand is stopped.
+    Stopped,
     Status {
         status: Status<FOValue>,
     },
@@ -326,6 +328,8 @@ impl Lineage {
 pub enum Life {
     Idle,
     Working(JobId),
+    /// The job is open until it is settled as stopped.
+    Stopping(JobId),
     Interrupted,
 }
 
@@ -915,6 +919,7 @@ impl fmt::Display for ConfigFile {
 pub enum LocalControl {
     JobOpened,
     JobSettled { job: JobId, stopped: bool },
+    Stopped,
     Posted(LocalPost),
     Taken { posts: NonEmpty<PostId> },
     Withdrawn { posts: NonEmpty<PostId> },
@@ -1041,6 +1046,7 @@ impl From<LocalControl> for Control {
         match control {
             LocalControl::JobOpened => Self::JobOpened,
             LocalControl::JobSettled { job, stopped } => Self::JobSettled { job, stopped },
+            LocalControl::Stopped => Self::Stopped,
             LocalControl::Posted(post) => Self::Posted(post.into()),
             LocalControl::Taken { posts } => Self::Taken { posts },
             LocalControl::Withdrawn { posts } => Self::Withdrawn { posts },

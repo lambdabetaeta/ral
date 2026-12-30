@@ -1,6 +1,5 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
-use super::Lease;
 use super::mailbox::{AgentIdentity, PostDetail, waiting};
 use super::post::{ScheduleId, Source};
 use crate::provider::ModelSelection;
@@ -13,6 +12,12 @@ use ral_core::process::{CancelCause, ScopeNode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// What the owner has in hand, and the scope that stops it.
+pub(super) enum InHand {
+    Exchange(ScopeNode),
+    Command(ScopeNode),
+}
 
 #[allow(
     clippy::struct_excessive_bools,
@@ -30,11 +35,8 @@ pub(super) struct LiveAgent {
     pub(super) who: Arc<AgentIdentity>,
     /// Its birth is told.
     pub(super) attached: bool,
-    /// The exchange of an input in hand.
-    pub(super) exchange: Option<ScopeNode>,
-    /// The scope of a command in hand, which is no exchange.
-    pub(super) aside: Option<ScopeNode>,
-    /// That exchange is exarch's own, and ends for whoever comes.
+    pub(super) in_hand: Option<InHand>,
+    /// The exchange in hand is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
     pub(super) fired: BTreeMap<String, ScheduleId>,
     /// A blown fuse: it is given neither events nor rings.
@@ -64,8 +66,7 @@ impl LiveAgent {
             joins: VecDeque::new(),
             who,
             attached: false,
-            exchange: None,
-            aside: None,
+            in_hand: None,
             yields: false,
             fired: BTreeMap::new(),
             held: false,
@@ -81,18 +82,16 @@ impl LiveAgent {
         }
     }
 
-    /// Work is in hand under `lease`, an exchange or not.
-    pub(super) fn begin(&mut self, lease: &Lease, is_exchange: bool) {
-        self.exchange = is_exchange.then(|| lease.node());
-        self.aside = (!is_exchange).then(|| lease.node());
+    pub(super) fn begin(&mut self, in_hand: InHand) {
+        self.in_hand = Some(in_hand);
         self.yields = false;
         self.active = true;
     }
 
     pub(super) fn interrupt(&mut self) {
         self.stopped = true;
-        for in_hand in self.exchange.iter().chain(&self.aside) {
-            in_hand.cancel(CancelCause::Interrupted);
+        if let Some(InHand::Exchange(scope) | InHand::Command(scope)) = &self.in_hand {
+            scope.cancel(CancelCause::Interrupted);
         }
     }
 
@@ -100,16 +99,14 @@ impl LiveAgent {
     pub(super) fn arrived(&self, sender: &Sender) {
         if self.yields
             && !matches!(sender, Sender::Command(_))
-            && let Some(exchange) = &self.exchange
+            && let Some(InHand::Exchange(exchange)) = &self.in_hand
         {
             exchange.cancel(CancelCause::Cancelled);
         }
     }
 
     pub(super) fn exchange_cancelled(&self) -> bool {
-        self.exchange
-            .as_ref()
-            .is_some_and(|exchange| exchange.is_cancelled())
+        matches!(&self.in_hand, Some(InHand::Exchange(exchange)) if exchange.is_cancelled())
     }
 }
 

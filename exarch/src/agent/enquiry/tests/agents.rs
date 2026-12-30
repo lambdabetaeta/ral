@@ -437,7 +437,10 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             ] if *verb == EnquiryAction::Stop
                 && outcome.as_ref().map(String::as_str).map_err(String::as_str) == says));
         };
-        stop_grandchild(&mut enquiries, Err("it is at rest"));
+        stop_grandchild(
+            &mut enquiries,
+            Err("it is at rest, or does what the person asked"),
+        );
         assert!(enquiries.audit().is_none());
         let (_, exchange) = take_job(&mut grandchild.mailbox).expect("its task");
         grandchild.say("human follow-up").unwrap();

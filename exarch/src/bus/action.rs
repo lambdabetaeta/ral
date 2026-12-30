@@ -134,7 +134,7 @@ impl Run {
                 one(withdrawn)
             }
             UserAction::Stop(seen) => {
-                if guard.job(agent) != seen || !guard.stoppable(agent) {
+                if guard.job(agent) != seen || !guard.stoppable(agent, true) {
                     return Err(Declined::JobEnded);
                 }
                 guard.interrupt(agent);

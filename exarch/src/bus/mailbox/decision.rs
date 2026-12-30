@@ -9,8 +9,9 @@ use crate::bus::{AgentLog, NameReservation};
 use crate::failure::{AgentFailure, notice};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
-    NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status, Unavailable, message_text,
+    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, JobId, Line, LocalControl,
+    LocalRow, NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status, Unavailable,
+    message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
@@ -66,6 +67,24 @@ impl Guard<'_> {
             elapsed,
         };
         Ok((text, extra))
+    }
+
+    /// Write `actor`'s payment, posting what it owes its parent: the line.
+    pub(super) fn write_pay(
+        &mut self,
+        actor: &AgentAddress,
+        status: Status<FOValue>,
+        settles: Option<(JobId, bool)>,
+        rows: Vec<SideRow>,
+    ) -> Result<u64, Unavailable> {
+        let id = actor.id();
+        let (text, extra) = self.report(&actor.who, status.clone())?;
+        let arrival = actor.who.parent_id().map(|parent| (parent, extra));
+        Ok(self
+            .decide(id, None, arrival, now_unix_ms(), |pre| {
+                pre.pay(id, status, text, settles, rows)
+            })?
+            .number)
     }
 
     /// Write `actor`'s close, posting what it owes its parent: the line, and the
@@ -275,14 +294,7 @@ impl AgentMailbox {
             if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
                 return Ok(());
             }
-            let (text, extra) = guard.report(&self.who, status.clone())?;
-            let id = self.id();
-            let arrival = self.who.parent_id().map(|parent| (parent, extra));
-            guard
-                .decide(id, None, arrival, now_unix_ms(), |pre| {
-                    pre.pay(id, status, text)
-                })?
-                .number
+            guard.write_pay(self, status, None, Vec::new())?
         };
         crate::crash::hit(crate::crash::Point::ReportCommitted);
         self.run().certify(line)

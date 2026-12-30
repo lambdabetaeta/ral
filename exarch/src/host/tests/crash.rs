@@ -521,6 +521,7 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
                     agent,
                     status: Status::Replied(_),
                     report,
+                    ..
                 }),
             ) => *agent == first && reaches_root(report),
             (

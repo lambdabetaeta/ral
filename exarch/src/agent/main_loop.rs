@@ -109,6 +109,7 @@ impl Agent {
                     within,
                 } => {
                     crate::crash::hit(crate::crash::Point::ItemsTaken);
+                    (self.body.log.emitter()).transient(Transient::State(AgentState::Evaluating));
                     let (body, state) = (&mut self.body, &self.state);
                     match take_front(&mut offered, body, state, &self.fleet, &within) {
                         Ok(Some(decision)) => Work::Command(decision, within),
@@ -126,8 +127,8 @@ impl Agent {
                 Work::Exchange(exchange) => {
                     last = Some(self.exchange(&exchange));
                 }
-                Work::Command(Decision::Clear { fresh, generation }, _) => {
-                    if let Err(error) = self.apply_clear(fresh, generation) {
+                Work::Command(Decision::Clear { fresh, generation }, within) => {
+                    if let Err(error) = self.apply_clear(fresh, generation, &within) {
                         self.note_error(&format!("clear failed: {error}"));
                     }
                 }

@@ -313,18 +313,20 @@ impl Agent {
         RebindOutcome::Rebound
     }
 
+    /// The clear is written: a `within` that stops the wait for the old engine cuts it off.
     pub(in crate::agent) fn apply_clear(
         &mut self,
         fresh: Engine,
         generation: u64,
+        within: &Scope,
     ) -> Result<(), String> {
         self.join_helpers();
-        let home = self.address().home().clone();
-        self.swap_engine(fresh, generation, Loss::Uncertified, &home)?;
         self.body.schedules.clear();
         self.body.gauges = gauge::Gauges::default();
         self.body.nudges = self.body.nudges.reborn();
-        Ok(())
+        self.losses = 0;
+        self.swap_engine(fresh, generation, Loss::Uncertified, within)
+            .inspect_err(|_| self.live_engine().into_iter().for_each(Engine::sever))
     }
 }
 

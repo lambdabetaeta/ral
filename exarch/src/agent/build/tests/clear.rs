@@ -11,6 +11,8 @@ use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::shell::runtime::{DeferredSink, Surfaced};
 use ral_core::test_helper::eventually;
 use std::borrow::Cow;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -89,7 +91,7 @@ fn drive_clear(
 ) -> Result<(), String> {
     use crate::agent::command::{Decision, take_front};
 
-    let decision = {
+    let (decision, within) = {
         let Next::Command {
             mut offered,
             within,
@@ -102,17 +104,20 @@ fn drive_clear(
             Some(OfferedItem::Command(_, AgentCommand::Clear))
         ));
         after_lend(offered.address(), &agent.body);
-        take_front(
+        let decision = take_front(
             &mut offered,
             &mut agent.body,
             &agent.state,
             &agent.fleet,
             &within,
         )
-        .map_err(|why| why.to_string())?
+        .map_err(|why| why.to_string())?;
+        (decision, within)
     };
     match decision {
-        Some(Decision::Clear { fresh, generation }) => agent.apply_clear(fresh, generation),
+        Some(Decision::Clear { fresh, generation }) => {
+            agent.apply_clear(fresh, generation, &within)
+        }
         None => Err("the clear command was refused".into()),
         Some(Decision::Close | Decision::Folder(..)) => {
             unreachable!("only the clear command was offered")
@@ -540,6 +545,44 @@ fn a_clear_stopped_while_its_engine_boots_changes_nothing() {
     );
     assert_eq!(agent.generation(), 0);
     assert_eq!(outgoing.session_ended().unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_ends_a_clear_that_waits_for_the_old_engine() {
+    let frozen = Arc::new(AtomicBool::new(false));
+    let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen)), Guest::Spawns]);
+    let (mut agent, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory.clone());
+    let (address, emitter) = (agent.address().clone(), agent.emitter().clone());
+    post_clear(&agent);
+    frozen.store(true, Ordering::SeqCst);
+    let written = || {
+        let cleared = |r: &Record| matches!(r, Record::Transcript(Transcript::Cleared));
+        let commits = crate::bus::commits(&emitter);
+        commits
+            .iter()
+            .flat_map(Commit::values)
+            .any(cleared)
+            .then_some(())
+    };
+    let stopped = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            eventually(WAIT, written).expect("the clear is written");
+            address.act(UserAction::Stop(None)).unwrap();
+        });
+        drive_clear(&mut agent, |_, _| {})
+    });
+    assert!(
+        stopped
+            .unwrap_err()
+            .contains("before the old shell had ended")
+    );
+    frozen.store(false, Ordering::SeqCst);
+    let lost = agent.disconnect_cause().expect("the old engine is cut off");
+    let successor = agent.replace_engine(&lost, &SessionScope::default());
+    assert_eq!(successor, crate::agent::Successor::Here);
+    assert_eq!((factory.dialled(), factory.reaped()), (3, 2));
+    assert_eq!(agent.disconnect_cause(), None);
 }
 
 #[test]

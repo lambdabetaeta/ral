@@ -7,7 +7,7 @@
 use super::{Decision, PreState, Refusal};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Cause, ControlState, Life, Mail, PostId, SeedKind, Sender, SideRow, Status,
+    AgentId, Cause, ControlState, JobId, Life, Mail, PostId, SeedKind, Sender, SideRow, Status,
 };
 use ral_core::data::FOValue;
 
@@ -21,9 +21,13 @@ impl PreState<'_> {
         agent: AgentId,
         status: Status<FOValue>,
         report: String,
+        settles: Option<(JobId, bool)>,
+        rows: Vec<SideRow>,
     ) -> Result<Decision, Refusal> {
         Ok(Decision::Pay {
             agent,
+            settles,
+            rows,
             status,
             report: self.owed(agent, report)?,
         })

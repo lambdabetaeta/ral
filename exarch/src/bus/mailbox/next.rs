@@ -2,7 +2,7 @@
 
 use super::super::Lease;
 use super::super::emitter::rows_of;
-use super::super::live_agent::LiveAgent;
+use super::super::live_agent::{InHand, LiveAgent};
 use super::super::run::{Guard, State};
 use super::queue::waiting;
 use super::{AgentIdentity, AgentMailbox, IdleLimit, OfferedItem, OfferedItems, ReportsTo};
@@ -190,13 +190,12 @@ impl Guard<'_> {
         if self
             .live_agents
             .get(&owner)
-            .is_some_and(|live| live.active || live.exchange.is_some() || live.aside.is_some())
+            .is_some_and(|live| live.active || live.in_hand.is_some())
         {
             let live = self.live_agents.get_mut(&owner).expect("read above");
             live.active = false;
             live.bars = false;
-            live.exchange = None;
-            live.aside = None;
+            live.in_hand = None;
         }
     }
 
@@ -208,7 +207,12 @@ impl Guard<'_> {
             .expect("a live owner has live state");
         live.offered_posts.extend(unit.posts());
         let lease = Lease::under(&me.home);
-        live.begin(&lease, input);
+        let kind = if input {
+            InHand::Exchange
+        } else {
+            InHand::Command
+        };
+        live.begin(kind(lease.node()));
         live.bars = matches!(unit, OfferedItem::Command(_, AgentCommand::Folder(_)));
         lease
     }
@@ -321,7 +325,7 @@ impl AgentMailbox {
         let exchange = Lease::under(&me.home);
         let live = guard.live_agent_mut(me.id)?;
         live.stopped = false;
-        live.begin(&exchange, true);
+        live.begin(InHand::Exchange(exchange.node()));
         live.yields = true;
         drop(guard);
         Ok(Some(exchange))

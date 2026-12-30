@@ -1,7 +1,7 @@
 //! [`OfferedItems`]: items the mailbox offers its owner, borrowed exclusively until taken or returned.
 
 use super::super::emitter::rows_of;
-use super::super::live_agent::LiveAgent;
+use super::super::live_agent::{InHand, LiveAgent};
 use super::super::post::Source;
 use super::super::run::Guard;
 use super::next::held;
@@ -89,7 +89,8 @@ impl Guard<'_> {
         else {
             return;
         };
-        let over = live.exchange.is_some() && control.mail().job().is_none();
+        let exchanging = matches!(live.in_hand, Some(InHand::Exchange(_)));
+        let over = exchanging && control.mail().job().is_none();
         // Writing nothing wakes nobody.
         if live.offered_posts.is_empty() && !over {
             return;
@@ -97,7 +98,7 @@ impl Guard<'_> {
         let live = self.live_agents.get_mut(&owner).expect("read above");
         live.offered_posts.clear();
         if over {
-            live.exchange = None;
+            live.in_hand = None;
         }
     }
 }

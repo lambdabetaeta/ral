@@ -10,7 +10,7 @@ use ral_core::carrier::{
     Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
 };
 use ral_core::error::Error;
-use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason, WorkerRow};
+use ral_core::fact::{ConnectionClosed, ConnectionFailure, ConnectionFault, Reason, WorkerRow};
 use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::protocol::probe::Grants;
@@ -142,6 +142,12 @@ impl Engine {
 
     pub(crate) fn disconnect_cause(&self) -> Option<Disconnect> {
         self.transport().disconnect_cause()
+    }
+
+    /// Cut the link, so that the next exchange replaces this engine as any lost one.
+    pub(crate) fn sever(&self) {
+        let cut = ConnectionFailure::Closed(ConnectionClosed::TransportDropped);
+        let _ = self.transport().disconnect(Disconnect::Lost(cut));
     }
 
     /// [`read`] over this engine.

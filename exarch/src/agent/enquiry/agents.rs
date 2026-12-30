@@ -109,7 +109,9 @@ impl Dispatch<'_> {
                     StopAttempt::Stopped => Ok("its current exchange is cancelled; \
                         its own agents work on"
                         .into()),
-                    StopAttempt::AtRest => Err("it is at rest".into()),
+                    StopAttempt::AtRest => {
+                        Err("it is at rest, or does what the person asked".into())
+                    }
                     StopAttempt::Ended => Err("it had already ended".into()),
                 };
                 let attempt = self

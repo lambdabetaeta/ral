@@ -1,6 +1,7 @@
 //! One agent's operations on itself and on what it spawned: each locks once.
 
 use super::super::emitter::rows_of;
+use super::super::live_agent::InHand;
 use super::super::run::Guard;
 use super::super::{ScheduleId, surface_notice};
 use super::{AgentAddress, AgentMailbox, PostDetail};
@@ -107,10 +108,13 @@ impl Guard<'_> {
         posts.map(|posts| LocalControl::Withdrawn { posts })
     }
 
-    /// Whether `agent` has a job that can be stopped, or a command in hand.
-    pub(in crate::bus) fn stoppable(&self, agent: AgentId) -> bool {
-        let live = self.live_agent(agent);
-        live.is_ok_and(|live| live.aside.is_some() || self.job(agent).is_some())
+    /// Whether there is something of `agent`'s to stop: a command in hand, which only the person
+    /// stops, or else a job.
+    pub(in crate::bus) fn stoppable(&self, agent: AgentId, by_person: bool) -> bool {
+        (self.live_agent(agent)).is_ok_and(|live| match live.in_hand {
+            Some(InHand::Command(_)) => by_person,
+            Some(InHand::Exchange(_)) | None => self.job(agent).is_some(),
+        })
     }
 
     pub(in crate::bus) fn interrupt(&mut self, agent: AgentId) {
@@ -228,7 +232,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return false;
         };
-        let stopped = guard.stoppable(self.id());
+        let stopped = guard.stoppable(self.id(), true);
         if stopped {
             guard.interrupt(self.id());
         }
@@ -275,7 +279,7 @@ impl AgentMailbox {
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
         let attempt = match guard.living(target.id())? {
-            Some(_) if guard.stoppable(target.id()) => StopAttempt::Stopped,
+            Some(_) if guard.stoppable(target.id(), false) => StopAttempt::Stopped,
             Some(_) => StopAttempt::AtRest,
             None => StopAttempt::Ended,
         };
