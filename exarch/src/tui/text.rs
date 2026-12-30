@@ -233,36 +233,32 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
     // Whether a word has landed on this row: a gap before the first is leading
     // whitespace and is dropped; after it, gaps separate words.
     let mut started = false;
-    // Whitespace held between words, as style-runs so a styled gap survives.
-    let mut gap: Vec<(String, Style)> = Vec::new();
-    let mut gap_w = 0;
+    // Held until a word follows it, never placed eagerly.
+    let mut gap = Vec::new();
 
-    for (word, ww) in words(&line.spans) {
-        // A whitespace run is held pending, never placed eagerly.
-        if word.iter().all(|(s, _)| s.chars().all(char::is_whitespace)) {
+    for word in words(&line.spans) {
+        if word.iter().all(|s| s.content.trim().is_empty()) {
             gap = word;
-            gap_w = ww;
             continue;
         }
+        let gap = std::mem::take(&mut gap);
         // Break before a word that overflows, once this row carries one.
-        if started && col + gap_w + ww > width {
+        if started && col + span_run_width(&gap) + span_run_width(&word) > width {
             rows.push(Line::from(std::mem::replace(&mut row, seed())));
             col = indent;
             started = false;
         }
-        let gap = std::mem::take(&mut gap);
         if started {
-            row.extend(gap.into_iter().map(|(s, style)| Span::styled(s, style)));
-            col += gap_w;
+            col += span_run_width(&gap);
+            row.extend(gap);
         }
-        gap_w = 0;
-        for (s, style) in word {
-            for g in s.graphemes(true) {
+        for s in word {
+            for g in s.content.graphemes(true) {
                 if started && col + g.width() > width {
                     rows.push(Line::from(std::mem::replace(&mut row, seed())));
                     col = indent;
                 }
-                push(&mut row, g, style);
+                push(&mut row, g, s.style);
                 col += g.width();
                 started = true;
             }
@@ -283,25 +279,19 @@ fn push(row: &mut Vec<Span<'static>>, grapheme: &str, style: Style) {
     }
 }
 
-/// Tokenise a span stream into maximal whitespace / non-whitespace runs with
-/// their widths. A word crossing a span boundary keeps each fragment's
-/// [`Style`].
-fn words(spans: &[Span<'static>]) -> Vec<(Vec<(String, Style)>, usize)> {
-    let mut out: Vec<(Vec<(String, Style)>, usize)> = Vec::new();
+/// Tokenise a span stream into maximal whitespace / non-whitespace runs. A word
+/// crossing a span boundary keeps each fragment's [`Style`].
+fn words(spans: &[Span<'static>]) -> Vec<Vec<Span<'static>>> {
+    let mut out = Vec::new();
     // `None` until the first grapheme fixes the run's kind.
     let mut ws: Option<bool> = None;
     for span in spans {
         for g in span.content.graphemes(true) {
             let is_ws = g.chars().all(char::is_whitespace);
             if ws.replace(is_ws) != Some(is_ws) {
-                out.push((Vec::new(), 0));
+                out.push(Vec::new());
             }
-            let (run, run_w) = out.last_mut().expect("a run was opened");
-            match run.last_mut() {
-                Some((s, st)) if *st == span.style => s.push_str(g),
-                _ => run.push((g.to_owned(), span.style)),
-            }
-            *run_w += g.width();
+            push(out.last_mut().expect("a run was opened"), g, span.style);
         }
     }
     out

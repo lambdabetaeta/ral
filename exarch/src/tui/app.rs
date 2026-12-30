@@ -904,15 +904,15 @@ impl App {
     /// Whether a key now would reach a text field, so a burst of them may be
     /// a paste: never past a matrix cursor, a watch-only tab or a chord prefix.
     pub(super) fn takes_text(&self) -> bool {
-        self.overlay.as_ref().map_or_else(
-            || {
+        match &self.overlay {
+            Some(overlay) => overlay.takes_text(),
+            None => {
                 self.is_steerable()
                     && !self.matrix_navigating()
                     && self.prefix.is_none()
                     && self.prompt_state.takes_text()
-            },
-            Overlay::takes_text,
-        )
+            }
+        }
     }
 
     fn cancel_mouse(&mut self) {
