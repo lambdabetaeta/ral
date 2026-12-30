@@ -1,6 +1,7 @@
 //! SIGCHLD wakes the reaper through an async-signal-safe self-pipe write.
-//! The reaper resumes every stopped child with SIGCONT, watched or not, then
-//! observes watched exits with `WNOWAIT` to keep each pid pinned until reap.
+//! The reaper resumes a stopped child that is watched, or that has not reached
+//! its `execve`, and leaves any other to whoever paused it. It observes watched
+//! exits with `WNOWAIT` to keep each pid pinned until reap.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as NixSignal, sigaction};
-use rustix::process::{Pid as RawPid, WaitId, WaitIdOptions, WaitIdStatus};
+use rustix::process::{Pid as RawPid, WaitId, WaitIdOptions, WaitIdStatus, getpgid, setpgid};
 
 use crate::process::outcome::{Signal, WaitOutcome};
 use crate::process::site::Silent;
@@ -114,44 +115,34 @@ fn reaper_loop(reader: &mut os_pipe::PipeReader) -> io::Error {
 
 fn scan_all() {
     let mut table = SUBS.lock_ignore_poison();
-    resume_stopped_children();
     for (&pid, slot) in table.iter_mut() {
         scan_one(pid, slot);
     }
     drop(table);
+    resume_before_execve();
     // Last: a kick may have coalesced with a pid's own wake.
     crate::process::cancel::scan_ambient();
 }
 
-/// Resume every stopped child, watched or not: one stopped before its `execve`
-/// is known to nobody, and std's spawn waits for it without end.  Every stop is
-/// taken before any child runs again, so that one which stops for ever keeps no
-/// other waiting.
-#[expect(
-    clippy::needless_collect,
-    reason = "every stop is taken before the first resume"
-)]
-fn resume_stopped_children() {
-    let stopped: Vec<RawPid> = std::iter::from_fn(take_a_stop).collect();
-    stopped
-        .into_iter()
-        .for_each(crate::process::fork::resume_stopped);
-}
-
-/// A child's stop, which no later call names again.
-fn take_a_stop() -> Option<RawPid> {
+/// Resume a stopped child that has not reached its `execve`: std's spawn waits
+/// for that without end, and nobody else knows the pid.  `setpgid` tells it: it
+/// is refused to a parent once its child has run a program, or has left for a
+/// session of its own, where no terminal stops it.
+fn resume_before_execve() {
     // SAFETY: zeroed is a valid `siginfo_t`, and `waitid` writes only into it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let asked = unsafe {
-        libc::waitid(
-            libc::P_ALL,
-            0,
-            &raw mut info,
-            libc::WSTOPPED | libc::WNOHANG,
-        )
-    };
+    // The stop stays for whoever waits for this child.
+    let peek = libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT;
+    unsafe { libc::waitid(libc::P_ALL, 0, &raw mut info, peek) };
     // SAFETY: `info` is zeroed or `waitid`'s own, a child's either way.
-    RawPid::from_raw(unsafe { info.si_pid() }).filter(|_| asked == 0)
+    if let Some(child) = RawPid::from_raw(unsafe { info.si_pid() })
+        && let Ok(group) = getpgid(Some(child))
+        && setpgid(Some(child), Some(group)).is_ok()
+    {
+        crate::process::fork::resume_stopped(child);
+        // Signals coalesce, so another may be stopped.
+        kick();
+    }
 }
 
 fn scan_one(pid: u32, slot: &mut Option<Poster>) {
@@ -161,11 +152,23 @@ fn scan_one(pid: u32, slot: &mut Option<Poster>) {
     let Some(target) = RawPid::from_raw(pid.cast_signed()) else {
         return;
     };
+    if poll_stop(target) {
+        // Unsubscription takes this lock before reaping can release the pid.
+        crate::process::fork::resume_stopped(target);
+    }
     if let Some(outcome) = poll_exit(target)
         && let Some(poster) = slot.take()
     {
         poster(outcome);
     }
+}
+
+fn poll_stop(target: RawPid) -> bool {
+    let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
+    matches!(
+        rustix::process::waitid(WaitId::Pid(target), options),
+        Ok(Some(_))
+    )
 }
 
 fn poll_exit(target: RawPid) -> Option<WaitOutcome> {
@@ -207,7 +210,7 @@ pub(crate) fn watch<E: Send + 'static>(
     });
     let mut table = SUBS.lock_ignore_poison();
     let slot = table.entry(pid).or_insert(Some(poster));
-    // An exit before registration may already have woken the reaper.
+    // A stop or exit before registration may already have woken the reaper.
     scan_one(pid, slot);
     drop(table);
     Watch { pid }

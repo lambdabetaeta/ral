@@ -116,7 +116,8 @@ pub fn wait(child: std::process::Child) -> std::io::Result<std::process::ExitSta
 }
 
 /// `Command::output`, with the wait for exit outside the fork lock: stdout
-/// and stderr captured, stdin closed, as `output` itself sets them up.
+/// and stderr captured, stdin closed, as `output` itself sets them up. A child
+/// paused meanwhile is waited for.
 ///
 /// # Errors
 /// Returns the reaper's or `spawn`'s error, or the child's own wait error.
@@ -125,7 +126,6 @@ pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // The reaper resumes a stopped child, so the drain and the wait end.
     #[cfg(unix)]
     super::reaper::ensure_installed()?;
     spawn(cmd)?.wait_with_output()
@@ -208,15 +208,8 @@ mod tests {
     }
 
     #[test]
-    fn stopped_children_are_resumed_by_status_and_output() {
+    fn a_stopped_child_is_resumed_by_status() {
         let st = status(Command::new("/bin/sh").args(["-c", "kill -STOP $$"])).expect("status");
         assert!(st.success(), "{st:?}");
-
-        let out =
-            output(Command::new("/bin/sh").args(["-c", "kill -STOP $$; echo out; echo err >&2"]))
-                .expect("output");
-        assert!(out.status.success(), "{:?}", out.status);
-        assert_eq!(out.stdout, b"out\n");
-        assert_eq!(out.stderr, b"err\n");
     }
 }
