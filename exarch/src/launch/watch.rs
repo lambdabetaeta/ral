@@ -100,6 +100,8 @@ pub(super) fn windowed(
         for message in &unsent {
             tui::not_kept(&message.pictures);
         }
+        // Before a picked model's provider is built, so that a Ctrl-C meanwhile is heard.
+        stop = until_a_signal();
         match left? {
             tui::WindowExit::For(next) => (next_window, picked) = (next, None),
             tui::WindowExit::Picked(pick, text) => {
@@ -115,7 +117,6 @@ pub(super) fn windowed(
                 return Ok(());
             }
         }
-        stop = until_a_signal();
     }
 }
 
