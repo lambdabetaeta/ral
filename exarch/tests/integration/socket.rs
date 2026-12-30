@@ -77,8 +77,6 @@ fn an_engine_is_not_dumpable() {
     assert!(owner(std::process::id()) != 0 || rustix::process::geteuid().is_root());
 }
 
-/// The scoped dispatcher may strike before it sends: the engine keeps the
-/// strike and spends it on the run it names.
 /// The engine sees the end of its socket, cancels the run and exits.
 #[test]
 fn a_dead_peer_fails_the_in_flight_run_as_cancelled() {
