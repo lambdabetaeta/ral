@@ -3,6 +3,7 @@
 
 use super::text::cells;
 use crate::card::{Role, Span as CardSpan};
+use crate::record::AgentId;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
@@ -71,13 +72,20 @@ pub(super) const AGENT_HUES: [Color; 6] = [
     AGENT_PLUM,
 ];
 
-/// Index into [`AGENT_HUES`], wrapping: root is `0`, each
-/// subagent the next slot at birth.  Carried by value, so the rail needs no
-/// lookup on `App`.
+/// Index into [`AGENT_HUES`].  A colour follows the agent, so every window
+/// gives it the same.  Carried by value, so the rail needs no lookup on `App`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct AgentSlot(pub u8);
 
 impl AgentSlot {
+    pub(super) fn of(id: AgentId) -> Self {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "modulus by AGENT_HUES.len() yields 0..6, fits u8"
+        )]
+        Self((id.get() % AGENT_HUES.len() as u64) as u8)
+    }
+
     pub(super) fn hue(self) -> Color {
         AGENT_HUES
             .get(usize::from(self.0))

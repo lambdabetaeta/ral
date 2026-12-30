@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use super::palette::{AGENT_HUES, AgentSlot};
+use super::palette::AgentSlot;
 use super::resources::ViewFigures;
 use crate::card::Card;
 use crate::record::AgentId;
@@ -36,26 +36,19 @@ pub(super) struct Tab {
 }
 
 impl Tab {
-    /// The tab of the agent `id`, `slot`ted among the bar's hues, its view
-    /// opening under `opening`.
+    /// The tab of the agent `id`, its view opening under `opening`.
     fn new(
         id: AgentId,
         name: String,
         parent: Option<AgentId>,
-        slot: usize,
         thinking: Detail,
         opening: Option<Card>,
     ) -> Self {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "modulus by AGENT_HUES.len() yields 0..6, fits u8"
-        )]
-        let slot = AgentSlot((slot % AGENT_HUES.len()) as u8);
         Self {
             id,
             name,
             parent,
-            life: Life::Live(Scrollback::new(slot, thinking, opening)),
+            life: Life::Live(Scrollback::new(AgentSlot::of(id), thinking, opening)),
         }
     }
 
@@ -141,7 +134,7 @@ impl Tabs {
         // `/thinking` opens the text for whoever wants it.
         let thinking = Detail::Summary;
         Self {
-            tabs: vec![Tab::new(first, name, parent, 0, thinking, opening)],
+            tabs: vec![Tab::new(first, name, parent, thinking, opening)],
             focus: first,
             thinking,
         }
@@ -228,7 +221,7 @@ impl Tabs {
         opening: Option<Card>,
     ) {
         let at = self.tabs.partition_point(|t| t.id < id);
-        let tab = Tab::new(id, name, parent, self.tabs.len(), self.thinking, opening);
+        let tab = Tab::new(id, name, parent, self.thinking, opening);
         self.tabs.insert(at, tab);
     }
 
