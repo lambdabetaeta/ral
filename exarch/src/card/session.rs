@@ -2,6 +2,7 @@
 
 use super::{Card, Field, FieldVal, Mark, Role, Span as CardSpan};
 use crate::SessionInfo;
+use ral_core::path::shown_at_home;
 use std::path::PathBuf;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -13,7 +14,7 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
         meta_field("version", vec![CardSpan::new(Role::Strong, VERSION)]),
         meta_field(
             "cwd",
-            vec![CardSpan::new(Role::Path, ral_core::path::shown(s.folder))],
+            vec![CardSpan::new(Role::Path, shown_at_home(s.folder))],
         ),
     ];
     if let Some(at) = s.at {
@@ -35,7 +36,7 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
     rows.push(meta_field(
         "extend",
         match &s.sandbox.extend {
-            Some(read) => vec![CardSpan::new(Role::Path, ral_core::path::shown(&read.path))],
+            Some(read) => vec![CardSpan::new(Role::Path, shown_at_home(&read.path))],
             None => vec![CardSpan::new(Role::Muted, "none")],
         },
     ));
@@ -95,7 +96,7 @@ fn meta_field(label: &str, value: Vec<CardSpan>) -> Field {
 fn join_paths<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> String {
     paths
         .into_iter()
-        .map(ral_core::path::shown)
+        .map(shown_at_home)
         .collect::<Vec<_>>()
         .join(", ")
 }

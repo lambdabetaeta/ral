@@ -16,6 +16,7 @@ pub(super) use boot::{claim_terminal, in_its_first_group};
 use ral_core::carrier::{IdentityTransport, Transport};
 use ral_core::errln;
 use ral_core::io::terminal::TerminalState;
+use ral_core::path::{Base, abbreviate_home, shown};
 use ral_core::process::interrupt_epoch;
 use ral_core::sync::LockExt as _;
 use std::ops::ControlFlow;
@@ -160,7 +161,9 @@ impl Session {
         // next Ctrl-C toward the third-signal force-exit.
         ral_core::process::clear();
         let cwd = t.cwd().ok().flatten().unwrap_or_default();
-        write_terminal_title(&self.terminal, &ral_core::path::shown(cwd));
+        let home = t.base_dir(Base::Home).ok().flatten();
+        let title = abbreviate_home(&shown(cwd), home.as_deref());
+        write_terminal_title(&self.terminal, &title);
         self.host.announce_settled(t);
         let prompt = render_prompt(t, &self.host, self.rc_prompt);
 

@@ -523,7 +523,9 @@ impl Prepared {
     /// Run the command on the shell's streams and wait for it.
     pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
         if shell.is_interactive() {
-            shell.terminal().set_title(&self.program.shown);
+            let home = shell.dynamic_env.home();
+            let title = path::abbreviate_home(&self.program.shown, home.as_deref());
+            shell.terminal().set_title(&title);
         }
         let placement = Placement::command(shell.target_group(mooring));
         self.run_placed(placement, &shell.io.stdin, shell)

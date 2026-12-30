@@ -8,6 +8,7 @@ use super::text::{hang, wrap_line};
 use crate::card::Diff;
 use crate::record::{AgentId, Proposal};
 use crate::window::Window;
+use ral_core::path::shown_at_home;
 use ral_core::syntax::printable;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -27,6 +28,8 @@ pub(super) struct ProposalOverlay {
     /// The log line of the proposal shown, which an answer names.
     line: u64,
     title: String,
+    /// The file as shown.
+    file: String,
     diff: Diff,
     /// The first body row drawn, and how many were.
     at: usize,
@@ -42,6 +45,11 @@ impl ProposalOverlay {
             tab,
             line,
             title: asks(proposal),
+            file: if window.elsewhere() {
+                proposal.file.clone()
+            } else {
+                shown_at_home(&proposal.file)
+            },
             diff: Diff::between(&proposal.was, &proposal.text),
             at: 0,
             page: 0,
@@ -62,7 +70,7 @@ impl ProposalOverlay {
         let mut lines = if self.diff.hunks.is_empty() {
             vec![Line::raw("the file has this text already")]
         } else {
-            diff_body(&printable(&proposal.file), &self.diff, width, Detail::Full)
+            diff_body(&printable(&self.file), &self.diff, width, Detail::Full)
         };
         lines.extend([Line::default(), Line::raw("What this does:")]);
         for does in &proposal.does {

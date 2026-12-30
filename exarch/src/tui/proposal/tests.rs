@@ -31,7 +31,10 @@ fn propose(app: &mut App, root: &TestAgent, rationale: &str) {
     let proposal = Proposal {
         model: "m".into(),
         of: ConfigFile::Project,
-        file: "config.ral".into(),
+        file: format!(
+            "{}/config.ral",
+            ral_core::environ::EnvVars::new().home().unwrap()
+        ),
         was: "old\n".into(),
         text: "new\n".into(),
         does: (0..20).map(|n| format!("effect {n}")).collect(),
@@ -88,7 +91,9 @@ fn yes_waits_for_the_last_line_and_answers_once() {
 
     ctrl_o(&mut app);
     assert!(!announced(&app));
-    assert!(screen(&mut app).contains("↓ more"));
+    let first = screen(&mut app);
+    assert!(first.contains("↓ more"));
+    assert!(first.contains("~/config.ral"), "{first}");
     tap(&mut app, KeyCode::Char('y'));
     tap(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);

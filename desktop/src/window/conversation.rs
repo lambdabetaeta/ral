@@ -1,7 +1,7 @@
 //! A conversation publishes only while it has the window.
 
 use exarch::account_store::AccountStore;
-use ral_core::path::{shown, spelled, walk_dir};
+use ral_core::path::{spelled, walk_dir};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::state::{Accounts, CurrentConversation, Handle};
@@ -11,7 +11,7 @@ use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
     Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, ElsewhereRow,
     FolderChange, FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap,
-    ProductCapabilities, Profile, SignInServiceInfo,
+    ProductCapabilities, Profile, SignInServiceInfo, folder_label,
 };
 use exarch::app::EXARCH;
 use exarch::product::Shells;
@@ -101,7 +101,7 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
                 .and_then(|at| walk_dir(&at).ok())
                 .map_or(picked, |dir| dir.real().as_path().to_path_buf());
             PickedFolder {
-                label: shown(&path),
+                label: folder_label(&path),
                 path,
             }
         })

@@ -28,7 +28,6 @@ use crate::record::{AgentId, Commit, Event, Picture, Resumed, UserMessage};
 use crate::window::{AccountAnswer, AgentCommand, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use image::RgbaImage;
-use ral_core::environ::EnvVars;
 use ral_core::own::OwnError;
 use ral_core::path::{CwdPath, Visibility, XdgKind};
 
@@ -161,9 +160,7 @@ fn save_long_copy(text: &str) -> Result<String, OwnError> {
     const FILE: &str = "copy.txt";
     let state = EXARCH.own(XdgKind::State)?;
     state.replace(FILE, text.as_bytes(), Visibility::Secret)?;
-    let file = ral_core::path::shown(state.path().join(FILE));
-    let home = EnvVars::new().home();
-    Ok(ral_core::path::abbreviate_home(&file, home.as_deref()))
+    Ok(ral_core::path::shown_at_home(state.path().join(FILE)))
 }
 
 #[cfg(test)]

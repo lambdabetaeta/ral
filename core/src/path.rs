@@ -30,7 +30,7 @@ mod site;
 pub mod tree;
 mod which;
 
-pub use abbrev::{Abbrev, Base, abbreviate_home, expand_typed};
+pub use abbrev::{Abbrev, Base, abbreviate_home, expand_typed, shown_at_home};
 pub(crate) use basedir::resolve_xdg_in;
 pub use basedir::{XdgKind, app_dir, settings_trees};
 #[cfg(all(test, target_os = "macos"))]

@@ -342,6 +342,11 @@ impl Window {
         self.redial = redial;
     }
 
+    /// Whether the run is on another machine, whose home is not this one's.
+    pub(crate) const fn elsewhere(&self) -> bool {
+        self.redial.is_some()
+    }
+
     /// What to say while the link to the run is lost, and is dialled again.
     pub fn lost_link(&self) -> Option<&str> {
         self.away.as_ref().map(|away| away.said.as_str())

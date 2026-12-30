@@ -8,7 +8,7 @@
 //! [`Abbrev::expand`]; what ral shows is `/`-separated whatever was written,
 //! and on shown strings [`Abbrev::shown`] and [`abbreviate_home`] are inverses.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +121,13 @@ pub fn abbreviate_home(path: &str, home: Option<&str>) -> String {
     abbreviate_home_for(path, home, PathRules::HOST)
 }
 
+/// `p`, a path of this machine, for a person's eye alone: [`shown`](super::shown),
+/// its home folded to `~`.  What a program, an agent or the log is given, and an
+/// error, keep the whole path.
+pub fn shown_at_home(p: impl AsRef<Path>) -> String {
+    abbreviate_home(&super::shown(p), EnvVars::new().home().as_deref())
+}
+
 /// [`abbreviate_home`] on strings, under given rules, read alike from any
 /// host.
 ///
@@ -180,6 +187,18 @@ mod tests {
             base: Base::Home,
             suffix: suffix.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_path_within_the_home_is_shown_from_the_tilde() {
+        let _env = crate::host::test_support::env_guard();
+        let home = EnvVars::new().home().expect("a home");
+        let dir = PathBuf::from(&home);
+        let sibling = format!("{}andra", home.trim_end_matches(['/', '\\']));
+        assert_eq!(shown_at_home(&dir), "~");
+        assert_eq!(shown_at_home(dir.join("x")), "~/x");
+        assert_eq!(shown_at_home(&sibling), super::super::shown(&sibling));
+        assert_eq!(shown_at_home(dir.join("~")), "~/~");
     }
 
     #[test]

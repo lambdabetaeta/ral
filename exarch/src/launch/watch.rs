@@ -205,7 +205,8 @@ fn watch(
         _ if !started => {}
         WindowExit::Ended => {
             if launcher.is_some() && log.said() {
-                ral_core::outln!("Record: {run}/{}\n{}", record::RECORD, log.usage());
+                let at = ral_core::path::shown_at_home(&run);
+                ral_core::outln!("Record: {at}/{}\n{}", record::RECORD, log.usage());
             }
             ral_core::outln!("{}", dissolved(&run, &log));
         }

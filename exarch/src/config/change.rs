@@ -214,7 +214,8 @@ fn asked(
     } else {
         "says something else than what you approved:"
     };
-    writeln!(out, "{} {heading}", printable(&shown(&next.file)))?;
+    let file = ral_core::path::shown_at_home(&next.file);
+    writeln!(out, "{} {heading}", printable(&file))?;
     let diff = Diff::between(&was.text, &next.text);
     for row in diff.hunks.iter().flat_map(|hunk| &hunk.rows) {
         let sign = match row.tag {

@@ -7,7 +7,7 @@ use exarch::record::{
     AgentState, Brief, Event, FolderOutcome as Outcome, Picture, Proof, UserMessage,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use ts_rs::TS;
 
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
@@ -15,6 +15,7 @@ use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, ModelSelection, UpstreamList};
 use exarch::runs;
 use exarch::window::LiveRun;
+use ral_core::path::{shown, shown_at_home};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -792,13 +793,19 @@ pub(crate) struct SharedFolderDto {
     pub(crate) withdrawn: Option<Withdrawal>,
 }
 
+/// A folder of this computer as the user knows it, the home by its name: a chip shows the last one.
+pub(crate) fn folder_label(path: impl AsRef<Path>) -> String {
+    let label = shown_at_home(&path);
+    if label == "~" { shown(path) } else { label }
+}
+
 pub(crate) fn shared_folders(brief: &Brief, runtime: RuntimeMode) -> Vec<SharedFolderDto> {
     let stopped = matches!(&brief.outcome, Some(Outcome::Ended { unseen: None, .. }));
     (brief.folders.iter().enumerate())
         .map(|(at, folder)| SharedFolderDto {
             id: SharedFolderId(at),
             name: folder.name.clone(),
-            label: folder.folder.clone(),
+            label: folder_label(&folder.folder),
             path: folder.folder.clone(),
             read_only: folder.read_only,
             withdrawn: (folder.withdrawn)
@@ -988,6 +995,13 @@ pub(crate) enum SignInDone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_itself_keeps_its_name_in_a_label() {
+        let home = PathBuf::from(ral_core::environ::EnvVars::new().home().unwrap());
+        assert_eq!(folder_label(home.join("letters")), "~/letters");
+        assert_eq!(folder_label(&home), shown(&home));
+    }
 
     #[test]
     fn a_row_is_opened_with_what_it_had() {
