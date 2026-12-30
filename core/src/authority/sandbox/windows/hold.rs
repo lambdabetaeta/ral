@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 
-use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, TRUE};
-use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 use super::policy::verbatim;
 use crate::authority::policy::FsOp;
 use crate::authority::sandbox::TOKEN;
 use crate::authority::sandbox::launch::refused;
+use crate::environ::name_order;
 use crate::fact::{LaunchFailure, PlaceFailure};
 use crate::path::{
     Dir, EntryName, Installing, Kind, LeafMode, LexicalPath, Located, RealPath, local_name,
@@ -176,12 +176,8 @@ fn check(place: &RealPath, found: io::Result<Option<RealPath>>) -> Result<(), Pl
 /// Whether `a` and `b` are one name in the list, which Windows compares without
 /// case. ral's own rules join more names, each of which the list would miss.
 fn same_place(a: &RealPath, b: &RealPath) -> Result<bool, PlaceFailure> {
-    let wide = |at| Ok(verbatim(at)?.encode_utf16().collect::<Vec<_>>());
-    let (a, b) = (wide(a)?, wide(b)?);
-    let len = |text: &[u16]| i32::try_from(text.len()).expect("a path is short");
-    // SAFETY: two live buffers, each with its own length.
-    let order = unsafe { CompareStringOrdinal(a.as_ptr(), len(&a), b.as_ptr(), len(&b), TRUE) };
-    Ok(order == CSTR_EQUAL)
+    let (a, b) = (verbatim(a)?, verbatim(b)?);
+    Ok(name_order(a.as_ref(), b.as_ref()).is_eq())
 }
 
 /// The deepest folder that is there on the way to `place`, held, and the place

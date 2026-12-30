@@ -39,7 +39,7 @@ use strum::{IntoStaticStr, VariantArray};
 
 /// How the host orders two names: Windows ignores case, by its own table.
 #[cfg(windows)]
-fn name_order(a: &OsStr, b: &OsStr) -> Ordering {
+pub(crate) fn name_order(a: &OsStr, b: &OsStr) -> Ordering {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
     let [a, b] = [a, b].map(|name| name.encode_wide().collect::<Vec<_>>());
