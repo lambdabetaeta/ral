@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const PLACEHOLDER_PREFIX: &str = "@@EXARCH_";
-const TAUGHT: [&str; 4] = ["Agents", "Roles", "Spawned", "Reply"];
+const TAUGHT: [&str; 5] = ["Agents", "Roles", "Message board", "Spawned", "Reply"];
 
 static NONE: BTreeSet<Address> = BTreeSet::new();
 
@@ -15,7 +15,8 @@ static NONE: BTreeSet<Address> = BTreeSet::new();
 fn grants(held: [bool; 3], roles: &Roles) -> Grants<'_> {
     let [spawned, returns, spawns] = held;
     Grants {
-        spawned,
+        spawned: spawned.then_some("boss"),
+        posts: spawned,
         returns,
         spawns,
         roles,
@@ -73,7 +74,8 @@ fn each_section_gates_on_its_own_grant_and_the_return_contract_comes_last() {
     let taught_under = |held, roles| taught(&index.apply("", &grants(held, roles), "x"));
     assert_eq!(taught_under([false; 3], &some), [] as [&str; 0]);
     assert_eq!(taught_under([false, false, true], &none), ["Agents"]);
-    assert_eq!(taught_under([true, false, false], &none), ["Spawned"]);
+    let spawned = ["Message board", "Spawned"];
+    assert_eq!(taught_under([true, false, false], &none), spawned);
     // A leaf agent with no fuel left still holds the return contract.
     assert_eq!(taught_under([false, true, false], &none), ["Reply"]);
     // One whose answer nobody waits for is not told that a question is answered.
@@ -101,5 +103,6 @@ fn the_agents_own_name_fills_its_slot_whatever_it_is_granted() {
         let prompt = index.apply(&template, &grants(held, &roles), "zed");
         assert!(prompt.starts_with("zed then "), "{prompt}");
         assert!(!prompt.contains(PLACEHOLDER_PREFIX), "{prompt}");
+        assert_eq!(prompt.contains("started by `boss`"), held[0], "{prompt}");
     }
 }

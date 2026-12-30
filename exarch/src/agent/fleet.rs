@@ -112,7 +112,8 @@ impl Launch {
                 &own,
                 &Grants {
                     // A listener's shell is no snapshot.
-                    spawned: who.parent().is_some() && !who.listens(),
+                    spawned: (who.parent().filter(|_| !who.listens())).map(|parent| &*parent.name),
+                    posts: !who.listens(),
                     returns: who.returns(),
                     spawns: who.fuel > 0,
                     roles: &self.policy.roles,

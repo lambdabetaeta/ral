@@ -25,7 +25,7 @@ Give what the task needs. A grant only narrows yours.
 - `` `reasonable ``: everyday development tooling, the GPU included.
 - `` `restrict `` takes your own rules (`explain grant`).
 
-No named profile withholds an environment variable; a record can, with `allow: [env: []]`. A helper's prompt shows its grants. A message does not change them.
+No named profile withholds an environment variable; a record can, with `allow: [env: []]`. A helper's prompt shows its grants. A post does not change them.
 
 `read` and `write` are one subject: an `allow` that names either allows only what the two list. Give editors that run at the same time write grants that do not overlap, and inspect what they changed:
 
@@ -72,13 +72,13 @@ map { |job| exarch-agents `await $job[name] } $jobs
 
 ## Follow up
 
-A message corrects a running helper, or gives one that has replied a related task: it still has its context and shell. `await` it again, or end your turn: its next notice comes.
+A private post that tags a helper corrects it while it runs, or gives one that has replied a related task: it still has its context and shell. `await` it again, or end your turn: its next notice comes.
 
 ```ral
-exarch-agents `message [to: 'notes-a', text: 'Do the same for notes/c.md, in the same shape.']
+exarch-board `post [as: `private, text: ##'@notes-a Do the same for notes/c.md, in the same shape.'##]
 ```
 
-A helper that needs something from you replies with its question: answer with a message. Dismiss a helper that you are done with.
+A helper that needs something from you asks: answer with a post that tags it. Helpers may also post to each other, so tell those who work side by side each other's names, and a theme to post their findings under. Dismiss a helper that you are done with.
 
 ## Stages
 

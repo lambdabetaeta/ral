@@ -13,9 +13,9 @@ Do not poll. When nothing else is left, end your turn: a notice wakes you when t
     let review = exarch-agents `await 'review'
     $review[reply][issues]
 
-`await` waits for a helper that still works. In the foreground that holds up your turn and whoever writes to you, so let a script wait in a `spawn`, where it may also `start` (`` `amnemon ``), `message` and `dismiss`: a whole workflow then runs while you rest, and its end wakes you. If you are to `reply` yourself, wait in the foreground with a long `timeout_secs`.
+`await` waits for a helper that still works. In the foreground that holds up your turn and whoever writes to you, so let a script wait in a `spawn`, where it may also `start` (`` `amnemon ``), post and `dismiss`: a whole workflow then runs while you rest, and its end wakes you. If you are to `reply` yourself, wait in the foreground with a long `timeout_secs`.
 
-A helper that has replied rests and keeps its context. `` exarch-agents `message [to: 'review', text: '…'] `` gives it more to do, answers a question that it replied with, or corrects it while it works.
+A helper that has replied rests and keeps its context. A private post that tags it gives it more to do, answers a question of its, or corrects it while it works.
 
 Files are shared between you and your helpers.
 

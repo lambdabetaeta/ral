@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 /// One agent's construction-fixed authorities — the same facts the enquiries reads
 /// when refusing, so prompt and refusal cannot disagree.
 pub(crate) struct Grants<'a> {
-    pub spawned: bool,
+    /// The parent of an agent that was given a task.
+    pub spawned: Option<&'a str>,
+    pub posts: bool,
     pub returns: bool,
     pub spawns: bool,
     pub roles: &'a Roles,
@@ -30,7 +32,7 @@ pub(crate) struct Grants<'a> {
 /// only when *neither* grant holds, while the sections that teach it each
 /// gate on their own grant alone.
 type Section = Option<(&'static str, Cow<'static, str>)>;
-fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
+fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 7] {
     let returns = g.returns;
     [
         (g.spawns || returns, &["exarch-agents"], None),
@@ -53,12 +55,20 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
             Some(("MCP servers", Cow::Owned(servers(g.mcp)))),
         ),
         (
-            g.spawned,
-            &[],
+            g.posts,
+            &["exarch-board"],
             Some((
-                "Spawned",
-                Cow::Borrowed(include_str!("../../data/spawned.md")),
+                "Message board",
+                Cow::Borrowed(include_str!("../../data/board.md")),
             )),
+        ),
+        (
+            g.spawned.is_some(),
+            &[],
+            g.spawned.map(|parent| {
+                let taught = include_str!("../../data/spawned.md").replace("{PARENT}", parent);
+                ("Spawned", Cow::Owned(taught))
+            }),
         ),
         (
             returns,

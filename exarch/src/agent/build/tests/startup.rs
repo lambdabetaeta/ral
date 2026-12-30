@@ -26,7 +26,7 @@ fn system_of(agent: &Agent) -> String {
 
 /// The grant-taught sections `system` carries, in the order it carries them.
 fn taught(system: &str) -> Vec<&'static str> {
-    const TAUGHT: [&str; 4] = ["Agents", "Roles", "Spawned", "Reply"];
+    const TAUGHT: [&str; 5] = ["Agents", "Roles", "Message board", "Spawned", "Reply"];
     system
         .lines()
         .filter_map(|line| {
@@ -51,7 +51,11 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
     let root = launched(Toolset::offered(false), false);
     let child = root.fresh_child_named("helper").unwrap();
     let chat = launched(Toolset::default(), true);
-    let sections: [&[&str]; 3] = [&["Agents"], &["Agents", "Spawned", "Reply"], &[]];
+    let sections: [&[&str]; 3] = [
+        &["Agents", "Message board"],
+        &["Agents", "Message board", "Spawned", "Reply"],
+        &[],
+    ];
     for (agent, sections) in [&root, &child, &chat].into_iter().zip(sections) {
         let system = system_of(agent);
         assert_eq!(taught(&system), sections);

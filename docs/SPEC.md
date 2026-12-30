@@ -1422,7 +1422,7 @@ A mismatch names an RFC 6901 pointer into the value, what was found, what the pr
 - A JSON number keeps its kind, so a position used as a `Float` refuses `3`. Applying `float` at the use accepts both kinds.
 - Elements that the program uses only as numbers, and neither as `Int` nor as `Float`, may be of both kinds, as those of `[1, 1.5]` are. They compare exactly, and arithmetic on one of each takes the `Int` as the nearest `Float`.
 
-The checked boundaries are `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`, and the hosts' `exarch-agents`, `exarch-pins`, `exarch-context` and `_ed-state`. Each call admits its own result. `from-csv` checks rows against their use, and `env` checks the environment as a record or a map; neither converts text to numbers. A boundary returns first-order data only, so using decoded data as a block or a handle is refused before the program runs (§18.7).
+The checked boundaries are `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`, and the hosts' `exarch-agents`, `exarch-board`, `exarch-pins`, `exarch-context` and `_ed-state`. Each call admits its own result. `from-csv` checks rows against their use, and `env` checks the environment as a record or a map; neither converts text to numbers. A boundary returns first-order data only, so using decoded data as a block or a handle is refused before the program runs (§18.7).
 
 ### 9.5 Lines
 
@@ -4650,7 +4650,7 @@ The language is the core builtins and the prelude; a host may install more names
 | `spawn` without a title | accepted | accepted | refused | refused | refused |
 | grace for cleanup after a stop | 5 s | 5 s | 2 s | 2 s | 2 s |
 
-Exarch's builtins are `exarch-surface`, `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-config`, `mcp-list`, `mcp-call`, `view-text`, `view-hash`, `edit-hash`, `edit-replace`, `grep-files`, `grep-hidden`, `find-files`, `explore-dir`, `exarch-look`, `exarch-give`, `skill` and `skill-list`, with a documented library written in ral. A portable script assumes none of them.
+Exarch's builtins are `exarch-surface`, `exarch-agents`, `exarch-board`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-config`, `mcp-list`, `mcp-call`, `view-text`, `view-hash`, `edit-hash`, `edit-replace`, `grep-files`, `grep-hidden`, `find-files`, `explore-dir`, `exarch-look`, `exarch-give`, `skill` and `skill-list`, with a documented library written in ral. A portable script assumes none of them.
 
 In exarch:
 
