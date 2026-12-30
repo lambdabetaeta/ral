@@ -289,6 +289,18 @@ fn answer(text: &str) -> Record {
     crate::agent::testkit::answer_row(&format!("{text}\n")).into()
 }
 
+/// What a rewind would undo is shown from the top, though little follows it.
+#[test]
+fn a_preview_of_a_short_last_turn_stands_at_the_top() {
+    let (mut sb, mut log) = (scrollback(), Stream::new());
+    fill(&mut sb, &mut log, 30);
+    let _ = log.land(&mut sb, prompt("the last prompt").into());
+    let (window, cut) = sb.render_cut_window(READ_W, 17, 1, ("", ""));
+    assert!(cut.is_some());
+    let top: Vec<String> = window.lines.iter().take(4).map(Row::plain).collect();
+    assert!(top.concat().contains("the last prompt"), "{top:?}");
+}
+
 /// A `/clear` drops what the mirror held and draws the opening again.
 #[test]
 fn a_cleared_record_starts_the_mirror_over() {

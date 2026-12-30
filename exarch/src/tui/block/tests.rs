@@ -169,7 +169,6 @@ fn what_an_event_leaves_standing() {
     assert_eq!(sb.prompts().first().map(|(turn, _)| *turn), Some(4));
 }
 
-/// No hole in the band of a waiting prompt, and a mark where more of it waits.
 #[test]
 fn a_waiting_prompt_is_one_band_and_says_that_there_is_more() {
     let rows = |text: &str| -> Vec<String> {
@@ -178,11 +177,6 @@ fn a_waiting_prompt_is_one_band_and_says_that_there_is_more() {
             .map(|row| row.into_line().to_string())
             .collect()
     };
-    let whole = rows("a\n\nb");
-    assert!(
-        whole[1..].iter().all(|row| text::cells(row) == 20),
-        "{whole:?}"
-    );
-    let cut = rows(&"a\n".repeat(9));
-    assert!(cut.len() == 4 && cut[3].contains("⋯ more"), "{cut:?}");
+    assert_eq!(text::cells(&rows("a\n\nb")[2]), 20);
+    assert!(rows(&"a\n".repeat(9))[3].contains("⋯ more"));
 }

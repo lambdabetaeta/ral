@@ -19,7 +19,7 @@ Variables differ in what they can say.
 | block kind, or an event's sign | shape | one rail glyph each, no two sharing one |
 | producing agent | hue | rail, matrix row, pin frame; six hues descending in lightness so they separate under deuteranopia and protanopia |
 | magnitude (lines changed, tokens) | lightness | rail value step, the ctx% bar, the elapsed-wait bar |
-| magnitude | size | log2 bars on collapsed headers; one sparkline bar per call |
+| magnitude | size | log2 bars on collapsed headers; one sparkline bar for each of the last thirty calls |
 | addition/deletion ratio | grain | a braille run on a diff header |
 | deliberation | saturation, lightness | thinking prose is drained and dimmed; an answer is drawn at full ink |
 
@@ -42,7 +42,7 @@ Variables differ in what they can say.
   - `raw`: un-encoded bytes, honest about being an image.
 - Composition is one rule at three scales: a card stacks marks, `fields` nests marks in its values, `text` nests roles in its spans.
 - **Open cards over closed marks is the only split that is extensible and total.** A closed set of cards needs a decoder and a renderer per kind; an open set of marks would leave the renderer partial. With five marks one decoder and one interpreter are total, and width reflow, disclosure and the structured log keep working.
-- An unrecognised mark or role degrades to plain text instead of dropping the card, because a card is a deliberate act of the model.
+- A card with an unrecognised mark or role is shown as its plain value instead of being dropped, because a card is a deliberate act of the model.
 - The card's mark tree is the fact in the record; the TUI and headless printers each style the same tree.
 - A card is not the only source of presentation. Core reports observations that carry no mark, and exarch alone composes cards from them ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]). A file write or edit is not a card but one `Change` with its diff cut at the source. The diff is taken where both texts already stand, in the edit builtin or from core's write snapshots, so the record carries hunks and never the bytes.
 - The model is taught the marks in its system prompt; the files are in [[map/exarch/cards|cards]].

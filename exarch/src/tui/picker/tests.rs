@@ -9,7 +9,7 @@ fn caps_unknown(_: &str) -> crate::provider::pricing::ModelCaps {
 }
 
 /// `id`'s account, which lists `models`.
-fn listing(id: &str, models: &[&str]) -> AccountModels {
+pub(in crate::tui) fn listing(id: &str, models: &[&str]) -> AccountModels {
     AccountModels {
         id: id.into(),
         label: id.into(),

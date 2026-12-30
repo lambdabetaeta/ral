@@ -12,7 +12,6 @@ use crossterm::{
         Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
-    style::Print,
     terminal::{
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
         supports_keyboard_enhancement,
@@ -45,12 +44,9 @@ pub(super) fn apply_terminal_modes() -> io::Result<()> {
         EnterAlternateScreen,
         EnableBracketedPaste,
         EnableMouseCapture,
-        // Any-motion reporting (DECSET 1003), so the hover dial follows a
-        // pointer with no button held.  Crossterm has no typed command for it.
-        Print("\x1b[?1003h"),
     )?;
-    // Without the protocol the emacs keymap's Meta chords never reach crossterm
-    // as ALT events.  A terminal lacking it ignores the sequence, but legacy
+    // Without the protocol many chords have no code of their own, though `ESC x`
+    // is still Alt-x.  A terminal lacking it ignores the sequence, but legacy
     // conhost fails the push itself, which would take startup down — so probe,
     // and lose the Meta chords rather than refuse to open.
     if supports_keyboard_enhancement().unwrap_or(false) {
@@ -109,8 +105,6 @@ pub(super) fn restore_terminal_modes() {
     // failing write inside a batch would swallow every later one and could
     // strand the console in the alternate screen or still capturing the mouse.
     let _ = execute!(io::stdout(), Show);
-    // Any-motion reporting off, balancing the raw enable in `apply_terminal_modes`.
-    let _ = execute!(io::stdout(), Print("\x1b[?1003l"));
     let _ = execute!(io::stdout(), DisableMouseCapture);
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = execute!(io::stdout(), LeaveAlternateScreen);

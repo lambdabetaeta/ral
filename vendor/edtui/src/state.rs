@@ -365,36 +365,25 @@ mod tests {
     }
 
     #[test]
-    fn test_search_after_the_text_shrank() {
-        use crate::actions::{search::StartSearch, AppendCharToSearch, AppendNewline, FindNext};
+    fn test_search_reads_the_text_as_it_is() {
+        use crate::actions::{search::StartSearch, AppendCharToSearch, AppendNewline, FindNext, RemoveCharFromSearch};
 
-        let mut state = EditorState::new(Lines::from("a\nx\nx"));
-        state.execute(StartSearch);
-        state.execute(AppendCharToSearch('x'));
+        let mut state = EditorState::new(Lines::from("ax ab λόγος"));
+        let type_in = |state: &mut EditorState, word: &str| {
+            state.execute(StartSearch);
+            word.chars().for_each(|c| state.execute(AppendCharToSearch(c)));
+        };
+        type_in(&mut state, "ab");
+        state.execute(RemoveCharFromSearch);
+        assert_eq!(state.search_selection().unwrap().start, Index2::new(0, 0));
+        type_in(&mut state, "λόγος");
+        assert_eq!(state.search_selection().unwrap().end, Index2::new(0, 10));
+
         state.lines = Lines::from("a");
         state.cursor = Index2::new(0, 0);
         state.execute(FindNext);
         state.execute(AppendNewline(1));
-
         assert_eq!(state.lines, Lines::from("a\n"));
-    }
-
-    #[test]
-    fn test_search_backspace_and_lit_width() {
-        use crate::actions::{search::StartSearch, AppendCharToSearch, RemoveCharFromSearch};
-
-        let mut state = EditorState::new(Lines::from("ax ab λόγος"));
-        state.execute(StartSearch);
-        state.execute(AppendCharToSearch('a'));
-        state.execute(AppendCharToSearch('b'));
-        state.execute(RemoveCharFromSearch);
-        assert_eq!(state.cursor, Index2::new(0, 0));
-        assert_eq!(state.search_selection().map(|lit| lit.start), Some(state.cursor));
-
-        state.execute(StartSearch);
-        "λόγος".chars().for_each(|c| state.execute(AppendCharToSearch(c)));
-        let lit = state.search_selection().expect("a match at the cursor");
-        assert_eq!(lit.end.col - lit.start.col + 1, 5);
     }
 
     #[test]

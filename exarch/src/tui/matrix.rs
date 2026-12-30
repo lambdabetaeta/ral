@@ -125,6 +125,20 @@ fn token_spend(row: &TabRow<'_>) -> u64 {
     u.input + u.output
 }
 
+/// The strip is a window on the agents, not a second transcript.
+const MAX_ROWS: usize = 8;
+/// What the transcript keeps, but for the strip's first two lines.
+const TRANSCRIPT_ROWS: usize = 6;
+
+/// The strip's height in a frame `frame` high, where the draft and what is queued have `taken` rows.
+/// Two lines, one of them for the focused agent, give way only to the transcript's last.
+pub(super) fn height(frame: usize, taken: usize, agents: usize) -> usize {
+    // A blank, the status line and the footer.
+    let free = frame.saturating_sub(taken + 3);
+    let want = free.saturating_sub(TRANSCRIPT_ROWS).max(2);
+    want.min(agents).min(MAX_ROWS).min(free.saturating_sub(1))
+}
+
 /// What a matrix `height` lines tall draws with the cursor at `cursor`: the
 /// slice of the ordered forest it shows, and the hidden rows it has a line
 /// left to announce on each side — at `height <= 2` fewer than it truly
@@ -193,7 +207,8 @@ struct TreeRow {
 }
 
 /// Depth-first walk of the forest the rows' parents describe.  A root is a row
-/// with no parent, or whose parent is not itself a row.
+/// with no parent, or whose parent is not itself a row.  A parent is older than
+/// its child, so every row hangs from one.
 fn forest(rows: &[TabRow<'_>]) -> Vec<TreeRow> {
     let live: HashSet<AgentId> = rows.iter().map(|row| row.id).collect();
     let mut kids: HashMap<AgentId, Vec<usize>> = HashMap::new();
@@ -208,18 +223,6 @@ fn forest(rows: &[TabRow<'_>]) -> Vec<TreeRow> {
     for &i in &roots {
         descend(i, "", String::new(), rows, &kids, &mut out);
     }
-    // What no root reached is exactly the rows of a parent cycle; preserving
-    // them flat is more useful than dropping a row a racing stream or
-    // malformed parent metadata left unrooted.
-    let reached: HashSet<usize> = out.iter().map(|row| row.index).collect();
-    out.extend(
-        (0..rows.len())
-            .filter(|i| !reached.contains(i))
-            .map(|index| TreeRow {
-                index,
-                prefix: String::new(),
-            }),
-    );
     out
 }
 
@@ -420,7 +423,7 @@ fn turn_cells(sb: &Scrollback, dying: bool) -> String {
     s
 }
 
-/// Bucket `tokens` by quartile of the frame's `max_tokens` into a `0..=3` step
+/// Bucket `tokens` by thirds of the frame's `max_tokens`, none apart, into a `0..=3` step
 /// for [`palette::lighten`]; with no spend anywhere, every row reads at base hue.
 fn relative_value_step(tokens: u64, max_tokens: u64) -> u8 {
     if max_tokens == 0 {

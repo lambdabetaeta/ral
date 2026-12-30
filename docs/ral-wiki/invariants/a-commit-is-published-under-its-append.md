@@ -6,7 +6,7 @@
 
 - No reader sees a line and the unfinished text it replaces apart.
 - A reader learns from the cursors how far the log has grown, and reads the lines themselves from it, each decision whole, with its loci.
-- An agent is told as born only once its birth line is certified, and "ended" is seen only with the last line certified.
+- An agent is told as born only once its birth line is certified, and "ended" is seen only with the last line written. A window is told of the end once that line is certified, or with the word that it is not.
 
 ## Where
 

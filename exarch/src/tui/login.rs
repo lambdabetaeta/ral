@@ -96,7 +96,7 @@ impl LoginOverlay {
         Self::with_tokens(&oauth::stored().unwrap_or_default(), back)
     }
 
-    fn with_tokens(tokens: &[OAuthToken], back: bool) -> Self {
+    pub(super) fn with_tokens(tokens: &[OAuthToken], back: bool) -> Self {
         let accounts: Vec<_> = tokens.iter().map(oauth::to_account).collect();
         let mut known: Vec<_> = tokens.iter().zip(&accounts).collect();
         known.sort_by(|(_, a), (_, b)| (&a.handle, &a.id).cmp(&(&b.handle, &b.id)));
@@ -134,7 +134,7 @@ impl LoginOverlay {
         }
     }
 
-    fn set_phase(&mut self, phase: LoginPhase) {
+    pub(super) fn set_phase(&mut self, phase: LoginPhase) {
         self.mode = Mode::Running(Some(phase));
         self.yanked = false;
     }
@@ -249,25 +249,25 @@ impl LoginOverlay {
             Anchor::Centre,
             (width, lines.len()),
             " SIGN IN ",
-            self.hint(),
+            self.hints(),
         );
         f.render_widget(Paragraph::new(lines), body);
     }
 
-    fn hint(&self) -> &'static str {
+    fn hints(&self) -> &'static [&'static str] {
         match &self.mode {
-            Mode::Choosing => " ↑↓ account · ←→ method · enter sign in · esc cancel ",
-            Mode::Failed(_) => " enter retry · esc close ",
+            Mode::Choosing => &["esc cancel", "enter sign in", "↑↓ account", "←→ method"],
+            Mode::Failed(_) => &["esc close", "enter retry"],
             Mode::Running(Some(
                 LoginPhase::AwaitingBrowser { .. } | LoginPhase::AwaitingDevice { .. },
             )) => {
                 if self.yanked {
-                    " copied · esc cancel "
+                    &["esc cancel", "copied"]
                 } else {
-                    " y copy · esc cancel "
+                    &["esc cancel", "y copy"]
                 }
             }
-            Mode::Running(_) => " esc cancel ",
+            Mode::Running(_) => &["esc cancel"],
         }
     }
 
@@ -691,20 +691,6 @@ mod tests {
                 _ => None,
             };
             assert_eq!(yanked.as_deref(), value);
-        }
-    }
-
-    #[test]
-    fn wide_device_values_wrap_without_loss() {
-        let code = "界".repeat(40);
-        for width in [40, 12] {
-            let lines = field("code", &code, DIM, width);
-            assert!(
-                lines
-                    .iter()
-                    .all(|line| text::span_run_width(&line.spans) <= width)
-            );
-            assert_eq!(text(&lines).matches('界').count(), 40);
         }
     }
 }

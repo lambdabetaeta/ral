@@ -22,6 +22,7 @@ use crate::window::messages::RunInfo;
 use crate::window::serve::Hub;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(in crate::tui) const WAIT: Duration = Duration::from_secs(20);
 
@@ -805,6 +806,8 @@ fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
         };
         let _ = app.hear(event).unwrap();
         assert!(text(&mut app, root.id()).contains("nothing was copied"));
+        let said = |why: &String| why.contains("nothing was copied");
+        assert!(app.unshown.iter().any(said), "leaving would print it");
         release.send(()).unwrap();
         until(&mut app, |app| {
             app.window.certified(app.copy_line().unwrap())
@@ -1150,7 +1153,7 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
     let (mut app, _served, root) = app();
     let label = |app: &App| {
         let state = app.state(root.id()).unwrap();
-        let line = rule_line(200, state, None, &Usage::default(), 0, None, "m");
+        let line = rule_line(200, state, None, &Usage::default(), 0, None, ("", "m"));
         ["evaluating", "shell silent", "ready"]
             .into_iter()
             .find(|label| line.to_string().contains(label))
@@ -1241,6 +1244,19 @@ fn a_frame_of_another_tab_clears_the_selection() {
     gesture.record_frame(frame(b));
     assert!(gesture.selection().is_none(), "another tab drops it");
     assert!(gesture.drawn_for(b) && !gesture.drawn_for(a));
+}
+
+/// The clock alone ends a copy's message; a drag over nothing copies nothing.
+#[test]
+fn a_copys_message_ends_by_the_clock_and_nothing_is_no_copy() {
+    let (mut app, _served, _root) = app();
+    mouse_frame(&mut app);
+    mouse(&mut app, [(DOWN, 2, 7), (DRAG, 8, 7), (UP, 8, 7)]);
+    assert!(app.pending_copy.is_none() && !app.clock().1);
+    app.gesture.note(Toast::Copied(1));
+    assert!(app.clock().1);
+    std::thread::sleep(crate::tui::gesture::COPY_TOAST_TTL);
+    assert!(!app.clock().1);
 }
 
 /// The screen has no row above its first for a drag to reach.

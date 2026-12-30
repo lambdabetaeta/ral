@@ -1,11 +1,11 @@
 //! The status rule under the transcript: two value-ramp bars — elapsed wait and
-//! context fill — around the state label, with usage right-aligned, then the
-//! scroll readout. `/legend` in `super::banner` draws the same marks as samples.
+//! context fill — around the state label, then the scroll readout, with usage
+//! right-aligned. `/legend` in `super::banner` draws the same marks as samples.
 
 use super::line::usage_text;
-use super::palette::{self, CYAN, Col, PURPLE, SLATE};
+use super::palette::{self, CYAN, Col, PURPLE, READ_W, SLATE};
 use super::rail;
-use super::text::{cells, span_run_width};
+use super::text::{cells, elide_middle, span_run_width};
 use crate::provider::Usage;
 use crate::record::AgentState;
 use crate::window::Vitals;
@@ -76,90 +76,78 @@ impl StateSpan {
     }
 }
 
+/// The line of a strip `room` columns wide, its usage flush right within [`READ_W`]. `model` comes
+/// after its account. Where there is no room for all, there go, in this order: the account, the
+/// tracks of the two bars, the token counts and the middle of the model's name.
 pub(super) fn rule_line(
-    width: usize,
+    room: usize,
     state: StateSpan,
     scroll_pct: Option<u16>,
     usage: &Usage,
     last_input: u64,
     context_window: Option<u64>,
-    status_model: &str,
+    (account, model): (&str, &str),
 ) -> Line<'static> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-
-    // The `Ns` digit ticks once a second, and the clock runs from the state's
-    // own start: a streamed count that freezes under a wait reading minutes is
-    // a stalled stream, which a per-event reset could never show.  `Ready` is
-    // settled, so it reads as a clock at rest rather than a clock removed.
+    let slate = |text: String| Span::styled(text, Style::default().fg(SLATE));
     let timing = state.timing();
-    spans.extend(wait_bar(timing));
-    // The clock and the streamed count are both magnitudes: without the rule's
-    // own separator between them they read as one field, or worse as two
-    // clocks.  It blanks with the clock, keeping its column either way.
-    spans.push(Span::styled(
-        if timing.is_some() {
-            SEP.to_string()
+    let context = context_window
+        .filter(|&cap| cap > 0)
+        .map(|cap| ((last_input.saturating_mul(100)).saturating_add(cap / 2) / cap).min(999));
+    let lay = |tracks: bool, counts: bool, model: &str| {
+        // The clock runs from the state's own start, so a streamed count that freezes under
+        // a wait reading minutes is a stalled stream. `Ready` has a clock at rest.
+        let mut left = wait_bar(timing);
+        if !tracks {
+            left.drain(..WAIT_BAR_W);
+        }
+        // Without it the clock and the streamed count beside it would read as one field.
+        left.push(slate(Col::wide(cells(SEP)).left(if timing.is_some() {
+            SEP
         } else {
-            Col::wide(cells(SEP)).left("")
-        },
-        Style::default().fg(SLATE),
-    ));
-    spans.push(state_label(state));
-    // The state slot is padded to a fixed width, so this separator stands in one
-    // column whatever the state — the eye finds the model name at the same place
-    // every frame.
-    spans.push(Span::styled(SEP, Style::default().fg(SLATE)));
-    spans.push(Span::styled(
-        status_model.to_owned(),
-        Style::default().fg(SLATE),
-    ));
-    spans.push(Span::styled(SEP, Style::default().fg(SLATE)));
-
-    // An unknown window keeps its column and reads `?`.
-    if let Some(cap) = context_window
-        && cap > 0
-    {
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "float division of counts, then rounded and min-clamped; cast saturates regardless"
-        )]
-        let pct = ((last_input as f64 / cap as f64) * 100.0).round() as u64;
-        let pct = pct.min(999);
-        spans.extend(ctx_ramp(pct));
-        spans.push(Span::styled(format!(" {pct}%"), Style::default().fg(SLATE)));
-    } else {
-        spans.push(Span::styled(
-            format!("ctx {}  ?", " ".repeat(CTX_BAR_W)),
-            Style::default().fg(SLATE),
+            ""
+        })));
+        left.extend([state_label(state), slate(format!("{SEP}{model}{SEP}"))]);
+        // An unknown window keeps its column and reads `?`.
+        match (context, tracks) {
+            (Some(pct), true) => left.extend(ctx_ramp(pct)),
+            (None, true) => left.push(slate(format!("ctx {} ", " ".repeat(CTX_BAR_W)))),
+            (_, false) => left.push(slate("ctx".to_owned())),
+        }
+        left.push(slate(
+            context.map_or_else(|| " ?".to_owned(), |pct| format!(" {pct}%")),
         ));
-    }
-
-    // Absent when the whole buffer fits, which is what `None` means here.
-    if let Some(pct) = scroll_pct {
-        spans.push(Span::styled(
-            format!("{SEP}{}", scroll_text(pct)),
-            Style::default().fg(SLATE),
-        ));
-    }
-
-    let left_w: usize = span_run_width(&spans);
-    // The usage block is right-aligned, so the space before it is elastic.  It
-    // still takes the separator every other field takes, or a narrow terminal
-    // that squeezes that space to nothing runs the scroll reading into the counts.
-    let mut right = vec![Span::styled(SEP, Style::default().fg(SLATE))];
-    right.extend(usage_text(usage));
-    let rw: usize = span_run_width(&right);
-    let gap = width.saturating_sub(left_w + rw);
-    if gap > 0 {
-        spans.push(Span::styled(" ".repeat(gap), Style::default().fg(SLATE)));
-    }
-    spans.extend(right);
-    Line::from(spans)
+        // Absent when the whole buffer fits, which is what `None` means here.
+        left.extend(scroll_pct.map(|pct| slate(format!("{SEP}{}", scroll_text(pct)))));
+        let mut right = usage_text(usage);
+        if !counts {
+            right.drain(..right.len() - 1);
+        }
+        right.insert(0, slate(SEP.to_owned()));
+        (left, right)
+    };
+    let width = |(left, right): &(Vec<_>, Vec<_>)| span_run_width(left) + span_run_width(right);
+    let full = format!("{account}{model}");
+    let (mut line, right) = [(true, &*full), (true, model), (false, model)]
+        .into_iter()
+        .map(|(tracks, model)| lay(tracks, true, model))
+        .find(|line| width(line) <= room)
+        .unwrap_or_else(|| {
+            let rest = width(&lay(false, false, ""));
+            lay(
+                false,
+                false,
+                &elide_middle(model, room.saturating_sub(rest)),
+            )
+        });
+    let gap = room
+        .min(READ_W.into())
+        .saturating_sub(span_run_width(&line) + span_run_width(&right));
+    line.push(slate(" ".repeat(gap)));
+    line.extend(right);
+    Line::from(line)
 }
 
-/// The scroll readout: a magnitude in a fixed slot, standing in for a
+/// The scroll readout: a magnitude of four or five columns, standing in for a
 /// right-margin scrollbar.  `/legend` draws the same text as its sample.
 pub(super) fn scroll_text(pct: u16) -> String {
     if pct >= 100 {
@@ -190,7 +178,7 @@ fn state_label(span: StateSpan) -> Span<'static> {
     Span::styled(STATE_SLOT.left(&label), Style::default().fg(ink))
 }
 
-/// A character count in at most four columns, carrying its unit: `938 chars`,
+/// A character count in at most five columns, carrying its unit: `938 chars`,
 /// `1.2k chars`, `47k chars`, `1.4M chars`.  Coarse on purpose — the datum is
 /// whether it is still moving, not its value — and named, because an unlabelled
 /// number beside an elapsed clock reads as one too.
@@ -228,21 +216,9 @@ fn bar_cells(filled: usize, bar_w: usize, fill_col: Color) -> Vec<Span<'static>>
 /// glows. Lightness runs through [`rail::value_step`], so the bar and the
 /// marginal rail share one value scale.
 pub(super) fn ctx_ramp(pct: u64) -> Vec<Span<'static>> {
-    let pct = pct.min(100) as usize;
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        reason = "pct already clamped to 0..=100, result additionally clamped to CTX_BAR_W"
-    )]
-    let filled = ((pct as f64 / 100.0) * CTX_BAR_W as f64).round() as usize;
-    let filled = filled.min(CTX_BAR_W);
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "pct already clamped to 0..=100"
-    )]
-    let pct_u32 = pct as u32;
-    let fill_col = palette::lighten(CYAN, rail::value_step(Some(pct_u32)));
+    let pct = u32::try_from(pct.min(100)).unwrap_or(100);
+    let filled = (pct as usize * CTX_BAR_W + 50) / 100;
+    let fill_col = palette::lighten(CYAN, rail::value_step(Some(pct)));
     let mut spans = vec![Span::styled("ctx ", Style::default().fg(SLATE))];
     spans.extend(bar_cells(filled, CTX_BAR_W, fill_col));
     spans.push(Span::styled(" ", Style::default().fg(SLATE)));
@@ -322,3 +298,37 @@ fn clock_text(secs: u64) -> String {
 /// The clock's figures — three columns, so no field after it shifts as the wait
 /// grows.
 const CLOCK_FIGURES: Col = Col::wide(3);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_line_gives_up_what_is_worth_least() {
+        let line = |room| {
+            let model = ("anthropic/", "claude-opus-5-6 (high)");
+            let usage = Usage::default();
+            rule_line(room, StateSpan::Ended, None, &usage, 43, Some(100), model).to_string()
+        };
+        assert_eq!(
+            line(64).trim_start(),
+            "ended             · claude-opus-5-6 (high) · ctx 43% · —"
+        );
+        for (room, gone) in [
+            (55, "opus-5-6 ("),
+            (80, "░"),
+            (100, "anthropic"),
+            (130, "…"),
+        ] {
+            let shown = line(room);
+            assert!(
+                cells(&shown) <= room && !shown.contains(gone),
+                "{room}: {shown}"
+            );
+            assert!(
+                shown.contains("ended") && shown.contains("43%"),
+                "{room}: {shown}"
+            );
+        }
+    }
+}

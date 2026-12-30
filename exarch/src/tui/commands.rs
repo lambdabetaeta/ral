@@ -589,8 +589,8 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 }
 
 /// Act on a well-formed command.  A view command (`/help`, `/legend`, `/copy`,
-/// `/export`, `/thinking`) touches only the App, clipboard or file, so it runs
-/// here on the UI thread; `/quit` and `/detach` leave the frontend, the first having asked the
+/// `/export`, `/thinking`) is this window's own, `/export` dialling the exarchate
+/// for its copy, so it runs here on the UI thread; `/quit` and `/detach` leave the frontend, the first having asked the
 /// run to end. An [`AgentCommand`] is sent to the run for the focused agent.  `/rewind` is both:
 /// its picker runs here, and the choice is sent to the run.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {

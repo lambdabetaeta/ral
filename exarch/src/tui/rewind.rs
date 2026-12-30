@@ -29,7 +29,7 @@ pub(super) struct RewindOverlay {
 
 impl RewindOverlay {
     /// Over `prompts`, the latest highlighted; `None` with nothing to rewind.
-    fn new(prompts: Vec<(u64, String)>, tab: AgentId) -> Option<Self> {
+    pub(super) fn new(prompts: Vec<(u64, String)>, tab: AgentId) -> Option<Self> {
         Some(Self {
             list: List::new(prompts, usize::MAX, VISIBLE_ROWS)?,
             tab,
@@ -39,15 +39,6 @@ impl RewindOverlay {
     /// The turn the highlighted prompt opened — the anchor Enter would post.
     pub(super) fn anchor(&self) -> u64 {
         self.list.selected().0
-    }
-
-    /// Move the highlight, or resolve on Enter.
-    fn key(&mut self, code: KeyCode) -> Option<u64> {
-        if code == KeyCode::Enter {
-            return Some(self.anchor());
-        }
-        self.list.key(code);
-        None
     }
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
@@ -91,17 +82,16 @@ pub(super) fn rewind(app: &mut App) {
 
 /// Move the highlight; Enter posts the rewind and Esc keeps, both closing.
 pub(super) fn input(r: &mut RewindOverlay, input: &Input, app: &mut App) -> bool {
-    let anchor = match input {
-        Input::Cancel => None,
-        Input::Key(code) => match r.key(*code) {
-            None => return true,
-            anchor => anchor,
-        },
-        Input::Save | Input::Paste(_) => return true,
-    };
-    if let Some(anchor) = anchor {
-        app.gesture.clear();
-        app.window.command(r.tab, AgentCommand::Rewind(anchor));
+    match input {
+        Input::Cancel => false,
+        Input::Key(KeyCode::Enter) => {
+            app.window.command(r.tab, AgentCommand::Rewind(r.anchor()));
+            false
+        }
+        Input::Key(code) => {
+            r.list.key(*code);
+            true
+        }
+        Input::Save | Input::Paste(_) => true,
     }
-    false
 }

@@ -14,7 +14,7 @@ use super::picker::Picker;
 use super::prompt::{PromptDrag, PromptState};
 use super::proposal::{self, ProposalOverlay};
 use super::providers::{self, ProvidersOverlay};
-use super::resources::{ScrollbackFigures, frontend_rows};
+use super::resources::frontend_rows;
 use super::rewind::{self, RewindOverlay};
 use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
@@ -34,7 +34,7 @@ use ral_core::path::{CwdPath, Visibility, XdgKind};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::{collections::BTreeSet, io, ops::ControlFlow, sync::mpsc, time::Duration};
+use std::{collections::BTreeSet, io, ops::ControlFlow, sync::mpsc};
 
 /// Rows one wheel notch, or one edge-drag step, scrolls; paging keys instead
 /// move a frame height, measured per-keystroke off the last drawn content.
@@ -235,6 +235,8 @@ pub(crate) struct App {
     pub(super) prompt_state: PromptState,
     /// These prompts arrived before a model and agent were ready.
     pub(super) waiting: Vec<UserMessage>,
+    /// Errors that no frame has shown yet, for a window that is left to print.
+    pub(super) unshown: Vec<String>,
     /// Told already, and still so at the last reading of the accounts.
     unread: StoreErrors,
     /// The tab and the command of each `/limits` or `/board` that is not answered yet.
@@ -283,6 +285,7 @@ impl App {
             window,
             prompt_state: prompt,
             waiting: Vec::new(),
+            unshown: Vec::new(),
             unread: StoreErrors::new(),
             awaiting: Vec::new(),
             pending_copy: None,
@@ -443,18 +446,22 @@ impl App {
         handoff
     }
 
+    /// What the clock alone changes on the screen: the rows' idle minutes, and
+    /// whether the copy's message still shows.
+    pub(super) fn clock(&self) -> (Vec<Option<u64>>, bool) {
+        let minutes = |row: &TabRow<'_>| row.demoted.map(|idle| idle.as_secs() / 60);
+        let ages = self.rows().iter().map(minutes).collect();
+        (ages, self.gesture.toast().is_some())
+    }
+
     /// True while a time-driven visual must keep repainting with no event to
-    /// drive it: the elapsed-wait bar, the tab-title spinner, a copy toast —
-    /// which needs one draw past its own expiry to erase itself, hence `margin` —
-    /// or an open overlay, which repaints for jobs and the picker's polling.
-    pub(super) fn animating(&self, margin: Duration) -> bool {
+    /// drive it: the elapsed-wait bar, the tab-title spinner, or an open overlay,
+    /// which repaints for jobs and the picker's polling.
+    pub(super) fn animating(&self) -> bool {
         let pending = self
             .state(self.tabs.focused())
             .is_some_and(StateSpan::pending);
-        pending
-            || self.gesture.toast_live(margin)
-            || !self.focused_waiting()
-            || self.overlay.is_some()
+        pending || !self.focused_waiting() || self.overlay.is_some()
     }
 
     /// Apply a window event; return `Break` when the run ends.
@@ -473,7 +480,9 @@ impl App {
             WindowEvent::Answer(number, answer) => self.answered(number, answer),
             WindowEvent::Link => self.link_changed(),
             WindowEvent::Fault(id, why) => {
-                if !self.tabs.lingering(id) {
+                if self.tabs.lingering(id) {
+                    self.unshown.push(why);
+                } else {
                     self.push_error(id, &why);
                 }
                 if self.pending_copy.take_if(|held| held.agent == id).is_some() {
@@ -664,18 +673,10 @@ impl App {
     /// Show window-local `/resources` as a card without recording it.
     pub(super) fn frontend_resources(&mut self) {
         let id = self.tabs.focused();
-        let (blocks, rows, bytes) = self
-            .tabs
-            .scrollback(id)
-            .map_or((0, 0, 0), super::scrollback::Scrollback::probe_figures);
-        let frontend = frontend_rows(
-            ScrollbackFigures {
-                blocks,
-                rows,
-                bytes,
-            },
-            self.tabs.census(),
-        );
+        let Some(figures) = self.tabs.scrollback(id).map(Scrollback::probe_figures) else {
+            return;
+        };
+        let frontend = frontend_rows(figures, self.tabs.census());
         let card = crate::card::Card(vec![
             crate::card::Mark::heading("frontend"),
             crate::card::resources::rows_mark(&frontend),
@@ -698,6 +699,7 @@ impl App {
     /// The UI-thread twin of `Agent::note_error`, for view commands that
     /// report their own failures. Drawn, not recorded.
     pub(super) fn push_error(&mut self, id: AgentId, message: &str) {
+        self.unshown.push(message.to_owned());
         self.push_chrome(id, Chrome::Event(Event::error(message)));
     }
 
@@ -798,8 +800,8 @@ impl App {
             }
             KeyAction::Submit => {
                 // Every tab funnels through the one path, which parses
-                // before it forks on the focused tab — so no slash line can
-                // be mailed to the model.
+                // before it forks on the focused tab, so a command is never
+                // mailed to the model.
                 let text = self.prompt_state.submit()?;
                 return commands::route_submit(text, self, ctx);
             }

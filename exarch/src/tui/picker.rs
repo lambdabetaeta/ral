@@ -55,7 +55,7 @@ impl Focus {
     }
 }
 
-/// [`Picker::cycle`] drops `Via` for a model that does not route.
+/// [`Picker::cycle`] drops what the highlighted model has not.
 const FOCUS_ORDER: &[Focus] = &[
     Focus::Search,
     Focus::Via,
@@ -81,7 +81,7 @@ const TOP_P_STEP: f64 = 0.05;
 const TOP_P_PLACES: usize = 2;
 const TRACK_W: usize = 24;
 
-const VISIBLE_ROWS: u16 = 8;
+const VISIBLE_ROWS: usize = 8;
 const BODY_W: u16 = 80;
 /// The label gutter every row aligns to: two wider than the longest label.
 const FIELD_LABEL: Col = Col::wide({
@@ -218,6 +218,9 @@ impl Picker {
         if let Some(at) = held.and_then(|held| self.rows.iter().position(|row| *row == held)) {
             self.selected = at;
         }
+        if !self.has(self.focus) {
+            self.focus = Focus::Search;
+        }
     }
 
     pub fn set_endpoints(&mut self, model: &str, mut state: EndpointsState) {
@@ -297,6 +300,17 @@ impl Picker {
         self.caps().supports(param)
     }
 
+    /// Whether the highlighted model has `field` to change.
+    fn has(&self, field: Focus) -> bool {
+        match field {
+            Focus::Search => true,
+            Focus::Via => self.highlighted_routed().is_some(),
+            Focus::Effort => self.supports(Param::Reasoning),
+            Focus::Temperature => self.supports(Param::Temperature),
+            Focus::TopP => self.supports(Param::TopP),
+        }
+    }
+
     /// One key; Enter on a listed row picks it. The driver handles cancel.
     pub fn key(&mut self, code: ratatui::crossterm::event::KeyCode) -> Option<PickByName> {
         use ratatui::crossterm::event::KeyCode;
@@ -345,11 +359,7 @@ impl Picker {
     }
 
     fn cycle(&self, forward: bool) -> Focus {
-        let routed = self.highlighted_routed_model().is_some();
-        let order = FOCUS_ORDER
-            .iter()
-            .copied()
-            .filter(|f| routed || *f != Focus::Via);
+        let order = FOCUS_ORDER.iter().copied().filter(|f| self.has(*f));
         let before = |f: &Focus| *f != self.focus;
         let both = order.clone().chain(order);
         if forward {
@@ -392,9 +402,6 @@ impl Picker {
                 });
             }
             Focus::Effort => {
-                if !self.supports(Param::Reasoning) {
-                    return;
-                }
                 self.effort_idx = if up {
                     (self.effort_idx + 1).min(EFFORT_LADDER.len() - 1)
                 } else {
@@ -402,16 +409,10 @@ impl Picker {
                 };
             }
             Focus::Temperature => {
-                if !self.supports(Param::Temperature) {
-                    return;
-                }
                 self.temperature =
                     step_knob(self.temperature, up, TEMP_STEP, TEMP_MAX, TEMP_PLACES);
             }
             Focus::TopP => {
-                if !self.supports(Param::TopP) {
-                    return;
-                }
                 self.top_p = step_knob(self.top_p, up, TOP_P_STEP, TOP_P_MAX, TOP_P_PLACES);
             }
         }
@@ -460,40 +461,39 @@ impl Picker {
     pub fn render(&self, f: &mut Frame, frame: Rect) {
         let width = overlay::body_width(BODY_W, frame);
         let notes = self.note_lines(width);
-        // The via row stands even for a model that does not route, so the
-        // height never jumps; the list's border takes two more.
-        let heights = [
-            1,
-            1,
-            VISIBLE_ROWS + 2,
-            1,
-            1,
-            1,
-            1,
-            u16::try_from(notes.len()).unwrap_or(u16::MAX),
-        ];
+        // The list gives way to the notes; its border takes two rows.
+        let list = overlay::scrolling(frame, VISIBLE_ROWS, 8 + notes.len()) + 2;
+        // The via row stands even for a model that does not route, so the height never jumps.
+        let heights = [1, 1, list, 1, 1, 1, 1, notes.len()];
         let body = overlay::draw(
             f,
             frame,
             Anchor::Centre,
-            (width, usize::from(heights.iter().sum::<u16>())),
+            (width, heights.iter().sum()),
             " MODEL ",
-            if self.focus == Focus::Search {
-                " Tab next field · ↑↓ select model · Enter apply · Esc cancel "
-            } else {
-                " Tab next field · ←→ change value · Enter apply · Esc cancel "
-            },
+            &[
+                "Esc cancel",
+                "Enter apply",
+                "Tab next field",
+                if self.focus == Focus::Search {
+                    "↑↓ select model"
+                } else {
+                    "←→ change value"
+                },
+            ],
         );
-        let [search, status, list, via, effort, temp, top_p, note] =
-            Layout::vertical(heights.map(Constraint::Length)).areas(body);
+        let [search, status, list, via, effort, temp, top_p, note] = Layout::vertical(
+            heights.map(|rows| Constraint::Length(u16::try_from(rows).unwrap_or(u16::MAX))),
+        )
+        .areas(body);
         self.render_list(f, list);
         for (line, at) in [
             (self.search_line(), search),
             (self.status_line(), status),
             (self.via_line(via.width), via),
-            (self.effort_line(self.supports(Param::Reasoning)), effort),
-            (self.temp_line(self.supports(Param::Temperature)), temp),
-            (self.top_p_line(self.supports(Param::TopP)), top_p),
+            (self.effort_line(self.has(Focus::Effort)), effort),
+            (self.temp_line(self.has(Focus::Temperature)), temp),
+            (self.top_p_line(self.has(Focus::TopP)), top_p),
         ] {
             f.render_widget(Paragraph::new(line), at);
         }
@@ -817,4 +817,4 @@ impl Picker {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

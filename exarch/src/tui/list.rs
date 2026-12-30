@@ -2,12 +2,13 @@
 
 use super::overlay::{self, Anchor};
 use super::palette::SLATE;
+use super::text::wrap_line;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use std::ops::Range;
 
 const BODY_W: u16 = 96;
@@ -67,20 +68,32 @@ impl<T> List<T> {
         row: impl Fn(&T, usize) -> Line<'static>,
         note: &str,
     ) {
-        let rows = u16::try_from(self.rows.len().min(self.page)).unwrap_or(u16::MAX);
-        let heights = [rows, 1, 2];
+        let width = overlay::body_width(BODY_W, frame);
+        // `wrap_line` turns a line break into a blank.
+        let note: Vec<_> = (note.lines())
+            .map(|line| Line::styled(line.to_owned(), Style::default().fg(SLATE)))
+            .flat_map(|line| wrap_line(&line, usize::from(width)))
+            .collect();
+        // Two rows at the least, so that the menu does not jump.
+        let under = 1 + note.len().max(2);
+        let shown = overlay::scrolling(frame, self.rows.len().min(self.page), under);
         let body = overlay::draw(
             f,
             frame,
             anchor,
-            (BODY_W, usize::from(heights.iter().sum::<u16>())),
+            (width, shown + under),
             &format!(" {title} {}/{} ", self.at + 1, self.rows.len()),
-            &format!(" ↑↓ choose · pgup/pgdn page · home/end · enter {enter} · esc keep "),
+            &[
+                "esc keep",
+                &format!("enter {enter}"),
+                "↑↓ choose",
+                "pgup/pgdn page",
+                "home/end",
+            ],
         );
-        let [list, _, beneath] = Layout::vertical(heights.map(Constraint::Length)).areas(body);
-        let lines: Vec<_> = (self.visible(usize::from(list.height)))
+        let mut lines: Vec<_> = (self.visible(shown))
             .map(|i| {
-                let row = row(&self.rows[i], usize::from(list.width));
+                let row = row(&self.rows[i], usize::from(body.width));
                 if i == self.at {
                     row.patch_style(Modifier::REVERSED)
                 } else {
@@ -88,12 +101,8 @@ impl<T> List<T> {
                 }
             })
             .collect();
-        f.render_widget(Paragraph::new(lines), list);
-        f.render_widget(
-            Paragraph::new(note)
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(SLATE)),
-            beneath,
-        );
+        lines.push(Line::default());
+        lines.extend(note);
+        f.render_widget(Paragraph::new(lines), body);
     }
 }

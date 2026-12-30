@@ -35,3 +35,12 @@ fn the_matrix_takes_no_prompt_keys_while_down() {
         );
     }
 }
+
+/// The transcript gives way first, down to its last line.
+#[test]
+fn two_lines_of_the_strip_stand_while_a_line_is_left() {
+    for (taken, lines) in [(3, 8), (12, 3), (15, 2), (18, 2), (19, 1), (20, 0)] {
+        assert_eq!(height(24, taken, 20), lines, "{taken}");
+    }
+    assert_eq!(height(24, 3, 2), 2);
+}

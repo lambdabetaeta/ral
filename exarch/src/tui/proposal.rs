@@ -97,16 +97,16 @@ impl ProposalOverlay {
         let fits = |l: &Line| span_run_width(&l.spans) <= usize::from(width);
         let whole = height > 0 && lines.iter().all(fits) && self.diff.cut() == 0;
         self.seen |= whole && at + height == lines.len();
-        let hint = if proposal.is_none() {
-            " esc close "
+        let hints: &[&str] = if proposal.is_none() {
+            &["esc close"]
         } else if self.seen {
-            " y yes · n no · d discuss "
+            &["esc close", "y yes", "n no", "d discuss"]
         } else {
-            " ↓ more "
+            &["esc close", "↓ more"]
         };
         let title = format!(" {} ", self.title);
         let size = (width, height);
-        let body = overlay::draw(f, frame, Anchor::Centre, size, &title, hint);
+        let body = overlay::draw(f, frame, Anchor::Centre, size, &title, hints);
         f.render_widget(Paragraph::new(lines.split_off(at)), body);
     }
 
@@ -153,4 +153,4 @@ pub(super) fn input(p: &mut ProposalOverlay, input: &Input, app: &mut App) -> bo
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

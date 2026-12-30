@@ -3,7 +3,7 @@
 //! A [`Scrollback`] holds a [`Mirror`] of the view fold — the fold's own
 //! blocks, each drawn by the [`BlockState`] in its slot — and draws it: the visual
 //! rows of the screen, the viewport, and the live tail.  The whole alt-screen frame
-//! is redrawn each tick, so scrollback is ours, not the host terminal's, and
+//! is redrawn at each draw, so scrollback is ours, not the host terminal's, and
 //! every tab keeps its own scroll position.
 //!
 //! [`Scrollback::commit`] is the sole producer of the mirror: it steps it with
@@ -15,6 +15,7 @@ use super::block::{BlockState, Chrome, Drawn, RowAbove};
 use super::dial::{Detail, Part};
 use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
+use super::resources::ScrollbackFigures;
 use super::row::Row;
 use super::select::{Cell, plain_slice};
 use crate::card::Card;
@@ -229,15 +230,15 @@ impl Scrollback {
             .filter(|kind| !matches!(kind, BlockKind::Aside))
     }
 
-    /// `(blocks, rows, bytes)` for the `/resources` fold: the rows and bytes
-    /// are those kept, never a re-render.
-    pub(super) fn probe_figures(&self) -> (u64, u64, u64) {
+    /// For the `/resources` fold: the rows and bytes are those kept, never a
+    /// re-render.
+    pub(super) fn probe_figures(&self) -> ScrollbackFigures {
         let rows = self.kept.values().flat_map(|laid| &laid.rows);
-        (
-            self.mirror.fold.blocks().len() as u64,
-            rows.clone().count() as u64,
-            rows.map(Row::bytes).sum::<usize>() as u64,
-        )
+        ScrollbackFigures {
+            blocks: self.mirror.fold.blocks().len() as u64,
+            rows: rows.clone().count() as u64,
+            bytes: rows.map(Row::bytes).sum::<usize>() as u64,
+        }
     }
 
     /// Append chrome at the tail.  A chrome block is a block like any
@@ -372,7 +373,7 @@ impl Scrollback {
     }
 
     /// The assistant's latest reply as raw markdown — what `/copy` copies.
-    /// Events and unparsed calls, which draw nothing, are read past; anything
+    /// Events, and unparsed calls, which draw nothing, are read past; anything
     /// else after the answer leaves the reply empty.
     pub(super) fn latest_reply_md(&self) -> String {
         let last = self.recorded().rev().find(|kind| {
@@ -598,8 +599,8 @@ impl Scrollback {
         Tail { from, blocks }
     }
 
-    /// Preview the cut a third down the screen, clamped at either end, and
-    /// return its block.  The reader's own place stays as it was.
+    /// Preview the cut one row from the top, and return its block.  The
+    /// reader's own place stays as it was.
     pub(super) fn render_cut_window(
         &mut self,
         width: u16,
@@ -608,15 +609,26 @@ impl Scrollback {
         open: (&str, &str),
     ) -> (RenderWindow, Option<usize>) {
         self.set_width(width.min(READ_W));
-        let cut = self.mirror.fold.rewind_point(anchor);
-        let place = (self.top, self.sticky, std::mem::take(&mut self.reached));
-        if let Some(block) = cut {
-            self.sticky = false;
-            self.top = self.up(RowPos { block, row: 0 }, height / 3);
-        }
-        let window = self.render_window(width, height, open);
-        (self.top, self.sticky, self.reached) = place;
-        (window, cut)
+        let Some(block) = self.mirror.fold.rewind_point(anchor) else {
+            return (self.render_window(width, height, open), None);
+        };
+        self.tail = self.live_tail(open);
+        let top = self.up(RowPos { block, row: 0 }, 1);
+        let scroll_pct = Some(self.progress(top));
+        let (lines, places) = self.screen(top, height);
+        let window = RenderWindow {
+            lines,
+            places,
+            scroll_pct,
+        };
+        (window, Some(block))
+    }
+
+    /// How far through the blocks `at` stands, short of the end.
+    fn progress(&mut self, at: RowPos) -> u16 {
+        let rows = self.height_of(at.block).max(1);
+        let pct = (at.block * 100 + at.row * 100 / rows) / self.total().max(1);
+        u16::try_from(pct.min(99)).unwrap_or(99)
     }
 
     /// The visible slice at `width` × `height`.  While `sticky`, the window stands
@@ -637,8 +649,7 @@ impl Scrollback {
             // A block that shrank keeps the reader inside it.
             let rows = self.height_of(self.top.block).max(1);
             self.top.row = self.top.row.min(rows - 1);
-            pct =
-                ((self.top.block * 100 + self.top.row * 100 / rows) / self.total().max(1)).min(99);
+            pct = self.progress(self.top);
             (lines, places) = self.screen(self.top, height + 1);
         }
         if lines.len() <= height {
@@ -650,11 +661,7 @@ impl Scrollback {
         lines.truncate(height);
         places.truncate(height);
         self.reached = self.top;
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "scroll percentage already clamped to 0..=100"
-        )]
-        let scroll_pct = (!self.sticky || self.top != RowPos::default()).then_some(pct as u16);
+        let scroll_pct = (!self.sticky || self.top != RowPos::default()).then_some(pct);
         RenderWindow {
             lines,
             places,

@@ -3,6 +3,7 @@
 //! An overlay states only its body's size; placing and framing are done here.
 
 use super::palette::{CYAN, OVERLAY_BG, OVERLAY_TITLE, SLATE};
+use super::text::whole;
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -44,6 +45,11 @@ pub(super) fn body_height(frame: Rect) -> usize {
     usize::from(frame.height.saturating_sub(CHROME_H + SHADOW.vertical))
 }
 
+/// How many of `rows` that scroll have room beside `stands` that do not: one at the least.
+pub(super) fn scrolling(frame: Rect, rows: usize, stands: usize) -> usize {
+    rows.min(body_height(frame).saturating_sub(stands)).max(1)
+}
+
 /// Draw the chrome around a `w × h` body at `anchor` in `frame`, clamped to
 /// fit with room for the shadow, and return the body's rect.
 pub(super) fn draw(
@@ -52,7 +58,7 @@ pub(super) fn draw(
     anchor: Anchor,
     (w, rows): (u16, usize),
     title: &str,
-    hint: &str,
+    hints: &[&str],
 ) -> Rect {
     let room = Rect {
         width: frame.width.saturating_sub(SHADOW.horizontal),
@@ -79,6 +85,9 @@ pub(super) fn draw(
         },
     };
     let plane = Style::default().bg(OVERLAY_BG);
+    let framed = area.inner(MARGIN);
+    // Within the two corners, a blank at each end.
+    let hint = whole(hints, " · ", usize::from(framed.width.saturating_sub(4)));
     shadow(f, area);
     f.render_widget(Clear, area);
     f.render_widget(Block::default().style(plane), area);
@@ -96,13 +105,12 @@ pub(super) fn draw(
         )
         .title_bottom(
             Line::from(Span::styled(
-                hint.to_string(),
+                format!(" {hint} "),
                 plane.fg(SLATE).add_modifier(Modifier::DIM),
             ))
             .centered(),
         )
         .padding(Padding::symmetric(PAD.horizontal, PAD.vertical));
-    let framed = area.inner(MARGIN);
     let body = bezel.inner(framed);
     f.render_widget(bezel, framed);
     body
@@ -142,3 +150,6 @@ fn shadow(f: &mut Frame, area: Rect) {
         };
     }
 }
+
+#[cfg(test)]
+mod tests;

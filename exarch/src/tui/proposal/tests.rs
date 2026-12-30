@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 
 /// An app on a root that may propose, and the answers that reach its run.
-fn app() -> (App, impl Sized, TestAgent, mpsc::Receiver<bool>) {
+pub(in crate::tui) fn app() -> (App, impl Sized, TestAgent, mpsc::Receiver<bool>) {
     let fleet = Fleet::for_test();
     let root = test_agent(&fleet, "main", None).unwrap();
     let (answer, answers) = mpsc::channel();
@@ -27,7 +27,7 @@ fn app() -> (App, impl Sized, TestAgent, mpsc::Receiver<bool>) {
     (app, served, root, answers)
 }
 
-fn propose(app: &mut App, root: &TestAgent, rationale: &str) {
+pub(in crate::tui) fn propose(app: &mut App, root: &TestAgent, rationale: &str) {
     let proposal = Proposal {
         model: "m".into(),
         of: ConfigFile::Project,

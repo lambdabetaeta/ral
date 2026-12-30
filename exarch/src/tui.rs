@@ -5,7 +5,7 @@
 //!
 //! The frontend is a [`crate::window`] on the run: it takes the events on its
 //! render cadence, and owns its scrollback rather than the host terminal's,
-//! redrawing the whole screen each tick.
+//! redrawing the whole screen at each draw.
 
 mod app;
 mod banner;
@@ -72,6 +72,6 @@ pub(super) const LINGER: Duration = Duration::from_secs(90);
 /// How long a resting helper may sit idle before its row demotes to a
 /// compact slate, in place in the spawn tree.
 ///
-/// A frontend rule read off the agent's own exchange clock: nothing agent-side
+/// A frontend rule read off the time of the agent's last line: nothing agent-side
 /// acts at the mark.
 pub(crate) const DEMOTE_IDLE: Duration = Duration::from_mins(5);

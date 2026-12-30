@@ -117,7 +117,7 @@ pub(super) struct TabRow<'a> {
 ///
 /// Focus is purely presentational: matrix `Enter` and `/focus` write it, and
 /// no agent-side lifecycle reads it. [`Self::focused`] resolves a stale id —
-/// a tab that aged out — to the first tab in the bar.
+/// a tab that aged out — to the first that lives.
 #[allow(clippy::struct_field_names)] // `tabs` is the natural name for the tab list.
 pub(super) struct Tabs {
     /// The matrix's row order, across runs.
@@ -208,25 +208,15 @@ impl Tabs {
     /// Age lingering tabs out past [`LINGER`], once per frame.  An expired view
     /// is dropped but its tab is not: the tab must survive for the
     /// `/resources` dead-view count.
-    /// Returns whether a tab went — the cue to repaint.
-    pub fn tick(&mut self) -> bool {
-        let now = Instant::now();
-        let mut expired = Vec::new();
+    pub fn tick(&mut self) {
         for tab in &mut self.tabs {
-            tab.life = match std::mem::replace(&mut tab.life, Life::Gone) {
-                Life::Lingering(_, at) if now.duration_since(at) >= LINGER => {
-                    expired.push(tab.id);
-                    Life::Gone
-                }
-                other => other,
-            };
-        }
-        for &id in &expired {
-            if self.focus == id {
-                self.focus = self.parent_focus(id);
+            if matches!(tab.life, Life::Lingering(_, at) if at.elapsed() >= LINGER) {
+                tab.life = Life::Gone;
             }
         }
-        !expired.is_empty()
+        if !self.in_bar(self.focus) {
+            self.focus = self.parent_focus(self.focus);
+        }
     }
 
     /// Open a tab for a newborn agent.

@@ -21,8 +21,8 @@ pub(super) struct ScrollbackFigures {
 #[derive(Clone, Copy)]
 pub(super) struct ViewFigures {
     pub live: u64,
-    /// Views whose agent has died — lingering, or already gone down to
-    /// its log path once past `tui::LINGER`.
+    /// Views whose agent has died — lingering, or past `tui::LINGER`, when
+    /// only a name and a number stay.
     pub dead: u64,
 }
 
@@ -63,7 +63,7 @@ pub(super) fn frontend_rows(scrollback: ScrollbackFigures, views: ViewFigures) -
             views.dead,
             None,
             Policy::Fold,
-            Some("gone down to its log path once past LINGER".to_string()),
+            Some("only a name and a number once past LINGER".to_string()),
         ),
         ProbeRow::new(
             "fleet.agents",

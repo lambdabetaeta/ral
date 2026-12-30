@@ -55,7 +55,7 @@ pub(super) fn input(
             None => true,
         },
         Input::Paste(text) => {
-            picker.type_in(text.trim());
+            picker.type_in(text);
             true
         }
         Input::Save => true,

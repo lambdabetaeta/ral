@@ -83,7 +83,7 @@ pub(crate) fn run(
     while !app.window.caught_up() {
         let event = app.window.wait();
         if app.hear(event).map_err(|e| e.to_string())?.is_break() {
-            return Ok((WindowExit::Ended, app.window.into_log()));
+            return leave(app, Ok(()));
         }
     }
     let guard = screen()?;
@@ -149,13 +149,6 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
         let Some(event) = app.window.within(limit) else {
             break;
         };
-        // Nobody looks at a tab any more.
-        if let WindowEvent::Declined { why, .. }
-        | WindowEvent::Fault(_, why)
-        | WindowEvent::Trouble(why) = &event
-        {
-            ral_core::errln!("{why}");
-        }
         match app.hear(event) {
             Ok(ControlFlow::Continue(())) => {}
             // The next is shown whatever becomes of this one.
@@ -166,6 +159,9 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(WindowExit, WindowLog
                 break;
             }
         }
+    }
+    for why in &app.unshown {
+        ral_core::errln!("{why}");
     }
     if let Err(e) = app.prompt_state.keep_draft() {
         ral_core::errln!("{e}");
@@ -230,15 +226,8 @@ fn take_window_events(
     Ok((max, ControlFlow::Continue(())))
 }
 
-/// One last frame, with everything heard in it.
-fn last_frame(tui: &mut Tui) -> io::Result<()> {
-    draw(&mut tui.app, tui.guard.term())?;
-    emit_tab_title(&mut tui.app);
-    Ok(())
-}
-
 /// The merged render + input loop, on the UI thread.  Returns once the run is
-/// over, after one last frame with all its events.
+/// over.
 fn ui_loop(
     tui: &mut Tui,
     paste: &mut PasteBurst,
@@ -251,11 +240,9 @@ fn ui_loop(
     // draws on it decouples the redraw rate from the drain rate: a token flood
     // coalesces into one frame per interval, not a rewrite per batch.
     let mut last_draw = Instant::now().checked_sub(frame).unwrap();
-    // Set by anything visible that `animating` does not already cover.
+    // Set by anything visible that neither the clock nor `animating` covers.
     let mut dirty = true;
-    // A park or unpark repaints the tab title and prompt chrome with no window event
-    // of its own, so the transition has to be watched for here.
-    let mut prev_waiting = tui.app.focused_waiting();
+    let mut drawn = tui.app.clock();
     let process = SessionScope::of_process();
     loop {
         // A signal ends nothing but the window.
@@ -263,12 +250,11 @@ fn ui_loop(
             return Err(Exit::Detach);
         }
         dirty |= flush_due_input(tui, paste, Instant::now(), ctx)?;
-        let prev_focus = tui.app.tabs.focused();
         // The cap keeps a flood of events from starving input.
         let (taken, flow) = take_window_events(tui, paste, ctx, BATCH)?;
         if flow.is_break() {
             deliver(tui, paste.finish(), ctx)?;
-            return Ok(last_frame(tui)?);
+            return Ok(());
         }
         let more = taken == BATCH;
         for job in inbox.try_iter() {
@@ -281,23 +267,24 @@ fn ui_loop(
         }
         ask_for_picker(&mut tui.app, ctx);
         dirty |= taken > 0;
-        let now_waiting = tui.app.focused_waiting();
-        dirty |= now_waiting != prev_waiting;
-        prev_waiting = now_waiting;
         // `tick` runs on every due frame, painted or not: it ages dying tabs
         // out on its own clock, independent of what gates the redraw.
         if last_draw.elapsed() >= frame {
-            let ticked = guard_target(tui, paste, ctx, |tui, paste| {
+            guard_target(tui, paste, ctx, |tui, paste| {
                 // Only a lingering (non-editable) focused tab can expire in tick.
                 if !tui.app.is_steerable() {
                     dirty |= deliver(tui, paste.flush_pending(), ctx)?;
                 }
-                Ok(tui.app.tabs.tick())
+                tui.app.tabs.tick();
+                Ok(())
             })?;
-            let animating = tui.app.animating(frame);
-            if dirty || ticked || animating {
-                draw(&mut tui.app, tui.guard.term())?;
+            let clock = tui.app.clock();
+            if dirty || clock != drawn || tui.app.animating() {
+                if draw(&mut tui.app, tui.guard.term())? {
+                    tui.app.unshown.clear();
+                }
                 emit_tab_title(&mut tui.app);
+                drawn = clock;
                 dirty = false;
             }
             // A skipped frame still advances the clock, or the poll timeout
@@ -359,10 +346,6 @@ fn ui_loop(
         if let Some(notice) = tui.app.prompt_state.take_notice() {
             let focused = tui.app.tabs.focused();
             tui.app.push_error(focused, &notice);
-            dirty = true;
-        }
-        // Enter in the matrix or the end of the focused agent moves focus.
-        if tui.app.tabs.focused() != prev_focus {
             dirty = true;
         }
     }

@@ -29,7 +29,7 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
         .checked_sub(LINGER + Duration::from_secs(1))
         .expect("an instant a minute back");
 
-    assert!(tabs.tick(), "the expiry is a repaint cue");
+    tabs.tick();
     assert!(tabs.scrollback(child).is_none());
-    assert_eq!(tabs.scrollback(root).unwrap().probe_figures().0, 1);
+    assert_eq!(tabs.scrollback(root).unwrap().probe_figures().blocks, 1);
 }

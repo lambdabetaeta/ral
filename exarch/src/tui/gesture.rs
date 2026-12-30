@@ -162,9 +162,8 @@ impl GestureState {
     }
 
     /// Extend the selection to the pointer, clamped to the visible window; past
-    /// either edge the scrollback scrolls one `step` as well, so a drag held
-    /// there keeps reaching further content rather than stalling at the
-    /// frame's rim.
+    /// either edge the scrollback scrolls one `step` as well, so each move of
+    /// a drag there reaches further content.
     pub(super) fn drag(&mut self, me: MouseEvent, step: isize) -> Option<Effect> {
         let frame = self.frame.as_ref()?;
         let anchor = match self.phase {
@@ -190,9 +189,11 @@ impl GestureState {
             Phase::Dragging { anchor, head } => {
                 self.phase = Phase::Selected { anchor, head };
                 let (lo, hi) = (anchor.min(head), anchor.max(head));
-                sb.map(|sb| Effect::Copy {
+                let sb = sb?;
+                let text = sb.selection_text(lo, hi);
+                (!text.trim().is_empty()).then(|| Effect::Copy {
                     finished: sb.finished(hi.at),
-                    text: sb.selection_text(lo, hi),
+                    text,
                 })
             }
             Phase::Pressed { block, .. } => {
@@ -240,13 +241,5 @@ impl GestureState {
             .as_ref()
             .filter(|(_, born)| born.elapsed() < COPY_TOAST_TTL)
             .map(|(t, _)| t)
-    }
-
-    /// Whether the toast is live, plus `margin` — which must span a frame
-    /// interval, since only a redraw past the expiry can erase it.
-    pub(super) fn toast_live(&self, margin: Duration) -> bool {
-        self.toast
-            .as_ref()
-            .is_some_and(|(_, born)| born.elapsed() < COPY_TOAST_TTL + margin)
     }
 }

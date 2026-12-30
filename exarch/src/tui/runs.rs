@@ -25,12 +25,12 @@ const GAP: usize = 2;
 pub(super) struct RunsOverlay {
     list: List<RunSummary>,
     /// Result of the last action.
-    note: String,
+    pub(super) note: String,
 }
 
 impl RunsOverlay {
     /// Over `entries`, the one named `at` highlighted, or else the first; `None` of none.
-    fn new(entries: Vec<RunSummary>, at: &str) -> Option<Self> {
+    pub(super) fn new(entries: Vec<RunSummary>, at: &str) -> Option<Self> {
         let at = entries.iter().position(|entry| entry.name == at);
         Some(Self {
             list: List::new(entries, at.unwrap_or(0), VISIBLE_ROWS)?,
@@ -148,4 +148,4 @@ pub(super) fn input(r: &mut RunsOverlay, input: &Input) -> ControlFlow<(), Optio
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;
+pub(super) mod tests;

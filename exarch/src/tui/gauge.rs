@@ -11,20 +11,9 @@ const SIZE_BAR_W: usize = 8;
 /// zero, one step per doubling.  The same scale [`super::rail::value_step`]
 /// tracks, at coarser resolution.
 fn log2_step(magnitude: u32, cap: usize) -> usize {
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "log2 of a small positive count, then min-clamped"
-    )]
-    let step = ((magnitude as f32 + 1.0).log2().round() as usize).min(cap);
-    step
-}
-
-/// Filled cells for `magnitude`, log2-scaled: a 1-line event lights one cell;
-/// the bar fills around 180 lines.
-fn size_cells(magnitude: u32) -> usize {
-    log2_step(magnitude, SIZE_BAR_W)
+    let x = u128::from(magnitude) + 1;
+    // `log2 x` to the nearest whole number.
+    cap.min((2 * x * x).ilog2() as usize / 2)
 }
 
 /// The header size-bar: [`SIZE_BAR_W`] cells, `█` filled and `░` empty, in
@@ -34,21 +23,17 @@ pub(super) fn size_bar(magnitude: u32) -> Span<'static> {
 }
 
 /// The bar's glyphs alone, for a caller that paints them in its own hue — the
-/// metadata matrix's per-agent bar.
+/// metadata matrix's per-agent bar.  One line lights a cell, some 180 all.
 pub(super) fn size_bar_text(magnitude: u32) -> String {
-    let filled = size_cells(magnitude);
-    "█"
-        .repeat(filled)
-        .chars()
-        .chain("░".repeat(SIZE_BAR_W - filled).chars())
-        .collect()
+    let filled = log2_step(magnitude, SIZE_BAR_W);
+    "█".repeat(filled) + &"░".repeat(SIZE_BAR_W - filled)
 }
 
 /// Vertical-sparkline glyphs, lowest to highest — one per call in a coalesced
 /// run, so the run reads as a bar chart of what each call moved.
 const SPARK_GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// One call's sparkline glyph, on [`size_cells`]'s scale at eight steps.  A
+/// One call's sparkline glyph, on the size bar's scale at eight steps.  A
 /// `None` or empty result still lights the shortest bar, because a call ran.
 pub(super) fn spark_glyph(magnitude: Option<u32>) -> char {
     SPARK_GLYPHS[log2_step(magnitude.unwrap_or(0), SPARK_GLYPHS.len() - 1)]
@@ -63,31 +48,13 @@ const GRAIN_W: usize = 4;
 /// `+`/`-` line colours.  Read by the patch header (added over changed) and the
 /// thinking header (thought over said — how dearly the answer was bought).
 pub(super) fn grain_run(a: u32, b: u32) -> Span<'static> {
-    let total = a + b;
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "changed-line counts far below f32 precision limit"
-    )]
-    let cell = if total == 0 {
-        ' '
-    } else {
-        grain_cell(a as f32 / total as f32)
+    let (a, b) = (u64::from(a), u64::from(b));
+    let cell = match (4 * a).checked_div(a + b) {
+        None => " ",
+        Some(0) => "⣀",
+        Some(1) => "⣤",
+        Some(2) => "⣶",
+        Some(_) => "⣿",
     };
-    Span::styled(cell.to_string().repeat(GRAIN_W), Style::default().fg(SLATE))
-}
-
-fn grain_cell(ratio: f32) -> char {
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "ratio in [0,1] times a small constant GRAIN_W"
-    )]
-    let bucket = (ratio * GRAIN_W as f32) as usize;
-    match bucket {
-        3.. => '⣿',
-        2 => '⣶',
-        1 => '⣤',
-        _ => '⣀',
-    }
+    Span::styled(cell.repeat(GRAIN_W), Style::default().fg(SLATE))
 }

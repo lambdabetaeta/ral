@@ -2,7 +2,7 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::{Duration, SystemTime};
 
-fn entry(name: &str, words: Option<&str>, age: u64) -> RunSummary {
+pub(in crate::tui) fn entry(name: &str, words: Option<&str>, age: u64) -> RunSummary {
     RunSummary {
         name: name.into(),
         run: name.into(),

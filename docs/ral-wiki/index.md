@@ -324,6 +324,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-strangers-words-reach-one-agent-alone|a-strangers-words-reach-one-agent-alone]] — What exarch hears from strangers it gives to one agent alone, born to hear it, never with more rights than its written grant, and carries nothing it says to another.
 - [[invariants/an-exchange-nobody-asked-for-has-no-powers|an-exchange-nobody-asked-for-has-no-powers]] — While exarch asks an agent at rest for gists, its commands compute and enquire of `exarch-context`, and can do nothing else.
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates each `config.ral` under a grant that allows nothing, its prints thrown away.
+- [[invariants/what-does-not-fit-says-so|what-does-not-fit-says-so]] — On the terminal screen nothing is cut without a sign: a text wraps, shows an `…`, scrolls, or is left out whole.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
 - [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — A session-lived accumulator in exarch that can refuse or drop something says so when it does; one that grows unseen has a row in `/resources`.
 - [[invariants/every-setting-is-explained-to-the-agent|every-setting-is-explained-to-the-agent]] — Whatever can be set or done stands in a text an agent can open: `explain`, or a built-in skill.

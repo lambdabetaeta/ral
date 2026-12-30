@@ -9,7 +9,7 @@ This is the terminal window. The desktop app has buttons instead.
 
 | Task | What to do |
 | --- | --- |
-| Stop the agent | Esc or Ctrl-C. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel, popup or search takes the key first, and Ctrl-C with text selected in the prompt box copies it. |
+| Stop the agent | Esc or Ctrl-C. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel or search takes the key first, and a popup takes Esc. Ctrl-C with text selected in the prompt box copies it. |
 | Take back messages | `/rewind`, then choose a prompt: it and all after it leave the conversation. Files, the shell and helpers stay as they are. |
 | Start a new line | Shift-Enter or Ctrl-J. Use Ctrl-J if Shift-Enter sends. |
 | Add a picture | Ctrl-V, or Alt-V in Windows Terminal, adds the one on the clipboard to the prompt. Backspace at the very start of the prompt removes the last. More under Pictures below. |
@@ -76,14 +76,14 @@ Esc, Ctrl-C and Ctrl-D cancel or go back.
 | Picker | Keys |
 | --- | --- |
 | `/model` | Type to filter. Tab and Shift-Tab move between the model list, via, effort, temp and top-p. Arrows choose or change. Enter applies. `via` (which upstream serves the model) is for OpenRouter only. |
-| `/providers` | Up/Down move. Enter or `k` sets a key, and Enter on a plan signs in again; `x` clears it, `a` adds an endpoint, `d` removes or signs out (`y` confirms), `l` signs in. In the endpoint form, Tab moves, Left/Right change the protocol, Ctrl-S saves. |
+| `/providers` | Up/Down move. Enter or `k` sets a key, and Enter on a plan signs in again; `x` clears it, `a` adds an endpoint, `d` removes or signs out (`y` confirms), `l` signs in. In the endpoint form, Tab moves, Left/Right change the protocol, Ctrl-S saves. The table says where each key comes from; the line under it gives the address of the chosen row, and what to do about a missing key. |
 | `/login` | Up/Down choose the account, Left/Right the method, Enter signs in. `y` copies the address or code. |
 | `/resume` | Up/Down, PgUp/PgDn, Home/End. Enter opens, `d` ends one that is still running, without asking. |
 | `/rewind` | The same list keys. Enter rewinds. |
 
 ## What is on the screen
 
-The status line, under the transcript, shows from left to right: how long the current step has taken, nothing at rest; what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage. `shell silent` means that nothing comes from a shell in a container or on another machine.
+The status line, under the transcript, shows from left to right: how long the current step has taken, nothing at rest; what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage and price. Where the window is narrow, the account goes first, then the bars, the token counts and the middle of the model's name. `shell silent` means that nothing comes from a shell in a container or on another machine.
 
 `/legend` explains the marks and colours in the transcript.
 

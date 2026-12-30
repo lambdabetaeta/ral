@@ -25,7 +25,9 @@ use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 
 const BODY_W: u16 = 94;
-const HEADS: [&str; 3] = ["SERVICE", "ENDPOINT / KIND", "KEY"];
+const HEADS: [&str; 3] = ["SERVICE", "KIND", "KEY"];
+/// What a long key leaves to a service's name.
+const NAME_W: usize = 12;
 const FORM: [&str; 4] = ["name", "address", "protocol", "key"];
 const PROTOCOL: usize = 2;
 const KEY: usize = 3;
@@ -46,7 +48,7 @@ impl Field {
     }
 
     fn paste(&mut self, text: &str) {
-        text.trim().chars().for_each(|c| self.insert(c));
+        self.text.push_str(text);
     }
 
     fn shown(&self) -> String {
@@ -232,7 +234,7 @@ pub(super) struct ProvidersOverlay {
 }
 
 impl ProvidersOverlay {
-    fn new(entries: Vec<AccountRow>, account_store: AccountStore) -> Self {
+    pub(super) fn new(entries: Vec<AccountRow>, account_store: AccountStore) -> Self {
         Self {
             entries,
             vault: account_store.keychain.vault(),
@@ -272,21 +274,23 @@ impl ProvidersOverlay {
         }
     }
 
-    /// Ctrl-S: submit the form.
-    fn save(&self) -> Action {
+    /// Ctrl-S: submit the form; elsewhere it is any other key.
+    fn save(&mut self) -> Action {
         match &self.mode {
             Mode::Form(form) => form.submit(),
-            _ => Action::None,
+            _ => self.key(KeyCode::Null),
         }
     }
 
     /// Show `result` over the `fresh` table; a form that was refused stays.
     fn settled(&mut self, result: Result<String, String>, fresh: Vec<AccountRow>) {
         self.changing = false;
+        // An endpoint whose key was refused is there all the same.
+        let grown = fresh.len() > self.entries.len();
         self.entries = fresh;
         self.cursor = self.cursor.min(self.entries.len() + 1);
         // A key is typed for the address of its row, which may have changed.
-        if result.is_ok() || matches!(self.mode, Mode::Key { .. }) {
+        if result.is_ok() || grown || matches!(self.mode, Mode::Key { .. }) {
             self.mode = Mode::List;
         }
         self.status = Some(result);
@@ -392,18 +396,29 @@ impl ProvidersOverlay {
         let mut lines = self.body_lines(usize::from(width));
         // Where not all fits the table scrolls, for what is asked or typed stands under it.
         let rows = self.entries.len() + 2;
-        let over = lines.len().saturating_sub(overlay::body_height(frame));
-        let shown = rows.saturating_sub(over).max(1);
+        let shown = overlay::scrolling(frame, rows, lines.len() - rows);
         let first = (self.cursor + 1).saturating_sub(shown);
         lines.drain(1 + first + shown..=rows);
         lines.drain(1..=first);
-        let hint = match &self.mode {
-            Mode::List => {
-                " ↑↓ move · k key · x clear · a add endpoint · d remove · l sign in · esc close "
-            }
-            Mode::Key { .. } => " enter save · esc back ",
-            Mode::Form(_) => " tab next · ←→ protocol · enter next / save · ^S save · esc back ",
-            Mode::Confirm { .. } => " y yes · any other key no ",
+        let hints: &[&str] = match &self.mode {
+            Mode::List => &[
+                "esc close",
+                "↑↓ move",
+                "k key",
+                "x clear",
+                "a add endpoint",
+                "d remove",
+                "l sign in",
+            ],
+            Mode::Key { .. } => &["esc back", "enter save"],
+            Mode::Form(_) => &[
+                "esc back",
+                "enter next / save",
+                "tab next",
+                "←→ protocol",
+                "^S save",
+            ],
+            Mode::Confirm { .. } => &["any other key no", "y yes"],
         };
         let body = overlay::draw(
             f,
@@ -411,13 +426,18 @@ impl ProvidersOverlay {
             Anchor::Centre,
             (width, lines.len()),
             " PROVIDERS ",
-            hint,
+            hints,
         );
         f.render_widget(Paragraph::new(lines), body);
     }
 
     fn body_lines(&self, width: usize) -> Vec<Line<'static>> {
-        let mut lines = self.table();
+        let say = |said: String, ink: Style| {
+            text::hang(&[Span::raw("  ")], vec![Span::styled(said, ink)], width)
+        };
+        let mut lines = self.table(width);
+        let chosen = self.entries.get(self.cursor);
+        lines.extend(say(chosen.map_or_default(about), DIM));
         lines.push(Line::default());
         match &self.mode {
             Mode::List => {}
@@ -427,11 +447,7 @@ impl ProvidersOverlay {
                     Span::styled(format!("{}▏", field.shown()), HOT),
                 ]));
                 if let Some(note) = entry.environment_note() {
-                    lines.extend(text::hang(
-                        &[Span::raw("  ")],
-                        vec![Span::styled(note, DIM)],
-                        width,
-                    ));
+                    lines.extend(say(note, DIM));
                 }
             }
             Mode::Form(form) => lines.extend(form.fields.iter().enumerate().map(|(i, field)| {
@@ -453,8 +469,8 @@ impl ProvidersOverlay {
                     Span::styled(value, if on { HOT } else { Style::default() }),
                 ])
             })),
-            Mode::Confirm { ask, .. } => lines.push(Line::styled(
-                format!("  {ask}"),
+            Mode::Confirm { ask, .. } => lines.extend(say(
+                ask.clone(),
                 Style::new().fg(ORANGE).add_modifier(Modifier::BOLD),
             )),
         }
@@ -463,19 +479,15 @@ impl ProvidersOverlay {
                 Ok(text) => (text, LIME),
                 Err(text) => (text, RED),
             };
-            lines.extend(text::hang(
-                &[Span::raw("  ")],
-                vec![Span::styled(text.clone(), Style::new().fg(ink))],
-                width,
-            ));
+            lines.extend(say(text.clone(), Style::new().fg(ink)));
         }
         lines.push(Line::default());
-        lines.push(Line::styled(format!("  vault: {}", self.vault), DIM));
+        lines.extend(say(format!("vault: {}", self.vault), DIM));
         lines
     }
 
-    fn table(&self) -> Vec<Line<'static>> {
-        let mut rows: Vec<(&str, Color, [String; 3], String)> = self
+    fn table(&self, width: usize) -> Vec<Line<'static>> {
+        let rows: Vec<(&str, Color, [String; 3])> = self
             .entries
             .iter()
             .map(|e| {
@@ -485,74 +497,79 @@ impl ProvidersOverlay {
                     CredentialSource::Vault | CredentialSource::Keyless => ("●", LIME),
                     CredentialSource::None => ("○", SLATE),
                 };
-                let kind = match &e.protocol {
-                    _ if e.source == CredentialSource::SignedIn => "plan login".to_string(),
-                    _ if !e.withdrawable => "built-in".to_string(),
-                    Some(protocol) => format!("{} [{protocol}]", e.endpoint),
-                    None => e.endpoint.clone(),
+                let kind = match e.source {
+                    CredentialSource::SignedIn => "plan login",
+                    _ if !e.withdrawable => "built-in",
+                    _ => "endpoint",
                 };
-                let key = match (&e.hint, e.source) {
-                    (Some(hint), _) => format!("••••{hint}"),
-                    (None, CredentialSource::None) => "— none —".to_string(),
-                    (None, _) => "—".to_string(),
+                let tail = e.hint.as_deref().unwrap_or_default();
+                let key = match e.source {
+                    CredentialSource::Environment => {
+                        let var = e.env_var.as_deref().unwrap_or_default();
+                        format!("••••{tail} from {var}")
+                    }
+                    CredentialSource::Vault => format!("••••{tail} saved"),
+                    CredentialSource::SignedIn => "signed in".to_owned(),
+                    CredentialSource::Keyless => "no key needed".to_owned(),
+                    CredentialSource::None => "none".to_owned(),
                 };
-                let state = match (e.source, &e.env_var) {
-                    (CredentialSource::Environment, Some(var)) => match &e.shadowed {
-                        Some(saved) => format!("from {var} (saved ••••{saved} beneath)"),
-                        None => format!("from {var}"),
-                    },
-                    (CredentialSource::Vault, _) => "saved".to_string(),
-                    (CredentialSource::SignedIn, _) => "signed in".to_string(),
-                    (CredentialSource::Keyless, _) => "no key".to_string(),
-                    (_, Some(var)) => format!("set {var} or press k"),
-                    (_, None) => "press k to set a key".to_string(),
-                };
-                (glyph, ink, [e.label.clone(), kind, key], state)
+                (glyph, ink, [e.label.clone(), kind.to_owned(), key])
             })
             .collect();
-        let widths: [Col; 3] = std::array::from_fn(|c| {
-            rows.iter()
-                .fold(Col::wide(0).seeing(HEADS[c]), |w, (_, _, cells, _)| {
-                    w.seeing(&cells[c])
-                })
-        });
-        rows.extend(["+ add endpoint…", "+ sign in…"].map(|label| {
-            (
-                "○",
-                SLATE,
-                [label.to_string(), String::new(), String::new()],
-                String::new(),
-            )
+        let widest = |c: usize| {
+            let cells = rows.iter().map(|(.., cells)| cells[c].as_str());
+            Col::of(std::iter::once(HEADS[c]).chain(cells)).cells()
+        };
+        let kind_w = Col::wide(widest(1));
+        // What the marks, the kind and the gaps leave to the name and the key.
+        let room = width.saturating_sub(kind_w.cells() + 8);
+        let key_w = widest(2).min(room.saturating_sub(NAME_W));
+        let name_w = Col::wide(widest(0).min(room.saturating_sub(key_w)));
+        let mark = |on: bool| Span::styled(if on { "▸ " } else { "  " }, HOT);
+        let ink_of = |on: bool| if on { HOT } else { DIM };
+        let head = format!(
+            "    {}  {}  {}",
+            name_w.left(HEADS[0]),
+            kind_w.left(HEADS[1]),
+            HEADS[2]
+        );
+        let mut lines = vec![Line::styled(head, DIM)];
+        lines.extend(rows.iter().enumerate().map(|(i, (glyph, ink, cells))| {
+            let [name, kind, key] = cells;
+            let on = i == self.cursor;
+            let name = name_w.left(&text::elide_middle(name, name_w.cells()));
+            Line::from(vec![
+                mark(on),
+                Span::styled(format!("{glyph} "), Style::new().fg(*ink)),
+                Span::styled(format!("{name}  "), if on { HOT } else { Style::default() }),
+                Span::styled(format!("{}  ", kind_w.left(kind)), ink_of(on)),
+                Span::styled(text::elide_middle(key, key_w), ink_of(on)),
+            ])
         }));
-        let head = HEADS
-            .iter()
-            .zip(widths)
-            .fold(String::new(), |s, (head, w)| s + &w.left(head) + "  ");
-        std::iter::once(Line::styled(format!("    {head}STATE"), DIM))
-            .chain(
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(i, (glyph, ink, cells, state))| {
-                        let on = i == self.cursor;
-                        let text = if on { HOT } else { DIM };
-                        let mut spans = vec![
-                            Span::styled(if on { "▸ " } else { "  " }, HOT),
-                            Span::styled(format!("{glyph} "), Style::new().fg(ink)),
-                        ];
-                        spans.extend(cells.iter().zip(widths).enumerate().map(|(c, (cell, w))| {
-                            let style = if c == 0 && !on {
-                                Style::default()
-                            } else {
-                                text
-                            };
-                            Span::styled(format!("{}  ", w.left(cell)), style)
-                        }));
-                        spans.push(Span::styled(state, text));
-                        Line::from(spans)
-                    }),
-            )
-            .collect()
+        let adds = ["+ add endpoint…", "+ sign in…"];
+        lines.extend((rows.len()..).zip(adds).map(|(i, add)| {
+            let on = i == self.cursor;
+            Line::from(vec![
+                mark(on),
+                Span::styled("○ ", Style::new().fg(SLATE)),
+                Span::styled(add, if on { HOT } else { Style::default() }),
+            ])
+        }));
+        lines
     }
+}
+
+/// The line under the table: what its row has no room for.
+fn about(e: &AccountRow) -> String {
+    let protocol = (e.protocol.as_ref()).map_or_default(|p| format!(" [{p}]"));
+    let more = match (&e.shadowed, &e.env_var) {
+        (Some(saved), _) => format!(" · saved ••••{saved} beneath"),
+        (None, Some(var)) if e.source == CredentialSource::None => {
+            format!(" · set {var} or press k")
+        }
+        _ => String::new(),
+    };
+    format!("{}{protocol}{more}", e.endpoint)
 }
 
 pub(super) fn providers(

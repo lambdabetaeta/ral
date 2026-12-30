@@ -23,7 +23,7 @@ use super::app::Overlay;
 use super::block::queued_prompt_rows;
 use super::gesture::{FrameGeom, Toast};
 use super::line;
-use super::matrix::strip;
+use super::matrix;
 use super::overlay::HOT;
 use super::palette::{LIME_HOT, PROMPT_FRAME, READ_W, RED_HOT, SLATE};
 use super::proposal;
@@ -35,11 +35,6 @@ use super::terminal::Term;
 use super::text::{cells, clip, whole};
 
 const PROMPT_PAD_H: u16 = 1;
-/// The matrix is a navigable window, not a second transcript.  Eight rows
-/// keeps it useful on ordinary terminals while leaving the focused transcript
-/// a readable floor.
-const MATRIX_MAX_ROWS: usize = 8;
-const TRANSCRIPT_MIN_ROWS: u16 = 6;
 
 /// Left gutter shared by the transcript, queued-prompt strip, and rule line,
 /// so the rail sits off the terminal edge.
@@ -75,7 +70,7 @@ fn strips(app: &App, area: Rect, queued_h: u16, tab_h: u16, has_pins: bool) -> S
     // `area.width` stands in for the content row's width.
     let register_w = area.width.saturating_sub(LEFT_MARGIN + READ_W);
     let show_register = has_pins && register_w >= REGISTER_MIN_W;
-    // The transcript's floor is a budget `matrix_height` spends, never a
+    // The transcript's floor is a budget `matrix::height` spends, never a
     // constraint: ratatui ranks `Min` above `Length`, so a floor here would
     // outrank the prompt and crush the editor on a short frame.
     let [content, _breath, queued, tabs, prompt, status, footer] = Layout::vertical([
@@ -117,8 +112,8 @@ fn indent(r: Rect) -> Rect {
     }
 }
 
-/// Paint one frame into `term`.
-pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
+/// Paint one frame into `term`, and say whether it was painted.
+pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     app.reconcile_input_focus();
     let area = Rect::from((Position::ORIGIN, term.size()?));
     let focused = app.tabs.focused();
@@ -127,10 +122,15 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
     let rows = app.rows();
     let prompt_hint = prompt_hint(app);
     let queued_lines = queued_lines(app, area);
-    let tab_h = matrix_height(app, area, queued_lines.len(), rows.len());
-    let cursor = app.matrix_cursor(&rows);
-    let matrix_lines = (tab_h > 0).then(|| strip(&rows, focused, cursor, usize::from(tab_h)));
+    let taken = usize::from(prompt_height(app, area)) + queued_lines.len();
     let navigating = app.matrix_navigating();
+    let tab_h = if navigating || rows.len() > 1 {
+        matrix::height(area.height.into(), taken, rows.len())
+    } else {
+        0
+    };
+    let cursor = app.matrix_cursor(&rows);
+    let matrix_lines = (tab_h > 0).then(|| matrix::strip(&rows, focused, cursor, tab_h));
     let prompt_status = app
         .is_steerable()
         .then(|| {
@@ -151,7 +151,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         app,
         area,
         u16::try_from(queued_lines.len()).unwrap_or(u16::MAX),
-        tab_h,
+        u16::try_from(tab_h).unwrap_or(u16::MAX),
         !pins.is_empty(),
     );
     // Built before the `scrollback_mut` borrow that `render_window` needs.
@@ -196,16 +196,17 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         .scrollback(focused)
         .map_or((0, None), Scrollback::gauge);
     let total_usage = app.window.log().usage();
+    let (account, model) = status_model(app);
     let status = match app.window.lost_link() {
         Some(lost) => Line::styled(lost.to_owned(), Style::default().fg(RED_HOT)),
         None => rule_line(
-            s.text.width.min(READ_W) as usize,
+            s.status.width.into(),
             state,
             scroll_pct,
             &total_usage,
             last_input,
             context_window,
-            &status_model(app),
+            (&account, &model),
         ),
     };
     // Whether `/detach` would leave an exarchate that goes on.
@@ -277,20 +278,27 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             }
         }
         // The path leads, so a narrow footer cuts what follows it.
-        let said = gesture.toast().map_or_else(String::new, |toast| match toast {
-            Toast::Copied(n) => format!("[{n} characters copied]"),
-            Toast::Reply(n) => format!("[copied the latest reply: {n} lines]"),
-            Toast::Tail(n, Some(file)) => format!("[all in {file}; last {n} bytes copied]"),
-            Toast::Tail(n, None) => {
-                format!("[too long: last {n} bytes copied, the whole not saved]")
-            }
-            Toast::CopyFailed => "[copy failed]".to_owned(),
-        });
+        let said = gesture
+            .toast()
+            .map_or_else(String::new, |toast| match toast {
+                Toast::Copied(n) => format!("[{n} characters copied]"),
+                Toast::Reply(n) => format!("[copied the latest reply: {n} lines]"),
+                Toast::Tail(n, Some(file)) => format!("[all in {file}; last {n} bytes copied]"),
+                Toast::Tail(n, None) => {
+                    format!("[too long: last {n} bytes copied, the whole not saved]")
+                }
+                Toast::CopyFailed => "[copy failed]".to_owned(),
+            });
         let said = clip(&said, s.footer.width.into());
         let room = usize::from(s.footer.width) - cells(&said);
         let footer = prompt_status.map_or_else(
             || footer_hint(navigating, leaves, room),
-            |status| Line::from(Span::styled(clip(&status, room), Style::default().fg(SLATE))),
+            |status| {
+                Line::from(Span::styled(
+                    clip(&status, room),
+                    Style::default().fg(SLATE),
+                ))
+            },
         );
         f.render_widget(Paragraph::new(footer), s.footer);
         let said = Line::styled(said, Style::default().fg(LIME_HOT)).right_aligned();
@@ -307,20 +315,19 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         }
     });
     execute!(io::stdout(), EndSynchronizedUpdate)?;
-    drawn?;
-    Ok(())
+    Ok(drawn?.area == area)
 }
 
-/// The focused agent's account, as the log labels it, and model; the rung in
+/// The focused agent's account, as the log labels it and with a `/`, and model; the rung in
 /// force is the picker's own ladder label, a model with no reasoning control
 /// reading `auto`.
-pub(super) fn status_model(app: &App) -> String {
+fn status_model(app: &App) -> (String, String) {
     let shown = |label: &str, model: &str, tuning: &Tuning| {
         let effort = effort_label(&tuning.effort).unwrap_or("custom");
-        format!("{label}/{model} ({effort})")
+        (format!("{label}/"), format!("{model} ({effort})"))
     };
     if !app.window.started() {
-        return "no model".into();
+        return (String::new(), "no model".into());
     }
     let focused = app.tabs.focused();
     (app.window.log().selected(focused))
@@ -331,28 +338,6 @@ pub(super) fn status_model(app: &App) -> String {
 fn prompt_height(app: &App, area: Rect) -> u16 {
     let prompt_w = area.width.saturating_sub(2 + 2 * PROMPT_PAD_H);
     app.prompt_state.height_hint(prompt_w, area.height)
-}
-
-/// The matrix's height this frame.  While navigation owns the keyboard the
-/// strip is always drawn — the surface a cursor moves through cannot be
-/// invisible — taking its row from the transcript if it must; otherwise it
-/// fits in whatever the transcript's floor leaves over.
-fn matrix_height(app: &App, area: Rect, queued_h: usize, row_count: usize) -> u16 {
-    let navigating = app.matrix_navigating();
-    let cap = u16::try_from(row_count.min(MATRIX_MAX_ROWS)).unwrap_or(u16::MAX);
-    if cap == 0 || (!navigating && row_count <= 1) {
-        return 0;
-    }
-    let fixed = 1u16 // breath
-        .saturating_add(u16::try_from(queued_h).unwrap_or(u16::MAX))
-        .saturating_add(prompt_height(app, area))
-        .saturating_add(2); // status + footer
-    let free = area.height.saturating_sub(fixed);
-    if navigating {
-        free.min(cap).max(1)
-    } else {
-        free.saturating_sub(TRANSCRIPT_MIN_ROWS).min(cap)
-    }
 }
 
 /// Draw queued prompts and commands in input order, like committed prompts,
@@ -477,9 +462,22 @@ fn footer_hint(navigating: bool, leaves: bool, width: usize) -> Line<'static> {
     let hints: &[_] = if navigating {
         &["Esc leave", "↑↓ select", "Enter attach"]
     } else if leaves {
-        &["/detach to leave", "/quit to end", "Tab agents", "Ctrl-C copy/cancel", "drag copy (⇧ native)", "Ctrl-G editor"]
+        &[
+            "/detach to leave",
+            "/quit to end",
+            "Tab agents",
+            "Ctrl-C copy/cancel",
+            "drag copy (⇧ native)",
+            "Ctrl-G editor",
+        ]
     } else {
-        &["/quit to leave", "Tab agents", "Ctrl-C copy/cancel", "drag copy (⇧ native)", "Ctrl-G editor"]
+        &[
+            "/quit to leave",
+            "Tab agents",
+            "Ctrl-C copy/cancel",
+            "drag copy (⇧ native)",
+            "Ctrl-G editor",
+        ]
     };
     let hint = whole(hints, " | ", width.saturating_sub(2));
     Line::from(Span::styled(format!(" {hint}"), st))
