@@ -5,13 +5,14 @@ mod brief;
 use crate::app::Scratch;
 use crate::config::{Stated, change};
 use crate::host::{FolderHost, Rebind, RebindOutcome};
-use crate::policy::{CapabilityFile, Profile};
+use crate::policy::{CapabilityFile, Profile, without_session};
 use crate::product::{Product, Shells, Workspace};
 use crate::prompt::{self, EditScheme};
 use crate::provider::state::{self, State};
 use crate::record::{Brief, FolderChange, FolderOutcome, Proof, RecordedFolder, Survivors};
 pub use crate::vm::Folder;
 use crate::vm::{Mounts, SharedFolder};
+use ral_core::authority::grant::freeze::PathBase;
 use ral_core::authority::grant::value::Side;
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, RemotePath, shown, whereabouts};
@@ -113,26 +114,33 @@ pub(crate) fn holds_in_a_machine<'a>(
     config: &[CapabilityFile],
     shared: impl IntoIterator<Item = &'a SharedFolder>,
 ) -> Result<(), String> {
+    let shared: Vec<_> = shared.into_iter().collect();
+    let refused = |file: &CapabilityFile, denial: &str, reach: &str, instead: &str| {
+        Err(format!(
+            "{} denies {denial}, and no machine can hold that: its programs reach every file of \
+             {reach}. Run the shells on this computer{instead}, or take the denial out.",
+            shown(&file.path)
+        ))
+    };
     for read in config {
-        if let Some(denial) = read.denied_in_scratch().map_err(|why| why.plain())? {
-            return Err(format!(
-                "{} denies {denial}, and no machine can hold that: its programs reach every file \
-                 of its scratch. Run the shells on this computer, or take the denial out.",
-                shown(&read.path)
-            ));
-        }
-    }
-    for of in shared {
-        let root = of.folder.root();
-        for read in config {
-            let denied = read.denied_in(root, of.read_only);
-            if let Some(denial) = denied.map_err(|why| why.plain())? {
-                return Err(format!(
-                    "{} denies {denial}, and no machine can hold that in the shared folder {root}: \
-                     its programs reach every file there. Run the shells on this computer, leave \
-                     the folder out, or take the denial out.",
-                    shown(&read.path)
-                ));
+        for (key, place, denial) in read.placed_denials() {
+            // Every machine has a scratch, whatever is shared.
+            let Some(place) = place.filter(|place| place.base != PathBase::Scratch) else {
+                return refused(read, &denial, "its scratch", "");
+            };
+            for of in &shared {
+                if of.read_only && key == "write" {
+                    continue;
+                }
+                let root = of.folder.root();
+                let cwd = CwdPath::new(root.as_path().into()).expect("a real path is absolute");
+                let at = without_session(&cwd).resolve_path(place);
+                if at.map_err(|why| why.plain())?.is_some_and(|at| {
+                    whereabouts(at.as_str().as_ref()).map_or(true, |at| at.meets(root))
+                }) {
+                    let reach = format!("the shared folder {root}");
+                    return refused(read, &denial, &reach, ", leave the folder out");
+                }
             }
         }
     }
@@ -488,8 +496,7 @@ mod tests {
     use crate::app::EXARCH;
     use crate::policy::for_workspace;
     use crate::product::EXARCH_PRODUCT;
-    use ral_core::authority::grant::freeze::PathBase;
-    use ral_core::authority::grant::value::{Grant, Item, Target, listed};
+    use ral_core::authority::grant::value::{Grant, Target, listed};
 
     #[test]
     fn a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again() {
@@ -670,7 +677,7 @@ mod tests {
             let folder = Folder::admit(&one).unwrap();
             let shared = SharedFolder::new(folder.mint(&[]), folder, read_only);
             let side = Side {
-                write: Some(vec![Item::Any]),
+                write: listed([PathBase::Cwd.path("x")]),
                 ..Side::default()
             };
             holds_in_a_machine(&[denies(side)], [&shared])

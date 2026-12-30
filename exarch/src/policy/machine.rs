@@ -1,10 +1,10 @@
 //! What the config files mean for shells in another folder, or in a machine.
 
 use super::{CapabilityFile, Ceiling, Profile, without_session};
-use ral_core::authority::grant::freeze::{PathBase, WrittenPath};
+use ral_core::authority::grant::freeze::WrittenPath;
 use ral_core::authority::grant::value::{Grant, Item, Side, Target};
 use ral_core::error::Error;
-use ral_core::path::{self, CwdPath, RealPath};
+use ral_core::path::{self, CwdPath};
 
 /// A machine's ceiling: `base` alone says what is allowed there, for the config files speak of this
 /// computer. Their denials hold there too, but those of files, which
@@ -40,66 +40,28 @@ impl CapabilityFile {
         }
     }
 
-    /// The first denial of a file or program of which `breaks` holds, given its key and its place,
-    /// `None` for any.
-    fn denial(
+    /// Each denial of files or of programs by their place: its key, that place, `None` for any
+    /// file, and how it is written.
+    pub(crate) fn placed_denials(
         &self,
-        breaks: impl Fn(&str, Option<&WrittenPath>) -> Result<bool, Error>,
-    ) -> Result<Option<String>, Error> {
+    ) -> impl Iterator<Item = (&'static str, Option<&WrittenPath>, String)> {
         let Side {
             read, write, run, ..
         } = &self.grant.deny;
-        let file = |item: &Item<WrittenPath>| match item {
-            Item::Any => Item::Any,
-            Item::One(place) => Item::One(Target::File(place.clone())),
-        };
-        let denials = (read.iter().flatten().map(|item| ("read", file(item))))
-            .chain(write.iter().flatten().map(|item| ("write", file(item))))
-            .chain(run.iter().flatten().cloned().map(|item| ("run", item)));
-        for (what, item) in denials {
-            let (told, place) = match &item {
-                Item::Any if what == "run" => continue,
-                Item::Any => ("`any".into(), None),
-                Item::One(target @ (Target::File(place) | Target::Dir(place))) => {
-                    (target.to_string(), Some(place))
-                }
-                Item::One(_) => continue,
-            };
-            if breaks(what, place)? {
-                return Ok(Some(format!("`{what}: [{told}]`")));
+        let files = [("read", read), ("write", write)]
+            .into_iter()
+            .flat_map(|(key, items)| {
+                items.iter().flatten().map(move |item| match item {
+                    Item::Any => (key, None, "`any".into()),
+                    Item::One(place) => (key, Some(place), Target::File(place.clone()).to_string()),
+                })
+            });
+        let programs = run.iter().flatten().filter_map(|item| match item {
+            Item::One(target @ (Target::File(place) | Target::Dir(place))) => {
+                Some(("run", Some(place), target.to_string()))
             }
-        }
-        Ok(None)
+            _ => None,
+        });
+        (files.chain(programs)).map(|(key, place, told)| (key, place, format!("`{key}: [{told}]`")))
     }
-
-    /// The first denial of a place in the scratch, all of which a machine's programs reach.
-    pub(crate) fn denied_in_scratch(&self) -> Result<Option<String>, Error> {
-        self.denial(|_, place| Ok(place.is_some_and(in_scratch)))
-    }
-
-    /// The first denial, `moored`, of what lies in the folder `root` or around it, which is not to
-    /// be written at all if `read_only`.
-    ///
-    /// # Errors
-    /// A place that cannot be found.
-    pub(crate) fn denied_in(
-        &self,
-        root: &RealPath,
-        read_only: bool,
-    ) -> Result<Option<String>, Error> {
-        let cwd = CwdPath::new(root.as_path().into()).expect("a real path is absolute");
-        let at = without_session(&cwd);
-        self.denial(|what, place| match place {
-            _ if read_only && what == "write" => Ok(false),
-            Some(place) if !in_scratch(place) => Ok(at.resolve_path(place)?.is_some_and(|place| {
-                path::whereabouts(place.as_str().as_ref()).map_or(true, |place| place.meets(root))
-            })),
-            // Where a machine has its scratch, this computer cannot tell.
-            _ => Ok(true),
-        })
-    }
-}
-
-fn in_scratch(place: &WrittenPath) -> bool {
-    place.base == PathBase::Scratch
 }
