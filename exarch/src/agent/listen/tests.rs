@@ -258,14 +258,7 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
     command(AgentCommand::New {
         name: Some("fresh".into()),
     });
-    until(|| {
-        root.fleet
-            .log
-            .reserve(Some("fresh"))
-            .unwrap()
-            .is_err()
-            .then_some(())
-    });
+    until(|| root.fleet.log.named("fresh").ok());
     let errors = (records(&ear).iter())
         .filter(|row| matches!(row, Record::Forensic(Forensic::Error { .. })))
         .map(|row| format!("{row:?}"))
