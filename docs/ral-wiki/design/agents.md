@@ -13,7 +13,7 @@
 
 - Each agent's durable state is a projection of the run record. Participants in one act share one decision, so a surviving prefix cannot separate a report from its parent notice or an epoch from the descendants it supersedes ([[internals/session-record|session record]]).
 - A fresh engine takes the ceiling that the exarchate now has, and on it the narrowings recorded at the agent's birth. Replacement preserves the conversation; an epoch discards the old helpers, and `/clear` also withdraws the old context. `/new` and `/branch` start independent human roots under the launch ceiling; only `/branch` inherits conversation, not shell state ([[invariants/a-grant-is-decoded-where-it-lands|grants are decoded where they land]]).
-- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Mail, schedules, pins and the model are restored; bindings, workers and a staged reply are not. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
+- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Mail, schedules, pins and the model are restored; bindings and workers are not. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
 
 ## Launched, not called
 
@@ -27,7 +27,7 @@
 ## Replying by value
 
 - **A returning agent's value is the argument of its `reply`; prose is never scraped from a step** ([[invariants/a-returning-agent-returns-only-its-reply|reply by value]]). Helpers and the headless root return. A headless root answers its staged submission rather than owing a report to a parent.
-- The value is reported after its tool batch; a cancelled batch discards it. The helper then rests, still addressable. The parent reads the value under the type it demands.
+- **A reply is paid where it is said**, in one line with its row on the screen: the parent has it before the batch is over, and no later Stop or crash takes it back. The rest of the batch still runs, then the exchange ends and the helper rests, still addressable. A helper's later reply stands in place of the earlier, unless the parent has asked again in between; a headless run takes one. The parent reads the value under the type it demands.
 - Only helpers owe durable reports. Debts follow parent edges, so waits descend a finite tree. A peer message creates no debt, since peer debts could form cycles.
 
 ## Harness acts are builtins
@@ -44,10 +44,10 @@
 ## Stop is not end
 
 - **Stop ends an exchange; end ends a life, and with it its helpers'.**
-- Stop (Esc, Ctrl-C, Synod's Stop, SIGINT, `exarch-agents stop`) cancels the current exchange. Helpers, schedules and loose workers survive, and the agent stays steerable ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]).
+- Stop (Esc, Ctrl-C, Synod's Stop, SIGINT, `exarch-agents stop`) is a row of the log, and cancels what the agent has in hand: the exchange of a job, or a command that the person asked for, which he alone stops. Helpers, schedules and loose workers survive, and the agent stays steerable ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]).
 - An orderly end is a durable decision; a scope cut only ends the running instance. The distinction lets a crash, host shutdown or recording failure leave a prefix from which open lives can be restored.
 - Cancellation travels on scopes, never as a message ([[invariants/a-cancellation-is-not-a-message|cancellation is not a message]], [[internals/cancellation|cancellation]]).
-- A job is a recorded busy period, not a scope: it opens when an input is accepted at rest and settles when nothing is queued and nothing is owed.
+- A job is a recorded busy period, not a scope: it opens when an input is accepted at rest and settles when nothing is queued and nothing is owed, or, once stopped, next of all, though helpers work on; a helper's report then opens another.
 
 ## Schedules
 

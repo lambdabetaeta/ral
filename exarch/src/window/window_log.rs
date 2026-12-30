@@ -3,7 +3,7 @@
 use crate::provider::Usage;
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId,
-    Proposal, Record, Sender, Transcript, UserMessage, Verb, listed, said,
+    Proposal, Record, Sender, Transcript, UserMessage, listed, said,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -150,10 +150,10 @@ impl WindowLog {
 
     /// Whether a command of `agent` that `is` such, whoever gave it, waits to be taken up.
     #[must_use]
-    pub fn waits(&self, agent: AgentId, is: fn(&Verb) -> bool) -> bool {
+    pub fn waits(&self, agent: AgentId, is: fn(&AgentCommand) -> bool) -> bool {
         self.ledger.control(agent).is_some_and(|control| {
             (control.mail().pending())
-                .any(|(_, post)| matches!(&post.sender, Sender::Command(verb) if is(verb)))
+                .any(|(_, post)| matches!(&post.sender, Sender::Command(command) if is(command)))
         })
     }
 
@@ -167,7 +167,7 @@ impl WindowLog {
             let mail = control.mail();
             mail.job().is_none()
                 && (mail.pending()).all(|(_, post)| match post.sender {
-                    Sender::Command(Verb::Other(AgentCommand::Folder(_))) => true,
+                    Sender::Command(AgentCommand::Folder(_)) => true,
                     Sender::Server | Sender::Wakeup { .. } => listens,
                     // A helper takes it up only in its next job.
                     Sender::Surface => !listens && self.parent(agent).is_some(),

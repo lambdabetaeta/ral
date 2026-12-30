@@ -3,7 +3,7 @@
 use super::{
     AgentCommand, AgentId, Brief, FolderChange, FolderOutcome, Listening, LocalControl, LocalPost,
     LocalSender, Mail, Model, ModelSelection, PostId, Proposal, RecordedFolder, ScheduleOrigin,
-    Schedules, Verb,
+    Schedules,
 };
 use crate::card::Card;
 use std::collections::BTreeMap;
@@ -79,10 +79,7 @@ impl ControlState {
         }
         if let LocalControl::Posted(LocalPost {
             sender:
-                LocalSender::Command(Verb::Other(AgentCommand::Folder(FolderChange::Withdraw {
-                    folder,
-                    ..
-                }))),
+                LocalSender::Command(AgentCommand::Folder(FolderChange::Withdraw { folder, .. })),
             ..
         }) = control
         {

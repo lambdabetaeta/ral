@@ -743,7 +743,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
 /// A model posted during a tool call serves the next request, not this one.
 #[test]
 fn a_model_posted_during_a_tool_serves_the_next_request() {
-    use crate::provider::{Account, Choice, Pick, ProviderSource, Tuning};
+    use crate::provider::{PickByName, ProviderSource, Tuning};
     let mut session = hooked_trunk();
     let minted = calling(&[&["new: exarch-agents `reply 'new attempt'"]]);
     let fleet = Arc::get_mut(&mut session.fleet).expect("the unlaunched root owns its fleet");
@@ -757,16 +757,15 @@ fn a_model_posted_during_a_tool_serves_the_next_request() {
         temperature: Some(0.7),
         ..Tuning::default()
     };
-    let pick = Pick {
-        choice: Choice {
-            account: Account::built_in("openrouter"),
-            model: "switched-model".into(),
-            via: None,
-        },
+    let pick = PickByName {
+        account: "openrouter".into(),
+        model: "switched-model".into(),
+        via: None,
         tuning: tuning.clone(),
     };
     on_call(move || {
-        handle.act(UserAction::Model(pick)).unwrap();
+        let model = UserAction::Command(AgentCommand::Model(pick));
+        handle.act(model).unwrap();
         assert_eq!(handle.queued(), ["/model switched-model"]);
         assert!(handle.inspect(|view| *view.selected() == old).unwrap());
     });

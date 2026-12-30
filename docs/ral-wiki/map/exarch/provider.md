@@ -1,5 +1,5 @@
 ---
-generated_at_commit: aa65c3b6c
+generated_at_commit: 164800151
 generated_at_date: 2026-12-30
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---
@@ -11,7 +11,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 ## Facade
 
 - `provider.rs`: `Provider`, `Backend`, `ModelSelection`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `named`; `credentials_dir`, the folder that holds an app's keys and sign-ins, `move_credentials`, which a program's start calls for what an earlier version kept outside it, and `credential_places`, what a sandbox hides.
-- `source.rs`: `PickByName` is what of a `Pick` crosses to a run, and `ProviderSource::pick` finds it; `ProviderSource::build` mints providers from a `Choice` and `ProviderSource::reopen` rebuilds a recorded `ModelSelection`, offline; `ProviderStores` bundles the engine, the credential store and the model catalog that an application shares.
+- `source.rs`: `PickByName` is the model that a person picks, and `ProviderSource::choice` finds its account; `ProviderSource::build` mints providers from a `Choice` and `ProviderSource::reopen` rebuilds a recorded `ModelSelection`, offline; `ProviderStores` bundles the engine, the credential store and the model catalog that an application shares.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
 ## Identity and credentials

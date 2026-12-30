@@ -12,8 +12,8 @@ use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
     Post, PostId, QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox,
-    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, Verb, joined,
-    notice, or_a_picture, quiesce_rows, wakeup_text,
+    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, joined, notice,
+    or_a_picture, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -806,16 +806,7 @@ fn describe(post: &Post) -> String {
         Sender::Report { child } => format!("[report from agent {child}]\n{}", post.text),
         Sender::Seed(SeedKind::Prompt) => format!("[previous prompt]\n{}", post.text),
         Sender::Wakeup { .. } => format!("[wakeup]\n{}", post.text),
-        Sender::Command(verb) => {
-            let verb: &dyn std::fmt::Debug = match verb {
-                Verb::Model => verb,
-                Verb::Other(command) => command,
-            };
-            format!(
-                "command {verb:?}: {}",
-                post.text.lines().next().unwrap_or_default()
-            )
-        }
+        Sender::Command(_) => format!("command {}", post.text.lines().next().unwrap_or_default()),
         Sender::Server => "events".into(),
         Sender::Answer { .. } => post.text.clone(),
         Sender::Surface => format!("surface: {}", post.text.lines().next().unwrap_or_default()),

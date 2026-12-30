@@ -1,17 +1,17 @@
 //! The run judges window actions under one lock. It drops void ones, refuses
 //! actions it cannot carry out, and writes a line for each action it takes.
 
-use super::PostDetail;
 use super::run::{Run, State};
 #[cfg(test)]
 use super::{AgentAddress, mailbox::waiting};
-use crate::provider::Pick;
 use crate::record::{
     AgentCommand, AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, PostId, Proposal, Token, Unavailable, UserMessage, Verb,
+    NonEmpty, PostId, Proposal, Sender, Token, Unavailable, UserMessage,
 };
 #[cfg(test)]
 use crate::record::{listed, said};
+use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -21,10 +21,11 @@ pub(crate) struct ActionId {
     pub(crate) action: u64,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum UserAction {
     Post(UserMessage),
     Command(AgentCommand),
-    Model(Pick),
     /// Take back the queued human prompts.
     Recall,
     /// Stop the job the window saw, or, where it saw none, the command in
@@ -35,6 +36,19 @@ pub(crate) enum UserAction {
         line: u64,
         yes: bool,
     },
+}
+
+impl fmt::Display for UserAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Post(message) => write!(f, "the prompt: {message}"),
+            Self::Command(command) => command.fmt(f),
+            Self::Recall => f.write_str("taking queued prompts back"),
+            Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
+            Self::Answer { yes: true, .. } => f.write_str("your yes to a change of the config"),
+            Self::Answer { yes: false, .. } => f.write_str("your no to a change of the config"),
+        }
+    }
 }
 
 fn posted(sender: LocalSender, text: String) -> LocalControl {
@@ -105,37 +119,29 @@ impl Run {
             return Ok(None);
         }
         let _ = guard.live_agent(agent).map_err(declined)?;
-        let one = |control| (vec![control], None);
-        let (does, extra) = match action {
+        let does = match action {
             UserAction::Post(UserMessage { text, pictures }) => {
                 guard.takes(agent, pictures.len())?;
                 let sender = LocalSender::Human;
-                let post = LocalPost {
+                vec![LocalControl::Posted(LocalPost {
                     sender,
                     text,
                     pictures,
-                };
-                one(LocalControl::Posted(post))
+                })]
             }
             UserAction::Command(command) => {
                 let text = command.to_string();
-                one(posted(LocalSender::Command(Verb::Other(command)), text))
-            }
-            UserAction::Model(pick) => {
-                let text = format!("/model {}", pick.choice.model);
-                let post = posted(LocalSender::Command(Verb::Model), text);
-                (vec![post], Some(PostDetail::Model(pick)))
+                vec![posted(LocalSender::Command(command), text)]
             }
             UserAction::Recall => {
-                let withdrawn = guard.withdrawal(agent).ok_or(Declined::Nothing)?;
-                one(withdrawn)
+                vec![guard.withdrawal(agent).ok_or(Declined::Nothing)?]
             }
             UserAction::Stop(seen) => {
                 if guard.job(agent) != seen || !guard.stoppable(agent, true) {
                     return Err(Declined::JobEnded);
                 }
                 let stop = guard.withdrawal(agent).into_iter();
-                (stop.chain([LocalControl::Stopped]).collect(), None)
+                stop.chain([LocalControl::Stopped]).collect()
             }
             UserAction::Answer { line, yes } => {
                 let asked = guard.log.control(agent).and_then(ControlState::proposal);
@@ -153,11 +159,10 @@ impl Run {
                 } else {
                     format!("[EXARCH // The person said no to your change of {of}.]")
                 };
-                let rows = vec![
+                vec![
                     LocalControl::Proposed(None),
                     posted(LocalSender::Answer { done: !yes }, told),
-                ];
-                (rows, None)
+                ]
             }
         };
         let rows = NonEmpty {
@@ -168,7 +173,7 @@ impl Run {
             rest: does,
         };
         let commit = guard
-            .local(agent, rows.map(LocalRow::Control), None, extra)
+            .local(agent, rows.map(LocalRow::Control), None, None)
             .map_err(declined)?;
         drop(guard);
         crate::crash::hit(crate::crash::Point::ActCommitted);
@@ -207,9 +212,14 @@ impl State {
             return Ok(());
         }
         let control = self.log.control(agent).expect("a living agent");
+        let picks = (control.mail().pending()).filter_map(|(_, post)| match &post.sender {
+            Sender::Command(AgentCommand::Model(named)) => Some((&named.model, named.sees())),
+            _ => None,
+        });
         let selected = control.model().selected();
-        if !selected.sees {
-            return Err(Declined::Blind(selected.model.clone()));
+        let (model, sees) = picks.last().unwrap_or((&selected.model, selected.sees));
+        if !sees {
+            return Err(Declined::Blind(model.clone()));
         }
         let waiting = (control.mail().pending()).map(|(_, post)| post.pictures.len());
         let all = sent + waiting.sum::<usize>();

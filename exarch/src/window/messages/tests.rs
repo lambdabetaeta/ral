@@ -2,10 +2,9 @@
 //! kind, held against what is written today.
 
 use super::{
-    Greeting, NumberedAction, Past, Rejoin, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow,
-    send,
+    Greeting, NumberedAction, Past, Rejoin, RunInfo, SHAPE, Session, ToRun, ToWindow, send,
 };
-use crate::agent_directory::{LiveUpdate, TextUpdate, Vitals};
+use crate::agent_directory::{LiveUpdate, TextUpdate, UserAction, Vitals};
 use crate::card::{Card, Mark};
 use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope};
 use crate::provider::listing::ModelsState;
@@ -57,8 +56,8 @@ kinds! {
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: AccountQuestion { Models, Upstreams, Limits }
-    asking: SentAction { Post, Command, Model, Recall, Stop, Answer }
-    command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder }
+    asking: UserAction { Post, Command, Recall, Stop, Answer }
+    command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder, Model }
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
@@ -130,20 +129,20 @@ fn to_run() -> Vec<ToRun> {
     let message =
         r#"{"text":"hi","pictures":[{"format":"png","width":32,"height":32,"data":"AA=="}]}"#;
     let actions = [
-        SentAction::Post(serde_json::from_str(message).unwrap()),
-        SentAction::Command(AgentCommand::New { name: None }),
-        SentAction::Command(AgentCommand::Branch {
+        UserAction::Post(serde_json::from_str(message).unwrap()),
+        UserAction::Command(AgentCommand::New { name: None }),
+        UserAction::Command(AgentCommand::Branch {
             name: Some("side".into()),
         }),
-        SentAction::Command(AgentCommand::Rewind(3)),
-        SentAction::Model(named),
-        SentAction::Recall,
-        SentAction::Stop(Some(JobId::from(2))),
-        SentAction::Stop(None),
-        SentAction::Answer { line: 4, yes: true },
+        UserAction::Command(AgentCommand::Rewind(3)),
+        UserAction::Command(AgentCommand::Model(named)),
+        UserAction::Recall,
+        UserAction::Stop(Some(JobId::from(2))),
+        UserAction::Stop(None),
+        UserAction::Answer { line: 4, yes: true },
     ];
-    let reads = [AgentCommand::Context, AgentCommand::Resources].map(SentAction::Command);
-    let rewrites = [AgentCommand::Clear, AgentCommand::Close].map(SentAction::Command);
+    let reads = [AgentCommand::Context, AgentCommand::Resources].map(UserAction::Command);
+    let rewrites = [AgentCommand::Clear, AgentCommand::Close].map(UserAction::Command);
     let changes = [
         FolderChange::Share {
             folder: "/w".into(),
@@ -154,13 +153,13 @@ fn to_run() -> Vec<ToRun> {
             survivors: Survivors::Stop,
         },
     ]
-    .map(|change| SentAction::Command(AgentCommand::Folder(change)));
+    .map(|change| UserAction::Command(AgentCommand::Folder(change)));
     let actions = actions.into_iter().chain(reads).chain(rewrites);
     let actions: Vec<_> = actions.chain(changes).collect();
     all_sampled(&actions, |action| ("asking", asking(action)));
     let commands: Vec<_> = (actions.iter())
         .filter_map(|action| match action {
-            SentAction::Command(sent) => Some(sent),
+            UserAction::Command(sent) => Some(sent),
             _ => None,
         })
         .collect();

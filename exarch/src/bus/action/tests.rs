@@ -4,9 +4,9 @@ use crate::agent::testkit::{has_input, set_provider, settle_next, take_job};
 use crate::agent_directory::AgentDirectory;
 use crate::bus::commits;
 use crate::picture::tests::pictured;
-use crate::provider::Provider;
 use crate::provider::scripted::Script;
-use crate::record::{Cause, ConfigFile, Control, Proposal, Record};
+use crate::provider::{PickByName, Provider, Tuning, pricing};
+use crate::record::{Cause, ConfigFile, Control, ModelSelection, Proposal, Record};
 
 fn fixture() -> (Agent, AgentDirectory) {
     let agent = Agent::for_test("system").unwrap();
@@ -225,4 +225,40 @@ fn pictures_are_refused_a_blind_model_and_beyond_four_waiting() {
     let why = send(&agent, 1).unwrap_err().to_string();
     assert!(why.starts_with("test-model cannot see pictures"), "{why}");
     agent.address().say("words alone").unwrap();
+}
+
+/// The last queued `/model` says who will be sent the pictures, else the selection does.
+#[test]
+fn a_picture_is_judged_for_the_model_that_a_queued_model_command_names() {
+    ral_core::isolated!(
+        a_picture_is_judged_for_the_model_that_a_queued_model_command_names,
+        || {
+            let entry = |id, reads: &[&str]| {
+                serde_json::json!({"id": id, "pricing": {"prompt": "1", "completion": "1"},
+                    "architecture": {"input_modalities": reads}})
+            };
+            let listed = [entry("sees", &["image"]), entry("blind", &["text"])];
+            pricing::list(serde_json::json!({"data": listed}));
+            let (agent, agents) = fixture();
+            let model = |model: &str| {
+                UserAction::Command(AgentCommand::Model(PickByName {
+                    account: "openrouter".into(),
+                    model: model.into(),
+                    via: None,
+                    tuning: Tuning::default(),
+                }))
+            };
+            let picture = || UserAction::Post(pictured("see", &[1]));
+            taken(&agent, &agents, 1, model("blind"));
+            let refused = agents.act(action_id("a", 2), agent.id(), picture());
+            assert!(matches!(refused, Err(Declined::Blind(name)) if name == "blind"));
+            let blind = ModelSelection {
+                sees: false,
+                ..ModelSelection::for_test("blind")
+            };
+            agent.address().set_model_for_test(blind).unwrap();
+            taken(&agent, &agents, 3, model("sees"));
+            taken(&agent, &agents, 4, picture());
+        }
+    );
 }

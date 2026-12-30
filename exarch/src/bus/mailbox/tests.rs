@@ -247,7 +247,6 @@ fn start(mailbox: &mut AgentMailbox) -> Lease {
 enum Taken {
     Input(Post),
     Command(AgentCommand),
-    Model,
 }
 
 fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
@@ -259,7 +258,6 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
         } else if let Some((_, unit)) = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap() {
             taken.push(match unit {
                 OfferedItem::Command(_, command) => Taken::Command(command),
-                OfferedItem::Model(..) => Taken::Model,
                 unit => Taken::Input(input(unit).0),
             });
         }

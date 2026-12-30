@@ -4,6 +4,7 @@ use super::prepare_provider;
 use crate::account_store::AccountStore;
 use crate::launcher::{Launcher, NextWindow};
 use crate::provider::{PickByName, ProviderSource, ProviderStores};
+use crate::record::AgentCommand;
 use crate::record::{self, AgentId, UserMessage};
 use crate::window::{
     self,
@@ -70,7 +71,7 @@ pub(super) fn windowed(
             if window.started() {
                 // No flag says all of it.
                 if let Some(pick) = picked.take() {
-                    window.model(root, *pick);
+                    window.command(root, AgentCommand::Model(*pick));
                 }
                 // Never by the box, where they could be a command.
                 if let Some(words) = words.take() {
@@ -99,8 +100,8 @@ pub(super) fn windowed(
         match left? {
             tui::WindowExit::For(next) => (next_window, picked) = (next, None),
             tui::WindowExit::Picked(pick, text) => {
-                let named = launcher.provider_source.pick((*pick).clone());
-                next_window = launcher.start_new(named.map(|pick| pick.choice).map_err(Some))?;
+                let choice = launcher.provider_source.choice(&pick).map_err(Some);
+                next_window = launcher.start_new(choice)?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
             tui::WindowExit::Ended if words.is_some() => {

@@ -8,7 +8,7 @@ use super::app::{App, CommandCtx, Handoff, Input, Overlay};
 use super::commands::ask;
 use super::picker::Picker;
 use crate::provider::pricing;
-use crate::record::AgentId;
+use crate::record::{AgentCommand, AgentId};
 
 pub(super) fn pick_model(app: &mut App, ctx: &CommandCtx<'_>) {
     // Open on the focused agent's live tuning; without one, on the launch's or the defaults.
@@ -46,7 +46,7 @@ pub(super) fn input(
         Input::Key(code) => match picker.key(*code) {
             Some(pick) => {
                 if app.window.started() {
-                    app.window.model(tab, pick);
+                    app.window.command(tab, AgentCommand::Model(pick));
                 } else {
                     *handoff = Some(Handoff::Start(Box::new(pick)));
                 }

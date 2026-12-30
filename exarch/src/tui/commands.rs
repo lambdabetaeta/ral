@@ -215,7 +215,7 @@ const COMMANDS: &[Spec] = &[
 ];
 
 /// A typed command, ready to run.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(super) enum Command {
     Help,
     Legend,

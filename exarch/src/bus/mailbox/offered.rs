@@ -7,14 +7,15 @@ use super::super::run::Guard;
 use super::next::held;
 use super::queue::waiting;
 use super::{AgentAddress, AgentMailbox, PostDetail};
-use crate::provider::{ModelSelection, Pick};
+use crate::provider::ModelSelection;
 use crate::record::context::Context;
 use crate::record::{
     AgentCommand, AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, Post, PostId, Sender,
-    Unavailable, Verb, grouped,
+    Unavailable, grouped,
 };
 use std::collections::VecDeque;
 
+#[allow(clippy::large_enum_variant, reason = "a few are offered at a time")]
 pub(crate) enum OfferedItem {
     /// A run of human posts, or one other post.
     Input {
@@ -22,7 +23,6 @@ pub(crate) enum OfferedItem {
         extra: Option<PostDetail>,
     },
     Command(PostId, AgentCommand),
-    Model(PostId, Pick),
     /// A helper's thread has ended: join it.
     Join(AgentId),
 }
@@ -44,14 +44,11 @@ impl LiveAgent {
     /// Group waiting posts into one item to offer.
     pub(super) fn unit(&self, run: NonEmpty<(PostId, &Post)>) -> OfferedItem {
         let head = run.first.0;
-        match (&run.first.1.sender, self.extras.get(&head)) {
-            (Sender::Command(Verb::Other(command)), _) => {
-                OfferedItem::Command(head, command.clone())
-            }
-            (_, Some(PostDetail::Model(pick))) => OfferedItem::Model(head, pick.clone()),
-            (_, extra) => OfferedItem::Input {
+        match &run.first.1.sender {
+            Sender::Command(command) => OfferedItem::Command(head, command.clone()),
+            _ => OfferedItem::Input {
                 posts: run.map(|(id, post)| (id, post.clone())),
-                extra: extra.cloned(),
+                extra: self.extras.get(&head).cloned(),
             },
         }
     }
@@ -108,7 +105,7 @@ impl OfferedItem {
     pub(super) fn posts(&self) -> impl Iterator<Item = PostId> {
         let (inputs, command) = match self {
             Self::Input { posts, .. } => (Some(posts), None),
-            Self::Command(id, _) | Self::Model(id, _) => (None, Some(*id)),
+            Self::Command(id, _) => (None, Some(*id)),
             Self::Join(_) => (None, None),
         };
         inputs

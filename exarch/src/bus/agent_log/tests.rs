@@ -9,8 +9,8 @@ use crate::record::{
     AgentCommand, Birth, BirthKind, BlockId, Cause, Control, Decision, Forensic, Hit, Life,
     Lineage, LocalControl, LocalPost, LocalSender, Memory, ModelSelection, NodeKind, Post, PostId,
     QuiesceReason, Record, Recorded, RepairBudget, ScheduleOrigin, SeedKind, Sender, Span, Speaker,
-    Status, ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, ViewEvent,
-    Voice, commit_line,
+    Status, ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verdict, ViewEvent, Voice,
+    commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -154,7 +154,7 @@ fn clear_root(log: &mut AgentLog) {
             id,
             rows_of(
                 NonEmpty::one(LocalControl::Posted(LocalPost {
-                    sender: LocalSender::Command(Verb::Other(AgentCommand::Clear)),
+                    sender: LocalSender::Command(AgentCommand::Clear),
                     text: "/clear".into(),
                     pictures: Vec::new(),
                 })),

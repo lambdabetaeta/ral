@@ -19,16 +19,15 @@ pub(crate) mod serve;
 pub(crate) mod socket;
 mod window_log;
 
+use crate::agent_directory::UserAction;
 pub use crate::agent_directory::Vitals;
 use crate::agent_directory::{LiveUpdate, TextUpdate};
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::provider::PickByName;
 pub use crate::record::AgentCommand;
-use crate::record::{AgentId, Commit, Cursor, Ledger, Proposal, Resumed, Token, UserMessage, Verb};
-use messages::{
-    Greeting, LOG_LINE, Past, RunInfo, SHAPE, SentAction, ToRun, ToWindow, send, shape_of,
-};
+use crate::record::{AgentId, Commit, Cursor, Ledger, Proposal, Resumed, Token, UserMessage};
+use messages::{Greeting, LOG_LINE, Past, RunInfo, SHAPE, ToRun, ToWindow, send, shape_of};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::{scripted, scripted_elsewhere};
 use send::{ActionSender, refused};
@@ -478,15 +477,11 @@ impl Window {
     }
 
     pub fn post(&mut self, agent: AgentId, message: impl Into<UserMessage>) {
-        self.send(agent, SentAction::Post(message.into()));
+        self.send(agent, UserAction::Post(message.into()));
     }
 
     pub fn command(&mut self, agent: AgentId, command: AgentCommand) {
-        self.send(agent, SentAction::Command(command));
-    }
-
-    pub fn model(&mut self, agent: AgentId, named: PickByName) {
-        self.send(agent, SentAction::Model(named));
+        self.send(agent, UserAction::Command(command));
     }
 
     /// The change of a config file that `agent` asks for, and the line that made it; none once this
@@ -495,13 +490,13 @@ impl Window {
     pub fn proposal(&self, agent: AgentId) -> Option<(u64, &Proposal)> {
         let answered = |at| {
             (self.actions.unborne(agent))
-                .any(|sent| matches!(sent, SentAction::Answer { line, .. } if *line == at))
+                .any(|sent| matches!(sent, UserAction::Answer { line, .. } if *line == at))
         };
         (self.log.proposal(agent)).filter(|(line, _)| self.lives(agent) && !answered(*line))
     }
 
     pub fn answer(&mut self, agent: AgentId, line: u64, yes: bool) {
-        self.send(agent, SentAction::Answer { line, yes });
+        self.send(agent, UserAction::Answer { line, yes });
     }
 
     /// Whether `commit` takes up what this window asked.
@@ -512,13 +507,13 @@ impl Window {
 
     /// Take back the queued prompts.
     pub fn recall(&mut self, agent: AgentId) {
-        self.send(agent, SentAction::Recall);
+        self.send(agent, UserAction::Recall);
     }
 
     /// Stop the job this window sees, or what the agent does without one, and take the
     /// queued prompts back.
     pub fn stop(&mut self, agent: AgentId) {
-        self.send(agent, SentAction::Stop(self.log.job(agent)));
+        self.send(agent, UserAction::Stop(self.log.job(agent)));
     }
 
     /// The human prompts of `agent` that wait, those still on their way to it last.
@@ -538,7 +533,7 @@ impl Window {
     /// Whether a rewind of `agent` is neither taken up nor refused yet.
     #[must_use]
     pub fn rewinding(&self, agent: AgentId) -> bool {
-        let rewind = |verb: &Verb| matches!(verb, Verb::Other(AgentCommand::Rewind(_)));
+        let rewind = |command: &AgentCommand| matches!(command, AgentCommand::Rewind(_));
         self.log.waits(agent, rewind) || self.actions.rewinding(agent)
     }
 
@@ -583,10 +578,10 @@ impl Window {
         let (mut unborne, mut others, mut taking_back) = (Vec::new(), Vec::new(), false);
         for action in self.actions.unborne(agent) {
             match action {
-                SentAction::Post(message) => unborne.push(message.clone()),
+                UserAction::Post(message) => unborne.push(message.clone()),
                 other => others.push(other.to_string()),
             }
-            taking_back |= matches!(action, SentAction::Recall | SentAction::Stop(_));
+            taking_back |= matches!(action, UserAction::Recall | UserAction::Stop(_));
         }
         // Of a run that is over the whole log is here.
         taking_back &= !matches!(self.stream, Stream::Ended);
@@ -619,7 +614,7 @@ impl Window {
         self.redial.is_none()
     }
 
-    fn send(&mut self, agent: AgentId, action: SentAction) {
+    fn send(&mut self, agent: AgentId, action: UserAction) {
         if self.away.is_some() {
             let why = "not sent: there is no link".into();
             return self.events.push_back(refused(agent, action, why));

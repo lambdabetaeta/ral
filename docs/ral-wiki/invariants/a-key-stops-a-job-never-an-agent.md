@@ -5,14 +5,15 @@
 ## Why
 
 - Interrupting work ("stop what this tab is doing") and ending an agent ("tear down this delegation tree") are different acts. A cancel key must do only the first, and only to the tab in front of the human.
-- Stop cancels the exchange with `Interrupted`. The agent's helpers, schedules and loose workers survive, and the agent stays steerable.
+- A Stop cancels what is in hand with `Interrupted`. The agent's helpers, schedules and loose workers survive, and the agent stays steerable. An agent's `stop` ends a job, never a command that the person asked for.
 - Ending an agent is explicit: `/close`, quitting the UI, `` exarch-agents `dismiss `` for one's own helper, `` `stop `` aimed at a descendant, or the fleet's end.
 
 ## Where
 
 - `KeyAction::Stop | KeyAction::Cancel` call `Window::stop(focused)`, which sends a Stop naming the job the window sees, and nothing else (`exarch/src/tui/app.rs`, `exarch/src/window.rs`).
-- A window's Stop marks the job it names stopped, cancels its exchange and takes back queued human text in one critical section of the run lock; a Stop of a job that is over is refused (`Run::judge`, `exarch/src/bus/action.rs`).
-- Tests: `escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text`, `escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job` (`exarch/src/tui/app/tests.rs`).
+- A window's Stop takes back queued human text and writes `Stopped` in one line; a Stop of a job that is over is refused (`Run::judge`, `exarch/src/bus/action.rs`). The scopes are struck where that row is appended and nowhere else (`Guard::append_at`, `exarch/src/bus/run.rs`), and `Guard::stoppable` says who may stop what is in hand (`InHand`, `exarch/src/bus/live_agent.rs`).
+- A stopped job is `Life::Stopping` until `JobSettled`, which the log accepts as stopped only then (`Mail::step_local`, `exarch/src/record/mail.rs`), and which `poll` chooses before anything else (`exarch/src/bus/mailbox/next.rs`).
+- Tests: `escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text`, `escape_on_a_root_with_a_working_helper_settles_its_job_and_the_report_opens_another` (`exarch/src/tui/app/tests.rs`), `a_parents_stop_leaves_a_persons_command_alone` (`exarch/src/bus/mailbox/tests/jobs.rs`).
 
 ## See also
 

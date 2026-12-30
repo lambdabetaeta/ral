@@ -4,8 +4,8 @@
 
 use super::accounts::{AccountQuestion, answer};
 use super::messages::{
-    Greeting, NumberedAction, Past, RunInfo, SHAPE, SentAction, Session, ToRun, ToWindow, measured,
-    send, shape_of,
+    Greeting, NumberedAction, Past, RunInfo, SHAPE, Session, ToRun, ToWindow, measured, send,
+    shape_of,
 };
 use super::socket::{Socket, SocketStream, UnixListener};
 use super::{broken, next_line};
@@ -338,7 +338,7 @@ impl Hub {
                 ToRun::Hello { .. } => return Err(broken("the window said hello twice")),
                 ToRun::NumberedAction(action) => {
                     let asked = action.number;
-                    let agrees = matches!(action.action, SentAction::Answer { yes: true, .. });
+                    let agrees = matches!(action.action, UserAction::Answer { yes: true, .. });
                     let line = self.act(window.clone(), action).unwrap_or_else(|why| {
                         self.reply(number, ToWindow::Declined { action: asked, why });
                         None
@@ -426,19 +426,10 @@ impl Hub {
             window,
             action: number,
         };
-        let action = match action {
-            SentAction::Answer { line, yes } => {
-                return self.directory.answer(id, agent, line, yes);
-            }
-            SentAction::Post(message) => UserAction::Post(message),
-            SentAction::Command(command) => UserAction::Command(command),
-            SentAction::Model(named) => UserAction::Model(self.provider_source.pick(named)?),
-            SentAction::Recall => UserAction::Recall,
-            SentAction::Stop(job) => UserAction::Stop(job),
-        };
-        self.directory
-            .act(id, agent, action)
-            .map_err(|why| why.to_string())
+        match action {
+            UserAction::Answer { line, yes } => self.directory.answer(id, agent, line, yes),
+            action => (self.directory.act(id, agent, action)).map_err(|why| why.to_string()),
+        }
     }
 
     /// Write window `number` what there is to tell, until it has gone or has

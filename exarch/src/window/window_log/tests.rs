@@ -9,11 +9,11 @@ use crate::bus::UserAction;
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{Account, Choice, Pick, ProviderSource, Toolset, Tuning};
+use crate::provider::{PickByName, ProviderSource, Toolset, Tuning};
 use crate::record::{
     AgentCommand, AgentId, Birth, BirthKind, Commit, Control, Decision, Line, LocalControl,
     LocalPost, LocalRow, LocalSender, Memory, ModelSelection, NonEmpty, PostId, RECORD, Record,
-    Recorded, Schedule, ScheduleOrigin, Started, Transcript, Verb, commit_line, recover,
+    Recorded, Schedule, ScheduleOrigin, Started, Transcript, commit_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
@@ -210,19 +210,18 @@ fn the_fold_says_what_the_live_run_says() {
     assert_eq!(log.queued(main_id), ["q1\nq2"]);
     assert_eq!(address(main_id).recall().unwrap(), ["q1\nq2"]);
     submit(main_id, "q3");
-    let pick = Pick {
-        choice: Choice {
-            account: Account::built_in("openrouter"),
-            model: "switched-model".into(),
-            via: None,
-        },
+    let pick = PickByName {
+        account: "openrouter".into(),
+        model: "switched-model".into(),
+        via: None,
         tuning: Tuning::default(),
     };
-    let _ = address(main_id).act(UserAction::Model(pick)).unwrap();
+    let model = UserAction::Command(AgentCommand::Model(pick));
+    let _ = address(main_id).act(model).unwrap();
     let (log, _) = folded(&run);
     assert_eq!(log.recallable(main_id), ["q3"]);
     assert_eq!(log.queued(main_id), ["q3", "/model switched-model"]);
-    assert!(log.waits(main_id, |verb| *verb == Verb::Model));
+    assert!(log.waits(main_id, |sent| matches!(sent, AgentCommand::Model(_))));
     let job = log.job(main_id).expect("a job is open");
     assert_eq!(
         address(main_id).stop(job).unwrap(),

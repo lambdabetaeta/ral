@@ -245,25 +245,30 @@ fn local_rows() -> Vec<LocalRow> {
         .map(Authored::Transcript),
     );
 
-    let verbs = [
-        Verb::Other(AgentCommand::New { name: None }),
-        Verb::Other(AgentCommand::Branch {
+    let commands = [
+        AgentCommand::New { name: None },
+        AgentCommand::Branch {
             name: Some("other".into()),
+        },
+        AgentCommand::Context,
+        AgentCommand::Resources,
+        AgentCommand::Clear,
+        AgentCommand::Rewind(3),
+        AgentCommand::Close,
+        AgentCommand::Model(PickByName {
+            account: "openrouter".into(),
+            model: "m".into(),
+            via: None,
+            tuning: Tuning::initial(),
         }),
-        Verb::Other(AgentCommand::Context),
-        Verb::Other(AgentCommand::Resources),
-        Verb::Other(AgentCommand::Clear),
-        Verb::Other(AgentCommand::Rewind(3)),
-        Verb::Other(AgentCommand::Close),
-        Verb::Model,
-        Verb::Other(AgentCommand::Folder(FolderChange::Share {
+        AgentCommand::Folder(FolderChange::Share {
             folder: "/f".into(),
             read_only: true,
-        })),
-        Verb::Other(AgentCommand::Folder(FolderChange::Withdraw {
+        }),
+        AgentCommand::Folder(FolderChange::Withdraw {
             folder: 0,
             survivors: Survivors::Spare,
-        })),
+        }),
     ];
     let heard = LocalSender::Server {
         cursor: Some("c".into()),
@@ -271,7 +276,7 @@ fn local_rows() -> Vec<LocalRow> {
     let answer = LocalSender::Answer { done: false };
     let senders = [LocalSender::Human, LocalSender::Surface, heard, answer]
         .into_iter()
-        .chain(verbs.map(LocalSender::Command));
+        .chain(commands.map(LocalSender::Command));
     add(
         &mut all,
         senders.map(|sender| {
@@ -912,8 +917,8 @@ fn a_refused_line_names_the_path_and_the_rule() {
             r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "server", "command", "answer""#,
         ),
         (
-            control(r#"{"posted":{"sender":{"command":{"other":{"rewind":"3"}}},"text":""}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": tag "command": tag "other": tag "rewind": expected JSON number, got string"#,
+            control(r#"{"posted":{"sender":{"command":{"rewind":"3"}},"text":""}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": tag "command": tag "rewind": expected JSON number, got string"#,
         ),
         (
             control(r#"{"taken":{"posts":[]}}"#),

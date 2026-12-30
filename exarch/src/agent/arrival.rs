@@ -92,7 +92,7 @@ fn admit(
             elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         }),
         Some(PostDetail::Done(done)) => Some(completion_display(done.clone())),
-        Some(PostDetail::Model(_)) | None => None,
+        None => None,
     };
     Some((display, Prompt { text, voice }))
 }

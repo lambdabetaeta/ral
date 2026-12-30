@@ -10,7 +10,7 @@ use crate::page::messages::{
 };
 use crate::page::page_view::PageView;
 use exarch::provider::PickByName;
-use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, UserMessage, Verb};
+use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, UserMessage};
 use exarch::window::{AccountAnswer, AccountQuestion, AgentCommand, Opening, Window, WindowEvent};
 use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
@@ -288,7 +288,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
 
     fn model(&mut self, named: PickByName) {
         match &mut self.run {
-            DriverPhase::Live(live) => live.window.model(ROOT, named),
+            DriverPhase::Live(live) => live.window.command(ROOT, AgentCommand::Model(named)),
             _ => self.return_unsent(Vec::new(), Some(UNREADY)),
         }
     }
@@ -571,9 +571,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             DriverPhase::Starting(_) | DriverPhase::Ended => return,
         };
         let asked = live.window.asked(commit);
-        let changing = (live.window.log()).waits(ROOT, |verb| {
-            matches!(verb, Verb::Other(AgentCommand::Folder(_)))
-        });
+        let changing =
+            (live.window.log()).waits(ROOT, |command| matches!(command, AgentCommand::Folder(_)));
         let drawn = live.picture.slice(commit, asked);
         let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
         for row in commit.records() {

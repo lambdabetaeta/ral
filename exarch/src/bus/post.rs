@@ -1,6 +1,6 @@
 //! Commands, outcomes and model notices.
 
-use crate::record::{AgentCommand, Sender, Verb};
+use crate::record::{AgentCommand, Sender};
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
@@ -44,8 +44,8 @@ impl Source {
             Sender::Report { .. } => Self::Agent,
             Sender::Wakeup { .. } => Self::Schedule,
             Sender::Surface => Self::Surface,
-            Sender::Command(Verb::Model) => Self::Model,
-            Sender::Command(Verb::Other(command)) => match command {
+            Sender::Command(command) => match command {
+                AgentCommand::Model(_) => Self::Model,
                 AgentCommand::New { .. }
                 | AgentCommand::Branch { .. }
                 | AgentCommand::Context

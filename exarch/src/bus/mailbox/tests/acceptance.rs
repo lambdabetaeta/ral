@@ -2,16 +2,14 @@ use super::*;
 use crate::bus::AgentLog;
 use crate::bus::Declined;
 use crate::bus::UserAction;
-use crate::provider::{Account, Choice, Pick, Tuning};
+use crate::provider::{PickByName, Tuning};
 use crate::record::AgentCommand;
 use crate::record::BirthKind;
-use crate::record::Verb;
 use ral_core::process::RootCause;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// The live state marks exactly the pending posts in `units`, and every pending
-/// `/model` has its choice.
+/// The live state marks exactly the pending posts in `units`.
 fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<OfferedItem>) {
     address
         .inspect(|view| {
@@ -24,9 +22,6 @@ fn assert_queue_is_mail(address: &AgentAddress, units: &VecDeque<OfferedItem>) {
                     .eq(pending.iter().filter(|id| offered_posts.contains(id)))
             );
             assert!(live.extras.keys().all(|id| pending.contains(id)));
-            assert!(view.mail().pending().all(|(id, post)| {
-                post.sender != Sender::Command(Verb::Model) || live.extras.contains_key(&id)
-            }));
         })
         .unwrap();
 }
@@ -36,12 +31,10 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
     let (_dir, journal, mut root) = journaled("mailbox-queue-oracle");
     let address = root.address().clone();
     let _exchange = start(&mut root);
-    let pick = Pick {
-        choice: Choice {
-            account: Account::built_in("openrouter"),
-            model: "switched-model".into(),
-            via: None,
-        },
+    let pick = PickByName {
+        account: "openrouter".into(),
+        model: "switched-model".into(),
+        via: None,
         tuning: Tuning::default(),
     };
     for round in 0..4 {
@@ -49,7 +42,9 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
         address
             .act(UserAction::Command(AgentCommand::Resources))
             .unwrap();
-        address.act(UserAction::Model(pick.clone())).unwrap();
+        address
+            .act(UserAction::Command(AgentCommand::Model(pick.clone())))
+            .unwrap();
         address.say(&format!("later {round}")).unwrap();
         assert_queue_is_mail(&address, &VecDeque::new());
         let mut offered = root.drain();

@@ -1,9 +1,10 @@
 //! A window whose link is cut, and which dials again.
 
 use super::*;
+use crate::agent_directory::UserAction;
 use crate::record::{AgentCommand, JobId, Recorded, Token};
 use crate::window::away::Redial;
-use crate::window::messages::{NumberedAction, SentAction, ToRun};
+use crate::window::messages::{NumberedAction, ToRun};
 use crate::window::socket::{Reading, SocketStream, UnixStream};
 use crate::window::{Ends, Opening};
 use ral_core::test_helper::eventually;
@@ -131,7 +132,7 @@ fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
     let whole = length(&ToRun::NumberedAction(NumberedAction {
         number: 1,
         agent: AgentId::new(0),
-        action: SentAction::Post(text(0).into()),
+        action: UserAction::Post(text(0).into()),
     }));
     for cut in 0..=whole {
         let (mut window, release) = cut_once(&hub, [hello() + cut, usize::MAX]);
@@ -425,12 +426,12 @@ fn without_a_link_nothing_is_sent_and_each_act_is_told_so() {
     assert!(lost(&window).starts_with("no link to box since "));
     while window.within(Duration::from_millis(100)).is_some() {}
     for action in [
-        SentAction::Post("words".into()),
-        SentAction::Stop(Some(JobId::from(1))),
-        SentAction::Recall,
-        SentAction::Command(AgentCommand::Clear),
+        UserAction::Post("words".into()),
+        UserAction::Stop(Some(JobId::from(1))),
+        UserAction::Recall,
+        UserAction::Command(AgentCommand::Clear),
     ] {
-        let words = matches!(action, SentAction::Post(_));
+        let words = matches!(action, UserAction::Post(_));
         window.send(main, action);
         let Some(WindowEvent::Declined { why, back, .. }) = window.within(Duration::ZERO) else {
             panic!("it is not answered");

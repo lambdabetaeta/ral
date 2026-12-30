@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 5f6cba842
-verified_at_date: 2026-12-28
+verified_at_commit: 164800151
+verified_at_date: 2026-12-30
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, AgentDirectory::act, Window, Hub]
 ---
 
@@ -19,7 +19,9 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 
 A listener's birth (`BirthKind::Listener`) holds what it listens to. Each post of what its server says (`LocalSender::Server`) moves the cursor in its own line, so an event is in the mail exactly when the cursor has passed it; a post without a cursor ends the listening.
 
-The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value. Only a command's `Verb` is read through it: no run writes a deep one.
+The log's enums are tagged externally: serde reads an internally tagged record through its own buffer, which recurses on the native stack for a deep reply value.
+
+**A payment is one line with what it goes with**: the agent's status and the parent's notice, and with them the settlement of its job or the row of its reply.
 
 A local batch may carry `LocalControl::Asked`, the number of a window's action, by which that window learns that it was taken. The row moves no agent's state and no view shows it, so a line of it alone is legal.
 
@@ -48,7 +50,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 - The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief, model and what a listener listens to), what was spent, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
 - One lock holds the log, the live state of every living agent, and the volatile marks: cut roots, attachments, the certified cursor and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context (an opening's turn among them: it is the next), writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses. The builders hold the policy and `apply` only the laws the folds and readers rely on, so an older line stays readable after a choice changes ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
-- A window's action is judged under the same lock (`AgentDirectory::act`). What a window had sent before it came back over a new link is void, and dropped ([[design/window|window]]). An action that cannot be done (the agent has ended, the job to stop is over, or nothing is queued to take back) is refused and writes nothing. Otherwise one line bears `Asked` and the effect of the action, written before the lock is let go and certified by the caller, so a stop waits for no sync.
+- A window's action is judged under the same lock (`AgentDirectory::act`). What a window had sent before it came back over a new link is void, and dropped ([[design/window|window]]). An action that cannot be done (the agent has ended, the job to stop is over, or nothing is queued to take back) is refused and writes nothing. Otherwise one line bears `Asked` and the effect of the action, written before the lock is let go and certified by the caller, so a stop waits for no sync. A Stop's line holds `Stopped`, and a queue's withdrawal beside it.
 - A failed run returns its failure. A line that names a closed agent returns `Ended`, and one that names a cut agent the cut's cause. Neither cuts anything, since a thread may still write before its scope is cancelled. A refused line is an authorship bug: it returns the refusal and cuts the human-root trees it names. A failed write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]). The latch is set under the run lock and checked before every append, so no line follows a partial one.
 - A birth records only that its child inherits; the child's context is made from its actor's ([[internals/context-fold|context fold]]). A message, report or subtree close cannot leave half its durable effects on another line.
 - A recovery scan folds each line with `Replay::accept`, through the same `Line::apply` and ledger step as the writer; it runs no effects.

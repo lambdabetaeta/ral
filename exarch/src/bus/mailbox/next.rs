@@ -10,7 +10,7 @@ use crate::crash::Point;
 use crate::record::context::Context;
 use crate::record::{
     AgentCommand, AgentId, Authored, Cause, JobId, Life, LocalControl, LocalRow, LocalTranscript,
-    Mail, NonEmpty, Post, Sender, Status, Unavailable, Verb, grouped,
+    Mail, NonEmpty, Post, Sender, Status, Unavailable, grouped,
 };
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
@@ -85,11 +85,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     let posts =
         waiting(mail, live).skip_while(|(_, post)| held(live, post) || !admits(me, mail, post));
     let run = grouped(posts.filter(|(_, post)| {
-        waits |= early
-            && matches!(
-                post.sender,
-                Sender::Command(Verb::Other(AgentCommand::Folder(_)))
-            );
+        waits |= early && matches!(post.sender, Sender::Command(AgentCommand::Folder(_)));
         !waits || working && matches!(post.sender, Sender::Report { .. })
     }))
     .next();

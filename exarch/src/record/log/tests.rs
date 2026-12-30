@@ -10,7 +10,7 @@ use crate::record::{
     AgentCommand, Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome,
     Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript,
     ModelSelection, RecordedFolder, Schedule, ScheduleOrigin, SeedKind, Sender, SideRow, Started,
-    Status, Survivors, Verb,
+    Status, Survivors,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -488,18 +488,15 @@ impl Seeded {
             });
             PostId::of(&push(local(agent, LocalRow::Control(row)))[0])
         };
-        let close = post(
-            CHILD,
-            LocalSender::Command(Verb::Other(AgentCommand::Close)),
-        );
+        let close = post(CHILD, LocalSender::Command(AgentCommand::Close));
         let _ = post(CHILD, LocalSender::Surface);
         let surface = post(ROOT, LocalSender::Surface);
         let human = post(ROOT, LocalSender::Human);
-        let clear = post(ROOT, LocalSender::Command(Verb::Other(AgentCommand::Clear)));
+        let clear = post(ROOT, LocalSender::Command(AgentCommand::Clear));
         let requested = Some("requested".into());
         let new = post(
             ROOT,
-            LocalSender::Command(Verb::Other(AgentCommand::New { name: requested })),
+            LocalSender::Command(AgentCommand::New { name: requested }),
         );
         for (label, cron) in [("cron", Some("* * * * *")), ("once", None)] {
             let _ = push(booking(ROOT, label, cron, ScheduleOrigin::Agent));
@@ -796,7 +793,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     drop(append(&mut run, paid.clone()));
     run.assert_refused(paid, "field `report`");
     let clear = |agent| {
-        let sender = LocalSender::Command(Verb::Other(AgentCommand::Clear));
+        let sender = LocalSender::Command(AgentCommand::Clear);
         let text = "/clear".into();
         let row = LocalControl::Posted(LocalPost {
             sender,
@@ -972,11 +969,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
             false,
             true,
         ),
-        (
-            Sender::Command(Verb::Other(AgentCommand::Close)),
-            false,
-            false,
-        ),
+        (Sender::Command(AgentCommand::Close), false, false),
         (Sender::Surface, false, false),
         (Sender::Seed(SeedKind::Continue), false, false),
     ];
@@ -1036,10 +1029,10 @@ fn what_an_asking_and_its_answer_leave_shared() {
         })
     };
     let ask = LocalControl::Posted(LocalPost {
-        sender: LocalSender::Command(Verb::Other(AgentCommand::Folder(FolderChange::Withdraw {
+        sender: LocalSender::Command(AgentCommand::Folder(FolderChange::Withdraw {
             folder: 0,
             survivors: Survivors::Spare,
-        }))),
+        })),
         text: "take back".into(),
         pictures: Vec::new(),
     });
@@ -1384,7 +1377,7 @@ fn a_ledger_alone_folds_what_the_run_folded() {
         )
     });
     append(|_| {
-        let sender = LocalSender::Command(Verb::Other(AgentCommand::Clear));
+        let sender = LocalSender::Command(AgentCommand::Clear);
         let text = "/clear".into();
         let row = LocalControl::Posted(LocalPost {
             sender,

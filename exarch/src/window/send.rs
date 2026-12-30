@@ -2,10 +2,11 @@
 //! by the run's refusal; and the words that come back.
 
 use super::WindowEvent;
-use super::messages::{NumberedAction, Rejoin, SentAction, ToRun, send};
+use super::messages::{NumberedAction, Rejoin, ToRun, send};
+use crate::agent_directory::UserAction;
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Ledger, PostId, Record, Sender, Token, UserMessage,
-    Verb, said,
+    said,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -28,7 +29,7 @@ pub(super) struct ActionSender {
 /// An action that was sent, until it is refused or the line that bears it is certified.
 struct Unsettled {
     agent: AgentId,
-    action: SentAction,
+    action: UserAction,
     /// The line that bears it, once that is read.
     line: Option<u64>,
 }
@@ -42,9 +43,9 @@ fn words(event: &WindowEvent) -> &[UserMessage] {
 }
 
 /// `action` was not taken: words go back.
-pub(super) fn refused(agent: AgentId, action: SentAction, why: String) -> WindowEvent {
+pub(super) fn refused(agent: AgentId, action: UserAction, why: String) -> WindowEvent {
     let back = match action {
-        SentAction::Post(message) => Some(message),
+        UserAction::Post(message) => Some(message),
         _ => None,
     };
     WindowEvent::Declined { agent, why, back }
@@ -78,7 +79,7 @@ impl ActionSender {
     pub(super) fn act(
         &mut self,
         agent: AgentId,
-        action: SentAction,
+        action: UserAction,
         heals: bool,
     ) -> Option<WindowEvent> {
         self.last += 1;
@@ -124,7 +125,7 @@ impl ActionSender {
         let mut untaken: Vec<_> = untaken
             .map(|(_, Unsettled { agent, action, .. })| {
                 let what = match &action {
-                    SentAction::Post(_) => "your message, which is in the box".into(),
+                    UserAction::Post(_) => "your message, which is in the box".into(),
                     other => format!("this: {other}"),
                 };
                 let why = format!("the link was cut, and the exarchate's log does not have {what}");
@@ -158,7 +159,7 @@ impl ActionSender {
     /// Whether a Stop or a recall of `agent` is unsettled.
     pub(super) fn taking_back(&self, agent: AgentId) -> bool {
         (self.unsettled.values()).any(|sent| {
-            sent.agent == agent && matches!(sent.action, SentAction::Recall | SentAction::Stop(_))
+            sent.agent == agent && matches!(sent.action, UserAction::Recall | UserAction::Stop(_))
         })
     }
 
@@ -169,7 +170,7 @@ impl ActionSender {
     }
 
     /// Iterate over sent actions for `agent` not yet seen in the log, in order.
-    pub(super) fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &SentAction> {
+    pub(super) fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &UserAction> {
         (self.unsettled.values())
             .filter(move |sent| sent.agent == agent && sent.line.is_none())
             .map(|sent| &sent.action)
@@ -178,7 +179,7 @@ impl ActionSender {
     /// The posts for `agent` that no line seen bears yet, in order.
     pub(super) fn on_their_way(&self, agent: AgentId) -> impl Iterator<Item = &UserMessage> {
         self.unborne(agent).filter_map(|action| match action {
-            SentAction::Post(message) => Some(message),
+            UserAction::Post(message) => Some(message),
             _ => None,
         })
     }
@@ -186,14 +187,14 @@ impl ActionSender {
     /// Whether a rewind of `agent` is on its way.
     pub(super) fn rewinding(&self, agent: AgentId) -> bool {
         (self.unborne(agent))
-            .any(|action| matches!(action, SentAction::Command(AgentCommand::Rewind(_))))
+            .any(|action| matches!(action, UserAction::Command(AgentCommand::Rewind(_))))
     }
 
     /// A refused post gives its words back; a refused Stop or recall wanted
     /// what is so already.
     pub(super) fn declined(&mut self, number: u64, why: String) -> Option<WindowEvent> {
         let Unsettled { agent, action, .. } = self.unsettled.remove(&number)?;
-        let moot = matches!(action, SentAction::Recall | SentAction::Stop(_));
+        let moot = matches!(action, UserAction::Recall | UserAction::Stop(_));
         (!moot).then(|| refused(agent, action, why))
     }
 
@@ -240,8 +241,8 @@ impl ActionSender {
         // Nothing else says that a queued `/new` or `/branch` went with a close.
         let unrun = pending().filter_map(|(id, post)| {
             let verb = match post.sender {
-                Sender::Command(Verb::Other(AgentCommand::New { .. })) => "/new",
-                Sender::Command(Verb::Other(AgentCommand::Branch { .. })) => "/branch",
+                Sender::Command(AgentCommand::New { .. }) => "/new",
+                Sender::Command(AgentCommand::Branch { .. }) => "/branch",
                 _ => return None,
             };
             back(id).then(|| WindowEvent::Declined {

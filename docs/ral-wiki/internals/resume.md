@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 99206dd03
-verified_at_date: 2026-12-29
+verified_at_commit: 164800151
+verified_at_date: 2026-12-30
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
 ---
 
@@ -72,11 +72,24 @@ The planner does no I/O. It seals into a draft, under the same checks as a live 
 3. one staging line for the new seeds, if any.
 
 - Each due booking yields at most one pending wakeup: a one-shot is consumed, a recurring one advances past the resume time.
-- A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report or abandoned prompt input suffices. Wakeups, commands and surfaces alone do not.
+- A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report, answer or abandoned prompt input suffices. A stopping job does not: the person ended it. Wakeups, commands and surfaces alone do not.
 - The pictures of the messages that an opening imports follow its note's row, in the order of the messages. In the note, a message's words end in their count, as `[2 pictures]`, so that the agent can tell whose they are.
-- An opening settles the open job, fails an owed request and posts that report to the parent on the same line. A listener's unread server post is reserved, so it is still to be read. The opening imports pending user, agent, report and wakeup text in post order into one transcript turn, behind exarch's note of what was restored, and withdraws stale commands, surfaces and continuations. An import opens no job and takes no request to answer. The resulting life is idle or interrupted.
+- An opening settles the open job, fails an owed request and posts that report to the parent on the same line. A listener's unread server post is reserved, so it is still to be read. The opening imports pending user, agent, report, answer and wakeup text in post order into one transcript turn, behind exarch's note of what was restored, and withdraws stale commands, surfaces and continuations. An import opens no job and takes no request to answer. The resulting life is idle or interrupted.
 - A supplied prompt is staged for the first open root, `--continue` for interrupted roots only. A headless continuation of a run that is not interrupted is refused here, since only the fold knows.
 - **Every prefix of the batch is a valid log**, from which a later resume with the same outcomes converges on the same facts: each line consumes what caused it ([[invariants/retrying-recovery-preserves-its-decisions|retrying recovery]]). The resume notice distinguishes recovered facts (helpers, wakeups, pins) from lost shell bindings, working directory and workers.
+
+What a cut at each point leaves:
+
+| cut | after resume |
+|---|---|
+| before a yes's line, or the yes was void | the question stands, or was answered already |
+| the yes's line written, the files changed in part, wholly or not at all | the agent is told that the yes was given and not confirmed; the start reads the files, and asks about a project's text that is not approved |
+| an answer written, not yet read | the agent reads it |
+| `/model` queued | withdrawn with a note, the old model stands |
+| a reply, in its batch | it stands, and the call in hand may have run; if the parent has asked again, that debt fails as `Restarted` |
+| a Stop whose line a power loss took | interrupted, as if it was not stopped |
+| `Stopped`, not yet settled | not interrupted, unless input or a report waits; a debt is paid `Restarted` and a helper's bookings stand |
+| `/clear` written, stopped while the old engine ends | cleared, with a new shell |
 
 ## Commit
 

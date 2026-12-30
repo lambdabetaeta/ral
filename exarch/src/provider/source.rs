@@ -93,14 +93,7 @@ pub struct Choice {
     pub via: Option<UpstreamList>,
 }
 
-/// A model and its tuning: what a human picks and an agent runs on.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pick {
-    pub choice: Choice,
-    pub tuning: Tuning,
-}
-
-/// The part of a [`Pick`] sent to the run, which finds the account.
+/// A model and its tuning, as a person picks them: the run finds the account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PickByName {
@@ -109,6 +102,13 @@ pub struct PickByName {
     pub model: String,
     pub via: Option<UpstreamList>,
     pub tuning: Tuning,
+}
+
+impl PickByName {
+    /// As [`crate::provider::pricing::ModelCaps::sees`].
+    pub(crate) fn sees(&self) -> bool {
+        super::pricing::caps_or_default(&self.model).sees()
+    }
 }
 
 /// Where a session's providers come from.
@@ -260,32 +260,26 @@ impl ProviderSource {
         }
     }
 
-    /// The pick `named` names on this session's accounts. A scripted session has
+    /// The choice `named` names on this session's accounts. A scripted session has
     /// those of the scripted and the built-in services.
     ///
     /// # Errors
     /// No such account is known.
-    pub(crate) fn pick(&self, named: PickByName) -> Result<Pick, String> {
-        let PickByName {
-            account: id,
-            model,
-            via,
-            tuning,
-        } = named;
+    pub(crate) fn choice(&self, named: &PickByName) -> Result<Choice, String> {
+        let id = &named.account;
         let account = match self {
-            Self::Live(stores) => accounts::find(&stores.store.lock_ignore_poison(), &id)?,
+            Self::Live(stores) => accounts::find(&stores.store.lock_ignore_poison(), id)?,
             Self::Scripted(_) => std::iter::once(scripted_service())
                 .chain(built_in_services())
                 .map(Account::of_service)
-                .find(|account| account.id.as_str() == id)
+                .find(|account| account.id.as_str() == *id)
                 .ok_or_else(|| format!("no account '{id}' is known on this computer"))?,
         };
-        let choice = Choice {
+        Ok(Choice {
             account,
-            model,
-            via,
-        };
-        Ok(Pick { choice, tuning })
+            model: named.model.clone(),
+            via: named.via.clone(),
+        })
     }
 
     /// Mint `choice` on this session's engine — the one place every

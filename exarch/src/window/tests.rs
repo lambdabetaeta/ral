@@ -612,7 +612,7 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
         hub(&host).host(|dial| {
             let mut window = Window::open(dial).unwrap();
             let main = born(&mut window);
-            window.model(main, named(&account, "other-model", None));
+            window.command(main, AgentCommand::Model(named(&account, "other-model", None)));
             let events = until(&mut window, |_, event| {
                 matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {
                     matches!(row.value(), Record::Control(Control::ModelChanged { .. }))
@@ -645,7 +645,10 @@ fn a_switch_is_not_saved_over_a_later_lines() {
     hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        window.model(main, named(&account, "other-model", None));
+        window.command(
+            main,
+            AgentCommand::Model(named(&account, "other-model", None)),
+        );
         // Taken after the switch is done with.
         window.command(main, AgentCommand::Context);
         let _ = until(&mut window, |_, event| {
@@ -670,7 +673,10 @@ fn the_run_saves_nothing_of_a_failed_switch() {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let via = UpstreamList::parse("novita").unwrap();
-        window.model(main, named(&account, "unbuildable", Some(via)));
+        window.command(
+            main,
+            AgentCommand::Model(named(&account, "unbuildable", Some(via))),
+        );
         let _ = until(&mut window, |_, event| {
             matches!(event, WindowEvent::Declined { why, .. } if why.contains("unbuildable"))
                 || matches!(event, WindowEvent::Slice(slice) if slice.records().iter().any(|row| {

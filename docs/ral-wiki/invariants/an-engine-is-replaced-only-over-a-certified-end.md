@@ -6,6 +6,7 @@
 
 - A transport failure is not evidence that the outgoing engine's processes are gone; a successor could otherwise run alongside them under different grants.
 - Terminal engine loss does not itself seal the agent: the in-flight batch can record its repair before the helper closes or the human root is cut.
+- A Stop ends a `/clear` that waits for the old engine, not the need for its end: the engine is severed (`Engine::sever`) and replaced as any lost one (`a_stop_ends_a_clear_that_waits_for_the_old_engine`).
 
 ## Where
 

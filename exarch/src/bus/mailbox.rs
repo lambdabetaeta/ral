@@ -5,7 +5,6 @@ use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
 use super::run::{Guard, Run};
 use crate::failure::DecodeRefusal;
-use crate::provider::Pick;
 use crate::record::{
     AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow, Status,
     Unavailable,
@@ -64,8 +63,6 @@ pub(crate) enum PostDetail {
     },
     /// The worker completion a surface post announces.
     Done(DoneEvent),
-    /// The choice behind a `/model`, which its post cannot say.
-    Model(Pick),
 }
 
 /// Dropping the mailbox removes the agent's live state, then releases its name.

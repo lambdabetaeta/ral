@@ -7,7 +7,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{AgentLog, FollowUp, OfferedItem, OfferedItems};
 use crate::failure::{AgentFailure, ContextFailure, EngineStep};
-use crate::provider::Pick;
+use crate::provider::PickByName;
 use crate::provider::state::{self, State};
 use crate::record::{
     AgentCommand, Authored, BirthKind, Cause, FolderChange, Forensic, LocalTranscript,
@@ -35,11 +35,6 @@ pub(super) fn take_front(
 ) -> Result<Option<Decision>, Unavailable> {
     let (post, command) = match offered.front() {
         Some(OfferedItem::Command(post, command)) => (*post, command),
-        Some(OfferedItem::Model(_, pick)) => {
-            let pick = pick.clone();
-            switch_model(offered, body, fleet, pick, within)?;
-            return Ok(None);
-        }
         Some(OfferedItem::Join(_)) => {
             if let Some(id) = offered.join()? {
                 join(body, id);
@@ -143,6 +138,10 @@ pub(super) fn take_front(
                        `--folder`";
             refuse(offered, &mut body.log, why.into())?;
         }
+        AgentCommand::Model(named) => {
+            let named = named.clone();
+            switch_model(offered, body, fleet, &named, within)?;
+        }
     }
     Ok(None)
 }
@@ -152,17 +151,17 @@ fn switch_model(
     offered: &mut OfferedItems<'_>,
     body: &mut Body,
     fleet: &Arc<Fleet>,
-    pick: Pick,
+    named: &PickByName,
     within: &Scope,
 ) -> Result<(), Unavailable> {
-    let Pick { choice, tuning } = pick;
     let policy = &fleet.launch.policy;
     let writer = body.log.emitter().clone();
     let admit: crate::provider::Admission =
         Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
-    let built = policy
-        .provider_source
-        .build(&choice, &tuning, policy.max_tokens, &admit)
+    let source = &policy.provider_source;
+    let built = source
+        .choice(named)
+        .and_then(|choice| source.build(&choice, &named.tuning, policy.max_tokens, &admit))
         .and_then(|client| match within.cause() {
             Some(why) => Err(AgentFailure::NotStarted(why).to_string()),
             None => Ok(client),
@@ -180,7 +179,7 @@ fn switch_model(
         Err(error) => refuse(
             offered,
             &mut body.log,
-            format!("could not switch to {}: {error}", choice.model),
+            format!("could not switch to {}: {error}", named.model),
         )?,
     }
     Ok(())

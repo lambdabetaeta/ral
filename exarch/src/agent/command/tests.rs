@@ -6,7 +6,7 @@ use crate::bus::{Next, commits_after, run_commits};
 use crate::provider::scripted::Script;
 use crate::provider::state;
 use crate::provider::{
-    Account, Choice, Login, Pick, ProviderSource, Tuning, UpstreamList, unrecorded,
+    Account, Choice, Login, PickByName, ProviderSource, Tuning, UpstreamList, unrecorded,
 };
 use crate::record::{
     AgentCommand, Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
@@ -238,13 +238,11 @@ fn minting(scripts: Vec<Script>, max_tokens: Option<u32>) -> Agent {
     Agent::for_test_with(launch).unwrap()
 }
 
-fn routed_pick() -> Pick {
-    Pick {
-        choice: Choice {
-            account: Account::built_in("openrouter"),
-            model: "switched-model".into(),
-            via: Some(UpstreamList::parse("deepinfra/fp8").unwrap()),
-        },
+fn routed_pick() -> PickByName {
+    PickByName {
+        account: "openrouter".into(),
+        model: "switched-model".into(),
+        via: Some(UpstreamList::parse("deepinfra/fp8").unwrap()),
         tuning: Tuning {
             temperature: Some(0.7),
             top_p: Some(0.9),
@@ -253,10 +251,10 @@ fn routed_pick() -> Pick {
     }
 }
 
-fn is_pick(selected: &crate::provider::ModelSelection, pick: &Pick) -> bool {
-    selected.model == pick.choice.model
-        && selected.account == pick.choice.account.id.as_str()
-        && selected.via == pick.choice.via
+fn is_pick(selected: &crate::provider::ModelSelection, pick: &PickByName) -> bool {
+    selected.model == pick.model
+        && selected.account == pick.account
+        && selected.via == pick.via
         && selected.tuning == pick.tuning
 }
 
@@ -273,7 +271,7 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
         }
         let pick = routed_pick();
         let old = session.body.client.selected().clone();
-        let action = UserAction::Model(pick.clone());
+        let action = UserAction::Command(AgentCommand::Model(pick.clone()));
         let (post, syncs, commits) = take_within(&mut session, action, &within);
         let [commit] = commits.as_slice() else {
             panic!("one take line: {commits:?}");
@@ -306,7 +304,7 @@ fn a_switch_that_cannot_be_certified_is_not_saved_and_that_is_told() {
     let project = OwnDir::for_test("uncertified-switch").unwrap();
     let saved = &session.fleet.launch.policy.saved_model;
     saved.lock_ignore_poison().project = Ok(project.clone());
-    let action = UserAction::Model(routed_pick());
+    let action = UserAction::Command(AgentCommand::Model(routed_pick()));
     session.address().act(action).unwrap();
     let Next::Command { mut offered, .. } = session.mailbox.next() else {
         panic!("a queued command offers a hand");
@@ -346,7 +344,10 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
         .unwrap();
     assert_eq!(old.selected().max_tokens, None);
     set_provider(&mut session, old);
-    take(&mut session, UserAction::Model(routed_pick()));
+    take(
+        &mut session,
+        UserAction::Command(AgentCommand::Model(routed_pick())),
+    );
     let selected = session.address().inspect(|view| view.selected().clone());
     assert_eq!(selected.unwrap().max_tokens, Some(731));
 }

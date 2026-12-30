@@ -158,6 +158,13 @@ pub(super) fn never_ask() {
     let _ = ASKED.set(());
 }
 
+/// Take `listing` for the process's catalog.
+#[cfg(test)]
+pub(crate) fn list(listing: serde_json::Value) {
+    let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
+    assert!(CATALOG.set(build_snapshot(listing.data)).is_ok());
+}
+
 /// Ask for the catalog a first time in this process, or wait for whoever does.
 /// It may fail, and nobody waits for a later one.
 pub(super) async fn asked(dir: Option<&OwnDir>) {
@@ -495,11 +502,9 @@ mod tests {
     #[test]
     fn a_declared_endpoint_has_no_price() {
         ral_core::isolated!(a_declared_endpoint_has_no_price, || {
-            let listing = serde_json::json!({"data": [
+            list(serde_json::json!({"data": [
                 {"id": "m", "pricing": {"prompt": "1", "completion": "1"}},
-            ]});
-            let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
-            assert!(CATALOG.set(build_snapshot(listing.data)).is_ok());
+            ]}));
             for (account, priced) in [
                 (Account::built_in("anthropic"), true),
                 (Account::declared("local"), false),

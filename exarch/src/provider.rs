@@ -46,7 +46,7 @@ pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, 
 pub use retry::PATIENCE;
 pub(crate) use retry::wait_for_cancel;
 pub use source::PickByName;
-pub use source::{Choice, Pick, ProviderSource, ProviderStores};
+pub use source::{Choice, ProviderSource, ProviderStores};
 pub use stream::{Delta, Served, StepOut};
 #[cfg(test)]
 pub(crate) use thinking::EMPTY_ASSISTANT_STUB;

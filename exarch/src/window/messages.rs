@@ -3,15 +3,11 @@
 //! kind other than `sum`.
 
 use super::accounts::{AccountAnswer, AccountQuestion};
-use crate::agent_directory::LiveUpdate;
+use crate::agent_directory::{LiveUpdate, UserAction};
 use crate::card::Card;
-use crate::provider::PickByName;
-use crate::record::{
-    AgentCommand, AgentId, AgentState, Cursor, JobId, Resumed, Token, UserMessage,
-};
+use crate::record::{AgentId, AgentState, Cursor, Resumed, Token};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
@@ -76,36 +72,7 @@ pub(crate) struct Rejoin {
 pub(crate) struct NumberedAction {
     pub(crate) number: u64,
     pub(crate) agent: AgentId,
-    pub(crate) action: SentAction,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum SentAction {
-    Post(UserMessage),
-    Command(AgentCommand),
-    Model(PickByName),
-    Recall,
-    Stop(Option<JobId>),
-    /// To the change of a config file that the agent asked for in `line`.
-    Answer {
-        line: u64,
-        yes: bool,
-    },
-}
-
-impl fmt::Display for SentAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Post(message) => write!(f, "the prompt: {message}"),
-            Self::Command(command) => command.fmt(f),
-            Self::Model(named) => write!(f, "/model {}", named.model),
-            Self::Recall => f.write_str("taking queued prompts back"),
-            Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
-            Self::Answer { yes: true, .. } => f.write_str("your yes to a change of the config"),
-            Self::Answer { yes: false, .. } => f.write_str("your no to a change of the config"),
-        }
-    }
+    pub(crate) action: UserAction,
 }
 
 #[derive(Serialize, Deserialize)]

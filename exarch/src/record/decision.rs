@@ -11,7 +11,6 @@ use super::{
     AgentCommand, AgentId, Cause, Control, ControlState, EnquiryAction, Forensic, Forest, JobId,
     Lineage, Listening, LocalControl, LocalRow, Mail, Memory, NonEmpty, Picture, Post, PostId,
     Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started, Status, Transcript,
-    Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -840,12 +839,10 @@ impl LineEffect {
                     .map(|post| &post.sender);
                 let ((
                     BirthKind::Branch { .. },
-                    Some(Sender::Command(Verb::Other(AgentCommand::Branch { name }))),
+                    Some(Sender::Command(AgentCommand::Branch { name })),
                 )
-                | (
-                    BirthKind::New { .. },
-                    Some(Sender::Command(Verb::Other(AgentCommand::New { name }))),
-                )) = (kind, pending)
+                | (BirthKind::New { .. }, Some(Sender::Command(AgentCommand::New { name })))) =
+                    (kind, pending)
                 else {
                     return Err(pre.refuse(format!(
                         "birth: field `command` is {}, which is not the pending command that births this agent",
@@ -956,7 +953,7 @@ impl LineEffect {
                     !matches!(
                         mail.post(id),
                         Some(Post {
-                            sender: Sender::Command(Verb::Other(AgentCommand::Close)),
+                            sender: Sender::Command(AgentCommand::Close),
                             ..
                         })
                     )
@@ -1006,7 +1003,7 @@ impl LineEffect {
                 if !matches!(
                     mail.post(*command),
                     Some(Post {
-                        sender: Sender::Command(Verb::Other(AgentCommand::Clear)),
+                        sender: Sender::Command(AgentCommand::Clear),
                         ..
                     })
                 ) {

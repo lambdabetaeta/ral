@@ -38,6 +38,7 @@ pub use crate::failure::{Cause, Status};
 pub use crate::picture::Picture;
 pub use crate::policy::Sandbox;
 pub use crate::provider::ModelSelection;
+use crate::provider::PickByName;
 pub use context::{
     Author, Entry, GrepHits, Hit, NodeKind, RecordedGist, Span, Speaker, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
@@ -352,7 +353,7 @@ impl PostId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Post {
     pub sender: Sender,
     pub text: String,
@@ -366,7 +367,7 @@ impl Post {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Sender {
     Human,
     Agent {
@@ -382,7 +383,7 @@ pub enum Sender {
     },
     /// A server that the agent listens to.
     Server,
-    Command(Verb),
+    Command(AgentCommand),
     /// What came of a question that this agent asked the person. Not `done` while a yes is being
     /// carried out: until then nobody takes it up.
     Answer {
@@ -399,7 +400,7 @@ pub enum SeedKind {
 }
 
 /// What a window has an agent do.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCommand {
     New { name: Option<String> },
@@ -410,6 +411,7 @@ pub enum AgentCommand {
     Rewind(u64),
     Close,
     Folder(FolderChange),
+    Model(PickByName),
 }
 
 impl fmt::Display for AgentCommand {
@@ -427,17 +429,9 @@ impl fmt::Display for AgentCommand {
             Self::Rewind(turn) => write!(f, "/rewind {turn}"),
             Self::Close => f.write_str("/close"),
             Self::Folder(change) => change.fmt(f),
+            Self::Model(named) => write!(f, "/model {}", named.model),
         }
     }
-}
-
-/// What a command's post asks for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Verb {
-    /// Its choice is not logged here.
-    Model,
-    Other(AgentCommand),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -801,7 +795,7 @@ pub enum SideRow {
 }
 
 /// Who may post without a decision.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalSender {
     Human,
@@ -810,13 +804,13 @@ pub enum LocalSender {
     Server {
         cursor: Option<String>,
     },
-    Command(Verb),
+    Command(AgentCommand),
     Answer {
         done: bool,
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalPost {
     pub sender: LocalSender,
@@ -1033,7 +1027,7 @@ impl From<LocalSender> for Sender {
             LocalSender::Human => Self::Human,
             LocalSender::Surface => Self::Surface,
             LocalSender::Server { .. } => Self::Server,
-            LocalSender::Command(verb) => Self::Command(verb),
+            LocalSender::Command(command) => Self::Command(command),
             LocalSender::Answer { done } => Self::Answer { done },
         }
     }
