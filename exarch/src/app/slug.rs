@@ -21,7 +21,10 @@ use std::path::{Component, Path};
 /// is `-Users-x-proj-25cf7293a3713b73`.
 #[must_use]
 pub(crate) fn project_slug(cwd: &Path) -> String {
-    format!("{}-{}", readable_slug(cwd), identity_hash(cwd))
+    let readable = readable_slug(cwd);
+    // 238 leaves a name's 255 bytes room for the `-` and the identity's 16.
+    let readable = &readable[..readable.floor_char_boundary(238)];
+    format!("{readable}-{}", identity_hash(cwd))
 }
 
 /// The readable part of [`project_slug`]: each name of `cwd` joined with `-`.
@@ -104,5 +107,7 @@ mod tests {
         );
         assert!(a.starts_with("-a-b-c-") && b.starts_with("-a-b-c-"));
         assert_ne!(a, b);
+        let deep = format!("/{}", "é".repeat(200));
+        assert_eq!(project_slug(Path::new(&deep)).len(), 254);
     }
 }
