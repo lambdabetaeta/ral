@@ -21,7 +21,6 @@ use ral_core::fact::{DecodeCause, DecodeFailure, Projection};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::UserFile;
 use ral_core::path::{CwdPath, RemotePath, XdgKind, shown};
-use ral_core::process::{Deadlines, RootCause};
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
@@ -265,8 +264,7 @@ pub(crate) fn global(app: App, label: &str) -> Result<Option<Stated>, String> {
 /// How a text is run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Run {
-    /// For as long as it takes: a limit needs a thread, and at a start there may be none before the
-    /// keys are out of the environment.
+    /// The person's own, at a start: for as long as it takes.
     Starting,
     /// An agent proposed it, so it is given [`PATIENCE`].
     Proposed,
@@ -314,10 +312,6 @@ pub(crate) fn evaluate_trusted(
     cwd: &CwdPath,
     words: impl FnOnce(&LoadError) -> String,
 ) -> Result<Value, String> {
-    let patience = (run != Run::Starting)
-        .then(Deadlines::start)
-        .transpose()
-        .map_err(|e| format!("{label} cannot load: {e}"))?;
     let terminal = TerminalState::default();
     let runtime = match run {
         Run::Starting | Run::Proposed => ral_core::Builtins::default().runtime(terminal),
@@ -329,10 +323,7 @@ pub(crate) fn evaluate_trusted(
     // An agent may have written the text: nothing of it reaches the terminal.
     ral_core::shell::load::discard_output(&mut shell)
         .map_err(|e| format!("{label} cannot load: {e}"))?;
-    let over = shell.cancel_handle();
-    let late = over.clone();
-    let _armed = patience
-        .map(|deadlines| deadlines.arm(PATIENCE, move || late.cancel(RootCause::Terminated)));
+    let limited = (run != Run::Starting).then(|| shell.limit(PATIENCE));
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     shell
@@ -340,7 +331,9 @@ pub(crate) fn evaluate_trusted(
             ral_core::shell::load::evaluate_closed(&mooring, sh, source, origin, None)
         })
         .map_err(|e| match e {
-            _ if over.is_cancelled() => format!("{label} {origin}: it is not read in {PATIENCE:?}"),
+            _ if limited.is_some_and(|scope| scope.is_cancelled()) => {
+                format!("{label} {origin}: it is not read in {PATIENCE:?}")
+            }
             LoadError::Run(Break::Escape(Escape::Exit(code))) => format!(
                 "{label} {origin}: the config called exit {code}, but a config file is \
                  read for its declarations, not run to completion: is that really what it \

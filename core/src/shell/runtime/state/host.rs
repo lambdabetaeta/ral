@@ -11,7 +11,7 @@ use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
 use crate::path::GrantSpelling;
-use crate::process::{ScopeNode, SessionScope, TargetGroup};
+use crate::process::{Scope, ScopeNode, SessionScope, TargetGroup};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
@@ -19,6 +19,7 @@ use crate::shell::runtime::visible;
 use crate::shell::runtime::{ReapNotice, WorkerEntry};
 use crate::source::SourceDb;
 use std::sync::Arc;
+use std::time::Duration;
 
 impl Shell {
     /// The texts that the session's spans name.
@@ -30,6 +31,12 @@ impl Shell {
     /// at its poll points and also stops the session's workers.
     pub fn cancel_handle(&self) -> SessionScope {
         self.session.root.clone()
+    }
+
+    /// Time out what this shell evaluates once `limit` has passed. Answers the scope.
+    pub fn limit(&mut self, limit: Duration) -> Scope {
+        self.scope = Scope::clone(&self.scope.child_for(limit));
+        self.scope.clone()
     }
 
     /// A cancel handle for a run the host has not started yet, to be passed back
