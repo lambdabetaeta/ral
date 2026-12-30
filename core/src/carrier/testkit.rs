@@ -2,17 +2,21 @@
 
 use super::IdentityTransport;
 use crate::authority::policy::GrantStack;
-use crate::data::FOValue;
 use crate::engine::EngineDefinition;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
 use crate::path::EnginePath;
-use crate::process::{Scope, SessionScope};
-#[cfg(unix)]
-use crate::protocol::PROTOCOL_VERSION;
+use crate::process::SessionScope;
 use crate::protocol::{Attach, EngineSpec, Report, Run};
-use crate::shell::runtime::{Runtime, SessionHost, Surfaced};
+use crate::shell::runtime::Runtime;
 use crate::source::SourceOrigin;
+#[cfg(unix)]
+use crate::{
+    data::FOValue,
+    process::Scope,
+    protocol::PROTOCOL_VERSION,
+    shell::runtime::{SessionHost, Surfaced},
+};
 
 /// An engine definition that refuses child grant profiles.
 pub(crate) const fn definition(
@@ -36,9 +40,11 @@ pub(crate) static BARE: [EngineDefinition; 1] = [definition(
 )];
 
 /// A host and session host that answers as `.0` does.
+#[cfg(unix)]
 #[derive(Clone)]
 pub(crate) struct Answers<F>(pub(crate) F);
 
+#[cfg(unix)]
 impl<F: Fn(FOValue, &Scope) -> Result<FOValue, Error> + Send + Sync> SessionHost for Answers<F> {
     fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
         Ok(())
@@ -49,6 +55,7 @@ impl<F: Fn(FOValue, &Scope) -> Result<FOValue, Error> + Send + Sync> SessionHost
     }
 }
 
+#[cfg(unix)]
 impl<F: Fn(FOValue, &Scope) -> Result<FOValue, Error>> super::Host for Answers<F> {
     fn surface(&mut self, _: Surfaced, _: &Scope) {}
 
@@ -124,30 +131,22 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
     assert_eq!(received.unwound(), crate::error::Unwound::default());
 }
 
-/// A runtime whose `ask-host`, `ask-one` and `ask-two` ask a unit, a 1 and a 2, and return
-/// the host's `Int`.
+/// A runtime whose `ask-host` returns the host's `Int`.
 #[cfg(unix)]
 pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::shell::runtime::Value;
     use crate::typecheck::builtins::{pure, thunk};
     let mut runtime = crate::Builtins::default().runtime(spec.terminal)?;
-    let asking = |name, asked: FOValue| {
-        BuiltinEntry::new(
-            std::borrow::Cow::Borrowed(name),
-            |_| thunk(pure(crate::ty::Ty::int())),
-            "test-only: ask the host",
-            BuiltinBody::Captured(std::sync::Arc::new(move |_, mooring, shell| {
-                let answer = shell.enquire(mooring, asked.clone())?;
-                Ok(Value::from_datum(answer))
-            })),
-        )
-    };
-    let entries = vec![
-        asking("ask-host", FOValue::Unit),
-        asking("ask-one", FOValue::Int { value: 1 }),
-        asking("ask-two", FOValue::Int { value: 2 }),
-    ];
-    runtime.install_captured_builtins(&entries.into());
+    let entry = BuiltinEntry::new(
+        std::borrow::Cow::Borrowed("ask-host"),
+        |_| thunk(pure(crate::ty::Ty::int())),
+        "test-only: ask the host",
+        BuiltinBody::Captured(std::sync::Arc::new(|_, mooring, shell| {
+            let answer = shell.enquire(mooring, crate::data::FOValue::Unit)?;
+            Ok(Value::from_datum(answer))
+        })),
+    );
+    runtime.install_captured_builtins(&vec![entry].into());
     Ok(runtime)
 }

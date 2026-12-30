@@ -13,7 +13,7 @@
 
 - `Mooring::for_thread` constructs a `ThreadMooring` with the selected surface and the `SessionHost`, but not the run's enquiry handler or terminal authority (`core/src/shell/runtime/mooring.rs`); `spawn_child` picks the surface by owner (`core/src/shell/concurrency/birth.rs`); `DeferredSurface::flush` (`core/src/shell/concurrency/surface.rs`).
 - Order: `CompletionPermit::finish` publishes the end, then `DeferredSurface::flush` delivers (`core/src/shell/concurrency/handle.rs`, `birth.rs`).
-- Tests: `a_worker_flushes_its_surface_then_done`, `a_deferred_sink_cannot_hold_up_an_await` (`core/src/shell/builtins/concurrency/tests.rs`).
+- Tests: `a_worker_flushes_its_surface_then_done`, `a_session_host_cannot_hold_up_an_await` (`core/src/shell/builtins/concurrency/tests.rs`).
 
 ## See also
 

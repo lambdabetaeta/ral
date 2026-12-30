@@ -177,6 +177,22 @@ fn heard(peer: &mut channel::Channel) -> Frame {
     }
 }
 
+/// Read until the dispatch, and give its id.
+fn dispatched(peer: &mut channel::Channel) -> DispatchId {
+    loop {
+        if let Frame::Dispatch { id, .. } = heard(peer) {
+            return id;
+        }
+    }
+}
+
+/// A question of a worker or a stage.
+fn asks(peer: &mut channel::Channel, id: EnquiryId, run: Option<DispatchId>) {
+    let request = FOValue::Unit;
+    let asked = SessionEvent::Enquiry { id, run, request };
+    peer.write_frame(Frame::Session(asked)).unwrap();
+}
+
 struct SurfaceLog(Vec<Surfaced>);
 
 impl Host for SurfaceLog {
@@ -321,7 +337,7 @@ fn a_stop_ends_the_wait_for_a_busy_engine_before_anything_is_sent() {
     let earlier = DispatchId(u64::MAX);
     drop(
         (transport.line)
-            .ask(earlier, true, small(Frame::Ping(0)), None)
+            .ask(earlier, Some(Duration::MAX), small(Frame::Ping(0)), None)
             .unwrap(),
     );
     stop.cancel(CancelCause::Interrupted);
@@ -440,7 +456,7 @@ fn a_hangup_records_the_disconnect() {
 }
 
 #[test]
-fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
+fn a_session_frame_reaches_the_installed_session_host_with_no_dispatch() {
     struct Forwarding(Mutex<mpsc::Sender<Vec<Surfaced>>>);
     impl SessionHost for Forwarding {
         fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
@@ -578,21 +594,11 @@ fn the_end_stops_every_wait_and_returns_after_the_workers_threads() {
         let root = SessionScope::default();
         std::thread::scope(|threads| {
             threads.spawn(|| dispatch_to_report(&transport, run(), &mut host, &root));
-            let mut frames = std::iter::repeat_with(|| heard(&mut peer));
-            let dispatch = frames.find_map(|frame| match frame {
-                Frame::Dispatch { id, .. } => Some(id),
-                _ => None,
-            });
-            let (dispatch, request) = (dispatch.unwrap(), FOValue::Unit);
-            let (id, asked) = (EnquiryId(0), request.clone());
-            let event = Event::Enquiry { id, request: asked };
-            (peer.write_frame(Frame::Event {
-                id: dispatch,
-                event,
-            }))
-            .unwrap();
-            let id = EnquiryId(1);
-            (peer.write_frame(Frame::Session(SessionEvent::Enquiry { id, request }))).unwrap();
+            let id = dispatched(&mut peer);
+            let (asked, request) = (EnquiryId(0), FOValue::Unit);
+            let event = Event::Enquiry { id: asked, request };
+            peer.write_frame(Frame::Event { id, event }).unwrap();
+            asks(&mut peer, EnquiryId(1), None);
             let both = || [(); 2].map(|()| told.recv_timeout(2 * WAIT).unwrap());
             assert_eq!(both(), [None; 2]);
             if acknowledge {
@@ -604,6 +610,44 @@ fn the_end_stops_every_wait_and_returns_after_the_workers_threads() {
             drop(go);
             assert_eq!(ending.join().unwrap().is_ok(), acknowledge);
             assert!(!early, "a thread still answers a worker");
+        });
+    }
+}
+
+/// A stage or a loose worker asks, and then its engine says nothing more of its run.
+#[test]
+fn what_a_worker_asks_ends_with_its_run_or_as_it_withdraws() {
+    for (wall, cause) in [
+        (None, CancelCause::Interrupted),
+        (Some(Duration::from_millis(50)), CancelCause::TimedOut),
+        (None, CancelCause::Cancelled),
+    ] {
+        let loose = cause == CancelCause::Cancelled;
+        let (transport, mut peer) = quiet();
+        let (tell, told) = mpsc::channel();
+        transport.set_session_host(Arc::new(Answers(move |request, scope: &Scope| {
+            tell.send(None).unwrap();
+            tell.send(eventually(WAIT, || scope.cause())).unwrap();
+            Ok(request)
+        })));
+        attach(&transport);
+        let within = SessionScope::default().child();
+        std::thread::scope(|threads| {
+            let run = Run { wall, ..run() };
+            threads.spawn(|| dispatch_to_report(&transport, run, &mut (), &within));
+            let run = dispatched(&mut peer);
+            let id = EnquiryId(0);
+            asks(&mut peer, id, (!loose).then_some(run));
+            assert_eq!(told.recv_timeout(WAIT).unwrap(), None);
+            if loose {
+                peer.write_frame(Frame::Session(SessionEvent::Withdrawn(id)))
+                    .unwrap();
+            } else if wall.is_none() {
+                within.cancel(cause);
+            }
+            let ended = told.recv_timeout(2 * WAIT).unwrap();
+            transport.disconnect(closed(ConnectionClosed::TransportDropped));
+            assert_eq!(ended, Some(cause));
         });
     }
 }

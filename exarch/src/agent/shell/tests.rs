@@ -1,12 +1,16 @@
 //! Call-boundary bookkeeping and panic recovery.
 
 use super::*;
+use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
 use crate::bus::Uncommitted;
-use crate::record::{Record, Transcript};
+use crate::provider::ProviderSource;
+use crate::provider::scripted::Script;
+use crate::record::{Control, Record, Transcript, ViewEvent};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
-use ral_core::process::SessionScope;
+use ral_core::process::{CancelCause, SessionScope};
 use std::borrow::Cow;
+use std::time::Duration;
 
 static PANIC_BUILTINS: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("test-panic-now"),
@@ -304,4 +308,69 @@ fn what_a_result_leaves_out_is_in_the_file_it_names() {
     let (file, _) = rest.split_once('\'').unwrap();
     let read = run(&mut session, &format!("view-text '{file}' $[1500] $[1501]"));
     assert!(read.text.contains("1500") && !read.failed, "{}", read.text);
+}
+
+/// Once a Stop or its time has ended a call, a `guard`'s release begins nothing, on its own
+/// thread, in a `par` or in a stage, and may still dismiss.
+fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
+    let mut launch = TestLaunch::new("system");
+    let scripts = std::iter::repeat_with(Script::new).take(8);
+    launch.policy.provider_source = ProviderSource::scripted(scripts).into();
+    let (mut session, _kept) = made(launch);
+    let (log, address) = (session.fleet.log.clone(), session.address().clone());
+    let source = r"
+        let begin = { |name| attempt { exarch-agents `start [
+            prompt: 'x', name: $name, grant: `inherit, model: `inherit, type: `amnemon] } }
+        guard { return () } { |_|
+            try { let _ = exarch-agents `await 'early'; return () } { |_| return () }
+        } { |_ _|
+            attempt { exarch-schedules `add [trigger: `after '1h', label: 'later', prompt: 'x'] }
+            begin 'direct'
+            par $begin ['branch'] $[1]
+            !{ begin 'stage'; echo x } | from-string
+            exarch-agents `dismiss 'early'
+        }";
+    for (seconds, cause) in [(60, CancelCause::Interrupted), (1, CancelCause::TimedOut)] {
+        let early = helper_of(&session.fleet, &session.mailbox, "early");
+        let (since, stop) = (here(&log), SessionScope::default().child());
+        let told = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let waits = || (address.awaited() == 1).then_some(());
+                ral_core::test_helper::eventually(Duration::from_secs(10), waits).unwrap();
+                if cause == CancelCause::Interrupted {
+                    stop.cancel(cause);
+                }
+            });
+            session.ral(&stop, source, seconds).text
+        });
+        assert!(!early.is_live(), "{told}");
+        assert!(!told.contains("EXIT: 0"), "a `try` caught a stop: {told}");
+        let (mut refused, over) = (0, format!("({})", cause.message()));
+        for row in records_after(&log, since) {
+            match row {
+                Record::Control(Control::SessionStarted { .. } | Control::Scheduled { .. }) => {
+                    panic!("{cause:?}: {row:?}")
+                }
+                Record::Display(ViewEvent::HarnessCall { outcome, .. }) => {
+                    refused += usize::from(outcome.is_err_and(|why| why.contains(&over)));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(refused, 4, "{told}");
+    }
+}
+
+#[test]
+fn a_release_past_its_call_begins_nothing_in_this_process() {
+    a_release_begins_nothing(|launch| (Agent::for_test_with(launch).unwrap(), ()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_release_past_its_call_begins_nothing_over_a_socket() {
+    use crate::test_helper::{FakeFactory, Guest};
+    a_release_begins_nothing(|launch| {
+        Agent::socket_for_test(launch, FakeFactory::new([Guest::Spawns]))
+    });
 }

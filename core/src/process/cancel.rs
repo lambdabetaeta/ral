@@ -338,6 +338,8 @@ enum Clock {
     Process,
     /// `Interrupted`, once `INTERRUPTS` has passed this count.
     Interrupts(u64),
+    /// What strikes any node above, whatever shields it.
+    Above,
 }
 
 /// The joined cause, the outermost node attaining it, and the earliest strike.
@@ -360,6 +362,11 @@ fn join<'a>(
     }
 }
 
+/// `node` and then the nodes above it.
+fn ancestry(node: &Arc<Vertex>) -> impl Iterator<Item = &Arc<Vertex>> {
+    std::iter::successors(Some(node), |n| n.parent.as_ref())
+}
+
 /// This node's own strike.
 fn struck(node: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
     let hit = |cause, since| EffectiveCancel { cause, node, since };
@@ -376,6 +383,11 @@ fn struck(node: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
         Clock::Interrupts(seen) => {
             (INTERRUPTS.load(Ordering::Acquire) > seen).then(|| read(CancelCause::Interrupted))
         }
+        // From the inside out, so that the outermost wins a tie.
+        Clock::Above => ancestry(node)
+            .skip(1)
+            .map(struck)
+            .fold(None, |below, above| join(above, below)),
     });
     join(flag, clocked)
 }
@@ -428,12 +440,11 @@ impl Drop for TestClock {
 /// Fold the chain from the root. A shield masks ancestor causes below
 /// `Aborted` until `since + grace`.
 fn resolve(scope: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
-    let ancestry = || std::iter::successors(Some(scope), |n| n.parent.as_ref());
     // An unstruck chain is clear whatever its shields.
-    if ancestry().all(|n| struck(n).is_none()) {
+    if ancestry(scope).all(|n| struck(n).is_none()) {
         return None;
     }
-    let chain: Vec<_> = ancestry().collect();
+    let chain: Vec<_> = ancestry(scope).collect();
     chain.iter().rev().fold(None, |above, &node| {
         let above = above.filter(|j| {
             node.shield
@@ -478,13 +489,24 @@ impl Scope {
     /// for `grace` from the chain's strike, or for the nearest enclosing
     /// shield's grace if that is shorter.  A view only, so nothing writes it.
     pub(crate) fn shielded(&self, grace: Duration) -> Self {
-        let enclosing =
-            std::iter::successors(Some(&self.0), |n| n.parent.as_ref()).find_map(|n| n.shield);
+        let enclosing = ancestry(&self.0).find_map(|n| n.shield);
         Self(mint(
             Some(&self.0),
             Some(enclosing.map_or(grace, |e| e.min(grace))),
             None,
         ))
+    }
+
+    /// This scope without the shields above it: a cleanup may go on, and what it
+    /// asks of others is over.
+    pub fn unshielded(&self) -> Self {
+        Self(mint(Some(&self.0), None, Some(Clock::Above)))
+    }
+
+    /// Whether this scope is `above` or nested under it.
+    #[cfg(unix)]
+    pub(crate) fn lies_under(&self, above: &Self) -> bool {
+        ancestry(&self.0).any(|n| Arc::ptr_eq(n, &above.0))
     }
 
     /// True if anything in this scope's join is in force.
@@ -725,6 +747,18 @@ mod tests {
     }
 
     const GRACE: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn an_unshielded_view_hears_what_its_shields_mask() {
+        let _clock = TestClock::enter(Instant::now());
+        let (parent, node) = pair();
+        let inner = node.shielded(GRACE).child();
+        let view = inner.unshielded();
+        parent.cancel(CancelCause::Interrupted);
+        node.cancel(CancelCause::Cancelled);
+        let heard = (inner.cause(), view.cause());
+        assert_eq!(heard, (None, Some(CancelCause::Cancelled)));
+    }
 
     /// A cleanup's grace runs from the first strike on its chain, by whichever
     /// node, and neither a later shield nor a stronger cause renews it.

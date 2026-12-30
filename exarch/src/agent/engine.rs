@@ -37,6 +37,7 @@ impl SessionHost for ShellHost {
     }
 
     fn enquire(&self, req: FOValue, within: &Scope) -> Result<FOValue, Error> {
+        let within = &within.unshielded();
         match (decode(&req, self.address.who())?, self.fleet.upgrade()) {
             (Request::Agents(asked), Some(fleet)) => {
                 let by = Asker {

@@ -45,7 +45,8 @@ fn channel_host() -> (ChannelHost, channel::Channel) {
 
 fn question(id: EnquiryId) -> Frame {
     let request = FOValue::Unit;
-    Frame::Session(SessionEvent::Enquiry { id, request })
+    let run = None;
+    Frame::Session(SessionEvent::Enquiry { id, run, request })
 }
 
 /// Every way out of an enquiry deregisters it.
@@ -598,12 +599,12 @@ static ASKING: [EngineDefinition; 1] = [definition("asking", enquiring_runtime, 
 #[test]
 fn both_carriers_answer_workers_and_stages_from_the_session_host() {
     let exercise = |transport: &dyn Transport| {
-        // Each gets its own question back, once no writer holds the gate.
+        // Answers 2, once no writer holds the gate.
         let gate = Arc::new(std::sync::RwLock::new(()));
         let held = gate.clone();
-        transport.set_session_host(Arc::new(Answers(move |asked, _: &Scope| {
+        transport.set_session_host(Arc::new(Answers(move |_, _: &Scope| {
             drop(held.read().unwrap());
-            Ok(asked)
+            Ok(FOValue::Int { value: 2 })
         })));
         let run = |aside, src: &str| {
             let run = Run {
@@ -618,16 +619,18 @@ fn both_carriers_answer_workers_and_stages_from_the_session_host() {
             };
             assert!(matches!(ending, Ending::Ok(_)), "{src}: {ending:?}");
         };
-        // Each has its own answer, during the run and after it.
+        // A worker asks the session host, its run's own thread that run's.
         let shut = gate.write().unwrap();
-        holds("let a = spawn { let x = ask-one; ask-one }; let b = spawn { ask-two }");
+        holds("let a = spawn { ask-host }");
         drop(shut);
         holds(
-            "if $[!{await $a} != 1 || !{await $b} != 2] { fail [status: 1, message: 'crossed'] } else {}",
+            "if $[!{await $a} != 2 || !{ask-host} != 9] { fail [status: 1, message: 'crossed'] } else {}",
         );
         // A stage of a plain run asks the session host, one of an aside run nobody.
-        let staged = "!{ let x = ask-one; echo $x } | from-string";
-        holds(staged);
+        let staged = "!{ let x = ask-host; to-string \"$x\" } | from-string";
+        holds(&format!(
+            "let s = {staged}; if $[$s != '2'] {{ fail [status: 1, message: 'crossed'] }} else {{}}"
+        ));
         let Report::Ran(RunResult {
             ending: Ending::Err(fact),
             ..
@@ -642,47 +645,6 @@ fn both_carriers_answer_workers_and_stages_from_the_session_host() {
     let (front, engine) = session(&ASKING, PATIENCE);
     let transport = adopt(front, "asking");
     exercise(&transport);
-    transport.end(None).unwrap();
-    assert_eq!(engine.join().unwrap(), 0);
-}
-
-#[test]
-fn over_the_socket_a_cancel_and_a_time_limit_end_the_hosts_wait() {
-    let (front, engine) = session(&ASKING, PATIENCE);
-    let transport = adopt(front, "asking");
-    let (tx, told) = mpsc::channel();
-    let ended = || told.recv_timeout(WAIT).unwrap();
-    // Waits for its asker to stop, and says how it did.
-    let waits = Answers(move |_, scope: &Scope| {
-        tx.send(None).unwrap();
-        tx.send(eventually(WAIT, || scope.cause())).unwrap();
-        Ok(FOValue::Unit)
-    });
-    transport.set_session_host(Arc::new(waits.clone()));
-    let mut host = waits;
-    let mut run =
-        |run| dispatch_to_report(&transport, run, &mut host, &SessionScope::default()).unwrap();
-
-    run(captured("let w = spawn { ask-one }"));
-    assert_eq!(ended(), None);
-    run(captured("cancel $w"));
-    assert_eq!(ended(), Some(CancelCause::Cancelled));
-
-    let limited = Run {
-        wall: Some(Duration::from_millis(200)),
-        ..captured("try { ask-host } { |_| return $[0] }")
-    };
-    let report = run(limited);
-    let Report::Ran(RunResult {
-        ending: Ending::Stopped(cause),
-        ..
-    }) = report
-    else {
-        panic!("the limit stops the run, past its `try`: {report:?}");
-    };
-    assert_eq!(cause, CancelCause::TimedOut);
-    assert_eq!(ended(), None);
-    assert_eq!(ended(), Some(CancelCause::Cancelled));
     transport.end(None).unwrap();
     assert_eq!(engine.join().unwrap(), 0);
 }

@@ -382,9 +382,14 @@ pub enum SessionEvent {
     /// A deferred worker's surface batch, delivered when it settles and
     /// rendered by the host at the next run boundary.
     DeferredSurface(Vec<Surfaced>),
-    /// A worker's question, answered by `Frame::Answer`.
-    Enquiry { id: EnquiryId, request: FOValue },
-    /// Whoever asked, a run or a worker, waits no more.
+    /// A worker's question, answered by `Frame::Answer`. `run` is the dispatch
+    /// that it lies in; a loose worker lies in none.
+    Enquiry {
+        id: EnquiryId,
+        run: Option<DispatchId>,
+        request: FOValue,
+    },
+    /// The worker that asked waits no more.
     Withdrawn(EnquiryId),
 }
 

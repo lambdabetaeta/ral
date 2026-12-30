@@ -50,7 +50,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 
 ### Three types name the capabilities
 
-- **`Scope`** reads (`poll`, `cause`, `child`, `shielded`) and has no write.
+- **`Scope`** reads (`poll`, `cause`, `child`, `shielded`, `unshielded`) and has no write.
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
 - **`SessionScope`** is what a `Shell` stands under, and exarch holds one per fleet. The run writer's first failure is bound to the fleet root, not to one agent. Transport disconnection unblocks socket calls and stops the peer engine's own runs on EOF, but does not strike the host agent's scope.
 
@@ -105,6 +105,7 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 - A shielded node admits from its ancestors only `Aborted` and, once `since + grace` has passed, everything. `since` is the earliest strike on the chain above it, and the grace is capped by the nearest enclosing shield's. The shield exists only as a `Scope`, so its own flag is never written and a descendant's own cause stays visible. Every cleanup of one unwinding therefore ends by one instant ([[invariants/a-strike-buys-one-grace|a-strike-buys-one-grace]]).
 - **The shield covers owned work, not every birth inside it.** Pipeline stages hang under the current scope, and external children and nested machines read it. A worker hangs under its owner's scope, so a worker spawned during acquisition is not moved under the shield; a `gather` opened inside either phase owns masked children. Delegate acquisition through that owner: `guard { gather { let h = spawn { … }; await $h } } { |r| … } { |r _| … }`.
 - Entry polls before acquisition, so a pending stop holds nothing. `Acquire` restores the scope and installs `Guard` without a poll, so the body's first poll can stop it only after release is secured ([[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]]). A halting acquisition runs no release; one that outlasts the grace can leak what it held, and one finishing just inside it leaves the release only the remaining budget.
+- **What a cleanup asks of a host is not shielded.** `Scope::unshielded` is a view that hears every strike above it, whatever shields it: exarch answers under it, so a release still hears what it asks, and once a stop has come it begins nothing new ([[internals/agent-lifecycle|agent-lifecycle]]).
 - The shield is cooperative. A signal the tty or a collector sends to the group still reaches acquisition's or release's children, and a child that dies of it is a process failure, since the current scope carries no cause to attribute it to; in acquisition that can halt before any release is installed.
 
 ## External children: teardown by cause

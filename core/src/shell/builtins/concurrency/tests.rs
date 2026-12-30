@@ -1,5 +1,4 @@
 use super::*;
-use crate::carrier::testkit::Answers;
 use crate::data::FOValue;
 use crate::data::datum::Datum as _;
 use crate::fact::Reason;
@@ -785,27 +784,6 @@ fn a_worker_finds_its_own_row() {
     }
 }
 
-#[test]
-fn a_worker_asks_the_session_host_and_not_the_runs_handler() {
-    let says = |value| move |_, _: &Scope| Ok(FOValue::Int { value });
-    let mut shell = core_shell();
-    let run = says(1);
-    let m = Mooring {
-        enquiry: Some(&run),
-        session: Some(Arc::new(Answers(says(2)))),
-        ..Mooring::adrift()
-    };
-    let asking = spawn_with(&m, &mut shell, |m, child| {
-        child.enquire(m, FOValue::Unit).map(Value::from)
-    });
-    let answered = await_handle(&asking, "await", &mut shell).unwrap();
-    assert_eq!(
-        shell.enquire(&m, FOValue::Unit).unwrap(),
-        FOValue::Int { value: 1 }
-    );
-    assert_eq!(answered, Value::from(FOValue::Int { value: 2 }));
-}
-
 /// A worker's `explain` answers for its creator's session, and its `use` runs
 /// a module closed to it.
 #[test]
@@ -1119,7 +1097,7 @@ fn a_worker_flushes_its_surface_then_done() {
 /// The end is published before the sink is called, so a sink that panics or
 /// blocks delays no `await`.
 #[test]
-fn a_deferred_sink_cannot_hold_up_an_await() {
+fn a_session_host_cannot_hold_up_an_await() {
     struct Misbehaving {
         entered: Mutex<mpsc::Sender<()>>,
         release: Mutex<Option<mpsc::Receiver<()>>>,

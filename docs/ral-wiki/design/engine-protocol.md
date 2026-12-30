@@ -47,8 +47,9 @@ The identity carrier is the socket carrier without the codec. A host facility th
 
 ## Enquiries
 
-- An enquiry lives inside its asker, and has no clock of its own. The run's own thread asks the dispatch's `Host`, as `Event::Enquiry`. A worker, a gather's child or a stage may outlive that dispatch, so it asks the `SessionHost`, as `SessionEvent::Enquiry`, and is answered on a thread of its own. Where no session host answers, as in the REPL or for a stage of a run aside, it is refused.
-- An asker that is stopped, by its time limit too, sends `Withdrawn`; the front-end then ends the scope that the answer waits under, as it does for all when the connection ends. A stop outranks whatever error it made of the answer.
+- An enquiry lives inside its asker, and has no clock of its own. The run's own thread asks the dispatch's `Host`, as `Event::Enquiry`. A worker, a gather's child or a stage may outlive that dispatch, so it asks the `SessionHost`, as `SessionEvent::Enquiry`, and is answered on a thread of its own. The question names the run that its asker's scope lies under; a loose worker's names none. Where no session host answers, as in the REPL or for a stage of a run aside, it is refused.
+- **The front-end answers a run, its children and its stages under the run's scope as it knows it**: under the dispatch's `within`, timed out with the run's wall. So a stop reaches every answer at once, over a silent engine too, and no shield of the engine's masks it. A question of a run that is over is dropped.
+- A worker that is stopped otherwise (a `cancel`, a lost `race`) sends `Withdrawn`, and the front-end ends the scope that its answer waits under, as it does for all when the connection ends. A shield puts that off: the release of such a worker may still begin something within its grace, which it may not in process. A stop outranks whatever error it made of the answer.
 - `SocketTransport::end` returns only when no thread answers a worker any more, over an engine that is given up on too.
 - An enquiry is correlated by its own id, which no other bears in the session. Dispatches and probes share one id mint, so a probe's reading is never mistaken for a dispatch's `Report`.
 - At most once: a dispatch, an enquiry and an answer each cross once, with no protocol-level retry. A broken transport fails the run as `Disconnect` and is never replayed.

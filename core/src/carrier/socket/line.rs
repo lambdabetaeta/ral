@@ -66,9 +66,8 @@ struct OpenRequest {
     id: DispatchId,
     /// None once it is given up: what still comes of it is dropped.
     events: Option<Events>,
-    /// Above what answers the run, by enquiry.
+    /// Above whatever answers the run or its stages.
     scope: ScopeNode,
-    asking: HashMap<EnquiryId, ScopeNode>,
 }
 
 /// Events, each with its size in bytes, and the sum.
@@ -99,12 +98,6 @@ impl State {
             self.asked = None;
         }
         Some(event)
-    }
-
-    /// The scope of the run's or worker's enquiry `id`: no two bear one id.
-    fn asker(&self, id: EnquiryId) -> Option<&ScopeNode> {
-        let run = self.asked.as_ref().and_then(|asked| asked.asking.get(&id));
-        run.or_else(|| self.asking.get(&id))
     }
 
     /// Drop what has come of request `id`, and what will.
@@ -219,9 +212,6 @@ impl Line {
             state = self.bell.wait_ignore_poison(state);
         }
         if let Some(asked) = state.asked(id) {
-            if let Event::Enquiry { id, .. } = event {
-                asked.asking.insert(id, asked.scope.child());
-            }
             if let Some(events) = &mut asked.events {
                 events.held += size;
                 events.queue.push_back((event, size));
@@ -233,11 +223,15 @@ impl Line {
         self.bell.notify_all();
     }
 
-    /// Open a worker's enquiry, unless the connection is over.
-    pub(super) fn open_enquiry(&self, id: EnquiryId) -> Option<ScopeNode> {
+    /// Open a worker's enquiry, unless the connection or the run it lies in is over.
+    pub(super) fn open_enquiry(&self, id: EnquiryId, run: Option<DispatchId>) -> Option<ScopeNode> {
         let mut state = self.lock();
         let over = self.disconnected.cause().is_some() || state.session == Session::Ended;
-        let scope = (!over).then(|| SessionScope::default().child())?;
+        let scope = match run {
+            _ if over => return None,
+            None => SessionScope::default().child(),
+            Some(run) => state.asked(run)?.scope.child(),
+        };
         state.asking.insert(id, scope.clone());
         drop(state);
         Some(scope)
@@ -251,9 +245,9 @@ impl Line {
         drop(state);
     }
 
-    /// Whoever asked `id`, the run or a worker, waits no more.
+    /// The worker that asked `id` waits no more.
     pub(super) fn withdraw(&self, id: EnquiryId) {
-        if let Some(scope) = self.lock().asker(id) {
+        if let Some(scope) = self.lock().asking.get(&id) {
             scope.cancel(CancelCause::Cancelled);
         }
     }
@@ -339,21 +333,23 @@ impl Line {
 
     /// Send `frame`, a run or a probe `id`, once the engine is heard and owes nothing; a stop ends
     /// the wait for that at once. Until its last event is taken, the engine is busy with it. A
-    /// probe that nobody can stop has the liveness's patience.
+    /// probe that nobody can stop has the liveness's patience. `run`: a run's time limit.
     pub(super) fn ask<'a>(
         &'a self,
         id: DispatchId,
-        is_run: bool,
+        run: Option<Duration>,
         frame: Encoded,
         within: Option<&'a Scope>,
     ) -> Result<Request<'a>, WaitError> {
-        let mut wait = Wait::new(self, within, within.is_none() && !is_run);
+        let mut wait = Wait::new(self, within, within.is_none() && run.is_none());
         let mut strikes = PendingStops {
-            run: is_run.then_some(id),
+            run: run.map(|_| id),
             struck: None,
         };
         let (mut frame, began) = (Some(frame), Instant::now());
-        wait.until(|state, stop| {
+        let root = SessionScope::default();
+        let above = within.unwrap_or(&root);
+        let scope = wait.until(|state, stop| {
             if self.disconnected.cause().is_some() {
                 return None;
             }
@@ -363,16 +359,21 @@ impl Line {
                 return stop.map(|_| Err(WaitError::GivenUp(unanswered)));
             }
             strikes.tell(self, state, stop);
+            let scope = above.child_for(run.unwrap_or(Duration::MAX));
             state.asked = Some(OpenRequest {
                 id,
                 events: Some(Events::default()),
-                scope: within.map_or_else(|| SessionScope::default().child(), Scope::child),
-                asking: HashMap::new(),
+                scope: scope.clone(),
             });
             self.post(state, frame.take()?);
-            Some(Ok(()))
+            Some(Ok(scope))
         })??;
-        Ok(Request { wait, id, strikes })
+        Ok(Request {
+            wait,
+            id,
+            strikes,
+            scope,
+        })
     }
 }
 
@@ -467,6 +468,7 @@ pub(super) struct Request<'a> {
     wait: Wait<'a>,
     id: DispatchId,
     strikes: PendingStops,
+    pub(super) scope: ScopeNode,
 }
 
 impl Request<'_> {
@@ -479,12 +481,6 @@ impl Request<'_> {
         // The reader may be waiting for its room.
         line.bell.notify_all();
         Ok(event)
-    }
-
-    /// What the host waits under to answer the enquiry `id` that [`Self::next`] gave.
-    pub(super) fn asker(&self, id: EnquiryId) -> ScopeNode {
-        let scope = self.wait.line.lock().asker(id).cloned();
-        scope.expect("an open request keeps its enquiries")
     }
 
     /// Answer one of its enquiries, once what was sent before has been taken: an engine that

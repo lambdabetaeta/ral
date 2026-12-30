@@ -100,8 +100,7 @@ const TICKS: u32 = 30;
 /// destructors and can leave staged `.ral-write-` files behind.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The engine's [`SessionHost`]. Workers can settle and ask after their dispatch ends, so what
-/// they say goes as `Frame::Session`.
+/// The way out to the front end, and the questions that await its answers.
 struct ChannelHost {
     writer: Arc<Mutex<channel::Channel>>,
     fault: Arc<AtomicBool>,
@@ -162,16 +161,25 @@ impl ChannelHost {
     }
 }
 
-impl SessionHost for ChannelHost {
+/// The [`SessionHost`] of the workers that one run begins. They may settle and ask after it, so
+/// what they say goes as `Frame::Session`.
+struct RunHost {
+    channel: Arc<ChannelHost>,
+    id: DispatchId,
+    scope: Scope,
+}
+
+impl SessionHost for RunHost {
     fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
         let settled = Frame::Session(SessionEvent::DeferredSurface(batch));
-        engine_send(&self.writer, &self.fault, settled);
+        engine_send(&self.channel.writer, &self.channel.fault, settled);
         Ok(())
     }
 
     fn enquire(&self, request: FOValue, scope: &Scope) -> Result<FOValue, Error> {
-        let frame = |id| Frame::Session(SessionEvent::Enquiry { id, request });
-        self.ask(frame, scope)
+        let run = scope.lies_under(&self.scope).then_some(self.id);
+        let frame = |id| Frame::Session(SessionEvent::Enquiry { id, run, request });
+        self.channel.ask(frame, scope)
     }
 }
 
@@ -395,7 +403,11 @@ fn engine_session(
                         let request = RunRequest {
                             run: *run,
                             surface: Some(surface(id, send_event.clone())),
-                            session: Some(host.clone()),
+                            session: Some(Arc::new(RunHost {
+                                channel: host.clone(),
+                                id,
+                                scope: scope.clone(),
+                            })),
                             enquiry: Some(&enquiry),
                         };
                         Event::Report(engine.run(request, &scope))

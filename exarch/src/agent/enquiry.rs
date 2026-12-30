@@ -127,6 +127,8 @@ impl Host for Dispatch<'_> {
     }
 
     fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
+        // What a `guard`'s release asks is over with the call.
+        let scope = &scope.unshielded();
         let request = decode(&req, self.owner.who())?;
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
