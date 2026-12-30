@@ -55,7 +55,9 @@ pub(crate) fn run_phrases(
     let last = top.phrases.len().saturating_sub(1);
     for (i, phrase) in top.phrases.iter().enumerate() {
         let result = match &phrase.item {
-            Phrase::Run(m) => machine::evaluate(Arc::clone(m), ran.env.clone(), mooring, shell),
+            Phrase::Run(m) => {
+                machine::evaluate(Arc::clone(m), ran.env.clone(), None, mooring, shell)
+            }
             Phrase::Define {
                 pattern,
                 comp,
@@ -97,7 +99,7 @@ impl PhraseRun {
         shell: &mut Shell,
     ) -> Settled<Value> {
         let session = matches!(mode, Mode::Session);
-        let v = machine::evaluate(Arc::clone(comp), self.env.clone(), mooring, shell)?;
+        let v = machine::evaluate(Arc::clone(comp), self.env.clone(), None, mooring, shell)?;
         for (name, value) in pattern::destructure(pattern, &v)? {
             let scheme = schemes
                 .iter()

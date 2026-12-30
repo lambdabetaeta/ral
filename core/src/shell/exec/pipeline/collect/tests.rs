@@ -243,6 +243,7 @@ fn returned(ix: usize, settled: Settled<()>) -> Event {
     let obs = StageObservation {
         end: End::settled(settled.map(|()| Value::UNIT)),
         audit: Vec::new(),
+        staged: Vec::new(),
     };
     Event::Returned(ix, obs)
 }
@@ -459,6 +460,7 @@ fn a_stage_panic_aborts_the_group_even_mid_teardown_and_is_reraised_at_the_fold(
         let boom = StageObservation {
             end: End::Panic("boom".into()),
             audit: Vec::new(),
+            staged: Vec::new(),
         };
         tx.send(Event::Returned(0, boom)).expect("queue");
         tx.send(returned(1, Ok(()))).expect("queue");

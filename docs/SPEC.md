@@ -1487,11 +1487,13 @@ A regular file takes one stream: `cmd > f 2> f` is refused before `f` is opened,
 
 A stage after a `|` may not take its standard input from elsewhere on the stage itself: `a | b < f` and `a | b << $v` are type errors (T0070), because the file or string would answer every read that `b` makes and leave `a` writing to nobody. Drop the pipe, run the producer on its own, or `spawn` it. A read redirected deeper in the stage, within a block or on one call among several, supplies that call alone and is legal.
 
-**Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. An `exit` or a stop discards it too, even if the program ends with status 0 on the stop's signal. A commit that fails is an error. For a device or other non-regular destination `>` streams instead.
+**Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, named `.ral-write-…`, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. An `exit` or a stop discards it too, even if the program ends with status 0 on the stop's signal. A commit that fails is an error. For a device or other non-regular destination `>` streams instead.
 
-Atomic `>` protects against failure; it is not a lock, and concurrent writers may still race. The rename comes when the command ends. What a process that the command left behind writes later is added to the published file, or is lost if the command failed or another `>` has replaced that file since.
+A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `false | sort > f` keeps the old `f`, as `!{ false | sort } > f` does. One that is not the stage's last act, or stands in a `try`, a `within` or a `grant`, is decided when its own command ends. Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
 
-`>` follows a symbolic link and replaces its target. What it publishes is a new file, which takes from the old one only the following:
+Atomic `>` protects against failure; it is not a lock, and concurrent writers may still race. The rename comes when the command ends, or its pipeline. What a process that the command left behind writes later is added to the new file, or is lost if the command failed or another `>` has replaced that file since.
+
+`>` follows a symbolic link and replaces its target. What it leaves is a new file, which takes from the old one only the following:
 
 | | Kept | Where it cannot be kept |
 | --- | --- | --- |
@@ -2450,13 +2452,13 @@ A command's returned value is not recorded. A total is 0, and the byte fields ar
 - where a redirect of the call's own takes the bytes;
 - where bytes are not captured: a `detach` birth, a directly spawned pipeline stage, or a host that captures none (§27.1).
 
-These are retention limits, not I/O limits: every byte still streams to its destination, and capture and worker buffers keep their own 16 MiB limit. When an atomic `>` fails to commit after the program itself exited cleanly, the observation reports the failed commit: `status` is nonzero, and `error` names it.
+These are retention limits, not I/O limits: every byte still streams to its destination, and capture and worker buffers keep their own 16 MiB limit. When an atomic `>` fails to commit after the program itself exited cleanly, the observation reports the failed commit, unless it is left to a pipeline (§9.6): `status` is nonzero, and `error` names it.
 
 **`write`** records a `>`, `>>` or `>~` redirect of either stream settling, or a host's file edit (exarch's `edit-hash`). One to the discard device, named without `..`, is not recorded. `path` is the evaluated target, unresolved.
 
 `new-bytes` and `old-bytes` are the target's whole content after and before (empty for a new file). Each is `` `none `` when the content cannot be read whole, being past 64 KiB, not a regular file or unreadable under the live grant. A write that did not land has neither.
 
-A write is observed when its body settles, or as `failed` where the target never opened. A streaming write (`>>`, `>~`, `2>`) is `committed` whatever the body did; only an atomic `>` can be `aborted`.
+A write is observed when its body settles, or as `failed` where the target never opened. A streaming write (`>>`, `>~`, `2>`) is `committed` whatever the body did; only an atomic `>` can be `aborted`. One that is left to a pipeline (§9.6) is observed when the pipeline has ended, after the rows of its stages. Its `old-bytes` are what the file held when the `>` opened it. If it then fails to land, the `write` says so, and the command's `status` stays its own.
 
 **`read`** is a `< file` redirect opening. **`worker`** is a session worker's birth; a gather's worker is not announced, and this includes a batch script's. **`act`** is an act that a host committed: its verb, what it acted on where it names one, the rendered argument, and whether the host refused it.
 
@@ -3713,6 +3715,7 @@ A configuration is `⟨M, γ | κ ; S⟩`, a computation closed by its environme
 | `in`, `out`, `err` | where the streams go |
 | `trail` | a list of observations, or `off` |
 | `scope` | where a stop is looked for |
+| `held` | in a stage, the temporary files that its last act leaves to the pipeline, in order |
 | `group` | who owns a worker born here: a gather or the session |
 
 Each thread has its own `S`. Files and processes are the world's, which all threads share, and stand in no rule. Only `Thunk` carries an environment, restricted to what its computation mentions; lists, maps and variants hold evaluated values. Records and maps are one carrier. `Builtin(c)` is a native entry and carries no arguments. `⟦V⟧γ` is the value of a term: a literal denotes itself, a variable is looked up in `γ` and then in `Σ`, `thunk M` is `Thunk(M, γ)`, and a collection evaluates its parts.
@@ -3841,7 +3844,7 @@ where `o` is the first of these that applies, and `S'` is what the world and the
 2. an error with status 127 or 126 if there is no such program or it is no executable file;
 3. an error if some `vi` is no word;
 4. an error from a target of `R` that can't be opened;
-5. the ending of the process, which starts with `R` opened: `()` if it exits 0, else an error, which a failure to start it is too, or a stop (§7.4). `R` is then committed if the ending is a value and aborted otherwise, and a failed commit is the outcome.
+5. the ending of the process, which starts with `R` opened: `()` if it exits 0, else an error, which a failure to start it is too, or a stop (§7.4). `R` is then committed, or held as (Hold) says (§20.5), if the ending is a value, and aborted otherwise; a failed commit is the outcome.
 
 With a trail open, a program that the grant didn't refuse is recorded with its ending and the copies of its output, but not with what went to a redirect (§13.2).
 
@@ -3854,6 +3857,7 @@ With a trail open, a program that the grant didn't refuse is recorded with its e
 ```text
 ⟨redirect M R, γ | κ ; S⟩ ⟶ ⟨M, γ | κ' ; S'⟩            if open(⟦R⟧γ, κ, S) = κ' ; S'               (Redirect)
 
+⟨(redir ts io) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v            κ is a stage's own and only returns         (Hold)
 ⟨(redir ts io) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v            commit(ts, S[io]) = S', without failure     (Commit)
 ⟨(redir ts io) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ error e      commit(ts, S[io]) = S', first failure e     (Commit-fail)
 ⟨(redir ts io) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X            abort(ts, S[io]) = S'                       (Abort)
@@ -3863,7 +3867,9 @@ With a trail open, a program that the grant didn't refuse is recorded with its e
 ⟨(cap snk) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S[out ↦ snk]⟩ ⊳ X                                                  (Cap-break)
 ```
 
-`commit` restores the streams, renames each temporary file over its destination, and leaves the streamed targets as they are; `abort` drops the temporaries. Each notes a write per target, except the null device, and settles all the targets even after a failure. `Cap-return` ignores `v`. `Cap-break` drops the buffer, so a capture that does not become its value commits nothing; an error halting through it records how many bytes were dropped. A buffer keeps 16 MiB and counts the rest, and the body runs on. Everything that the body writes goes to the buffer: a command's output, every statement of an arm that stands in for a command, a pipeline's final stage.
+(Hold) applies in the stack that a stage starts with, not in one nested in it, where `κ` holds only frames of calls and `seq (return V)`. `S'` is `S[io]` with the temporary files of `ts` added to `S.held` and the rest of `ts` committed. (Commit) and (Commit-fail) apply where (Hold) does not.
+
+`commit` restores the streams, renames each temporary file over its destination in order, up to the first failure, and drops those after it; streamed targets it leaves as they are. `abort` drops the temporaries. Each notes a write per target, except the null device. `Cap-return` ignores `v`. `Cap-break` drops the buffer, so a capture that does not become its value commits nothing; an error halting through it records how many bytes were dropped. A buffer keeps 16 MiB and counts the rest, and the body runs on. Everything that the body writes goes to the buffer: a command's output, every statement of an arm that stands in for a command, a pipeline's final stage.
 
 ### 20.6 Failure and release
 
@@ -3943,10 +3949,12 @@ In (Join), (Join-break) and (Halt), `G` closes first, so no later birth joins it
 A worker stopped by a cancel or a deadline from inside the session ends in an *error*, with status 143 or 124 (§7.5); every other stop is its end as it stands. Claiming a worker is done by builtins (§11.3).
 
 ```text
-⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(o1, ..., on)                                     (Pipe)
+⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                                                         (Pipe)
      where threads run ⟨Mi, γ | • ; Si⟩ to their ends oi,
-     Si is S with in the pipe from i-1 and out the pipe to i+1, a new scope below S.scope, and trail ↦ [] unless off;
-     S1 has S's in, Sn has S's out;  S' is S with their trails added, in the order of the stages
+     Si is S with in the pipe from i-1 and out the pipe to i+1, a new scope below S.scope, and trail ↦ [] unless off, held ↦ [];
+     S1 has S's in, Sn has S's out;  S' is S with their trails added, in the order of the stages, and then hi = Si.held settled:
+     h1 ... hn in order, by commit while verdict(o1, ..., on) and every commit before are values, else by abort;
+     o is the verdict, or the first failed commit in its place
 ⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
      if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes
         (a ^ head that those binds make is none);

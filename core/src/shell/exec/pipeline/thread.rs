@@ -135,10 +135,14 @@ pub(super) fn launch_thread_stage(
             // Arm after spawn so a failed launch cannot report an unregistered stage.
             let settle = SettleOnDrop::new(sender);
             child.local.audit.install_active_policy(policy);
-            let end = child.base(&mooring.home, |child| eval(comp, env, mooring, child));
+            let mut staged = Vec::new();
+            let end = child.base(&mooring.home, |child| {
+                eval(comp, env, Some(&mut staged), mooring, child)
+            });
             settle.send(StageObservation {
                 end,
                 audit: child.local.audit.take_trail(),
+                staged,
             });
         })?;
 
@@ -183,6 +187,7 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
                 returned.send(StageObservation {
                     end: End::settled(Err(stop.into())),
                     audit: Vec::new(),
+                    staged: Vec::new(),
                 });
             });
             collect.push(StageHandle::new(
@@ -298,7 +303,7 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = seen.clone();
         shell.io.stdout = Sink::heard_by(move |line| log.lock_ignore_poison().push(line.to_vec()));
-        let eval: super::super::StageEval = |_, _, _, child| {
+        let eval: super::super::StageEval = |_, _, _, _, child| {
             child.write_stdout(b"one\ntail").unwrap();
             Ok(crate::shell::runtime::Value::UNIT)
         };
@@ -331,7 +336,7 @@ mod tests {
             &mut crate::test_helper::core_shell(),
             "echo unused",
             stdout,
-            |_, _, _, child| {
+            |_, _, _, _, child| {
                 let _ = child.write_stdout(b"x");
                 Ok(crate::shell::runtime::Value::UNIT)
             },
@@ -356,10 +361,10 @@ mod tests {
             use crate::process::{TargetGroup, TerminalInput};
             use crate::shell::runtime::Value;
 
-            let nested: super::super::StageEval = |_, env, mooring, shell| {
+            let nested: super::super::StageEval = |_, env, _, mooring, shell| {
                 assert_eq!(mooring.terminal_access, TerminalAccess::Denied);
                 assert!(matches!(shell.target_group(mooring), TargetGroup::Stage(_)));
-                let innermost: super::super::StageEval = |_, _, _, shell| {
+                let innermost: super::super::StageEval = |_, _, _, _, shell| {
                     assert!(!matches!(shell.io.stdin, Source::Reader(_)));
                     Ok(Value::bool(matches!(shell.io.stdin, Source::Terminal)))
                 };

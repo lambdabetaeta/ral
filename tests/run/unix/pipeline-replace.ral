@@ -1,0 +1,44 @@
+# status: 3
+# A `>` that is the last act of a pipeline's stage is decided by the pipeline:
+# its file is replaced only if no stage failed. With more to come in the stage,
+# it is written at once.
+
+let d = temp-dir
+let f = "$d/f"
+let ok = { /bin/sh -c 'echo new' }
+let one = { /bin/sh -c 'echo new; exit 1' }
+let killed = { /bin/sh -c 'echo new; kill -9 $$' }
+let after = { |a p|
+    to-string old > $f
+    attempt { !$a | !$p }
+    from-line < $f
+}
+
+# The law holds for every stage that ends in a `>`: new beside 0, old beside 1.
+for [
+    [name: sort,     p: { sort > $f }],
+    [name: if,       p: { if true { sort > $f } }]
+] { |row| echo $row[name] !{after $ok $row[p]} !{after $one $row[p]} }
+echo SIGKILL !{after $killed { sort > $f }}
+
+# A failure after the `>` has ended notes the write as aborted, after all commands.
+let r = audit { attempt { echo x > $f | /bin/sh -c 'cat; exit 1' } }
+for $r[trail] { |o|
+    case $o[what] [`write: { |w| echo write !{str $w[outcome]} }, _: { |_| echo command }]
+}
+
+# Not last, so at once.
+to-string old > $f
+mkfifo "$d/p"
+for [
+    { echo new | !{ sort > $f; cat $f } },
+    { /bin/sh -c 'echo a; echo b' | fold-lines { |_ line| cat $f; echo $line > $f } () },
+    { echo fifo > "$d/p" | cat "$d/p" }
+] { |p| !$p }
+
+# No handler takes an `exit`, so this row is last.
+to-string old > $f
+guard { () } { |_| !{ echo new; exit 3 } | sort > $f } { |_ _|
+    echo exit !{from-line < $f}
+    rm -rf $d
+}

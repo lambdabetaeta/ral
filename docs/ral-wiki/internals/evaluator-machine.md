@@ -274,7 +274,7 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
 
 | Frame | `returned(…, v, …)` | `unwound(…, b, …)` |
 | --- | --- | --- |
-| `Redirect` | commit; deliver `v` | abort; keep `b` |
+| `Redirect` | settle, or leave to the pipeline; deliver `v` | drop what is staged; keep `b` |
 | `Within`, `Grant`, `Unmask` | undo; deliver `v` | undo; keep `b` |
 | `Audit` | close trail; deliver `report(Ok(v), trail)` | close; deliver `report(Err(e), trail)` on error, pass escape |
 | `Gather` | restore worker parent; deliver `exit_worker_group(Ok(v))` | restore worker parent; cancel and drain the group; keep `b` |
@@ -285,8 +285,11 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
   ([[internals/handler-dispatch|handler dispatch]]). On return and unwind these
   three frames delegate to `Frame::abandon`, as panic cleanup does. `Redirect`,
   `Within`, `Grant` and `Unmask` expect producer computations, not functions.
-- Redirect commit cannot unstream bytes; atomic writes can abort. A commit
-  failure is a break on the remaining stack.
+- What a redirect streamed stays; a staged write can be dropped. One that
+  cannot land is a break on the remaining stack. `evaluate` gives the
+  stack of a stage, and no other, a place (`held`) for what the stage's last act staged; `Stack::left` is
+  that place while `Frame::only_returns` holds of all beneath
+  ([[invariants/a-redirect-replaces-only-if-all-ended-well|whose decision a `>` is]]).
 - `Gather` holds a `WorkerGroupGuard` and the displaced `WorkerParent`.
   Its new worker parent uses the current scope at entry
   ([[invariants/a-worker-ends-with-its-children|worker ownership]]).

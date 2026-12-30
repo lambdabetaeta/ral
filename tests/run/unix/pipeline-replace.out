@@ -1,0 +1,10 @@
+sort new old
+if new old
+SIGKILL old
+command
+write `aborted
+new
+new
+a
+fifo
+exit old

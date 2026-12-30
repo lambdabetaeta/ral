@@ -80,6 +80,7 @@ fn resolve_launch(
                 &args.unwrap_or_default(),
                 &Redirects::default(),
                 span,
+                None,
                 mooring,
                 shell,
             )

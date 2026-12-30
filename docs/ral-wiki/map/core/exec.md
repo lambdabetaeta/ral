@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 34bcf63c1
-generated_at_date: 2026-12-28
+generated_at_commit: a20913dfd
+generated_at_date: 2026-12-30
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 - `command.rs` — one external, as a typestate: `Command<Lookup>` (`find`), `admit`, `Command<Call>` (`called_with`), `prepare` to `Prepared`, `start` to `Started`; `StartFailure` owns what a failed start leaves; `ending` and `exit_error` interpret its end with `Denials` from [[map/core/sandbox|sandbox]]. `Command::run` takes an admitted command alone through these; `Shell::run_external` is the entry for a host holding no syntax; `would_run` looks a name up without launching. `check_argv` is the runtime half of [[invariants/exec-argv-is-words|exec-argv-is-words]] (emitting `InvalidCause::Argv { found, refused }`); `check_base_argv` is a base command's gate by its row's `ArgvAdmits` rule: `check_argv` for words, else refusing `()` alone (`InvalidCause::EchoUnit`). The launch and its failure blame are [[internals/an-external-end-to-end|an-external-end-to-end]].
 - `command/detach.rs` — the body of the `detach` native: the same lookup, admission and preparation with `Ownership::Surrendered`, then `Prepared::detach`.
 - `record.rs` — `CommandRecord`, the one `Observed::Command` an external keeps, begun from an admitted `Command` and ended once.
-- `redirect.rs` — `RedirectState`, the one interpreter of a redirect list: `install`, then `commit`, `abort` or `abandon`; `with_redirects` brackets a synchronous call; `Shell::atomic_rewrite` is the `>` recipe for a host's edit, refused unless the file still holds the text read ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]], [[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]]).
+- `redirect.rs` — `RedirectState`, the one interpreter of a redirect list: `install`, then `end` or `abandon`; `settle` ends the staged writes of a lone command and of a pipeline alike; `with_redirects` brackets a synchronous call; `Shell::atomic_rewrite` is the `>` recipe for a host's edit, refused unless the file still holds the text read ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]], [[invariants/a-redirect-replaces-only-if-all-ended-well|a-redirect-replaces-only-if-all-ended-well]]).
 - `capture.rs` — `with_capture` (stdout into a buffer) and `with_audit_capture` (a tee), over one stream-swapping bracket; the audit buffer is capped by `AUDIT_BUFFER_CAP` (1 MiB per stream).
 
 ## Pipelines (`pipeline.rs`, `pipeline/`)

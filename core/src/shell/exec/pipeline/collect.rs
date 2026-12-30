@@ -2,6 +2,7 @@
 //! commands use the same collector, with separate terminal settlement.
 
 use super::super::command::{self, Started};
+use super::super::redirect::{PendingWrite, settle};
 use super::group::PipelineGroup;
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
@@ -78,6 +79,7 @@ impl ExternalEnd {
         StageObservation {
             end: End::settled(settled.map(|()| Value::UNIT)),
             audit,
+            staged: Vec::new(),
         }
     }
 }
@@ -376,6 +378,8 @@ pub(super) enum Effect {
 pub(super) struct StageObservation {
     pub(super) end: End,
     pub(super) audit: Vec<Observation>,
+    /// What its last act staged, for the pipeline to settle.
+    pub(super) staged: Vec<PendingWrite>,
 }
 
 impl StageObservation {
@@ -384,6 +388,7 @@ impl StageObservation {
         Self {
             end: End::Ok(Value::UNIT),
             audit: Vec::new(),
+            staged: Vec::new(),
         }
     }
 
@@ -391,6 +396,7 @@ impl StageObservation {
         Self {
             end: End::unreported(),
             audit: Vec::new(),
+            staged: Vec::new(),
         }
     }
 
@@ -413,11 +419,11 @@ impl StageObservation {
         }
     }
 
-    /// Consume a stage-owned stop but retain its audit trail.
+    /// Consume a stage-owned stop but retain what it observed and staged.
     pub(super) fn forgiven(self) -> Self {
         Self {
             end: End::Ok(Value::UNIT),
-            audit: self.audit,
+            ..self
         }
     }
 }
@@ -770,6 +776,7 @@ impl CollectState {
 
     /// Merge audit records and rank outcomes: first why a stage never started,
     /// which an error made by the teardown must not hide, then launch order.
+    /// Then settle by the verdict what the stages staged.
     pub(super) fn fold(
         mut self,
         unstarted: Option<Break>,
@@ -780,13 +787,15 @@ impl CollectState {
         let mut verdict = unstarted.or_else(|| self.refused.take());
         let mut panic: Option<String> = None;
         let mut last = Value::UNIT;
+        let mut writes = Vec::new();
         for end in observed {
             // Thread stages already published their facts.
             let surface = matches!(&end, Some(StageEnd::External { .. })).then_some(mooring);
-            let StageObservation { end, audit } = match end {
+            let StageObservation { end, audit, staged } = match end {
                 Some(end) => end.settle(shell, self.window()),
                 None => StageObservation::unreported(),
             };
+            writes.extend(staged);
             for observation in audit {
                 shell.observe_stamped(surface, observation);
             }
@@ -817,7 +826,7 @@ impl CollectState {
                 .map(|c| c.owner);
             verdict = verdict.or_else(|| Some(Break::stopped(cause, owner)));
         }
-        verdict.map_or(Ok(last), Err)
+        settle(writes, verdict.map_or(Ok(last), Err), Some(mooring), shell)
     }
 
     /// Reclaim the terminal and attribute the child's death before settling

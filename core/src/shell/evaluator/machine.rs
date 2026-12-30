@@ -23,7 +23,7 @@ use crate::shell::concurrency::{
 };
 use crate::shell::exec::command::{Command, check_argv, check_base_argv};
 use crate::shell::exec::pipeline;
-use crate::shell::exec::redirect::RedirectState;
+use crate::shell::exec::redirect::{Left, RedirectState};
 use crate::shell::exec::resolve::{Resolution, program_text};
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::{
@@ -199,6 +199,7 @@ struct Stack<'m> {
     /// Provenance frames do not consume the computational stack budget.
     call_site_frames: usize,
     mooring: &'m Mooring<'m>,
+    held: Left<'m>,
 }
 
 impl<'m> Stack<'m> {
@@ -207,7 +208,13 @@ impl<'m> Stack<'m> {
             frames: Vec::new(),
             call_site_frames: 0,
             mooring,
+            held: None,
         }
+    }
+
+    /// Where to leave a staged write, if it is the last act of a stage.
+    fn left(&mut self) -> Left<'_> {
+        (self.held.as_deref_mut()).filter(|_| self.frames.iter().all(Frame::only_returns))
     }
 }
 
@@ -882,7 +889,14 @@ impl<'m> Stack<'m> {
             }
             Resolution::Program(program) => {
                 let command = Command::judge(&program, exec, mooring, shell)?;
-                ControlFlow::Break(command.run(&argv, &redirs, span, mooring, shell)?)
+                ControlFlow::Break(command.run(
+                    &argv,
+                    &redirs,
+                    span,
+                    self.left(),
+                    mooring,
+                    shell,
+                )?)
             }
         })
     }
@@ -925,10 +939,9 @@ impl<'m> Stack<'m> {
                 }
             }
 
-            Frame::Redirect(state) => {
-                state.commit(mooring, shell)?;
-                Ok(ControlFlow::Break(v))
-            }
+            Frame::Redirect(state) => state
+                .end(Ok(v), self.left(), mooring, shell)
+                .map(ControlFlow::Break),
 
             Frame::Try { .. } => Ok(ControlFlow::Break(v)),
 
@@ -1024,10 +1037,9 @@ impl<'m> Stack<'m> {
                 Err(s)
             }
 
-            Frame::Redirect(state) => {
-                state.abort(mooring, shell);
-                Err(s)
-            }
+            Frame::Redirect(state) => state
+                .end(Err(s), None, mooring, shell)
+                .map(ControlFlow::Break),
 
             undo @ (Frame::Unmask { .. } | Frame::Within(_) | Frame::Grant(_)) => {
                 undo.abandon(shell);
@@ -1083,6 +1095,14 @@ impl<'m> Stack<'m> {
 }
 
 impl Frame {
+    fn only_returns(&self) -> bool {
+        match self {
+            Self::CallSite(_) => true,
+            Self::Seq { rest, .. } => matches!(rest.item, CompKind::Return(_)),
+            _ => false,
+        }
+    }
+
     /// Unwind the frame's dynamic bindings and resources without producing a result.
     fn abandon(self, shell: &mut Shell) {
         match self {
@@ -1170,13 +1190,17 @@ fn spawn(title: Option<&str>, body: Value, mooring: &Mooring, shell: &mut Shell)
 pub(crate) fn evaluate(
     comp: Arc<Comp>,
     env: Env,
+    held: Left<'_>,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
     Machine {
         comp,
         env,
-        stk: Stack::new(mooring),
+        stk: Stack {
+            held,
+            ..Stack::new(mooring)
+        },
     }
     .run(shell)
 }
@@ -1235,9 +1259,12 @@ mod tests {
         let mut ended = (Ok(Value::UNIT), None);
         for phrase in &top.phrases {
             ended = match &phrase.item {
-                Phrase::Run(comp) => (evaluate(comp.clone(), env.clone(), m, shell), comp.span),
+                Phrase::Run(comp) => (
+                    evaluate(comp.clone(), env.clone(), None, m, shell),
+                    comp.span,
+                ),
                 Phrase::Define { pattern, comp, .. } => {
-                    let bound = evaluate(comp.clone(), env.clone(), m, shell)
+                    let bound = evaluate(comp.clone(), env.clone(), None, m, shell)
                         .and_then(|value| pattern::bind(pattern, &value, env.clone()));
                     match bound {
                         Ok(extended) => env = extended,
@@ -1271,7 +1298,7 @@ mod tests {
 
     fn eval(comp: CompKind, shell: &mut Shell) -> Settled<Value> {
         let comp = Arc::new(Spanned::synthetic(comp));
-        evaluate(comp, shell.env.clone(), &Mooring::adrift(), shell)
+        evaluate(comp, shell.env.clone(), None, &Mooring::adrift(), shell)
     }
 
     fn depth(kind: DepthKind, limit: usize) -> Reason {

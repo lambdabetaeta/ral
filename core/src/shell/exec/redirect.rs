@@ -22,14 +22,15 @@ use std::io::{self, Seek as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
-/// Commit staged writes on success and abort them on a break or a stop. On panic,
-/// restore streams and discard staged writes without observations.
-///
-/// External redirects are installed inside audit capture, excluding redirected
-/// bytes from the command's record.
+/// Where a pipeline's stage leaves what its last act staged; `None` anywhere else.
+pub(crate) type Left<'a> = Option<&'a mut Vec<PendingWrite>>;
+
+/// [`end`](RedirectState::end) `redirects` as `body` ends; a panic drops the writes unobserved.
+/// External redirects go inside audit capture, so their bytes are not in the command's record.
 pub(crate) fn with_redirects(
     redirects: &Redirects<String>,
     span: Option<Span>,
+    left: Left<'_>,
     mooring: &Mooring,
     shell: &mut Shell,
     body: impl FnOnce(&mut Shell) -> Settled<Value>,
@@ -39,11 +40,7 @@ pub(crate) fn with_redirects(
     }
     let state = RedirectState::install(redirects, span, mooring, shell)?;
     match catch_unwind(AssertUnwindSafe(|| body(shell))) {
-        Ok(Ok(value)) => state.commit(mooring, shell).map(|()| value),
-        Ok(Err(b)) => {
-            state.abort(mooring, shell);
-            Err(b)
-        }
+        Ok(ending) => state.end(ending, left, mooring, shell),
         Err(payload) => {
             state.abandon(shell);
             resume_unwind(payload)
@@ -51,13 +48,11 @@ pub(crate) fn with_redirects(
     }
 }
 
-/// An installed redirect must be ended with `commit`, `abort`, or `abandon`
-/// to restore the previous streams.
+/// An installed redirect must be ended with `end` or `abandon` to restore the
+/// previous streams.
 pub(crate) struct RedirectState {
     prior: IoPatch,
     writes: Vec<PendingWrite>,
-    /// The source span attached to redirect observations.
-    span: Option<Span>,
 }
 
 impl RedirectState {
@@ -70,53 +65,34 @@ impl RedirectState {
     ) -> Settled<Self> {
         shell.at_site("redirect", span, |shell| {
             let mut writes = Vec::new();
-            match open_targets(redirects, mooring, shell, &mut writes) {
+            match open_targets(redirects, span, mooring, shell, &mut writes) {
                 Ok(patch) => Ok(Self {
                     prior: shell.io.swap(patch),
                     writes,
-                    span,
                 }),
-                Err(b) => {
-                    abort_writes(writes, mooring, shell);
-                    Err(b.locate("redirect", span, shell))
-                }
+                Err(b) => settle(writes, Err(b), Some(mooring), shell)
+                    .map_err(|b| b.locate("redirect", span, shell)),
             }
         })
     }
 
-    /// Restore the streams, then publish every write, or none under a stop:
-    /// a program may end well on the signal that cut it short.  Returns the
-    /// stop or the first publish failure.
-    pub(crate) fn commit(self, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-        let Self {
-            prior,
-            writes,
-            span,
-        } = self;
-        restore_streams(prior, shell);
-        shell.at_site("redirect", span, |shell| {
-            let settled = match shell.poll() {
-                Ok(()) => commit_writes(writes, mooring, shell),
-                stopped => {
-                    abort_writes(writes, mooring, shell);
-                    stopped
-                }
-            };
-            settled.map_err(|b| b.locate("redirect", span, shell))
-        })
-    }
-
-    /// Restore the streams, then abort every write.
-    pub(crate) fn abort(self, mooring: &Mooring, shell: &mut Shell) {
-        let Self {
-            prior,
-            writes,
-            span,
-        } = self;
-        restore_streams(prior, shell);
-        shell.at_site("redirect", span, |shell| {
-            abort_writes(writes, mooring, shell);
-        });
+    /// Restore the streams, then [`settle`] the writes, but for the staged ones
+    /// of a body that ended well if they can be `left`.
+    pub(crate) fn end<T>(
+        mut self,
+        ending: Settled<T>,
+        left: Left<'_>,
+        mooring: &Mooring,
+        shell: &mut Shell,
+    ) -> Settled<T> {
+        restore_streams(self.prior, shell);
+        if let (Ok(_), Some(left)) = (&ending, left) {
+            left.extend(
+                self.writes
+                    .extract_if(.., |write| matches!(write.handle, WriteHandle::Atomic(_))),
+            );
+        }
+        settle(self.writes, ending, Some(mooring), shell)
     }
 
     /// For a panic: restore the streams and drop the writes unobserved.
@@ -134,21 +110,27 @@ fn restore_streams(prior: IoPatch, shell: &mut Shell) {
     }
 }
 
-/// Settle all writes and return the first publication failure.
-fn commit_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-    let mut first_failure = Ok(());
-    for write in writes {
-        let settled = write.settle(Fate::Commit, Some(mooring), shell);
-        first_failure = first_failure.and(settled);
-    }
-    first_failure
-}
-
-fn abort_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell) {
-    for write in writes {
-        let aborted = write.settle(Fate::Abort, Some(mooring), shell);
-        debug_assert!(aborted.is_ok(), "an abort publishes nothing");
-    }
+/// Commit each of `writes` while `ending` is a value and no stop is in force,
+/// else drop it: the ending, or the failure that took its place.
+pub(crate) fn settle<T>(
+    writes: Vec<PendingWrite>,
+    ending: Settled<T>,
+    mooring: Option<&Mooring>,
+    shell: &mut Shell,
+) -> Settled<T> {
+    // A program may end well on the signal that cut it short.
+    let ending = ending.and_then(|value| shell.poll().map(|()| value));
+    writes.into_iter().fold(ending, |ending, write| {
+        let span = write.span;
+        shell.at_site("redirect", span, |shell| {
+            let landed = write.settle(ending.is_ok(), mooring, shell);
+            ending.and_then(|value| {
+                landed
+                    .map(|()| value)
+                    .map_err(|b| b.locate("redirect", span, shell))
+            })
+        })
+    })
 }
 
 // ── Opening ─────────────────────────────────────────────────────────────
@@ -157,6 +139,7 @@ fn abort_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell)
 /// stderr order and retain each opened write for settlement on later failure.
 fn open_targets(
     redirects: &Redirects<String>,
+    span: Option<Span>,
     mooring: &Mooring,
     shell: &mut Shell,
     writes: &mut Vec<PendingWrite>,
@@ -166,11 +149,11 @@ fn open_targets(
         .map(|stdin| open_stdin_source(stdin, mooring, shell))
         .transpose()?;
     let stdout = (redirects.stdout.as_ref())
-        .map(|(mode, path)| open_output_sink(path, *mode, mooring, shell, writes))
+        .map(|(mode, path)| open_output_sink(path, *mode, span, mooring, shell, writes))
         .transpose()?;
     let stderr = match &redirects.stderr {
         Some(StderrTarget::File(mode, path)) => {
-            Some(open_output_sink(path, *mode, mooring, shell, writes)?)
+            Some(open_output_sink(path, *mode, span, mooring, shell, writes)?)
         }
         // `2>&1` uses the effective stdout.
         Some(StderrTarget::Stdout) => {
@@ -294,13 +277,14 @@ fn observing_failure<T>(
 fn open_output_sink(
     path: &str,
     mode: WriteMode,
+    span: Option<Span>,
     mooring: &Mooring,
     shell: &mut Shell,
     writes: &mut Vec<PendingWrite>,
 ) -> Settled<Sink> {
     let heard = shell.listening(Some(mooring));
     let (writer, write) = observing_failure(path, mode, Some(mooring), shell, |shell| {
-        open_write_target(path, mode, heard, shell)
+        open_write_target(path, mode, span, heard, shell)
     })?;
     writes.extend(write);
     Ok(Sink::File(Arc::new(writer)))
@@ -314,6 +298,7 @@ fn open_output_sink(
 fn open_write_target(
     path: &str,
     mode: WriteMode,
+    span: Option<Span>,
     heard: bool,
     shell: &mut Shell,
 ) -> Settled<(File, Option<PendingWrite>)> {
@@ -363,6 +348,7 @@ fn open_write_target(
         path: path.to_owned(),
         // The body may `cd` before the write settles.
         dir: crate::path::shown(shell.cwd()),
+        span,
         mode,
         handle,
         before,
@@ -372,17 +358,12 @@ fn open_write_target(
 
 // ── Settling ────────────────────────────────────────────────────────────
 
-/// How a redirect ends for its writes.
-enum Fate {
-    /// Publish each atomic write onto its target.
-    Commit,
-    /// Drop each atomic write, leaving its target unchanged.
-    Abort,
-}
-
-struct PendingWrite {
+/// An opened write, to be settled after its writer is done.
+pub(crate) struct PendingWrite {
     path: String,
     dir: String,
+    /// The redirect's, where the write is noted and its failure blamed.
+    span: Option<Span>,
     mode: WriteMode,
     handle: WriteHandle,
     /// The target's content before the write, read only if someone listens.
@@ -390,31 +371,32 @@ struct PendingWrite {
 }
 
 impl PendingWrite {
-    /// Observe the write outcome; return any publication failure.
-    fn settle(self, fate: Fate, mooring: Option<&Mooring>, shell: &mut Shell) -> Settled<()> {
+    /// Commit or drop the write and observe which; return any failure to land.
+    fn settle(self, commit: bool, mooring: Option<&Mooring>, shell: &mut Shell) -> Settled<()> {
         let Self {
             path,
             dir,
+            span: _,
             mode,
             mut handle,
             before,
         } = self;
-        // Publishing consumes the staged write, so read it first.
+        // Landing consumes the staged write, so read it first.
         let after = if shell.listening(mooring) {
             handle.after_image(shell)
         } else {
             None
         };
-        let (outcome, published) = match (handle, fate) {
-            (WriteHandle::Atomic(_), Fate::Abort) => (WriteOutcome::Aborted, Ok(())),
-            (WriteHandle::Atomic(staged), Fate::Commit) => match staged.replace() {
+        let (outcome, replaced) = match (handle, commit) {
+            (WriteHandle::Atomic(_), false) => (WriteOutcome::Aborted, Ok(())),
+            (WriteHandle::Atomic(staged), true) => match staged.replace() {
                 Ok(()) => (WriteOutcome::Committed, Ok(())),
                 Err(e) => (WriteOutcome::Failed, Err(e)),
             },
             // Streamed writes are already visible.
             (WriteHandle::Stream(_), _) => (WriteOutcome::Committed, Ok(())),
         };
-        let published = published.map_err(io_error(IoOperation::Write, &path));
+        let replaced = replaced.map_err(io_error(IoOperation::Write, &path));
         // Include images only for writes that landed.
         let landed = outcome == WriteOutcome::Committed;
         let image = |bytes: Option<Vec<u8>>| bytes.filter(|_| landed).map(Bytes::from);
@@ -429,13 +411,13 @@ impl PendingWrite {
             let seen = shell.observation(Observed::Write(write));
             shell.observe_stamped(mooring, Observation { dir, ..seen });
         }
-        Ok(published?)
+        Ok(replaced?)
     }
 }
 
 enum WriteHandle {
     /// `>` onto a regular file: a staging file beside it, renamed over it on
-    /// publish and unlinked on drop.
+    /// commit and unlinked on drop.
     Atomic(StagedWrite),
     /// Everything else: bytes land as they are written.
     Stream(Streamed),
@@ -517,11 +499,11 @@ impl Shell {
     /// goes to the audit trail alone, the host that asked showing its own.
     ///
     /// # Errors
-    /// The file has changed; or the open, the write, or the publish fails.
+    /// The file has changed; or the open, the write, or the rename fails.
     pub fn atomic_rewrite(&mut self, path: &str, seen: &[u8], new: &[u8]) -> Settled<()> {
         let heard = self.listening(None);
         let (mut writer, write) = observing_failure(path, WriteMode::Write, None, self, |shell| {
-            open_write_target(path, WriteMode::Write, heard, shell)
+            open_write_target(path, WriteMode::Write, None, heard, shell)
         })?;
         // Synced here, so that the look comes last but for the rename.
         let written = (writer.write_all(new))
@@ -531,18 +513,9 @@ impl Shell {
         // In this process no other edit comes between the look and the rename.
         let _turn = EDITS.lock_ignore_poison();
         let target = write.as_ref().map(|write| write.handle.trace());
-        let written = (written.map_err(Break::from))
-            .and_then(|()| self.still_holds(path, seen, target))
-            // A stop in force publishes nothing, as at a redirect's commit.
-            .and_then(|()| self.poll());
-        let fate = if written.is_ok() {
-            Fate::Commit
-        } else {
-            Fate::Abort
-        };
-        let settled = write.map_or(Ok(()), |write| write.settle(fate, None, self));
-        written?;
-        settled
+        let written =
+            (written.map_err(Break::from)).and_then(|()| self.still_holds(path, seen, target));
+        settle(write.into_iter().collect(), written, None, self)
     }
 
     /// Whether `path` still leads to `target`, and that to the text `seen`.

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use super::command::StartFailure;
+use super::redirect::Left;
 use collect::{CollectState, Event, StageSender};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use collect::{collect_spawned, lone_end};
@@ -27,7 +28,7 @@ use resolve::{StageLaunch, resolve_pipeline};
 use route::open_stage_routes;
 
 /// Evaluator entry point for a stage thread.
-pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<Value>;
+pub(crate) type StageEval = fn(Arc<Comp>, Env, Left<'_>, &Mooring, &mut Shell) -> Settled<Value>;
 
 /// Run and join stages in a common process group. A partial launch is
 /// rolled back and joined before its failure is returned. Stages do not
@@ -309,6 +310,7 @@ mod tests {
             let obs = StageObservation {
                 end: End::settled(ran),
                 audit: Vec::new(),
+                staged: Vec::new(),
             };
             StageSender { ix: 0, tx }.send(Event::Returned(0, obs));
             let ending = finish(group, collect, Err(unstarted.into()), &mooring, &mut shell);

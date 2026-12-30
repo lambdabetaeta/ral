@@ -35,7 +35,7 @@ fn outputs(out: (WriteMode, &str), err: (WriteMode, &str)) -> Redirects<String> 
 /// may be: a shared output is refused before stdin is opened.
 fn run(shell: &mut Shell, redirects: &Redirects<String>) -> (Settled<Value>, Vec<Write>) {
     let scope = shell.local.audit.open(CapturePolicy::Off);
-    let result = with_redirects(redirects, None, &Mooring::adrift(), shell, |shell| {
+    let result = with_redirects(redirects, None, None, &Mooring::adrift(), shell, |shell| {
         shell.write_stdout(b"out\n")?;
         shell.write_stderr(b"err\n")?;
         Ok(Value::UNIT)
@@ -178,10 +178,17 @@ fn a_path_folding_to_the_discard_device_is_the_file_it_walks_to() {
         stdout: Some((WriteMode::Write, spelled)),
         stderr: None,
     };
-    with_redirects(&redirects, None, &Mooring::adrift(), &mut shell, |shell| {
-        shell.write_stdout(b"new\n")?;
-        Ok(Value::UNIT)
-    })
+    with_redirects(
+        &redirects,
+        None,
+        None,
+        &Mooring::adrift(),
+        &mut shell,
+        |shell| {
+            shell.write_stdout(b"new\n")?;
+            Ok(Value::UNIT)
+        },
+    )
     .unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), b"new\n");
 
@@ -348,7 +355,7 @@ fn a_rewrite_lands_only_on_the_text_it_read() {
 }
 
 #[test]
-fn a_rewrite_publishes_nothing_once_stopped() {
+fn a_rewrite_lands_nothing_once_stopped() {
     let (_dir, root) = scratch();
     let file = root.join("f");
     std::fs::write(&file, "old").unwrap();

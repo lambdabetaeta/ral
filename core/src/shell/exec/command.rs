@@ -1,6 +1,6 @@
 //! External command lookup, admission, and launch.
 
-use super::redirect::with_redirects;
+use super::redirect::{Left, with_redirects};
 use crate::authority::guard::{Denial, check_exec, check_exec_name};
 use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
 use crate::authority::sandbox::{Confinement, Denials, ProgramImage, ProgramLaunch};
@@ -756,13 +756,14 @@ impl Command<Result<Admitted, Error>> {
         args: &[Value],
         redirects: &Redirects<String>,
         span: Option<Span>,
+        left: Left<'_>,
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<Value> {
         let origin = CommandOrigin::External;
         self.with_record(args, origin, span, mooring, shell, |command, shell| {
             let call = command.called_with(args)?;
-            with_redirects(redirects, span, mooring, shell, |shell| {
+            with_redirects(redirects, span, left, mooring, shell, |shell| {
                 call.prepare(Ownership::Kept, shell)?.run(mooring, shell)
             })
         })
@@ -783,7 +784,7 @@ impl Shell {
     ) -> Settled<Value> {
         Command::find(program, &self.dynamic_env, self.baseline())
             .admit(mooring, self)?
-            .run(args, &Redirects::default(), None, mooring, self)
+            .run(args, &Redirects::default(), None, None, mooring, self)
     }
 }
 
