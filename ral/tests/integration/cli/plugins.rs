@@ -150,6 +150,22 @@ fn a_plugin_list_of_the_wrong_shape_is_told_in_a_short_message() {
     }
 }
 
+/// `z` fails where it goes nowhere, so nothing after it runs elsewhere.
+#[test]
+fn a_jump_that_finds_nothing_fails() {
+    let zoxide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral");
+    let file = format!(
+        "{}{}",
+        link("_z", &zoxide),
+        plugins_source("[!{$_z[plugin] []}]")
+    );
+    let (_home, env) = home(&rc_source(&[]), &file);
+    let line =
+        "within [handlers: [:, zoxide: { |_| fail [status: 1, message: none] }]] { z nosuch }";
+    let out = repl(&["-i"], &env, &format!("{line}; echo RAN\n"));
+    assert!(!out.stdout.contains("RAN\n"), "{out:?}");
+}
+
 /// An option the plugin does not take is refused where it is applied, before
 /// anything runs, naming the option meant.
 #[test]

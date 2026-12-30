@@ -1,7 +1,7 @@
 # zoxide — directory jump integration
 #
 # Provides:
-#   z handler   jump to a directory by keyword query
+#   z handler   jump to a directory by keyword query; fails where it finds none
 #   zi handler  open zoxide's interactive fzf picker
 #   alt-z       open interactive picker from the editor (keybinding)
 #   chpwd hook  record each directory change in the zoxide database
@@ -13,10 +13,7 @@ let _z = { |args|
         cd ~
     } else {
         let here = !{cwd}
-        let result = try {
-            return !{zoxide query --exclude $here -- ...$args | from-line}
-        } { |_| return "" }
-        if $[$result != ''] { cd $result }
+        cd !{zoxide query --exclude $here -- ...$args | from-line}
     }
 }
 
@@ -28,10 +25,7 @@ let _zi = { |[line: l]|
 }
 
 let _zi_cmd = { |args|
-    let result = try {
-        return !{zoxide query --interactive -- ...$args | from-line}
-    } { |_| return "" }
-    if $[$result != ''] { cd $result }
+    cd !{zoxide query --interactive -- ...$args | from-line}
 }
 
 let _chpwd = { |ev|
