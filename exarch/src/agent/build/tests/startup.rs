@@ -62,8 +62,8 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
         assert!(system.contains(&prompt::with_grant(GRANT_PLACEHOLDER, &grants)));
     }
     for (agent, name, other) in [
-        (&root, "'main'", "'helper'"),
-        (&child, "'helper'", "'main'"),
+        (&root, "'exarch'", "'helper'"),
+        (&child, "'helper'", "'exarch'"),
     ] {
         let system = system_of(agent);
         assert!(system.contains(name) && !system.contains(other), "{system}");

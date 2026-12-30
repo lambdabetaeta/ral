@@ -32,7 +32,7 @@ use std::{
     sync::{Arc, Mutex, mpsc::SyncSender},
 };
 
-pub(crate) const FIRST_NAME: &str = "main";
+pub(crate) const FIRST_NAME: &str = "exarch";
 pub(super) const FIRST_ID: AgentId = AgentId::new(0);
 
 pub(super) fn unstarted(why: &Disconnect, run_dir: &OwnDir) -> io::Error {

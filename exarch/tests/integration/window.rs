@@ -376,7 +376,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     one.enter("/new other");
     there.decided("birth");
     two.shows("other");
-    one.enter("/focus main");
+    one.enter("/focus exarch");
     one.enter("/close");
     there.decided("close");
     // The session that this one looks at has been closed.

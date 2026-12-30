@@ -225,7 +225,7 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
         "exarch-agents `list",
         "exarch-agents `start [prompt: 'p', name: 'n', type: `amnemon, grant: `inherit, \
          model: `inherit]",
-        "exarch-agents `message [to: 'main', text: 'hi']",
+        "exarch-agents `message [to: 'exarch', text: 'hi']",
         "exarch-pins `list",
         "exarch-config [file: `project, text: '', rationale: 'why']",
         "exarch-give 'Cargo.toml'",

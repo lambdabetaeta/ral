@@ -155,7 +155,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let lost = [ids.as_slice(), &[under]].concat();
     let run = &assembled.fleet().log;
     assert!(lost.iter().all(|&id| run.address(id).is_err()));
-    assert!(run.named("main").is_ok() && run.named("kept").is_ok());
+    assert!(run.named("exarch").is_ok() && run.named("kept").is_ok());
     drop(assembled);
     let tree = scan_run(&dir);
     let open = |id| tree.replay.forest().get(id).unwrap().is_open();

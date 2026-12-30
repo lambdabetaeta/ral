@@ -387,7 +387,7 @@ fn fuel_bounds_depth_not_fanout() {
         }
         let mut names: Vec<_> = listed(enquiries).into_iter().map(|row| row.name).collect();
         names.sort_unstable();
-        assert_eq!(names, ["main", "t1", "t2"]);
+        assert_eq!(names, ["exarch", "t1", "t2"]);
         for _ in 0..2 {
             assert!(matches!(next_report(agent, &fleet), Status::Replied(_)));
         }
@@ -414,7 +414,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         let great_grandchild = helper_of(&fleet, &grandchild.mailbox, "great-grandchild");
         let mut body = actor_body(&fleet, &mid);
         let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, false);
-        for outside in ["main", "sibling", "mid"] {
+        for outside in ["exarch", "sibling", "mid"] {
             let error = enquiries.ask(stop(outside)).unwrap_err();
             assert_eq!(
                 error.reason,
@@ -540,11 +540,11 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
         let mut body = actor_body(&fleet, &mid);
         let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, false);
         let (_, syncs) = cursor(&enquiries);
-        enquiries.ask(message_req("main", "hi")).unwrap();
+        enquiries.ask(message_req("exarch", "hi")).unwrap();
         assert_eq!(cursor(&enquiries).1, syncs + 1);
         for (to, says) in [
             ("mid", "is you"),
-            ("sibling", "rests; only 'main' can message it now"),
+            ("sibling", "rests; only 'exarch' can message it now"),
         ] {
             let why = enquiries.ask(message_req(to, "hi")).unwrap_err();
             assert!(why.describe().contains(says), "{}", why.describe());

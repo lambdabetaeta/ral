@@ -171,7 +171,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     let host = testkit::host(trunk(false));
     let fleet = host.fleet().clone();
     let main = fleet.log.address(host.children()[0]).unwrap();
-    assert_eq!(main.name(), "main");
+    assert_eq!(main.name(), "exarch");
     let first = open_unnamed(&host, "agent-1");
     assert_eq!(host.children(), [main.id(), first.id()]);
     let second = open_unnamed(&host, "agent-2");
