@@ -43,9 +43,10 @@ pub enum IfIgnored {
 /// since then stops it.
 ///
 /// # Errors
-/// The reaper could not be started, or a handler was refused.
+/// A thread of ral's could not be started, or a handler was refused.
 pub fn hear_signals(ending: &[Ambient], ignored: IfIgnored) -> io::Result<ScopeNode> {
     let scope = until_a_signal();
+    crate::io::start_watcher()?;
     #[cfg(unix)]
     super::reaper::ensure_installed()?;
     ENDS.store(ends(ending), Ordering::Relaxed);

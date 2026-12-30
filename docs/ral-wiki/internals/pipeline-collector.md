@@ -29,7 +29,7 @@ A stop is not an event: both wait paths — the reaper, for a watched child, and
 - `drive` is `while live() { recv; step; run }`. A pipeline is finished exactly when no stage handle is left, so completion is a state, not a flag, and the corner cases are a transition table testable by feeding `step` events.
 - `Wrote(ix)` yields `KillStage(ix)` only while stage `ix` is still unsettled, so a stage that already finished keeps its outcome.
 - A stage's escape tears the pipeline down: a `Returned` carrying an `exit`, or a stop the collector did not cause, yields `CancelAll` with its cause (`Cancelled` for an `exit`). A panic yields `CancelAll { Aborted }`.
-- Before waiting, `sweep_edges` arms each live writer whose reader is filed or never launched. Raw descriptors rely on `Wrote → KillStage → StageHandle::cut`; a managed sink can strike the stage's node without that cue ([[internals/pipeline-execution|pipeline-execution]]). On Windows `recv` interrupts the live threads before each slice, each only if its call in flight runs under a cause, one a sink struck included; the interrupt returns before the stage blocks again, so the collector goes on hearing events and deadlines ([[internals/cancellation|cancellation]]).
+- Before waiting, `sweep_edges` arms each live writer whose reader is filed or never launched. Raw descriptors rely on `Wrote → KillStage → StageHandle::cut`; a managed sink can strike the stage's node without that cue ([[internals/pipeline-execution|pipeline-execution]]). A call that a stage is blocked in under that stop is cut by the watcher ([[internals/cancellation|cancellation]]).
 
 ## `fold` and forgiveness
 

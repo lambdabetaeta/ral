@@ -324,6 +324,7 @@ pub(crate) fn evaluate_trusted(
     ral_core::shell::load::discard_output(&mut shell)
         .map_err(|e| format!("{label} cannot load: {e}"))?;
     let limited = (run != Run::Starting).then(|| shell.limit(PATIENCE));
+    let limited = (limited.transpose()).map_err(|e| format!("{label} cannot load: {e}"))?;
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     shell

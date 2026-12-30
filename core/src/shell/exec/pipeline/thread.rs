@@ -5,43 +5,25 @@ use super::launch::PipelineLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge};
 use crate::io::{Io, Sink};
 use crate::ir::Comp;
-#[cfg(any(windows, test))]
-use crate::process::Scope;
+use crate::process::{CancelCause, ScopeId, ScopeNode};
 #[cfg(test)]
-use crate::process::SessionScope;
-use crate::process::{CancelCause, POLL_SLICE, ScopeId, ScopeNode};
-#[cfg(test)]
-use crate::shell::runtime::Mooring;
+use crate::process::{Scope, SessionScope};
 use crate::shell::runtime::Settled;
 use std::sync::Arc;
 
 /// The parent's handle onto a running stage thread.
 pub(super) struct ThreadStage {
     join: Option<std::thread::JoinHandle<()>>,
-    #[cfg(windows)]
-    interrupter: crate::io::Interrupter,
     home: ScopeNode,
 }
 
 impl ThreadStage {
-    /// Strike the stage's scope; on Windows also abort a call that this stops.
     pub(super) fn cancel(&self, cause: CancelCause) {
         self.home.cancel(cause);
-        #[cfg(windows)]
-        self.interrupt();
     }
 
     pub(super) fn id(&self) -> ScopeId {
         self.home.id()
-    }
-
-    /// Abort the call in flight if a cause is in force on the scope it runs
-    /// under, which in a cleanup is a shield. A later call needs another.
-    #[cfg(windows)]
-    pub(super) fn interrupt(&self) {
-        if let Some(join) = &self.join {
-            self.interrupter.interrupt(join, Scope::is_cancelled);
-        }
     }
 
     /// Reclaims a thread already returning: its `Returned` has arrived.
@@ -58,8 +40,6 @@ impl ThreadStage {
         (
             Self {
                 join: None,
-                #[cfg(windows)]
-                interrupter: crate::io::Interrupter::default(),
                 home: node,
             },
             view,
@@ -70,16 +50,8 @@ impl ThreadStage {
 impl Drop for ThreadStage {
     /// Join unobserved stages under the cancellation already sent by the collector.
     fn drop(&mut self) {
-        if self.join.is_none() {
-            return;
-        }
-        self.cancel(CancelCause::Terminated);
-        while self.join.as_ref().is_some_and(|j| !j.is_finished()) {
-            #[cfg(windows)]
-            self.interrupt();
-            std::thread::sleep(POLL_SLICE);
-        }
         if let Some(join) = self.join.take() {
+            self.cancel(CancelCause::Terminated);
             let _ = join.join();
         }
     }
@@ -122,16 +94,9 @@ pub(super) fn launch_thread_stage(
     let env = pipeline.env.clone();
     let eval = pipeline.eval;
     let comp = Arc::clone(stage);
-    #[cfg(windows)]
-    let interrupter = crate::io::Interrupter::default();
-    #[cfg(windows)]
-    let adopted = interrupter.clone();
-
     let join = pipeline
         .shell
         .spawn_stage(mooring, io, membership, move |mooring, child| {
-            #[cfg(windows)]
-            adopted.adopt();
             // Arm after spawn so a failed launch cannot report an unregistered stage.
             let settle = SettleOnDrop::new(sender);
             child.local.audit.install_active_policy(policy);
@@ -149,78 +114,10 @@ pub(super) fn launch_thread_stage(
     Ok((
         ThreadStage {
             join: Some(join),
-            #[cfg(windows)]
-            interrupter,
             home: node,
         },
         held,
     ))
-}
-
-/// A shielded read is issued again as soon as it is aborted, so every slice of
-/// the grace needs its own interrupt, and the read's stop needs one more.
-#[cfg(all(test, windows))]
-#[test]
-fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
-    use super::collect::CollectState;
-    use super::stage::{StageHandle, StageKind};
-    use crate::shell::runtime::End;
-    use std::io::Read as _;
-
-    crate::isolated!(
-        a_locally_struck_stage_is_interrupted_without_a_sentinel,
-        || {
-            let home = SessionScope::default().child();
-            let (idle, _keep_open) = crate::process::cloexec_pipe().unwrap();
-            let shielded = home.shielded(20 * POLL_SLICE);
-            let mut idle = crate::io::SourceReader::pipe(idle).interruptible(shielded.clone());
-            let (mut collect, tx) = CollectState::for_step_test();
-            let sender = StageSender { ix: 0, tx };
-            let returned = SettleOnDrop::new(sender.clone());
-            let interrupter = crate::io::Interrupter::default();
-            let adopted = interrupter.clone();
-            let join = std::thread::spawn(move || {
-                adopted.adopt();
-                idle.read(&mut [0])
-                    .expect_err("only its stop ends an idle read");
-                let stop = shielded.poll().expect_err("the read outlasts its grace");
-                returned.send(StageObservation {
-                    end: End::settled(Err(stop.into())),
-                    audit: Vec::new(),
-                    staged: Vec::new(),
-                });
-            });
-            collect.push(StageHandle::new(
-                StageKind::Thread(ThreadStage {
-                    join: Some(join),
-                    interrupter,
-                    home: home.clone(),
-                }),
-                None,
-                sender,
-            ));
-
-            let (_held, writer) = crate::process::cloexec_pipe().unwrap();
-            let edge = crate::io::Edge::new();
-            edge.mark_dead();
-            let mut sink = Sink::Pipe {
-                writer: Arc::new(writer),
-                edge,
-                stage: home.clone(),
-            };
-            sink.write_under(&home, b"x").expect_err("dead edge");
-            assert_eq!(home.cause(), Some(CancelCause::ReaderGone));
-            collect.drive();
-            collect
-                .fold(
-                    None,
-                    None,
-                    &Mooring::adrift(),
-                    &mut crate::test_helper::core_shell(),
-                )
-                .expect("the collector forgives the stage's own stop");
-        }
-    );
 }
 
 #[cfg(all(test, unix))]
@@ -229,7 +126,7 @@ mod tests {
     use super::*;
     use crate::io::Edge;
     use crate::process::TerminalAccess;
-    use crate::shell::runtime::{End, Stop};
+    use crate::shell::runtime::{End, Mooring, Stop};
 
     fn compile_one(source: &str) -> Arc<Comp> {
         let ast = crate::syntax::parser::parse(source).expect("parse");

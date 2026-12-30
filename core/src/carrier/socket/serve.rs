@@ -371,8 +371,8 @@ fn engine_session(
         }
     };
 
-    // Keep the scopes on the reader thread for controls and teardown.
-    let scopes = engine.scopes().clone();
+    // Keep the scopes on the reader thread for strikes and teardown.
+    let (scopes, within) = (engine.scopes().clone(), engine.shell.run_cancel_handle());
     let busy = Arc::new(AtomicBool::new(false));
     let workers = engine.shell.session.workers.clone();
     let (run_tx, run_rx) = mpsc::channel::<(Dispatch, WorkItem)>();
@@ -469,10 +469,7 @@ fn engine_session(
             Frame::Dispatch { id, run } => {
                 if let Some(claim) = admit(id, false)
                     && run_tx
-                        .send((
-                            claim,
-                            WorkItem::Run(run, scopes.open(id, &scopes.dispatches)),
-                        ))
+                        .send((claim, WorkItem::Run(run, scopes.open(id, &within))))
                         .is_err()
                 {
                     break SessionEnd::Corrupt;

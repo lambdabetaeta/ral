@@ -176,7 +176,6 @@ impl Engine {
 
     fn new(shell: Shell) -> Self {
         let scopes = Arc::new(Scopes {
-            dispatches: Scope::clone(&shell.run_cancel_handle()),
             root: shell.cancel_handle(),
             slot: Mutex::default(),
         });
@@ -198,7 +197,6 @@ impl Engine {
 /// Cancellation scopes shared with whoever strikes a run. Ending the session
 /// also cancels the active dispatch, even if it is parented by a host scope.
 pub(crate) struct Scopes {
-    pub(crate) dispatches: Scope,
     root: SessionScope,
     slot: Mutex<CancelSlot>,
 }

@@ -52,7 +52,6 @@ pub(super) fn setup_signals() -> std::io::Result<(TerminalClaim, ScopeNode)> {
     #[cfg(unix)]
     {
         use ral_core::process::{Disposition, install};
-        install(libc::SIGURG, Disposition::Absorb)?;
         unblock(&[libc::SIGINT, libc::SIGURG])?;
         install(libc::SIGTSTP, Disposition::Ignore)?;
         install(libc::SIGTTIN, Disposition::Ignore)?;

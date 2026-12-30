@@ -71,8 +71,11 @@ pub fn ral_bin() -> PathBuf {
 /// `let n = …` is checked against the live one, which may hold an `n`.
 pub fn ral_command() -> Command {
     let mut cmd = Command::new(ral_bin());
+    if cfg!(unix) {
+        cmd.env("PATH", "/usr/bin:/bin");
+    }
     #[cfg(unix)]
-    heeding_signals(cmd.env("PATH", "/usr/bin:/bin"));
+    heeding_signals(&mut cmd);
     cmd
 }
 

@@ -212,6 +212,16 @@ impl From<io::Error> for WriteFault {
     }
 }
 
+impl From<WriteFault> for io::Error {
+    fn from(fault: WriteFault) -> Self {
+        match fault {
+            WriteFault::Stopped(stop) => Self::other(stop),
+            WriteFault::BrokenPipe => io::ErrorKind::BrokenPipe.into(),
+            WriteFault::Io(e) => e,
+        }
+    }
+}
+
 impl From<Cancellation> for WriteFault {
     fn from(c: Cancellation) -> Self {
         Self::Stopped(c)
@@ -223,7 +233,7 @@ impl From<Cancellation> for WriteFault {
 #[cfg_attr(unix, allow(unused_variables, reason = "Unix waits in slices"))]
 fn fault(scope: &Scope, e: io::Error) -> WriteFault {
     #[cfg(windows)]
-    if super::aborted(&e) {
+    if super::was_cut(&e) {
         return match scope.poll() {
             Err(stop) => WriteFault::Stopped(stop),
             Ok(()) => WriteFault::Io(io::Error::other(crate::fact::IoCause::new(
@@ -271,9 +281,9 @@ pub(super) const PIPE_CHUNK: usize = libc::PIPE_BUF;
 pub(super) const PIPE_CHUNK: usize = 4096;
 
 /// Write `bytes` if the stream has room within a slice; `None` if the slice
-/// ends first, or a signal cuts the write.  A hung-up reader is a broken pipe.
+/// ends first, or the write is cut.  A hung-up reader is a broken pipe.
 #[cfg(unix)]
-fn try_chunk(stream: impl AsFd, _: &Scope, bytes: &[u8]) -> io::Result<Option<usize>> {
+fn try_chunk(stream: impl AsFd, scope: &Scope, bytes: &[u8]) -> io::Result<Option<usize>> {
     use rustix::event::PollFlags;
     use rustix::io::Errno;
     let Some(revents) = super::poll_slice(&stream, PollFlags::OUT)? else {
@@ -282,7 +292,7 @@ fn try_chunk(stream: impl AsFd, _: &Scope, bytes: &[u8]) -> io::Result<Option<us
     if revents.intersects(PollFlags::ERR | PollFlags::HUP) {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
-    match rustix::io::write(&stream, bytes) {
+    match blocking(scope, || rustix::io::write(&stream, bytes)) {
         Err(Errno::INTR | Errno::AGAIN) => Ok(None),
         // Tried again, it would take nothing for ever.
         Ok(0) => Err(io::ErrorKind::WriteZero.into()),
@@ -338,8 +348,7 @@ fn write_std(
     .map_err(|e| fault(scope, e))
 }
 
-/// Write `bytes`, blocking until they land; an interrupt aborts it as an
-/// error [`aborted`](super::aborted) recognises.
+/// Write `bytes`, blocking until they land, or a stop cuts it.
 #[cfg(windows)]
 fn try_chunk(w: &os_pipe::PipeWriter, scope: &Scope, bytes: &[u8]) -> io::Result<Option<usize>> {
     blocking(scope, || (&*w).write(bytes)).map(Some)
@@ -364,11 +373,11 @@ fn write_lines(
         while text.len() > LINE_CAP + usize::from(!ended) {
             let starts = |&at: &usize| text[at] & 0xC0 != 0x80;
             let cut = (LINE_CAP - 3..=LINE_CAP).rfind(starts).unwrap_or(LINE_CAP);
-            blocking(scope, || line(scope, &text[..cut]))?;
+            line(scope, &text[..cut])?;
             text = &text[cut..];
         }
         if ended {
-            blocking(scope, || line(scope, text))?;
+            line(scope, text)?;
         } else {
             *pending = text.to_vec();
         }
@@ -395,7 +404,7 @@ impl Sink {
         if let Self::Watch { line, pending } = self {
             let tail = std::mem::take(&mut *pending.lock_ignore_poison());
             if !tail.is_empty() {
-                blocking(scope, || line(scope, &tail)).map_err(|e| fault(scope, e))?;
+                line(scope, &tail).map_err(|e| fault(scope, e))?;
             }
         }
         Ok(())
@@ -523,12 +532,7 @@ impl Sink {
 /// # Errors
 /// The write's own; a stop travels as the inner error.
 pub fn write_stdout(scope: &Scope, bytes: &[u8]) -> io::Result<()> {
-    let written = Sink::Stdout.write_under(scope, bytes);
-    written.map_err(|fault| match fault {
-        WriteFault::Stopped(stop) => io::Error::other(stop),
-        WriteFault::BrokenPipe => io::ErrorKind::BrokenPipe.into(),
-        WriteFault::Io(e) => e,
-    })
+    Ok(Sink::Stdout.write_under(scope, bytes)?)
 }
 
 /// Write ral's own words. Under a stop a reader has `TEARDOWN_GRACE` to take each
@@ -915,130 +919,58 @@ mod tests {
         assert_eq!(*seen, pieces.map(|piece| piece.as_bytes().to_vec()));
     }
 
-    /// A write of one chunk of ones under a scope, on a thread of its own and a
+    /// A write of one chunk of ones under `scope`, on a thread of its own and a
     /// pipe that cannot take it: 1024 zeros are there already.
     #[cfg(windows)]
-    struct BlockedWrite {
-        reader: os_pipe::PipeReader,
-        edge: Arc<Edge>,
-        interrupter: crate::io::Interrupter,
-        worker: std::thread::JoinHandle<Result<(), WriteFault>>,
+    fn blocked_write(
+        node: &ScopeNode,
+        scope: Scope,
+    ) -> (
+        os_pipe::PipeReader,
+        std::thread::JoinHandle<Result<(), WriteFault>>,
+    ) {
+        crate::io::start_watcher().expect("the watcher");
+        let (reader, mut sink, _edge, writer) = pipe_sink(node);
+        (&*writer).write_all(&[0; 1024]).expect("the zeros");
+        let worker = std::thread::spawn(move || sink.write_under(&scope, &[1; 4096]));
+        // A write that waits shows more bytes than were there; else go on.
+        let waits = || (pending_bytes(&reader).ok()? > 1024).then_some(());
+        let _ = crate::test_helper::eventually(Duration::from_secs(1), waits);
+        (reader, worker)
     }
 
-    #[cfg(windows)]
-    impl BlockedWrite {
-        fn under(node: &ScopeNode, scope: Scope) -> Self {
-            let (reader, mut sink, edge, writer) = pipe_sink(node);
-            (&*writer).write_all(&[0; 1024]).expect("the zeros");
-            let interrupter = crate::io::Interrupter::default();
-            let adopted = interrupter.clone();
-            let worker = std::thread::spawn(move || {
-                adopted.adopt();
-                sink.write_under(&scope, &[1; 4096])
-            });
-            // A write that waits shows more bytes than were there; else go on.
-            let waits = || (pending_bytes(&reader).ok()? > 1024).then_some(());
-            let _ = crate::test_helper::eventually(Duration::from_secs(1), waits);
-            Self {
-                reader,
-                edge,
-                interrupter,
-                worker,
-            }
-        }
-
-        /// Interrupt the write until it returns; what it said, and what the
-        /// pipe then holds.
-        fn interrupted(mut self, due: fn(&Scope) -> bool) -> (Result<(), WriteFault>, Vec<u8>) {
-            while !self.worker.is_finished() {
-                self.interrupter.interrupt(&self.worker, due);
-                std::thread::sleep(crate::process::POLL_SLICE);
-            }
-            let mut held = Vec::new();
-            let verdict = self.worker.join().unwrap();
-            self.reader.read_to_end(&mut held).expect("the pipe's rest");
-            (verdict, held)
-        }
-    }
-
-    /// What `scope` makes of an abort that no cause called for.
-    #[cfg(windows)]
-    fn aborted_write(node: &ScopeNode, scope: Scope) -> Result<(), WriteFault> {
-        let blocked = BlockedWrite::under(node, scope);
-        blocked.edge.mark_dead();
-        blocked.interrupted(|_| true).0
-    }
-
-    /// Interrupts as the collector sends them leave a cleanup's write alone.
+    /// An ancestor's stop leaves a cleanup's write alone.
     #[cfg(windows)]
     #[test]
     fn a_shielded_write_outlives_its_ancestors_strike_and_lands_once() {
-        crate::isolated!(
-            a_shielded_write_outlives_its_ancestors_strike_and_lands_once,
-            || {
-                let node = SessionScope::default().child();
-                let mut blocked =
-                    BlockedWrite::under(&node, node.shielded(Duration::from_hours(1)));
-                node.cancel(CancelCause::Interrupted);
-                for _ in 0..20 {
-                    let struck = Scope::is_cancelled;
-                    blocked.interrupter.interrupt(&blocked.worker, struck);
-                    std::thread::sleep(crate::process::POLL_SLICE);
-                }
-                assert!(!blocked.worker.is_finished(), "nobody has read yet");
-                let mut read = Vec::new();
-                (blocked.reader.read_to_end(&mut read)).expect("the pipe, to its end");
-                blocked.worker.join().unwrap().expect("the write lands");
-                assert_eq!(read, [[0; 1024].as_slice(), &[1; 4096]].concat());
-            }
-        );
+        let node = SessionScope::default().child();
+        let (mut reader, worker) = blocked_write(&node, node.shielded(Duration::from_hours(1)));
+        node.cancel(CancelCause::Interrupted);
+        std::thread::sleep(20 * crate::process::POLL_SLICE);
+        assert!(!worker.is_finished(), "nobody has read yet");
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).expect("the pipe, to its end");
+        worker.join().unwrap().expect("the write lands");
+        assert_eq!(read, [[0; 1024].as_slice(), &[1; 4096]].concat());
     }
 
-    /// The abort may lose the write's bytes, but never sends one twice.
+    /// The cut may lose the write's bytes, but never sends one twice.
     #[cfg(windows)]
     #[test]
     fn a_shielded_write_is_stopped_by_the_end_of_its_grace_or_an_abort() {
-        crate::isolated!(
-            a_shielded_write_is_stopped_by_the_end_of_its_grace_or_an_abort,
-            || {
-                for (grace, cause) in [
-                    (Duration::from_millis(200), CancelCause::Interrupted),
-                    (Duration::from_hours(1), CancelCause::Aborted),
-                ] {
-                    let node = SessionScope::default().child();
-                    let blocked = BlockedWrite::under(&node, node.shielded(grace));
-                    node.cancel(cause);
-                    let (verdict, held) = blocked.interrupted(Scope::is_cancelled);
-                    assert_eq!(write_stopped(verdict.expect_err("stopped")).cause, cause);
-                    let landed = held.strip_prefix(&[0; 1024]).expect("the zeros");
-                    assert!(landed.len() <= 4096 && landed.iter().all(|&byte| byte == 1));
-                }
-            }
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn an_aborted_write_under_a_cause_is_that_stop() {
-        let node = SessionScope::default().child();
-        let blocked = BlockedWrite::under(&node, Scope::clone(&node));
-        node.cancel(CancelCause::Interrupted);
-        let (verdict, _) = blocked.interrupted(|_| true);
-        let stop = write_stopped(verdict.expect_err("stopped"));
-        assert_eq!(stop.cause, CancelCause::Interrupted);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn an_aborted_write_under_a_shield_is_an_error_not_a_retry() {
-        let node = SessionScope::default().child();
-        let current = node.child();
-        current.cancel(CancelCause::Interrupted);
-        let shielded = current.shielded(Duration::from_secs(30));
-        assert!(matches!(
-            aborted_write(&node, shielded),
-            Err(WriteFault::Io(_))
-        ));
-        node.poll().expect("an aborted write must not strike");
+        for (grace, cause) in [
+            (Duration::from_millis(200), CancelCause::Interrupted),
+            (Duration::from_hours(1), CancelCause::Aborted),
+        ] {
+            let node = SessionScope::default().child();
+            let (mut reader, worker) = blocked_write(&node, node.shielded(grace));
+            node.cancel(cause);
+            let verdict = worker.join().unwrap();
+            assert_eq!(write_stopped(verdict.expect_err("stopped")).cause, cause);
+            let mut held = Vec::new();
+            reader.read_to_end(&mut held).expect("the pipe's rest");
+            let landed = held.strip_prefix(&[0; 1024]).expect("the zeros");
+            assert!(landed.len() <= 4096 && landed.iter().all(|&byte| byte == 1));
+        }
     }
 }

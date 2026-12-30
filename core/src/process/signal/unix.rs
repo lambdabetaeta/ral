@@ -2,8 +2,8 @@
 //! `EINTR`.  Every change of a disposition is noted, for children to undo.
 
 use std::io;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Once};
 
 use super::{IfIgnored, heard};
 use crate::process::Signal;
@@ -165,10 +165,8 @@ pub(super) fn exit_now(code: u8) -> ! {
 extern "C" fn absorb(_: libc::c_int) {}
 
 /// Cut the system call that `thread`, not yet joined, waits in: it answers
-/// `EINTR`. By SIGURG, which does nothing by default and here either.
+/// `EINTR`. By SIGURG, which the watcher's start has ral absorb.
 pub(crate) fn cut_system_call(thread: std::os::unix::thread::RawPthread) {
-    static CAUGHT: Once = Once::new();
-    CAUGHT.call_once(|| catch(libc::SIGURG, absorb).expect("SIGURG is catchable"));
     // SAFETY: the thread is not joined, so its id is its own.
     unsafe { libc::pthread_kill(thread as libc::pthread_t, libc::SIGURG) };
 }

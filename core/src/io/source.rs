@@ -124,25 +124,16 @@ impl Read for ScopedReader {
     }
 }
 
-/// Read once the fd is ready within a slice; `None` if the slice ends first,
-/// or a signal cuts the read.
-#[cfg(unix)]
-fn try_read(fd: &mut File, _: &Scope, buf: &mut [u8]) -> io::Result<Option<usize>> {
-    use rustix::event::PollFlags;
-    if super::poll_slice(&*fd, PollFlags::IN)?.is_none() {
+/// Read once the fd is ready within a slice; `None` if the slice ends first, or
+/// the read is cut.
+fn try_read(fd: &mut File, scope: &Scope, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    // Windows cannot wait for a pipe with a timeout.
+    #[cfg(unix)]
+    if super::poll_slice(&*fd, rustix::event::PollFlags::IN)?.is_none() {
         return Ok(None);
     }
-    match fd.read(buf) {
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
-        r => r.map(Some),
-    }
-}
-
-/// Read; `None` if an interrupt aborted the `ReadFile`, which took nothing.
-#[cfg(windows)]
-fn try_read(fd: &mut File, scope: &Scope, buf: &mut [u8]) -> io::Result<Option<usize>> {
     match super::blocking(scope, || fd.read(buf)) {
-        Err(e) if super::aborted(&e) => Ok(None),
+        Err(e) if super::was_cut(&e) => Ok(None),
         r => r.map(Some),
     }
 }

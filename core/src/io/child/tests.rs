@@ -28,6 +28,7 @@ fn start_drain(
     fd: OutFd,
     hook: impl FnMut(Point) -> io::Result<()> + Send + 'static,
 ) -> (DrainThread, os_pipe::PipeWriter) {
+    crate::io::start_watcher().unwrap();
     let (reader, writer) = crate::process::cloexec_pipe().unwrap();
     let drain = PendingDrain {
         reader,
@@ -300,6 +301,7 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
 
 #[test]
 fn a_cancelled_join_cuts_a_drain_that_had_not_yet_looked() {
+    crate::io::start_watcher().unwrap();
     let (setup, arrived, resume) = pause();
     let (reader, _writer) = crate::process::cloexec_pipe().unwrap();
     let (sink, _bytes) = new_buffer();
@@ -416,8 +418,6 @@ fn a_racing_read_precedes_the_snapshot_but_later_bytes_do_not() {
     assert_eq!(bytes.peek().bytes, b"");
     writer.write_all(b"queued").unwrap();
     drain.request_finish();
-    #[cfg(windows)]
-    drain.interrupt_read();
     resume_read.send(()).unwrap();
     wait(&counted);
     assert_eq!(bytes.peek().bytes, b"racing ");
@@ -447,11 +447,11 @@ fn cut_wakes_a_peer_while_a_sink_is_blocked_and_waits_to_report_its_failure() {
     wait(&sink_blocked);
     let (sink, failed) = watch(|_| {});
     #[cfg(windows)]
-    let (in_window, peer_reading) = mpsc::channel();
+    let (about_to_read, peer_reading) = mpsc::channel();
     let (peer, _held) = start_drain(sink, OutFd::Stderr, move |point| {
         #[cfg(windows)]
         if point == Point::BeforeRead {
-            in_window.send(()).unwrap();
+            about_to_read.send(()).unwrap();
         }
         if point == Point::BeforeCount {
             Err(io::Error::other("injected count failure"))
@@ -600,27 +600,6 @@ fn a_hand_off_releases_both_sinks_and_discards_even_after_a_delivery_panics() {
         }))
         .unwrap();
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn finite_finish_retries_an_interrupt_sent_just_before_the_source_read() {
-    let (pause_read, before_read, resume_read) = pause();
-    let mut pause_read = Some(pause_read);
-    let (sink, _) = new_buffer();
-    let (drain, _writer) = start_drain(sink, OutFd::Stdout, move |point| {
-        if point == Point::BeforeRead
-            && let Some(pause) = pause_read.take()
-        {
-            pause();
-        }
-        Ok(())
-    });
-    wait(&before_read);
-    drain.request_finish();
-    drain.interrupt_read();
-    resume_read.send(()).unwrap();
-    wait(&in_background(move || Drains(vec![drain]).finish_cut())).unwrap();
 }
 
 /// Its output reaches the screen through ral, which waits for nobody who still

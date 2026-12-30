@@ -15,9 +15,9 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 #[cfg(windows)]
 use {
-    crate::sync::LockExt as _,
+    crate::process::{CancelCause, ScopeNode},
     std::sync::{
-        Arc, Mutex, TryLockError,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -215,22 +215,13 @@ impl PendingDrain {
         #[cfg(all(unix, not(target_os = "linux")))]
         let (listener, wake) = crate::process::cloexec_pipe()?;
         #[cfg(windows)]
-        let (cut, listener) = {
-            let cut = Arc::new(ReadCut::default());
-            let listener = Arc::clone(&cut);
-            (cut, listener)
-        };
+        let (cut, reading) = (Arc::new(AtomicBool::new(false)), scope.child());
         #[cfg(target_os = "linux")]
         let run = move || self.run_linux(scope, listener, requests);
         #[cfg(windows)]
-        let interrupter = super::Interrupter::default();
-        #[cfg(windows)]
         let run = {
-            let adopted = interrupter.clone();
-            move || {
-                adopted.adopt();
-                self.run_windows(&scope, &listener)
-            }
+            let (requested, reading) = (Arc::clone(&cut), Scope::clone(&reading));
+            move || self.run_windows(&scope, &reading, &requested)
         };
         #[cfg(all(unix, not(target_os = "linux")))]
         let run = move || {
@@ -263,7 +254,7 @@ impl PendingDrain {
             #[cfg(windows)]
             cut,
             #[cfg(windows)]
-            interrupter,
+            reading,
         })
     }
 
@@ -332,25 +323,24 @@ impl PendingDrain {
     }
 
     #[cfg(windows)]
-    fn run_windows(self, scope: &Scope, cut: &ReadCut) -> Result<(), DrainFailure> {
+    fn run_windows(
+        self,
+        scope: &Scope,
+        reading: &Scope,
+        requested: &AtomicBool,
+    ) -> Result<(), DrainFailure> {
         let Self {
             reader,
-            sink,
+            mut sink,
             stream,
         } = self;
-        let mut window = cut.in_read_window.lock_ignore_poison();
-        let mut sink = sink;
         let mut refused = Ok(());
         let mut buf = [0; CHUNK];
         let result = loop {
-            if cut.requested.load(Ordering::Acquire) {
+            if requested.load(Ordering::Acquire) {
                 break deliver_cut(&reader, &mut sink, &mut refused, scope, &mut buf);
             }
-            *window = true;
-            drop(window);
-            let read = read_chunk(&mut &reader, scope, &mut buf);
-            window = cut.in_read_window.lock_ignore_poison();
-            *window = false;
+            let read = read_chunk(&mut &reader, reading, &mut buf);
             match read.map(|read| deliver(&mut sink, &mut refused, scope, &buf, read)) {
                 Ok(ControlFlow::Continue(())) => {}
                 Ok(ControlFlow::Break(end)) => break end,
@@ -358,7 +348,6 @@ impl PendingDrain {
             }
         };
         drop(sink);
-        drop(window);
         result.and_then(|()| refused.map_err(|e| DrainFailure::Sink(stream, e)))
     }
 }
@@ -371,9 +360,7 @@ fn read_chunk(reader: &mut impl Read, scope: &Scope, buf: &mut [u8]) -> io::Resu
     #[cfg(test)]
     tests::checkpoint(tests::Point::AfterRead)?;
     match result {
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
-        #[cfg(windows)]
-        Err(e) if super::aborted(&e) => Ok(None),
+        Err(e) if super::was_cut(&e) => Ok(None),
         result => result.map(Some),
     }
 }
@@ -575,13 +562,6 @@ enum Disposition {
     HandOff(mpsc::Sender<(Option<StandardStream>, Delivery)>),
 }
 
-#[cfg(windows)]
-#[derive(Debug, Default)]
-struct ReadCut {
-    requested: AtomicBool,
-    in_read_window: Mutex<bool>,
-}
-
 #[derive(Debug)]
 struct DrainThread {
     thread: JoinHandle<Result<(), DrainFailure>>,
@@ -596,9 +576,10 @@ struct DrainThread {
     #[cfg(all(unix, not(target_os = "linux")))]
     wake: os_pipe::PipeWriter,
     #[cfg(windows)]
-    cut: Arc<ReadCut>,
+    cut: Arc<AtomicBool>,
+    /// Cancelled once the cut is asked for, so that a blocked read ends.
     #[cfg(windows)]
-    interrupter: super::Interrupter,
+    reading: ScopeNode,
 }
 
 impl DrainThread {
@@ -633,24 +614,8 @@ impl DrainThread {
 
     #[cfg(windows)]
     fn request_finish(&self) {
-        self.cut.requested.store(true, Ordering::Release);
-    }
-
-    #[cfg(windows)]
-    fn interrupt(&self) {
-        self.interrupter.interrupt(&self.thread, |_| true);
-    }
-
-    #[cfg(windows)]
-    fn interrupt_read(&self) {
-        let window = match self.cut.in_read_window.try_lock() {
-            Ok(window) => window,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
-        };
-        if *window {
-            self.interrupt();
-        }
+        self.cut.store(true, Ordering::Release);
+        self.reading.cancel(CancelCause::Cancelled);
     }
 }
 
@@ -693,30 +658,13 @@ impl Drains {
             // The count each drain takes is after the kill: nothing said before it is lost.
             kill();
             self.0.iter().for_each(DrainThread::request_finish);
-            // Windows reads and sink writes block until interrupted.
-            #[cfg(windows)]
-            while self.0.iter().any(|drain| !drain.thread.is_finished()) {
-                self.0.iter().for_each(DrainThread::interrupt);
-                thread::sleep(POLL_SLICE);
-            }
         }
         self.joined()
     }
 
     /// Deliver each pipe's finite prefix, release the sinks and close the readers.
     pub(crate) fn finish_cut(self) -> Result<(), DrainFailure> {
-        for drain in &self.0 {
-            drain.request_finish();
-        }
-        #[cfg(windows)]
-        while self.0.iter().any(|drain| !drain.thread.is_finished()) {
-            for drain in &self.0 {
-                if !drain.thread.is_finished() {
-                    drain.interrupt_read();
-                }
-            }
-            thread::sleep(POLL_SLICE);
-        }
+        self.0.iter().for_each(DrainThread::request_finish);
         self.joined()
     }
 

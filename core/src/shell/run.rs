@@ -120,6 +120,14 @@ impl Shell {
     /// Run `req` under `under`, which may already be cancelled. A host can create
     /// a scope with [`Shell::run_cancel_handle`] and cancel it from another thread.
     pub(crate) fn run_under(&mut self, under: &Scope, mut req: RunRequest<'_>) -> RunReport {
+        if let Err(e) = crate::io::start_watcher() {
+            let thread = IoSubject::Thread("watcher".into());
+            let error = Error::io(IoOperation::StartThread, thread, &e);
+            return RunReport::Static {
+                diagnostics: StaticDiagnostics::Host(error),
+                trail: Vec::new(),
+            };
+        }
         let report = if req.run.aside {
             req.run.worker_cap = Some(0);
             self.beside(|aside| {

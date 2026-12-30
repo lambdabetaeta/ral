@@ -7,12 +7,13 @@ use crate::error::{Error, Provenance};
 use crate::fact::{
     ErrorFact, ErrorRecord, IoOperation, IoSubject, Projection, Reason, StateFailure, StatedFailure,
 };
-use crate::io::SourceReader;
-use crate::process::{Scope, TerminalPermit};
+use crate::io::{Sink, SourceReader};
+use crate::process::{Cancellation, Scope, TerminalPermit};
 use crate::shell::evaluator::expr::field;
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead as _, BufReader};
+use std::sync::Arc;
 
 const CLEAR_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 /// `ESC c` (RIS): a terminal reset that leaves stty modes untouched.
@@ -106,8 +107,20 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
     terminal
         .discard_input()
         .map_err(|e| Error::io(IoOperation::Read, IoSubject::Terminal, &e).with_context("ask"))?;
-    write!(&terminal.output, "{prompt}")
-        .map_err(|e| Error::io(IoOperation::Write, IoSubject::Terminal, &e).with_context("ask"))?;
+    let question = prompt.to_string();
+    terminal
+        .output
+        .try_clone()
+        .and_then(|tty| {
+            let mut tty = Sink::File(Arc::new(tty));
+            Ok(tty.write_under(&shell.scope, question.as_bytes())?)
+        })
+        .map_err(|e| match e.downcast::<Cancellation>() {
+            Ok(stop) => Break::from(stop),
+            Err(e) => Error::io(IoOperation::Write, IoSubject::Terminal, &e)
+                .with_context("ask")
+                .into(),
+        })?;
     let mut line = terminal
         .input
         .try_clone()

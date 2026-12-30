@@ -1,21 +1,20 @@
-//! Pipe probes and cancellation points. Unix polls the descriptor in
-//! slices; on Windows another thread interrupts the call so it checks its scope.
+//! Pipe probes and cancellation points. Unix polls a descriptor in slices; a
+//! call that blocks all the same is cut by a watcher thread, so that its caller
+//! asks its scope.
 
-use crate::process::Scope;
+use crate::process::{POLL_SLICE, Scope};
+use crate::sync::LockExt as _;
 use std::io;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as Thread;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[cfg(unix)]
 use {
-    crate::process::POLL_SLICE,
     rustix::event::{PollFd, PollFlags, Timespec, poll},
     rustix::io::Errno,
     std::os::fd::AsFd,
+    std::os::unix::thread::RawPthread as Thread,
     std::time::Instant,
-};
-#[cfg(windows)]
-use {
-    crate::sync::LockExt as _,
-    std::cell::OnceCell,
-    std::sync::{Arc, Mutex},
 };
 
 /// Count unread pipe bytes, including those queued after the last writer closed.
@@ -90,146 +89,160 @@ pub(crate) fn poll_slice(fd: impl AsFd, events: PollFlags) -> io::Result<Option<
     }
 }
 
-#[cfg(windows)]
-thread_local! {
-    static INTERRUPTER: OnceCell<Interrupter> = const { OnceCell::new() };
+/// A thread's call in flight, and how to cut it.
+struct Interrupter {
+    thread: Thread,
+    call: Mutex<Option<Call>>,
 }
 
-/// Aborts one thread's [`blocking`] calls. It holds the scope of the one in
-/// flight, and its lock over each interrupt.
-///
-/// `CancelSynchronousIo` does not return while its thread has a request in
-/// flight, even one issued after the call began. So [`blocking`] issues none
-/// until the interrupt under way has returned. It ends none until then either,
-/// so an interrupt reaches the call it was meant for or nothing.
-#[cfg(windows)]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Interrupter(Arc<Mutex<Option<Scope>>>);
+struct Call {
+    scope: Scope,
+    /// By an earlier sweep: a ready call under a stop has a slice to land.
+    seen: bool,
+}
 
-#[cfg(windows)]
+thread_local! {
+    static MINE: Arc<Interrupter> = Interrupter::here();
+}
+
+/// Each thread's, while it lives.
+static ALL: Mutex<Vec<Weak<Interrupter>>> = Mutex::new(Vec::new());
+
+static WATCHER: OnceLock<std::thread::Thread> = OnceLock::new();
+
 impl Interrupter {
-    /// Make the calling thread the one this interrupts, before it blocks.
-    pub(crate) fn adopt(self) {
-        INTERRUPTER
-            .with(|mine| mine.set(self))
-            .expect("a thread has one interrupter");
+    /// The calling thread's, known to the watcher.
+    fn here() -> Arc<Self> {
+        #[cfg(unix)]
+        let thread = {
+            let mut cuts = nix::sys::signal::SigSet::empty();
+            cuts.add(nix::sys::signal::Signal::SIGURG);
+            cuts.thread_unblock().expect("SIGURG can be unblocked");
+            // SAFETY: no precondition.
+            unsafe { libc::pthread_self() as Thread }
+        };
+        #[cfg(windows)]
+        let thread = {
+            use std::os::windows::io::BorrowedHandle;
+            use windows_sys::Win32::System::Threading::GetCurrentThread;
+            // SAFETY: the pseudo handle names this thread while it is borrowed.
+            unsafe { BorrowedHandle::borrow_raw(GetCurrentThread()) }
+                .try_clone_to_owned()
+                .expect("a thread can duplicate its own handle")
+        };
+        let here = Arc::new(Self {
+            thread,
+            call: Mutex::default(),
+        });
+        ALL.lock_ignore_poison().push(Arc::downgrade(&here));
+        here
     }
 
-    /// Abort the [`blocking`] call that `thread`, which adopted this, has in
-    /// flight, if its scope makes that `due`; once: a later call needs another.
-    pub(crate) fn interrupt<T>(
-        &self,
-        thread: &std::thread::JoinHandle<T>,
-        due: impl FnOnce(&Scope) -> bool,
-    ) {
-        use std::os::windows::io::AsRawHandle;
-        let in_flight = self.0.lock_ignore_poison();
-        if in_flight.as_ref().is_some_and(due) {
-            // SAFETY: a `JoinHandle` keeps its thread's handle open for its own life.
+    fn cut(&self) {
+        #[cfg(unix)]
+        crate::process::cut_system_call(self.thread);
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            // SAFETY: the handle is this value's own.
             unsafe {
-                windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle().cast())
+                windows_sys::Win32::System::IO::CancelSynchronousIo(self.thread.as_raw_handle())
             };
         }
     }
 }
 
-/// This thread's call in flight, as its interrupter sees it, until dropped:
-/// the enclosing call's scope then stands again.
-#[cfg(windows)]
-struct InFlight {
-    interrupter: Interrupter,
-    enclosing: Option<Scope>,
-}
-
-#[cfg(windows)]
-impl InFlight {
-    /// `None` on a thread that nobody interrupts.
-    fn under(scope: &Scope) -> Option<Self> {
-        let interrupter = INTERRUPTER.with(|mine| mine.get().cloned())?;
-        let enclosing = interrupter.0.lock_ignore_poison().replace(scope.clone());
-        Some(Self {
-            interrupter,
-            enclosing,
-        })
-    }
-}
-
-#[cfg(windows)]
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        *self.interrupter.0.lock_ignore_poison() = self.enclosing.take();
-    }
-}
-
-/// Make one call that may block, and that stops for the cause in force on
-/// `scope`. No other call of a thread is ever interrupted.
-#[cfg_attr(unix, allow(unused_variables, reason = "Unix waits in slices"))]
-pub(crate) fn blocking<T>(scope: &Scope, call: impl FnOnce() -> T) -> T {
-    #[cfg(windows)]
-    let _in_flight = InFlight::under(scope);
-    call()
-}
-
-/// Make an open that may wait for a FIFO's other end, on a thread of its own
-/// whose system call a stop on `scope` cuts.
+/// Start the watcher, once for the process; a refusal is tried again on the next
+/// call.
 ///
 /// # Errors
-/// The stop that cut it, before the open's own.
-#[cfg(unix)]
-pub(crate) fn open_stoppable<T: Send + 'static>(
-    scope: &Scope,
-    open: impl Fn() -> io::Result<T> + Send + 'static,
-) -> Result<io::Result<T>, crate::process::Cancellation> {
-    use std::os::unix::thread::JoinHandleExt as _;
-    use std::sync::mpsc::{RecvTimeoutError, channel};
-    let cut = |e: &io::Error| e.kind() == io::ErrorKind::Interrupted;
-    let (ending, ended) = channel::<std::convert::Infallible>();
-    let opening = std::thread::Builder::new().spawn({
-        let scope = scope.clone();
-        move || {
-            let _ending = ending;
-            loop {
-                match open() {
-                    Err(e) if cut(&e) && !scope.is_cancelled() => {}
-                    opened => return opened,
-                }
-            }
+/// The system refused the thread, or the handler for the signal that cuts.
+pub(crate) fn start() -> io::Result<()> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _one = STARTING.lock_ignore_poison();
+    if WATCHER.get().is_none() {
+        #[cfg(unix)]
+        crate::process::install(libc::SIGURG, crate::process::Disposition::Absorb)?;
+        let watcher = std::thread::Builder::new()
+            .name("ral-watcher".into())
+            .spawn(watch)?;
+        WATCHER.get_or_init(|| watcher.thread().clone());
+    }
+    Ok(())
+}
+
+/// Sleeping after a park too, a stream of short calls wakes it once a slice.
+fn watch() {
+    loop {
+        if !sweep() {
+            std::thread::park();
         }
-    });
-    let opening = match opening {
-        Ok(opening) => opening,
-        Err(e) => return Ok(Err(e)),
+        std::thread::sleep(POLL_SLICE);
+    }
+}
+
+/// Cut each call that a stop finds in flight; whether any call was.
+fn sweep() -> bool {
+    // No thread's first call waits for a cut.
+    let live: Vec<_> = {
+        let mut all = ALL.lock_ignore_poison();
+        all.retain(|one| one.strong_count() > 0);
+        all.iter().filter_map(Weak::upgrade).collect()
     };
-    while ended.recv_timeout(POLL_SLICE) == Err(RecvTimeoutError::Timeout) {
-        // Again each slice: one that came before the call blocked cut nothing.
-        if scope.is_cancelled() {
-            crate::process::cut_system_call(opening.as_pthread_t());
+    let mut found = false;
+    for interrupter in live {
+        // Held over the cut: `CancelSynchronousIo`, at least, returns only once
+        // its thread has no request in flight, and [`blocking`] ends none meanwhile.
+        // So the thread is alive, and no later call is hit.
+        if let Some(call) = interrupter.call.lock_ignore_poison().as_mut() {
+            if call.seen && call.scope.is_cancelled() {
+                interrupter.cut();
+            }
+            call.seen = true;
+            found = true;
         }
     }
-    let opened = opening
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    if opened.as_ref().is_err_and(cut) {
-        scope.poll()?;
+    found
+}
+
+/// Takes the call out, a panic's unwinding included.
+struct InFlight<'a>(&'a Interrupter);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        *self.0.call.lock_ignore_poison() = None;
     }
-    Ok(opened)
 }
 
-/// An open does not wait here.
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps, reason = "on Unix a stop cuts it")]
-pub(crate) fn open_stoppable<T>(
-    _: &Scope,
-    open: impl Fn() -> io::Result<T>,
-) -> Result<io::Result<T>, crate::process::Cancellation> {
-    Ok(open())
+/// Make one system call that may block, and that a stop on `scope` cuts, as
+/// [`was_cut`] tells. It is not nested.
+pub(crate) fn blocking<T>(scope: &Scope, call: impl FnOnce() -> T) -> T {
+    MINE.with(|mine| {
+        let outer = mine.call.lock_ignore_poison().replace(Call {
+            scope: scope.clone(),
+            seen: false,
+        });
+        debug_assert!(outer.is_none(), "`blocking` is not nested");
+        let _in_flight = InFlight(mine);
+        if let Some(watcher) = WATCHER.get() {
+            watcher.unpark();
+        }
+        call()
+    })
 }
 
-/// Whether an [`Interrupter`] aborted the call. An aborted pipe read consumes no
-/// bytes; an aborted write may have delivered an unreported prefix.
-#[cfg(windows)]
-pub(crate) fn aborted(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED.cast_signed())
+/// Whether [`blocking`]'s call was cut. A cut pipe read consumes no bytes; on
+/// Windows a cut write may have delivered an unreported prefix.
+pub(crate) fn was_cut(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.kind() == io::ErrorKind::Interrupted
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED;
+        e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.cast_signed())
+    }
 }
 
 #[cfg(test)]
@@ -252,61 +265,47 @@ mod pending_tests {
     }
 }
 
-/// Unordered, the interrupts lose this within a hundred reads.
-#[cfg(all(test, windows))]
-#[test]
-fn a_thread_that_reads_again_at_once_is_interrupted_each_time() {
-    use std::io::Read as _;
-    crate::isolated!(
-        a_thread_that_reads_again_at_once_is_interrupted_each_time,
-        || {
-            let (mut idle, _keep_open) = crate::process::cloexec_pipe().expect("a pipe");
-            let interrupter = Interrupter::default();
-            let adopted = interrupter.clone();
-            let reader = std::thread::spawn(move || {
-                adopted.adopt();
-                let scope = crate::process::SessionScope::default().child();
-                for _ in 0..1_000 {
-                    let error =
-                        blocking(&scope, || idle.read(&mut [0])).expect_err("the pipe is idle");
-                    assert!(aborted(&error), "unexpected read failure: {error}");
-                }
-            });
-            while !reader.is_finished() {
-                interrupter.interrupt(&reader, |_| true);
-            }
-            reader.join().expect("every read was aborted");
-        }
-    );
-}
-
-/// The scope of a call that is over names no later one, not even while the
-/// thread blocks again.
-#[cfg(all(test, windows))]
-#[test]
-fn a_call_outside_blocking_is_never_interrupted() {
+#[cfg(test)]
+mod blocking_tests {
+    use super::{blocking, start, was_cut};
+    use crate::process::{CancelCause, SessionScope, cloexec_pipe};
     use std::io::{Read as _, Write as _};
-    crate::isolated!(a_call_outside_blocking_is_never_interrupted, || {
-        let (mut idle, mut writer) = crate::process::cloexec_pipe().expect("a pipe");
-        let interrupter = Interrupter::default();
-        let adopted = interrupter.clone();
-        let (about_to_read, reading) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            adopted.adopt();
-            let scope = crate::process::SessionScope::default().child();
-            blocking(&scope, || ());
-            about_to_read.send(()).expect("the test listens");
-            idle.read(&mut [0])
+
+    /// Read after read, so each cut must leave the watcher free for the next.
+    #[test]
+    fn a_thread_nobody_prepared_is_stopped() {
+        start().expect("the watcher");
+        let (mut idle, _keep_open) = cloexec_pipe().expect("a pipe");
+        let scope = SessionScope::default().child();
+        let (read, reads) = std::sync::mpsc::channel();
+        let reading = scope.clone();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                let _ = read.send(blocking(&reading, || idle.read(&mut [0])));
+            }
         });
-        reading.recv().expect("the reader starts");
+        scope.cancel(CancelCause::Interrupted);
         for _ in 0..20 {
-            interrupter.interrupt(&reader, |_| true);
-            std::thread::sleep(crate::process::POLL_SLICE);
+            let read = reads.recv_timeout(crate::test_helper::NEVER_RETURNS);
+            let error = read
+                .expect("the read is cut")
+                .expect_err("the pipe is idle");
+            assert!(was_cut(&error), "{error}");
         }
-        writer.write_all(b"x").expect("write");
-        let read = reader.join().unwrap().expect("nobody aborted it");
-        assert_eq!(read, 1);
-    });
+    }
+
+    #[test]
+    fn a_ready_write_under_a_stop_lands() {
+        start().expect("the watcher");
+        let (mut reader, writer) = cloexec_pipe().expect("a pipe");
+        let scope = SessionScope::default().child();
+        scope.cancel(CancelCause::Interrupted);
+        for _ in 0..10_000 {
+            let written = blocking(&scope, || (&writer).write(b"x"));
+            assert_eq!(written.expect("there is room"), 1);
+            reader.read_exact(&mut [0]).expect("make room");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

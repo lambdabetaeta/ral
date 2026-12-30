@@ -11,7 +11,7 @@ use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
 use crate::path::GrantSpelling;
-use crate::process::{Scope, ScopeNode, SessionScope, TargetGroup};
+use crate::process::{Scope, SessionScope, TargetGroup};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
@@ -35,9 +35,13 @@ impl Shell {
 
     /// Time out, once `limit` has passed, what this shell evaluates outside a run,
     /// which has its own wall. Answers the scope.
-    pub fn limit(&mut self, limit: Duration) -> Scope {
+    ///
+    /// # Errors
+    /// The thread that cuts a blocked call could not be started.
+    pub fn limit(&mut self, limit: Duration) -> std::io::Result<Scope> {
+        crate::io::start_watcher()?;
         self.scope = Scope::clone(&self.scope.child_for(limit));
-        self.scope.clone()
+        Ok(self.scope.clone())
     }
 
     /// A cancel handle for a run the host has not started yet, to be passed back
@@ -45,7 +49,8 @@ impl Shell {
     ///
     /// The run's first poll sees cancellation requested before dispatch.
     /// The handle descends from the session anchor, so session teardown reaches it.
-    pub(crate) fn run_cancel_handle(&self) -> ScopeNode {
+    #[cfg(unix)]
+    pub(crate) fn run_cancel_handle(&self) -> crate::process::ScopeNode {
         self.session.anchor.child()
     }
 

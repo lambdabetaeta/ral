@@ -17,14 +17,12 @@ pub(crate) use edge::Edge;
 #[cfg(unix)]
 pub(crate) use poll::poll_slice;
 pub use poll::stdout_abandoned;
-#[cfg(windows)]
-pub(crate) use poll::{Interrupter, aborted};
-pub(crate) use poll::{blocking, open_stoppable, pending_bytes};
+pub(crate) use poll::{blocking, pending_bytes, start as start_watcher, was_cut};
 pub use regime::{RunIo, RunStdin};
 use sink::PIPE_CHUNK;
 pub use sink::{ByteBuffer, Captured, CapturedBytes, LineFn, Retained, Sink, without_terminator};
-pub use sink::{say, write_stdout};
 pub(crate) use sink::{WriteFault, new_buffer, tee_with_buffer};
+pub use sink::{say, write_stdout};
 pub use source::{Source, SourceReader};
 pub use streams::Streams;
 

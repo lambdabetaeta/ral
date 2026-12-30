@@ -530,12 +530,9 @@ impl CollectState {
         self.stages.iter().any(Option::is_some)
     }
 
-    fn live_threads(&self) -> impl Iterator<Item = &super::thread::ThreadStage> {
-        self.stages.iter().flatten().filter_map(StageHandle::thread)
-    }
-
     fn threads_live(&self) -> bool {
-        self.live_threads().next().is_some()
+        let mut live = self.stages.iter().flatten();
+        live.any(|stage| stage.thread().is_some())
     }
 
     /// Sweep abandoned edges before waiting. Check the deadline and scope
@@ -556,9 +553,6 @@ impl CollectState {
             {
                 return Some(Event::Cancelled(cause));
             }
-            #[cfg(windows)]
-            self.live_threads()
-                .for_each(super::thread::ThreadStage::interrupt);
             let slice = deadline.map_or(POLL_SLICE, |d| {
                 d.saturating_duration_since(Instant::now()).min(POLL_SLICE)
             });
