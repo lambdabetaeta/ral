@@ -1,5 +1,4 @@
-use std::fs::File;
-use std::io::{self, Stdout, Write as _};
+use std::io::{self, Stdout};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -127,23 +126,8 @@ fn draft_dir() -> Result<OwnDir, String> {
         .map_err(|e| format!("could not open editor draft directory: {e}"))
 }
 
-const LOCK: &str = ".lock";
-
-/// Share the lock of `drafts`. Whoever has it alone first removes what killed windows left there.
-fn share(drafts: &OwnDir) -> io::Result<File> {
-    let lock = drafts.open_write(LOCK)?;
-    if lock.try_lock().is_ok() {
-        for name in drafts.names()?.iter().filter(|name| *name != LOCK) {
-            let _ = drafts.remove(name);
-        }
-        lock.unlock()?;
-    }
-    // Never waited for: an agent that can read the lock can hold it.
-    lock.try_lock_shared().map_err(|e| {
-        io::Error::other(format!("cannot share {drafts}/{LOCK}, so try again: {e}"))
-    })?;
-    Ok(lock)
-}
+/// How long a draft stays that a killed window left, or that could not be read back.
+const DRAFT_LIFETIME: Duration = Duration::from_hours(30 * 24);
 
 fn editor_command() -> Result<EditorCommand, String> {
     EditorCommand::select(
@@ -157,32 +141,22 @@ fn editor_command() -> Result<EditorCommand, String> {
 struct DraftFile {
     dir: OwnDir,
     name: String,
-    /// Held against [`share`]'s sweep.
-    _lock: File,
 }
 
 impl DraftFile {
-    /// Written whole, or removed again before the error returns.
     fn create(dir: OwnDir, text: &str) -> Result<Self, String> {
         let bytes = admit_draft(text).map_err(|e| format!("could not write editor draft: {e}"))?;
-        let refused = |e: io::Error| format!("could not create secret editor draft: {e}");
-        let lock = share(&dir).map_err(refused)?;
-        let (name, mut file) = dir
-            .create_fresh("prompt-", ".md", Visibility::Secret)
-            .map_err(|e| refused(e.into()))?;
-        let draft = Self {
-            dir,
-            name,
-            _lock: lock,
-        };
-        let written = file
-            .write_all(bytes)
-            .map_err(|e| format!("could not write editor draft: {e}"));
-        drop(file);
-        match written {
-            Ok(()) => Ok(draft),
-            Err(error) => after_cleanup(Err(error), draft.remove(), joined),
+        for entry in dir.list().unwrap_or_default() {
+            let age = entry.stat.mtime.and_then(|mtime| mtime.elapsed().ok());
+            if age.is_some_and(|age| age > DRAFT_LIFETIME) {
+                let _ = dir.remove(&entry.name);
+            }
         }
+        let name = format!("prompt-{}.md", std::process::id());
+        let (name, _) = dir
+            .publish_beside(&name, bytes, Visibility::Secret)
+            .map_err(|e| format!("could not create secret editor draft: {e}"))?;
+        Ok(Self { dir, name })
     }
 
     fn path(&self) -> PathBuf {
@@ -190,11 +164,9 @@ impl DraftFile {
     }
 
     fn read(&self) -> Result<String, String> {
-        let file = self
-            .dir
-            .open(&self.name)
-            .map_err(|e| format!("could not read editor draft: {e}"))?;
-        read_draft_from(file)
+        (self.dir.open(&self.name).map_err(|e| e.to_string()))
+            .and_then(|file| read_draft(file).map_err(|e| e.to_string()))
+            .map_err(|e| format!("could not read editor draft: {e}"))
     }
 
     fn remove(self) -> Result<(), String> {
@@ -206,16 +178,22 @@ impl DraftFile {
         })
     }
 
-    /// Lend the draft to `edit`, then remove it: whether `edit` returns, fails
-    /// to restore the terminal, or unwinds.
-    fn edit<T>(
+    /// Lend the draft to `edit` and, where the editor ended well, read it back.
+    /// Then remove it, however that went, but keep what cannot be read back.
+    fn edit(
         self,
-        edit: impl FnOnce(&Self) -> io::Result<Result<T, String>>,
-    ) -> io::Result<Result<T, String>> {
-        let edited = panic::catch_unwind(AssertUnwindSafe(|| edit(&self)));
+        edit: impl FnOnce(&Self) -> io::Result<Result<(), String>>,
+    ) -> io::Result<Result<String, String>> {
+        let edited = panic::catch_unwind(AssertUnwindSafe(|| {
+            edit(&self).map(|ended| ended.map(|()| self.read()))
+        }));
+        if let Ok(Ok(Ok(Err(unread)))) = &edited {
+            let path = ral_core::path::shown(self.path());
+            return Ok(Err(format!("{unread}; what you wrote stays in {path}")));
+        }
         let removed = self.remove();
         match edited {
-            Ok(Ok(edited)) => Ok(after_cleanup(edited, removed, joined)),
+            Ok(Ok(edited)) => Ok(after_cleanup(edited.flatten(), removed, joined)),
             Ok(Err(terminal)) => Err(match removed {
                 Ok(()) => terminal,
                 Err(removal) => {
@@ -230,10 +208,6 @@ impl DraftFile {
             }
         }
     }
-}
-
-fn read_draft_from(reader: impl io::Read) -> Result<String, String> {
-    read_draft(reader).map_err(|e| format!("could not read editor draft: {e}"))
 }
 
 fn joined(first: String, second: String) -> String {
@@ -266,7 +240,7 @@ fn run_editor(
     command: &EditorCommand,
     stderr: Stdio,
     draft: &DraftFile,
-) -> io::Result<Result<String, String>> {
+) -> io::Result<Result<(), String>> {
     let terminal = RestoreOnDrop::suspend();
     let mut cmd = site!(
         Silent::EditorCompose,
@@ -275,16 +249,15 @@ fn run_editor(
     cmd.args(command.args()).arg(draft.path()).stderr(stderr);
     let status = ral_core::process::status(&mut cmd);
     terminal.resume()?;
-    Ok(editor_result(command.program(), status, draft))
+    Ok(editor_result(command.program(), status))
 }
 
 fn editor_result(
     program: &str,
     status: io::Result<std::process::ExitStatus>,
-    draft: &DraftFile,
-) -> Result<String, String> {
+) -> Result<(), String> {
     match status {
-        Ok(status) if status.success() => draft.read(),
+        Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!(
             "editor {program:?} exited with {status}; draft unchanged"
         )),
@@ -352,6 +325,7 @@ mod tests {
     use ral_core::external_editor::MAX_DRAFT_BYTES;
     use ral_core::own::OwnDir;
     use ral_core::path::Visibility;
+    use std::time::{Duration, SystemTime};
 
     #[cfg(unix)]
     mod pty;
@@ -409,16 +383,33 @@ mod tests {
     }
 
     #[test]
-    fn what_a_killed_window_left_goes_once_no_draft_is_in_use() {
-        let (dir, first) = draft("editor-sweep", "first");
-        dir.replace("left", b"left", Visibility::Secret).unwrap();
-        let next = || DraftFile::create((*dir).clone(), "next").unwrap();
-        next().remove().unwrap();
-        assert_eq!(first.read().unwrap(), "first");
-        assert!(dir.stat("left").is_some());
-        first.remove().unwrap();
-        next().remove().unwrap();
-        assert_eq!(dir.names().unwrap(), [super::LOCK]);
+    fn a_draft_past_its_lifetime_goes_when_the_next_is_made() {
+        let dir = OwnDir::for_test("editor-sweep").unwrap();
+        for name in ["old", "young"] {
+            dir.replace(name, b"left", Visibility::Secret).unwrap();
+        }
+        let old = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("old"))
+            .unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_hours(31 * 24))
+            .unwrap();
+        drop(old);
+        DraftFile::create((*dir).clone(), "next").unwrap();
+        assert!(dir.stat("old").is_none() && dir.stat("young").is_some());
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_read_back_is_kept_and_named() {
+        let (_dir, draft) = draft("editor-unread", "original");
+        let path = draft.path();
+        let edited = draft.edit(|draft| {
+            std::fs::write(draft.path(), b"caf\xe9").unwrap();
+            Ok(Ok(()))
+        });
+        let said = edited.unwrap().unwrap_err();
+        assert!(said.ends_with(&ral_core::path::shown(&path)), "{said}");
+        assert_eq!(std::fs::read(path).unwrap(), b"caf\xe9");
     }
 
     #[cfg(unix)]
@@ -438,14 +429,12 @@ mod tests {
     fn an_unsuccessful_editor_does_not_return_its_partial_edit() {
         use super::editor_result;
         use std::os::unix::process::ExitStatusExt as _;
-        let (_dir, draft) = draft("editor-cancel", "partial edit");
         for status in [
             std::process::ExitStatus::from_raw(256),
             std::process::ExitStatus::from_raw(2),
         ] {
-            let error = editor_result("editor", Ok(status), &draft).unwrap_err();
+            let error = editor_result("editor", Ok(status)).unwrap_err();
             assert!(error.contains("draft unchanged"));
         }
-        draft.remove().unwrap();
     }
 }
