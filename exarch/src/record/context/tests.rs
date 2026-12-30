@@ -460,8 +460,8 @@ fn halving_names_the_oldest_waiting_gist_that_halves_what_stands() {
     reply_after(&mut early, &long);
     prompt(&mut early, "think");
     thought(&mut early);
-    (0..18).for_each(|_| reply_after(&mut early, "on"));
-    gist(&mut early, vec![stretch(1, 1, "small")]).expect("a closed turn");
+    (0..30).for_each(|_| reply_after(&mut early, "on"));
+    gist(&mut early, vec![stretch(1, 3, "small")]).expect("closed turns");
     for model in ["glm-6", "claude-opus-5-6"] {
         assert_eq!(early.halving(&reader(model)), None, "{model}");
     }

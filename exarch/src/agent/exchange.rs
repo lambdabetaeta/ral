@@ -11,7 +11,7 @@ use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::gauge::Warning;
-use crate::agent::gauge::judge::{ContextAction, judge};
+use crate::agent::gauge::judge::{ContextAction, NudgeHistory, judge};
 use crate::agent::nudge::{IdleQuestion, ask_for_gists};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
@@ -467,7 +467,9 @@ impl Agent {
         match step {
             ContextAction::Rest => {}
             ContextAction::Copy => {
-                let _ = self.force_fold(false)?;
+                if self.force_fold(false)? {
+                    self.body.nudges.history = NudgeHistory::default();
+                }
             }
             ContextAction::Nudge(nudge) => {
                 let outline = nudge.first.then(|| {

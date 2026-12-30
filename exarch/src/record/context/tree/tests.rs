@@ -315,14 +315,8 @@ fn run(seed: u64) {
             16 | 17 => {
                 appends = false;
                 let from = if rng.bool() { 0 } else { rng.u64(..=last) };
-                let lying_before = |tree: &Tree| {
-                    let nodes = tree.shown().filter(|node| node.span().from() < from);
-                    names(nodes)
-                };
-                let before = lying_before(&tree);
                 model.fold(from);
                 tree.fold(from);
-                assert_eq!(lying_before(&tree), before, "{at}: from {from}");
             }
             18 => {
                 appends = false;

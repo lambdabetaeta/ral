@@ -79,6 +79,13 @@ pub(crate) struct NudgeHistory {
     forced_nudges: u8,
 }
 
+impl NudgeHistory {
+    /// Whether the agent was told that one gist over everything is enough.
+    pub(crate) fn one_is_enough(&self) -> bool {
+        self.forced_nudges > 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContextAction {
     Rest,

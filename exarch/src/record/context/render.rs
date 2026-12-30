@@ -2,7 +2,7 @@
 //! they stand or as a fold of all would leave them, and what they weigh.
 
 use super::tree::{Author, GistText, Node};
-use super::{Context, Span, message_bytes, resident_messages};
+use super::{Context, Span, keep_thoughts, message_bytes, resident_messages};
 use crate::provider::Reader;
 use genai::chat::ChatMessage;
 
@@ -47,21 +47,28 @@ impl Context {
 
     /// The first turn from which on a fold leaves at most half of what stands.
     /// The newest turn counts on neither side, for no request has carried it, nor
-    /// do a Claude's thoughts: to lose them is no gain.
+    /// do thoughts: a Claude loses them by it, and not every maker is sent them all.
     pub(crate) fn halving(&self, reader: &Reader) -> Option<u64> {
         let waits = |node: &Node<'_>| matches!(node, Node::Gist(_, gist) if gist.waits());
         let outermost: Vec<_> = self.tree.outermost().collect();
         let first = outermost.iter().position(waits)?;
         let (_newest, sent) = outermost[first..].split_last()?;
-        let stands = |node| {
-            let thoughtless = matches!(node, Node::Turn(_));
-            message_bytes(&self.messages_of(node, thoughtless, reader))
+        let weight = |node, folded| {
+            let mut messages = self.messages_of(node, folded, reader);
+            for message in &mut messages {
+                keep_thoughts(message, 0);
+            }
+            message_bytes(&messages)
         };
         let (mut now, mut then, mut place) = (0, 0, None);
         for &node in sent.iter().rev() {
             let span = node.span();
-            now += self.tree.shown_in(span).map(stands).sum::<usize>();
-            then += self.folded_bytes(node, reader);
+            now += self
+                .tree
+                .shown_in(span)
+                .map(|node| weight(node, false))
+                .sum::<usize>();
+            then += weight(node, true);
             if waits(&node) && 2 * then <= now {
                 place = Some(span.from());
             }

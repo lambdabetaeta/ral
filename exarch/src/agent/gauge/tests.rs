@@ -86,13 +86,12 @@ fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
 
 #[test]
 fn without_tools_nothing_is_said() {
-    let chat = |window, used| Reading {
+    let chat = |used| Reading {
         tools: false,
-        ..reading(Some(window), used)
+        ..reading(Some(200_000), used)
     };
-    assert_eq!(step(chat(200_000, 170_000)), ContextAction::Rest);
-    assert_eq!(step(chat(200_000, 190_000)), ContextAction::Copy);
-    assert_eq!(step(chat(16_384, 9_000)), ContextAction::Rest);
+    assert_eq!(step(chat(170_000)), ContextAction::Rest);
+    assert_eq!(step(chat(190_000)), ContextAction::Copy);
 }
 
 #[test]

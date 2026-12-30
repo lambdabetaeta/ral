@@ -255,10 +255,12 @@ fn past_the_forced_threshold_two_nudges_and_then_copied_lines() {
     for _ in 0..3 {
         close_exchange(&mut session, &"x".repeat(1000), &"y".repeat(1000));
     }
-    let script = measured_at(&[120_000; 4]);
+    let script = measured_at(&[120_000; 5]);
     let Drive { outcome, facts, .. } = drive(&mut session, &mut since, "work", script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    let expected = ["ask", "full", "ask", "line", "ask", "copied", "fold", "ask"];
+    let expected = [
+        "ask", "full", "ask", "line", "ask", "copied", "fold", "ask", "full", "ask",
+    ];
     assert_eq!(told(&facts), expected);
 }
 

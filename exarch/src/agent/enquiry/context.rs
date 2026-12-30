@@ -74,8 +74,9 @@ impl Dispatch<'_> {
             .iter()
             .fold(gists.first.span, |all, gist| all.hull(gist.span));
         let turns = all.to_string();
-        // Past the forced threshold, one gist can cover everything.
-        let fill = self.reading()?.past_forced_threshold();
+        // Also where a count since the nudge says that there is more room.
+        let fill =
+            self.body.nudges.history.one_is_enough() || self.reading()?.past_forced_threshold();
         let filled = self.body.log.context().gistable(&gists, fill);
         let filled = filled.map_err(|cause| {
             let error = refused("exarch-context `gist", cause);
