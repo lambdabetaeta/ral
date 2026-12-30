@@ -1,7 +1,7 @@
 //! Where a copy lands: the clipboard of the machine the program runs on, or,
 //! across ssh or with no display to reach, the host terminal's by OSC 52.
 
-use std::io::{self, Write};
+use std::io;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -27,6 +27,9 @@ enum Sink {
     Osc52,
 }
 
+/// Writes bytes to the host terminal.
+pub type Terminal<'a> = dyn Fn(&[u8]) -> io::Result<()> + 'a;
+
 /// How much of a copy landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyExtent {
@@ -47,13 +50,13 @@ impl Clipboard {
         self.remote
     }
 
-    /// Copy `text`; `terminal` is whether the host terminal may be asked, the
-    /// only way across ssh or where the native clipboard will not open.
+    /// Copy `text`.  `terminal` writes to the host terminal, if it may be asked:
+    /// the only way across ssh or where the native clipboard will not open.
     ///
     /// # Errors
-    /// The native write or the write to stdout failed, or the terminal was
+    /// The native write or the write to `terminal` failed, or the terminal was
     /// needed but not allowed.
-    pub fn copy(&mut self, text: &str, terminal: bool) -> io::Result<CopyExtent> {
+    pub fn copy(&mut self, text: &str, terminal: Option<&Terminal<'_>>) -> io::Result<CopyExtent> {
         let remote = self.remote;
         let sink = self.sink.get_or_insert_with(|| {
             if remote {
@@ -66,14 +69,14 @@ impl Clipboard {
                 .set_text(text)
                 .map(|()| CopyExtent::Whole)
                 .map_err(io::Error::other),
-            Sink::Osc52 if !terminal => Err(io::Error::other(
-                "no native clipboard, and the terminal is not known to accept OSC 52",
-            )),
             Sink::Osc52 => {
+                let write = terminal.ok_or_else(|| {
+                    io::Error::other(
+                        "no native clipboard, and the terminal is not known to accept OSC 52",
+                    )
+                })?;
                 let tail = tail_bytes(text, OSC52_CAP);
-                let mut out = io::stdout().lock();
-                out.write_all(osc52(tail).as_bytes())?;
-                out.flush()?;
+                write(osc52(tail).as_bytes())?;
                 Ok(if tail.len() < text.len() {
                     CopyExtent::Tail(tail.len())
                 } else {
@@ -126,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_remote_copy_needs_the_terminal_allowed() {
-        let error = Clipboard::new(true).copy("text", false).unwrap_err();
+        let error = Clipboard::new(true).copy("text", None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
     }
 }

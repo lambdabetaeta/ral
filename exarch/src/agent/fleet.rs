@@ -128,7 +128,7 @@ impl PreparedFleet {
     pub(super) fn new(launch: Launch) -> Self {
         Self {
             launch,
-            scope: SessionScope::default(),
+            scope: SessionScope::of_process(),
         }
     }
 

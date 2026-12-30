@@ -157,7 +157,6 @@ uu_tac       = { version = "0.13", optional = true }
 seccompiler = "0.5"
 
 [target.'cfg(windows)'.dependencies]
-ctrlc        = "3"
 # The enforcement probe connects to a socket as a confined child would.
 uds_windows = { workspace = true, optional = true }
 cap-primitives = { workspace = true }

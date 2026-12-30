@@ -5,7 +5,7 @@
 //! [`Job`]s for the UI loop to apply — the same component/orchestration split
 //! `model_picker.rs` makes.
 
-use super::app::{App, CommandCtx, Input, Job, Overlay};
+use super::app::{App, CommandCtx, Input, Job, Overlay, to_terminal};
 use super::overlay::{self, Anchor, DIM, HOT};
 use super::palette::{Col, RED};
 use super::providers;
@@ -561,7 +561,7 @@ pub(super) fn input(
                 // Only the write is ours to judge: over OSC 52 no reply comes, so
                 // whether the terminal at the far end honoured it is unknowable.
                 LoginAction::Yank(text) => {
-                    if app.clipboard.copy(&text, true).is_ok() {
+                    if app.clipboard.copy(&text, Some(&to_terminal)).is_ok() {
                         l.yanked = true;
                     }
                 }

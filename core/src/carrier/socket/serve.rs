@@ -17,7 +17,7 @@ use crate::fact::{
     ConnectionFault, FrameFailure, IoOperation, IoSubject, OWN_FAILURE, ProbeFailure,
     ProtocolFailure, ProtocolOperation, ProtocolPeer, ProtocolPhase,
 };
-use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
+use crate::process::{POLL_SLICE, RootCause, Scope, SessionScope, wait_ended};
 use crate::protocol::channel::{self, WriteError};
 use crate::protocol::frame::encode;
 use crate::protocol::{
@@ -99,7 +99,7 @@ struct ChannelDeferredSink {
 }
 
 impl DeferredSink for ChannelDeferredSink {
-    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
         engine_send(
             &self.writer,
             &self.fault,
@@ -346,7 +346,7 @@ fn engine_session(
             restore_process_cwd(&attach);
             // Colour follows the front end's terminal settings.
             attach.engine.terminal.seat();
-            match Engine::boot(definitions, house, attach) {
+            match Engine::boot(definitions, house, attach, SessionScope::default()) {
                 Ok(engine) => engine,
                 Err(refused) => return refuse(refused),
             }
@@ -367,20 +367,6 @@ fn engine_session(
         }
         Err(e) => {
             crate::errln!("engine: read error awaiting attach: {}", e.to_string());
-            return OWN_FAILURE.get();
-        }
-    };
-
-    // Handle engine shutdown signals here; dispatch interrupts arrive as controls.
-    let scopes = engine.scopes().clone();
-    let _signals = match crate::process::forward_ambient(move |ambient| {
-        if let crate::process::Ambient::Root(cause) = ambient {
-            scopes.end(cause);
-        }
-    }) {
-        Ok(signals) => signals,
-        Err(e) => {
-            crate::errln!("engine: {e}");
             return OWN_FAILURE.get();
         }
     };
@@ -483,7 +469,10 @@ fn engine_session(
             Frame::Dispatch { id, run } => {
                 if let Some(claim) = admit(id, false)
                     && run_tx
-                        .send((claim, WorkItem::Run(run, scopes.open(id, None))))
+                        .send((
+                            claim,
+                            WorkItem::Run(run, scopes.open(id, &scopes.dispatches)),
+                        ))
                         .is_err()
                 {
                     break SessionEnd::Corrupt;
@@ -497,7 +486,7 @@ fn engine_session(
                 }
             }
             Frame::Answer { id, answer } => pending.answer(id, answer),
-            Frame::Control(control) => scopes.apply(control),
+            Frame::Strike { dispatch, cause } => scopes.strike(dispatch, cause),
             Frame::Detach => break SessionEnd::Detached,
             Frame::Ping(seq) => engine_send(&writer, &channel_fault, Frame::Pong(seq)),
             out_of_protocol @ (Frame::Attach(_)

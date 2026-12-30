@@ -55,11 +55,7 @@ pub(crate) fn run(
                 terminal,
             )
         }
-        TargetGroup::Session {
-            permit,
-            interactive,
-            ..
-        } => {
+        TargetGroup::Session { permit, .. } => {
             // Readable input requires handover to succeed before launch.
             let input = if permit.is_some() {
                 TerminalInput::Readable
@@ -73,9 +69,9 @@ pub(crate) fn run(
             let terminal = match loan_source {
                 // Grants only narrow: every stage is confined, or a free one may read.
                 Some(loan) if shell.confines() => StageTerminal::Loan(loan),
-                // Where `Placement::command` would give a lone command no terminal.
-                None if !interactive => StageTerminal::withheld(),
-                Some(_) | None => StageTerminal::Shared,
+                Some(_) => StageTerminal::Shared,
+                // Unlent, the group would be stopped at each read of the terminal.
+                None => StageTerminal::withheld(),
             };
             (group, guard, input, terminal)
         }

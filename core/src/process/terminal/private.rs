@@ -17,7 +17,7 @@ use rustix::io::Errno;
 use rustix::termios::{LocalModes, OptionalActions, OutputModes, Termios};
 
 use crate::io::terminal::{ControllingTerminal, UNENDED, leave_line_mode};
-use crate::process::{POLL_SLICE, TEARDOWN_GRACE, escalation_pending};
+use crate::process::{POLL_SLICE, Scope, TEARDOWN_GRACE};
 use crate::site::{Silent, site};
 use crate::sync::LockExt as _;
 
@@ -40,13 +40,14 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    /// A new terminal for a command to hold, with `home`'s modes. Its output is
+    /// A new terminal for a command to hold, with `modes`. Under a stop of `scope` its last
+    /// output is waited for no longer than the grace. Its output is
     /// taken from now on: XNU holds up a session leader's end while it waits.
-    pub(super) fn open(home: Termios) -> io::Result<Self> {
+    pub(super) fn open(modes: Termios, scope: Scope) -> io::Result<Self> {
         let person = ControllingTerminal::open()?;
         nonblocking(&person.input)?;
         let (master, slave) = pair()?;
-        rustix::termios::tcsetattr(&slave, OptionalActions::Now, &home)?;
+        rustix::termios::tcsetattr(&slave, OptionalActions::Now, &modes)?;
         let (heard, control) = crate::process::cloexec_pipe()?;
         // On XNU a call on the slave waits for its revoke, and that for this thread to take
         // a leftover's output; there the master too counts what is unread.
@@ -59,7 +60,8 @@ impl Relay {
         let mut carrier = Carrier {
             person,
             master,
-            home,
+            home: modes,
+            scope,
             raw: None,
         };
         carrier.follow(false);
@@ -95,6 +97,8 @@ struct Carrier {
     person: ControllingTerminal,
     master: OwnedFd,
     home: Termios,
+    /// That of the command's loan.
+    scope: Scope,
     /// The line ends set with raw mode, while ral is in front.
     raw: Option<OutputModes>,
 }
@@ -199,7 +203,7 @@ impl Carrier {
             }
             let ended = asked && shown.is_empty() || left == 0;
             // A terminal that takes nothing is waited for, as by ral's own writes.
-            if end.is_some_and(|end| ended || escalation_pending() && Instant::now() >= end) {
+            if end.is_some_and(|end| ended || self.scope.is_cancelled() && Instant::now() >= end) {
                 break;
             }
             if heard {

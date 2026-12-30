@@ -12,6 +12,7 @@ use crate::window::{
 use crate::{app, boot, cli, product, runs, tui};
 use clap::ArgMatches;
 use ral_core::io::terminal::TerminalState;
+use ral_core::process::until_a_signal;
 use ral_core::syntax::quoted_any;
 use std::io::{self, IsTerminal};
 use std::sync::Arc;
@@ -58,12 +59,12 @@ pub(super) fn windowed(
     }
     // Until here a signal ends the process.
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-    boot::face_process_signals(&terminal).map_err(crate::signals::unheard)?;
+    let mut stop = boot::face_process_signals(&terminal).map_err(crate::signals::unheard)?;
     let (mut picked, mut unsent) = (None::<Box<PickByName>>, Vec::new());
     loop {
         let window = match next_window {
             NextWindow::Window(window) => Ok(*window),
-            NextWindow::Flags(flags) => launcher.start(&flags),
+            NextWindow::Flags(flags) => launcher.start(&flags, &stop),
         };
         let begin = |window: &mut window::Window, root| {
             if window.started() {
@@ -111,6 +112,7 @@ pub(super) fn windowed(
                 return Ok(());
             }
         }
+        stop = until_a_signal();
     }
 }
 

@@ -125,7 +125,7 @@ fn no_other_process_is_opened() {
     let mut launch = doing(&ground, r"meet|~\v\w\begun|~\v\w\go");
     confine(&mut launch, &ground, &wider);
     launch.stdout(StdioSpec::Piped);
-    let other = spawn(launch, Placement::inherit()).unwrap();
+    let other = spawn(launch, Placement::Inherit).unwrap();
     wait_for("the other program", || ground.has(r"~\v\w\begun"));
     let given = Given {
         write: &[W],
@@ -206,7 +206,7 @@ rename|~\v\w\none|~\v\w\some";
         let mut launch = doing(&ground, acts);
         confine(&mut launch, &ground, &given);
         launch.stdout(StdioSpec::Piped);
-        let child = spawn(launch, Placement::inherit()).unwrap();
+        let child = spawn(launch, Placement::Inherit).unwrap();
         wait_for("the program", || ground.has(r"~\v\w\begun"));
         fs::create_dir_all(ground.at(r"~\v\w\none\deep")).unwrap();
         for file in [r"~\v\w\none\deep\ghost", r"~\v\w\a long secret name.txt"] {

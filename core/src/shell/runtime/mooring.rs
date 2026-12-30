@@ -53,11 +53,12 @@ pub trait EnquiryHandler {
 /// receives a settled worker's batch once and a `watch` worker's lines one at
 /// a time; where absent, a worker's surface is dropped.
 pub trait DeferredSink: Send + Sync {
-    /// Deliver surfaced values: a settled worker's whole batch, or one watched line.
+    /// Deliver surfaced values: a settled worker's whole batch, or one watched
+    /// line. A wait here ends with `scope`, the worker's.
     ///
     /// # Errors
     /// A line's write failed; a broken pipe says its reader has gone.
-    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()>;
+    fn deliver(&self, scope: &crate::process::Scope, batch: Vec<Surfaced>) -> std::io::Result<()>;
 }
 
 /// Fixed run interfaces, owner scope and terminal authority. A call borrows

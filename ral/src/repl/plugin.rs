@@ -11,6 +11,7 @@ use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::io::ansi::{self, BOLD_YELLOW, RESET};
 use ral_core::io::terminal;
+use ral_core::process::until_a_signal;
 use ral_core::shell::runtime::{
     BufferChange, Candidate, Completion, EventPayload, HookEvent, HookName, Keymap, Line, Mark,
 };
@@ -189,11 +190,12 @@ fn run_braked<P: EventPayload>(
     budget: Duration,
     payload: P,
 ) -> Option<P::Result> {
-    let outcome = host.fire(t, hook, payload, Some(budget));
+    let outcome = host.fire(t, hook, payload, Some(budget), &until_a_signal());
     let off = hook.strike(outcome.is_err());
-    let result = outcome
-        .map_err(|fault| host.above.print(format!("{fault}\n")))
-        .ok();
+    let print = |text| {
+        let _ = host.above.print(&until_a_signal(), text);
+    };
+    let result = outcome.map_err(|fault| print(format!("{fault}\n"))).ok();
     if off {
         let what = format!(
             "hook '{}' disabled for this session (it failed, or overran its {}ms budget, \
@@ -201,7 +203,7 @@ fn run_braked<P: EventPayload>(
             <&str>::from(P::EVENT),
             budget.as_millis()
         );
-        host.above.print(notice(&hook.plugin, &what) + "\n");
+        print(notice(&hook.plugin, &what) + "\n");
     }
     result
 }
@@ -260,7 +262,7 @@ mod tests {
         host.above.reading(
             || {
                 run();
-                host.above.print(END.into());
+                host.above.print(&until_a_signal(), END.into()).unwrap();
                 std::iter::repeat_with(|| heard.recv_timeout(Duration::from_secs(10)).unwrap())
                     .take_while(|text| text != END)
                     .collect()
@@ -502,7 +504,8 @@ mod tests {
                 mode: InputMode::Insert,
                 keymap: Keymap::Emacs,
             };
-            host.fire(&t, host.plugins().at(at), press, None).unwrap();
+            host.fire(&t, host.plugins().at(at), press, None, &until_a_signal())
+                .unwrap();
         }
         assert_eq!(
             *sink.lock().unwrap(),

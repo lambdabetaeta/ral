@@ -4,7 +4,7 @@
 use crate::model::{Model, declare, keep_endpoint, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
 use crate::starting::Home;
-use ral_core::test_helper::eventually;
+use ral_core::test_helper::{eventually, heeding_signals};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process, setsid};
 use rustix::{fs, process, pty, termios};
@@ -53,7 +53,7 @@ impl Drop for Machines {
 
 /// An environment of `home`'s alone.
 pub(crate) fn at_home(command: &mut Command, home: &Path) {
-    command
+    heeding_signals(command)
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")

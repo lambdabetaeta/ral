@@ -12,13 +12,15 @@ use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::io::ansi::{self, DIM, RESET};
 use ral_core::io::terminal::ui_color;
-use ral_core::process::CancelCause;
+use ral_core::io::{Sink, say, write_stdout};
+use ral_core::process::{CancelCause, Scope, until_a_signal};
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
 use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload, Surfaced};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
+use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -86,19 +88,17 @@ impl ReplHost {
         self.plugins.get_or_init(Plugins::default)
     }
 
-    pub(crate) fn dispatch(&self, t: &dyn Transport, run: Run) -> Result<Report, Disconnect> {
-        self.dispatch_for(t, run, None)
-    }
-
-    /// [`Self::dispatch`], of a plugin's `hook` if one is given.
-    fn dispatch_for(
+    pub(crate) fn dispatch(
         &self,
         t: &dyn Transport,
         run: Run,
-        hook: Option<&Hook>,
+        within: &Scope,
     ) -> Result<Report, Disconnect> {
-        let mut call = ReplCall { host: self, hook };
-        dispatch_to_report(t, run, &mut call, None).map_err(DispatchLoss::into_disconnect)
+        let mut call = ReplCall {
+            host: self,
+            hook: None,
+        };
+        dispatch_to_report(t, run, &mut call, within).map_err(DispatchLoss::into_disconnect)
     }
 
     /// Run a plugin's `hook` on `payload`: its result, or the fault to report.
@@ -108,12 +108,18 @@ impl ReplHost {
         hook: &Hook,
         payload: P,
         wall: Option<Duration>,
+        within: &Scope,
     ) -> Result<P::Result, String> {
         let program = Program::Hook {
             name: hook.name.clone(),
             args: vec![payload.encode()],
         };
-        let report = self.dispatch_for(t, hook_run(program, wall), Some(hook));
+        let mut call = ReplCall {
+            host: self,
+            hook: Some(hook),
+        };
+        let report = dispatch_to_report(t, hook_run(program, wall), &mut call, within)
+            .map_err(DispatchLoss::into_disconnect);
         settle(&hook.name, wall, report).map(|value| {
             P::Result::decode(&value).expect("the rc's type holds every hook's result (SPEC §25.4)")
         })
@@ -125,12 +131,14 @@ impl ReplHost {
         t: &dyn Transport,
         name: &HookName,
         args: Vec<FOValue>,
+        within: &Scope,
     ) -> Result<FOValue, String> {
         let program = Program::Hook {
             name: name.clone(),
             args,
         };
-        settle(name, None, self.dispatch(t, hook_run(program, None)))
+        let report = self.dispatch(t, hook_run(program, None), within);
+        settle(name, None, report)
     }
 
     /// The `done`s held since the last prompt, one faint line each for a result
@@ -145,23 +153,25 @@ impl ReplHost {
             if done.unclaimed_in(&rows) {
                 let color = ui_color();
                 let (dim, reset) = (ansi::when(color, DIM), ansi::when(color, RESET));
-                self.above.print(format!(
+                let note = format!(
                     "{dim}note: worker #{} ({}) {}{reset}\n",
                     done.id.0,
                     done.title,
                     done.outcome.said()
-                ));
+                );
+                let _ = self.above.print(&until_a_signal(), note);
             }
         }
     }
 
-    fn render(&self, v: &Surfaced) {
+    fn render(&self, v: &Surfaced, scope: &Scope) -> io::Result<()> {
         if let Some(line) = crate::surface::watch_line(v) {
-            return self.above.print(line + "\n");
+            return self.above.print(scope, line + "\n");
         }
         if let Some(note) = crate::surface::dropped(v) {
-            errln!("{note}");
+            say(scope, Sink::Stderr, &format!("{note}\n"));
         }
+        Ok(())
     }
 }
 
@@ -208,11 +218,11 @@ impl ReplCall<'_> {
 }
 
 impl Host for ReplCall<'_> {
-    fn surface(&mut self, val: Surfaced) {
-        self.host.render(&val);
+    fn surface(&mut self, val: Surfaced, scope: &Scope) {
+        let _ = self.host.render(&val, scope);
     }
 
-    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
         match Enquiry::decode(&req).map_err(|cause| {
             Error::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
@@ -239,10 +249,10 @@ impl Host for ReplCall<'_> {
                 Ok(FOValue::Unit)
             }
             Enquiry::Clipboard(ClipboardReq { text, osc52 }) => {
-                let whole = matches!(
-                    self.host.clipboard.lock_ignore_poison().copy(&text, osc52),
-                    Ok(CopyExtent::Whole)
-                );
+                let write = |bytes: &[u8]| write_stdout(scope, bytes);
+                let terminal: Option<&clipboard::Terminal<'_>> = osc52.then_some(&write);
+                let copied = (self.host.clipboard.lock_ignore_poison()).copy(&text, terminal);
+                let whole = matches!(copied, Ok(CopyExtent::Whole));
                 Ok(whole.encode())
             }
         }
@@ -250,14 +260,14 @@ impl Host for ReplCall<'_> {
 }
 
 impl DeferredSink for ReplHost {
-    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
-        for v in batch {
-            match v {
-                Surfaced::Done(done) => self.settled.lock_ignore_poison().push(done),
-                v => self.render(&v),
+    fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> io::Result<()> {
+        batch.into_iter().try_for_each(|v| match v {
+            Surfaced::Done(done) => {
+                self.settled.lock_ignore_poison().push(done);
+                Ok(())
             }
-        }
-        Ok(())
+            v => self.render(&v, scope),
+        })
     }
 }
 
@@ -336,7 +346,9 @@ mod tests {
             hook: None,
         };
         for request in [Enquiry::State, Enquiry::SetState(FOValue::Unit)] {
-            let err = call.enquire(request.encode()).expect_err("no plugin");
+            let err = call
+                .enquire(request.encode(), &until_a_signal())
+                .expect_err("no plugin");
             let no_plugin = RalFailure::Editor(EditorFailure::NoPlugin);
             assert_eq!(err.reason, Reason::host(&no_plugin));
         }
@@ -357,7 +369,7 @@ mod tests {
             prefix: "git".into(),
             limit: Some(1),
         };
-        let answer = call.enquire(request.encode()).unwrap();
+        let answer = call.enquire(request.encode(), &until_a_signal()).unwrap();
         assert_eq!(answer, vec!["git b".to_owned()].encode());
     }
 }

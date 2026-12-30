@@ -8,7 +8,7 @@ use super::line::{Line, Session, small};
 use crate::carrier::{
     ClientEndpoint, Disconnect, Host, ProbeError, Transport, WaitError, mint_dispatch_id,
 };
-use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, forbid_reentry};
+use crate::carrier::{DispatchLoss, forbid_reentry};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
@@ -16,7 +16,7 @@ use crate::fact::{
     FrameKind, Probe, ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer,
     ProtocolPhase, Reason,
 };
-use crate::process::Scope;
+use crate::process::{Scope, SessionScope};
 use crate::protocol::channel::{self, Liveness};
 use crate::protocol::frame::encode;
 use crate::protocol::{
@@ -57,7 +57,7 @@ fn read_from(
             Frame::Session(SessionEvent::DeferredSurface(batch)) => {
                 let sink = deferred.lock_ignore_poison().clone();
                 if let Some(sink) = sink {
-                    let _ = sink.deliver(batch);
+                    let _ = sink.deliver(&SessionScope::of_process(), batch);
                 }
             }
             Frame::Session(SessionEvent::Attached) => line.enter(Session::Attached),
@@ -139,8 +139,10 @@ impl SocketTransport {
             Arc::clone(&disconnected),
             liveness,
         ));
-        let control = ControlSender::new(ControlRoute::Socket(Arc::downgrade(&line)));
-        let endpoint = ClientEndpoint::new(control, disconnected);
+        let endpoint = ClientEndpoint {
+            disconnected,
+            ..ClientEndpoint::default()
+        };
         if let Err(e) = deadline {
             line.disconnect(Disconnect::Lost(ConnectionFailure::Closed(no_deadline(&e))));
         }
@@ -242,7 +244,7 @@ impl Transport for SocketTransport {
         id: DispatchId,
         run: Run,
         host: &mut dyn Host,
-        within: Option<&Scope>,
+        within: &Scope,
     ) -> Result<Report, DispatchLoss> {
         let run = Box::new(run);
         let frame = match encode(Frame::Dispatch { id, run }) {
@@ -250,12 +252,12 @@ impl Transport for SocketTransport {
             Err(e) => return Ok(Report::refused(unencodable(ProtocolOperation::Dispatch, e))),
         };
         let mut request =
-            (self.line.ask(id, true, frame, within)).map_err(DispatchLoss::NotSent)?;
+            (self.line.ask(id, true, frame, Some(within))).map_err(DispatchLoss::NotSent)?;
         loop {
             match request.next().map_err(DispatchLoss::InFlight)? {
-                Event::Surface(value) => host.surface(value),
+                Event::Surface(value) => host.surface(value, within),
                 Event::Enquiry { id, request: asked } => {
-                    let answer = answering(id, host.enquire(asked));
+                    let answer = answering(id, host.enquire(asked, within));
                     request.answer(answer).map_err(DispatchLoss::InFlight)?;
                 }
                 Event::Reading(_) => {

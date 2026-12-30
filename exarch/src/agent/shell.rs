@@ -63,11 +63,11 @@ impl Agent {
             cmd,
             timeout_secs,
             &mut dispatch,
-            Some(exchange),
+            exchange,
             aside,
         );
         if let Ok(Report::Static { trail, .. } | Report::Checked { trail }) = &report {
-            shell_eval::report::record_trail(trail, &mut dispatch);
+            shell_eval::report::record_trail(trail, &mut dispatch, exchange);
         }
         let (audit, births) = dispatch.finish();
         if report.is_ok() {

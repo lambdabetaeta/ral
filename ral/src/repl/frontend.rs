@@ -3,12 +3,15 @@
 
 mod minimal;
 mod rustyline;
+#[cfg(unix)]
+mod wake;
 
 pub(super) use self::rustyline::RustylineFrontend;
 pub(super) use minimal::MinimalFrontend;
 
 use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
+use ral_core::process::{Scope, ScopeNode};
 use ral_core::sync::LockExt as _;
 use ral_core::syntax::parser::needs_continuation;
 use std::io;
@@ -27,8 +30,9 @@ pub(super) enum ReadOutcome {
 }
 
 pub(super) trait Frontend {
-    /// `interrupted` is whether there was a Ctrl-C since the last read.
-    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> ReadOutcome;
+    /// The next input, and the scope that it and its hooks run within.  A
+    /// cancelled `last` drops what was queued to run.
+    fn read(&mut self, prompt: &PromptText, last: &Scope) -> (ReadOutcome, ScopeNode);
 }
 
 /// Whether `line` is to be continued; one that will be refused is not.

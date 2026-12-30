@@ -170,10 +170,7 @@ impl TerminalState {
         if !self.ui_controls_ok() {
             return;
         }
-        use std::io::Write;
-        let mut stdout = std::io::stdout();
-        let _ = stdout.write_all(super::ansi::osc_set_title(title).as_bytes());
-        let _ = stdout.flush();
+        crate::out!("{}", super::ansi::osc_set_title(title));
     }
 
     /// OSC 52 clipboard writes may be emitted.  Read is deliberately unprobed:

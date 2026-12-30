@@ -6,12 +6,20 @@ use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
 use crate::error::Error;
 use crate::fact::{Count, DecodeCause, DecodeFailure, StateFailure};
-use crate::process::{CancelCause, Cancellation, Scope, ScopeNode};
+use crate::process::{CancelCause, Cancellation, Scope, ScopeNode, SessionScope, TEARDOWN_GRACE};
 use crate::sync::LockExt as _;
-use std::io::{self, Write};
+use std::io;
 #[cfg(unix)]
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use {
+    std::fs::File,
+    std::io::Write,
+    std::mem::ManuallyDrop,
+    std::os::windows::io::{AsRawHandle, FromRawHandle as _},
+    windows_sys::Win32::{Foundation::ERROR_INVALID_HANDLE, System::Console::GetConsoleMode},
+};
 
 /// Default capture limit in bytes. Excess bytes are counted and discarded.
 pub(crate) const SINK_BUFFER_CAP: usize = 16 * 1024 * 1024;
@@ -145,7 +153,7 @@ pub type Captured = Streams<Retained>;
 pub type ByteBuffer = Arc<CapturedBytes>;
 
 /// What a `Sink::Watch` hands each line of its stream.
-pub type LineFn = Arc<dyn Fn(&[u8]) -> io::Result<()> + Send + Sync>;
+pub type LineFn = Arc<dyn Fn(&Scope, &[u8]) -> io::Result<()> + Send + Sync>;
 
 /// A longer watched line is handed on in pieces.
 const LINE_CAP: usize = 64 * 1024;
@@ -194,6 +202,9 @@ pub(crate) enum WriteFault {
 
 impl From<io::Error> for WriteFault {
     fn from(e: io::Error) -> Self {
+        if let Some(stop) = e.get_ref().and_then(|e| e.downcast_ref::<Cancellation>()) {
+            return Self::Stopped(stop.clone());
+        }
         match e.kind() {
             io::ErrorKind::BrokenPipe => Self::BrokenPipe,
             _ => Self::Io(e),
@@ -300,6 +311,33 @@ fn write_shared(stream: impl AsFd, scope: &Scope, mut bytes: &[u8]) -> Result<()
     Ok(())
 }
 
+/// Write to fd 1 or 2: a console through std, which knows its UTF-16, a pipe or
+/// file through its handle, without std's lock.
+#[cfg(windows)]
+fn write_std(
+    mut stream: impl Write + AsRawHandle,
+    scope: &Scope,
+    bytes: &[u8],
+) -> Result<(), WriteFault> {
+    let handle = stream.as_raw_handle();
+    let mut mode = 0;
+    // SAFETY: only `mode` is written; a handle that is no console's is refused.
+    let console = unsafe { GetConsoleMode(handle.cast(), &raw mut mode) } != 0;
+    blocking(scope, || {
+        if console {
+            return stream.write_all(bytes).and_then(|()| stream.flush());
+        }
+        // SAFETY: the standard handle is borrowed, never closed.
+        let file = ManuallyDrop::new(unsafe { File::from_raw_handle(handle) });
+        match (&*file).write_all(bytes) {
+            // As in std: no handle is no error.
+            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_HANDLE.cast_signed()) => Ok(()),
+            written => written,
+        }
+    })
+    .map_err(|e| fault(scope, e))
+}
+
 /// Write `bytes`, blocking until they land; an interrupt aborts it as an
 /// error [`aborted`](super::aborted) recognises.
 #[cfg(windows)]
@@ -326,11 +364,11 @@ fn write_lines(
         while text.len() > LINE_CAP + usize::from(!ended) {
             let starts = |&at: &usize| text[at] & 0xC0 != 0x80;
             let cut = (LINE_CAP - 3..=LINE_CAP).rfind(starts).unwrap_or(LINE_CAP);
-            blocking(scope, || line(&text[..cut]))?;
+            blocking(scope, || line(scope, &text[..cut]))?;
             text = &text[cut..];
         }
         if ended {
-            blocking(scope, || line(text))?;
+            blocking(scope, || line(scope, text))?;
         } else {
             *pending = text.to_vec();
         }
@@ -344,7 +382,7 @@ impl Sink {
     #[cfg(test)]
     pub(crate) fn heard_by(line: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
         Self::Watch {
-            line: Arc::new(move |bytes| {
+            line: Arc::new(move |_, bytes| {
                 line(bytes);
                 Ok(())
             }),
@@ -357,7 +395,7 @@ impl Sink {
         if let Self::Watch { line, pending } = self {
             let tail = std::mem::take(&mut *pending.lock_ignore_poison());
             if !tail.is_empty() {
-                blocking(scope, || line(&tail)).map_err(|e| fault(scope, e))?;
+                blocking(scope, || line(scope, &tail)).map_err(|e| fault(scope, e))?;
             }
         }
         Ok(())
@@ -396,26 +434,15 @@ impl Sink {
     pub(crate) fn write_under(&mut self, scope: &Scope, bytes: &[u8]) -> Result<(), WriteFault> {
         match self {
             #[cfg(unix)]
-            Self::Stdout => {
-                io::stdout().flush()?;
-                write_shared(rustix::stdio::stdout(), scope, bytes)
-            }
+            Self::Stdout => write_shared(rustix::stdio::stdout(), scope, bytes),
             #[cfg(unix)]
             Self::Stderr => write_shared(rustix::stdio::stderr(), scope, bytes),
             #[cfg(unix)]
             Self::File(f) => write_shared(&**f, scope, bytes),
-            // Flushed, or an unfinished line's failure would find nobody to tell.
             #[cfg(windows)]
-            Self::Stdout => blocking(scope, || {
-                let mut stdout = io::stdout().lock();
-                stdout.write_all(bytes)?;
-                stdout.flush()
-            })
-            .map_err(|e| fault(scope, e)),
+            Self::Stdout => write_std(io::stdout(), scope, bytes),
             #[cfg(windows)]
-            Self::Stderr => {
-                blocking(scope, || io::stderr().write_all(bytes)).map_err(|e| fault(scope, e))
-            }
+            Self::Stderr => write_std(io::stderr(), scope, bytes),
             #[cfg(windows)]
             Self::File(f) => {
                 blocking(scope, || (&**f).write_all(bytes)).map_err(|e| fault(scope, e))
@@ -449,21 +476,6 @@ impl Sink {
                 b.lose(n);
             }
             _ => {}
-        }
-    }
-
-    /// Flush streams without completing partial `Watch` lines. Use
-    /// [`Sink::flush_pending`] at a worker's end.
-    pub(crate) fn flush(&mut self, scope: &Scope) -> io::Result<()> {
-        match self {
-            Self::Stdout => blocking(scope, || io::stdout().flush()),
-            Self::Stderr => blocking(scope, || io::stderr().flush()),
-            Self::File(f) => (&**f).flush(),
-            Self::Tee(a, b) => {
-                a.flush(scope)?;
-                b.flush(scope)
-            }
-            _ => Ok(()),
         }
     }
 
@@ -503,6 +515,36 @@ impl Sink {
             Self::Tee(a, b) => a.is_stderr() || b.is_stderr(),
             _ => false,
         }
+    }
+}
+
+/// Write to fd 1 until `scope` ends the wait. What finds room lands even then.
+///
+/// # Errors
+/// The write's own; a stop travels as the inner error.
+pub fn write_stdout(scope: &Scope, bytes: &[u8]) -> io::Result<()> {
+    let written = Sink::Stdout.write_under(scope, bytes);
+    written.map_err(|fault| match fault {
+        WriteFault::Stopped(stop) => io::Error::other(stop),
+        WriteFault::BrokenPipe => io::ErrorKind::BrokenPipe.into(),
+        WriteFault::Io(e) => e,
+    })
+}
+
+/// Write ral's own words. Under a stop a reader has `TEARDOWN_GRACE` to take each
+/// piece; the first failure ends it.
+pub fn say(scope: &Scope, mut to: Sink, mut text: &str) {
+    while !text.is_empty() {
+        let (piece, rest) = text.split_at(text.floor_char_boundary(PIPE_CHUNK));
+        let within = if scope.is_cancelled() {
+            Scope::clone(&SessionScope::default().child_for(TEARDOWN_GRACE))
+        } else {
+            scope.shielded(TEARDOWN_GRACE)
+        };
+        if to.write_under(&within, piece.as_bytes()).is_err() {
+            return;
+        }
+        text = rest;
     }
 }
 
@@ -804,7 +846,7 @@ mod tests {
         launch.arg("hi");
         let _drains = io.install(&mut launch);
         let scope = SessionScope::default().child();
-        let spawned = launch.spawn(crate::process::Placement::inherit(), &scope);
+        let spawned = launch.spawn(crate::process::Placement::Inherit, &scope);
         spawned.expect("spawn").child.reap().expect("reap");
 
         let mut said = [0; 3];

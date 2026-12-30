@@ -10,11 +10,10 @@ use crate::place::carry;
 use crate::provider::credential::CredentialStore;
 use crate::record::AgentId;
 use crate::redirect::Standard;
-use crate::signals;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
 use ral_core::path::open_discard;
-use ral_core::process::{RootCause, SessionScope};
+use ral_core::process::{CancelCause, Scope, ScopeNode, until_a_signal};
 use ral_core::sync::LockExt as _;
 use std::ffi::OsString;
 use std::fs::File;
@@ -103,12 +102,15 @@ pub fn begin(
     Opening::on(ends, None, notify)
 }
 
-/// The first window on an exarchate started by `flags`. A signal ends the wait for its greeting.
-pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Window, String> {
-    let (stop, _signals) = signals::stop().map_err(signals::unheard)?;
+/// The first window on an exarchate started by `flags`. `stop` ends the wait for its greeting.
+pub(crate) fn opened(
+    flags: &[OsString],
+    store: &CredentialStore,
+    stop: &Scope,
+) -> Result<Window, String> {
     let _slow = boot::unless_soon("still waiting for the exarchate to begin".into());
     let ends = start(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
-    boot::unless_stopped(&stop, move || Window::on(ends, None))
+    boot::unless_stopped(stop, move || Window::on(ends, None))
         .ok_or("stopped: the exarchate did not begin")?
         .map_err(|why| format!("the exarchate did not begin:\n{why}"))
 }
@@ -119,7 +121,7 @@ pub(crate) fn detach(
     store: &CredentialStore,
     words: Option<String>,
 ) -> Result<(), String> {
-    let mut window = opened(flags, store)?;
+    let mut window = opened(flags, store, &until_a_signal())?;
     if let Some(why) = &window.run_info().alone {
         return Err(format!(
             "no window could ever come to a detached exarchate: {why}"
@@ -199,7 +201,7 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
 
 /// Take the pipe ends from stdin and stdout and redirect both to the null device.
 /// Closing the window's end cancels `stop`. Do not read or write the descriptors concurrently.
-pub(crate) fn aside(stop: SessionScope) -> io::Result<(PipeReader, File)> {
+pub(crate) fn aside(stop: ScopeNode) -> io::Result<(PipeReader, File)> {
     let taken = |stream: Standard| {
         let original = stream.point(open_discard)?;
         original.ok_or_else(|| io::Error::other("there is no standard stream to speak on"))
@@ -208,7 +210,7 @@ pub(crate) fn aside(stop: SessionScope) -> io::Result<(PipeReader, File)> {
     let (heard, carried) = io::pipe()?;
     std::thread::Builder::new().spawn(move || {
         carry(from, carried);
-        stop.cancel(RootCause::Cancelled);
+        stop.cancel(CancelCause::Cancelled);
     })?;
     Ok((heard, to))
 }
@@ -324,7 +326,7 @@ mod tests {
             let mut out = io::stdout();
             out.write_all(MARK).unwrap();
             out.flush().unwrap();
-            let stop = SessionScope::default();
+            let stop = ral_core::process::SessionScope::default().child();
             let (mut heard, mut to) = aside(stop.clone()).unwrap();
             console_writes();
             console(&run).unwrap();

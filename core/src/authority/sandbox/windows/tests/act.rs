@@ -316,7 +316,7 @@ fn read_in_own_sandbox(path: &str) -> io::Result<String> {
     launch.stdin(StdioSpec::Null).stderr(StdioSpec::Null);
     launch.stdout(StdioSpec::Piped);
     let child =
-        spawn(launch, Placement::inherit()).map_err(|why| io::Error::other(format!("{why:?}")))?;
+        spawn(launch, Placement::Inherit).map_err(|why| io::Error::other(format!("{why:?}")))?;
     let reply = said_by(child).pop();
     reply.map_or_else(
         || Err(io::ErrorKind::UnexpectedEof.into()),

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-verified_at_date: 2026-12-20
+verified_at_commit: 8455028c1
+verified_at_date: 2026-12-30
 against: [design/engine-protocol, design/effects-handlers, design/agents]
 ---
 
@@ -13,14 +13,14 @@ against: [design/engine-protocol, design/effects-handlers, design/agents]
 ## Correspondences
 
 - **Signals are `Surface`.** `↑op(V, M)` issues `op` and continues as `M` without waiting; `surface` hands the host a value and continues.
-- **Interrupts are `Control`.** `↓op(V, M)` arrives at any point of `M` from outside; `Strike(id, cause)` and `End(RootCause)` arrive at any point of a run, out of band.
+- **Interrupts are strikes.** `↓op(V, M)` arrives at any point of `M` from outside; `Strike(id, cause)` arrives at any point of a run, out of band.
 - **Promises are handles.** `promise … as p` yields a promise and `await p until ⟨x⟩ in M` blocks on it; `spawn` yields a handle and `await` blocks on it. The sequel's dynamic process creation is `spawn`.
 - **The synchronous call is derived.** In Æff a call that wants an answer is a signal out, an interrupt handler for the reply and an `await`. `enquire` is that sequence, built in.
 - **Parallel composition is the carrier.** `P ∥ Q` turns one process's signals into the other's interrupts; the carrier does the same for engine and host, in one address space or across a socket.
 
 ## Divergences
 
-- **Interrupt handlers belong to the runtime alone.** In Æff a computation installs handlers for the interrupts it expects. In ral only the runtime handles `Control` (`Scopes::apply`); the nearest a program comes is a `guard` release, which runs on a stop but cannot resume the computation.
+- **Interrupt handlers belong to the runtime alone.** In Æff a computation installs handlers for the interrupts it expects. In ral only the runtime handles a strike (`Scopes::strike`); the nearest a program comes is a `guard` release, which runs on a stop but cannot resume the computation.
 - **The synchronous call stays primitive.** An enquiry borrows its handler for the dispatch and must be answered before its `Report`, preserving transcript order. A worker or pipeline stage does not inherit this capability.
 - **Signals wait for their scope.** An Æff signal propagates at once. A session worker's `surface` is buffered on a session-scoped channel, flushed at its completion and rendered at the host's next boundary, as a Unix kernel delivers a pending signal only on the return to user mode.
 - **Point to point, not broadcast.** Æff broadcasts a signal to every parallel process. An engine speaks only to its host, and a host fans out by its own machinery ([[design/agents|agents]]).

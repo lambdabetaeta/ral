@@ -1,38 +1,51 @@
-//! Windows console events interrupt the run. The batch handler exits on the
-//! third delivery; only an owning scope's teardown sends Ctrl-Break to its group.
+//! Windows console events raise what they ask; only an owning scope's teardown
+//! sends Ctrl-Break to its group.
 
-use crate::fact::FailureCode as _;
-use std::sync::atomic::Ordering;
+use std::io;
 
-use super::ESCALATION;
-use crate::process::cancel::{CancelCause, request_interrupt};
+use windows_sys::Win32::Foundation::{FALSE, TRUE};
+use windows_sys::Win32::System::Console::{
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    SetConsoleCtrlHandler,
+};
+
+use super::{IfIgnored, heard};
+use crate::process::cancel::{Ambient, CancelCause, RootCause, TEARDOWN_GRACE};
 use crate::process::outcome::Signal;
 
-// ── Signal handler installation ────────────────────────────────────────────
+const SIGNALS: [(u32, Ambient); 5] = [
+    (CTRL_C_EVENT, Ambient::Interrupt),
+    (CTRL_BREAK_EVENT, Ambient::Interrupt),
+    (CTRL_CLOSE_EVENT, Ambient::Root(RootCause::Terminated)),
+    (CTRL_LOGOFF_EVENT, Ambient::Root(RootCause::Terminated)),
+    (CTRL_SHUTDOWN_EVENT, Ambient::Root(RootCause::Terminated)),
+];
 
-/// # Errors
-/// None: a refused console handler is not told.
-#[allow(clippy::unnecessary_wraps, reason = "Unix's can fail")]
-pub fn install_handlers() -> std::io::Result<()> {
-    // Windows invokes handlers newest first; exarch's later handler claims Ctrl-C.
-    let _ = ctrlc::set_handler(|| {
-        if ESCALATION.fetch_add(1, Ordering::Relaxed) >= 2 {
-            // Skip CRT atexit hooks, which can deadlock on locks held by the main thread.
-            unsafe {
-                windows_sys::Win32::System::Threading::ExitProcess(u32::from(
-                    CancelCause::Interrupted.failure_code().get(),
-                ));
-            }
-        }
-        request_interrupt();
-    });
-    Ok(())
+/// Added twice, [`routine`] still runs once for an event: it answers `TRUE`.
+pub(super) fn take_over(_: IfIgnored) -> io::Result<()> {
+    // SAFETY: `routine` has `PHANDLER_ROUTINE`'s signature; `TRUE` adds it.
+    match unsafe { SetConsoleCtrlHandler(Some(routine), TRUE) } {
+        FALSE => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
-/// Install the interactive handler without escalation. The editor handles idle
-/// Ctrl-C; the host forwards interrupts to a running command.
-pub fn install_interrupt_handler() {
-    let _ = ctrlc::set_handler(request_interrupt);
+extern "system" fn routine(event: u32) -> windows_sys::core::BOOL {
+    let Some((_, asked)) = SIGNALS.into_iter().find(|&(number, _)| number == event) else {
+        return FALSE;
+    };
+    heard(asked);
+    // Windows ends the process as this returns from a close, logoff or shutdown.
+    if matches!(asked, Ambient::Root(_)) {
+        std::thread::sleep(2 * TEARDOWN_GRACE);
+    }
+    TRUE
+}
+
+pub(super) fn exit_now(code: u8) -> ! {
+    // Skips CRT atexit hooks, which can deadlock on locks the main thread holds.
+    // SAFETY: an integer argument.
+    unsafe { windows_sys::Win32::System::Threading::ExitProcess(u32::from(code)) }
 }
 
 /// The death status a console event leaves, Ctrl-C's and Ctrl-Break's alike.

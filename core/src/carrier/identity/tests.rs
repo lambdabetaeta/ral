@@ -47,8 +47,8 @@ struct Reentrant<'a> {
 }
 
 impl Host for Reentrant<'_> {
-    fn surface(&mut self, _: Surfaced) {}
-    fn enquire(&mut self, request: FOValue) -> Result<FOValue, Error> {
+    fn surface(&mut self, _: Surfaced, _: &Scope) {}
+    fn enquire(&mut self, request: FOValue, _: &Scope) -> Result<FOValue, Error> {
         (self.reenter)(self.transport);
         Ok(request)
     }
@@ -65,7 +65,8 @@ fn an_enquiry_handler_cannot_reenter_its_transport() {
         ("probe", (|t| drop(t.cwd())) as fn(&IdentityTransport)),
         ("end", |t| assert!(t.end().is_ok())),
         ("dispatch", |t| {
-            drop(dispatch_to_report(t, captured(""), &mut (), None));
+            let within = crate::process::SessionScope::default();
+            drop(dispatch_to_report(t, captured(""), &mut (), &within));
         }),
     ] {
         let mut host = Reentrant {
@@ -161,7 +162,12 @@ fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
         )))
     );
     assert_eq!(
-        dispatch_to_report(&transport, captured("$[1 + 1]"), &mut (), None),
+        dispatch_to_report(
+            &transport,
+            captured("$[1 + 1]"),
+            &mut (),
+            &crate::process::SessionScope::default(),
+        ),
         Err(DispatchLoss::NotSent(WaitError::Disconnected(first)))
     );
 }
@@ -212,9 +218,7 @@ fn probes_read_the_sessions_environment_bindings_and_end() {
     assert!(names.iter().any(|name| name == "probe_row"));
 
     assert_eq!(transport.session_ended(), Ok(None));
-    transport
-        .control()
-        .end(crate::process::RootCause::Terminated);
+    transport.scopes.end(crate::process::RootCause::Terminated);
     assert_eq!(transport.session_ended(), Ok(Some(143)));
 }
 

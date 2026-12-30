@@ -5538,7 +5538,6 @@ dependencies = [
  "cap-primitives",
  "csv",
  "ctor",
- "ctrlc",
  "diffutils",
  "dunce",
  "either",

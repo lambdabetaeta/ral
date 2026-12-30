@@ -35,7 +35,7 @@ use ral_core::authority::grant::value::{Item, Server};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, XdgKind, shown, spelled};
-use ral_core::process::{AmbientForward, Scope, SessionScope};
+use ral_core::process::{Scope, ScopeNode, until_a_signal};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use ral_core::syntax::quoted_any;
@@ -316,10 +316,13 @@ fn launch(
     c.agent_idle = c.agent_idle.or(settings.agent_idle);
     c.exarchate_idle = c.exarchate_idle.or(settings.exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-    if location != ShellLocation::Machine {
-        boot::face_process_signals(&terminal).map_err(signals::unheard)?;
-    }
-    let process = Process::take(product, mode, swept, account_store)?;
+    // A machine's signals are faced later, by `run_vm`.
+    let stop = if location == ShellLocation::Machine {
+        until_a_signal()
+    } else {
+        boot::face_process_signals(&terminal).map_err(signals::unheard)?
+    };
+    let process = Process::take(product, mode, swept, account_store, stop)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
@@ -467,7 +470,7 @@ struct Process {
     mcp_servers: BTreeSet<Address>,
     stores: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
-    stop: (SessionScope, AmbientForward),
+    stop: ScopeNode,
     /// A served exarchate's pipes to its starter, taken when serving begins.
     /// Closing the starter's end cancels `stop`.
     starter: Cell<Option<StarterPipes>>,
@@ -498,17 +501,17 @@ impl Process {
         mode: Frontend,
         swept: CredentialStore,
         account_store: AccountStore,
+        stop: ScopeNode,
     ) -> Result<Self, String> {
         // A refused grant ends the launch before the vault is read.
         granted(product, &account_store.stated()?)?;
-        let stop = signals::stop().map_err(signals::unheard)?;
         let starter = matches!(mode, Frontend::Served { .. })
-            .then(|| window::start::aside(stop.0.clone()))
+            .then(|| window::start::aside(stop.clone()))
             .transpose()
             .map_err(|why| format!("could not take the starting window's stream: {why}"))?;
         let mcp_servers = account_store.mcp_servers()?;
         let reading = account_store.clone();
-        let store = boot::unless_stopped(&stop.0, move || reading.read(swept))
+        let store = boot::unless_stopped(&stop, move || reading.read(swept))
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             product,
@@ -767,7 +770,7 @@ impl PendingLaunch<'_> {
     ) -> Result<(), String> {
         let (entered, (host, staged)) = self.begin(stage, resumed, |mut config, begin| {
             config.folder_host = folder_host;
-            let engine = reach(&self.process.stop.0)?;
+            let engine = reach(&self.process.stop)?;
             begin(config, system, engine).map_err(|why| why.to_string())
         })?;
         self.attend(entered, host, &staged, |host| host, Host::end)
@@ -812,7 +815,7 @@ impl PendingLaunch<'_> {
             })
         };
         let entered = self.enter()?;
-        let begun = open(self.config(&self.process.stop.0), begin)?;
+        let begun = open(self.config(&self.process.stop), begin)?;
         if let Ok(provider) = named {
             self.remember(&provider);
         }
@@ -1127,7 +1130,7 @@ fn run_at(
     let system = prompt::assemble_remote(&c.system_files, !mode.is_headless(), c.edit)?;
     let app = process.product.app;
     let (_unbegun, run, _lock, mut resumed) = run_of(app, resume, cwd.as_path(), mode)?;
-    let stop = &process.stop.0;
+    let stop = &process.stop;
     if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
         let unsaid = place::retire(name, place.clone(), run.clone(), engines, stop)
@@ -1242,18 +1245,12 @@ fn run_vm(
     let shared = vm::shared_of(&folders);
     let (entered, (guest, staged)) = launching.begin(stage, resumed, |mut config, begin| {
         let booted = vm::boot(product.app, &*hypervisor, net_policy)?;
-        vm::Guest::start(
-            &process.stop.0,
-            booted,
-            ceiling,
-            &shared,
-            |mounts, engine| {
-                let place = folders::ShellBackend::Machine(mounts);
-                let shares = folders::Shares::new(product, profile, place, global, folders);
-                config.folder_host = Some(Mutex::new(Box::new(shares)));
-                begin(config, system, engine)
-            },
-        )
+        vm::Guest::start(&process.stop, booted, ceiling, &shared, |mounts, engine| {
+            let place = folders::ShellBackend::Machine(mounts);
+            let shares = folders::Shares::new(product, profile, place, global, folders);
+            config.folder_host = Some(Mutex::new(Box::new(shares)));
+            begin(config, system, engine)
+        })
     })?;
     launching.attend(entered, guest, &staged, vm::Guest::host, |guest| {
         guest.end(lock)
@@ -1343,6 +1340,7 @@ mod tests {
     use clap::Parser;
     use ral_core::authority::grant::value::{Grant, Item, Server, Side};
     use ral_core::path::CwdPath;
+    use ral_core::process::until_a_signal;
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::time::Duration;
@@ -1351,7 +1349,7 @@ mod tests {
         Process {
             product: &crate::product::EXARCH_PRODUCT,
             stores: ProviderStores::offline_for_test(CredentialStore::default()),
-            stop: crate::signals::stop().expect("hear signals"),
+            stop: until_a_signal(),
             starter: std::cell::Cell::default(),
             mcp_servers: BTreeSet::new(),
             account_store: crate::product::EXARCH_PRODUCT.account_store(),
@@ -1579,7 +1577,7 @@ mod tests {
                 uncleared: None,
                 process: &process,
             }
-            .config(&crate::signals::stop().expect("hear signals").0);
+            .config(&until_a_signal());
             let engine = LaunchEngine::for_test(scratch);
             let provider = Arc::new(Provider::scripted("test-model", Script::new()));
             Host::start(

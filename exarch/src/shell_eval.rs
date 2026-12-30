@@ -75,7 +75,7 @@ pub(crate) fn run_shell(
     cmd: &str,
     timeout_secs: u64,
     host: &mut dyn ral_core::carrier::Host,
-    within: Option<&ral_core::process::Scope>,
+    within: &ral_core::process::Scope,
     aside: bool,
 ) -> Result<ral_core::protocol::Report, ral_core::carrier::DispatchLoss> {
     // Trace-only timing.

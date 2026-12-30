@@ -619,7 +619,7 @@ fn death_during_teardown(cause: CancelCause, cleanup_grace: Duration) -> Duratio
     let trapper = Trapper::new();
     let child = trapper
         .launch()
-        .spawn(Placement::inherit(), &SessionScope::default().child())
+        .spawn(Placement::Inherit, &SessionScope::default().child())
         .expect("spawn the trapper")
         .child;
     let sender = StageSender {
@@ -739,7 +739,7 @@ fn settle_managed_writer(
         .expect("start drains");
     launch.stdin(StdioSpec::from_owned(std::os::fd::OwnedFd::from(child)));
     let spawned = launch
-        .spawn(Placement::inherit(), stage)
+        .spawn(Placement::Inherit, stage)
         .expect("spawn producer");
 
     let mut collect = CollectState::lone(unconfined(spawned, "sh", drains), shell);
@@ -880,23 +880,23 @@ fn lone_shell(scope: &Scope) -> Shell {
     shell
 }
 
-/// How a command in ral's own group ends, dead of SIGINT, with a Ctrl-C that
-/// ral has heard but not yet forwarded before or after its birth.
+/// How a command in ral's own group ends, dead of SIGINT, with a Ctrl-C before
+/// or after its line's scope was made.
 #[cfg(unix)]
 fn interrupted_in_rals_group(before: bool) -> Settled<()> {
+    if before {
+        crate::process::Ambient::Interrupt.raise();
+    }
+    let scope = crate::process::until_a_signal();
     let mooring = Mooring::adrift();
-    let scope = Scope::clone(&mooring.home);
     let mut shell = lone_shell(&scope);
     shell.local.interactive = true;
-    if before {
-        crate::process::request_interrupt();
-    }
     let placement = Placement::command(shell.target_group(&mooring));
     let mut launch = Launch::new("/bin/sh");
     launch.args(["-c", "kill -INT $$"]);
     let spawned = launch.spawn(placement, &scope).expect("spawn");
     if !before {
-        crate::process::request_interrupt();
+        crate::process::Ambient::Interrupt.raise();
     }
     Started {
         shown: "sh".into(),
@@ -909,19 +909,16 @@ fn interrupted_in_rals_group(before: bool) -> Settled<()> {
 
 #[cfg(unix)]
 #[test]
-fn a_key_to_rals_group_stops_its_command_before_it_is_forwarded() {
-    crate::isolated!(
-        a_key_to_rals_group_stops_its_command_before_it_is_forwarded,
-        || {
-            let pressed = interrupted_in_rals_group(false);
-            assert!(
-                matches!(&pressed, Err(Break::Escape(Escape::Stopped(stop))) if stop.cause == CancelCause::Interrupted),
-                "{pressed:?}"
-            );
-            let stale = interrupted_in_rals_group(true);
-            assert!(matches!(&stale, Err(Break::Error(_))), "{stale:?}");
-        }
-    );
+fn a_key_to_rals_group_stops_its_command() {
+    crate::isolated!(a_key_to_rals_group_stops_its_command, || {
+        let pressed = interrupted_in_rals_group(false);
+        assert!(
+            matches!(&pressed, Err(Break::Escape(Escape::Stopped(stop))) if stop.cause == CancelCause::Interrupted),
+            "{pressed:?}"
+        );
+        let stale = interrupted_in_rals_group(true);
+        assert!(matches!(&stale, Err(Break::Error(_))), "{stale:?}");
+    });
 }
 
 fn owned(spawned: Spawned<()>) -> Spawned<Group> {
@@ -1140,7 +1137,7 @@ fn a_child_sharing_rals_group_is_sent_no_second_interrupt() {
         let own = SessionScope::default().child();
         let lone = trapper
             .launch()
-            .spawn(Placement::inherit(), &own)
+            .spawn(Placement::Inherit, &own)
             .expect("spawn");
         let heard = heard_alone(&trapper, lone, &own, expected.len(), |_| own.cancel(cause));
         assert_eq!(heard, expected, "{cause:?}");
@@ -1180,7 +1177,7 @@ fn a_dropped_lone_collector_never_joins_its_pumps() {
     let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
     let (lone, drains, mut survivor) = captured_descendant("exec sleep 30", &scope, |launch| {
-        launch.spawn(Placement::inherit(), &scope).expect("spawn")
+        launch.spawn(Placement::Inherit, &scope).expect("spawn")
     });
     let collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
     survivor.expect(b'R').expect("the descendant holds stdout");
@@ -1195,7 +1192,7 @@ fn a_dropped_lone_collector_never_joins_its_pumps() {
 fn a_teardown_waits_for_no_descendant_that_holds_a_pipe() {
     let scope = SessionScope::default().child();
     let (mut lone, drains, mut holder) = captured_descendant("exit 0", &scope, |launch| {
-        launch.spawn(Placement::inherit(), &scope).expect("spawn")
+        launch.spawn(Placement::Inherit, &scope).expect("spawn")
     });
     holder.expect(b'R').expect("the descendant holds stdout");
     lone.child.reap().expect("reap");

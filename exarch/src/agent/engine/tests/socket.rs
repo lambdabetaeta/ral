@@ -5,7 +5,7 @@ use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::process::{CancelCause, SessionScope};
+use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::protocol::{Ending, Origin, Report, RunResult};
 use ral_core::shell::runtime::Surfaced;
 use std::time::Duration;
@@ -22,22 +22,17 @@ fn socket_engine() -> Engine {
 struct SurfaceHost<F>(F);
 
 impl<F: FnMut(Surfaced)> Host for SurfaceHost<F> {
-    fn surface(&mut self, val: Surfaced) {
+    fn surface(&mut self, val: Surfaced, _scope: &Scope) {
         (self.0)(val);
     }
-    fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         unreachable!("this run raises no enquiry")
     }
 }
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn report(
-    engine: &Engine,
-    source: &str,
-    host: &mut dyn Host,
-    within: Option<&ral_core::process::Scope>,
-) -> Report {
+fn report(engine: &Engine, source: &str, host: &mut dyn Host, within: &Scope) -> Report {
     let origin = ral_core::source::SourceOrigin::named("<test>");
     let run = ral_core::protocol::Run::captured(source, origin);
     ral_core::carrier::dispatch_to_report(engine.transport(), run, host, within)
@@ -46,7 +41,7 @@ fn report(
 
 /// A run which must end well.
 fn dispatched(engine: &Engine, source: &str, host: &mut dyn Host) {
-    let report = report(engine, source, host, None);
+    let report = report(engine, source, host, &SessionScope::default());
     assert!(
         matches!(
             report,
@@ -112,7 +107,7 @@ fn cancelled_within_settles_an_in_flight_socket_run_promptly() {
         }
     });
     let source = "exarch-surface `running\n/bin/sleep 30";
-    let report = report(&engine, source, &mut host, Some(&within));
+    let report = report(&engine, source, &mut host, &within);
     assert!(
         matches!(
             report,

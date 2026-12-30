@@ -16,7 +16,7 @@ use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
-use ral_core::process::Scope;
+use ral_core::process::{Scope, ScopeNode};
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::{Runtime, Shell};
@@ -26,16 +26,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 /// The process-level signal ceremony, once at each entry point that hosts an
-/// identity engine: exarch's cancel chain layers over ral's handlers.
+/// identity engine; returns the scope of [`crate::signals::hear`].
 ///
 /// # Errors
-/// The reaper could not be started.
-pub fn face_process_signals(terminal: &TerminalState) -> io::Result<()> {
-    ral_core::process::clear();
-    ral_core::process::install_handlers()?;
-    crate::signals::install();
+/// The signals could not be taken over.
+pub fn face_process_signals(terminal: &TerminalState) -> io::Result<ScopeNode> {
+    let heard = crate::signals::hear()?;
     terminal.seat();
-    Ok(())
+    Ok(heard)
 }
 
 /// Say `word` on stderr, unless what this returns is dropped soon.
@@ -220,6 +218,7 @@ mod testkit {
                     ..test_session()
                 },
             ),
+            ral_core::process::SessionScope::default(),
         )
         .expect("the session boots a test engine")
     }
@@ -466,6 +465,7 @@ mod tests {
                 EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG),
                 session,
             ),
+            ral_core::process::SessionScope::default(),
         )
         .expect("the full root attach resolves its ceiling");
 

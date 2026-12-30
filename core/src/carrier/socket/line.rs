@@ -11,7 +11,7 @@ use crate::fact::{ConnectionClosed, ConnectionFailure, ConnectionOperation};
 use crate::process::{CancelCause, FirstFailure, POLL_SLICE, Scope};
 use crate::protocol::channel::{self, Liveness};
 use crate::protocol::frame::{Encoded, encode};
-use crate::protocol::{Control, DispatchId, Event, Frame};
+use crate::protocol::{DispatchId, Event, Frame};
 use crate::sync::{CondvarExt as _, LockExt as _};
 
 /// How many bytes of events wait for whoever asked: these, or one event of any size.
@@ -400,8 +400,7 @@ impl PendingStops {
         if let (Some(dispatch), Some(cause)) = (self.run, stop)
             && stop > self.struck
         {
-            let strike = Control::Strike { dispatch, cause };
-            line.post(state, small(Frame::Control(strike)));
+            line.post(state, small(Frame::Strike { dispatch, cause }));
             self.struck = stop;
         }
     }

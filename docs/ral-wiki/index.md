@@ -106,7 +106,7 @@ Six layers, each with a different relationship to staleness:
 - [[internals/output-capture-and-detachment|output-capture-and-detachment]] — A run settles captured child output before publication: ordinary delivery ends at EOF, while a reader-gone cut or hand-off delivers a finite prefix.
 - [[internals/workers|workers]] — A worker is a block on its own thread under the frame that owns it, a gather or the session; its handle is claimed once and its output buffered.
 - [[internals/cancellation|cancellation]] — Stopping work is one monotone, cause-bearing scope tree read cooperatively at steps and waits; a stop names its owner, no `try` catches it, and its status follows its cause.
-- [[internals/signals-and-gestures|signals-and-gestures]] — A signal or key only raises a cause on the one cancellation order; only the third shutdown signal since the last acknowledgment forces exit.
+- [[internals/signals-and-gestures|signals-and-gestures]] — A signal is not delivered, it is read: a handler moves one of two words, and a scope reads them at each poll.
 
 ### Authority enforcement
 
@@ -197,11 +197,11 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]] — Esc and Ctrl-C stop only the focused tab's current job; no key ends an agent.
 - [[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]] — A session worker's ending reaches a program only through an explicit eliminator; a batch script is a gather, so it has none.
 - [[invariants/a-poll-never-consumes|a-poll-never-consumes]] — `poll` only peeks a running worker's bytes: they leave its buffers exactly once, at completion.
-- [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]] — A signal handler only raises a cause; runs learn of it cooperatively at their next poll.
+- [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]] — A signal handler only raises a cause, which a scope reads at its next poll.
 - [[invariants/a-strike-buys-one-grace|a-strike-buys-one-grace]] — A shield masks every stop but an abort only until the earliest strike above it plus the grace, so one unwinding's cleanups all end by one instant.
 - [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]] — A gather ends with its children: on return it joins each unclaimed child in birth order, on halt it cancels them, and either way drains them within the grace.
 - [[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]] — A session-owned worker surfaces only to the session's deferred sink, delivered once at completion after its terminal state is published.
-- [[invariants/an-interactive-interrupt-never-escalates|an-interactive-interrupt-never-escalates]] — Ctrl-C or Esc requests an interrupt and never advances the force-exit count; only a delivered shutdown signal walks the ladder.
+- [[invariants/an-interactive-interrupt-never-escalates|an-interactive-interrupt-never-escalates]] — An interactive Ctrl-C or Esc never advances the force-exit count: each host names the signals that end it.
 - [[invariants/an-iterating-builtin-polls-per-element|an-iterating-builtin-polls-per-element]] — `fold-lines` polls cancellation before each step and `range` once per chunk; the prelude's list combinators poll at every step, as any ral code does.
 - [[invariants/await-is-the-block-run-here|await-is-the-block-run-here]] — `await $h` is observationally the handle's block run at the await: the same value or failure, with its bytes written to the awaiter's own sinks.
 - [[invariants/cancellation-is-monotone|cancellation-is-monotone]] — A scope's cancellation is the join of the causes on its chain, so a weaker cause never masks a stronger one.

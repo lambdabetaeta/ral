@@ -74,6 +74,8 @@ fn child_test(name: &str, state: &OwnDir) -> std::process::Command {
         // The child is killed, so its test scratch must lie in what the parent removes.
         .env("TMPDIR", state.path())
         .env(CHILD_VAR, "1");
+    #[cfg(unix)]
+    ral_core::test_helper::heeding_signals(&mut child);
     child
 }
 
@@ -221,11 +223,13 @@ fn stopped_resume_child() {
         shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
-    crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default())
-        .expect("face signals");
+    let terminal = ral_core::io::terminal::TerminalState::default();
+    let heard = crate::boot::face_process_signals(&terminal).expect("face signals");
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0, "raise SIGTERM");
+    let mut config = launch_config(&run);
+    config.stop = ral_core::process::Scope::clone(&heard);
     let error = Host::resume(
-        launch_config(&run),
+        config,
         "system".into(),
         identity("resume-stopped"),
         Some(&scripted(Script::new())),

@@ -7,12 +7,13 @@
 use exarch::test_helper;
 use ral_core::carrier::{Disconnect, DispatchLoss, SocketTransport, Transport};
 use ral_core::environ::EnvVars;
-use ral_core::fact::{ConnectionClosed, ConnectionFailure, ExitCode as _};
+use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 use ral_core::path::EnginePath;
+use ral_core::process::SessionScope;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, EngineSpec, FreshSession, Report, Run, RunResult};
+use ral_core::protocol::{Attach, DispatchId, EngineSpec, FreshSession, Report, Run};
 use ral_core::source::SourceOrigin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Kills and reaps the engine on drop, so none outlives a failed assertion.
 struct EngineChild(std::process::Child);
@@ -47,7 +48,7 @@ fn dispatch(
     source: &str,
 ) -> Result<Report, DispatchLoss> {
     let run = Run::captured(source, SourceOrigin::named("<test>"));
-    transport.dispatch(id, run, &mut (), None)
+    transport.dispatch(id, run, &mut (), &SessionScope::default())
 }
 
 /// Nothing but the engine's answers to the host's pings crosses the protocol
@@ -78,21 +79,6 @@ fn an_engine_is_not_dumpable() {
 
 /// The scoped dispatcher may strike before it sends: the engine keeps the
 /// strike and spends it on the run it names.
-#[test]
-fn a_cancel_that_overtakes_its_dispatch_still_stops_the_run() {
-    let (transport, _child, _dir) = attached(Liveness::default());
-    let id = DispatchId(7);
-    transport.control().cancel(id);
-    let started = Instant::now();
-    let report = dispatch(&transport, id, "/bin/sleep 30").expect("the engine answers");
-    assert!(started.elapsed() < Duration::from_secs(10), "it slept");
-    let Report::Ran(RunResult { ending, .. }) = report else {
-        panic!("the run must reach evaluation, got {report:?}");
-    };
-    // Its scope is cancelled before it first looks, so `sleep` never starts.
-    assert_eq!(ending.code(), 143);
-}
-
 /// The engine sees the end of its socket, cancels the run and exits.
 #[test]
 fn a_dead_peer_fails_the_in_flight_run_as_cancelled() {

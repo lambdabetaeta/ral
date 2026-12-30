@@ -9,7 +9,7 @@ use crate::path::CwdPath;
 use crate::process::{CancelCause, RootCause, Scope, ScopeNode, SessionScope};
 use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, RecordedGrants, Report,
+    Attach, DispatchId, EngineSpec, Event, FreshSession, Origin, RecordedGrants, Report,
 };
 use crate::shell::grant::NamedProfile;
 use crate::shell::run::RunRequest;
@@ -88,7 +88,7 @@ impl Shell {
 
 impl Engine {
     /// Attach under `house`, the ceiling of the engine's own machine: it holds whatever
-    /// the attach asks for.
+    /// the attach asks for. The session lies under `root`.
     ///
     /// # Errors
     /// An unknown definition, or session boot refusal.
@@ -96,11 +96,12 @@ impl Engine {
         definitions: &'static [EngineDefinition],
         house: &GrantStack,
         attach: Attach,
+        root: SessionScope,
     ) -> Result<Self, Error> {
         let spec = &attach.engine;
         let definition = resolve_definition(definitions, &spec.definition)?;
         let runtime = Arc::new((definition.runtime)(spec)?);
-        Self::make(runtime, definition, house, attach.origin)
+        Self::make(runtime, definition, house, attach.origin, root)
     }
 
     /// # Errors
@@ -111,11 +112,13 @@ impl Engine {
         definition: &EngineDefinition,
         house: &GrantStack,
         origin: Origin,
+        root: SessionScope,
     ) -> Result<Self, Error> {
         match origin {
-            Origin::Fresh(session) => Self::from_fresh(runtime, definition, house, session),
+            Origin::Fresh(session) => Self::from_fresh(runtime, definition, house, session, root),
             Origin::Child(parent) => {
-                let mut shell = Shell::child_of(runtime, &parent, definition.named_profile)?;
+                let named = definition.named_profile;
+                let mut shell = Shell::child_of(runtime, &parent, named, root)?;
                 // Again, though an honest image already has it: the front-end wrote the image.
                 shell.hold_beneath(house);
                 Ok(Self::new(shell))
@@ -128,6 +131,7 @@ impl Engine {
         definition: &EngineDefinition,
         house: &GrantStack,
         session: FreshSession,
+        root: SessionScope,
     ) -> Result<Self, Error> {
         let cwd = CwdPath::new(session.cwd.native().to_path_buf()).map_err(|e| {
             Error::new(InvalidFailure::new(
@@ -135,7 +139,7 @@ impl Engine {
                 InvalidCause::Path(PathFailure::from(&e)),
             ))
         })?;
-        let mut shell = Shell::fresh(runtime, cwd, session.console);
+        let mut shell = Shell::fresh_under(runtime, cwd, session.console, root);
         shell.hold_beneath(house);
         crate::shell::boot::seed_host_env(&mut shell);
         shell.dynamic_env.overlay_env(&session.env);
@@ -191,10 +195,10 @@ impl Engine {
     }
 }
 
-/// Cancellation scopes shared with the control thread. Ending the session
+/// Cancellation scopes shared with whoever strikes a run. Ending the session
 /// also cancels the active dispatch, even if it is parented by a host scope.
 pub(crate) struct Scopes {
-    dispatches: Scope,
+    pub(crate) dispatches: Scope,
     root: SessionScope,
     slot: Mutex<CancelSlot>,
 }
@@ -210,9 +214,9 @@ struct CancelSlot {
 
 impl Scopes {
     /// Publish the dispatch scope before the run starts and apply any pending strike.
-    pub(crate) fn open(&self, id: DispatchId, within: Option<&Scope>) -> Scope {
+    pub(crate) fn open(&self, id: DispatchId, within: &Scope) -> Scope {
         let mut slot = self.slot.lock_ignore_poison();
-        let node = within.map_or_else(|| self.dispatches.child(), Scope::child);
+        let node = within.child();
         if let Some(cause) = self.root.cause() {
             node.cancel(cause);
         }
@@ -224,15 +228,8 @@ impl Scopes {
         scope
     }
 
-    /// Apply a control regardless of the transport.
-    pub(crate) fn apply(&self, control: Control) {
-        match control {
-            Control::Strike { dispatch, cause } => self.strike(dispatch, cause),
-            Control::End(cause) => self.end(cause),
-        }
-    }
-
-    fn strike(&self, id: DispatchId, cause: CancelCause) {
+    /// Strike dispatch `id`, even one not yet opened.
+    pub(crate) fn strike(&self, id: DispatchId, cause: CancelCause) {
         let mut slot = self.slot.lock_ignore_poison();
         match &slot.current {
             Some((current, scope)) if *current == id => scope.cancel(cause),
@@ -244,15 +241,6 @@ impl Scopes {
                 slot.pending = Some((id, cause));
             }
         }
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn current(&self) -> Option<DispatchId> {
-        self.slot
-            .lock_ignore_poison()
-            .current
-            .as_ref()
-            .map(|(id, _)| *id)
     }
 
     /// Cancel the session scope and any dispatch on a host scope.
@@ -288,8 +276,14 @@ mod tests {
         attach
     }
 
+    /// Boot the bare engine, on a machine with no ceiling of its own.
+    fn boot(attach: Attach) -> Result<Engine, Error> {
+        let root = SessionScope::default();
+        Engine::boot(&BARE, &GrantStack::default(), attach, root)
+    }
+
     fn refusal(attach: Attach) -> Reason {
-        match Engine::boot(&BARE, &GrantStack::default(), attach) {
+        match boot(attach) {
             Ok(_) => panic!("the attach must be refused"),
             Err(error) => error.reason,
         }
@@ -316,12 +310,7 @@ mod tests {
         let received: GrantStack = json::from_datum_slice(&json::to_datum_vec(ceiling)).unwrap();
         assert_eq!(received.held_ids(), [None]);
         let depth = 1 + received.len();
-        let engine = Engine::boot(
-            &BARE,
-            &GrantStack::default(),
-            fresh(|session| session.ceiling = received),
-        )
-        .unwrap();
+        let engine = boot(fresh(|session| session.ceiling = received)).unwrap();
         let grants = &engine.shell.dynamic_env.grants;
         let held = crate::test_helper::trace(tmp.path()).last_id();
         assert_eq!(grants.held_ids(), [Some(held)]);
@@ -340,7 +329,8 @@ mod tests {
             Source::Reader(stdin),
         ));
         let origin = fresh(|session| session.console = console).origin;
-        let engine = Engine::make(Arc::new(runtime), &BARE[0], &GrantStack::default(), origin);
+        let (house, root) = (GrantStack::default(), SessionScope::default());
+        let engine = Engine::make(Arc::new(runtime), &BARE[0], &house, origin, root);
         engine.unwrap().shell
     }
 
@@ -402,16 +392,12 @@ mod tests {
             ..Grant::default()
         });
         let mut request = fresh(|session| session.ceiling = stack([ceiling]));
-        let mut parent = Engine::boot(&BARE, &GrantStack::default(), request.clone())
-            .unwrap()
-            .shell;
+        let mut parent = boot(request.clone()).unwrap().shell;
         assert!(parent.recorded_grants().is_empty());
         request.origin = Origin::Child(parent.with_layer(narrowing.clone(), |sh| {
             sh.marshal(&crate::SpawnGrant::Inherit)
         }));
-        let child = Engine::boot(&BARE, &GrantStack::default(), request)
-            .unwrap()
-            .shell;
+        let child = boot(request).unwrap().shell;
         assert_eq!(child.recorded_grants().layers().next(), Some(&narrowing));
     }
 
@@ -430,12 +416,12 @@ mod tests {
             })])
         };
         let (a, b) = (denies("a"), denies("b"));
-        let boot = |ceiling: &GrantStack, recorded: &RecordedGrants| {
+        let booted = |ceiling: &GrantStack, recorded: &RecordedGrants| {
             let attach = fresh(|session| {
                 session.ceiling = ceiling.clone();
                 session.recorded = recorded.clone();
             });
-            Engine::boot(&BARE, &GrantStack::default(), attach).unwrap()
+            boot(attach).unwrap()
         };
         let grants = |engine: &Engine| {
             let shell = &engine.shell;
@@ -445,14 +431,14 @@ mod tests {
             RecordedGrants::default(),
             RecordedGrants::seal(denies("narrowed")),
         ] {
-            let mut laid = boot(&a, &recorded);
+            let mut laid = booted(&a, &recorded);
             assert!(!laid.lay(&a, &recorded).unwrap());
             for ceiling in [&b, &a] {
                 assert!(laid.lay(ceiling, &recorded).unwrap());
-                assert_eq!(grants(&laid), grants(&boot(ceiling, &recorded)));
+                assert_eq!(grants(&laid), grants(&booted(ceiling, &recorded)));
             }
         }
-        let mut laid = boot(&a, &RecordedGrants::default());
+        let mut laid = booted(&a, &RecordedGrants::default());
         let had = grants(&laid);
         assert!(laid.lay(&b, &RecordedGrants(FOValue::Unit)).is_err());
         assert_eq!(grants(&laid), had);
@@ -469,7 +455,10 @@ mod tests {
             ..Grant::default()
         });
         let house = stack([offline.clone()]);
-        let boot = |house: &GrantStack, attach| Engine::boot(&BARE, house, attach).unwrap().shell;
+        let boot = |house: &GrantStack, attach| {
+            let engine = Engine::boot(&BARE, house, attach, SessionScope::default());
+            engine.unwrap().shell
+        };
         let child_of = |parent: &mut Shell| {
             let image = parent.marshal(&crate::SpawnGrant::Inherit);
             Attach {
@@ -527,7 +516,13 @@ mod tests {
         let parent = crate::test_helper::core_shell().marshal(&crate::SpawnGrant::Inherit);
         let mut attach = attach(&PANICKY);
         attach.origin = Origin::Child(parent);
-        let engine = Engine::boot(&PANICKY, &GrantStack::default(), attach).unwrap();
+        let engine = Engine::boot(
+            &PANICKY,
+            &GrantStack::default(),
+            attach,
+            SessionScope::default(),
+        )
+        .unwrap();
         assert!(engine.shell.session.hooks.is_none());
     }
 }

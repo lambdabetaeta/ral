@@ -13,7 +13,7 @@ use rustix::termios::{OptionalActions, Termios};
 use super::super::private::Relay;
 use crate::io::terminal::ControllingTerminal;
 use crate::process::signal::catch;
-use crate::process::{LeaderGroup, Pgid, Signal};
+use crate::process::{LeaderGroup, Pgid, Scope, Signal};
 
 #[derive(Debug)]
 pub(super) struct Saved {
@@ -56,11 +56,11 @@ impl Saved {
     }
 
     /// The private terminal that a command holds instead, opened if it is not yet.
-    pub(super) fn private(&mut self) -> io::Result<OwnedFd> {
+    pub(super) fn private(&mut self, home: &Scope) -> io::Result<OwnedFd> {
         let relay = match self.relay.take() {
             Some(relay) => relay,
             // What the drop puts back.
-            None => Relay::open(self.termios.clone().ok_or(Errno::NOTTY)?)?,
+            None => Relay::open(self.termios.clone().ok_or(Errno::NOTTY)?, home.clone())?,
         };
         self.relay.insert(relay).slave.try_clone()
     }

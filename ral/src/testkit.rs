@@ -5,6 +5,7 @@ use crate::repl::{ReplHost, line_run};
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
+use ral_core::process::{SessionScope, until_a_signal};
 use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::{DefaultPolicy, HookEvent, HookName, HookSignature};
 use ral_core::source::SourceOrigin;
@@ -86,12 +87,13 @@ pub(crate) fn engine_at(
     }];
     RUNTIME.set(Some(runtime));
     DRESS.set(Some(Box::new(dress)));
-    IdentityTransport::boot(&ENGINE_DEFINITIONS, attach.clone()).expect("a test engine boots")
+    let root = SessionScope::default();
+    IdentityTransport::boot(&ENGINE_DEFINITIONS, attach.clone(), root).expect("a test engine boots")
 }
 
 /// Dispatch `src` as an input line under the mute host.
 pub(crate) fn run_line(t: &dyn ral_core::carrier::Transport, src: &str) {
-    ral_core::carrier::dispatch_to_report(t, line_run(src), &mut (), None)
+    ral_core::carrier::dispatch_to_report(t, line_run(src), &mut (), &until_a_signal())
         .expect("the engine is attached");
 }
 
@@ -137,7 +139,7 @@ pub(crate) fn dispatch_native_hook(
         },
         SourceOrigin::named("<test hook>"),
     );
-    let report = host.dispatch(&engine, run);
+    let report = host.dispatch(&engine, run, &until_a_signal());
     assert!(
         matches!(
             report,

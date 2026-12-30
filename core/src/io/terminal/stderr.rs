@@ -21,33 +21,43 @@ pub fn shell_warning(msg: &str) {
     }
 }
 
-// A terminal hangup can make writes fail with EIO. These macros discard it.
+// A terminal hangup can make writes fail with EIO. `say` discards it.
 
-/// `println!`, dropping a failed write.
+/// `print!`, by [`say`](crate::io::say) until a signal.
+#[macro_export]
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::io::say(&$crate::process::until_a_signal(), $crate::io::Sink::Stdout,
+            &::std::format!($($arg)*))
+    };
+}
+
+/// `println!`, as [`out!`](crate::out).
 #[macro_export]
 macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stdout(), $($arg)*);
-    }};
+    ($($arg:tt)*) => {
+        $crate::out!("{}\n", ::std::format_args!($($arg)*))
+    };
 }
 
-/// `eprint!`, dropping a failed write.
+/// `eprint!`, by [`say`](crate::io::say) until a signal.
 #[macro_export]
 macro_rules! err {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::write!(::std::io::stderr(), $($arg)*);
-    }};
+    ($($arg:tt)*) => {
+        $crate::io::say(&$crate::process::until_a_signal(), $crate::io::Sink::Stderr,
+            &::std::format!($($arg)*))
+    };
 }
 
-/// `eprintln!`, dropping a failed write.
+/// `eprintln!`, as [`err!`](crate::err).
 #[macro_export]
 macro_rules! errln {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stderr(), $($arg)*);
-    }};
+    () => {
+        $crate::err!("\n")
+    };
+    ($($arg:tt)*) => {
+        $crate::err!("{}\n", ::std::format_args!($($arg)*))
+    };
 }
 
 /// Emit a `[[DEBUG] tag]` line to stderr; nothing at all in release builds.

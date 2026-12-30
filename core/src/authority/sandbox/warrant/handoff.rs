@@ -592,7 +592,7 @@ mod tests {
                 crate::process::Launch::from_command(command).with_setup_evidence(evidence);
             let why = launch
                 .spawn(
-                    crate::process::Placement::inherit(),
+                    crate::process::Placement::Inherit,
                     &crate::process::SessionScope::default().child(),
                 )
                 .err()

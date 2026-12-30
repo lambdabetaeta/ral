@@ -5,7 +5,7 @@
 
 use super::{probe, report, tagged};
 use crate::common::pty::PtySession;
-use crate::common::{mkfifo, output, ral_command};
+use crate::common::{heeding_signals, mkfifo, output, ral_command};
 use std::io::Write;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
@@ -407,6 +407,7 @@ fn under_sh(dir: &Path, line: &str, script: &str) -> PtySession {
         .current_dir(dir)
         .env("PATH", "/usr/bin:/bin")
         .env("RAL_INTERACTIVE_MODE", "minimal");
+    heeding_signals(&mut sh);
     PtySession::spawn_command(sh)
 }
 

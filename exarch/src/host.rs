@@ -315,7 +315,10 @@ impl Launch {
         assembled
             .restore_timers()
             .map_err(|error| failed(&mut assembled, error))?;
-        check_stop(fleet.log.scope()).map_err(|error| failed(&mut assembled, error))?;
+        // The faced run hears no interrupt that came before it did: the launch's scope does.
+        check_stop(fleet.log.scope())
+            .and_then(|()| check_stop(&fleet.launch.policy.stop))
+            .map_err(|error| failed(&mut assembled, error))?;
         assembled
             .activate()
             .map_err(|error| failed(&mut assembled, error.into()))?;
@@ -336,9 +339,9 @@ fn brief(cfg: &LaunchConfig) -> Option<Brief> {
     Some(cfg.folder_host.as_ref()?.lock_ignore_poison().brief(None))
 }
 
-/// Refuse to carry a launch past a stop; its forwarded cause may not have landed yet.
+/// Refuse to carry a launch past a stop.
 fn check_stop(stop: &Scope) -> io::Result<()> {
-    if stop.is_cancelled() || ral_core::process::escalation_pending() {
+    if stop.is_cancelled() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "a signal stopped the launch",

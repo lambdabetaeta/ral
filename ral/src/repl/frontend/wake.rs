@@ -1,13 +1,13 @@
-//! Ends rustyline's read, which nothing but a SIGINT cuts short.
+//! Ends a prompt's read: strikes the reading thread until the read is over.
 
 use ral_core::process::{Ambient, AmbientForward, forward_ambient};
 use ral_core::sync::LockExt as _;
+use std::ffi::c_int;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// A root cause strikes the reading thread every 20 ms until the editor is
-/// dropped: a strike that falls before rustyline's handler, or between a redraw
-/// and the wait for a key, is lost.
+/// A cause it heeds strikes the reading thread every 20 ms until this is
+/// dropped: one strike may fall before the wait that it should end, and be lost.
 pub(super) struct Wake {
     /// The reading thread's `pthread_t`.  The callback holds it weakly and ends
     /// when it is gone, so it is declared before `_causes`, whose drop waits for
@@ -17,16 +17,18 @@ pub(super) struct Wake {
 }
 
 impl Wake {
-    pub(super) fn new() -> std::io::Result<Self> {
+    pub(super) fn new(heeds: fn(Ambient) -> bool, strike: c_int) -> std::io::Result<Self> {
         let reader = Arc::new(Mutex::new(None));
         let struck = Arc::downgrade(&reader);
         let causes = forward_ambient(move |ambient| {
-            while let (Ambient::Root(_), Some(reader)) = (ambient, struck.upgrade()) {
+            while heeds(ambient)
+                && let Some(reader) = struck.upgrade()
+            {
                 // Held across the kill: a registered thread is inside `reading`.
                 let registered = reader.lock_ignore_poison();
                 if let Some(thread) = *registered {
                     // SAFETY: a registered thread is alive.
-                    unsafe { libc::pthread_kill(thread as libc::pthread_t, libc::SIGINT) };
+                    unsafe { libc::pthread_kill(thread as libc::pthread_t, strike) };
                 }
                 drop(registered);
                 drop(reader);

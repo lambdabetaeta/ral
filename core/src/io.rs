@@ -23,6 +23,7 @@ pub(crate) use poll::{blocking, open_stoppable, pending_bytes};
 pub use regime::{RunIo, RunStdin};
 use sink::PIPE_CHUNK;
 pub use sink::{ByteBuffer, Captured, CapturedBytes, LineFn, Retained, Sink, without_terminator};
+pub use sink::{say, write_stdout};
 pub(crate) use sink::{WriteFault, new_buffer, tee_with_buffer};
 pub use source::{Source, SourceReader};
 pub use streams::Streams;

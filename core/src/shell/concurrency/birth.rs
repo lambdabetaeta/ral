@@ -122,12 +122,13 @@ where
             if let Some((started, title, outcome, surface)) = receipt {
                 let elapsed = ended.mono.saturating_duration_since(started.mono);
                 let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-                surface.flush(DoneEvent {
+                let done = DoneEvent {
                     id,
                     title,
                     elapsed_ms,
                     outcome,
-                });
+                };
+                surface.flush(&child.scope, done);
             }
         })
         .inspect_err(|_| handle.claim_and_stop())?;
@@ -158,10 +159,10 @@ where
 fn watch(label: String, handle: &HandleInner, mooring: &Mooring) -> Sink {
     let (handle, deferred) = (handle.clone(), mooring.deferred.clone());
     Sink::Watch {
-        line: Arc::new(move |line| match &deferred {
+        line: Arc::new(move |scope, line| match &deferred {
             Some(deferred) if !handle.is_muted() => {
                 let (label, line) = (label.clone(), String::from_utf8_lossy(line).into_owned());
-                deferred.deliver(vec![Surfaced::Watch(WatchEvent { label, line })])
+                deferred.deliver(scope, vec![Surfaced::Watch(WatchEvent { label, line })])
             }
             _ => Ok(()),
         }),

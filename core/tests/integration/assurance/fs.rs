@@ -146,6 +146,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     use ral_core::engine::EngineDefinition;
     use ral_core::io::terminal::TerminalState;
     use ral_core::path::EnginePath;
+    use ral_core::process::SessionScope;
     use ral_core::protocol::{Attach, EngineSpec, FreshSession, Report, Run, RunResult};
     use ral_core::source::SourceOrigin;
 
@@ -199,6 +200,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
                 ..FreshSession::new(EnginePath::Host(work))
             },
         ),
+        SessionScope::default(),
     )
     .unwrap();
     let dispatch = |body: &str| {
@@ -206,7 +208,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
             &transport,
             Run::captured(body, SourceOrigin::named("<moved exclusion>")),
             &mut (),
-            None,
+            &SessionScope::default(),
         )
         .unwrap();
         let Report::Ran(RunResult {

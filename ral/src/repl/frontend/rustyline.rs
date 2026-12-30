@@ -3,14 +3,15 @@
 //! on TTYs that support raw mode and ANSI.
 
 mod keys;
-#[cfg(unix)]
-mod wake;
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::io::terminal::{self, TerminalState};
 use ral_core::io::without_terminator;
 use ral_core::outln;
+#[cfg(unix)]
+use ral_core::process::Ambient;
+use ral_core::process::{Scope, ScopeNode, until_a_signal};
 use ral_core::shell::runtime::{HookName, InputMode, KeyPress, Keymap, Line, Next};
 use ral_core::sync::LockExt as _;
 use rustyline::Editor;
@@ -26,6 +27,8 @@ use super::super::host::ReplHost;
 use super::super::prompt::PromptText;
 #[cfg(unix)]
 use super::super::session::in_its_first_group;
+#[cfg(unix)]
+use super::wake::Wake;
 use super::{Frontend, ReadOutcome, entered, failed};
 use crate::protocol::EDITOR_HOOK;
 use keys::{Key, Pressed};
@@ -40,7 +43,7 @@ pub(in crate::repl) struct RustylineFrontend {
     /// Pending actions in execution order.
     queue: VecDeque<Next>,
     #[cfg(unix)]
-    wake: wake::Wake,
+    wake: Wake,
 }
 
 impl RustylineFrontend {
@@ -95,7 +98,8 @@ impl RustylineFrontend {
             pressed,
             queue: VecDeque::new(),
             #[cfg(unix)]
-            wake: wake::Wake::new()?,
+            // A SIGINT ends rustyline's read by itself; a root cause does not.
+            wake: Wake::new(|a| matches!(a, Ambient::Root(_)), libc::SIGINT)?,
         })
     }
 
@@ -108,7 +112,7 @@ impl RustylineFrontend {
     }
 
     /// Edit `line`, then act on the key that ended the read, if one did.
-    fn edit(&mut self, prompt: &PromptText, line: &Line) -> ReadOutcome {
+    fn edit(&mut self, prompt: &PromptText, line: &Line) -> (ReadOutcome, ScopeNode) {
         if let Some(helper) = self.rl.helper_mut() {
             helper.forget();
         }
@@ -123,7 +127,7 @@ impl RustylineFrontend {
         let read = || self.rl.readline_with_initial(&shown, initial);
         #[cfg(unix)]
         let read = || self.wake.reading(|| stopping_in_background(read));
-        self.host.above.reading(read, |read| {
+        let read = self.host.above.reading(read, |read| {
             let pressed = self.pressed.lock_ignore_poison().take();
             let text = match read {
                 Ok(text) => text,
@@ -146,7 +150,12 @@ impl RustylineFrontend {
                 Key::ExternalEditor => {
                     // Before the editor runs, which may print.
                     erase_drawn(prompt.raw(), &text, &config);
-                    vec![Next::Edit(edit_outside(&*self.engine, &self.host, line))]
+                    let edited = edit_outside(&*self.engine, &self.host, &line);
+                    vec![Next::Edit(edited.unwrap_or_else(|reason| {
+                        terminal::cmd_error("external editor", &reason);
+                        drop_runs(&mut self.queue);
+                        line
+                    }))]
                 }
                 Key::Plugin { hook, mode } => {
                     let next =
@@ -156,7 +165,7 @@ impl RustylineFrontend {
                     let next = next.unwrap_or_else(|fault| {
                         // A Ctrl-C, perhaps.
                         drop_runs(&mut self.queue);
-                        self.host.above.print(fault + "\n");
+                        let _ = self.host.above.print(&until_a_signal(), fault + "\n");
                         Vec::new()
                     });
                     kept(next, line)
@@ -166,7 +175,10 @@ impl RustylineFrontend {
                 self.queue.push_front(next);
             }
             ReadOutcome::Again
-        })
+        });
+        let helper = self.rl.helper().expect("set at construction");
+        let entered = helper.entered.borrow().clone();
+        (read, entered)
     }
 }
 
@@ -186,7 +198,7 @@ fn stopping_in_background<T>(read: impl FnOnce() -> T) -> T {
     read
 }
 
-/// After a Ctrl-C: what was to be edited or said stays.
+/// After a stop: what was to be edited or said stays.
 fn drop_runs(queue: &mut VecDeque<Next>) {
     queue.retain(|next| !matches!(next, Next::Run(_)));
 }
@@ -207,7 +219,7 @@ fn dispatch_key(
         mode,
         keymap,
     };
-    host.fire(t, hook, press, None)
+    host.fire(t, hook, press, None, &until_a_signal())
 }
 
 /// Keep `line` if the key neither runs nor edits a line.
@@ -221,40 +233,36 @@ fn kept(mut next: Vec<Next>, line: Line) -> Vec<Next> {
     next
 }
 
-/// `line` as the external editor leaves it; as it was, if that fails.
-fn edit_outside(t: &dyn Transport, host: &ReplHost, line: Line) -> Line {
+/// `line` as the external editor leaves it.
+fn edit_outside(t: &dyn Transport, host: &ReplHost, line: &Line) -> Result<Line, String> {
     let hook = HookName::session(EDITOR_HOOK);
     let args = vec![FOValue::String {
         value: format!("{}{}", line.left, line.right),
     }];
-    let reason = match host.run_hook(t, &hook, args) {
-        Ok(FOValue::String { mut value }) => {
-            // The newline an editor ends its file with.
-            value.truncate(without_terminator(value.as_bytes()).len());
-            return Line {
-                left: value,
-                right: String::new(),
-            };
-        }
-        Ok(_) => "the editor hook did not return text".into(),
-        Err(why) => why,
+    let FOValue::String { mut value } = host.run_hook(t, &hook, args, &until_a_signal())? else {
+        return Err("the editor hook did not return text".into());
     };
-    terminal::cmd_error("external editor", &reason);
-    line
+    // The newline an editor ends its file with.
+    value.truncate(without_terminator(value.as_bytes()).len());
+    Ok(Line {
+        left: value,
+        right: String::new(),
+    })
 }
 
 impl Frontend for RustylineFrontend {
-    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> ReadOutcome {
-        if interrupted {
+    fn read(&mut self, prompt: &PromptText, last: &Scope) -> (ReadOutcome, ScopeNode) {
+        let queued = until_a_signal();
+        if last.is_cancelled() {
             drop_runs(&mut self.queue);
         }
         partial_line_marker();
         self.print_queued();
-        let read = match self.queue.pop_front() {
+        let (read, scope) = match self.queue.pop_front() {
             Some(Next::Run(line)) => {
                 // Echo the command before running it.
                 outln!("{}{}", prompt.shown(), painted(&line, []));
-                ReadOutcome::Line(line)
+                (ReadOutcome::Line(line), queued)
             }
             next => {
                 // Print queued text above the new edit line.
@@ -269,6 +277,6 @@ impl Frontend for RustylineFrontend {
         if let ReadOutcome::Line(line) = &read {
             let _ = self.rl.add_history_entry(line.trim());
         }
-        read
+        (read, scope)
     }
 }

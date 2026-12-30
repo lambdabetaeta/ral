@@ -196,6 +196,7 @@ mod tests {
     use crate::protocol::failure::KeybindingFailure;
     use crate::testkit::{booted, eval, run_line};
     use ral_core::fact::Reason;
+    use ral_core::process::until_a_signal;
     use ral_core::protocol::{Program, Run};
     use ral_core::shell::runtime::{InputMode, KeyPress, Keymap, Line};
     use ral_core::source::SourceOrigin;
@@ -405,7 +406,7 @@ mod tests {
                 args: vec![arg],
             };
             let run = Run::foreground(program, SourceOrigin::named("<test hook>"));
-            let report = host.dispatch(&t, run).expect("attached");
+            let report = host.dispatch(&t, run, &until_a_signal()).expect("attached");
             assert_eq!(report.code(), 0, "{report:?}");
         }
         assert_eq!(

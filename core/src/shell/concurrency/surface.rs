@@ -1,5 +1,6 @@
 //! Deferred delivery of a worker's structured events.
 
+use crate::process::Scope;
 use crate::shell::runtime::{DeferredSink, DoneEvent, EventSink, Surfaced};
 use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex};
@@ -24,10 +25,10 @@ impl DeferredSurface {
     }
 
     /// Deliver the buffer plus a final [`DoneEvent`] as one batch.
-    pub(crate) fn flush(&self, done: DoneEvent) {
+    pub(crate) fn flush(&self, scope: &Scope, done: DoneEvent) {
         let mut batch = std::mem::take(&mut *self.buf.lock_ignore_poison());
         batch.push(Surfaced::Done(done));
-        let _ = self.deferred.deliver(batch);
+        let _ = self.deferred.deliver(scope, batch);
     }
 }
 

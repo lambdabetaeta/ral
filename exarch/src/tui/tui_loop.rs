@@ -14,7 +14,7 @@ use crate::{
     record::{AgentId, Picture, UserMessage},
     window::{Window, WindowEvent, WindowLog},
 };
-use ral_core::process::escalation_pending;
+use ral_core::process::SessionScope;
 
 use std::ops::ControlFlow;
 
@@ -256,9 +256,10 @@ fn ui_loop(
     // A park or unpark repaints the tab title and prompt chrome with no window event
     // of its own, so the transition has to be watched for here.
     let mut prev_waiting = tui.app.focused_waiting();
+    let process = SessionScope::of_process();
     loop {
         // A signal ends nothing but the window.
-        if escalation_pending() {
+        if process.is_cancelled() {
             return Err(Exit::Detach);
         }
         dirty |= flush_due_input(tui, paste, Instant::now(), ctx)?;

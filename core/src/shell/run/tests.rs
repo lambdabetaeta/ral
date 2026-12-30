@@ -706,14 +706,14 @@ fn an_aside_is_stopped_by_its_own_interrupt_and_by_its_sessions_cancel() {
     assert_eq!(sessions, "Cancelled");
 }
 
-/// A signal reaches a run only as the `Control` its host forwards.
+/// A signal reaches only a scope that reads them, and a fresh session has none.
 #[test]
 fn a_session_is_deaf_to_the_ambient_causes() {
     let _serial = crate::process::cancel::REQUEST_SERIAL.lock();
     let mut runtime = core_runtime();
     install_act(&mut runtime, "raise-ambient-causes", |_, _| {
-        crate::process::request_interrupt();
-        crate::process::request_root_cancel(RootCause::Aborted);
+        crate::process::Ambient::Interrupt.raise();
+        crate::process::Ambient::Root(RootCause::Aborted).raise();
     });
     let (verdict, _) = ran(runtime, captured("raise-ambient-causes\nreturn $[42]"));
     crate::process::cancel::clear_root_request();

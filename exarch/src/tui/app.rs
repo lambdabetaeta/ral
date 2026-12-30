@@ -84,6 +84,14 @@ fn clipboard_picture() -> Result<Picture, String> {
     Picture::fitted(pixels.into()).map_err(|why| why.to_string())
 }
 
+/// OSC 52 is asked of the window's own terminal.
+pub(super) fn to_terminal(bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut out = io::stdout().lock();
+    out.write_all(bytes)?;
+    out.flush()
+}
+
 /// What a key asks of the UI loop, which alone owns the terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Handoff {
@@ -1035,7 +1043,7 @@ impl App {
         if let Some(sink) = &mut self.copy_sink {
             return sink(text);
         }
-        self.clipboard.copy(text, true)
+        self.clipboard.copy(text, Some(&to_terminal))
     }
 
     /// A failed write consumes the chord, not the selection.  Only an editable,

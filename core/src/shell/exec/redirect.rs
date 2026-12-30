@@ -84,22 +84,14 @@ impl RedirectState {
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<T> {
-        restore_streams(self.prior, shell);
+        drop(shell.io.swap(self.prior));
         settle(self.writes, ending, left, Some(mooring), shell)
     }
 
     /// For a panic: restore the streams and drop the writes unobserved.
     /// Dropping an atomic write unlinks its staging file.
     pub(crate) fn abandon(self, shell: &mut Shell) {
-        restore_streams(self.prior, shell);
-    }
-}
-
-/// Flush and close replaced sinks before settling writes.
-fn restore_streams(prior: IoPatch, shell: &mut Shell) {
-    let own = shell.io.swap(prior);
-    for mut sink in [own.stdout, own.stderr].into_iter().flatten() {
-        let _ = sink.flush(&shell.scope);
+        drop(shell.io.swap(self.prior));
     }
 }
 

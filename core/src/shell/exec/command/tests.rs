@@ -830,7 +830,7 @@ mod process {
             shell.scope = Scope::clone(&stopped);
             let started = judge(&mut shell, &[]).start(
                 Connection::new(&Source::Empty, &Sink::Stdout, &Sink::Stderr).unwrap(),
-                Placement::inherit(),
+                Placement::Inherit,
                 &shell.scope,
             );
             let Err(failure) = started else {
@@ -1038,7 +1038,7 @@ mod process {
                     .prepare(Ownership::Kept, shell)
                     .expect("the launch builds");
                 let shown = prepared.program.shown.clone();
-                let placement = Placement::inherit();
+                let placement = Placement::Inherit;
                 between();
                 (
                     shown,

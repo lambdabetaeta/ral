@@ -1,39 +1,42 @@
 //! Lines as the terminal's own line mode, a pipe or a file gives them.
 
-use ral_core::io::without_terminator;
-use ral_core::process::interrupt_epoch;
-use std::io::{self, Write as _};
+use ral_core::io::{Sink, say, without_terminator};
+use ral_core::process::{Scope, ScopeNode, until_a_signal};
+use std::io;
 
 use super::super::prompt::PromptText;
+#[cfg(unix)]
+use super::wake::Wake;
 use super::{Frontend, ReadOutcome, continues, entered, failed};
 
 pub(in crate::repl) struct MinimalFrontend;
 
 impl Frontend for MinimalFrontend {
-    fn read(&mut self, prompt: &PromptText, _: bool) -> ReadOutcome {
-        match read(prompt.shown()) {
+    fn read(&mut self, prompt: &PromptText, _: &Scope) -> (ReadOutcome, ScopeNode) {
+        let line = until_a_signal();
+        let read = match read(prompt.shown(), &line) {
             Ok(ReadOutcome::Line(line)) => entered(line),
             Ok(read) => read,
             Err(e) => failed(&e),
-        }
+        };
+        (read, line)
     }
 }
 
-fn read(mut prompt: &str) -> io::Result<ReadOutcome> {
-    let epoch = interrupt_epoch();
+fn read(mut prompt: &str, scope: &Scope) -> io::Result<ReadOutcome> {
     #[cfg(unix)]
-    let lines = LineReader::new(rustix::stdio::stdin(), epoch)?;
+    let lines = LineReader::new(rustix::stdio::stdin(), scope)?;
     #[cfg(windows)]
     let lines = LineReader;
     joined(|| {
-        let mut out = io::stdout();
-        let _ = out.write_all(prompt.as_bytes()).and_then(|()| out.flush());
+        say(scope, Sink::Stdout, prompt);
         prompt = "> ";
-        let line = lines.next()?;
-        if interrupt_epoch() != epoch {
+        let line = lines.next();
+        // Asked first: a read cut short is no failure.
+        if scope.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        Ok(line)
+        line
     })
 }
 
@@ -71,76 +74,57 @@ impl LineReader {
     }
 }
 
-/// Waits for input or a signal's cause.  It reads a byte at a time, since the
-/// next command owns every byte after the line.
+/// Waits for input until its scope is struck.  It reads a byte at a time, since
+/// the next command owns every byte after the line.
 #[cfg(unix)]
-struct LineReader<'fd> {
-    input: std::os::fd::BorrowedFd<'fd>,
-    /// The interrupts there were when the prompt was drawn.
-    epoch: u64,
-    /// Dropped before `heard`, which it writes to.
-    _forward: ral_core::process::AmbientForward,
-    heard: std::os::fd::OwnedFd,
+struct LineReader<'a> {
+    input: std::os::fd::BorrowedFd<'a>,
+    scope: &'a Scope,
+    wake: Wake,
 }
 
 #[cfg(unix)]
-impl<'fd> LineReader<'fd> {
-    /// An interrupt since `epoch` is heard as one that arrives later is.
-    fn new(input: std::os::fd::BorrowedFd<'fd>, epoch: u64) -> io::Result<Self> {
-        let (heard, tell) = ral_core::process::cloexec_pipe()?;
-        let tell = std::os::fd::OwnedFd::from(tell);
-        let forward = ral_core::process::forward_ambient(move |_| {
-            let _ = rustix::io::write(&tell, &[0]);
-        })?;
-        if interrupt_epoch() != epoch {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        Ok(Self {
-            input,
-            epoch,
-            _forward: forward,
-            heard: heard.into(),
-        })
+impl<'a> LineReader<'a> {
+    fn new(input: std::os::fd::BorrowedFd<'a>, scope: &'a Scope) -> io::Result<Self> {
+        let wake = Wake::new(|_| true, libc::SIGURG)?;
+        Ok(Self { input, scope, wake })
     }
 
     /// The next line with its terminator; empty at the end of input.
     fn next(&self) -> io::Result<String> {
-        let (mut line, mut byte) = (Vec::new(), [0]);
-        while line.last() != Some(&b'\n') {
-            if self.wait()? {
-                return Err(io::ErrorKind::Interrupted.into());
+        let line = self.wake.reading(|| -> io::Result<Vec<u8>> {
+            let (mut line, mut byte) = (Vec::new(), [0]);
+            while line.last() != Some(&b'\n') {
+                if !self.ready()? {
+                    continue;
+                }
+                match rustix::io::read(self.input, &mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => line.push(byte[0]),
+                    Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
-            match rustix::io::read(self.input, &mut byte) {
-                Ok(0) => break,
-                Ok(_) => line.push(byte[0]),
-                Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+            Ok(line)
+        })?;
         String::from_utf8(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
-    /// Whether a cause was heard before input came.  An interrupt counts before
-    /// it is forwarded: what follows it is the next prompt's.  `select`, since
-    /// macOS polls no `/dev/tty`.
-    fn wait(&self) -> io::Result<bool> {
-        use rustix::event::{FdSetElement, FdSetIter, fd_set_insert, fd_set_num_elements, select};
+    /// Wait for input or a strike, asking the scope on both sides; `false` if a
+    /// signal cut the wait.  `select`, since macOS polls no `/dev/tty`.
+    fn ready(&self) -> io::Result<bool> {
+        use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
         use std::os::fd::AsRawFd as _;
-        let (input, heard) = (self.input.as_raw_fd(), self.heard.as_raw_fd());
-        let end = input.max(heard) + 1;
-        loop {
-            let mut fds = vec![FdSetElement::default(); fd_set_num_elements(2, end)];
-            fd_set_insert(&mut fds, input);
-            fd_set_insert(&mut fds, heard);
-            // SAFETY: both descriptors are open throughout.
-            match unsafe { select(end, Some(&mut fds), None, None, None) } {
-                Ok(_) => {
-                    return Ok(interrupt_epoch() != self.epoch
-                        || FdSetIter::new(&fds).any(|fd| fd == heard));
-                }
-                Err(rustix::io::Errno::INTR) => {}
-                Err(e) => return Err(e.into()),
-            }
+        let ask = || (self.scope.poll()).map_err(|_| io::Error::from(io::ErrorKind::Interrupted));
+        let input = self.input.as_raw_fd();
+        let mut fds = vec![FdSetElement::default(); fd_set_num_elements(1, input + 1)];
+        fd_set_insert(&mut fds, input);
+        ask()?;
+        // SAFETY: the descriptor is open throughout.
+        match unsafe { select(input + 1, Some(&mut fds), None, None, None) } {
+            Ok(_) => ask().map(|()| true),
+            Err(rustix::io::Errno::INTR) => Ok(false),
+            Err(e) => Err(e.into()),
         }
     }
 }
@@ -183,22 +167,22 @@ mod tests {
     }
 
     /// Each line takes its own bytes and no more; one that is not UTF-8 costs
-    /// only itself; after an interrupt, none is taken.
+    /// only itself; under a struck scope, none is taken.
     #[cfg(unix)]
     #[test]
     fn a_line_leaves_what_was_typed_ahead() {
+        use ral_core::process::{CancelCause, SessionScope};
+        use std::io::Write as _;
         use std::os::fd::AsFd as _;
         let (read, mut write) = ral_core::process::cloexec_pipe().unwrap();
         write.write_all(b"first\nbad\xff\n\xe7\x95\x8c").unwrap();
         drop(write);
-        let epoch = interrupt_epoch();
         let kind = |e: io::Error| e.kind();
-        let interrupted = LineReader::new(read.as_fd(), epoch.wrapping_sub(1));
-        assert_eq!(
-            interrupted.map(drop).map_err(kind),
-            Err(io::ErrorKind::Interrupted)
-        );
-        let lines = LineReader::new(read.as_fd(), epoch).unwrap();
+        let [struck, live] = [(); 2].map(|()| SessionScope::default().child());
+        struck.cancel(CancelCause::Interrupted);
+        let interrupted = LineReader::new(read.as_fd(), &struck).unwrap().next();
+        assert_eq!(interrupted.map_err(kind), Err(io::ErrorKind::Interrupted));
+        let lines = LineReader::new(read.as_fd(), &live).unwrap();
         for line in [
             Ok("first\n"),
             Err(io::ErrorKind::InvalidData),

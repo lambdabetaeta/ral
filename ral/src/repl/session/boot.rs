@@ -7,6 +7,7 @@ use ral_core::errln;
 use ral_core::io::terminal::{self, InteractiveMode, TerminalState};
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
+use ral_core::process::{Ambient, IfIgnored, RootCause, ScopeNode, hear_signals};
 use rustyline::config::BellStyle;
 #[cfg(unix)]
 use std::io::IsTerminal as _;
@@ -19,35 +20,19 @@ use super::super::history::History;
 use super::super::host::ReplHost;
 use crate::protocol::rc::{Editor, RcSettings};
 
-/// Install signal handlers and job-control signal masks for interactive use,
-/// and claim the terminal for the session to hold until it ends.  The
-/// handlers raise ambient causes, which [`Session`](super::Session) forwards
-/// to its engine as `Control`.
+/// Claim the terminal for the session to hold until it ends, and take over the
+/// signals; the scope returned is struck by the first one heard.
 ///
-/// Unix disposition table:
-/// - SIGINT  → `Interrupt` (no-op when idle; raises the foreground interrupt)
-/// - SIGQUIT → `Abort` (Ctrl+\ ends the session scope with `Aborted` — reaping
-///   the foreground run and every worker — instead of core-dumping)
-/// - SIGTERM/SIGHUP → `Shutdown` (ends the session scope with `Terminated`;
-///   the third delivery force-exits via the escalation ladder)
-/// - SIGTSTP → `Ignore`  (the shell never suspends; a stop is answered with
-///   `SIGCONT` by the reaper)
-/// - SIGTTOU → `Ignore`  (shell writes terminal settings without being stopped)
-/// - SIGTTIN → `Ignore`  (shell reads stdin without being stopped if not fg)
-/// - SIGPIPE → `Ignore`  (as Rust leaves it: a write to a closed pipe is an error, and on
-///   the host's stdout the run's stop)
-///
-/// Every disposition goes through core's `install`, which snapshots the
-/// inherited ignores first so children get them back (the nohup rule).
-///
-/// Windows: `install_interrupt_handler`, likewise non-escalating.
-#[cfg_attr(windows, allow(clippy::unnecessary_wraps))]
-pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
+/// SIGINT stops the line, SIGQUIT ends the session with `Aborted`, SIGTERM and
+/// SIGHUP with `Terminated`, the third of those two at once.  On Unix SIGURG
+/// ends the minimal prompt's read, and SIGTSTP, SIGTTIN and SIGTTOU are
+/// ignored: the shell neither suspends nor is stopped for using its terminal.
+pub(super) fn setup_signals() -> std::io::Result<(TerminalClaim, ScopeNode)> {
+    // Ignore SIGTTOU before the claim, whose `tcsetpgrp` runs from a group not
+    // yet in the foreground.
     #[cfg(unix)]
     {
         use ral_core::process::{Disposition, install};
-        // Ignore SIGTTOU before the claim, whose `tcsetpgrp` runs from a
-        // group not yet in the foreground.
         install(libc::SIGTTOU, Disposition::Ignore)?;
         if std::io::stdin().is_terminal()
             && let Err(msg) = claim_terminal()
@@ -61,37 +46,31 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
                 "ral: could not claim terminal: {msg}; job control may misbehave"
             ));
         }
-        // The non-escalating interrupt rather than SIG_IGN: a no-op between
-        // commands, and a cancel of the foreground scope — whence the
-        // pipeline's own teardown — during a run.
-        install(libc::SIGINT, Disposition::Interrupt)?;
-        unblock_interrupt()?;
-        // Ctrl-\ ends the session scope — the reap-everything gesture.
-        install(libc::SIGQUIT, Disposition::Abort)?;
-        install(libc::SIGTERM, Disposition::Shutdown)?;
-        install(libc::SIGHUP, Disposition::Shutdown)?;
-        // The shell never suspends, and reads stdin without being stopped
-        // when backgrounded.
+    }
+    let shutdown = [Ambient::Root(RootCause::Terminated)];
+    let scope = hear_signals(&shutdown, IfIgnored::Hear)?;
+    #[cfg(unix)]
+    {
+        use ral_core::process::{Disposition, install};
+        install(libc::SIGURG, Disposition::Absorb)?;
+        unblock(&[libc::SIGINT, libc::SIGURG])?;
         install(libc::SIGTSTP, Disposition::Ignore)?;
         install(libc::SIGTTIN, Disposition::Ignore)?;
-        install(libc::SIGPIPE, Disposition::Ignore)?;
     }
-    #[cfg(windows)]
-    {
-        ral_core::process::install_interrupt_handler();
-    }
-    Ok(TerminalClaim)
+    Ok((TerminalClaim, scope))
 }
 
-/// Hear SIGINT though the parent blocked it: every thread and child takes this
-/// thread's mask.
+/// Hear `signals` though the parent blocked them: every thread and child takes
+/// this thread's mask.
 #[cfg(unix)]
-fn unblock_interrupt() -> std::io::Result<()> {
+fn unblock(signals: &[libc::c_int]) -> std::io::Result<()> {
     // SAFETY: `set` is initialised by `sigemptyset` before it is read.
     let error = unsafe {
         let mut set = std::mem::zeroed();
         libc::sigemptyset(&raw mut set);
-        libc::sigaddset(&raw mut set, libc::SIGINT);
+        for &signal in signals {
+            libc::sigaddset(&raw mut set, signal);
+        }
         libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut())
     };
     match error {

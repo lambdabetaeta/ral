@@ -46,8 +46,7 @@ pub(crate) use reaper::Watch;
 
 pub use cancel::{
     Ambient, AmbientForward, CancelCause, Cancellation, RootCause, Scope, ScopeId, ScopeNode,
-    SessionScope, forward_ambient, interrupt_epoch, request_interrupt, request_root_cancel,
-    until_a_signal,
+    SessionScope, forward_ambient, until_a_signal,
 };
 pub(crate) use cancel::{
     DEFAULT_CLEANUP_GRACE, POLL_SLICE, TEARDOWN_GRACE, endings, note_ending, sleep_past, wait_ended,
@@ -60,7 +59,7 @@ pub(crate) use group::{Group, GroupHandle, LeaderGroup, Membership, Placement, S
 pub use limits::ChildLimit;
 pub use limits::ChildLimits;
 pub use seal::seal;
-pub use signal::{clear, escalation_pending};
+pub use signal::{IfIgnored, hear_signals};
 pub(crate) use signal::{signal_before_kill, signals_of};
 
 #[cfg(unix)]
@@ -74,11 +73,9 @@ use group::SpawnError;
 #[cfg(unix)]
 pub(crate) use reaper::ensure_installed;
 #[cfg(unix)]
-pub use signal::{Disposition, install, install_handlers};
+pub use signal::{Disposition, install};
 #[cfg(unix)]
 pub(crate) use signal::{cut_system_call, reset_child_signals};
 
 #[cfg(windows)]
 pub use launch::in_sandbox;
-#[cfg(windows)]
-pub use signal::{install_handlers, install_interrupt_handler};

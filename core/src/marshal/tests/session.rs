@@ -92,7 +92,9 @@ fn child_under(
     grant: &SpawnGrant,
     resolve: crate::shell::grant::NamedProfile,
 ) -> Shell {
-    let child = Shell::child_of(runtime().into(), &parent.marshal(grant), resolve).unwrap();
+    let image = parent.marshal(grant);
+    let root = crate::process::SessionScope::default();
+    let child = Shell::child_of(runtime().into(), &image, resolve, root).unwrap();
     let layers = parent.dynamic_env.grants.len();
     assert_eq!(child.dynamic_env.grants.len(), layers + 1);
     child

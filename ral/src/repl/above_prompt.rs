@@ -1,10 +1,12 @@
 //! Worker output and completions print above the prompt while the user types.
 
+use ral_core::io::write_stdout;
+use ral_core::process::{Scope, until_a_signal};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use ral_core::syntax::printable;
 use std::collections::VecDeque;
-use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex};
+use std::io;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr as _;
@@ -13,6 +15,11 @@ use unicode_width::UnicodeWidthStr as _;
 /// goes at the editor's pace, and never waits on it for good.
 const WAITING: usize = 64;
 const HELD: Duration = Duration::from_millis(100);
+/// How often a writer behind another asks its scope.
+const SLICE: Duration = Duration::from_millis(10);
+
+/// Writes to the terminal, or to whatever stands for it, until `Scope` ends it.
+type Bare = Box<dyn FnMut(&Scope, &str) -> io::Result<()> + Send>;
 
 /// rustyline's printer blocks its caller for as long as the editor waits for
 /// a second key, so one thread alone calls it.
@@ -38,27 +45,18 @@ struct PrintQueue {
     acting: bool,
     /// The thread that reads, which alone holds the terminal and never waits.
     reader: Option<ThreadId>,
-    bare: Box<dyn Write + Send>,
-}
-
-impl PrintQueue {
-    fn write(&mut self, text: &str) {
-        let _ = self
-            .bare
-            .write_all(text.as_bytes())
-            .and_then(|()| self.bare.flush());
-    }
+    bare: Bare,
 }
 
 impl Default for AbovePromptPrinter {
     fn default() -> Self {
-        Self::new(std::io::stdout())
+        Self::new(|scope, text| write_stdout(scope, text.as_bytes()))
     }
 }
 
 impl AbovePromptPrinter {
     /// Use `bare` when no terminal read is in progress.
-    fn new(bare: impl Write + Send + 'static) -> Self {
+    fn new(bare: impl FnMut(&Scope, &str) -> io::Result<()> + Send + 'static) -> Self {
         Self(Arc::new(Shared {
             lines: Mutex::new(PrintQueue {
                 waiting: VecDeque::new(),
@@ -115,17 +113,36 @@ impl AbovePromptPrinter {
         let done = act(read);
         let mut lines = self.0.lines.lock_ignore_poison();
         (lines.reader, lines.acting) = (None, false);
+        let scope = until_a_signal();
         for text in std::mem::take(&mut lines.waiting) {
             lines.takes += 1;
-            lines.write(&text);
+            let _ = (lines.bare)(&scope, &text);
         }
         drop(lines);
         self.0.taken.notify_all();
         done
     }
 
-    pub(super) fn print(&self, text: String) {
-        let mut lines = self.0.lines.lock_ignore_poison();
+    /// The queue, waited for until `scope` ends the wait: its holder may be
+    /// writing to a reader that has stalled.
+    fn lines(&self, scope: &Scope) -> io::Result<MutexGuard<'_, PrintQueue>> {
+        loop {
+            match self.0.lines.try_lock() {
+                Ok(lines) => return Ok(lines),
+                Err(TryLockError::Poisoned(lines)) => return Ok(lines.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            scope.poll().map_err(io::Error::other)?;
+            thread::sleep(SLICE);
+        }
+    }
+
+    /// Print `text`, or queue it while a line is edited.
+    ///
+    /// # Errors
+    /// The write's own, or `scope`'s stop.
+    pub(super) fn print(&self, scope: &Scope, text: String) -> io::Result<()> {
+        let mut lines = self.lines(scope)?;
         if lines.waiting.len() >= WAITING && lines.reader != Some(thread::current().id()) {
             let (until, takes) = (Instant::now() + HELD, lines.takes);
             while lines.takes == takes
@@ -137,8 +154,9 @@ impl AbovePromptPrinter {
         if lines.reader.is_some() {
             lines.waiting.push_back(text);
             self.0.filled.notify_one();
+            Ok(())
         } else {
-            lines.write(&text);
+            (lines.bare)(scope, &text)
         }
     }
 }
@@ -206,28 +224,30 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     #[derive(Clone, Default)]
-    struct Bare(Arc<Mutex<Vec<u8>>>);
+    struct Bare(Arc<Mutex<String>>);
 
-    impl Write for Bare {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().write(bytes)
+    impl Bare {
+        fn printer(&self) -> AbovePromptPrinter {
+            let written = self.0.clone();
+            AbovePromptPrinter::new(move |_, text| {
+                written.lock().unwrap().push_str(text);
+                Ok(())
+            })
         }
 
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+        fn text(&self) -> String {
+            self.0.lock().unwrap().clone()
         }
     }
 
-    impl Bare {
-        fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
+    fn say(above: &AbovePromptPrinter, text: impl Into<String>) {
+        above.print(&until_a_signal(), text.into()).unwrap();
     }
 
     /// An `AbovePromptPrinter` whose printer takes one text and never returns, until the
     /// sender is dropped.
-    fn stuck(bare: Bare) -> (AbovePromptPrinter, Sender<()>, impl Fn()) {
-        let above = AbovePromptPrinter::new(bare);
+    fn stuck(bare: &Bare) -> (AbovePromptPrinter, Sender<()>, impl Fn() + use<>) {
+        let above = bare.printer();
         let (took, taken) = channel();
         let (release, held) = channel::<()>();
         above
@@ -238,7 +258,7 @@ mod tests {
             .expect("a printer thread");
         let printer = above.clone();
         let stick = move || {
-            printer.print("stuck".into());
+            say(&printer, "stuck");
             taken.recv_timeout(WAIT).unwrap();
         };
         (above, release, stick)
@@ -281,7 +301,7 @@ mod tests {
         let heard = heard(&above);
         during(&above, || {
             for i in 0..200 {
-                above.print(i.to_string());
+                say(&above, i.to_string());
             }
             for i in 0..200 {
                 assert_eq!(heard.recv_timeout(WAIT).unwrap(), i.to_string());
@@ -292,35 +312,35 @@ mod tests {
     #[test]
     fn what_waits_at_the_end_of_a_read_precedes_later_text() {
         let bare = Bare::default();
-        let (above, _release, stick) = stuck(bare.clone());
+        let (above, _release, stick) = stuck(&bare);
         during(&above, || {
             stick();
-            above.print("a".into());
-            above.print("b".into());
+            say(&above, "a");
+            say(&above, "b");
             assert_eq!(bare.text(), "");
         });
-        above.print("c".into());
+        say(&above, "c");
         assert_eq!(bare.text(), "abc");
     }
 
     #[test]
     fn without_a_printer_nothing_waits() {
         let bare = Bare::default();
-        let above = AbovePromptPrinter::new(bare.clone());
+        let above = bare.printer();
         during(&above, || {
-            above.print("a".into());
+            say(&above, "a");
             assert_eq!(bare.text(), "a");
         });
     }
 
     #[test]
     fn the_reading_thread_is_never_held() {
-        let (above, _release, stick) = stuck(Bare::default());
+        let (above, _release, stick) = stuck(&Bare::default());
         during(&above, || {
             stick();
             let start = Instant::now();
             for _ in 0..2 * WAITING {
-                above.print(String::new());
+                say(&above, "");
             }
             assert!(start.elapsed() < HELD * 32, "{:?}", start.elapsed());
         });
@@ -331,20 +351,20 @@ mod tests {
     #[test]
     fn what_is_said_while_a_read_is_acted_on_waits_until_it_is_done() {
         let bare = Bare::default();
-        let above = AbovePromptPrinter::new(bare.clone());
+        let above = bare.printer();
         let heard = heard(&above);
         above.reading(
             || (),
             |()| {
-                above.print("a".into());
+                say(&above, "a");
                 thread::scope(|scope| {
-                    scope.spawn(|| above.print("b".into()));
+                    scope.spawn(|| say(&above, "b"));
                 });
                 assert!(heard.recv_timeout(Duration::from_millis(50)).is_err());
                 assert_eq!(bare.text(), "");
             },
         );
-        above.print("c".into());
+        say(&above, "c");
         assert_eq!(bare.text(), "abc");
     }
 
@@ -352,16 +372,16 @@ mod tests {
     #[test]
     fn a_full_queue_holds_every_worker_and_frees_it() {
         const EACH: u32 = 3;
-        let (above, _release, stick) = stuck(Bare::default());
+        let (above, _release, stick) = stuck(&Bare::default());
         during(&above, || {
             stick();
             for _ in 0..WAITING {
-                above.print(String::new());
+                say(&above, "");
             }
             let start = Instant::now();
             thread::scope(|scope| {
                 for _ in 0..2 {
-                    scope.spawn(|| (0..EACH).for_each(|_| above.print(String::new())));
+                    scope.spawn(|| (0..EACH).for_each(|_| say(&above, "")));
                 }
             });
             assert!(start.elapsed() >= HELD * EACH, "{:?}", start.elapsed());
@@ -370,15 +390,15 @@ mod tests {
 
     #[test]
     fn a_wake_without_a_take_frees_nobody() {
-        let (above, _release, stick) = stuck(Bare::default());
+        let (above, _release, stick) = stuck(&Bare::default());
         during(&above, || {
             stick();
             for _ in 0..WAITING {
-                above.print(String::new());
+                say(&above, "");
             }
             let start = Instant::now();
             thread::scope(|scope| {
-                let held = scope.spawn(|| above.print(String::new()));
+                let held = scope.spawn(|| say(&above, ""));
                 while !held.is_finished() {
                     above.0.taken.notify_all();
                     thread::yield_now();

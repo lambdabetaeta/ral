@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal as NixSignal, sigaction};
+use nix::sys::signal::{SigSet, Signal as NixSignal};
 use rustix::process::{Pid as RawPid, WaitId, WaitIdOptions, WaitIdStatus, getpgid, setpgid};
 
 use crate::process::outcome::{Signal, WaitOutcome};
@@ -44,25 +44,16 @@ pub(crate) fn ensure_installed() -> io::Result<()> {
         // The signal handler can write this fd for the process lifetime.
         std::mem::forget(writer);
         // Last, so that a refused thread leaves the disposition alone.
-        install_sigchld()?;
+        // SA_NOCLDSTOP absent: a stop must reach the handler too.  Not noted:
+        // a child that got SIGCHLD back ignored could not wait for its own.
+        let handler = sigchld_handler as *const () as libc::sighandler_t;
+        crate::process::signal::set(libc::SIGCHLD, handler)?;
         // XNU may have left an earlier exit's signal with a thread that blocks
         // it. The reaper reads this byte only once it has unblocked SIGCHLD.
         kick();
         *runs = true;
     }
     drop(runs);
-    Ok(())
-}
-
-fn install_sigchld() -> io::Result<()> {
-    let action = SigAction::new(
-        SigHandler::Handler(sigchld_handler),
-        SaFlags::empty(),
-        SigSet::empty(),
-    );
-    // SA_NOCLDSTOP absent: a stop must reach the handler too.  SA_RESTART
-    // absent as in every ral disposition: a cut call retries `EINTR` itself.
-    unsafe { sigaction(NixSignal::SIGCHLD, &action) }?;
     Ok(())
 }
 

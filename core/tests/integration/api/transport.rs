@@ -1,24 +1,16 @@
-//! Transport write deadlines and dispatch interruption.
+//! Transport write deadlines.
 
 #![cfg(unix)]
 
-use ral_core::Builtins;
-use ral_core::carrier::{
-    DispatchLoss, IdentityTransport, SocketTransport, Transport, WaitError, dispatch_to_report,
-};
-use ral_core::data::datum::Datum as _;
-use ral_core::engine::EngineDefinition;
-use ral_core::fact::ExitCode as _;
-use ral_core::io::terminal::TerminalState;
-use ral_core::path::EnginePath;
+use ral_core::carrier::{DispatchLoss, SocketTransport, Transport, WaitError};
+use ral_core::process::{CancelCause, SessionScope};
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, Frame, Report, Run, RunResult};
-use ral_core::shell::runtime::{CapturePolicy, Observation, Observed};
+use ral_core::protocol::{DispatchId, Frame, Run};
 use ral_core::source::SourceOrigin;
 use ral_core::test_access::{channel_from_stream, read_frame, write_frame};
 use ral_core::test_helper::eventually;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Far beyond the write deadline, and below what a hang would take.
 const BOUND: Duration = Duration::from_secs(5);
@@ -52,13 +44,14 @@ fn a_stalled_write_disconnects_the_transport() {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
+    let within = SessionScope::default().child();
     let lost = std::thread::scope(|threads| {
         let dispatcher = threads.spawn(|| {
             let run = Run::captured("x".repeat(1024 * 1024), SourceOrigin::named("<test>"));
-            transport.dispatch(DispatchId(1), run, &mut (), None)
+            transport.dispatch(DispatchId(1), run, &mut (), &within)
         });
         assert!(eventually(BOUND, || has_inbound_bytes(&peer).then_some(())).is_some());
-        transport.control().cancel(DispatchId(1));
+        within.cancel(CancelCause::Cancelled);
         assert_eq!(transport.disconnect_cause(), None, "the cancel waited");
         dispatcher.join().unwrap()
     });
@@ -75,58 +68,4 @@ fn a_stalled_write_disconnects_the_transport() {
         !matches!(read_frame(&mut peer), Ok(Some(_))),
         "a whole frame followed"
     );
-}
-
-static BARE: [EngineDefinition; 1] = [EngineDefinition {
-    tag: "bare",
-    runtime: |_| Builtins::default().runtime(TerminalState::default()),
-    boot: |_, _| Ok(ral_core::authority::policy::GrantStack::default()),
-    named_profile: |_| {
-        Err(ral_core::error::Error::new(
-            ral_core::fact::StateFailure::NoChildEngines,
-        ))
-    },
-}];
-
-#[test]
-fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
-    let root = EnginePath::Host(dir.path().into());
-    let transport =
-        IdentityTransport::boot(&BARE, Attach::new("bare", root)).expect("a bare engine boots");
-
-    // The child marks itself started: an interrupt before dispatch is dropped.
-    let marker = dir.path().join("started");
-    let source = format!(
-        "/bin/sh -c ': >\"$0\"; exec /bin/sleep 30' '{}'",
-        marker.display()
-    );
-    let sender = transport.control().clone();
-    std::thread::spawn(move || {
-        eventually(BOUND, || marker.exists().then_some(())).expect("the child starts");
-        sender.interrupt();
-    });
-
-    let started = Instant::now();
-    let run = Run {
-        trail: Some(CapturePolicy::Off),
-        ..Run::captured(source, SourceOrigin::named("<test>"))
-    };
-    let report = dispatch_to_report(&transport, run, &mut (), None).expect("a report");
-    assert!(
-        started.elapsed() < 2 * BOUND,
-        "slept {:?} of its 30 s",
-        started.elapsed()
-    );
-    let Report::Ran(RunResult { ending, trail, .. }) = report else {
-        panic!("the run must reach evaluation, got {report:?}");
-    };
-    assert_eq!(ending.code(), 130, "the child is torn down with SIGINT");
-    let struck = trail.iter().any(|fact| {
-        matches!(
-            Observation::decode(fact).expect("an observation").what,
-            Observed::Command(c) if c.argv.iter().any(|a| a.contains("sleep"))
-        )
-    });
-    assert!(struck, "the report carries the struck command: {trail:?}");
 }

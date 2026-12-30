@@ -5,7 +5,7 @@ use crate::carrier::dispatch_to_report;
 use crate::carrier::testkit::foreign_frame;
 use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
-use crate::protocol::{Control, PROTOCOL_VERSION};
+use crate::protocol::PROTOCOL_VERSION;
 use crate::shell::runtime::Surfaced;
 use crate::source::SourceOrigin;
 use crate::test_helper::eventually;
@@ -77,12 +77,10 @@ fn detach_requires_teardown_acknowledgment_not_eof() {
     }
 }
 
-/// A stale control sender neither keeps the line open nor faults.
 #[test]
 fn a_dropped_transport_records_the_drop_and_leaves_no_owner_of_its_line() {
     let (transport, _peer, _) = probed_every(1, 1_000);
     attach(&transport);
-    let sender = transport.control().clone();
     let line = Arc::downgrade(&transport.line);
     let disconnected = transport.endpoint.disconnected.clone();
     drop(transport);
@@ -92,8 +90,6 @@ fn a_dropped_transport_records_the_drop_and_leaves_no_owner_of_its_line() {
     );
     let released = eventually(WAIT, || line.upgrade().is_none().then_some(()));
     assert!(released.is_some(), "a thread holds the line past its end");
-    sender.end(crate::process::RootCause::Terminated);
-    sender.cancel(DispatchId(1));
 }
 
 #[test]
@@ -184,10 +180,10 @@ fn heard(peer: &mut channel::Channel) -> Frame {
 struct SurfaceLog(Vec<Surfaced>);
 
 impl Host for SurfaceLog {
-    fn surface(&mut self, value: Surfaced) {
+    fn surface(&mut self, value: Surfaced, _: &Scope) {
         self.0.push(value);
     }
-    fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
         Ok(FOValue::Unit)
     }
 }
@@ -200,7 +196,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
     assert!(matches!(heard(&mut peer), Frame::Attach(_)));
     let stop = SessionScope::default().child();
     let given_up = std::thread::scope(|threads| {
-        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut (), Some(&stop)));
+        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut (), &stop));
         let Frame::Dispatch { id, .. } = heard(&mut peer) else {
             panic!("expected the dispatch")
         };
@@ -208,7 +204,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
         let given_up = run.join().unwrap();
         assert!(matches!(
             heard(&mut peer),
-            Frame::Control(Control::Strike { dispatch, cause: CancelCause::Interrupted })
+            Frame::Strike { dispatch, cause: CancelCause::Interrupted }
                 if dispatch == id
         ));
         assert!(matches!(
@@ -228,7 +224,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
     std::thread::scope(|threads| {
         let next = threads.spawn(|| {
             let fresh = SessionScope::default().child();
-            let report = dispatch_to_report(&transport, run(), &mut told, Some(&fresh));
+            let report = dispatch_to_report(&transport, run(), &mut told, &fresh);
             (report, transport.probe(&Probe::Cwd, Some(&fresh)))
         });
         let refused = |why| Report::refused(Reason::raised(std::num::NonZeroU8::MIN, why));
@@ -295,7 +291,7 @@ fn no_wait_goes_on_for_ever_over_an_engine_that_is_heard() {
         let attached = transport.await_attached(None).err();
         let stop = SessionScope::default().child();
         stop.cancel(CancelCause::Interrupted);
-        let run = match dispatch_to_report(&transport, run(), &mut (), Some(&stop)) {
+        let run = match dispatch_to_report(&transport, run(), &mut (), &stop) {
             Err(DispatchLoss::InFlight(why)) => Some(why),
             _ => None,
         };
@@ -330,7 +326,7 @@ fn a_stop_ends_the_wait_for_a_busy_engine_before_anything_is_sent() {
     );
     stop.cancel(CancelCause::Interrupted);
     assert!(matches!(
-        dispatch_to_report(&transport, run(), &mut (), Some(&stop)),
+        dispatch_to_report(&transport, run(), &mut (), &stop),
         Err(DispatchLoss::NotSent(WaitError::GivenUp(_)))
     ));
     drop(transport);
@@ -346,7 +342,7 @@ fn a_dispatch_stopped_before_the_silence_ends_is_never_sent() {
     let silent = || transport.line.silence().map(drop);
     eventually(WAIT, silent).expect("a silence");
     std::thread::scope(|threads| {
-        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut (), Some(&stop)));
+        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut (), &stop));
         std::thread::sleep(Duration::from_millis(20));
         assert!(!run.is_finished(), "it waits for the engine to be heard");
         stop.cancel(CancelCause::Interrupted);
@@ -371,13 +367,13 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
     const SIZE: usize = 8 << 20;
     struct Busy(mpsc::Receiver<()>, usize);
     impl Host for Busy {
-        fn surface(&mut self, _: Surfaced) {
+        fn surface(&mut self, _: Surfaced, _: &Scope) {
             if self.1 == 0 {
                 self.0.recv().unwrap();
             }
             self.1 += 1;
         }
-        fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
+        fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
             unreachable!("nothing is asked")
         }
     }
@@ -387,7 +383,8 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
     let mut host = Busy(busy, 0);
     let (begun, begins) = mpsc::channel();
     std::thread::scope(|threads| {
-        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut host, None));
+        let run = threads
+            .spawn(|| dispatch_to_report(&transport, run(), &mut host, &SessionScope::default()));
         threads.spawn(move || {
             let Frame::Dispatch { id, .. } = heard(&mut peer) else {
                 panic!("expected the dispatch")
@@ -442,27 +439,11 @@ fn a_hangup_records_the_disconnect() {
     }
 }
 
-/// A failed control write disconnects, though the read half stays open.
-#[test]
-fn a_failed_control_write_marks_the_transport_dead() {
-    let (front, _back) = UnixStream::pair().unwrap();
-    front.shutdown(std::net::Shutdown::Write).unwrap();
-    let transport = SocketTransport::adopt(front, Liveness::default()).unwrap();
-    transport.control().cancel(DispatchId(1));
-    assert!(matches!(
-        closing_cause(&transport),
-        Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Io {
-            operation: ConnectionOperation::Write,
-            ..
-        }))
-    ));
-}
-
 #[test]
 fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
     struct Forwarding(Mutex<mpsc::Sender<Vec<Surfaced>>>);
     impl DeferredSink for Forwarding {
-        fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
+        fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
             self.0.lock().unwrap().send(batch).unwrap();
             Ok(())
         }
@@ -577,7 +558,7 @@ fn a_refused_probe_names_itself() {
 fn a_reader_panic_is_recorded() {
     struct Panicking;
     impl DeferredSink for Panicking {
-        fn deliver(&self, _: Vec<Surfaced>) -> std::io::Result<()> {
+        fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
             panic!("test sink panicked");
         }
     }
@@ -593,8 +574,9 @@ fn a_reader_panic_is_recorded() {
 
 #[test]
 fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
-    let dispatch =
-        |transport: &SocketTransport| dispatch_to_report(transport, run(), &mut (), None);
+    let dispatch = |transport: &SocketTransport| {
+        dispatch_to_report(transport, run(), &mut (), &SessionScope::default())
+    };
     let (transport, mut peer) = quiet();
     let cause = closed(ConnectionClosed::TransportDropped);
     transport.disconnect(cause.clone());

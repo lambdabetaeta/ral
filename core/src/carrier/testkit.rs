@@ -6,6 +6,7 @@ use crate::engine::EngineDefinition;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
 use crate::path::EnginePath;
+use crate::process::SessionScope;
 #[cfg(unix)]
 use crate::protocol::PROTOCOL_VERSION;
 use crate::protocol::{Attach, EngineSpec, Report, Run};
@@ -57,7 +58,8 @@ pub(crate) fn boot_at(
     definitions: &'static [EngineDefinition],
     attach: Attach,
 ) -> IdentityTransport {
-    IdentityTransport::boot(definitions, attach).expect("a test engine boots")
+    IdentityTransport::boot(definitions, attach, SessionScope::default())
+        .expect("a test engine boots")
 }
 
 pub(crate) fn boot(definitions: &'static [EngineDefinition]) -> IdentityTransport {
@@ -70,7 +72,7 @@ pub(crate) fn eval(transport: &IdentityTransport, src: &str) -> Report {
         transport,
         Run::captured(src, SourceOrigin::named("<test>")),
         &mut (),
-        None,
+        &SessionScope::default(),
     )
     .expect("an identity transport answers synchronously")
 }

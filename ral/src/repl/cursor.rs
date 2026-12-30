@@ -6,7 +6,6 @@
 
 use ral_core::io::ansi::{RESET, REVERSE};
 use rustyline::Config;
-use std::io::Write;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Stdout's columns and rows, when it reports them; some terminals say zero.
@@ -38,8 +37,7 @@ pub(super) fn partial_line_marker() {
     let Some(pad) = cols().and_then(|cols| cols.checked_sub(1)) else {
         return;
     };
-    let _ = write!(std::io::stdout(), "{REVERSE}%{RESET}{:pad$}\r\x1b[K", "");
-    let _ = std::io::stdout().flush();
+    ral_core::out!("{REVERSE}%{RESET}{:pad$}\r\x1b[K", "");
 }
 
 /// If the cursor is not at column 1, print the marker and move to a fresh
@@ -47,7 +45,7 @@ pub(super) fn partial_line_marker() {
 #[cfg(windows)]
 pub(super) fn partial_line_marker() {
     if console_info().is_some_and(|info| info.dwCursorPosition.X > 0) {
-        let _ = writeln!(std::io::stdout(), "{REVERSE}%{RESET}");
+        ral_core::outln!("{REVERSE}%{RESET}");
     }
 }
 
@@ -86,8 +84,7 @@ fn drawn_rows(prompt: &str, buffer: &str, cols: Option<usize>, config: &Config) 
 /// Erase the accepted drawing from the row below its final cursor position.
 pub(super) fn erase_drawn(prompt: &str, buffer: &str, config: &Config) {
     let rows = drawn_rows(prompt, buffer, cols(), config);
-    let _ = write!(std::io::stdout(), "\x1b[{rows}A\r\x1b[J");
-    let _ = std::io::stdout().flush();
+    ral_core::out!("\x1b[{rows}A\r\x1b[J");
 }
 
 /// The console screen buffer's state via the Win32 console API, or `None` if

@@ -18,6 +18,7 @@ use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, w
 use ral_core::carrier::{SocketTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
 use ral_core::path::{EnginePath, RemotePath, shown};
+use ral_core::process::SessionScope;
 use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::TitlePolicy;
@@ -209,11 +210,14 @@ fn dial_and_reap_factory_engine(machine: &dyn Machine) -> Result<(), String> {
     }
 }
 
+/// What a run here may take, in the engine and in the wait for it.
+const WALL: Duration = Duration::from_secs(60);
+
 fn run(source: String) -> Run {
     Run {
         program: Program::Source(source),
         origin: SourceOrigin::named("<boot-smoke>"),
-        wall: Some(Duration::from_secs(60)),
+        wall: Some(WALL),
         cleanup_grace: Duration::from_secs(5),
         worker_cap: None,
         worker_title: TitlePolicy::Optional,
@@ -229,7 +233,8 @@ fn run(source: String) -> Run {
 
 /// Runs `source` in the guest's root engine and returns its standard output.
 fn in_guest(transport: &SocketTransport, source: &str) -> Result<String, String> {
-    match dispatch_to_report(transport, run(source.to_owned()), &mut (), None) {
+    let within = SessionScope::default().child_for(WALL);
+    match dispatch_to_report(transport, run(source.to_owned()), &mut (), &within) {
         Ok(Report::Ran(RunResult {
             ending: ral_core::fact::Ending::Ok(_),
             captured,

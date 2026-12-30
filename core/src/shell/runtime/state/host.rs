@@ -197,7 +197,6 @@ impl Shell {
                         permit.lends(matches!(self.io.stdout, Sink::Stdout) && !self.confines())
                     }),
                 interactive: self.local.interactive,
-                home: &mooring.home,
             },
         }
     }

@@ -4,15 +4,18 @@ use ral_core::carrier::{DispatchLoss, IdentityTransport, Transport as _, dispatc
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::data::json::{self, write::JsonDialect};
+use ral_core::errln;
 use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
+use ral_core::io::{Sink, say, write_stdout};
 use ral_core::own;
-use ral_core::protocol::{Program, Report, Run, RunResult};
+use ral_core::process::{
+    Ambient, IfIgnored, RootCause, Scope, ScopeNode, SessionScope, hear_signals,
+};
+use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, Surfaced};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{err, errln};
 use serde_json::ser::{CompactFormatter, PrettyFormatter};
-use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -28,12 +31,10 @@ use crate::site::{Silent, site};
 struct Stdout;
 
 impl DeferredSink for Stdout {
-    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
         // A script's workers are its own: they deliver only a `watch`'s lines.
-        for line in batch.iter().filter_map(crate::surface::watch_line) {
-            writeln!(std::io::stdout(), "{line}")?;
-        }
-        Ok(())
+        (batch.iter().filter_map(crate::surface::watch_line))
+            .try_for_each(|line| write_stdout(scope, (line + "\n").as_bytes()))
     }
 }
 
@@ -87,15 +88,12 @@ fn audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) -> String {
         ]
         .into(),
     };
-    if pretty {
+    let written = if pretty {
         json::write(&report, PrettyFormatter::new(), JsonDialect::Legible)
     } else {
         json::write(&report, CompactFormatter, JsonDialect::Legible)
-    }
-}
-
-fn emit_audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) {
-    errln!("{}", audit_report(outcome, trail, pretty));
+    };
+    written + "\n"
 }
 
 /// Execute `source`, read from `origin`, non-interactively: a script file, or
@@ -127,10 +125,19 @@ pub(crate) fn run_source(
             return own_failure();
         }
     };
-    if let Err(e) = ral_core::process::install_handlers() {
-        errln!("ral: could not start the thread that hears signals and ended children: {e}");
-        return own_failure();
-    }
+    // A script's Ctrl-C ends it, and a signal its parent ignored stays so.
+    let ending = [
+        Ambient::Interrupt,
+        Ambient::Root(RootCause::Aborted),
+        Ambient::Root(RootCause::Terminated),
+    ];
+    let start = match hear_signals(&ending, IfIgnored::Leave) {
+        Ok(start) => start,
+        Err(e) => {
+            errln!("ral: could not take over the signals: {e}");
+            return own_failure();
+        }
+    };
     // Seeds the ANSI color gate, so `_ansi-ok` and the prelude ansi-*
     // constants work in batch too.
     let (_, terminal) = probe_terminal(false);
@@ -157,17 +164,11 @@ pub(crate) fn run_source(
             return own_failure();
         }
     };
-    let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, attach) {
+    let root = SessionScope::of_process();
+    let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root) {
         Ok(transport) => transport,
         Err(cause) => {
             errln!("ral: {cause}");
-            return own_failure();
-        }
-    };
-    let _signals = match transport.control().forward_signals() {
-        Ok(signals) => signals,
-        Err(e) => {
-            errln!("ral: could not start the thread that hears signals: {e}");
             return own_failure();
         }
     };
@@ -183,10 +184,9 @@ pub(crate) fn run_source(
         capabilities,
     };
     let booted = run(boot.program(), None);
-    if let Err(status) = settle(
-        dispatch_to_report(&transport, booted, &mut (), None)
-            .map_err(DispatchLoss::into_disconnect),
-    ) {
+    let booted = dispatch_to_report(&transport, booted, &mut (), &start)
+        .map_err(DispatchLoss::into_disconnect);
+    if let Err(status) = settle(booted, &start) {
         return ExitCode::from(status);
     }
     tick("boot");
@@ -202,7 +202,7 @@ pub(crate) fn run_source(
             audit.then_some(CapturePolicy::Bytes),
         )
     };
-    let status = dispatch(&transport, script, audit.then_some(pretty));
+    let status = dispatch(&transport, script, audit.then_some(pretty), &start);
     tick(if check.is_some() { "check" } else { "evaluate" });
     ExitCode::from(status)
 }
@@ -210,67 +210,63 @@ pub(crate) fn run_source(
 /// Dispatch `run` under the mute host and print what it rendered — or, under
 /// `--audit` (`Some(pretty)`), its report envelope instead of diagnostics.
 /// The run's status.
-fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 {
-    let report = match dispatch_to_report(transport, run, &mut (), None) {
+fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>, start: &ScopeNode) -> u8 {
+    let report = match dispatch_to_report(transport, run, &mut (), start) {
         Ok(report) => report,
         Err(lost) => {
-            errln!("ral: {}", lost.into_disconnect());
+            let why = format!("ral: {}\n", lost.into_disconnect());
+            say(start, Sink::Stderr, &why);
             return OWN_FAILURE.get();
         }
     };
-    let code = report.code();
-    match report {
-        Report::Static { rendered, trail } => {
-            if let Some(pretty) = audit {
-                emit_audit_report(
-                    FOValue::Variant {
-                        label: "static".into(),
-                        payload: Some(
-                            FOValue::Map {
-                                entries: vec![
-                                    ("rendered".into(), rendered.encode()),
-                                    ("status".into(), i64::from(code).encode()),
-                                ]
-                                .into(),
-                            }
-                            .into(),
-                        ),
-                    },
-                    trail,
-                    pretty,
-                );
-            } else {
-                err!("{rendered}");
-            }
-        }
-        Report::Checked { trail } => {
-            if let Some(pretty) = audit {
-                emit_audit_report(
-                    FOValue::Variant {
-                        label: "checked".into(),
-                        payload: None,
-                    },
-                    trail,
-                    pretty,
-                );
-            }
-        }
-        Report::Faulted { rendered, .. } => err!("{rendered}"),
-        Report::Ran(RunResult {
-            ending,
-            rendered,
-            trail,
-            ..
-        }) => {
-            if let Some(pretty) = audit {
-                // A program reads the record of a failure, not the facts behind it.
-                let outcome = ending.map(|v| v, |fact| fact.record(), |cause| cause);
-                emit_audit_report(outcome.encode(), trail, pretty);
-            } else if !rendered.is_empty() {
-                err!("{rendered}");
-            }
-        }
+    // A program may have heard the key that ral did not: the last words are
+    // under a stop either way.
+    if let Report::Ran(RunResult {
+        ending: Ending::Stopped(cause),
+        ..
+    }) = &report
+    {
+        start.cancel(*cause);
     }
+    let code = report.code();
+    let said = match (report, audit) {
+        (Report::Static { rendered, trail }, Some(pretty)) => {
+            let fields = vec![
+                ("rendered".into(), rendered.encode()),
+                ("status".into(), i64::from(code).encode()),
+            ];
+            let outcome = FOValue::Variant {
+                label: "static".into(),
+                payload: Some(
+                    FOValue::Map {
+                        entries: fields.into(),
+                    }
+                    .into(),
+                ),
+            };
+            audit_report(outcome, trail, pretty)
+        }
+        (Report::Checked { trail }, Some(pretty)) => {
+            let outcome = FOValue::Variant {
+                label: "checked".into(),
+                payload: None,
+            };
+            audit_report(outcome, trail, pretty)
+        }
+        (Report::Checked { .. }, None) => String::new(),
+        (Report::Ran(RunResult { ending, trail, .. }), Some(pretty)) => {
+            // A program reads the record of a failure, not the facts behind it.
+            let outcome = ending.map(|v| v, |fact| fact.record(), |cause| cause);
+            audit_report(outcome.encode(), trail, pretty)
+        }
+        (
+            Report::Static { rendered, .. }
+            | Report::Faulted { rendered, .. }
+            | Report::Ran(RunResult { rendered, .. }),
+            _,
+        ) => rendered,
+    };
+    say(start, Sink::Stderr, &said);
     code
 }
 
@@ -283,10 +279,13 @@ mod tests {
     #[test]
     fn a_unit_outcome_reads_as_its_tag_alone() {
         let report = |pretty| audit_report(tag("ok", None), Vec::new(), pretty);
-        assert_eq!(report(false), r#"{"outcome":{"tag":"ok"},"trail":[]}"#);
+        assert_eq!(
+            report(false),
+            concat!(r#"{"outcome":{"tag":"ok"},"trail":[]}"#, "\n")
+        );
         assert_eq!(
             report(true),
-            "{\n  \"outcome\": {\n    \"tag\": \"ok\"\n  },\n  \"trail\": []\n}"
+            "{\n  \"outcome\": {\n    \"tag\": \"ok\"\n  },\n  \"trail\": []\n}\n"
         );
     }
 

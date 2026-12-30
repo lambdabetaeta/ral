@@ -10,6 +10,7 @@ use crate::{app, card, cli, runs};
 use clap::ArgMatches;
 use ral_core::own::OwnDir;
 use ral_core::path::CwdPath;
+use ral_core::process::Scope;
 use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -79,13 +80,13 @@ impl Launcher {
         Ok(flags)
     }
 
-    pub(crate) fn start(&self, flags: &[OsString]) -> Result<Window, String> {
+    pub(crate) fn start(&self, flags: &[OsString], stop: &Scope) -> Result<Window, String> {
         if self.launch.vm {
             ral_core::errln!("Starting the machine…");
         } else if let Some(place) = &self.launch.at {
             ral_core::errln!("Reaching the place '{place}'…");
         }
-        start::opened(flags, &self.stores.store.lock_ignore_poison())
+        start::opened(flags, &self.stores.store.lock_ignore_poison(), stop)
     }
 
     /// The exarchate of `run`, which `--resume` means; attached to if it lives.

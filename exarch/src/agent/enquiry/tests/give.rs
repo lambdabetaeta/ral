@@ -58,7 +58,7 @@ fn a_given_file_is_kept_whole_and_a_second_of_its_name_beside_it() {
                 ral_core::source::SourceOrigin::named("<test>"),
             ),
             enquiries,
-            None,
+            &ral_core::process::SessionScope::default(),
         )
         .expect("an identity engine never disconnects");
         let second = enquiries.ask(give("poster.pdf", vec![2])).unwrap();

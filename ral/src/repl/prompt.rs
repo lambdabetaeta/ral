@@ -8,6 +8,7 @@
 use ral_core::carrier::Transport;
 use ral_core::data::datum::Datum as _;
 use ral_core::errln;
+use ral_core::process::until_a_signal;
 use ral_core::shell::runtime::{EventPayload, HookName};
 use std::sync::Arc;
 
@@ -69,7 +70,8 @@ fn compose(t: &dyn Transport, host: &Arc<ReplHost>, rc_prompt: bool) -> (String,
     let mut faults = Vec::new();
     let mut prompt = DEFAULT_PROMPT.to_string();
     if rc_prompt {
-        match host.run_hook(t, &HookName::session(PROMPT_HOOK), vec![]) {
+        let hook = HookName::session(PROMPT_HOOK);
+        match host.run_hook(t, &hook, vec![], &until_a_signal()) {
             Ok(text) => {
                 prompt = String::decode(&text).expect("the rc's type holds its prompt to a String");
             }
@@ -77,7 +79,7 @@ fn compose(t: &dyn Transport, host: &Arc<ReplHost>, rc_prompt: bool) -> (String,
         }
     }
     for hook in host.plugins().on(String::EVENT) {
-        match host.fire(t, hook, prompt.clone(), None) {
+        match host.fire(t, hook, prompt.clone(), None, &until_a_signal()) {
             Ok(text) => prompt = text,
             Err(fault) => faults.push(fault),
         }

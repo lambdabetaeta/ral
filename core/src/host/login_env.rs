@@ -2,8 +2,9 @@
 
 use super::site::Silent;
 use crate::data::json::{from_datum_slice, to_datum_vec};
+use crate::process::{Disposition, install};
 use crate::site::site;
-use nix::sys::signal::{self, SigAction, SigHandler, Signal};
+use nix::sys::signal::{self, SigHandler, Signal};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -63,8 +64,8 @@ pub fn collect() -> Result<Vars, String> {
         });
     }
     let status = {
-        let _interrupt = Ignored::new(Signal::SIGINT)?;
-        let _quit = Ignored::new(Signal::SIGQUIT)?;
+        let _interrupt = Ignored::new(libc::SIGINT)?;
+        let _quit = Ignored::new(libc::SIGQUIT)?;
         let child = site!(Silent::LoginSpawn, &mut command => spawn())
             .map_err(|e| format!("/bin/sh could not be started: {e}"))?;
         crate::process::spawn_lock::wait(child)
@@ -100,27 +101,20 @@ fn settable(name: &OsStr) -> bool {
     !name.is_empty() && !name.as_bytes().contains(&b'=')
 }
 
-struct Ignored(Signal, SigAction);
+struct Ignored(libc::c_int);
 
 impl Ignored {
-    fn new(signal: Signal) -> Result<Self, String> {
-        let ignore = SigAction::new(
-            SigHandler::SigIgn,
-            signal::SaFlags::empty(),
-            signal::SigSet::empty(),
-        );
-        // SAFETY: no handler is installed; the prior disposition is restored on drop.
-        let previous = unsafe { signal::sigaction(signal, &ignore) }.map_err(|e| {
-            format!("cannot ignore {signal} while reading the login environment: {e}")
+    fn new(signal: libc::c_int) -> Result<Self, String> {
+        install(signal, Disposition::Ignore).map_err(|e| {
+            format!("cannot ignore signal {signal} while reading the login environment: {e}")
         })?;
-        Ok(Self(signal, previous))
+        Ok(Self(signal))
     }
 }
 
 impl Drop for Ignored {
     fn drop(&mut self) {
-        // SAFETY: restore the disposition saved for this signal.
-        let _ = unsafe { signal::sigaction(self.0, &self.1) };
+        let _ = install(self.0, Disposition::Inherited);
     }
 }
 

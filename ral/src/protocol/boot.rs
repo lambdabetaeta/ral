@@ -6,11 +6,12 @@ use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::fact::OWN_FAILURE;
+use ral_core::io::{Sink, say};
 use ral_core::path::{Resolver, is_absolute, shown, utf8};
+use ral_core::process::Scope;
 use ral_core::protocol::{Ending, Program, Report, RunResult};
 use ral_core::shell::runtime::HookName;
 use ral_core::ty::Typed;
-use ral_core::{err, errln};
 use std::path::PathBuf;
 
 pub(crate) const REPL: &str = "repl";
@@ -74,51 +75,49 @@ impl Boot {
     }
 }
 
-/// Decode the boot answer, or say why there is none and with what status ral ends.
-pub(crate) fn settle(report: Result<Report, Disconnect>) -> Result<RcSettings, u8> {
-    let report = match report {
-        Ok(report) => report,
-        Err(cause) => {
-            errln!("ral: {cause}");
-            return Err(OWN_FAILURE.get());
-        }
-    };
-    let code = report.code();
-    match report {
-        Report::Checked { .. } => {
-            errln!("ral: expected a boot result, received a check report");
-            Err(OWN_FAILURE.get())
-        }
-        Report::Ran(RunResult {
+/// Decode the boot answer, or say under `scope` why there is none and with what
+/// status ral ends.
+pub(crate) fn settle(report: Result<Report, Disconnect>, scope: &Scope) -> Result<RcSettings, u8> {
+    let code = report.as_ref().map_or(OWN_FAILURE.get(), Report::code);
+    let (why, status) = match report {
+        Err(cause) => (format!("ral: {cause}\n"), code),
+        Ok(Report::Checked { .. }) => (
+            "ral: expected a boot result, received a check report\n".into(),
+            OWN_FAILURE.get(),
+        ),
+        Ok(Report::Ran(RunResult {
             ending: Ending::Ok(value),
             ..
-        }) => match BootAnswer::decode(&value) {
-            Ok(BootAnswer::Settled(settings)) => Ok(settings),
-            Ok(BootAnswer::CapabilitiesRefused(diagnostic)) => {
-                err!("{diagnostic}");
-                Err(OWN_FAILURE.get())
-            }
-            Err(e) => {
-                errln!("ral: the boot hook answered a result this front-end cannot read: {e}");
-                Err(OWN_FAILURE.get())
-            }
+        })) => match BootAnswer::decode(&value) {
+            Ok(BootAnswer::Settled(settings)) => return Ok(settings),
+            Ok(BootAnswer::CapabilitiesRefused(diagnostic)) => (diagnostic, OWN_FAILURE.get()),
+            Err(e) => (
+                format!("ral: the boot hook answered a result this front-end cannot read: {e}\n"),
+                OWN_FAILURE.get(),
+            ),
         },
-        Report::Ran(RunResult {
+        Ok(Report::Ran(RunResult {
             ending: Ending::Exited(_),
             ..
-        }) => Err(code),
-        Report::Static { rendered, .. }
-        | Report::Faulted { rendered, .. }
-        | Report::Ran(RunResult { rendered, .. }) => {
-            err!("{rendered}");
-            Err(code)
-        }
-    }
+        })) => (String::new(), code),
+        Ok(
+            Report::Static { rendered, .. }
+            | Report::Faulted { rendered, .. }
+            | Report::Ran(RunResult { rendered, .. }),
+        ) => (rendered, code),
+    };
+    say(scope, Sink::Stderr, &why);
+    Err(status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ral_core::process::until_a_signal;
+
+    fn settled(report: Report) -> Result<RcSettings, u8> {
+        settle(Ok(report), &until_a_signal())
+    }
 
     fn report(answer: BootAnswer) -> Report {
         Report::Ran(RunResult {
@@ -132,11 +131,9 @@ mod tests {
 
     #[test]
     fn settle_decodes_the_boot_sum() {
-        assert!(settle(Ok(report(BootAnswer::Settled(RcSettings::default())))).is_ok());
+        assert!(settled(report(BootAnswer::Settled(RcSettings::default()))).is_ok());
         assert!(matches!(
-            settle(Ok(report(BootAnswer::CapabilitiesRefused(
-                "refused\n".into()
-            )))),
+            settled(report(BootAnswer::CapabilitiesRefused("refused\n".into()))),
             Err(status) if status == OWN_FAILURE.get()
         ));
         let report = Report::Ran(RunResult {
@@ -154,13 +151,13 @@ mod tests {
             captured: None,
             trail: Vec::new(),
         });
-        assert!(matches!(settle(Ok(report)), Err(1)));
+        assert!(matches!(settled(report), Err(1)));
     }
 
     #[test]
     fn a_check_report_is_not_a_boot_result() {
         assert!(matches!(
-            settle(Ok(Report::Checked { trail: Vec::new() })),
+            settled(Report::Checked { trail: Vec::new() }),
             Err(status) if status == OWN_FAILURE.get()
         ));
     }

@@ -10,7 +10,7 @@ use crate::site::{Silent, site};
 use guest_abi::layout::ENGINE_FD;
 use ral_core::authority::policy::GrantStack;
 use ral_core::engine::EngineDefinition;
-use ral_core::process::{Disposition, cloexec_socketpair, forward_ambient, install, seal};
+use ral_core::process::{IfIgnored, cloexec_socketpair, forward_ambient, hear_signals, seal};
 use rustix::io::Errno;
 use rustix::process::{
     Flock, FlockType, Pid, PidfdFlags, Signal, WaitOptions, fcntl_getlk, getpid, pidfd_open,
@@ -71,16 +71,17 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
     });
 
     let (events, event) = mpsc::channel();
-    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-        // `Shutdown` would leave the sweep at the third.
-        install(signal, Disposition::Interrupt)
-            .map_err(|e| format!("this kernel lets no process hear {signal}: {e}"))?;
-    }
+    let heard = hear_signals(&[], IfIgnored::Hear)
+        .map_err(|e| format!("this kernel lets no process hear its signals: {e}"))?;
     let asked = events.clone();
     let _signals = forward_ambient(move |_| {
         let _ = asked.send(Event::Ended);
     })
     .map_err(|e| e.to_string())?;
+    // An interrupt from before the forwarder listened is not forwarded.
+    if heard.is_cancelled() {
+        let _ = events.send(Event::Ended);
+    }
     let (near, childless) = engine_process(restrict, &scratch, events.clone())
         .map_err(|e| format!("could not start the engine: {e}"))?;
     let sent = relay(&near, &greeting, input, output, &events);

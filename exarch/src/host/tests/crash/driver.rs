@@ -131,6 +131,7 @@ impl Child {
         } else {
             command.env_remove(AT);
         }
+        ral_core::test_helper::heeding_signals(&mut command);
         let process = command.spawn().expect("spawn the exact crash fixture test");
         Self {
             process,

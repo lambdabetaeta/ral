@@ -192,7 +192,7 @@ fn spawn(launch: Launch, placement: Placement) -> Result<ChildHandle, Unstarted>
 /// Run a child to its end, and give its replies.
 fn answers(mut launch: Launch) -> Vec<Reply> {
     launch.stdout(StdioSpec::Piped);
-    said_by(spawn(launch, Placement::inherit()).unwrap())
+    said_by(spawn(launch, Placement::Inherit).unwrap())
 }
 
 fn said_by(child: ChildHandle) -> Vec<Reply> {
@@ -641,7 +641,7 @@ fn what_comes_to_a_given_name_after_the_list_is_taken() {
             if !running {
                 swap();
             }
-            let child = spawn(launch, Placement::inherit()).unwrap();
+            let child = spawn(launch, Placement::Inherit).unwrap();
             wait_for("the child", || ground.has(r"~\v\w\tmp\begun"));
             if running {
                 swap();
@@ -730,7 +730,7 @@ fn no_files_descriptor_changes() {
         let mut launch = doing(&ground, r"meet|~\v\w\begun|~\v\w\go");
         confine(&mut launch, &ground, &given);
         launch.stdout(StdioSpec::Null);
-        let mut child = spawn(launch, Placement::inherit()).unwrap();
+        let mut child = spawn(launch, Placement::Inherit).unwrap();
         wait_for("the child", || ground.has(r"~\v\w\begun"));
         same();
         fs::write(ground.at(r"~\v\w\go"), "").unwrap();
@@ -881,7 +881,7 @@ fn a_launch_that_cannot_be_confined_makes_no_child() {
         let fs = restricted(read, write, deny);
         let launch = contained(doing(&ground, begun), fs, true, &own);
         let scope = SessionScope::default().child();
-        match launch.spawn(Placement::inherit(), &scope).map(|_| ()) {
+        match launch.spawn(Placement::Inherit, &scope).map(|_| ()) {
             Err(Unstarted::Refused(why)) => assert!(why.to_string().contains(said), "{why}"),
             other => panic!("{said}: {other:?}"),
         }
@@ -889,7 +889,7 @@ fn a_launch_that_cannot_be_confined_makes_no_child() {
     let stopped = SessionScope::default().child();
     stopped.cancel(CancelCause::Cancelled);
     let launch = contained(doing(&ground, begun), restricted(&[], &[], &[]), true, &own);
-    let ended = launch.spawn(Placement::inherit(), &stopped).map(|_| ());
+    let ended = launch.spawn(Placement::Inherit, &stopped).map(|_| ());
     assert!(matches!(ended, Err(Unstarted::Stopped(_))), "{ended:?}");
     assert!(!ground.has(r"~\v\w\begun"));
 }
@@ -909,7 +909,7 @@ fn what_a_program_leaves_running_ends_with_it() {
         launch.stdout(StdioSpec::Null);
         let launch = contained(launch, fs, true, &std::env::current_exe().unwrap());
         let scope = SessionScope::default().child();
-        let child = launch.spawn(Placement::inherit(), &scope).unwrap().child;
+        let child = launch.spawn(Placement::Inherit, &scope).unwrap().child;
         let (tx, ended) = std::sync::mpsc::channel();
         let watch = child.into_watch(tx, std::convert::identity);
         let ended = ended.recv_timeout(Duration::from_mins(1)).unwrap();
@@ -942,7 +942,7 @@ fn the_network_is_open_or_shut_as_the_grant_says() {
     };
     let said = |launch: ProgramLaunch| {
         let scope = SessionScope::default().child();
-        let spawned = launch.spawn(Placement::inherit(), &scope);
+        let spawned = launch.spawn(Placement::Inherit, &scope);
         output(spawned.unwrap().child)
     };
     for (ask, answer) in [(resolve, "resolved "), (connect, "connected True")] {

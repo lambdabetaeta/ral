@@ -1,10 +1,9 @@
-//! Cancellation of an in-process dispatch, by strike, signal and scope.
+//! Cancellation of an in-process dispatch, by scope, signal and session end.
 use super::*;
 use crate::fact::ExitCode as _;
-use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
-use crate::process::{
-    CancelCause, RootCause, SessionScope, request_interrupt, request_root_cancel,
-};
+use crate::process::cancel::REQUEST_SERIAL;
+use crate::process::{Ambient, CancelCause, RootCause, SessionScope, until_a_signal};
+use crate::shell::runtime::CapturePolicy;
 use crate::test_helper::{SLEEP, eventually};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -28,9 +27,11 @@ fn struck(
     strike: impl FnOnce(),
 ) -> Report {
     std::thread::scope(|threads| {
-        let run = threads.spawn(|| {
-            dispatch_to_report(transport, captured(RUNNING), &mut (), Some(within)).unwrap()
-        });
+        let run = Run {
+            trail: Some(CapturePolicy::Off),
+            ..captured(RUNNING)
+        };
+        let run = threads.spawn(|| dispatch_to_report(transport, run, &mut (), within).unwrap());
         await_that("the child starts", || dir.join("running").exists());
         strike();
         await_that("the run ends", || run.is_finished());
@@ -45,70 +46,34 @@ fn code(report: &Report) -> u8 {
     ending.code()
 }
 
-/// The session lock holds the run back until the strike has landed on the
-/// scope its dispatch opened.
+/// The session lock holds the run back while its `within` is struck.
 #[test]
 fn a_cancel_racing_a_fresh_dispatch_is_not_dropped() {
     let transport = boot(&BARE);
+    let within = SessionScope::default().child();
     std::thread::scope(|threads| {
         let session = transport.engine.lock_ignore_poison();
         let run = threads.spawn(|| {
             let run = captured(&format!("{SLEEP} 30"));
-            transport.dispatch(DispatchId(1), run, &mut (), None)
+            transport.dispatch(DispatchId(1), run, &mut (), &within)
         });
-        await_that("the dispatch opens its scope", || {
-            transport.scopes.current() == Some(DispatchId(1))
-        });
-        transport.control().cancel(DispatchId(1));
+        within.cancel(CancelCause::Cancelled);
         drop(session);
         await_that("the run ends", || run.is_finished());
     });
 }
 
-/// Forwarding lags the key: an interrupt raised at an idle prompt must not
-/// unwind the next line.
+/// `within` counts interrupts from its making, not from the dispatch.
 #[test]
-fn an_interrupt_raised_before_a_dispatch_never_reaches_it() {
+fn a_dispatch_hears_the_interrupts_since_its_scope_was_made() {
     let _serial = REQUEST_SERIAL.lock();
-    let tmp = tempfile::tempdir().unwrap();
-    let transport = at(tmp.path());
-    request_interrupt();
-    let report = std::thread::scope(|threads| {
-        let gated = "sh -c 'until [ -e heard ]; do sleep 0.01; done'";
-        let run = threads.spawn(|| eval(&transport, gated));
-        await_that("the dispatch goes out", || {
-            transport.control().in_flight().is_some()
-        });
-        transport.control().hear(crate::process::Ambient::Interrupt);
-        std::fs::write(tmp.path().join("heard"), "").unwrap();
-        run.join().unwrap()
-    });
-    assert_eq!(code(&report), 0);
-}
-
-/// An interrupt ends the run alone; a root request ends the session too.
-#[test]
-fn a_forwarded_signal_reaches_the_run_in_flight() {
-    let _serial = REQUEST_SERIAL.lock();
-    let requests = [
-        (request_interrupt as fn(), 130, None),
-        (|| request_root_cancel(RootCause::Aborted), 131, Some(131)),
-        (
-            || request_root_cancel(RootCause::Terminated),
-            143,
-            Some(143),
-        ),
-    ];
-    for (raise, status, ended) in requests {
-        let tmp = tempfile::tempdir().unwrap();
-        let transport = at(tmp.path());
-        let signals = transport.control().forward_signals().unwrap();
-        let within = SessionScope::default().child();
-        let report = struck(tmp.path(), &transport, &within, raise);
-        drop(signals);
-        clear_root_request();
+    let transport = boot(&BARE);
+    let before = until_a_signal();
+    Ambient::Interrupt.raise();
+    for (within, status) in [(before, 130), (until_a_signal(), 0)] {
+        let run = captured("$[1 + 1]");
+        let report = dispatch_to_report(&transport, run, &mut (), &within).unwrap();
         assert_eq!(code(&report), status);
-        assert_eq!(transport.session_ended(), Ok(ended));
     }
 }
 
@@ -121,6 +86,8 @@ fn cancelling_within_interrupts_an_in_flight_identity_dispatch() {
         within.cancel(CancelCause::Interrupted);
     });
     assert_eq!(code(&report), 130);
+    let told = format!("{report:?}");
+    assert!(told.contains("exec sleep"), "the struck command: {told}");
     assert_eq!(transport.session_ended(), Ok(None));
     assert_eq!(eval(&transport, "$[1 + 1]").code(), 0);
 }
@@ -131,10 +98,10 @@ fn terminate_reaches_a_foreign_scope_before_open_and_mid_run() {
         let tmp = tempfile::tempdir().unwrap();
         let transport = at(tmp.path());
         let within = SessionScope::default().child();
-        let end = || transport.control().end(RootCause::Terminated);
+        let end = || transport.scopes.end(RootCause::Terminated);
         let report = if before_open {
             end();
-            dispatch_to_report(&transport, captured(RUNNING), &mut (), Some(&within)).unwrap()
+            dispatch_to_report(&transport, captured(RUNNING), &mut (), &within).unwrap()
         } else {
             struck(tmp.path(), &transport, &within, end)
         };

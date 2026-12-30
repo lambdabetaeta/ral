@@ -4,9 +4,9 @@
 //! clocks they read (a time limit, or the signals of this process), subject to
 //! cleanup shields. Blocked waits recheck cancellation each [`POLL_SLICE`].
 //!
-//! Hosts receive ambient requests through [`forward_ambient`] and deliver
-//! them as `Control`. Shutdown persists for future listeners; interrupts
-//! reach listeners registered when the interrupt occurs.
+//! A host that must act on a signal hears it through [`forward_ambient`].
+//! Shutdown persists for future listeners; interrupts reach listeners
+//! registered when the interrupt occurs.
 
 use crate::data::datum::Datum;
 use crate::ty::Typed;
@@ -112,33 +112,11 @@ pub(super) static ENDING: AtomicU8 = AtomicU8::new(0);
 /// making.
 static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 
-/// Interrupts raised so far: a reader tells whether one landed since it looked.
-pub fn interrupt_epoch() -> u64 {
-    INTERRUPTS.load(Ordering::Acquire)
-}
-
-/// Raise an interrupt, reaching every [`forward_ambient`] listener registered
-/// before this instant.
-///
-/// Async-signal-safe: one atomic read-modify-write and a reaper `kick` —
-/// itself one `write(2)` on Unix — no allocation, no lock.
-pub fn request_interrupt() {
-    INTERRUPTS.fetch_add(1, Ordering::Release);
-    super::reaper::kick();
-}
-
-/// Request the session's end with `cause`, reaching every [`forward_ambient`]
-/// listener, whenever it registers.  Async-signal-safe, as
-/// [`request_interrupt`] is.
-pub fn request_root_cancel(cause: RootCause) {
-    ENDING.fetch_max(cause as u8, Ordering::Release);
-    super::reaper::kick();
-}
-
-/// Clear the shutdown request between tests sharing this process.
+/// Clear the shutdown request and its count between tests sharing this process.
 #[cfg(test)]
 pub(crate) fn clear_root_request() {
     ENDING.store(0, Ordering::Release);
+    super::signal::ESCALATION.store(0, Ordering::Relaxed);
 }
 
 // ── Forwarding the ambient causes ──────────────────────────────────────────
@@ -159,13 +137,20 @@ impl Ambient {
         }
     }
 
-    /// Raise this for every listener.  Async-signal-safe, as
-    /// [`request_interrupt`] and [`request_root_cancel`] are.
+    /// Raise this for the scopes that read it and for every listener.
+    ///
+    /// Async-signal-safe: one atomic read-modify-write and a reaper `kick`,
+    /// itself one `write(2)` on Unix.
     pub(crate) fn raise(self) {
         match self {
-            Self::Interrupt => request_interrupt(),
-            Self::Root(cause) => request_root_cancel(cause),
+            Self::Interrupt => {
+                INTERRUPTS.fetch_add(1, Ordering::Release);
+            }
+            Self::Root(cause) => {
+                ENDING.fetch_max(cause as u8, Ordering::Release);
+            }
         }
+        super::reaper::kick();
     }
 }
 
@@ -819,12 +804,12 @@ mod tests {
     fn a_scope_until_a_signal_hears_only_what_comes_after_it() {
         let _serial = REQUEST_SERIAL.lock();
         clear_root_request();
-        request_interrupt();
+        Ambient::Interrupt.raise();
         let scope = until_a_signal();
         assert_eq!(scope.cause(), None);
-        request_interrupt();
+        Ambient::Interrupt.raise();
         assert_eq!(scope.cause(), Some(CancelCause::Interrupted));
-        request_root_cancel(RootCause::Terminated);
+        Ambient::Root(RootCause::Terminated).raise();
         assert_eq!(until_a_signal().cause(), Some(CancelCause::Terminated));
         clear_root_request();
     }
@@ -835,7 +820,7 @@ mod tests {
         clear_root_request();
         let _clock = TestClock::enter(Instant::now());
         let shield = until_a_signal().shielded(GRACE);
-        request_interrupt();
+        Ambient::Interrupt.raise();
         TestClock::advance(GRACE);
         assert_eq!(shield.cause(), None, "first read here");
         TestClock::advance(GRACE / 2);
@@ -935,12 +920,12 @@ mod tests {
         };
         let shutdown = Ambient::Root(RootCause::Terminated);
 
-        request_interrupt();
+        Ambient::Interrupt.raise();
         let (_guard, heard) = listen();
         // Were the interrupt before it forwarded, two would come first.
-        request_interrupt();
+        Ambient::Interrupt.raise();
         assert_eq!(heard.recv_timeout(OWED), Ok(Ambient::Interrupt));
-        request_root_cancel(RootCause::Terminated);
+        Ambient::Root(RootCause::Terminated).raise();
         assert_eq!(heard.recv_timeout(OWED), Ok(shutdown));
 
         let (late_guard, late) = listen();

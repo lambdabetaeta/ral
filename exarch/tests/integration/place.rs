@@ -3,7 +3,7 @@
 //! model is a script behind an HTTP endpoint. Without podman, or `sshd`, a test says so and stops.
 
 use crate::model::{Model, declare, soon};
-use ral_core::test_helper::eventually;
+use ral_core::test_helper::{eventually, heeding_signals};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -36,7 +36,7 @@ impl Home {
 
     fn launch(&self, args: &[&str]) -> Child {
         let said = std::fs::File::create(self.dir.path().join("said")).unwrap();
-        Command::new(EXARCH)
+        heeding_signals(&mut Command::new(EXARCH))
             .args(args)
             .args(["--provider", "fake", "--model", "scripted"])
             .env_clear()

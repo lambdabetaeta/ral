@@ -76,7 +76,7 @@ fn run_shell_direct(
         cmd,
         timeout_secs,
         &mut applier,
-        Some(&within),
+        &within,
         false,
     ) {
         Ok(Report::Ran(ran)) => report::tool_result(ran, applier.births(), None, &[], timeout_secs),
@@ -388,14 +388,13 @@ fn timeout_kills_sandboxed_subprocess_tree() {
 #[test]
 fn root_cancel_unwinds_inflight_run_shell() {
     let engine = fresh();
-    let control = engine.control().clone();
     let (_dir, path, spelt) = file("");
     let cmd = format!("/bin/sh -c 'sleep 30 & echo $! > \"$0\"; wait' '{spelt}'");
     let started = std::time::Instant::now();
     let r = std::thread::scope(|s| {
         let worker = s.spawn(|| run_once(&engine, &cmd));
         let told = eventually(WAIT, || read(&path).ends_with('\n').then_some(()));
-        control.end(ral_core::process::RootCause::Terminated);
+        let _ = engine.end();
         assert!(told.is_some(), "the run forks its sleep");
         worker.join().expect("run_shell worker")
     });
@@ -404,7 +403,7 @@ fn root_cancel_unwinds_inflight_run_shell() {
     // The shell's own stop, or the death of the child it was waiting on.
     let why = stderr(&r);
     assert!(
-        why.contains("terminated") || why.contains("SIGTERM"),
+        why.contains("cancelled") || why.contains("SIGTERM"),
         "{why}"
     );
     assert_reaped(&read(&path));
@@ -904,15 +903,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         let within = SessionScope::default().child();
         let Ok(Report::Static {
             rendered, trail, ..
-        }) = run_shell(
-            &engine,
-            "turn 1",
-            &source,
-            30,
-            &mut applier,
-            Some(&within),
-            false,
-        )
+        }) = run_shell(&engine, "turn 1", &source, 30, &mut applier, &within, false)
         else {
             panic!("a denied module read rejects the source before evaluation")
         };
@@ -925,7 +916,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         assert_eq!(check.resource, ral_core::fact::Resource::Fs);
         assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
         assert_eq!(check.fields.get("path"), Some(&path));
-        report::record_trail(&trail, &mut applier);
+        report::record_trail(&trail, &mut applier, &SessionScope::default());
         let recorded = observations(&records_after(recorder.run(), since));
         assert_eq!(recorded, [event.what]);
         assert!(report::rejection(&rendered).contains("no command ran"));
@@ -1203,7 +1194,7 @@ fn scratched(scratch: &Path, recorded: RecordedGrants) -> IdentityTransport {
         ..crate::boot::test_session()
     };
     let attach = Attach::fresh(EngineSpec::new(builtins::ENGINE_TAG), session);
-    IdentityTransport::boot(&crate::ENGINE_DEFINITIONS, attach).unwrap()
+    IdentityTransport::boot(&crate::ENGINE_DEFINITIONS, attach, SessionScope::default()).unwrap()
 }
 
 #[test]

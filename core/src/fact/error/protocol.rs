@@ -113,7 +113,7 @@ pub enum FrameKind {
     Probe,
     Event,
     Session,
-    Control,
+    Strike,
     Answer,
     Ping,
     Pong,

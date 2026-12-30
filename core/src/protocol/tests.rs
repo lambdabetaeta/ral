@@ -6,7 +6,6 @@ use crate::fact::*;
 use crate::io::terminal::{InteractiveMode, TerminalState};
 use crate::io::{Captured, Retained};
 use crate::path::EnginePath;
-use crate::process::RootCause;
 use crate::test_helper::{decode_error, steps};
 use std::time::Duration;
 
@@ -74,11 +73,10 @@ fn frames() -> Vec<Frame> {
         Frame::Session(SessionEvent::Ended),
         Frame::Session(SessionEvent::Refused(refusal.clone())),
         Frame::Session(SessionEvent::DeferredSurface(vec![Surfaced::Overflow])),
-        Frame::Control(Control::Strike {
+        Frame::Strike {
             dispatch: DispatchId(1),
             cause: CancelCause::TimedOut,
-        }),
-        Frame::Control(Control::End(RootCause::Cancelled)),
+        },
         Frame::Answer {
             id: EnquiryId(1),
             answer: Ok(FOValue::Unit),

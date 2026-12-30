@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 99206dd03
-generated_at_date: 2026-12-29
+generated_at_commit: 8455028c1
+generated_at_date: 2026-12-30
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -35,8 +35,8 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Cancellation and signals
 
-- `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope`, `CancelCause`, `Cancellation`, `forward_ambient`; `Scope::child_for`, a scope that is timed out; the waits, `wait_ended` and the count of endings (`note_ending`, `endings`, `sleep_past`). Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
-- `signal.rs`, `signal/unix.rs`, `signal/windows.rs` — platform handlers that only raise ambient causes, the escalation ladder, and `signal_before_kill`, `signals_of` ([[internals/signals-and-gestures|signals-and-gestures]], [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
+- `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope` (`of_process` reads the process's ending), `until_a_signal`, the clocks a node reads (`Clock`), `CancelCause`, `Cancellation`, `Ambient`, `forward_ambient`; `Scope::child_for`, a scope that is timed out; the waits, `wait_ended` and the count of endings (`note_ending`, `endings`, `sleep_past`). Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
+- `signal.rs`, `signal/unix.rs`, `signal/windows.rs` — `hear_signals` and `IfIgnored`, the third signal's exit, what each signal asks, `Disposition`, `install`, `reset_child_signals`, `cut_system_call`, `signal_before_kill`, `signals_of` ([[internals/signals-and-gestures|signals-and-gestures]], [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
 - `deadline.rs` — one daemon over a heap of armed callbacks: `Deadlines` (the thread, running; `start` may be refused, `arm` cannot), `Deadline`. A scope's time limit is not here: it is read, in `cancel.rs`.
 - `first_failure.rs` — `FirstFailure<T>` latches once and cancels a bound `SessionScope` (`bind_root`).
 

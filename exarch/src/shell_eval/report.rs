@@ -14,7 +14,7 @@ use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{ExitCode as _, Failure, Observation, WorkerRow};
-use ral_core::process::CancelCause;
+use ral_core::process::{CancelCause, Scope};
 use ral_core::protocol::{Ending, RunResult};
 use ral_core::shell::runtime::Surfaced;
 use std::collections::HashSet;
@@ -136,9 +136,9 @@ fn render(
 }
 
 /// Check-time observations have no live surface delivery.
-pub(crate) fn record_trail(trail: &[FOValue], host: &mut dyn Host) {
+pub(crate) fn record_trail(trail: &[FOValue], host: &mut dyn Host, scope: &Scope) {
     for observation in trail.iter().filter_map(|v| Observation::decode(v).ok()) {
-        host.surface(Surfaced::Observed(Box::new(observation)));
+        host.surface(Surfaced::Observed(Box::new(observation)), scope);
     }
 }
 

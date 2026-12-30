@@ -2,12 +2,12 @@
 
 **A front-end and a ral engine speak one version-gated duplex protocol — a closed envelope with first-order open payloads — bound either by a direct call in one address space or by a codec across a socket, with identical meaning on both.**
 
-The identity carrier is the socket carrier without the codec. A host facility that is not in the protocol does not exist, because no front-end holds a `Shell` (in the `ral` binary only its engine half does, [[invariants/ral-is-a-dag|ral-is-a-dag]]): a front-end reaches its engine only through dispatch, probe and control.
+The identity carrier is the socket carrier without the codec. A host facility that is not in the protocol does not exist, because no front-end holds a `Shell` (in the `ral` binary only its engine half does, [[invariants/ral-is-a-dag|ral-is-a-dag]]): a front-end reaches its engine only through dispatch and probe.
 
 ## One engine, two carriers
 
 - One engine answers a run and a probe. The identity carrier calls it on the dispatching thread; the socket carrier runs it behind a frame loop over a socketpair, a re-exec'd process, a vsock into a guest or a link to a [[design/places|place]].
-- The carriers differ only in the rails a dispatch is given: where its events go and who answers its enquiries. `Control`, reentrancy and every probe class are defined once.
+- The carriers differ only in the rails a dispatch is given: where its events go and who answers its enquiries. Strikes, reentrancy and every probe class are defined once.
 - Both carriers start a session with an `Attach` that names the engine definition and either fresh-session parameters or a marshalled parent. The fresh parameters carry the cwd, environment overlay, ceiling, recorded narrowings, host configuration and console ownership. The engine's process may stand under a ceiling of its own machine's, which `run_engine` takes and no attach can lift, a child's image included. No attach names a home: an engine's home is its own process's `HOME`, which whoever starts that process gives it (the launching user's in process, `guest_abi::layout::HOME` in a guest), so nothing can disagree with it. The environment is laid before the host's boot function, which returns the host's ceiling resolved in it; the engine lays the recorded narrowings on the ceiling, as one chain.
 - A fresh session that owns the console lends inherited stdin, the hook table and the startup terminal lease. A hook's aside keeps its session's stdin. An engine refusal carries its diagnostic to the host. A socket front-end that cannot encode the attach refuses it locally.
 - A run may be made *aside* (`Run::aside`): it computes and enquires without the session's names, any authority or a worker, and only its report comes back, with the sources that the report cites.
@@ -17,14 +17,14 @@ The identity carrier is the socket carrier without the codec. A host facility th
 
 |                   | answered                                  | one-way                                          |
 | ----------------- | ----------------------------------------- | ------------------------------------------------ |
-| **host → engine** | `Dispatch → Report`: one whole run        | `Control`: strike a dispatch, end the root       |
+| **host → engine** | `Dispatch → Report`: one whole run        | `Strike`: stop one dispatch                      |
 | **engine → host** | `Enquiry → Answer`, nested inside a run   | `Surface`: a run's live values, ordered before its `Report` |
 
 - A channel is fixed by direction, by whether it is answered and by the scope of its handler; a new purpose is a class inside an existing channel, never a new channel.
-- `Surface` is sequenced within its dispatch, strictly before that dispatch's `Report`. `Control` is unsequenced: it must overtake an in-flight dispatch, and naming its dispatch makes a late verb harmless, since a stale id strikes nothing.
+- `Surface` is sequenced within its dispatch, strictly before that dispatch's `Report`. `Strike` is unsequenced: it must overtake an in-flight dispatch, and naming its dispatch makes a late one harmless, since a stale id strikes nothing.
 - What `Surface` carries is `Surfaced`, whose variants keep the engine's facts, typed, apart from a script's values. It has two scopes because a producer can outlive its dispatch: `Event::Surface` is a running dispatch's; `SessionEvent::DeferredSurface` is a session worker's batch, delivered once when it settles. A run's events wait in a bounded queue. A deferred batch cannot be made to wait, since the reader that held it back would hold back the agent's probes too, so the front-end bounds what of it waits unread: past the limit a batch is dropped and the agent told once, but a worker's ending is kept, its words cut short.
 - A probe is a `Frame`, not a `Run`: a pure reading of session state with no wall, sink or clock, legal only at a run boundary. It shares the engine's single worker rendezvous, so a probe sent mid-run is refused `Busy` as a second dispatch is.
-- Read as asynchronous effects, `Surface` is a signal, `Control` an interrupt whose handlers are the runtime's, and a worker handle a promise; `Enquiry → Answer` is signal, promise and await fused into one operation so that it stays inside its dispatch ([[related/asynchronous-effects|asynchronous-effects]]).
+- Read as asynchronous effects, `Surface` is a signal, `Strike` an interrupt whose handlers are the runtime's, and a worker handle a promise; `Enquiry → Answer` is signal, promise and await fused into one operation so that it stays inside its dispatch ([[related/asynchronous-effects|asynchronous-effects]]).
 
 ## Payloads
 
@@ -39,11 +39,11 @@ The identity carrier is the socket carrier without the codec. A host facility th
 - A change to a payload's shape bumps the protocol version, because the guest's engine ships in media built before the host ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - A frame is a version, a length and JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end reports a connection loss due to a protocol fault, and the socket engine ends the session `Corrupt`.
 
-## Control
+## Stopping
 
-- `Strike(dispatch, cause)` unwinds only that dispatch with the exact cause, even one not yet arrived. `End(cause)` cancels the session scope — every run and every worker, for good — with a closed `RootCause`: `Cancelled`, `Terminated` or `Aborted`.
-- No engine folds its process's signals. Its front-end forwards them as these verbs, aiming an interrupt only at a dispatch it sent before the interrupt was raised, so a process hosting many engines never has one signal reach them all ([[internals/signals-and-gestures|signals-and-gestures]]).
-- A strike must reach an engine parked on an unanswered enquiry; the park polls the run's cancel cause between bounded waits.
+- A dispatch runs `within` a scope of its host's, which is how the host stops it. In process the run's scope is a child of that one; over a socket the front-end reads it while it waits and sends `Strike(dispatch, cause)`, which unwinds only that dispatch with the exact cause, even one not yet arrived.
+- No frame carries a signal. A host reads its own through its scopes, so a process hosting many engines never has one signal reach them all ([[internals/signals-and-gestures|signals-and-gestures]]). A far engine takes no signal over, so a SIGTERM ends it at once; its front-end reads the end of the connection, and its keeper or guest sweeps what it started.
+- A strike must reach an engine parked on an unanswered enquiry; the park polls the run's cancel cause between bounded waits. A host's own waits, to answer an enquiry or show a `Surface`, end with a scope it is given.
 
 ## Enquiries
 

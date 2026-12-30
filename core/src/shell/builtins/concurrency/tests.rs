@@ -164,7 +164,7 @@ struct Deferred {
 }
 
 impl DeferredSink for Deferred {
-    fn deliver(&self, batch: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
         let line = batch.iter().find_map(watch).cloned();
         self.batches.lock().unwrap().push(batch);
         if let (Some(line), Some(panics)) = (line, self.panics)
@@ -1126,7 +1126,7 @@ fn a_deferred_sink_cannot_hold_up_an_await() {
         release: Mutex<Option<mpsc::Receiver<()>>>,
     }
     impl DeferredSink for Misbehaving {
-        fn deliver(&self, _: Vec<Surfaced>) -> std::io::Result<()> {
+        fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
             self.entered.lock().unwrap().send(()).unwrap();
             let release = self
                 .release

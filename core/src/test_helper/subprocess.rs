@@ -1,6 +1,7 @@
 //! Exact-test re-entry for tests that must not capture the runner's terminal.
 //!
-//! Unix helpers start a new session with no controlling terminal; every helper
+//! Unix helpers start a new session with no controlling terminal, and hear the
+//! signals that a suite may have been started ignoring; every helper
 //! starts with null stdin and file-backed stdout/stderr. A caller that needs a
 //! tty uses `terminal::isolated`, which installs one only in the helper.
 
@@ -68,7 +69,7 @@ pub fn isolated(test: &str, check: impl FnOnce()) {
         // SAFETY: only the async-signal-safe setsid syscall runs in the hook.
         // It detaches the child without changing the runner's session or tty.
         unsafe {
-            command.pre_exec(|| {
+            super::heeding_signals(&mut command).pre_exec(|| {
                 if libc::setsid() < 0 {
                     Err(io::Error::last_os_error())
                 } else {

@@ -127,11 +127,12 @@ impl<'a> Dispatch<'a> {
 }
 
 impl Host for Dispatch<'_> {
-    fn surface(&mut self, val: Surfaced) {
-        self.surface.surface(val);
+    fn surface(&mut self, val: Surfaced, scope: &Scope) {
+        self.surface.surface(val, scope);
     }
 
-    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
+    /// Waits end with `call`, which has the call's deadline over a socket too.
+    fn enquire(&mut self, req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         let request = Request::decode(&req).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,

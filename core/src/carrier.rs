@@ -2,19 +2,18 @@
 //! calls the engine in process without encoding frames. [`SocketTransport`]
 //! exchanges length-prefixed JSON frames with the engine process over a socket.
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::engine::Scopes;
 use crate::error::Error;
 use crate::fact::{ConnectionFailure, ConnectionFault, Probe, ProbeFailure, WorkerRow};
 use crate::path::Base;
 use crate::process::domain::RetainedCgroupRow;
-use crate::process::{Ambient, CancelCause, FirstFailure, RootCause, Scope, interrupt_epoch};
+use crate::process::{FirstFailure, Scope};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
-use crate::protocol::{Control, DispatchId, Fault, Frame, RecordedGrants, Report, Run};
+use crate::protocol::{DispatchId, Fault, RecordedGrants, Report, Run};
 use crate::shell::runtime::{DeferredSink, Surfaced, no_enquiry_handler};
 use crate::sync::LockExt as _;
 
@@ -26,8 +25,6 @@ pub(crate) mod testkit;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
-
-use socket::line::{Line, small};
 
 pub use identity::IdentityTransport;
 pub use socket::SocketTransport;
@@ -136,47 +133,33 @@ impl DispatchLoss {
 
 /// Receives a run's surfaced values and answers its enquiries on the dispatching thread.
 pub trait Host {
-    fn surface(&mut self, val: Surfaced);
+    /// `scope` is the one whose stop ends a wait to show `val`.
+    fn surface(&mut self, val: Surfaced, scope: &Scope);
 
-    /// Answer one enquiry.
+    /// Answer one enquiry, waiting no longer than `scope` lasts.
     ///
     /// # Errors
     /// Returns `Err` when this host cannot answer `req`.
-    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error>;
+    fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error>;
 }
 
 /// The mute host: renders nothing, answers nothing.
 impl Host for () {
-    fn surface(&mut self, _val: Surfaced) {}
+    fn surface(&mut self, _val: Surfaced, _scope: &Scope) {}
 
-    fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())
     }
 }
 
 // ── The front-end's state ─────────────────────────────────────────────
 
-/// A connection's front-end control sender, disconnect cause, and session sink.
+/// A connection's disconnect cause and session sink.
+#[derive(Default)]
 pub struct ClientEndpoint {
-    control: ControlSender,
     disconnected: Arc<FirstFailure<Disconnect>>,
     /// Settled workers' batches are dropped until a sink is installed.
     deferred_sink: Arc<Mutex<Option<Arc<dyn DeferredSink>>>>,
-}
-
-impl ClientEndpoint {
-    /// The socket control route and the endpoint share the disconnect latch.
-    fn new(control: ControlSender, disconnected: Arc<FirstFailure<Disconnect>>) -> Self {
-        Self {
-            control,
-            disconnected,
-            deferred_sink: Arc::default(),
-        }
-    }
-
-    fn disconnect(&self, cause: Disconnect) -> Disconnect {
-        self.disconnected.latch(cause)
-    }
 }
 
 // ── Transport trait ───────────────────────────────────────────────────
@@ -200,7 +183,7 @@ pub trait Transport: Send + Sync {
         id: DispatchId,
         run: Run,
         host: &mut dyn Host,
-        within: Option<&Scope>,
+        within: &Scope,
     ) -> Result<Report, DispatchLoss>;
 
     /// Read session state synchronously. Call only at a run boundary. `within` stops the wait
@@ -212,12 +195,6 @@ pub trait Transport: Send + Sync {
     /// [`ProbeError::Unanswered`] reports that no reading came.
     fn probe(&self, probe: &Probe, within: Option<&Scope>) -> Result<FOValue, ProbeError>;
 
-    /// The out-of-band control sender: writable while a dispatch is in
-    /// flight.
-    fn control(&self) -> &ControlSender {
-        &self.endpoint().control
-    }
-
     /// The first recorded disconnect cause, if any.
     fn disconnect_cause(&self) -> Option<Disconnect> {
         self.endpoint().disconnected.cause()
@@ -225,7 +202,7 @@ pub trait Transport: Send + Sync {
 
     /// Disconnect and return the first recorded cause.
     fn disconnect(&self, cause: Disconnect) -> Disconnect {
-        self.endpoint().disconnect(cause)
+        self.endpoint().disconnected.latch(cause)
     }
 
     /// Install the session sink a `Frame::Session` batch is delivered to.
@@ -361,7 +338,7 @@ pub trait Transport: Send + Sync {
     }
 }
 
-/// A transport whose every wait `within` stops.
+/// A transport whose probes `within` stops, where they name no scope of their own.
 pub struct Stoppable<'a> {
     pub transport: &'a dyn Transport,
     pub within: &'a Scope,
@@ -377,9 +354,9 @@ impl Transport for Stoppable<'_> {
         id: DispatchId,
         run: Run,
         host: &mut dyn Host,
-        within: Option<&Scope>,
+        within: &Scope,
     ) -> Result<Report, DispatchLoss> {
-        (self.transport).dispatch(id, run, host, within.or(Some(self.within)))
+        self.transport.dispatch(id, run, host, within)
     }
 
     fn probe(&self, probe: &Probe, within: Option<&Scope>) -> Result<FOValue, ProbeError> {
@@ -450,7 +427,7 @@ impl Drop for Dispatching {
     }
 }
 
-/// Dispatch `run` on `transport` under a new id, at which this front-end's interrupts are aimed.
+/// Dispatch `run` on `transport` under a new id.
 ///
 /// # Errors
 /// As [`Transport::dispatch`].
@@ -461,130 +438,14 @@ pub fn dispatch_to_report(
     transport: &dyn Transport,
     run: Run,
     host: &mut dyn Host,
-    within: Option<&Scope>,
+    within: &Scope,
 ) -> Result<Report, DispatchLoss> {
     let _dispatching = Dispatching::enter(transport);
-    let id = mint_dispatch_id();
-    let _aimed = transport.control().aim(id);
-    transport.dispatch(id, run, host, within)
+    transport.dispatch(mint_dispatch_id(), run, host, within)
 }
 
 /// Dispatches and probes use the same ID sequence so replies cannot collide.
 fn mint_dispatch_id() -> DispatchId {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     DispatchId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-}
-
-// ── Control ───────────────────────────────────────────────────────────
-
-/// The out-of-band control sender: [`Control`]'s verbs, meaning the same under
-/// either carrier. A socket sender holds its line weakly: it never keeps a
-/// connection open.
-#[derive(Clone)]
-pub struct ControlSender {
-    route: ControlRoute,
-    /// The dispatch this front-end has in flight, and the
-    /// [`interrupt_epoch`] it was sent at.
-    in_flight: Arc<Mutex<Option<(DispatchId, u64)>>>,
-}
-
-/// How a [`ControlSender`] delivers a [`Control`].
-#[derive(Clone)]
-enum ControlRoute {
-    /// In-process: straight onto the engine's own scopes.
-    Identity(Arc<Scopes>),
-    /// A stale sender is a no-op.
-    Socket(Weak<Line>),
-}
-
-impl ControlSender {
-    fn new(route: ControlRoute) -> Self {
-        Self {
-            route,
-            in_flight: Arc::default(),
-        }
-    }
-
-    /// Unwind the dispatch this front-end has in flight; none in flight,
-    /// nothing happens.
-    pub fn interrupt(&self) {
-        if let Some((id, _)) = self.in_flight() {
-            self.strike(id, CancelCause::Interrupted);
-        }
-    }
-
-    /// Unwind dispatch `id`, even one the engine has not yet seen.
-    pub fn cancel(&self, id: DispatchId) {
-        self.strike(id, CancelCause::Cancelled);
-    }
-
-    fn strike(&self, id: DispatchId, cause: CancelCause) {
-        self.send(Control::Strike {
-            dispatch: id,
-            cause,
-        });
-    }
-
-    /// End every run and every worker of the session, for good, with `cause`.
-    pub fn end(&self, cause: RootCause) {
-        self.send(Control::End(cause));
-    }
-
-    /// Deliver one ambient cause to this session. Forwarding lags the key, so
-    /// an interrupt reaches the dispatch in flight only if raised after it was
-    /// sent: a Ctrl-C at an idle prompt must not unwind the next line.
-    pub fn hear(&self, ambient: Ambient) {
-        match ambient {
-            Ambient::Interrupt => {
-                if let Some((id, sent)) = self.in_flight()
-                    && interrupt_epoch() > sent
-                {
-                    self.strike(id, CancelCause::Interrupted);
-                }
-            }
-            Ambient::Root(cause) => self.end(cause),
-        }
-    }
-
-    /// Forward this process's signals to the session until the guard drops.
-    ///
-    /// # Errors
-    /// If the forwarding thread cannot be spawned.
-    pub fn forward_signals(&self) -> std::io::Result<crate::process::AmbientForward> {
-        let sender = self.clone();
-        crate::process::forward_ambient(move |ambient| sender.hear(ambient))
-    }
-
-    /// Aim this front-end's interrupts at `id` until the guard drops.
-    fn aim(&self, id: DispatchId) -> InFlightMark<'_> {
-        // Sampled under the lock: a later raise is seen by `hear` after it.
-        let mut in_flight = self.in_flight.lock_ignore_poison();
-        *in_flight = Some((id, interrupt_epoch()));
-        drop(in_flight);
-        InFlightMark(self)
-    }
-
-    fn in_flight(&self) -> Option<(DispatchId, u64)> {
-        *self.in_flight.lock_ignore_poison()
-    }
-
-    fn send(&self, control: Control) {
-        match &self.route {
-            ControlRoute::Identity(scopes) => scopes.apply(control),
-            ControlRoute::Socket(line) => {
-                if let Some(line) = line.upgrade() {
-                    line.send(small(Frame::Control(control)));
-                }
-            }
-        }
-    }
-}
-
-/// [`ControlSender::aim`]'s claim, lifted when the dispatch settles.
-struct InFlightMark<'a>(&'a ControlSender);
-
-impl Drop for InFlightMark<'_> {
-    fn drop(&mut self) {
-        *self.0.in_flight.lock_ignore_poison() = None;
-    }
 }

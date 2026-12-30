@@ -14,6 +14,7 @@
 
 use ral_core::carrier::Transport;
 use ral_core::io::ansi;
+use ral_core::process::{ScopeNode, until_a_signal};
 use ral_core::shell::runtime::{BufferChange, Candidate, Keymap, Line, Mark, Paint};
 use ral_core::syntax::is_hidden;
 use ral_core::syntax::lexer::lex_open;
@@ -43,6 +44,8 @@ pub(super) struct RalHelper {
     terminal: ral_core::io::terminal::TerminalState,
     keymap: Keymap,
     drawn: RefCell<HookMarks>,
+    /// Made at each Enter and hook key: what the line entered then runs within.
+    pub(super) entered: RefCell<ScopeNode>,
 }
 
 /// The last line the `buffer-change` hooks saw, and what they drew on it.
@@ -75,6 +78,7 @@ impl RalHelper {
             terminal,
             keymap,
             drawn: RefCell::default(),
+            entered: RefCell::new(until_a_signal()),
         }
     }
 
@@ -99,9 +103,11 @@ impl RalHelper {
         }
     }
 
-    /// Before a read: the hooks see its first line anew.
+    /// Before a read: the hooks see its first line anew, and no scope is the
+    /// last read's.
     pub(super) fn forget(&mut self) {
         *self.drawn.get_mut() = HookMarks::default();
+        *self.entered.get_mut() = until_a_signal();
     }
 }
 
@@ -136,7 +142,10 @@ impl Completer for RalHelper {
         }
         if !shown.is_empty() {
             let screen = cursor::size().unwrap_or((80, 24));
-            self.host.above.print(listed(&shown, screen));
+            let _ = self
+                .host
+                .above
+                .print(&until_a_signal(), listed(&shown, screen));
         }
         Ok((start, Vec::new()))
     }
@@ -229,6 +238,8 @@ impl Highlighter for RalHelper {
 /// An incomplete buffer gets a newline in place of a submit.
 impl Validator for RalHelper {
     fn validate(&self, ctx: &mut ValidationContext) -> rustyline::Result<ValidationResult> {
+        // The terminal is still raw, so no key's Ctrl-C comes before the read ends.
+        *self.entered.borrow_mut() = until_a_signal();
         Ok(if super::frontend::continues(ctx.input()) {
             ValidationResult::Incomplete
         } else {

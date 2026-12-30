@@ -8,6 +8,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Worker;
+use ral_core::process::Scope;
 use ral_core::shell::runtime::{
     DoneEvent, Notice, Observed, Surfaced, WriteOutcome, no_enquiry_handler,
 };
@@ -98,7 +99,7 @@ impl SurfaceApplier {
 /// An applier alone is the mute host the bare harness runs under:
 /// nothing answers.
 impl Host for SurfaceApplier {
-    fn surface(&mut self, val: Surfaced) {
+    fn surface(&mut self, val: Surfaced, _scope: &Scope) {
         if let Surfaced::Observed(event) = &val
             && let Observed::Worker(Worker { id, .. }) = &event.what
         {
@@ -109,7 +110,7 @@ impl Host for SurfaceApplier {
         }
     }
 
-    fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())
     }
 }

@@ -51,7 +51,7 @@ impl TerminalSnapshot {
     /// The private terminal that a confined child holds in this one's place.
     #[cfg(unix)]
     pub(crate) fn private(&mut self) -> io::Result<std::os::fd::OwnedFd> {
-        self.saved.private()
+        self.saved.private(&self.key_watcher.home)
     }
 
     /// Whether a child holds one.
@@ -64,7 +64,7 @@ impl TerminalSnapshot {
     /// private terminal.
     pub(crate) fn lent(self, group: Pgid) -> TerminalGuard {
         let saved = self.saved.lent(group);
-        TerminalGuard(Some(Box::new((self.key_watcher, Some(saved)))))
+        TerminalGuard(Some(Box::new((self.key_watcher, saved))))
     }
 }
 
@@ -84,16 +84,11 @@ impl LoanSource {
     }
 }
 
-/// Who hears a child's keys, if anyone, and the loan that is out, if one is.
+/// The loan that is out, if one is, and who hears the child's keys.
 #[derive(Default)]
-pub(crate) struct TerminalGuard(Option<Box<(KeyWatcher, Option<sys::Saved>)>>);
+pub(crate) struct TerminalGuard(Option<Box<(KeyWatcher, sys::Saved)>>);
 
 impl TerminalGuard {
-    /// No loan: the child is in ral's own group.
-    pub(crate) fn shared(key_watcher: KeyWatcher) -> Self {
-        Self(Some(Box::new((key_watcher, None))))
-    }
-
     /// The strongest cause that a key has delivered to the child's group.
     pub(crate) fn reported_cause(&self) -> Option<CancelCause> {
         self.0.as_ref()?.0.reported_cause()

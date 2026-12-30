@@ -420,8 +420,7 @@ impl Drop for IoLoan<'_> {
     }
 }
 
-/// Clear signal state, then compile and typecheck `src` against the live
-/// session.
+/// Compile and typecheck `src` against the live session.
 ///
 /// Return the root's live provenance with its checked program, so evaluation
 /// installs the same file identity. Register before compiling: a nested module
@@ -432,7 +431,6 @@ pub(super) fn compile_run(
     origin: &crate::source::SourceOrigin,
     scope: &Scope,
 ) -> Result<(Arc<crate::ir::Toplevel>, Provenance<Span>), Box<StaticDiagnostics>> {
-    crate::process::clear();
     let source = Arc::new(SourceText::from_text(origin.clone(), src));
     let (file, root) = shell.register_root(&source);
 

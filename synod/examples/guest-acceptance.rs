@@ -23,6 +23,7 @@ use ral_core::carrier::{SocketTransport, dispatch_to_report};
 use ral_core::fact::{Denial, Ending, ExitCode as _, Failure, Reason};
 use ral_core::own::OwnDir;
 use ral_core::path::shown;
+use ral_core::process::SessionScope;
 use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{Attach, Report, Run, RunResult};
 use ral_core::source::SourceOrigin;
@@ -281,14 +282,16 @@ fn check(
         Expect::Install(_) => 600,
         _ => 120,
     };
+    let wall = Duration::from_secs(wall);
     let run = Run {
-        wall: Some(Duration::from_secs(wall)),
+        wall: Some(wall),
         ..Run::captured(
             source,
             SourceOrigin::named(format!("<guest-acceptance:{name}>")),
         )
     };
-    let report = dispatch_to_report(transport, run, &mut (), None)
+    let within = SessionScope::default().child_for(wall);
+    let report = dispatch_to_report(transport, run, &mut (), &within)
         .map_err(|lost| format!("lost the guest engine: {}", lost.into_disconnect()))?;
     let RunResult {
         ending,

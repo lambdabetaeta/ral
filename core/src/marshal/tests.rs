@@ -6,6 +6,7 @@ mod values;
 use super::{Marshalled, read};
 use crate::authority::grant::value::Grant;
 use crate::fact::{DecodeCause, DecodeFailure, Projection, ProtocolData, ProtocolFailure, Reason};
+use crate::process::SessionScope;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{SessionImage, Shell, Value};
 use crate::test_helper::{core_runtime, core_shell, steps};
@@ -19,7 +20,14 @@ fn unexpected_profile(_: &str) -> Result<Grant, crate::Error> {
 
 fn child(parent: &Shell) -> Shell {
     let parent = parent.marshal(&SpawnGrant::Inherit);
-    Shell::child_of(Arc::new(core_runtime()), &parent, unexpected_profile).unwrap()
+    let runtime = Arc::new(core_runtime());
+    Shell::child_of(
+        runtime,
+        &parent,
+        unexpected_profile,
+        SessionScope::default(),
+    )
+    .unwrap()
 }
 
 fn image(parent: &Marshalled) -> SessionImage {

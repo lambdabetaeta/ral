@@ -49,7 +49,7 @@ fn read(transport: &dyn Transport, within: &Scope) -> Result<Facts, String> {
         ..Run::captured(SOURCE, SourceOrigin::named("place"))
     };
     let unread = |why: &str| format!("the agent's place could not be read: {}", why.trim_end());
-    let ran = match dispatch_to_report(transport, run, &mut (), Some(within)) {
+    let ran = match dispatch_to_report(transport, run, &mut (), within) {
         Ok(Report::Ran(ran)) => ran,
         Ok(Report::Static { rendered, .. } | Report::Faulted { rendered, .. }) => {
             return Err(unread(&rendered));

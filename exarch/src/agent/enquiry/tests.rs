@@ -98,7 +98,10 @@ impl Dispatch<'_> {
     /// `request` as a socket peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
     pub(super) fn ask(&mut self, request: Request) -> Result<FOValue, Error> {
-        self.enquire(request.encode())
+        self.enquire(
+            request.encode(),
+            &ral_core::process::SessionScope::default(),
+        )
     }
 }
 
@@ -217,9 +220,9 @@ struct Capture<F, R> {
 }
 
 impl<F: FnOnce(Marshalled) -> R, R> Host for Capture<F, R> {
-    fn surface(&mut self, _val: Surfaced) {}
+    fn surface(&mut self, _val: Surfaced, _scope: &Scope) {}
 
-    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         let Ok(Request::Agents(AgentsRequest::Start(Start { parent, .. }))) = Request::decode(&req)
         else {
             panic!("a start request carries its marshalled parent")
@@ -267,7 +270,7 @@ fn run_start<R>(
         &parent,
         ral_core::protocol::Run::captured(source, ral_core::source::SourceOrigin::named("<test>")),
         &mut host,
-        None,
+        &ral_core::process::SessionScope::default(),
     )
     .expect("an identity engine never disconnects");
     (host.out, report)

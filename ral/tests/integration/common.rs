@@ -8,6 +8,8 @@ pub mod pty;
 
 use ral_core::test_helper::confinement::{Confining, denied};
 use ral_core::test_helper::eventually;
+#[cfg(unix)]
+pub use ral_core::test_helper::heeding_signals;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -69,9 +71,8 @@ pub fn ral_bin() -> PathBuf {
 /// `let n = …` is checked against the live one, which may hold an `n`.
 pub fn ral_command() -> Command {
     let mut cmd = Command::new(ral_bin());
-    if cfg!(unix) {
-        cmd.env("PATH", "/usr/bin:/bin");
-    }
+    #[cfg(unix)]
+    heeding_signals(cmd.env("PATH", "/usr/bin:/bin"));
     cmd
 }
 

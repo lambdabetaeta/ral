@@ -6,17 +6,19 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use super::{
-    ClientEndpoint, ControlRoute, ControlSender, Disconnect, DispatchLoss, Host, ProbeError,
-    Transport, WaitError, forbid_reentry,
+    ClientEndpoint, Disconnect, DispatchLoss, Host, ProbeError, Transport, WaitError,
+    forbid_reentry,
 };
 use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
 use crate::engine::{Engine, EngineDefinition, Scopes, surface};
 use crate::error::Error;
 use crate::fact::Probe;
-use crate::process::Scope;
+use crate::process::{RootCause, Scope, SessionScope};
 use crate::protocol::channel::WriteError;
-use crate::protocol::{Attach, DispatchId, Event, Fault, Origin, RecordedGrants, Report, Run};
+use crate::protocol::{
+    Attach, DispatchId, Ending, Event, Fault, Origin, RecordedGrants, Report, Run, RunResult,
+};
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
@@ -25,21 +27,22 @@ use crate::sync::LockExt as _;
 pub struct IdentityTransport {
     /// Ignore poisoning so a panicking dispatch can still be followed by another run.
     engine: std::sync::Mutex<Engine>,
-    /// Control can cancel a dispatch waiting for the session lock.
+    /// The session ends, and a dispatch is struck, while the engine runs.
     scopes: Arc<Scopes>,
     endpoint: ClientEndpoint,
 }
 
 impl IdentityTransport {
-    /// Boot an engine from `attach`, in this process.
+    /// Boot an engine from `attach`, in this process, its session under `root`.
     ///
     /// # Errors
     /// [`Disconnect::Refused`] with the engine's diagnostic, as on socket attach.
     pub fn boot(
         definitions: &'static [EngineDefinition],
         attach: Attach,
+        root: SessionScope,
     ) -> Result<Self, Disconnect> {
-        Engine::boot(definitions, &GrantStack::default(), attach)
+        Engine::boot(definitions, &GrantStack::default(), attach, root)
             .map(Self::new)
             .map_err(|refused| Disconnect::Refused(refused.into()))
     }
@@ -53,16 +56,15 @@ impl IdentityTransport {
         definition: &EngineDefinition,
         origin: Origin,
     ) -> Result<Self, Error> {
-        Engine::make(runtime, definition, &GrantStack::default(), origin).map(Self::new)
+        let (house, root) = (GrantStack::default(), SessionScope::default());
+        Engine::make(runtime, definition, &house, origin, root).map(Self::new)
     }
 
     fn new(engine: Engine) -> Self {
-        let scopes = engine.scopes().clone();
-        let control = ControlSender::new(ControlRoute::Identity(scopes.clone()));
         Self {
-            scopes,
+            scopes: engine.scopes().clone(),
             engine: std::sync::Mutex::new(engine),
-            endpoint: ClientEndpoint::new(control, Arc::default()),
+            endpoint: ClientEndpoint::default(),
         }
     }
 
@@ -72,7 +74,7 @@ impl IdentityTransport {
     /// How many worker threads outlived the grace period.
     pub fn end(&self) -> Result<(), NonZeroUsize> {
         forbid_reentry(self);
-        self.control().end(crate::process::RootCause::Cancelled);
+        self.scopes.end(RootCause::Cancelled);
         let workers = &self.engine.lock_ignore_poison().shell.session.workers;
         workers.cancel_all();
         NonZeroUsize::new(workers.live_workers()).map_or(Ok(()), Err)
@@ -103,26 +105,21 @@ struct IdentityHost<'a> {
 }
 
 impl IdentityHost<'_> {
-    fn surface(&self) {
+    fn surface(&self, scope: &Scope) {
         let mut host = self.host.borrow_mut();
         for event in self.events.try_iter() {
             if let Event::Surface(value) = event {
-                host.surface(value);
+                host.surface(value, scope);
             }
         }
     }
 }
 
 impl crate::shell::runtime::EnquiryHandler for IdentityHost<'_> {
-    /// The handler answers synchronously and does not poll `_scope`. See
-    /// [`EnquiryHandler::enquire`](crate::shell::runtime::EnquiryHandler::enquire).
-    fn enquire(
-        &self,
-        req: FOValue,
-        _scope: &crate::process::Scope,
-    ) -> crate::shell::runtime::Settled<FOValue> {
-        self.surface();
-        (self.host.borrow_mut().enquire(req)).map_err(|e| Fault::from(e).into_error().into())
+    /// The host answers on this thread, and hears `scope` for its own waits.
+    fn enquire(&self, req: FOValue, scope: &Scope) -> crate::shell::runtime::Settled<FOValue> {
+        self.surface(scope);
+        (self.host.borrow_mut().enquire(req, scope)).map_err(|e| Fault::from(e).into_error().into())
     }
 }
 
@@ -136,12 +133,11 @@ impl Transport for IdentityTransport {
         id: DispatchId,
         run: Run,
         host: &mut dyn Host,
-        within: Option<&Scope>,
+        within: &Scope,
     ) -> Result<Report, DispatchLoss> {
         if let Some(cause) = self.disconnect_cause() {
             return Err(DispatchLoss::NotSent(WaitError::Disconnected(cause)));
         }
-        let scope = self.scopes.open(id, within);
         let (sender, events) = mpsc::channel();
         let host = IdentityHost {
             host: RefCell::new(host),
@@ -158,8 +154,20 @@ impl Transport for IdentityTransport {
             deferred: self.endpoint.deferred_sink.lock_ignore_poison().clone(),
             enquiry: Some(&host),
         };
-        let report = self.engine.lock_ignore_poison().run(request, &scope);
-        host.surface();
+        // Opened under the lock, so that the current scope is the one that runs.
+        let mut engine = self.engine.lock_ignore_poison();
+        let scope = self.scopes.open(id, within);
+        let report = engine.run(request, &scope);
+        // A key or a limit struck only the run below it: what is left to surface is stopped too.
+        if let Report::Ran(RunResult {
+            ending: Ending::Stopped(cause),
+            ..
+        }) = &report
+        {
+            self.scopes.strike(id, *cause);
+        }
+        drop(engine);
+        host.surface(&scope);
         Ok(report)
     }
 

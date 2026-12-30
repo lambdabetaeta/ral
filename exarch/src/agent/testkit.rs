@@ -659,9 +659,9 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     }
 
     impl ral_core::carrier::Host for Capture<'_> {
-        fn surface(&mut self, _val: Surfaced) {}
+        fn surface(&mut self, _val: Surfaced, _scope: &Scope) {}
 
-        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
+        fn enquire(&mut self, req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
             let Ok(Request::Agents(AgentsRequest::Start(Start { spec, parent }))) =
                 Request::decode(&req)
             else {
@@ -694,7 +694,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
         parent.engine().transport(),
         Run::captured(script.as_str(), SourceOrigin::named("<test>")),
         &mut host,
-        None,
+        &SessionScope::default(),
     )
     .expect("parent engine dispatches marshalled child start");
     let (engine, memory) = host

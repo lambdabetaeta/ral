@@ -9,24 +9,20 @@
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::data::print::{PrintParams, pretty_print};
+use ral_core::errln;
 use ral_core::fact::OWN_FAILURE;
+use ral_core::io::{Sink, say, write_stdout};
 use ral_core::path::to_text;
+use ral_core::process::{CancelCause, Scope, ScopeNode, until_a_signal};
 use ral_core::protocol::{Ending, Report, Run, RunResult};
 use ral_core::shell::runtime::{Chpwd, EventPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
-use ral_core::{err, errln, outln};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 
 use super::host::ReplHost;
 use crate::protocol::rc::OutputTheme;
-
-pub(super) enum Step {
-    Continue,
-    /// The line was stopped before its end, as a Ctrl-C stops it.
-    Interrupted,
-    Exit(u8),
-}
 
 /// The REPL's own numbers for the one value printer.
 const PRINT: PrintParams = PrintParams {
@@ -38,28 +34,24 @@ const PRINT: PrintParams = PrintParams {
     max_bytes: 64 * 1024,
 };
 
-fn print_result(value: &FOValue, theme: &OutputTheme) {
-    let s = match value {
+fn print_result(value: &FOValue, theme: &OutputTheme, line: &Scope) {
+    let text = match value {
         FOValue::Unit => return,
         FOValue::Bytes { value } => {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(value);
+            let _ = write_stdout(line, value);
             return;
         }
         FOValue::String { value } => value.clone(),
         other => pretty_print(other, &PRINT),
     };
-    if ral_core::io::terminal::ui_color()
-        && let Some(color) = &theme.value_color
-    {
-        outln!(
-            "{color}{}{s}{}",
-            theme.value_prefix,
-            ral_core::io::ansi::RESET
-        );
-    } else {
-        outln!("{}{s}", theme.value_prefix);
-    }
+    let prefix = &theme.value_prefix;
+    let shown = match &theme.value_color {
+        Some(color) if ral_core::io::terminal::ui_color() => {
+            format!("{color}{prefix}{text}{}\n", ral_core::io::ansi::RESET)
+        }
+        _ => format!("{prefix}{text}\n"),
+    };
+    let _ = write_stdout(line, shown.as_bytes());
 }
 
 /// An input line's run: the terminal leased, as a foreground command has it.
@@ -70,7 +62,7 @@ pub(crate) fn line_run(src: &str) -> Run {
 /// Fire `payload`'s lifecycle event on every plugin that registers it.
 fn fire<P: EventPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload: &P) {
     for hook in host.plugins().on(P::EVENT) {
-        if let Err(fault) = host.fire(t, hook, payload.clone(), None) {
+        if let Err(fault) = host.fire(t, hook, payload.clone(), None, &until_a_signal()) {
             errln!("{fault}");
         }
     }
@@ -94,19 +86,23 @@ fn moved(t: &dyn Transport, host: &Arc<ReplHost>, old: &Path, new: &Path) {
 
 /// Fold the plugins' `pre-exec` hooks over `src` in load order: a hook returns
 /// the line to run.  A fault is reported and passed over, so a faulty hook
-/// cannot stop every line.
-fn pre_exec(t: &dyn Transport, host: &Arc<ReplHost>, src: String) -> String {
-    host.plugins().on(PreExec::EVENT).fold(src, |src, hook| {
-        host.fire(t, hook, PreExec { src: src.clone() }, None)
-            .unwrap_or_else(|fault| {
-                errln!("{fault}");
-                src
-            })
-    })
+/// cannot stop every line.  A stop of `line` ends the fold.
+fn pre_exec(t: &dyn Transport, host: &Arc<ReplHost>, src: String, line: &Scope) -> String {
+    let hooks = host.plugins().on(PreExec::EVENT);
+    hooks
+        .take_while(|_| !line.is_cancelled())
+        .fold(src, |src, hook| {
+            host.fire(t, hook, PreExec { src: src.clone() }, None, line)
+                .unwrap_or_else(|fault| {
+                    say(line, Sink::Stderr, &format!("{fault}\n"));
+                    src
+                })
+        })
 }
 
 /// Dispatch one trimmed non-empty input line between its lifecycle hooks;
-/// `post-exec` follows every line, a static failure's included.
+/// `post-exec` follows every line that ran, a static failure's included.
+/// `line` is what the hooks before it and the line itself run within.
 ///
 /// The session is the working directory's outermost handler, so `chpwd`
 /// compares its directory across the line: a `cd` that a `within [dir: …]`
@@ -116,51 +112,54 @@ pub(super) fn step(
     t: &dyn Transport,
     host: &Arc<ReplHost>,
     theme: &OutputTheme,
-) -> Step {
-    let src = pre_exec(t, host, trimmed.to_owned());
+    line: &ScopeNode,
+) -> ControlFlow<u8> {
+    let src = pre_exec(t, host, trimmed.to_owned(), line);
+    if line.is_cancelled() {
+        return ControlFlow::Continue(());
+    }
     let before = t.cwd().ok().flatten();
 
-    let report = match host.dispatch(t, line_run(&src)) {
+    let report = match host.dispatch(t, line_run(&src), line) {
         Ok(report) => report,
         Err(cause) => {
-            errln!("ral: {cause}");
-            return Step::Exit(OWN_FAILURE.get());
+            say(line, Sink::Stderr, &format!("ral: {cause}\n"));
+            return ControlFlow::Break(OWN_FAILURE.get());
         }
     };
     let status = report.code();
-    let step = match report {
+    let (flow, rendered) = match report {
         Report::Ran(RunResult {
             ending: Ending::Ok(value),
             rendered,
             ..
         }) => {
-            print_result(&value, theme);
-            err!("{rendered}");
-            Step::Continue
+            print_result(&value, theme, line);
+            (ControlFlow::Continue(()), rendered)
         }
         Report::Ran(RunResult {
             ending: Ending::Exited(code),
             ..
-        }) => Step::Exit(code),
-        Report::Checked { .. } => {
-            errln!("ral: expected an input-line result, received a check report");
-            return Step::Exit(OWN_FAILURE.get());
-        }
+        }) => (ControlFlow::Break(code), String::new()),
+        // A program that had the terminal heard the key, and ral did not.
         Report::Ran(RunResult {
-            ending: Ending::Stopped(_),
+            ending: Ending::Stopped(CancelCause::Interrupted),
             rendered,
             ..
         }) => {
-            err!("{rendered}");
-            Step::Interrupted
+            line.cancel(CancelCause::Interrupted);
+            (ControlFlow::Continue(()), rendered)
+        }
+        Report::Checked { .. } => {
+            let why = "ral: expected an input-line result, received a check report\n";
+            say(line, Sink::Stderr, why);
+            return ControlFlow::Break(OWN_FAILURE.get());
         }
         Report::Static { rendered, .. }
         | Report::Faulted { rendered, .. }
-        | Report::Ran(RunResult { rendered, .. }) => {
-            err!("{rendered}");
-            Step::Continue
-        }
+        | Report::Ran(RunResult { rendered, .. }) => (ControlFlow::Continue(()), rendered),
     };
+    say(line, Sink::Stderr, &rendered);
 
     if let (Some(old), Ok(Some(new))) = (before, t.cwd())
         && old != new
@@ -169,7 +168,7 @@ pub(super) fn step(
     }
     let status = status.into();
     fire(t, host, &PostExec { src, status });
-    step
+    flow
 }
 
 #[cfg(test)]
@@ -182,7 +181,7 @@ mod tests {
     use ral_core::shell::runtime::HookEvent;
 
     fn run(line: &str, t: &IdentityTransport, host: &Arc<ReplHost>) {
-        step(line, t, host, &OutputTheme::default());
+        let _ = step(line, t, host, &OutputTheme::default(), &until_a_signal());
     }
 
     /// What `line` `record`s under the plugins `hooks` name.

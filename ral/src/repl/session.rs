@@ -16,14 +16,15 @@ pub(super) use boot::{claim_terminal, in_its_first_group};
 use ral_core::carrier::{IdentityTransport, Transport};
 use ral_core::errln;
 use ral_core::io::terminal::TerminalState;
+use ral_core::io::{Sink, say};
 use ral_core::path::{Base, abbreviate_home, shown};
-use ral_core::process::interrupt_epoch;
+use ral_core::process::{ScopeNode, SessionScope};
 use ral_core::sync::LockExt as _;
 use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use super::exec::{Step, step};
+use super::exec::step;
 use super::frontend::{Frontend, ReadOutcome};
 use super::host::{ReplHost, hook_run, teardown_notice};
 use super::prompt::{render as render_prompt, write_terminal_title};
@@ -40,17 +41,13 @@ use crate::protocol::rc::OutputTheme;
 /// running worker.
 pub(super) struct Session {
     transport: Arc<IdentityTransport>,
-    /// The process's signals, heard as the engine's `Control`.
-    _signals: ral_core::process::AmbientForward,
     host: Arc<ReplHost>,
     theme: OutputTheme,
     /// Whether the rc registered a `prompt` hook.
     rc_prompt: bool,
     frontend: Box<dyn Frontend>,
-    /// Whether the last line was stopped before its end.
-    stopped: bool,
-    /// [`interrupt_epoch`] as the last read ended.
-    epoch: u64,
+    /// What the last line ran within: the next read's `last`.
+    line: ScopeNode,
     terminal: TerminalState,
     /// Last, so the terminal goes back only after everything above is done
     /// with it.
@@ -62,7 +59,7 @@ impl Session {
     /// `startup` block. `Err(code)` is a boot that ended the session: a
     /// `--capabilities` failure, or an `exit` in a startup file.
     pub(super) fn boot(opts: &crate::cli::InteractiveOpts) -> Result<Self, ExitCode> {
-        let claim = boot::setup_signals().map_err(|e| {
+        let (claim, line) = boot::setup_signals().map_err(|e| {
             errln!("ral: could not prepare interruptible input: {e}");
             own_failure()
         })?;
@@ -73,16 +70,13 @@ impl Session {
             errln!("ral: {why}");
             own_failure()
         })?;
+        let root = SessionScope::of_process();
         let transport = Arc::new(
-            IdentityTransport::boot(&ENGINE_DEFINITIONS, attach).map_err(|cause| {
+            IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root).map_err(|cause| {
                 errln!("ral: {cause}");
                 own_failure()
             })?,
         );
-        let signals = transport.control().forward_signals().map_err(|e| {
-            errln!("ral: could not start the thread that hears signals: {e}");
-            own_failure()
-        })?;
         let host = ReplHost::new();
         transport.set_deferred_sink(host.clone());
 
@@ -96,16 +90,16 @@ impl Session {
             })?,
         };
         *host.history.lock_ignore_poison() = boot::open_history();
-        let report = host.dispatch(&*transport, hook_run(boot.program(), None));
-        let mut settings = settle(report).map_err(ExitCode::from)?;
+        let report = host.dispatch(&*transport, hook_run(boot.program(), None), &line);
+        let mut settings = settle(report, &line).map_err(ExitCode::from)?;
         host.install(std::mem::take(&mut settings.plugins));
         if let Some(editor) = opts.editor {
             settings.editor = editor;
         }
         if settings.startup {
             let startup = ral_core::HookName::session(STARTUP_HOOK);
-            if let Err(fault) = host.run_hook(&*transport, &startup, vec![]) {
-                errln!("{fault}");
+            if let Err(fault) = host.run_hook(&*transport, &startup, vec![], &line) {
+                say(&line, Sink::Stderr, &format!("{fault}\n"));
             }
         }
 
@@ -119,13 +113,11 @@ impl Session {
 
         Ok(Self {
             transport,
-            _signals: signals,
             host,
             theme: settings.theme,
             rc_prompt: settings.prompt,
             frontend,
-            stopped: false,
-            epoch: interrupt_epoch(),
+            line,
             terminal,
             _claim: claim,
         })
@@ -156,10 +148,6 @@ impl Session {
             return ControlFlow::Break(code);
         }
 
-        // Acknowledge handled signals at the prompt boundary: the unwind
-        // is done, and a stale escalation tick would otherwise creep the
-        // next Ctrl-C toward the third-signal force-exit.
-        ral_core::process::clear();
         let cwd = t.cwd().ok().flatten().unwrap_or_default();
         let home = t.base_dir(Base::Home).ok().flatten();
         let title = abbreviate_home(&shown(cwd), home.as_deref());
@@ -167,11 +155,8 @@ impl Session {
         self.host.announce_settled(t);
         let prompt = render_prompt(t, &self.host, self.rc_prompt);
 
-        // A command that held the terminal took its Ctrl-C itself; ral heard any
-        // other, a hook's among them.
-        let interrupted = std::mem::take(&mut self.stopped) || interrupt_epoch() != self.epoch;
-        let read = self.frontend.read(&prompt, interrupted);
-        self.epoch = interrupt_epoch();
+        let (read, line) = self.frontend.read(&prompt, &self.line);
+        self.line = line;
         if let Ok(Some(code)) = t.session_ended() {
             return ControlFlow::Break(code);
         }
@@ -185,22 +170,10 @@ impl Session {
                 if let Err(why) = kept {
                     errln!("ral: new history is not being kept: {why}");
                 }
-                self.eval(trimmed)
+                step(trimmed, t, &self.host, &self.theme, &self.line)
             }
             ReadOutcome::Again => ControlFlow::Continue(()),
             ReadOutcome::End(code) => ControlFlow::Break(code),
-        }
-    }
-
-    /// Evaluate one non-empty trimmed input line.
-    fn eval(&mut self, trimmed: &str) -> ControlFlow<u8> {
-        match step(trimmed, &*self.transport, &self.host, &self.theme) {
-            Step::Continue => ControlFlow::Continue(()),
-            Step::Interrupted => {
-                self.stopped = true;
-                ControlFlow::Continue(())
-            }
-            Step::Exit(code) => ControlFlow::Break(code),
         }
     }
 }

@@ -45,6 +45,22 @@ pub fn eventually<T>(within: Duration, mut probe: impl FnMut() -> Option<T>) -> 
     }
 }
 
+/// Have `cmd` hear what a suite run under `nohup`, or a shell's `&`, ignores:
+/// ral leaves ignored what its parent did.
+#[cfg(unix)]
+pub fn heeding_signals(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// An executable at `path` holding `bytes`, written by a child: a writable
 /// descriptor of ours, inherited by another test's fork, makes Linux refuse to
 /// run the file.

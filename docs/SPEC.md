@@ -1000,7 +1000,7 @@ A stop is not a failure. It carries a cause and no error record, `try` does not 
 
 Cancellation is cooperative and scoped. ral looks for a stop before each computation it runs, between sequenced steps, fallback arms and iterations, before a builtin, and while it launches or waits for programs and pipelines. A call under a stop therefore opens none of its redirects' files: `f > out` leaves `out` as it was. A cancelled external process is terminated and reaped before control returns. The check of a unit looks for a stop too, before each module and within a long file.
 
-A stop is observed at the next step. While ral is blocked in a read or wait of its own, or in a write into one of its own pipes, it is observed within ten milliseconds. A write to the standard output that ral inherited, or to a file, first finishes.
+A stop is observed at the next step. While ral is blocked in a read or wait of its own, or in a write into one of its own pipes or to the standard output it inherited, it is observed within ten milliseconds. A write to a file first finishes.
 
 The causes rank in the order below, lowest first, and a stop never changes to a lower-ranked cause.
 
@@ -4495,7 +4495,7 @@ A `Mark` is one of:
 
 `Style` is one of `` `command ``, `` `builtin ``, `` `prelude ``, `` `argument ``, `` `option ``, `` `path-exists ``, `` `path-missing ``, `` `string ``, `` `number ``, `` `comment ``, `` `error ``, `` `match ``, `` `bracket-1 ``, `` `bracket-2 `` and `` `bracket-3 ``. The marks of all hooks are taken together, in order: the last non-empty ghost shows, and a later paint covers an earlier.
 
-An event may have any number of hooks, from one plugin or several. They run in plugin list order, and within a plugin in `adds:` order. A fault, a timeout, a stop or an `exit` (which ends no session from a hook) is attributed to `plugin 'name' hook 'event'`, and a key handler's to `plugin 'name' hook 'key ctrl-t'`. A failed hook is reported, and does not stop the later hooks or replace the command's status.
+An event may have any number of hooks, from one plugin or several. They run in plugin list order, and within a plugin in `adds:` order. A fault, a timeout, a stop or an `exit` (which ends no session from a hook) is attributed to `plugin 'name' hook 'event'`, and a key handler's to `plugin 'name' hook 'key ctrl-t'`. A failed hook is reported, and does not stop the later hooks or replace the command's status. A person's stop, as by Ctrl-C, ends the line: no later `pre-exec` hook runs, nor the line, nor `post-exec`.
 
 - `prompt` hooks compose: each success feeds the next, and a failure leaves the prompt as it was. Their writes are captured. The faults of one render print together, once while they repeat.
 - `pre-exec` hooks fold over the line: each receives what the previous one returned, and the last result is what runs. A hook that only observes returns its line, `{ |e| …; return $e[src] }`. A failed hook leaves the line as it was, so no hook can stop every line. A line is refused by rewriting it to a failing one, such as `"fail [status: 1, message: 'refused']"`, whose status reaches `post-exec` in the ordinary way.
@@ -4844,7 +4844,7 @@ grant [allow: [run: [`dir `system, `dir `cwd bin]], deny: [run: [`name rm]]] {
 
 - A command confined by a grant is lent another terminal in its place (below).
 - What a worker runs is lent nothing.
-- Where a script or a worker lends nothing, no program it runs has a terminal, alone or in a pipeline: `/dev/tty` does not open.
+- Where a script, a worker or an event hook's pipeline is lent nothing, no program it runs has a terminal, alone or in a pipeline: `/dev/tty` does not open.
 - What the rc or an event hook runs shares ral's own hold of the terminal, so the modes that `stty` sets in the rc last.
 
 **Stages written in ral.** A stage written in ral runs on a thread of ral's own process, so it cannot read the terminal while the pipeline's process group owns it: that would raise `SIGTTIN` against the whole shell. When the group holds the terminal, a stage with no upstream pipe gets the terminal as standard input, so that a program started inside the stage reads it as a member of the group; where the group does not hold it, such a stage reads end of file in the terminal's place. An external stage that reads the terminal (`cat | grep x`) is in the group and is unaffected.
@@ -4890,14 +4890,14 @@ In the last two the whole job stops if `p` reads the terminal during a loan. ral
 | --- | --- |
 | holds the lent terminal, as an unconfined command does from before its program starts | reaches ral when it takes the terminal back. A command that dies of the key is stopped with that key's cause, so `try` never sees it; one that catches the key and carries on, or exits, has handled it. A pipeline hears the key itself, whatever its stages do with it. Ctrl-\ aborts the job, and the session lives on. |
 | has a private terminal | is the command's alone, in a pipeline too: the line stops if the command dies of it, and an earlier stage hears of the key only then. Once the last stage has ended, the key is the pipeline's. |
-| shares ral's process group, as one that an event hook runs does | is signalled by the terminal and by ral at once: if it dies of `SIGINT` and ral has been interrupted since it began, it is stopped as interrupted, and otherwise the signal is its own failure. |
+| shares ral's process group, as a command that an event hook runs alone does | is signalled by the terminal as ral is: if it dies of `SIGINT` while ral is interrupted, it is stopped as interrupted, and otherwise the signal is its own failure. |
 | is a worker's | never reaches it: a worker's programs lead their own sessions, and its pipelines a group the terminal never holds (§7.5). |
 
 **Signals to ral.** On Unix:
 
 - Ctrl-C is a foreground interrupt (§7.5); at an idle prompt it discards the line being edited.
 - Ctrl-\ asks for a root abort.
-- `SIGTERM` and `SIGHUP` ask for the session's end. The batch host counts repeated termination signals and, on the third, exits at once. An interactive Ctrl-C never takes that path.
+- `SIGTERM` and `SIGHUP` ask for the session's end. In a script or `-c`, Ctrl-C and Ctrl-\ end the run for good too. A signal that ral was started ignoring stays ignored, by ral and by what it runs; at a prompt ral hears it all the same. On the third signal that ends ral, it exits at once. At a prompt only `SIGTERM` and `SIGHUP` count.
 
 **A ral that is killed outright (`SIGKILL`) while a command has a private terminal leaves yours in raw mode**, which an unconfined command that sets no modes does not; `bash` and `zsh` put it right, and elsewhere `stty sane` does.
 

@@ -232,7 +232,12 @@ impl SessionImage {
 impl Shell {
     /// A console session gets a hook table, inherited stdin and any startup
     /// terminal lease.
-    fn construct(runtime: Arc<Runtime>, image: SessionImage, console: bool) -> Self {
+    fn construct(
+        runtime: Arc<Runtime>,
+        image: SessionImage,
+        console: bool,
+        root: SessionScope,
+    ) -> Self {
         let SessionImage {
             env,
             dynamic_env,
@@ -251,7 +256,6 @@ impl Shell {
         } = terms;
         let hooks = console.then(HashMap::new);
         let terminal_lease = TerminalLease::mint_at_startup(console, &runtime.terminal);
-        let root = SessionScope::new();
         let workers = WorkerRegistryHandle::default();
         if let Some(retention) = retention {
             workers.arm_retention(retention);
@@ -314,9 +318,10 @@ impl Shell {
         runtime: Arc<Runtime>,
         parent: &crate::protocol::Marshalled,
         named_profile: NamedProfile,
+        root: SessionScope,
     ) -> Result<Self, Error> {
         let (image, grant) = crate::marshal::read(&runtime, parent)?;
-        let mut child = Self::construct(runtime, image, false);
+        let mut child = Self::construct(runtime, image, false, root);
         grant.push_onto(&mut child, named_profile)?;
         Ok(child)
     }
@@ -324,9 +329,19 @@ impl Shell {
     /// Construct an empty session at `cwd`.
     ///
     /// `console` enables inherited stdin, the hook table and eligibility for a
-    /// startup foreground terminal lease. The host forwards signals as `Control`.
+    /// startup foreground terminal lease.
     pub fn fresh(runtime: Arc<Runtime>, cwd: CwdPath, console: bool) -> Self {
-        Self::construct(runtime, SessionImage::empty(cwd), console)
+        Self::fresh_under(runtime, cwd, console, SessionScope::default())
+    }
+
+    /// [`Self::fresh`], its runs and workers under `root`.
+    pub(crate) fn fresh_under(
+        runtime: Arc<Runtime>,
+        cwd: CwdPath,
+        console: bool,
+        root: SessionScope,
+    ) -> Self {
+        Self::construct(runtime, SessionImage::empty(cwd), console, root)
     }
 }
 

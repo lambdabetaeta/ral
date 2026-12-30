@@ -3,7 +3,7 @@
 //!
 //! Attach/Ping/Pong open and keep alive one connection; Detach/Ended certify
 //! teardown, while EOF initiates it. Dispatch carries one whole run, Event flows
-//! engine to front-end, and Control flows front-end to engine. The carriers
+//! engine to front-end, and Strike flows front-end to engine. The carriers
 //! that interpret the algebra are [`crate::carrier`]'s.
 use crate::authority::policy::GrantStack;
 use crate::data::datum::Datum;
@@ -16,7 +16,7 @@ use crate::fact::{
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
-use crate::process::{CancelCause, RootCause, TerminalAccess};
+use crate::process::{CancelCause, TerminalAccess};
 
 pub mod channel;
 pub(crate) mod frame;
@@ -130,9 +130,13 @@ pub enum Frame {
     /// Engine → front-end lifecycle verdicts and deferred worker batches,
     /// outside any dispatch's window.
     Session(SessionEvent),
-    /// Front-end → engine. Out-of-band: deliverable while a Dispatch is
-    /// outstanding.
-    Control(Control),
+    /// Front-end → engine, deliverable while a Dispatch is outstanding: strike
+    /// only this dispatch with its cause, even one not yet arrived; a stale id
+    /// strikes nothing.
+    Strike {
+        dispatch: DispatchId,
+        cause: CancelCause,
+    },
     /// Front-end → engine: the answer to `Event::Enquiry`, keyed by its session-wide id.
     Answer {
         id: EnquiryId,
@@ -155,7 +159,7 @@ impl Frame {
             Self::Probe { .. } => FrameKind::Probe,
             Self::Event { .. } => FrameKind::Event,
             Self::Session(..) => FrameKind::Session,
-            Self::Control(..) => FrameKind::Control,
+            Self::Strike { .. } => FrameKind::Strike,
             Self::Answer { .. } => FrameKind::Answer,
             Self::Ping(_) => FrameKind::Ping,
             Self::Pong(_) => FrameKind::Pong,
@@ -413,20 +417,6 @@ impl Fault {
     pub fn message(&self) -> String {
         under_context(self.context.as_deref(), &self.reason.to_string()).into_owned()
     }
-}
-
-/// Front-end → engine out-of-band control frame: one meaning under either
-/// carrier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
-pub enum Control {
-    /// Strike only this dispatch with its cause, even one not yet arrived;
-    /// a stale id strikes nothing.
-    Strike {
-        dispatch: DispatchId,
-        cause: CancelCause,
-    },
-    /// Cancel the session scope: every run and every worker.
-    End(RootCause),
 }
 
 // ── The terminal frame ────────────────────────────────────────────────

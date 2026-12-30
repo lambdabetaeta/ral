@@ -23,7 +23,7 @@ struct SurfacePoster {
 }
 
 impl DeferredSink for SurfacePoster {
-    fn deliver(&self, values: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, _scope: &Scope, values: Vec<Surfaced>) -> std::io::Result<()> {
         let (tail, done) = surface::deferred(values);
         self.address.post_surface(self.generation, done, tail);
         Ok(())

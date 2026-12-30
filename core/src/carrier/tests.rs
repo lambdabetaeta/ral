@@ -9,9 +9,8 @@ struct Reading {
 
 impl Reading {
     fn new(answer: FOValue) -> Self {
-        let control = ControlSender::new(ControlRoute::Socket(Weak::new()));
         Self {
-            endpoint: ClientEndpoint::new(control, Arc::default()),
+            endpoint: ClientEndpoint::default(),
             answer,
         }
     }
@@ -26,7 +25,7 @@ impl Transport for Reading {
         _: DispatchId,
         _: Run,
         _: &mut dyn Host,
-        _: Option<&Scope>,
+        _: &Scope,
     ) -> Result<Report, DispatchLoss> {
         unreachable!("it is only probed")
     }
