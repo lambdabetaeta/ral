@@ -139,12 +139,7 @@ impl Row {
     }
 
     /// Margin then content: the one flatten, for the screen and for the export.
-    /// A row with nothing in either flattens to nothing rather than to a margin
-    /// of trailing spaces — invisible on screen, and an export stays clean.
     pub(super) fn into_line(self) -> Line<'static> {
-        if self.is_blank() && self.gutter.content.trim().is_empty() {
-            return Line::default();
-        }
         let mut spans = Vec::with_capacity(self.content.spans.len() + 1);
         spans.push(self.gutter);
         spans.extend(self.content.spans);

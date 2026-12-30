@@ -37,7 +37,11 @@ pub(super) fn opening(card: &Card, width: u16) -> Vec<Line<'static>> {
             line::bold(e.to_string(), BANNER_GOLD),
         ])
     }));
-    let art_w = lines.iter().map(|l| span_run_width(&l.spans)).max().unwrap_or_default();
+    let art_w = lines
+        .iter()
+        .map(|l| span_run_width(&l.spans))
+        .max()
+        .unwrap_or_default();
     let card_w = u16::try_from(art_w).unwrap_or(u16::MAX).min(width);
     lines.extend(line::render_filled_card(card, card_w));
     lines
@@ -90,7 +94,7 @@ pub(super) fn legend_panel(width: u16) -> Vec<Line<'static>> {
         width,
     ));
     ls.push(Line::from(note(
-        "  constant down a tab; the hues stand side by side only in the agent strip above",
+        "  constant down a tab; the hues stand side by side only in the agent strip below",
     )));
     ls.push(Line::default());
     ls.push(head("rail · value = magnitude (brighter is bigger)"));
@@ -133,7 +137,7 @@ pub(super) fn legend_panel(width: u16) -> Vec<Line<'static>> {
             (
                 "queued",
                 swatch(
-                    "a prompt typed while the agent works, not yet sent",
+                    "a prompt typed while the agent works, not yet taken",
                     Some(QUEUED_PROMPT_BG),
                 ),
             ),
@@ -166,7 +170,7 @@ pub(super) fn legend_panel(width: u16) -> Vec<Line<'static>> {
                             .collect::<String>(),
                         Style::default().fg(SLATE),
                     ),
-                    note("  one bar per call in a coalesced ral block"),
+                    note("  one bar per call in a coalesced ral block, the last thirty"),
                 ],
             ),
         ],

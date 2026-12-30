@@ -6,9 +6,8 @@
 //! that ends the burst and renders as its own always-visible block.  This
 //! module renders the run's body at one of three [`Detail`] rungs:
 //!
-//! - `Tally` — one line counting the run's `|>` effects by verb.  A run is
-//!   the only object that reaches this floor, and only by being dialled
-//!   *down* to it.
+//! - `Tally` — one line counting the run's `|>` effects by verb.  A run
+//!   reaches this floor only by being dialled *down* to it, as a diff does.
 //! - `Summary` — the latest *settled* call's intent and effects, plus a
 //!   sparkline of one bar per call; the bar count stands in for an `×N`.
 //! - `Full` — every call: intent, bar, effects, and its ral source.

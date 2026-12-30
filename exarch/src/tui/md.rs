@@ -4,8 +4,8 @@
 //! wherever it appears; any other language falls to syntect and the
 //! `two-face` syntax set.
 //!
-//! `super::scrollback` commits only fence-safe paragraph prefixes, so every call
-//! here sees a structurally complete slice and needs no repair pass.
+//! An answer that is still being written is drawn whole each time, and a fence
+//! that it has not closed runs to its end.
 
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
@@ -14,7 +14,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::iter::once;
 use std::sync::LazyLock;
 use std::thread;
 use syntect::easy::HighlightLines;
@@ -476,8 +475,7 @@ fn footnote(name: &str) -> Span<'static> {
     Span::styled(format!("[^{name}]"), Style::default().fg(SLATE))
 }
 
-/// Inline-tag → style delta; `None` for block and structural tags.  Shared by
-/// [`Composer::start`] and [`render_table`] so the two walkers cannot drift.
+/// Inline-tag → style delta; `None` for block and structural tags.
 fn style_delta(tag: &Tag<'_>) -> Option<Style> {
     Some(match tag {
         Tag::Emphasis => Style::default().add_modifier(Modifier::ITALIC),
@@ -503,92 +501,39 @@ fn heading_style(level: HeadingLevel) -> Style {
 
 // ── tables ───────────────────────────────────────────────────────────────
 
-/// Consume events through `End(Table)` into a boxed table.  Cell content past
-/// its column wraps ([`super::text::wrap_line`]) rather than being clipped.
+/// Consume events through `End(Table)` into a boxed table, whose first row is its head.
+/// Cell content past its column wraps ([`super::text::wrap_line`]) rather than being clipped.
 fn render_table<'a, I: Iterator<Item = Event<'a>>>(
     p: &mut I,
     aligns: &[Alignment],
     budget: usize,
 ) -> Vec<Line<'static>> {
-    let mut head_cells: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut body_rows: Vec<Vec<Vec<Span<'static>>>> = Vec::new();
-    let mut cur_row: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut cur_cell: Vec<Span<'static>> = Vec::new();
-    let mut in_head = false;
-    let mut style = Style::default();
-    let mut stack: Vec<Style> = Vec::new();
-
-    for ev in p.by_ref() {
-        match ev {
-            // Every tag inside a table is balanced — cells carry inline content
-            // only — so pushing on each `Start` and popping on each `End` keeps
-            // the stack in step without naming which tags bear a style.
-            Event::Start(t) => {
-                stack.push(style);
-                if let Some(d) = style_delta(&t) {
-                    style = style.patch(d);
-                }
-                match t {
-                    Tag::TableHead => in_head = true,
-                    Tag::TableRow => cur_row.clear(),
-                    Tag::TableCell => cur_cell.clear(),
-                    _ => {}
-                }
+    let mut rows: Vec<Vec<Vec<Span<'static>>>> = Vec::new();
+    // Its open line is the open cell, which nothing may break.
+    let mut cell = Composer::new(budget, 0);
+    while let Some(event) = p.next() {
+        match event {
+            Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
+            Event::End(TagEnd::TableCell) => {
+                let row = rows.last_mut().expect("a cell is in a row");
+                row.push(std::mem::take(&mut cell.cur));
             }
-            Event::End(e) => {
-                style = stack.pop().unwrap_or_default();
-                match e {
-                    TagEnd::TableHead => in_head = false,
-                    TagEnd::TableRow => body_rows.push(std::mem::take(&mut cur_row)),
-                    TagEnd::TableCell => {
-                        let cell = std::mem::take(&mut cur_cell);
-                        if in_head {
-                            head_cells.push(cell);
-                        } else {
-                            cur_row.push(cell);
-                        }
-                    }
-                    TagEnd::Table => break,
-                    _ => {}
-                }
-            }
-            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => {
-                cur_cell.push(Span::styled(t.into_string(), style));
-            }
-            Event::Code(t) => {
-                cur_cell.push(Span::styled(t.into_string(), Style::default().fg(LIME)));
-            }
-            // A cell is one row, so a grid taller than one cannot live in it:
-            // the same flat-or-literal rule the prose walker applies inline.
-            Event::InlineMath(t) | Event::DisplayMath(t) => {
-                cur_cell.push(match math_rows(&t, budget).as_deref() {
-                    Some([row]) => Span::styled(row.clone(), style),
-                    _ => Span::styled(t.into_string(), Style::default().fg(LIME)),
-                });
-            }
-            Event::SoftBreak | Event::HardBreak => cur_cell.push(Span::raw(" ".to_string())),
-            Event::FootnoteReference(name) => cur_cell.push(footnote(&name)),
-            _ => {}
+            Event::End(TagEnd::Table) => break,
+            Event::DisplayMath(latex) => cell.inline_math(&latex),
+            Event::HardBreak => cell.text(" "),
+            event => cell.event(event, p),
         }
     }
 
-    let n_cols = head_cells
-        .len()
-        .max(body_rows.iter().map(Vec::len).max().unwrap_or(0));
+    let n_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     if n_cols == 0 {
         return Vec::new();
     }
 
-    let nat_w = |row: &[Vec<Span<'static>>], i: usize| -> usize {
-        row.get(i).map_or(0, |c| span_run_width(c))
-    };
     let mut widths: Vec<usize> = (0..n_cols)
         .map(|i| {
-            once(nat_w(&head_cells, i))
-                .chain(body_rows.iter().map(|r| nat_w(r, i)))
-                .max()
-                .unwrap_or(0)
-                .max(1)
+            let cells = rows.iter().filter_map(|row| row.get(i));
+            cells.map(|cell| span_run_width(cell)).fold(1, usize::max)
         })
         .collect();
     // Chrome: "│ " + cell + (" │ " + cell) * (n-1) + " │"  =  3n + 1 columns.
@@ -604,12 +549,11 @@ fn render_table<'a, I: Iterator<Item = Event<'a>>>(
     }
 
     let mut out = Vec::new();
-    if !head_cells.is_empty() {
-        out.extend(render_table_row(&head_cells, &widths, aligns));
-    }
-    out.push(render_table_rule(&widths));
-    for r in &body_rows {
-        out.extend(render_table_row(r, &widths, aligns));
+    for (i, row) in rows.iter().enumerate() {
+        out.extend(render_table_row(row, &widths, aligns));
+        if i == 0 {
+            out.push(render_table_rule(&widths));
+        }
     }
     out
 }

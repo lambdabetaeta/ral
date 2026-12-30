@@ -238,7 +238,7 @@ const UNSAID: (&str, u32) = ("", 0);
 
 /// Rows for what the human has typed and is still waiting on — prompts and the
 /// commands queued among them — in the very chrome a committed prompt wears,
-/// washed to read as pending and capped to `max_rows`.
+/// washed to read as pending and capped to `max_rows`, of which only so much is laid out.
 ///
 /// Stripped to the ink, unlike the transcript: a chrome block frames itself in
 /// blank rows so it can breathe among its neighbours, and the strip has none —
@@ -250,10 +250,17 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
     }
 
     let mut out = Vec::new();
+    let mut more = false;
     for message in messages {
-        let prompt = BlockState::aside(Chrome::Prompt(message.clone()));
-        let (railed, _) =
-            prompt.railed(&BlockKind::Aside, width, AgentSlot::default(), None, UNSAID);
+        let shown: String = message.split_inclusive('\n').take(max_rows).collect();
+        more = shown.len() < message.len();
+        let (railed, _) = BlockState::aside(Chrome::Prompt(shown)).railed(
+            &BlockKind::Aside,
+            width,
+            AgentSlot::default(),
+            None,
+            UNSAID,
+        );
         let rows = trim_blanks(railed, Row::is_blank);
         // The fence marks the plane's edge, so no wash is laid under it.
         out.extend((!rows.is_empty()).then(|| line::prompt_fence(width)));
@@ -261,14 +268,17 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
             rows.into_iter()
                 .map(|row| row.wash(QUEUED_PROMPT_BG, width)),
         );
+        more |= out.len() > max_rows;
+        if more {
+            break;
+        }
     }
 
-    if out.len() > max_rows {
-        let hidden = out.len() - (max_rows - 1);
+    if more {
         out.truncate(max_rows - 1);
         out.push(
             Row::bare(Line::from(Span::styled(
-                format!("⋯ ({hidden} more)"),
+                "⋯ more",
                 Style::default().fg(SLATE).add_modifier(Modifier::ITALIC),
             )))
             .wash(QUEUED_PROMPT_BG, width),
@@ -378,15 +388,11 @@ impl BlockState {
         }
     }
 
-    /// Weigh a burst's deliberation against the prose it became, reporting
-    /// whether that moved it.
-    pub(super) fn set_answer_chars(&mut self, chars: u32) -> bool {
-        let BlockNote::Burst { answer_chars } = &mut self.note else {
-            return false;
-        };
-        let moved = *answer_chars != chars;
-        *answer_chars = chars;
-        moved
+    /// Weigh a burst's deliberation against the prose it became.
+    pub(super) fn set_answer_chars(&mut self, chars: u32) {
+        if let BlockNote::Burst { answer_chars } = &mut self.note {
+            *answer_chars = chars;
+        }
     }
 
     /// `part`'s dial, `None` where the part has none — the one answer every

@@ -10,10 +10,7 @@ fn over_wide_span_keeps_its_tail() {
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
         .collect();
     for r in &rows {
-        assert!(
-            cells(r) <= 40,
-            "no row overruns the terminal: {r:?}"
-        );
+        assert!(cells(r) <= 40, "no row overruns the terminal: {r:?}");
     }
     let kept: usize = rows.iter().map(|r| r.matches('a').count()).sum();
     assert_eq!(kept, 200, "every character survives: {rows:?}");
@@ -36,4 +33,15 @@ fn a_formula_that_cannot_be_set_is_shown_as_its_source() {
         });
         assert_eq!(shown, [(); 2].map(|()| latex.replace(' ', "")));
     }
+}
+
+#[test]
+fn a_link_in_a_table_shows_its_address() {
+    let src = "| of | at |\n|---|---|\n| **a** b | [manual](https://a.example) |";
+    let shown = render_md(src, 80, MD_INDENT);
+    let shown: Vec<_> = shown.iter().map(crate::tui::text::text).collect();
+    assert!(
+        shown[2].contains("│ a b │ manual (https://a.example) │"),
+        "{shown:?}"
+    );
 }

@@ -117,13 +117,12 @@ impl Mirror {
         }
     }
 
-    /// Annotate the block the fold just opened at `at`.
+    /// Annotate the block the fold just opened at `at`; [`Self::step`] has marked it.
     fn opened(&mut self, at: usize) {
         let Some((kind, state)) = self.fold.slot_mut(at) else {
             return;
         };
         *state = BlockState::new(kind, self.thinking);
-        self.touch(at);
         self.grain(at);
     }
 
@@ -138,12 +137,8 @@ impl Mirror {
         let Some(above) = at.checked_sub(1) else {
             return;
         };
-        if self
-            .fold
-            .slot_mut(above)
-            .is_some_and(|(_, state)| state.set_answer_chars(chars))
-        {
-            self.touch(above);
+        if let Some((_, state)) = self.fold.slot_mut(above) {
+            state.set_answer_chars(chars);
         }
     }
 }

@@ -193,10 +193,10 @@ pub(super) fn mix(from: Color, to: Color, t: f32) -> Color {
     Color::Rgb(lerp(fr, tr), lerp(fg, tg), lerp(fb, tb))
 }
 
-/// Carry `c` toward white by `step / 3` of the remaining distance, so step 3 is
-/// white. Hue survives the ramp, so agent identity never collides with value.
+/// Carry `c` toward white by a quarter of the distance for each `step` of three.
+/// Hue survives the ramp, so agent identity never collides with value.
 pub(super) fn lighten(c: Color, step: u8) -> Color {
-    mix(c, Color::Rgb(255, 255, 255), f32::from(step) / 3.0)
+    mix(c, Color::Rgb(255, 255, 255), f32::from(step) / 4.0)
 }
 
 /// Drain `c` toward the grey of its own Rec. 601 luma by `t`: hue goes, and

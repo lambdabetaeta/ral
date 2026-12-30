@@ -21,8 +21,9 @@ impl Plain {
     fn block(&mut self, block: &Block<BlockState>, agent: AgentSlot) {
         let Drawn { rows, spacing, .. } = block.slot().log_rows(block.kind(), agent);
         for row in self.above.collapse(spacing, &rows) {
-            for span in &row.clone().into_line().spans {
-                self.text.push_str(&span.content);
+            let line = row.clone().into_line().to_string();
+            if !line.trim().is_empty() {
+                self.text.push_str(&line);
             }
             self.text.push('\n');
         }
