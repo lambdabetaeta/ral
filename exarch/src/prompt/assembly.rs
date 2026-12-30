@@ -127,7 +127,10 @@ fn agents_files_read_the_config_dir_first_then_the_repo_chain_outermost_first() 
     link(&step, config.join("AGENTS.md")).unwrap();
     let dots = ral_core::test_helper::real(root.join("dots"));
     let read = |shared: &dyn Fn(&RealPath) -> bool| {
-        boot(|reader| read_agents_in(&[&sub], Some(&config), &from_shared(reader, shared)))
+        boot(|reader| {
+            let links = |at: &_, own| from_shared(at, own, shared);
+            read_agents(&[&sub], Some(&config), reader, &links)
+        })
     };
     assert_eq!(read(&|_| false), "own\n\nrepo\n\nsub");
     assert_eq!(read(&|at| dots.contains(at)), "own\n\nrepo\n\nsub");
@@ -158,7 +161,7 @@ fn an_agents_file_that_cannot_be_read_is_skipped() {
         lay(&root, &[(".git", ""), ("sub/AGENTS.md", "sub")]);
         let (sub, above) = (root.join("sub"), root.join("AGENTS.md"));
         make(&above).unwrap();
-        let read = boot(|reader| read_agents_in(&[&sub], None, &from_shared(reader, &|_| true)));
+        let read = boot(|reader| read_agents(&[&sub], None, reader, &|_, _| true));
         assert_eq!(read, "sub", "{what}");
         let failure = boot(|reader| reader.read_guidance(&above, |_| true)).unwrap_err();
         let silent = matches!(failure, LocateError::Io(e) if e.kind() == ErrorKind::NotFound);

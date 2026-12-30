@@ -6,10 +6,11 @@ mod place;
 
 pub(crate) use place::furnish;
 
+use crate::failure::one_line;
 use crate::skill::{self, Boot};
-use ral_core::authority::policy::{Baseline, GrantStack, LocateError};
+use ral_core::authority::policy::{Baseline, FsOp, GrantStack, LocateError};
 use ral_core::environ::EnvVars;
-use ral_core::path::{CwdPath, RealPath};
+use ral_core::path::{CwdPath, RealPath, Trace};
 use ral_core::protocol::probe::Grants;
 use std::fmt::Write;
 use std::io::ErrorKind;
@@ -64,8 +65,8 @@ pub fn assemble(
     let persona = persona_section(files, &reader)?;
     let person = Boot::new(&ambient, baseline, &env, cwd);
     // Under its own name a file is read whatever the grant; where a link led, as the grant says.
-    let workspace = read_agents(roots, &|file, _| {
-        (reader.read_guidance(file, |_| true)).or_else(|_| person.read_guidance(file, |_| false))
+    let workspace = read_agents(roots, config_dir().as_deref(), &person, &|at, _| {
+        stack.admits_fs(baseline, FsOp::Read, at)
     });
     let skills = skill::discover_metadata(&skill::roots(cwd.as_path()), &mut reader);
     Ok(assemble_spine(
@@ -121,7 +122,9 @@ pub fn assemble_guest(
 
     let roots: Vec<&Path> = host_folders.iter().map(|root| root.as_path()).collect();
     let shared = |at: &RealPath| host_folders.iter().any(|root| root.contains(at));
-    let workspace = read_agents(&roots, &from_shared(&reader, &shared));
+    let workspace = read_agents(&roots, config_dir().as_deref(), &reader, &|at, own| {
+        from_shared(at, own, &shared)
+    });
     let skills = skill::builtin_metadata();
 
     Ok(assemble_spine(
@@ -257,6 +260,11 @@ pub(crate) fn with_grant(template: &str, grants: &Grants) -> String {
     template.replace(GRANT_PLACEHOLDER, &grant_section(grants))
 }
 
+/// Where the operator's own `AGENTS.md` lies.
+fn config_dir() -> Option<PathBuf> {
+    crate::app::EXARCH.xdg_dir(ral_core::path::XdgKind::Config)
+}
+
 /// The `AGENTS.md` chain's text, outermost first so the most specific file's
 /// recency dominates: the operator's `<config>/AGENTS.md` — the trusted XDG
 /// root [`crate::config`] loads `config.ral` from — then every `AGENTS.md`
@@ -264,37 +272,15 @@ pub(crate) fn with_grant(template: &str, grants: &Grants) -> String {
 /// down to `cwd`.  Outside a repo, only `cwd/AGENTS.md`.
 ///
 /// The repo files sit in the agent's own writable tree, so unlike `config.ral`
-/// they are untrusted: `read` judges where a link leads.  One that cannot be
+/// they are untrusted: `links` judges where a link leads.  One that cannot be
 /// read is skipped and said so — prompt text is a convenience, as an ignore
 /// file is.  They add prompt text, never capabilities, and cannot widen the grant.
-fn read_agents(roots: &[&Path], read: &ReadGuidance<'_>) -> String {
-    read_agents_in(
-        roots,
-        crate::app::EXARCH
-            .xdg_dir(ral_core::path::XdgKind::Config)
-            .as_deref(),
-        read,
-    )
-}
-
-/// The text of a file of guidance; the flag says that it is the person's own.
-type ReadGuidance<'a> = dyn Fn(&Path, bool) -> Result<String, LocateError> + 'a;
-
-/// For a machine: where a link led, only a file that is `shared`. A link of the person's own may
-/// lead anywhere, but one that lies in a shared folder may be an agent's.
-fn from_shared<'a>(
-    reader: &'a Boot<'_>,
-    shared: &'a dyn Fn(&RealPath) -> bool,
-) -> impl Fn(&Path, bool) -> Result<String, LocateError> + 'a {
-    move |file, own| {
-        reader.read_guidance(file, |at| {
-            shared(at.real()) || own && !at.passed().iter().any(shared)
-        })
-    }
-}
-
-/// [`read_agents`] with the operator's file in `config_dir`.
-fn read_agents_in(roots: &[&Path], config_dir: Option<&Path>, read: &ReadGuidance<'_>) -> String {
+fn read_agents(
+    roots: &[&Path],
+    config_dir: Option<&Path>,
+    reader: &Boot<'_>,
+    links: &dyn Fn(&Trace, bool) -> bool,
+) -> String {
     let mut dirs = Vec::new();
     for dir in config_dir.into_iter().chain(
         roots
@@ -308,14 +294,23 @@ fn read_agents_in(roots: &[&Path], config_dir: Option<&Path>, read: &ReadGuidanc
     let mut texts = Vec::new();
     for dir in dirs {
         let file = dir.join("AGENTS.md");
-        let shown = ral_core::path::shown(&file);
-        match read(&file, config_dir == Some(&*dir)) {
+        let own = config_dir == Some(&*dir);
+        match reader.read_guidance(&file, |at| links(at, own)) {
             Ok(text) => texts.push(text),
             Err(LocateError::Io(e)) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => ral_core::errln!("exarch: skipped {shown}: {e}"),
+            Err(e) => {
+                let told = format!("skipped {}: {e}", ral_core::path::shown(&file));
+                ral_core::errln!("exarch: {}", one_line(&told));
+            }
         }
     }
     texts.join("\n\n")
+}
+
+/// For a machine: where a link led, only a file that is `shared`. A link of the person's `own` may
+/// lead anywhere, but one that lies in a shared folder may be an agent's.
+fn from_shared(at: &Trace, own: bool, shared: &dyn Fn(&RealPath) -> bool) -> bool {
+    shared(at.real()) || own && !at.passed().iter().any(shared)
 }
 
 /// Concatenate the `--system` files into one section body, blank-line
