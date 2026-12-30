@@ -2,6 +2,7 @@
 
 use super::prepare_provider;
 use crate::account_store::AccountStore;
+use crate::config::Run;
 use crate::launcher::{Launcher, NextWindow};
 use crate::provider::{PickByName, ProviderSource, ProviderStores};
 use crate::record::AgentCommand;
@@ -32,8 +33,9 @@ pub(super) fn windowed(
     let folder = runs::works_in(run.as_ref(), &cwd);
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
     let reread = || {
-        let now = product::EXARCH_PRODUCT.accounts(Some(&folder), None);
-        account_store.restate(now.and_then(|now| now.stated()));
+        let project = app::EXARCH.existing_project(folder.as_path());
+        let now = product::EXARCH_PRODUCT.account_store_of(project, Run::Living);
+        account_store.restate(now.stated());
     };
     let stores = ProviderStores::new(account_store.prepare()?, app::EXARCH);
     let opened = prepare_provider(
@@ -126,7 +128,8 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
     let (account_store, provider_source) = match machine {
         // Before any thread; a keychain is asked only once a command needs it.
         Machine::Here(app) => {
-            let account_store = product.account_store_of(app.project_of_run(&run));
+            let project = app.project_of_run(&run);
+            let account_store = product.account_store_of(project, Run::Starting);
             let live = |store| ProviderSource::Live(ProviderStores::new(store, app));
             let provider_source = account_store.swept().map(live);
             (account_store, provider_source)
@@ -151,7 +154,7 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
     };
     let reread = || {
         if let Machine::Here(app) = &machine {
-            let now = product.account_store_of(app.project_of_run(&run));
+            let now = product.account_store_of(app.project_of_run(&run), Run::Living);
             account_store.restate(now.stated());
         }
     };

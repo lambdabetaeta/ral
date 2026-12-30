@@ -111,6 +111,7 @@ pub(crate) fn opened(
     let _slow = boot::unless_soon("still waiting for the exarchate to begin".into());
     let ends = start(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
     boot::unless_stopped(stop, move || Window::on(ends, None))
+        .map_err(|why| format!("could not wait for the exarchate: {why}"))?
         .ok_or("stopped: the exarchate did not begin")?
         .map_err(|why| format!("the exarchate did not begin:\n{why}"))
 }

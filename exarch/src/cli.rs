@@ -53,7 +53,6 @@ const OTHER: &str = "Other";
         ArgGroup::new("headless_mode")
             .args(["headless", "prompt"])
             .multiple(true)
-            .conflicts_with("chat")
     )
 )]
 // Each bool is a switch of its own.
@@ -335,13 +334,19 @@ impl Cli {
     /// `--detach`, begins what outlives it.
     pub(crate) fn of(matches: &ArgMatches) -> Result<Self, clap::Error> {
         let cli = Self::from_arg_matches(matches)?;
+        let refused = |why| Err(Self::command().error(ErrorKind::ArgumentConflict, why));
+        if cli.is_headless() && cli.launch.chat {
+            return refused(
+                "the argument '--chat' begins a chat, which '--prompt' and '--headless' only do \
+                 with '--detach'",
+            );
+        }
         if cli.is_headless() && cli.launch.exarchate_idle.is_some() {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
+            return refused(
                 "the argument '--exarchate-idle <DURATION>' says how long an exarchate waits for a \
                  window; without '--detach', '--prompt' and '--headless' begin one that ends with \
                  its reply",
-            ));
+            );
         }
         Ok(cli)
     }
@@ -577,7 +582,7 @@ pub(crate) fn read_secret(prompt: &str) -> Result<String, String> {
         let line = crate::boot::unless_stopped(&stop, secret_line);
         disable_raw_mode().map_err(failed)?;
         ral_core::errln!();
-        line.transpose()
+        line.map_err(failed)?.transpose()
     } else {
         secret_line().map(Some)
     };
@@ -686,6 +691,7 @@ mod tests {
         assert!(parse(&["--prompt", "do it"]).unwrap().is_headless());
         let resumed = parse(&["--resume", "--continue", "--headless"]).unwrap();
         assert!(resumed.launch.carry_on && resumed.is_headless());
+        parse(&["--detach", "--chat", "--prompt", "hello"]).unwrap();
         for setting in [&["--at", "box"][..], &["--vm"], &["--chat"], &[]] {
             let resumed = [setting, &["--resume", "--continue"]].concat();
             assert!(parse(&resumed).is_ok(), "{setting:?}");

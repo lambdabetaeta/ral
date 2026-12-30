@@ -1,9 +1,18 @@
 //! The embedded agent library, `data/agent.ral`, and the docs it carries.
 
-use ral_core::shell::load::LoadError;
-use ral_core::shell::runtime::Mooring;
+use crate::failure::{ExarchFailure, PolicyFailure};
+use ral_core::error::Error;
+use ral_core::fact::Reason;
+use ral_core::io::terminal::TerminalState;
+use ral_core::path::CwdPath;
+use ral_core::shell::boot::{BakedPrelude, boot_runtime};
+use ral_core::shell::load::{LoadError, unheard_shell};
+use ral_core::shell::runtime::{Break, Mooring};
 use ral_core::source::SourceOrigin;
-use ral_core::{Shell, Value};
+use ral_core::{Builtins, Shell, Value};
+
+/// The prelude baked into this binary at build time by `build.rs`.
+pub static PRELUDE: BakedPrelude = ral_core::baked_prelude!();
 
 const AGENT_SOURCE: &str = include_str!("../data/agent.ral");
 
@@ -17,6 +26,25 @@ pub fn install_agent_library(mooring: &Mooring, shell: &mut Shell) -> Result<Val
     let origin = SourceOrigin::named("<exarch:agent>");
     ral_core::shell::load::extend_session(mooring, shell, AGENT_SOURCE, &origin, None)
         .map_err(|e| e.with_context("exarch agent library"))
+}
+
+/// A shell for a file that shapes a launch: it has the prelude, and what it prints is thrown away.
+///
+/// # Errors
+/// The host's system reads cannot be resolved.
+pub(crate) fn reader(cwd: &CwdPath) -> Result<Shell, Error> {
+    let runtime = boot_runtime(TerminalState::default(), &PRELUDE, &Builtins::default())?;
+    unheard_shell(runtime, cwd.clone())
+}
+
+/// Why a text of exarch's own did not load: its compiler may have had no thread.
+pub(crate) fn unloaded(why: LoadError) -> Error {
+    match why {
+        LoadError::Run(Break::Error(error)) => error,
+        other => Error::new(Reason::host(&ExarchFailure::Policy(
+            PolicyFailure::Unloaded(other.plain()),
+        ))),
+    }
 }
 
 /// One-line docs for `agent.ral`'s helpers.  They are ral closures, not

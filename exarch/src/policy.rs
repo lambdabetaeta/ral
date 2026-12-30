@@ -30,6 +30,7 @@ use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
 use ral_core::path::{CwdPath, XdgKind, utf8};
+use ral_core::process::until_a_signal;
 #[cfg(target_os = "linux")]
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
@@ -230,7 +231,7 @@ pub(crate) fn house(
         return Ok(stack);
     }
     let resolver = resolver(cwd, scratch, &[])?;
-    let files = CapabilityFile::all(restrict_files, "--restrict", cwd)?;
+    let files = CapabilityFile::all(restrict_files, "--restrict", cwd, &until_a_signal())?;
     push_restricts(&mut stack, &files, &resolver)?;
     Ok(secure_host_stack(stack, &hidden(&files), &resolver)?)
 }
@@ -549,7 +550,8 @@ mod tests {
     ) -> Sandbox {
         let cwd = CwdPath::new(dir.to_path_buf()).unwrap();
         let read = |files: &[_], flag| {
-            CapabilityFile::all(files, flag, &cwd).unwrap_or_else(|why| panic!("{}", why.plain()))
+            CapabilityFile::all(files, flag, &cwd, &until_a_signal())
+                .unwrap_or_else(|why| panic!("{}", why.plain()))
         };
         Sandbox {
             extend: read(extension.map_or(&[], std::slice::from_ref), "--extend")

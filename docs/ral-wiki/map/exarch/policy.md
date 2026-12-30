@@ -29,8 +29,8 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Loading and profiles: `policy/`
 
-- `load.rs`: `CapabilityFile::all` runs `ral_core::shell::load::profile::load_capabilities_from_path` on each file, in a shell of its own and under the flag that named the file, preserving full `LoadError::plain()` compiler diagnostics on failure; an `exit` or stop inside a profile becomes `crate::failure::PolicyFailure::EscapedLoad`.
-- `profile.rs` embeds the six profiles (`include_str!` of `exarch/data/*.exarch.ral`); `Profile` lists them loosest first. `parse_profile` reports `PolicyFailure::UnknownProfile` for an unknown name. `profile_grant`, from which every exarchate starts, evaluates a profile to a `Grant` in a shell at the filesystem root, adds `env: []` to all but `dangerous`, and is the guest ceiling under `--vm` and in exarch-gui.
+- `load.rs`: `CapabilityFile::all` runs `ral_core::shell::load::profile::load_capabilities_from_path` on each file, in a shell of its own (`library::reader`: the prelude, and nothing printed) that ends with the start's stop, and under the flag that named the file, preserving full `LoadError::plain()` compiler diagnostics on failure; an `exit` or stop inside a profile becomes `crate::failure::PolicyFailure::EscapedLoad`.
+- `profile.rs` embeds the six profiles (`include_str!` of `exarch/data/*.exarch.ral`); `Profile` lists them loosest first. `parse_profile` reports `PolicyFailure::UnknownProfile` for an unknown name. `profile_grant`, from which every exarchate starts, evaluates a profile to a `Grant` in such a shell at the filesystem root, adds `env: []` to all but `dangerous`, and is the guest ceiling under `--vm` and in exarch-gui.
 - What each profile grants is stated in `exarch/PROFILES.md` and in `exarch/data/{dangerous,reasonable,edit-only,read-only,minimal,confined}.exarch.ral`; `exarch/examples/git.exarch.ral` is the canonical `--extend`.
 - `policy/golden/default-boot-grant.md` pins the boot grant the prompt prints ([[map/exarch|exarch]], [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 

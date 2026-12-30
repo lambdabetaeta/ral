@@ -4,7 +4,7 @@ use crate::account_store::AccountStore;
 use crate::agent::fleet::Fleet;
 use crate::agent_directory::{ActionId, UserAction};
 use crate::config::change::{self, Weighed};
-use crate::config::{self, Endpoint, Stated};
+use crate::config::{self, Endpoint, Run, Stated};
 use crate::policy::{self, Sandbox};
 use crate::product::Product;
 use crate::provider::ProviderStores;
@@ -58,7 +58,7 @@ impl Configs {
                 (all([now.clone(), project]), all([now, other]))
             }
             ConfigFile::Project => {
-                let global = config::global(app, self.product.config_label)?;
+                let global = config::global(Run::Living, app, self.product.config_label)?;
                 (all([global, now.clone()]), all([other, now]))
             }
         };

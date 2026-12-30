@@ -11,10 +11,10 @@
 //! `read-only` and `edit-only` withhold the GPU.
 
 use crate::failure::{ExarchFailure, PolicyFailure};
+use crate::library;
 use ral_core::authority::grant::value::{Grant, listed};
 use ral_core::error::Error;
 use ral_core::fact::Reason;
-use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
 use serde::{Deserialize, Serialize};
@@ -137,14 +137,13 @@ pub fn parse_profile(name: &str) -> Result<Profile, Error> {
 /// Fails if evaluating or validating the built-in policy fails.
 ///
 /// # Panics
-/// Never: a filesystem root is a working directory and every built-in profile compiles.
+/// Never: a filesystem root is a working directory.
 pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
     let what = format!("built-in profile '{profile}'");
     let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
     let root = CwdPath::new(root).expect("a filesystem root is a working directory");
-    let mut shell = ral_core::Builtins::default()
-        .shell(TerminalState::default(), root)
-        .map_err(|e| e.with_context(format!("{what} cannot load")))?;
+    let mut shell =
+        library::reader(&root).map_err(|e| e.with_context(format!("{what} cannot load")))?;
     let origin = SourceOrigin::named(format!("<built-in:{profile}>"));
     let loaded = super::load::load(&what, || {
         ral_core::shell::load::profile::load_capabilities_from_str(
@@ -154,13 +153,7 @@ pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
             &origin,
         )
     });
-    let mut grant = loaded.map_err(|e| match e {
-        ral_core::shell::load::LoadError::Run(ral_core::shell::runtime::Break::Error(err)) => err,
-        other => unreachable!(
-            "built-in profile '{profile}' must compile and settle:\n{}",
-            other.plain()
-        ),
-    })?;
+    let mut grant = loaded.map_err(library::unloaded)?;
     if profile != Profile::Dangerous {
         grant.allow.env = listed([]);
     }

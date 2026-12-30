@@ -104,11 +104,10 @@ fn ral_core_names_no_async_runtime() {
 
 /// Each of these panics its caller where the system refuses a thread, and is to
 /// be mended and struck from the list.
-const STILL_PANIC: [&str; 9] = [
+const STILL_PANIC: [&str; 8] = [
     "desktop/src/window/accounts.rs",
     "desktop/src/window/conversation.rs",
     "exarch/src/agent/listen.rs",
-    "exarch/src/boot.rs",
     "exarch/src/tui/app.rs",
     "exarch/src/tui/commands.rs",
     "exarch/src/tui/login.rs",

@@ -156,7 +156,9 @@ pub(crate) fn ask(
         Ok((_, text)) if text.is_empty() && before == Answer::default() => return Ok(()),
         Ok(read) => read,
         Err(why) => {
-            return writeln!(out, "{shown}: {why}\nWhat you approved of it before holds.")
+            // Of what an agent may have written, nothing acts on the terminal.
+            let why: String = why.lines().map(|line| printable(line) + "\n").collect();
+            return writeln!(out, "{shown}: {why}What you approved of it before holds.")
                 .map_err(failed);
         }
     };
@@ -167,12 +169,7 @@ pub(crate) fn ask(
         text,
         refused: None,
     };
-    let refused = before.refused.clone().filter(|_| !again);
-    let asking = Answer {
-        refused,
-        ..before.clone()
-    };
-    let next = asked(&asking, next, folder, lines, out).map_err(failed)?;
+    let next = asked(&before, next, again, folder, lines, out).map_err(failed)?;
     if next == before {
         return Ok(());
     }
@@ -187,10 +184,12 @@ pub(crate) fn ask(
     Ok(project.replace(ANSWER, &to_datum_vec(next), Visibility::Private)?)
 }
 
-/// What to keep: `next`, once the person has said yes, or where it says the same as `was`.
+/// What to keep: `next`, once the person has said yes, or where it says the same as `was`. What
+/// he refused he is asked about `again`, or not.
 fn asked(
     was: &Answer,
     next: Answer,
+    again: bool,
     folder: &CwdPath,
     lines: &mut impl BufRead,
     out: &mut impl Write,
@@ -203,7 +202,7 @@ fn asked(
             ..next
         });
     }
-    if was.refused.as_ref() == Some(&next.approved) {
+    if !again && was.refused.as_ref() == Some(&next.approved) {
         return Ok(was.clone());
     }
     let heading = if was.text.is_empty() {
@@ -306,12 +305,12 @@ pub(crate) fn weigh(
                     shown(&path)
                 ));
             }
-            let says = says(Run::Proposed, LABEL, &path, text, folder)?;
+            let says = says(Run::Living, LABEL, &path, text, folder)?;
             (was.text, was.approved, says, was.before)
         }
         ConfigFile::Global => {
             let was = global_file(app)?.read()?.unwrap_or_default();
-            let had = says(Run::Proposed, super::LABEL, &path, &was, folder)?;
+            let had = says(Run::Living, super::LABEL, &path, &was, folder)?;
             // Nobody is asked about it again, so it must say the same everywhere.
             if text.contains('~') || text.contains("xdg:") {
                 return Err(
@@ -688,7 +687,7 @@ mod tests {
             before: Vec::new(),
         };
         let folder = crate::config::here(LABEL).unwrap();
-        let next = asked(was, next, &folder, &mut Cursor::new(input), &mut out);
+        let next = asked(was, next, false, &folder, &mut Cursor::new(input), &mut out);
         (next, String::from_utf8(out).unwrap())
     }
 
@@ -863,7 +862,15 @@ mod tests {
         };
         let folder = crate::config::here(LABEL).unwrap();
         let mut out = Vec::new();
-        asked(&was, next, &folder, &mut Cursor::new("n\n"), &mut out).unwrap();
+        asked(
+            &was,
+            next,
+            false,
+            &folder,
+            &mut Cursor::new("n\n"),
+            &mut out,
+        )
+        .unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("has the text that it had") && out.contains("variable, B."));
     }

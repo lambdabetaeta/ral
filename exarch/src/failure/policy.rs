@@ -27,6 +27,8 @@ pub(crate) enum PolicyFailure {
     UnknownProfile { name: String, offered: Vec<String> },
     #[error("policy load for {flag} {cause}")]
     EscapedLoad { flag: String, cause: EscapedLoad },
+    #[error("a text of exarch's own did not load: {0}")]
+    Unloaded(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

@@ -15,7 +15,6 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 - Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). Core lays `FreshSession::env` on the shell before `boot::boot_engine`, which takes the scratch directory from it and resolves the root's ceiling in it.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::boot_engine`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].
 - `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`: core's writer in `JsonDialect::Conventional`, a variant keyed by its label and bytes in base64.
-- `PRELUDE` is the baked prelude both carriers boot with.
 
 ## `report.rs`
 

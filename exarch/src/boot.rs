@@ -4,6 +4,7 @@
 
 use crate::app::SCRATCH_VAR;
 use crate::failure::{EngineFailure, ExarchFailure};
+use crate::library;
 #[cfg(target_os = "linux")]
 use crate::policy::denials;
 use crate::policy::{Ceiling, peers};
@@ -39,28 +40,32 @@ pub fn face_process_signals(terminal: &TerminalState) -> io::Result<ScopeNode> {
 /// Say `word` on stderr, unless what this returns is dropped soon.
 pub(crate) fn unless_soon(word: String) -> mpsc::Sender<Infallible> {
     let (waits, over) = mpsc::channel();
-    std::thread::spawn(move || {
+    // Without a thread it stays unsaid.
+    drop(std::thread::Builder::new().spawn(move || {
         if over.recv_timeout(Duration::from_secs(3)) == Err(RecvTimeoutError::Timeout) {
             ral_core::errln!("{word}");
         }
-    });
+    }));
     waits
 }
 
 /// What `work` comes to, unless `stop` is cancelled first: its thread, which may hang, is then left.
+///
+/// # Errors
+/// The system has no thread to give.
 pub(crate) fn unless_stopped<T: Send + 'static>(
     stop: &Scope,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> io::Result<Option<T>> {
     let (tell, told) = mpsc::channel();
-    std::thread::spawn(move || drop(tell.send(work())));
+    std::thread::Builder::new().spawn(move || drop(tell.send(work())))?;
     while !stop.is_cancelled() {
         match told.recv_timeout(Duration::from_millis(20)) {
             Err(RecvTimeoutError::Timeout) => {}
-            done => return done.ok().filter(|_| !stop.is_cancelled()),
+            done => return Ok(done.ok().filter(|_| !stop.is_cancelled())),
         }
     }
-    None
+    Ok(None)
 }
 
 /// Exarch's process half, under either carrier: [`place_runtime`], and `detach`
@@ -82,8 +87,8 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 /// # Errors
 /// A host whose system reads cannot be resolved, which can run nothing.
 pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
-    let mut runtime = boot_runtime(spec.terminal, &shell_eval::PRELUDE, &builtins::builtins())?;
-    runtime.install_library_docs(crate::library::agent_library_docs());
+    let mut runtime = boot_runtime(spec.terminal, &library::PRELUDE, &builtins::builtins())?;
+    runtime.install_library_docs(library::agent_library_docs());
     Ok(runtime)
 }
 
@@ -92,10 +97,7 @@ pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 /// Grant resolution uses the scratch path from the attach, even if a run overrides its environment.
 ///
 /// # Errors
-/// A session that names no scratch, or whose ceiling does not resolve.
-///
-/// # Panics
-/// Panics if the embedded agent library fails to load.
+/// A session that names no scratch, whose ceiling does not resolve, or whose library does not load.
 pub fn boot_engine(session: &FreshSession, shell: &mut Shell) -> Result<GrantStack, Error> {
     let Some(scratch) = session.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
@@ -107,8 +109,8 @@ pub fn boot_engine(session: &FreshSession, shell: &mut Shell) -> Result<GrantSta
     shell.set_written_before()?;
     let ceiling = peers(&stated(session)?, &shell.grant_resolver())
         .map_err(|e| e.with_context("exarch engine"))?;
-    crate::library::install_agent_library(&ral_core::shell::runtime::Mooring::adrift(), shell)
-        .unwrap_or_else(|e| panic!("exarch: embedded agent library failed to load: {e:?}"));
+    library::install_agent_library(&ral_core::shell::runtime::Mooring::adrift(), shell)
+        .map_err(library::unloaded)?;
     seed_no_color(shell);
     shell.set_exit_hints(ral_core::shell::runtime::ExitHints::bundled());
     shell_eval::arm_session_ledgers(shell);
@@ -632,9 +634,9 @@ mod tests {
             heard.cancel(RootCause::Cancelled);
             1
         };
-        assert_eq!(super::unless_stopped(&stop, work), None);
+        assert_eq!(super::unless_stopped(&stop, work).unwrap(), None);
         assert_eq!(
-            super::unless_stopped(&SessionScope::default(), || 1),
+            super::unless_stopped(&SessionScope::default(), || 1).unwrap(),
             Some(1)
         );
     }

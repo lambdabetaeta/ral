@@ -8,7 +8,7 @@ An agent may have written a project's file, and a declaration decides where the 
 
 ## Where
 
-- `evaluate_trusted` in `exarch/src/config.rs` makes a shell for the purpose in the file's folder, discards its output (`discard_output`, `core/src/shell/load.rs`) and runs the source under the default `Layer`. The network policy file shares it (`exarch/src/net_policy.rs`).
+- `evaluate_trusted` in `exarch/src/config.rs` makes a shell for the purpose, which stands in the project's folder for a project's file and in the process's for the others, has the prelude and throws away its output (`library::reader`, over `unheard_shell` in `core/src/shell/load.rs`), and runs the source under the default `Layer`. A text that an agent proposes for the global file has no builtin and no prelude. The network policy file shares it (`exarch/src/net_policy.rs`).
 - A failure of it quotes none of the file, since a key may be written there by mistake: `LoadError::unquoted` (`core/src/shell/load.rs`), pinned by `a_broken_config_is_placed_and_never_quoted`.
 - Pinned by `a_config_runs_no_program` in `exarch/src/config.rs`.
 

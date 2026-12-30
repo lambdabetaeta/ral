@@ -8,9 +8,9 @@
 //! no override and uses the embedded policy. Evaluated under the same
 //! no-authority grant as [`crate::config::global`].
 
+use crate::config;
 use crate::policy::Profile;
 use guest_abi::egress::{Host, NetPolicy};
-use ral_core::Value;
 use ral_core::data::datum::Datum;
 use ral_core::own::UserFile;
 use ral_core::shell::load::LoadError;
@@ -46,17 +46,7 @@ pub fn load() -> Result<NetPolicy, String> {
             SourceOrigin::named("<built-in:net-policy>"),
         )
     });
-    decode(
-        &crate::config::evaluate_trusted(
-            crate::config::Run::Starting,
-            &source,
-            &origin,
-            LABEL,
-            &crate::config::here(LABEL)?,
-            LoadError::plain,
-        )?,
-        &origin.to_string(),
-    )
+    decode(&source, &origin)
 }
 
 /// Where the machine policy lives: a system place, since the sandboxed guest
@@ -74,7 +64,7 @@ fn machine_policy() -> Result<Option<(String, SourceOrigin)>, String> {
         return Ok(None);
     };
     let file = UserFile::fixed(dir, name);
-    crate::config::read_optional_file(&file, LABEL)?
+    config::read_optional_file(&file, LABEL)?
         .map(|text| {
             SourceFile::new(file.path())
                 .map(|f| (text, SourceOrigin::File(f)))
@@ -90,12 +80,13 @@ struct RawNetPolicy {
     search: bool,
 }
 
-/// Decode the policy's terminal map into a [`NetPolicy`]. An unrecognised key
-/// is a hard error naming itself, never ignored — a policy that half-parses
-/// binds nobody.
-fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
-    let where_ = format!("{LABEL} {display}");
-    let RawNetPolicy { hosts, search } = crate::config::decode_data(value, &where_)?;
+/// The policy that `source` returns. An unrecognised key is a hard error naming itself, never
+/// ignored — a policy that half-parses binds nobody.
+fn decode(source: &str, origin: &SourceOrigin) -> Result<NetPolicy, String> {
+    let (run, cwd) = (config::Run::Starting, config::here(LABEL)?);
+    let value = config::evaluate_trusted(run, source, origin, LABEL, &cwd, LoadError::plain)?;
+    let where_ = format!("{LABEL} {origin}");
+    let RawNetPolicy { hosts, search } = config::decode_data(&value, &where_)?;
     let mut admitted = std::collections::HashSet::with_capacity(hosts.len());
     for raw in &hosts {
         let host = Host::parse(raw).map_err(|e| format!("{where_}: {e}"))?;
@@ -117,18 +108,7 @@ mod tests {
 
     /// Evaluate and decode a policy the way [`load`] does.
     fn parse(source: &str) -> Result<NetPolicy, String> {
-        let origin = SourceOrigin::named("<test:net-policy>");
-        decode(
-            &crate::config::evaluate_trusted(
-                crate::config::Run::Starting,
-                source,
-                &origin,
-                LABEL,
-                &crate::config::here(LABEL)?,
-                LoadError::plain,
-            )?,
-            "<test:net-policy>",
-        )
+        decode(source, &SourceOrigin::named("<test:net-policy>"))
     }
 
     fn hosts_policy(hosts: &[&str]) -> String {

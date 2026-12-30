@@ -47,9 +47,6 @@ pub(crate) fn arm_session_ledgers(shell: &mut Shell) {
     shell.arm_worker_retention(SETTLED_WORKER_RETENTION);
 }
 
-/// The prelude baked into this binary at build time by `build.rs`.
-pub static PRELUDE: ral_core::shell::boot::BakedPrelude = ral_core::baked_prelude!();
-
 /// A successful tool run, kept in named pieces so `agent::digest::render` can
 /// clip each section against its own cap and one oversized stream cannot crowd
 /// out the others.

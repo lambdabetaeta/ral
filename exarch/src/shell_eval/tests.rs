@@ -1044,6 +1044,7 @@ mod self_layer {
                 std::slice::from_ref(&f.extend),
                 "--extend",
                 &cwd,
+                &ral_core::process::until_a_signal(),
             ))
             .expect("the extension loads")
             .pop()

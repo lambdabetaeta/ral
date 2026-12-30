@@ -8,11 +8,13 @@ use crate::elaborator::UsePath;
 use crate::error::under_context;
 use crate::fact::{Denial, InvalidCause, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Node, Toplevel};
-use crate::path::{LeafMode, Located, Reading, walk_lenient};
+use crate::path::{CwdPath, LeafMode, Located, Reading, walk_lenient};
 use crate::process::Scope;
 use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
 use crate::shell::evaluator::{Mode, PhraseRun, run_phrases};
-use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
+use crate::shell::runtime::{
+    Break, Env, Error, ExitHints, Mooring, Runtime, Settled, Shell, Value,
+};
 use crate::source::{FileId, Source, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
 use std::borrow::Cow;
@@ -189,15 +191,20 @@ fn run_over_session(
     Ok(run_phrases(&top, env, Mode::Local, mooring, shell))
 }
 
-/// Throw away all that `shell` writes from here on, for a text that nobody has vouched for.
+/// A shell in `cwd` that throws away all that it writes.
 ///
 /// # Errors
 /// The discard device does not open.
-pub fn discard_output(shell: &mut Shell) -> std::io::Result<()> {
-    let sink = crate::io::Sink::File(Arc::new(crate::path::open_discard()?));
+pub fn unheard_shell(runtime: Runtime, cwd: CwdPath) -> Result<Shell, Error> {
+    let discard = crate::path::open_discard().map_err(|e| {
+        let device = IoSubject::Path("the discard device".into());
+        Error::io(IoOperation::Open, device, &e)
+    })?;
+    let sink = crate::io::Sink::File(Arc::new(discard));
+    let mut shell = Shell::fresh(runtime.into(), cwd, true);
     shell.io.stdout = sink.clone();
     shell.io.stderr = sink;
-    Ok(())
+    Ok(shell)
 }
 
 /// Check `source` against Σ and run it under Σ; its value is its tail.

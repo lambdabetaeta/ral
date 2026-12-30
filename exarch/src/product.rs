@@ -2,7 +2,7 @@
 
 use crate::account_store::AccountStore;
 use crate::app::{App, EXARCH, Scratch};
-use crate::config::Stated;
+use crate::config::{Run, Stated};
 use crate::policy::{CapabilityFile, Profile, profile_grant};
 use crate::record::ShellLocation;
 #[cfg(feature = "vm")]
@@ -90,7 +90,7 @@ impl Product {
     /// The product's account store over its global file alone.
     #[must_use]
     pub fn account_store(&self) -> AccountStore {
-        self.account_store_of(Ok(None))
+        self.account_store_of(Ok(None), Run::Starting)
     }
 
     /// The account store over the global file and what was approved of a project's, whose folder of
@@ -98,8 +98,9 @@ impl Product {
     pub(crate) fn account_store_of(
         &self,
         project: Result<Option<OwnDir>, OwnError>,
+        run: Run,
     ) -> AccountStore {
-        self.over(self.global_config(), project)
+        self.over(self.global_config(run), project)
     }
 
     /// The account store for shells that work in `folder`, `None` for an app. Under a launch that
@@ -112,7 +113,7 @@ impl Product {
         folder: Option<&CwdPath>,
         asks: Option<&cli::Launch>,
     ) -> Result<AccountStore, String> {
-        let global = self.global_config();
+        let global = self.global_config(Run::Starting);
         // A broken global file ends the launch, once the keys are taken.
         if let (Some(folder), Some(launch), Ok(held)) = (folder, asks, &global)
             && io::stdin().is_terminal()
@@ -129,8 +130,8 @@ impl Product {
         Ok(self.over(global, project.transpose().map(Option::flatten)))
     }
 
-    fn global_config(&self) -> Result<Option<Stated>, String> {
-        config::global(self.app, self.config_label)
+    fn global_config(&self, run: Run) -> Result<Option<Stated>, String> {
+        config::global(run, self.app, self.config_label)
     }
 
     fn over(

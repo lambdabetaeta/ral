@@ -8,6 +8,7 @@
 
 use crate::app::App;
 use crate::bus::IdleLimit;
+use crate::library;
 use crate::mcp::Address;
 use crate::place::Place;
 use crate::policy::CapabilityFile;
@@ -17,15 +18,17 @@ use ral_core::authority::grant::value::{Grant, Item, Server};
 use ral_core::authority::policy::Layer;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
+use ral_core::error::Error;
 use ral_core::fact::{DecodeCause, DecodeFailure, Projection};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::UserFile;
-use ral_core::path::{CwdPath, RemotePath, XdgKind, shown};
-use ral_core::shell::load::LoadError;
+use ral_core::path::{CwdPath, RemotePath, shown};
+use ral_core::process::Scope;
+use ral_core::shell::load::{LoadError, unheard_shell};
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::syntax::{in_sentence, printable};
-use ral_core::{Runtime, Shell, Value, View};
+use ral_core::{Runtime, Value, View};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -245,15 +248,14 @@ pub(crate) fn here(label: &str) -> Result<CwdPath, String> {
 /// # Errors
 /// A present file that cannot be read, raises, or does not say what a config says: a mistyped
 /// endpoint is a misdirected agent, not a recoverable default.
-pub(crate) fn global(app: App, label: &str) -> Result<Option<Stated>, String> {
-    let file = UserFile::xdg(app.name(), XdgKind::Config, app.config_file)
-        .map_err(|e| format!("{label}: {e}"))?;
+pub(crate) fn global(run: Run, app: App, label: &str) -> Result<Option<Stated>, String> {
+    let file = change::global_file(app).map_err(|e| format!("{label}: {e}"))?;
     let Some(source) = read_optional_file(&file, label)? else {
         return Ok(None);
     };
     let path = file.path().to_owned();
     let origin = SourceOrigin::File(SourceFile::new(&path).map_err(|e| format!("{label} {e}"))?);
-    let says = read(Run::Starting, &source, &origin, label, &here(label)?)?;
+    let says = read(run, &source, &origin, label, &here(label)?)?;
     Ok(Some(Stated {
         path,
         says,
@@ -266,8 +268,8 @@ pub(crate) fn global(app: App, label: &str) -> Result<Option<Stated>, String> {
 pub(crate) enum Run {
     /// The person's own, at a start: for as long as it takes.
     Starting,
-    /// An agent proposed it, so it is given [`PATIENCE`].
-    Proposed,
+    /// In an exarchate that lives, which waits [`PATIENCE`] for it.
+    Living,
     /// As that, without a single builtin, not even `env`.
     Bare,
 }
@@ -312,19 +314,18 @@ pub(crate) fn evaluate_trusted(
     cwd: &CwdPath,
     words: impl FnOnce(&LoadError) -> String,
 ) -> Result<Value, String> {
-    let terminal = TerminalState::default();
-    let runtime = match run {
-        Run::Starting | Run::Proposed => ral_core::Builtins::default().runtime(terminal),
-        Run::Bare => Runtime::bare(terminal),
-    };
-    let mut shell = runtime
-        .map(|runtime| Shell::fresh(runtime.into(), cwd.clone(), true))
-        .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
+    let failed = |e: Error| e.with_context(format!("{label} cannot load")).plain();
     // An agent may have written the text: nothing of it reaches the terminal.
-    ral_core::shell::load::discard_output(&mut shell)
-        .map_err(|e| format!("{label} cannot load: {e}"))?;
-    let limited = (run != Run::Starting).then(|| shell.limit(PATIENCE));
-    let limited = (limited.transpose()).map_err(|e| format!("{label} cannot load: {e}"))?;
+    let mut shell = match run {
+        Run::Starting | Run::Living => library::reader(cwd),
+        Run::Bare => Runtime::bare(TerminalState::default())
+            .and_then(|runtime| unheard_shell(runtime, cwd.clone())),
+    }
+    .map_err(failed)?;
+    let limit = (run != Run::Starting).then(|| shell.cancel_handle().child_for(PATIENCE));
+    if let Some(limit) = &limit {
+        shell.hold_to(Scope::clone(limit)).map_err(failed)?;
+    }
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     shell
@@ -332,7 +333,7 @@ pub(crate) fn evaluate_trusted(
             ral_core::shell::load::evaluate_closed(&mooring, sh, source, origin, None)
         })
         .map_err(|e| match e {
-            _ if limited.is_some_and(|scope| scope.is_cancelled()) => {
+            _ if limit.is_some_and(|limit| limit.is_cancelled()) => {
                 format!("{label} {origin}: it is not read in {PATIENCE:?}")
             }
             LoadError::Run(Break::Escape(Escape::Exit(code))) => format!(
@@ -355,7 +356,10 @@ pub(crate) fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, St
                 .find(|(_, held)| FOValue::try_from(*held).is_err()),
             _ => None,
         };
-        let holder = field.map_or_else(|| "the value".into(), |(name, _)| format!("'{name}'"));
+        let holder = field.map_or_else(
+            || "the value".into(),
+            |(name, _)| format!("'{}'", printable(name)),
+        );
         format!(
             "{where_}: expected plain data, but {holder} holds {}",
             why.leaf
@@ -544,15 +548,17 @@ mod tests {
     fn a_text_that_recurses_without_end_is_refused_in_time() {
         let origin = SourceOrigin::named("<test:config>");
         let endless = "let f = { |x| f $x }\nf 1\nreturn [:]";
-        let why = super::read(
-            Run::Proposed,
-            endless,
-            &origin,
-            LABEL,
-            &here(LABEL).unwrap(),
-        );
+        let why = super::read(Run::Living, endless, &origin, LABEL, &here(LABEL).unwrap());
         let why = why.unwrap_err();
         assert!(why.contains("is not read in"), "{why}");
+    }
+
+    #[test]
+    fn a_file_has_the_prelude_and_a_refusal_spells_out_what_would_act_on_a_terminal() {
+        let mapped = "return [allow: [read: !{map { |name| return `cwd $name } [src]}]]";
+        assert!(read(mapped).unwrap().grant.allow.read.is_some());
+        let why = read(r#"return ["\e[2J": { echo }]"#).unwrap_err();
+        assert!(!why.contains('\x1b') && why.contains("[2J"), "{why}");
     }
 
     #[test]

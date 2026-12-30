@@ -7,7 +7,7 @@ use crate::builtin::BuiltinEntry;
 use crate::environ::EnvVars;
 use crate::environ::Reserved;
 use crate::error::Error;
-use crate::fact::unix_secs;
+use crate::fact::{IoOperation, IoSubject, unix_secs};
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
 use crate::path::GrantSpelling;
@@ -19,7 +19,6 @@ use crate::shell::runtime::visible;
 use crate::shell::runtime::{ReapNotice, WorkerEntry};
 use crate::source::SourceDb;
 use std::sync::Arc;
-use std::time::Duration;
 
 impl Shell {
     /// The texts that the session's spans name.
@@ -33,15 +32,17 @@ impl Shell {
         self.session.root.clone()
     }
 
-    /// Time out, once `limit` has passed, what this shell evaluates outside a run,
-    /// which has its own wall. Answers the scope.
+    /// End with `scope` what this shell evaluates outside a run, which has its own.
     ///
     /// # Errors
     /// The thread that cuts a blocked call could not be started.
-    pub fn limit(&mut self, limit: Duration) -> std::io::Result<Scope> {
-        crate::io::start_watcher()?;
-        self.scope = Scope::clone(&self.scope.child_for(limit));
-        Ok(self.scope.clone())
+    pub fn hold_to(&mut self, scope: Scope) -> Result<(), Error> {
+        crate::io::start_watcher().map_err(|e| {
+            let thread = IoSubject::Thread("ral-io-watch".into());
+            Error::io(IoOperation::StartThread, thread, &e)
+        })?;
+        self.scope = scope;
+        Ok(())
     }
 
     /// A cancel handle for a run the host has not started yet, to be passed back

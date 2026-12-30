@@ -1,13 +1,14 @@
 //! What a sandbox is made of, read from the command line's files and recorded by value.
 
 use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
+use crate::library;
 use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
-use ral_core::io::terminal::TerminalState;
 use ral_core::path::{self, CwdPath};
+use ral_core::process::Scope;
 use ral_core::shell::load::{LoadError, profile::load_capabilities_from_path};
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use std::path::{Path, PathBuf};
@@ -54,15 +55,20 @@ impl CapabilityFile {
     /// the model, so its file sees the common variables alone.
     ///
     /// # Errors
-    /// One that cannot be read, or states no grant.
-    pub fn all(files: &[PathBuf], flag: &str, here: &CwdPath) -> Result<Vec<Self>, LoadError> {
+    /// One that cannot be read, states no grant, or was still running at `stop`.
+    pub fn all(
+        files: &[PathBuf],
+        flag: &str,
+        here: &CwdPath,
+        stop: &Scope,
+    ) -> Result<Vec<Self>, LoadError> {
         let read = |path: &PathBuf| {
             let path = path::Resolver::at(&EnvVars::new(), here)
                 .anchor(path)
                 .into_inner();
-            let mut shell = ral_core::Builtins::default()
-                .shell(TerminalState::default(), here.clone())
+            let mut shell = library::reader(here)
                 .map_err(|e| e.with_context("the capability loader cannot start"))?;
+            shell.hold_to(stop.clone())?;
             let common = Grant {
                 allow: Side {
                     env: listed([]),
@@ -117,6 +123,7 @@ pub(super) fn load<T>(
 mod tests {
     use super::*;
     use ral_core::fact::StateFailure;
+    use ral_core::process::until_a_signal;
     use ral_core::source::SourceOrigin;
 
     #[test]
@@ -151,11 +158,34 @@ mod tests {
                 let source = format!("return [allow: [env: [!{{env}}[{NAME}]]]]");
                 std::fs::write(&file, source).unwrap();
                 let here = ral_core::test_helper::process_cwd();
-                let refused = CapabilityFile::all(&[file], "--extend", &here).unwrap_err();
+                let refused =
+                    CapabilityFile::all(&[file], "--extend", &here, &until_a_signal()).unwrap_err();
                 let told = refused.plain();
                 assert!(told.contains(NAME) && !told.contains("hunter2"), "{told}");
             }
         );
+    }
+
+    #[test]
+    fn a_capability_file_has_the_prelude_and_ends_when_its_start_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("more.ral");
+        let here = ral_core::test_helper::process_cwd();
+        let stop = ral_core::process::SessionScope::default();
+        let read = |source: &str| {
+            std::fs::write(&file, source).unwrap();
+            CapabilityFile::all(std::slice::from_ref(&file), "--restrict", &here, &stop)
+        };
+        let mapped = "return [allow: [read: !{map { |name| return `cwd $name } [src]}]]";
+        let files = read(mapped).unwrap_or_else(|why| panic!("{}", why.plain()));
+        assert!(files[0].grant.allow.read.is_some() && files[0].uses.is_empty());
+        let stops = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            stops.cancel(ral_core::process::RootCause::Cancelled);
+        });
+        let why = read("let f = { |x| f $x }\nf 1\nreturn [allow: [read: []]]").unwrap_err();
+        assert!(why.plain().contains("stopped"), "{}", why.plain());
     }
 
     #[test]

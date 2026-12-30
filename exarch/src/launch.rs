@@ -326,7 +326,7 @@ fn launch(
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
-    let sandbox = sandbox(&c, cwd, had)?;
+    let sandbox = sandbox(&c, cwd, had, &process.stop)?;
     match (product.shells, location) {
         #[cfg(feature = "vm")]
         (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
@@ -354,6 +354,7 @@ fn sandbox(
     c: &cli::Launch,
     here: CwdPath,
     had: Option<Result<policy::Sandbox, String>>,
+    stop: &Scope,
 ) -> Result<policy::Sandbox, String> {
     if c.base.is_none()
         && let Some(had) = had
@@ -372,7 +373,7 @@ fn sandbox(
     // Before any file is run.
     policy::parse_profile(&base).map_err(|why| why.plain())?;
     let read = |files: &[_], flag| {
-        policy::CapabilityFile::all(files, flag, &here).map_err(|why| why.plain())
+        policy::CapabilityFile::all(files, flag, &here, stop).map_err(|why| why.plain())
     };
     Ok(policy::Sandbox {
         base,
@@ -512,6 +513,7 @@ impl Process {
         let mcp_servers = account_store.mcp_servers()?;
         let reading = account_store.clone();
         let store = boot::unless_stopped(&stop, move || reading.read(swept))
+            .map_err(|why| format!("could not read the accounts: {why}"))?
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             product,
@@ -1488,7 +1490,13 @@ mod tests {
             uses: vec![],
             grant: Grant::default(),
         }));
-        let now = super::sandbox(&c.launch, had.cwd.clone(), Some(Ok(had.clone()))).unwrap();
+        let now = super::sandbox(
+            &c.launch,
+            had.cwd.clone(),
+            Some(Ok(had.clone())),
+            &until_a_signal(),
+        )
+        .unwrap();
         assert_eq!(now, had);
     }
 
@@ -1535,7 +1543,7 @@ mod tests {
                     .unwrap();
                 let (run, _lock) = product.app.new_run(folder.as_path()).unwrap();
                 let project = product.app.project_of_run(&crate::run_name(&run));
-                let store = product.account_store_of(project);
+                let store = product.account_store_of(project, crate::config::Run::Starting);
                 let providers = store.settings().unwrap().providers;
                 assert_eq!(providers.keys().collect::<Vec<_>>(), ["work"]);
             },

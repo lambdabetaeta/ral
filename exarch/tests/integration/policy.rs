@@ -47,12 +47,18 @@ fn compose(
     let cwd = ral_core::path::CwdPath::new(dir.path().to_path_buf()).unwrap();
     let own = own_binary();
     let own = Some(Path::new(&own));
+    let stop = ral_core::process::until_a_signal();
     let sandbox = Sandbox {
         base: profile.into(),
-        extend: CapabilityFile::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?
-            .pop()
-            .map(Box::new),
-        restrict: CapabilityFile::all(restricts, "--restrict", &cwd)?,
+        extend: CapabilityFile::all(
+            extension.map(PathBuf::from).as_slice(),
+            "--extend",
+            &cwd,
+            &stop,
+        )?
+        .pop()
+        .map(Box::new),
+        restrict: CapabilityFile::all(restricts, "--restrict", &cwd, &stop)?,
         cwd,
     };
     let stack = for_invocation(dir.spelling(), &sandbox, &[], own)?;
