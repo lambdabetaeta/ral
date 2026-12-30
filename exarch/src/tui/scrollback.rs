@@ -262,13 +262,14 @@ impl Scrollback {
         })
     }
 
-    /// The first row of `hit`'s part — the one carrying its rail glyph.
+    /// The first row of `hit`'s part that has text — the one carrying its rail glyph.
     pub(super) fn block_head(&self, hit: Hit) -> Option<RowPos> {
         let laid = self.laid(hit.block)?;
-        let row = hit.part.start(laid.thinking);
-        (row < laid.rows.len()).then_some(RowPos {
+        let start = hit.part.start(laid.thinking);
+        let text = (laid.rows.iter().skip(start)).position(|row| !row.is_blank())?;
+        Some(RowPos {
             block: hit.block,
-            row,
+            row: start + text,
         })
     }
 
@@ -363,12 +364,7 @@ impl Scrollback {
                 if (lo.at..=hi.at).contains(&at) {
                     let from = if at == lo.at { lo.col } else { 0 };
                     let to = if at == hi.at { hi.col } else { u16::MAX };
-                    // A slice drops a leading tab, which an inner row keeps.
-                    lines.push(if lo.at < at && at < hi.at {
-                        line.plain()
-                    } else {
-                        plain_slice(line, from, to)
-                    });
+                    lines.push(plain_slice(line, from, to));
                 }
             }
         }

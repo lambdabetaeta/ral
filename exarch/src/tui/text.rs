@@ -1,5 +1,6 @@
 //! Span-level text primitives: width, wrapping, truncation, washing.
 
+use ral_core::syntax::printable;
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
@@ -201,46 +202,42 @@ pub(super) fn hang(
         .collect()
 }
 
-/// Fold one logical line into visual rows no wider than `width`, word-aware and
-/// style-preserving.  A line that already fits comes straight back.
+/// `line` with a cell for all that it holds: a tab as four blanks, and what else the
+/// screen would drop spelled out.
+fn inked(line: &Line<'static>) -> Line<'static> {
+    let ink = |s: &Span<'static>| {
+        let text = s.content.replace('\t', "    ").replace('\n', " ");
+        Span::styled(printable(&text), line.style.patch(s.style))
+    };
+    line.spans.iter().map(ink).collect()
+}
+
+/// Lay one logical line out as rows no wider than `width`, word-aware and
+/// style-preserving; laying a row out again changes nothing.
 ///
-/// Continuations re-indent to the line's own leading whitespace, so a wrapped
+/// Continuations re-indent to the line's own leading blanks, so a wrapped
 /// prompt echo or code row folds under its content rather than sliding to
-/// column zero.  A word wider than the column is hard-broken char by char.
+/// column zero.  A word wider than the column is broken between graphemes.
 pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let line = inked(line);
     if width == 0 || line.width() <= width {
-        return vec![line.clone()];
+        return vec![line];
     }
-    // The hang column: the leading whitespace-only spans.  It goes in the head,
-    // not the body, or row 0 would lose it — leading body whitespace is dropped
-    // as a row-leading gap.
-    let spans = line.spans.as_slice();
-    let mut head_len = 0;
-    while spans
-        .get(head_len)
-        .is_some_and(|s| !s.content.is_empty() && s.content.chars().all(|c| c == ' '))
-    {
-        head_len += 1;
-    }
-    let head = &spans[..head_len];
-    let body = &spans[head_len..];
-    let indent: usize = head
-        .iter()
-        .flat_map(|s| s.content.chars())
-        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
-        .sum();
+    let text = line.spans.iter().flat_map(|s| s.content.chars());
+    let indent = text.take_while(|&c| c == ' ').count().min(width / 2);
+    let seed = || Vec::from_iter((indent > 0).then(|| Span::raw(" ".repeat(indent))));
 
     let mut rows: Vec<Line<'static>> = Vec::new();
-    let mut row: Vec<Span<'static>> = head.to_vec();
+    let mut row = seed();
     let mut col = indent;
-    // Whether a word has landed on this row's body: a gap before the first is
-    // leading whitespace and is dropped; after it, gaps separate words.
+    // Whether a word has landed on this row: a gap before the first is leading
+    // whitespace and is dropped; after it, gaps separate words.
     let mut started = false;
     // Whitespace held between words, as style-runs so a styled gap survives.
     let mut gap: Vec<(String, Style)> = Vec::new();
     let mut gap_w = 0;
 
-    for (word, ww) in words(body) {
+    for (word, ww) in words(&line.spans) {
         // A whitespace run is held pending, never placed eagerly.
         if word.iter().all(|(s, _)| s.chars().all(char::is_whitespace)) {
             gap = word;
@@ -249,32 +246,24 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
         }
         // Break before a word that overflows, once this row carries one.
         if started && col + gap_w + ww > width {
-            rows.push(Line::from(std::mem::take(&mut row)));
-            row = seed(indent);
+            rows.push(Line::from(std::mem::replace(&mut row, seed())));
             col = indent;
             started = false;
-            gap.clear();
-            gap_w = 0;
         }
+        let gap = std::mem::take(&mut gap);
         if started {
-            for (s, style) in std::mem::take(&mut gap) {
-                row.push(Span::styled(s, style));
-            }
+            row.extend(gap.into_iter().map(|(s, style)| Span::styled(s, style)));
             col += gap_w;
-        } else {
-            gap.clear();
         }
         gap_w = 0;
         for (s, style) in word {
-            for ch in s.chars() {
-                let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-                if started && col + cw > width {
-                    rows.push(Line::from(std::mem::take(&mut row)));
-                    row = seed(indent);
+            for g in s.graphemes(true) {
+                if started && col + g.width() > width {
+                    rows.push(Line::from(std::mem::replace(&mut row, seed())));
                     col = indent;
                 }
-                push_char(&mut row, ch, style);
-                col += cw;
+                push(&mut row, g, style);
+                col += g.width();
                 started = true;
             }
         }
@@ -285,55 +274,36 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
     rows
 }
 
-/// A continuation row seeded with `indent`, or empty when the line wraps flush.
-fn seed(indent: usize) -> Vec<Span<'static>> {
-    if indent == 0 {
-        Vec::new()
-    } else {
-        vec![Span::raw(" ".repeat(indent))]
-    }
-}
-
-/// Append `ch`, extending the trailing span when styles match so a word does
-/// not fragment into one span per character.
-fn push_char(row: &mut Vec<Span<'static>>, ch: char, style: Style) {
+/// Append `grapheme`, extending the trailing span when styles match so a word
+/// does not fragment into one span per character.
+fn push(row: &mut Vec<Span<'static>>, grapheme: &str, style: Style) {
     match row.last_mut() {
-        Some(last) if last.style == style => last.content.to_mut().push(ch),
-        _ => row.push(Span::styled(ch.to_string(), style)),
+        Some(last) if last.style == style => last.content.to_mut().push_str(grapheme),
+        _ => row.push(Span::styled(grapheme.to_owned(), style)),
     }
 }
 
 /// Tokenise a span stream into maximal whitespace / non-whitespace runs with
 /// their widths. A word crossing a span boundary keeps each fragment's
-/// [`Style`]. Span-aware twin of `md`'s split.
+/// [`Style`].
 fn words(spans: &[Span<'static>]) -> Vec<(Vec<(String, Style)>, usize)> {
     let mut out: Vec<(Vec<(String, Style)>, usize)> = Vec::new();
-    let mut run: Vec<(String, Style)> = Vec::new();
-    let mut run_w = 0;
-    // `None` until the first char fixes the run's kind.
+    // `None` until the first grapheme fixes the run's kind.
     let mut ws: Option<bool> = None;
-    let mut flush = |run: &mut Vec<(String, Style)>, run_w: &mut usize, ws: &mut Option<bool>| {
-        if !run.is_empty() {
-            out.push((std::mem::take(run), std::mem::replace(run_w, 0)));
-        }
-        *ws = None;
-    };
     for span in spans {
-        for ch in span.content.chars() {
-            let is_ws = ch.is_whitespace();
-            if ws.is_some_and(|prev| prev != is_ws) {
-                flush(&mut run, &mut run_w, &mut ws);
+        for g in span.content.graphemes(true) {
+            let is_ws = g.chars().all(char::is_whitespace);
+            if ws.replace(is_ws) != Some(is_ws) {
+                out.push((Vec::new(), 0));
             }
-            ws = Some(is_ws);
-            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+            let (run, run_w) = out.last_mut().expect("a run was opened");
             match run.last_mut() {
-                Some((s, st)) if *st == span.style => s.push(ch),
-                _ => run.push((ch.to_string(), span.style)),
+                Some((s, st)) if *st == span.style => s.push_str(g),
+                _ => run.push((g.to_owned(), span.style)),
             }
-            run_w += cw;
+            *run_w += g.width();
         }
     }
-    flush(&mut run, &mut run_w, &mut ws);
     out
 }
 

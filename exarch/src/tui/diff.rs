@@ -46,14 +46,14 @@ pub(super) fn changes_body(changes: &[Change], width: usize, at: Detail) -> Vec<
     let mut ls = Vec::new();
     for (path, file) in by_path(changes) {
         let diffs: Vec<&Diff> = file.iter().filter_map(|c| c.diff.as_ref()).collect();
-        let worst = file.iter().map(|c| c.outcome).max();
         let counts = (!diffs.is_empty()).then(|| {
             diffs.iter().fold((0, 0), |(a, r): (u32, u32), d| {
                 (a.saturating_add(d.added), r.saturating_add(d.removed))
             })
         });
         // How it settled is news when it did not commit, or all there is to say.
-        let settled = worst.filter(|w| *w != WriteOutcome::Committed || counts.is_none());
+        let settled = (file.last().map(|c| c.outcome))
+            .filter(|w| *w != WriteOutcome::Committed || counts.is_none());
         ls.push(header(path, counts, settled));
         if at > Detail::Tally {
             let hunks: Vec<&Hunk> = diffs.iter().flat_map(|d| &d.hunks).collect();

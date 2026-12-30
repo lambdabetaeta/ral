@@ -20,7 +20,7 @@ use super::md::{self, MD_INDENT};
 use super::palette::{AgentSlot, QUEUED_PROMPT_BG, READ_W, SLATE, content_w};
 use super::rail::{self, RailKind};
 use super::row::Row;
-use super::text::{self, is_blank};
+use super::text::is_blank;
 use crate::card::{self, Card, Change};
 use crate::record::{BlockKind, Burst, Event, INVALID_INPUT, Sign};
 use ratatui::style::{Modifier, Style};
@@ -165,20 +165,10 @@ impl<'a> Shape<'a> {
                     line::render_card_unframed(card, width.into(), at)
                 }
             }
-            Self::Tool(cmd) => line::tool_call_static(cmd, width),
-            Self::Prompt(text) => spaced(
-                line::user_prompt(text)
-                    .iter()
-                    .flat_map(|l| text::wrap_line(l, width.into()))
-                    .collect(),
-            ),
+            Self::Tool(cmd) => line::tool_call_static(cmd),
+            Self::Prompt(text) => spaced(line::user_prompt(text)),
             Self::Opening(card) => spaced(banner::opening(card, width)),
-            Self::Legend => spaced(
-                banner::legend_panel(width)
-                    .iter()
-                    .flat_map(|l| text::wrap_line(l, width.into()))
-                    .collect(),
-            ),
+            Self::Legend => spaced(banner::legend_panel(width)),
             Self::Framed(card) => spaced(line::render_card_framed(card, width)),
             // A burst renders each of its parts in `railed`.
             Self::Burst { .. } | Self::Nothing => Vec::new(),
@@ -503,7 +493,7 @@ impl BlockState {
                 let body = deliberation(burst, answer_chars, rung(Part::Thinking), content, open);
                 let lines = thinking_lines(burst, open);
                 let glyph = rail::span(RailKind::Thinking, agent, Some(lines));
-                rows.extend(Row::rail(body, Some(glyph)));
+                rows.extend(Row::rail(&body, Some(glyph), width));
             }
             let split = rows.len();
             let calls: Vec<_> = burst.calls().collect();
@@ -517,7 +507,7 @@ impl BlockState {
                 );
                 // The two parts meet under the collapse rule, so the run's
                 // leading blank never doubles the deliberation's.
-                let run = Row::rail(body, Some(glyph));
+                let run = Row::rail(&body, Some(glyph), width);
                 let above = RowAbove::foot(BlockSpacing::Apart, &rows).unwrap_or(RowAbove::Other);
                 rows.extend_from_slice(above.collapse(BlockSpacing::Apart, &run));
             }
@@ -534,7 +524,7 @@ impl BlockState {
         let glyph = shape
             .rail_kind()
             .map(|kind| rail::span(kind, agent, shape.magnitude()));
-        (Row::rail(lines, glyph), 0)
+        (Row::rail(&lines, glyph, width), 0)
     }
 }
 

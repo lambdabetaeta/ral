@@ -38,16 +38,11 @@ pub(super) struct ProposalOverlay {
 impl ProposalOverlay {
     fn new(window: &Window, tab: AgentId) -> Option<Self> {
         let (line, proposal) = window.proposal(tab)?;
-        let mut diff = Diff::between(&proposal.was, &proposal.text);
-        let rows = diff.hunks.iter_mut().flat_map(|h| &mut h.rows);
-        for seg in rows.flat_map(|r| &mut r.segs) {
-            seg.text = printable(&seg.text.replace('\t', "    "));
-        }
         Some(Self {
             tab,
             line,
             title: asks(proposal),
-            diff,
+            diff: Diff::between(&proposal.was, &proposal.text),
             at: 0,
             page: 0,
             seen: false,
@@ -91,7 +86,8 @@ impl ProposalOverlay {
         let height = lines.len().min(overlay::body_height(frame));
         let at = self.at.min(lines.len() - height);
         (self.at, self.page) = (at, height);
-        let whole = height > 0 && lines.iter().all(|l| l.width() <= usize::from(width));
+        let fits = |l: &Line| l.width() <= usize::from(width);
+        let whole = height > 0 && lines.iter().all(fits) && self.diff.cut() == 0;
         self.seen |= whole && at + height == lines.len();
         let hint = if proposal.is_none() {
             " esc close "

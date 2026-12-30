@@ -105,7 +105,7 @@ struct Composer {
 struct ListCtx {
     /// `None` for unordered; `Some(n)` is the next ordered marker.
     next: Option<u64>,
-    /// Column width reserved for the marker, so continuations align under it.
+    /// The current item's marker's width, so continuations align under it.
     marker_w: usize,
     /// The current item's first-line marker, consumed by `left_margin`.
     pending: Option<Span<'static>>,
@@ -151,10 +151,7 @@ impl Composer {
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.flush_line(),
             Event::Rule => self.rule(),
-            Event::FootnoteReference(name) => self.push_span(Span::styled(
-                format!("[^{name}]"),
-                Style::default().fg(SLATE),
-            )),
+            Event::FootnoteReference(name) => self.push_span(footnote(&name)),
             Event::TaskListMarker(checked) => {
                 let (text, color) = if checked {
                     ("[x] ", LIME)
@@ -201,18 +198,14 @@ impl Composer {
                     }
                 }
                 let lines = highlight_block(&body, lang.as_deref());
-                self.append_rendered(lines);
+                self.append_rendered(&lines);
                 self.block_break();
             }
             Tag::List(first) => {
                 self.block_break();
-                let marker_w = match first {
-                    None => 2,
-                    Some(n) => n.to_string().len() + 2,
-                };
                 self.list_stack.push(ListCtx {
                     next: first,
-                    marker_w,
+                    marker_w: 0,
                     pending: None,
                 });
             }
@@ -226,6 +219,7 @@ impl Composer {
                         s
                     }
                 };
+                ctx.marker_w = text.width();
                 ctx.pending = Some(Span::styled(text, Style::default().fg(CYAN)));
             }
             Tag::FootnoteDefinition(name) => {
@@ -238,7 +232,7 @@ impl Composer {
             Tag::Table(aligns) => {
                 self.block_break();
                 let lines = render_table(p, &aligns, self.budget());
-                self.append_rendered(lines);
+                self.append_rendered(&lines);
                 self.blank_separator();
             }
             Tag::TableHead | Tag::TableRow | Tag::TableCell => {}
@@ -352,11 +346,8 @@ impl Composer {
         match math_rows(latex, self.budget().saturating_sub(MATH_INSET)) {
             Some(rows) => {
                 let (style, inset) = (self.style, Span::raw(" ".repeat(MATH_INSET)));
-                self.append_rendered(
-                    rows.into_iter()
-                        .map(|row| Line::from(vec![inset.clone(), Span::styled(row, style)]))
-                        .collect(),
-                );
+                let set = |row| Line::from(vec![inset.clone(), Span::styled(row, style)]);
+                self.append_rendered(&rows.into_iter().map(set).collect::<Vec<_>>());
             }
             None => self.literal_math(latex),
         }
@@ -416,14 +407,9 @@ impl Composer {
     /// (`` `code`. ``) break as one unit, and a span wider than the column
     /// breaks between characters instead of running off the row.
     fn flush_line(&mut self) {
-        if self.cur.is_empty() {
-            return;
-        }
-        let line = Line::from(std::mem::take(&mut self.cur));
-        for row in wrap_line(&line, self.budget()) {
-            let mut spans = self.left_margin();
-            spans.extend(row.spans);
-            self.out.push(Line::from(spans));
+        if !self.cur.is_empty() {
+            let line = Line::from(std::mem::take(&mut self.cur));
+            self.append_rendered(&[line]);
         }
     }
 
@@ -460,9 +446,10 @@ impl Composer {
         }
     }
 
-    /// Stitch externally rendered lines (code, table) into `out` under the margin.
-    fn append_rendered(&mut self, lines: Vec<Line<'static>>) {
-        for l in lines {
+    /// Fold `lines` to the content budget and stitch them into `out` under the margin.
+    fn append_rendered(&mut self, lines: &[Line<'static>]) {
+        let budget = self.budget();
+        for l in lines.iter().flat_map(|l| wrap_line(l, budget)) {
             if is_blank(&l) {
                 self.out.push(Line::default());
                 continue;
@@ -482,6 +469,10 @@ impl Composer {
         }
         self.out
     }
+}
+
+fn footnote(name: &str) -> Span<'static> {
+    Span::styled(format!("[^{name}]"), Style::default().fg(SLATE))
 }
 
 /// Inline-tag → style delta; `None` for block and structural tags.  Shared by
@@ -575,6 +566,7 @@ fn render_table<'a, I: Iterator<Item = Event<'a>>>(
                 });
             }
             Event::SoftBreak | Event::HardBreak => cur_cell.push(Span::raw(" ".to_string())),
+            Event::FootnoteReference(name) => cur_cell.push(footnote(&name)),
             _ => {}
         }
     }

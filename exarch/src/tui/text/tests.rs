@@ -10,6 +10,18 @@ fn the_active_span_survives_a_width_too_small_for_it() {
     assert!(shown.contains("[c]"), "{shown:?}");
 }
 
+/// The leading blanks of a line are its indentation, whichever span holds them.
+#[test]
+fn a_folded_line_keeps_its_indentation() {
+    let folded = |spans: &[&str]| -> Vec<String> {
+        let line = spans.iter().map(|s| Span::raw(s.to_string())).collect();
+        wrap_line(&line, 10).iter().map(text).collect()
+    };
+    let rows = ["  return a", "  + 👩‍💻👩‍💻 b"];
+    assert_eq!(folded(&["  return a + 👩‍💻👩‍💻 b"]), rows);
+    assert_eq!(folded(&["  ", "return a + 👩‍💻👩‍💻 b"]), rows);
+}
+
 /// What is cut is a prefix and an `…`, at every width, to nothing at none.
 #[test]
 fn a_truncation_is_a_prefix_that_fits() {

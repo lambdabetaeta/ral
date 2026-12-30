@@ -1,4 +1,5 @@
 use super::super::scrollback::{RowPos, Scrollback};
+use super::super::text;
 use super::*;
 use crate::card::Mark;
 use crate::record::{
@@ -35,6 +36,38 @@ fn screen(sb: &mut Scrollback) -> String {
         .into_iter()
         .map(|row| text::text(&row.into_line()).trim_end().to_owned() + "\n")
         .collect()
+}
+
+/// Tabs, controls, long lines without a break and a list's wider markers alike.
+#[test]
+fn every_row_fits_the_pane_and_shows_all_it_holds() {
+    let long = "x".repeat(200);
+    let list: String = (1..=12)
+        .map(|n| format!("{n}. {}\n", "y".repeat(34)))
+        .collect();
+    let failed = ViewEvent::Change {
+        change: Change {
+            path: format!("/{long}"),
+            outcome: ral_core::shell::runtime::WriteOutcome::Failed,
+            diff: None,
+        },
+        deferred: false,
+    };
+    let mut sb = session(vec![
+        answer(&format!(
+            "```go\n\tif a\tb {{\n\u{1b}[2J{long}\n```\n\n{list}"
+        )),
+        failed.into(),
+    ]);
+    let rows = sb.render_window(40, 1000, ("", "")).lines;
+    assert!(rows.iter().all(|row| row.width() <= 40));
+    let shown: Vec<String> = rows.iter().map(Row::plain).collect();
+    let whole = shown.concat().replace(' ', "");
+    for held in [&format!("\\u{{1B}}[2J{long}"), &format!("/{long}failed")] {
+        assert!(whole.contains(held), "{shown:#?}");
+    }
+    assert!(shown.contains(&"      if a    b {".into()), "{shown:#?}");
+    assert_eq!(whole.matches('y').count(), 12 * 34, "{shown:#?}");
 }
 
 fn act(verb: EnquiryAction, subject: &str, outcome: Result<&str, &str>) -> Record {

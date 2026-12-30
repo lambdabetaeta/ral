@@ -72,14 +72,13 @@ pub(super) fn prompt_fence(width: u16) -> Row {
 /// A summary-less tool call: a call that stated no intent, so the script it
 /// ran is all there is to show.  `cmd`'s first line is the label, any
 /// remainder follows indented.
-pub(super) fn tool_call_static(cmd: &str, width: u16) -> Vec<Line<'static>> {
+pub(super) fn tool_call_static(cmd: &str) -> Vec<Line<'static>> {
     let mut ls = vec![Line::default()];
     for (i, l) in cmd.lines().enumerate() {
-        let row = Line::from(vec![
+        ls.push(Line::from(vec![
             Span::raw(if i == 0 { "" } else { "  " }),
             Span::styled(l.to_string(), Style::default().fg(SLATE)),
-        ]);
-        ls.extend(wrap_line(&row, width.into()));
+        ]));
     }
     ls
 }
@@ -87,11 +86,7 @@ pub(super) fn tool_call_static(cmd: &str, width: u16) -> Vec<Line<'static>> {
 /// An event: its head, what is beneath it, and its remedy.
 pub(super) fn event(event: &Event, width: u16, at: Detail) -> Vec<Line<'static>> {
     let mut out = vec![Line::default()];
-    out.extend(
-        render_text(&event.head)
-            .iter()
-            .flat_map(|l| wrap_line(l, width.into())),
-    );
+    out.extend(render_text(&event.head));
     out.extend(beneath(event, width.into(), at));
     if let Some(remedy) = event.remedy {
         let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
@@ -197,8 +192,6 @@ fn render_mark(mark: &Mark, cols: Cols, width: usize, at: Detail) -> Vec<Line<'s
         Mark::Measure(m) => vec![render_measure(m, cols.readout)],
         Mark::Fields { rows } => render_fields(rows, cols, width),
         Mark::Diff(file) => super::diff::diff_body(&file.path, &file.diff, width, at),
-        // Bytes are an image, not an encoding: folding them would be a lie
-        // about the payload, so a long row runs past the measure.
         Mark::Raw { bytes } => render_raw(&bytes.0),
     }
 }

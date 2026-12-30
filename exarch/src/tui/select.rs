@@ -35,10 +35,6 @@ fn selected(row: &Row, a: u16, b: u16) -> Range<usize> {
     let text = row.plain();
     let (mut from, mut cell) = (text.len(), 0);
     for (i, glyph) in text.grapheme_indices(true) {
-        // The screen gives a control character no cell.
-        if glyph.contains(char::is_control) {
-            continue;
-        }
         if cell >= hi {
             return from.min(i)..i;
         }

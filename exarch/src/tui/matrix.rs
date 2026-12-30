@@ -7,6 +7,7 @@ use super::gauge;
 use super::palette::{self, Col, PROMPT_INK, SLATE};
 use super::scrollback::Scrollback;
 use super::tabs::TabRow;
+use super::text::elide_middle;
 use crate::provider;
 use crate::record::AgentId;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -326,7 +327,7 @@ impl MatrixRow {
         let idle = row.demoted;
         let demoted = idle.is_some();
 
-        let truncated: String = row.name.chars().take(MATRIX_LABEL_W).collect();
+        let truncated = elide_middle(row.name, MATRIX_LABEL_W);
         let (bracketed, label_style) = if demoted {
             (format!(" {truncated} "), Style::default().fg(SLATE))
         } else {

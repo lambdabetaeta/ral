@@ -9,7 +9,7 @@
 //! [`super::render`] and `super::export`.
 
 use super::palette::{GHOST, RAIL_W, content_w};
-use super::text::{self, is_blank};
+use super::text::{self, is_blank, wrap_line};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -43,12 +43,19 @@ impl Row {
         Self::new(Span::raw(BLANK), content)
     }
 
-    /// Set `glyph` on the first row of `lines` that carries content, every
+    /// Lay `lines` out in the content column of a view `width` wide, so that no
+    /// row runs past it, and set `glyph` on the first that carries content, every
     /// other row wearing the blank margin.  The one way a rail mark is set: a
     /// `None` glyph — a continuing paragraph, a framed card that is its own
     /// mark — still yields the margin every row wears.  An all-blank body takes
     /// it on row 0, so a block that renders nothing shows nothing.
-    pub(super) fn rail(lines: Vec<Line<'static>>, glyph: Option<Span<'static>>) -> Vec<Self> {
+    pub(super) fn rail(
+        lines: &[Line<'static>],
+        glyph: Option<Span<'static>>,
+        width: u16,
+    ) -> Vec<Self> {
+        let width = content_w(width).into();
+        let lines: Vec<_> = lines.iter().flat_map(|l| wrap_line(l, width)).collect();
         let mark = glyph.map(|glyph| {
             let idx = lines.iter().position(|l| !is_blank(l)).unwrap_or(0);
             (glyph, idx)
