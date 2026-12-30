@@ -32,6 +32,27 @@ pub fn work_tree_chain(cwd: &Path) -> Vec<&Path> {
     chain
 }
 
+/// [`work_tree_chain`] for what is read as instructions: `cwd` alone where the root's `.git`
+/// is not the effective user's, or cannot be examined; elsewhere than Unix, the chain as it is.
+pub fn instruction_chain(cwd: &Path) -> Vec<&Path> {
+    #[cfg(unix)]
+    return chain_of(cwd, rustix::process::geteuid().as_raw());
+    #[cfg(not(unix))]
+    work_tree_chain(cwd)
+}
+
+#[cfg(unix)]
+fn chain_of(cwd: &Path, user: u32) -> Vec<&Path> {
+    use std::os::unix::fs::MetadataExt;
+    let chain = work_tree_chain(cwd);
+    let git = site!(Silent::GitRoot, chain[0].join(".git") => symlink_metadata());
+    if git.is_ok_and(|git| git.uid() == user) {
+        chain
+    } else {
+        vec![cwd]
+    }
+}
+
 /// Why a `.git` entry cannot name a git directory.
 pub(crate) enum Pointer {
     Unreadable(std::io::Error),
@@ -383,6 +404,18 @@ mod tests {
         std::fs::write(at("own/store/config"), config).unwrap();
         let refused = discover_git_dir(&at("out"), read).map_err(|bad| bad.why);
         assert!(matches!(refused, Err(Pointer::Unclaimed(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instructions_above_need_the_users_own_git_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let below = tmp.path().join("below");
+        std::fs::create_dir_all(&below).unwrap();
+        std::fs::create_dir(tmp.path().join(".git")).unwrap();
+        let user = rustix::process::geteuid().as_raw();
+        assert_eq!(chain_of(&below, user), [tmp.path(), below.as_path()]);
+        assert_eq!(chain_of(&below, user.wrapping_add(1)), [below.as_path()]);
     }
 
     #[test]

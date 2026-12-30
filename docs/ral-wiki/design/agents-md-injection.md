@@ -8,7 +8,7 @@
 
 - Files are gathered outermost first, so the most specific file is read last and its recency dominates.
 - The user's global `AGENTS.md` leads, when the host names a config home ([[design/exarch-config-dir|exarch-config-dir]]).
-- Then, for each root, every `AGENTS.md` along the root's work-tree chain: from the nearest directory holding a `.git` entry (file or directory, so worktrees and submodules count) down to the root. Outside a work tree, only the root's own file.
+- Then, for each root, every `AGENTS.md` along the root's work-tree chain: from the nearest directory holding a `.git` entry (file or directory, so worktrees and submodules count) down to the root. Outside a work tree, only the root's own file; so too, on Unix, where that `.git` entry is not the effective user's. Skills walk the same way.
 - The roots are the working directory, or each shared folder when folders are shared. A directory reached from two roots is read once.
 
 ## Placement

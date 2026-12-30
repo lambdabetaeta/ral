@@ -51,7 +51,7 @@ pub(crate) fn roots(cwd: &Path) -> Vec<PathBuf> {
 fn roots_in(cwd: &Path, config_dir: Option<&Path>, home_dir: Option<&Path>) -> Vec<PathBuf> {
     std::iter::once(cwd.join(".exarch").join("skills"))
         .chain(
-            ral_core::path::git::work_tree_chain(cwd)
+            ral_core::path::git::instruction_chain(cwd)
                 .into_iter()
                 .rev()
                 .map(|dir| dir.join(".agents").join("skills")),

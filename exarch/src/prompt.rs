@@ -268,7 +268,7 @@ fn config_dir() -> Option<PathBuf> {
 /// The `AGENTS.md` chain's text, outermost first so the most specific file's
 /// recency dominates: the operator's `<config>/AGENTS.md` — the trusted XDG
 /// root [`crate::config`] loads `config.ral` from — then every `AGENTS.md`
-/// along [`work_tree_chain`](ral_core::path::git::work_tree_chain), the repo root
+/// along [`instruction_chain`](ral_core::path::git::instruction_chain), the repo root
 /// down to `cwd`.  Outside a repo, only `cwd/AGENTS.md`.
 ///
 /// The repo files sit in the agent's own writable tree, so unlike `config.ral`
@@ -285,7 +285,7 @@ fn read_agents(
     for dir in config_dir.into_iter().chain(
         roots
             .iter()
-            .flat_map(|r| ral_core::path::git::work_tree_chain(r)),
+            .flat_map(|r| ral_core::path::git::instruction_chain(r)),
     ) {
         if !dirs.iter().any(|seen: &PathBuf| seen.as_path() == dir) {
             dirs.push(dir.to_path_buf());
