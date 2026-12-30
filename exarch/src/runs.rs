@@ -115,7 +115,7 @@ pub(crate) fn list(
 /// only those that an app began. One that worked where the product does not is unfit.
 ///
 /// # Errors
-/// A project cannot be opened or listed.
+/// The state folder cannot be opened or listed; a project that cannot be is told and passed over.
 pub fn of_app(product: &Product) -> Result<Vec<RunSummary>, String> {
     let app = product.app;
     let Some(state) = OwnDir::xdg_existing(app.name(), XdgKind::State)? else {
@@ -127,7 +127,12 @@ pub fn of_app(product: &Product) -> Result<Vec<RunSummary>, String> {
         match state.dir(&name) {
             // It has gone since.
             Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-            project => entries.extend(list(app, &project?, false, None)?),
+            project => match (project.map_err(String::from))
+                .and_then(|project| list(app, &project, false, None))
+            {
+                Ok(listed) => entries.extend(listed),
+                Err(why) => ral_core::errln!("exarch: passed over: {}", one_line(&why)),
+            },
         }
     }
     entries.sort_by_key(|entry| Reverse(entry.used));

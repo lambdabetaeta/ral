@@ -673,8 +673,22 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
                 [(&elsewhere, true), (&ended, ends), (&third, true)]
                     .map(|(run, fit)| (shown(run), fit))
             };
+            // Nor does a project that will not open hide the others.
+            #[cfg(unix)]
+            let shut = |mode| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(state.join("shut"), PermissionsExt::from_mode(mode))
+                    .unwrap();
+            };
+            #[cfg(unix)]
+            {
+                std::fs::create_dir(state.join("shut")).unwrap();
+                shut(0);
+            }
             assert_eq!(fit(Shells::LaunchDirectory), all(true));
             assert_eq!(fit(Shells::MachineOnly), all(false));
+            #[cfg(unix)]
+            shut(0o700);
 
             let used = |run| {
                 let lock = app::RunLock::try_existing(run).unwrap();

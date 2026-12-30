@@ -72,7 +72,7 @@
 
 ## An app's exarchates
 
-**They end as a terminal's do: when they are told to, or by themselves.** One whose app has gone on to another conversation, has quit or was killed goes on, and stands as open in the app's list, which has those that the app began, of all its projects. Two may work at once, each with its machine, also in a folder that both share.
+**They end as a terminal's do: when they are told to, or by themselves.** One whose app has gone on to another conversation, has quit or was killed goes on, and stands as open in the app's list, which has those that the app began, of all its projects, a project that cannot be opened or listed being passed over. Two may work at once, each with its machine, also in a folder that both share.
 
 - **A window that is left waits until all that it sent is taken or refused**, and until words on their way back are certified, so that both come back to the box. Where they come back in doubt, that is said again once their conversation is open. What waits in the exarchate's queue is read there. One left before it has greeted is given up.
 - **An app opens a living one over its socket and any other from its log**, under the sandbox that it had: a machine only as a machine, and under the profile that its folders were shared under, which the log says; one whose log does not say is refused, not guessed at.
