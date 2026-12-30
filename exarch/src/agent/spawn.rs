@@ -110,7 +110,7 @@ impl PendingAgent {
             engine,
             sender,
         } = self;
-        engine.install(agent.address(), 0);
+        engine.install(agent.address(), 0, &agent.fleet);
         agent.state = EngineState::Live { engine };
         hand_off(&sender, agent);
     }

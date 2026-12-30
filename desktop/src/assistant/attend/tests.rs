@@ -440,7 +440,7 @@ fn a_past_is_only_drawn_and_then_comes_what_there_is_now() {
 fn a_past_shows_what_a_closed_helper_changed() {
     let start = "exarch-agents `start [prompt: 'go', name: 'scout', type: `amnemon, \
                  grant: `inherit, model: `inherit]\n\
-                 let _ = retry $[1000000] { exarch-agents `read 'scout' }\n\
+                 let _ = exarch-agents `await 'scout'\n\
                  exarch-agents `dismiss 'scout'";
     // The first agent waits in its call, so the second is the helper's.
     let change = "to-string 'two' > 'b.txt'\nexarch-agents `reply 'done'";

@@ -67,12 +67,12 @@ for $jobs { |job|
 After both notices, collect the replies:
 
 ```ral
-map { |job| exarch-agents `read $job[name] } $jobs
+map { |job| exarch-agents `await $job[name] } $jobs
 ```
 
 ## Follow up
 
-A message corrects a running helper, or gives one that has replied a related task: it still has its context and shell. Wait for its next notice before you read again.
+A message corrects a running helper, or gives one that has replied a related task: it still has its context and shell. `await` it again, or end your turn: its next notice comes.
 
 ```ral
 exarch-agents `message [to: 'notes-a', text: 'Do the same for notes/c.md, in the same shape.']
@@ -82,27 +82,29 @@ A helper that needs something from you replies with its question: answer with a 
 
 ## Stages
 
-A later stage takes what an earlier one found. Start the first stage and end your turn. `area` is a block's parameter, so double quotes put its text into the prompt:
+A script in a `spawn` starts the stages and waits for each, while you end your turn; its end wakes you, and `await $review` prints the verdict.
 
 ```ral
-let areas = ['lexer', 'parser']
-for $areas { |area|
-  exarch-agents `start [
-    prompt: "Find unhandled errors in src/$area/. Do not edit. Reply [issues: [[file: Str, line: Int, why: Str]]].",
-    name: "scan-$area", type: `amnemon, grant: `read-only, model: `inherit
-  ]
+let review = spawn 'review' {
+    let found = par { |area|
+        exarch-agents `start [
+            prompt: "Look for bugs in src/$area/; do not edit. Reply [bugs: [[file: Str, line: Int, why: Str]]].",
+            name: "find-$area", type: `amnemon, grant: `read-only, model: `inherit
+        ]
+        let answer = exarch-agents `await "find-$area"
+        return $answer[reply][bugs]
+    } ['parser', 'solver'] $[8]
+    let bugs = concat $found
+    if $[!{length $bugs} == 0] { echo 'no bugs' } else {
+        exarch-agents `start [
+            prompt: "Judge each of these against the code; do not edit: !{to-json $bugs}
+                     Reply [real: [[file: Str, line: Int, why: Str]]].",
+            name: 'judge', type: `amnemon, grant: `read-only, model: `inherit
+        ]
+        let verdict = exarch-agents `await 'judge'
+        to-json $verdict[reply][real]
+    }
 }
 ```
 
-Once every notice has come, bind the results and give them to the next stage:
-
-```ral
-let found = map { |area|
-  let r = exarch-agents `read "scan-$area"
-  return $r[reply][issues]
-} $areas
-exarch-agents `start [
-  prompt: #'Try to refute each entry of $found. Reply [confirmed: [[file: Str, line: Int, why: Str]]].'#,
-  name: 'judge', type: `amnemon, grant: `read-only, model: `inherit
-]
-```
+Start and await a helper in one branch. End in text and decode it where you use it. Dismiss a helper once you have its answer, if there are many. A helper outlives the script that started it.

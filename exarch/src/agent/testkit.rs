@@ -4,7 +4,7 @@
 use crate::agent::build::PreparedAgent;
 use crate::agent::engine::failure;
 use crate::agent::fleet::ChildThread;
-use crate::agent::fleet::Fleet;
+use crate::agent::fleet::{Fleet, Launch};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
     Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
@@ -842,7 +842,7 @@ fn bind_fixture(
     let (mut owner, engine) = pending.unlaunched();
     fleet.log.certify(commit.number())?;
     attach(&owner);
-    engine.install(owner.address(), 0);
+    engine.install(owner.address(), 0, &owner.fleet);
     owner.state = super::EngineState::Live { engine };
     Ok(owner)
 }
@@ -853,7 +853,14 @@ impl Agent {
     }
 
     pub(crate) fn for_test_with(cfg: TestLaunch) -> io::Result<Self> {
-        Self::launched_for_test(cfg, None).map(|(agent, _)| agent)
+        Self::for_test_configured(cfg, |_| {})
+    }
+
+    pub(crate) fn for_test_configured(
+        cfg: TestLaunch,
+        configure: impl FnOnce(&mut Launch),
+    ) -> io::Result<Self> {
+        Self::launched_for_test(cfg, None, configure).map(|(agent, _)| agent)
     }
 
     pub(crate) fn born_for_test(
@@ -871,13 +878,14 @@ impl Agent {
         cfg: TestLaunch,
         factory: Arc<dyn super::Factory>,
     ) -> (Self, Arc<crate::app::Scratch>) {
-        Self::launched_for_test(cfg, Some(factory)).expect("a socket test owner")
+        Self::launched_for_test(cfg, Some(factory), |_| {}).expect("a socket test owner")
     }
 
     /// Launched over `factory`, else at home.
     fn launched_for_test(
         cfg: TestLaunch,
         factory: Option<Arc<dyn super::Factory>>,
+        configure: impl FnOnce(&mut Launch),
     ) -> io::Result<(Self, Arc<crate::app::Scratch>)> {
         use crate::agent::factory::LocalFactory;
         use ral_core::io::terminal::TerminalState;
@@ -904,7 +912,9 @@ impl Agent {
             ),
         };
         let engine = LaunchEngine { factory, session };
-        let (fleet, engine) = Fleet::prepare(policy, system, engine, RecordedGrants::default())?;
+        let (mut fleet, engine) =
+            Fleet::prepare(policy, system, engine, RecordedGrants::default())?;
+        configure(&mut fleet.launch);
         let agent = fleet
             .start(engine, scripted("test-model", Script::new()))?
             .drive_start()?;

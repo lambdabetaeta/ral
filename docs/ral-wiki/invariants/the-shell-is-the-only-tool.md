@@ -1,11 +1,11 @@
 # The shell is the model's only effectful tool
 
-**The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning, replying and calling an MCP server are ral builtins, answered by the host's enquiry handler.**
+**The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning, replying and calling an MCP server are ral builtins, answered by the host.**
 
 ## Why
 
 - A harness act as a builtin is typed, so a malformed call is refused from the same scheme the checker reads, before it reaches the host ([[design/builtins|builtins]]).
-- It composes with the rest of the language: the model binds a spawn's summary, maps `` exarch-agents `read `` over a list of names, and writes a spec as data instead of as a JSON schema.
+- It composes with the rest of the language: the model binds a spawn's summary, maps `` exarch-agents `await `` over a list of names, and writes a spec as data instead of as a JSON schema.
 - One provider tool means one dispatch table, one result shape and one place a call is recorded. The model reaches the host over the engine's enquiry channel ([[design/engine-protocol|engine-protocol]]), and the enquiry handler answers it.
 - A tool call that was not offered is answered `unknown tool` and noted, never dispatched.
 

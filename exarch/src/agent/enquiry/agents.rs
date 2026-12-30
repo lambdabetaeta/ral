@@ -2,7 +2,7 @@
 
 use crate::agent::roster::{listing, summary};
 use crate::agent::spawn::{self, Asker, BirthError};
-use crate::bus::{Actor, AgentAddress, DismissError, Refused, StopAttempt};
+use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
 use crate::enquiry::{AgentsRequest, Deposit, Message, Watch};
 use crate::failure::{AgentFailure, ExarchFailure, reason};
 use crate::mcp::Server;
@@ -24,7 +24,7 @@ pub(crate) fn answer(by: Asker<'_>, asked: AgentsRequest) -> (Result<FOValue, Er
     let mut done = None;
     let stood = match asked {
         AgentsRequest::List => return (Ok(listing(by.actor, by.fleet).encode()), None),
-        AgentsRequest::Read(name) => return (read(by.actor, name), None),
+        AgentsRequest::Await(name) => return (await_reply(by, name), None),
         AgentsRequest::Start(start) => {
             let name = start.spec.name.0.clone();
             let task = Ok(start.spec.prompt.clone());
@@ -126,8 +126,8 @@ fn stop(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> 
 
 fn dismiss(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> {
     let act = EnquiryAction::Dismiss;
-    let found = (by.actor.run()).helper(by.actor.id(), name, |_, _| ());
-    let Some((helper, ())) = found.map_err(|why| recording(&why))? else {
+    let found = by.actor.run().helper_of(by.actor.id(), name);
+    let Some(helper) = found.map_err(|why| recording(&why))? else {
         let error = agent_failure(AgentFailure::NotOwned(name.into()));
         return Err(refused(by, act, name, error));
     };
@@ -195,31 +195,22 @@ impl Dispatch<'_> {
     }
 }
 
-fn read(actor: &Actor, name: String) -> Result<FOValue, Error> {
+/// One that listens owes nothing and never replied.
+fn await_reply(by: Asker<'_>, name: String) -> Result<FOValue, Error> {
     let unavailable = |why: crate::record::Unavailable| {
         agent_failure(AgentFailure::ReplyUnavailable {
             name: name.clone(),
             cause: why.failure(),
         })
     };
-    let parent = actor.id();
-    let (_, status) = (actor.run())
-        .helper(parent, &name, |mail, live| {
-            let status = mail.status();
-            let pending = mail.answering()
-                || mail.owes(Some(parent))
-                || (status.is_none() && mail.job().is_some());
-            if live && pending {
-                return Err(AgentFailure::ReplyPending(name.clone()));
-            }
-            status
-                .cloned()
-                .ok_or_else(|| AgentFailure::ReplyAbsent(name.clone()))
-        })
+    let helper = (by.actor.run().helper_of(by.actor.id(), &name))
         .map_err(unavailable)?
         .ok_or_else(|| agent_failure(AgentFailure::NotOwned(name.clone())))?;
-    let (commit, status) = status.map_err(agent_failure)?;
-    actor.run().certify(commit).map_err(unavailable)?;
+    let (line, status) = (by.actor.settled(helper, by.within))
+        .map_err(unavailable)?
+        .map_err(|over| agent_failure(AgentFailure::NotStarted(over.cause)))?
+        .ok_or_else(|| agent_failure(AgentFailure::ReplyAbsent(name.clone())))?;
+    by.actor.run().certify(line).map_err(unavailable)?;
     match status {
         Status::Replied(reply) => Ok(Deposit { name, reply }.encode()),
         Status::Stopped => Err(agent_failure(AgentFailure::ReplyStopped(name))),

@@ -135,7 +135,7 @@ impl Agent {
         self.note_engine(&fresh)
             .and_then(|()| self.emitter().admit())
             .map_err(|why| why.to_string())?;
-        fresh.install(self.address(), generation);
+        fresh.install(self.address(), generation, &self.fleet);
         self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };
         Ok(())

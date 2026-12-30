@@ -16,8 +16,8 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, Mail, NonEmpty, PostId, PreState, RECORD, Refusal, Token,
-    Transient, Unavailable,
+    JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Refusal, Token, Transient,
+    Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -104,7 +104,7 @@ impl State {
     }
 
     /// Whether `agent` is open under an uncut root.
-    fn open(&self, agent: AgentId) -> bool {
+    pub(super) fn open(&self, agent: AgentId) -> bool {
         (self.log.node(agent))
             .is_some_and(|node| node.is_open() && !self.cuts.contains_key(&node.root))
     }
@@ -700,18 +700,13 @@ impl Run {
         self.state.lock_ignore_poison().log.spent()
     }
 
-    /// The newest helper of `parent` that bears `name`, and `f` of its mail and whether it lives.
-    pub(crate) fn helper<T>(
+    /// As [`Log::helper_of`].
+    pub(crate) fn helper_of(
         &self,
         parent: AgentId,
         name: &str,
-        f: impl FnOnce(&Mail, bool) -> T,
-    ) -> Result<Option<(AgentId, T)>, Unavailable> {
-        let guard = self.lock()?;
-        Ok(guard.log.helper_of(parent, name).map(|id| {
-            let mail = guard.log.control(id).expect("a born helper").mail();
-            (id, f(mail, guard.live_agent(id).is_ok()))
-        }))
+    ) -> Result<Option<AgentId>, Unavailable> {
+        Ok(self.lock()?.log.helper_of(parent, name))
     }
 
     pub(crate) fn closed_at(&self, agent: AgentId) -> Option<u64> {

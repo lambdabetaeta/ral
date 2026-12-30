@@ -2,7 +2,7 @@ use super::*;
 use crate::bus::UserAction;
 use crate::record::{AgentCommand, FolderChange, Survivors};
 
-fn ask(address: &AgentAddress) -> PostId {
+pub(super) fn ask(address: &AgentAddress) -> PostId {
     let change = FolderChange::Withdraw {
         folder: 0,
         survivors: Survivors::Spare,

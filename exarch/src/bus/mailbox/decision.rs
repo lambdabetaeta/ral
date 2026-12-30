@@ -10,14 +10,17 @@ use crate::crash::Point;
 use crate::failure::{AgentFailure, notice};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Birth, BirthKind, Cause, Commit, Decision, End, Forensic, JobId, Life, Line,
-    LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status,
-    Unavailable, message_text,
+    AgentId, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision, End, Forensic,
+    JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal, Sender,
+    SideRow, Started, Status, Unavailable, message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How a helper ended last, and at which line.
+type Ended = (u64, Status<FOValue>);
 
 /// Why a dismissal did not complete.
 #[derive(Debug)]
@@ -52,6 +55,25 @@ impl Guard<'_> {
                     .map(|live| live.who.home.clone())
             })
             .collect()
+    }
+
+    /// How `helper` ended last, for `actor`, which takes its reports that are not in hand. A
+    /// worker of an agent that returns takes none.
+    fn hear(&mut self, actor: &Actor, helper: AgentId) -> Result<Option<Ended>, Unavailable> {
+        let (id, live) = (actor.id(), actor.stands(self)?);
+        let takes = actor.shell.is_none() || !actor.who.returns();
+        let report = Sender::Report { child: helper };
+        let mail = self.log.control(id).expect("a live agent").mail();
+        let (posts, rows): (Vec<_>, Vec<_>) = (mail.pending())
+            .filter(|(at, post)| takes && post.sender == report && !live.offered_posts.contains(at))
+            .map(|(at, _)| (at, live.extras.get(&at).map(PostDetail::shown)))
+            .unzip();
+        if let Some(posts) = NonEmpty::collect(posts) {
+            let taken = NonEmpty::one(LocalControl::Taken { posts });
+            let shown = (rows.into_iter().flatten()).map(|row| Authored::Side(row.into()));
+            let _ = self.local(id, rows_of(taken, shown), None, None)?;
+        }
+        Ok((self.log.control(helper)).and_then(|control| control.mail().status().cloned()))
     }
 
     /// Build the post and metadata for the parent's report.
@@ -245,6 +267,34 @@ impl Actor {
         };
         let address = AgentAddress::new(child, Arc::clone(self.run()));
         Ok(Ok((AgentMailbox::of(address, name), born)))
+    }
+
+    /// Wait until `helper` owes this agent nothing or `within` is over: how it ended last, and at
+    /// which line. Its notices that are still unread are taken with it.
+    pub(crate) fn settled(
+        &self,
+        helper: AgentId,
+        within: &Scope,
+    ) -> Result<Result<Option<Ended>, Cancellation>, Unavailable> {
+        let id = self.id();
+        let mut guard = self.run().lock()?;
+        *guard.live_agent_mut(id)?.awaited.entry(helper).or_default() += 1;
+        let over = loop {
+            let mail = guard.log.control(helper).map(ControlState::mail);
+            let owes = guard.open(helper) && mail.is_some_and(|mail| mail.owes(Some(id)));
+            let over = within.poll();
+            if over.is_err() || !owes || self.stands(&guard).is_err() {
+                break over;
+            }
+            guard = guard.wait(Some(Duration::from_millis(100)))?;
+        };
+        let ended = over.map_or_else(|over| Ok(Err(over)), |()| guard.hear(self, helper).map(Ok));
+        if let Some(live) = guard.live_agents.get_mut(&id) {
+            *live.awaited.get_mut(&helper).expect("counted above") -= 1;
+            live.awaited.retain(|_, waiters| *waiters > 0);
+        }
+        drop(guard);
+        ended
     }
 
     /// Note `text` to `target`; `row` records, for this agent, whether it was

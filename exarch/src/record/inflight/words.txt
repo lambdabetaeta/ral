@@ -134,7 +134,7 @@ errand #4 (tests) finished after 47 secs (aborted). If you kept its handle and t
 errand #4 (tests) finished after 47 secs (panicked): index out of bounds. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
 
 ## notice
-[agent 'hunter' replied after 1 min 12 secs: run `` exarch-agents `read 'hunter' `` to read it]
+[agent 'hunter' replied after 1 min 12 secs: run `` exarch-agents `await 'hunter' `` for its reply]
 [agent 'hunter' failed after 1 min 12 secs: ended without calling `reply`]
 [agent 'hunter' stopped after 1 min 12 secs: message it to continue]
 
@@ -151,7 +151,7 @@ exarch: agent: no role 'fast': the configured roles are 'small', 'strong'
 hint: choose a configured role, or pass model: `inherit
 exarch: agent: agent 'hunter' is not a descendant of yours; exarch-agents `stop may only reach a descendant of yours
 exarch: agent: agent 'hunter' is not one of your own helpers
-hint: exarch-agents `read reads only your own helpers, and /clear forgets earlier ones
+hint: exarch-agents `await hears only your own helpers, and /clear forgets earlier ones
 hint: dismiss only an agent you started; its parent may dismiss it
 exarch: agent: agent 'hunter' is you; exarch-agents `message reaches another agent
 hint: to wake yourself, arm an exarch-schedules fire
@@ -166,12 +166,10 @@ exarch: agent: until the next message only `exarch-context` is answered
 exarch: agent: strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules
 exarch: agent: 'hunter' listens to strangers, so no agent writes to it: a person may, and exarch-agents `dismiss ends it
 exarch: agent: stopped before it had started (interrupted)
-exarch: agent: agent 'hunter' has not replied yet; it is still working
-hint: wait for its notice instead of polling
-exarch: agent: agent 'hunter' has no reply to read
-exarch: agent: agent 'hunter' stopped without a reply to read
+exarch: agent: agent 'hunter' has no reply
+exarch: agent: agent 'hunter' stopped without a reply
 hint: message it to continue
-exarch: agent: agent 'hunter' failed without a reply to read: ended without calling `reply`
+exarch: agent: agent 'hunter' failed without a reply: ended without calling `reply`
 exarch: agent: agent 'hunter' has ended and its state is unavailable: run ended because record 'log' sync failed: permission denied
 hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
 exarch: agent: message to "hunter" was queued, but recording failed; it may already have been read: run ended because record 'log' sync failed: permission denied

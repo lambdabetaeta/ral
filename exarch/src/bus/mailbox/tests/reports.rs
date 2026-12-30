@@ -1,6 +1,6 @@
 use super::*;
 use crate::failure::AgentFailure;
-use crate::record::SeedKind;
+use crate::record::{SeedKind, ViewEvent};
 
 #[test]
 fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
@@ -207,4 +207,79 @@ fn a_reply_is_refused_once_the_parent_asks_again_or_the_job_is_stopped() {
         reply(),
         Err(AgentFailure::NotStarted(CancelCause::Interrupted))
     );
+}
+
+/// How many wait for `helper` at `of`.
+fn waiters(of: &AgentAddress, helper: AgentId) -> Option<usize> {
+    of.inspect(|view| view.live_agent?.awaited.get(&helper).copied())
+        .unwrap()
+}
+
+#[test]
+fn only_an_agent_that_converses_is_spared_the_notice_it_waits_for() {
+    let (_dir, mut root) = mailbox();
+    let mut mid = helper_of(&root, "task", WAIT);
+    let _task = drain(&mut mid);
+    // Kept, for dropping an open agent would cut its root.
+    let _kept = [(&mut root, 0), (&mut mid, 1)].map(|(parent, offered)| {
+        let of = parent.address().clone();
+        let mut helper = helper_of(parent, "task", WAIT);
+        let _ = drain(&mut helper);
+        let id = helper.address().id();
+        let mut guard = of.run().lock().unwrap();
+        guard.live_agent_mut(of.id()).unwrap().awaited = [(id, 1)].into();
+        drop(guard);
+        helper.deliver_report(Status::Stopped).unwrap();
+        assert_eq!(drain(parent).len(), offered);
+        helper
+    });
+    // A worker of one that returns leaves it the notice, which its foreground takes.
+    let mut helper = helper_of(&mid, "task", WAIT);
+    let _ = drain(&mut helper);
+    let (id, scope) = (helper.address().id(), SessionScope::default());
+    helper.deliver_report(Status::Stopped).unwrap();
+    let posts = mid.address().queued_posts().len();
+    let worker = mid.address().worker(0);
+    assert!(worker.settled(id, &scope).unwrap().unwrap().is_some());
+    assert_eq!(mid.address().queued_posts().len(), posts);
+    assert!(mid.settled(id, &scope).unwrap().unwrap().is_some());
+    assert_eq!(mid.address().queued_posts().len(), posts - 1);
+}
+
+#[test]
+fn a_cancelled_wait_leaves_the_notice_to_whoever_still_waits() {
+    let (_dir, parent) = mailbox();
+    let of = parent.address().clone();
+    let mut helper = helper_of(&parent, "task", WAIT);
+    let id = helper.address().id();
+    let _task = take_with(&mut helper, FollowUp::Job);
+    let change = super::folders::ask(&of); // the reply is taken from behind it
+    let worker = of.worker(0);
+    let (cut, stays) = (SessionScope::default().child(), SessionScope::default());
+    let reply = || helper.deliver_report(Status::Replied(FOValue::Unit));
+    std::thread::scope(|threads| {
+        let first = threads.spawn(|| worker.settled(id, &cut));
+        let second = threads.spawn(|| worker.settled(id, &stays));
+        assert!(wait_until(|| waiters(&of, id) == Some(2)));
+        cut.cancel(CancelCause::Interrupted);
+        assert!(first.join().unwrap().unwrap().is_err());
+        assert_eq!(waiters(&of, id), Some(1));
+        reply().unwrap();
+        assert!(second.join().unwrap().unwrap().unwrap().is_some());
+    });
+    assert_eq!(of.queued_posts(), [change]);
+    let line = commits(&journal_of(&of)).pop().unwrap();
+    let shown = |row: &&Record| matches!(row, Record::Display(ViewEvent::SubagentDone { .. }));
+    assert!(line.values().iter().any(shown));
+    parent
+        .message(helper.address(), "more", |_| row("message"))
+        .unwrap();
+    assert!(worker.settled(id, &cut).unwrap().is_err());
+    reply().unwrap();
+    assert_eq!((waiters(&of, id), of.queued_posts().len()), (None, 2));
+    // A wait that began on a helper ignores a later namesake.
+    assert!(parent.dismiss(id, |_| row("dismiss")).unwrap());
+    let new = helper_of(&parent, "task", WAIT);
+    let ended = worker.settled(id, &stays).unwrap();
+    assert!(new.address().is_live() && matches!(ended, Ok(Some((_, Status::Failed(_))))));
 }

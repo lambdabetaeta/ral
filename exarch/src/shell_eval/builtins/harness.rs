@@ -304,7 +304,7 @@ fn scheme_agents(binders: &mut Binders) -> Ty {
                 ("stop", Ty::string()),
                 ("dismiss", Ty::string()),
                 ("reply", Ty::var(reply_ty)),
-                ("read", Ty::string()),
+                ("await", Ty::string()),
             ],
             tag_row,
         ),
@@ -394,15 +394,15 @@ static HARNESS_BUILTINS_ARR: [BuiltinEntry; 7] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-agents"),
         scheme_agents,
-        r"exarch-agents <tag>  — start helper agents, steer them and read their replies. Every tag works in the foreground only: inside spawn { … }, watch, par or any stage of a pipeline it fails with `this host answers no enquiries`. `skill exarch-agents` says how to do a job with helpers. Every tag but list and read answers [live: Int, replied: Int]: the other live agents in your tree, and your helpers that hold a reply, read or not.
+        r"exarch-agents <tag>  — start helper agents, steer them and await their replies. Every tag works in the foreground. In a worker (inside spawn { … }, watch, par, or a stage of a pipeline) list, start (`amnemon), message, stop, dismiss and await work too; the rest fail with `this host answers no enquiries`. `skill exarch-agents` says how to do a job with helpers. Every tag but list and await answers [live: Int, replied: Int]: the other live agents in your tree, and your helpers that hold a reply, read or not.
 
 exarch-agents `start [prompt: Str, name: Str, type: `amnemon|`mnemon, grant: G, model: M]
-  Start a helper and return at once; a notice comes when it replies, fails or stops, and `read fetches the reply. All five fields are required. name is 1–24 ASCII letters, digits, - or _, unique among live agents. Agents nest three deep below the one that answers to the person; their number is not limited. `amnemon has not your conversation; `mnemon has it up to this turn, then gets prompt. Both get a copy of your top-level bindings (not a block's parameters or `let`s), and of your cwd and environment as they are at the call, without live job handles; files are shared. G adds a restriction to your authority: `inherit (none), `confined, `read-only, `edit-only, `reasonable, or `restrict R, R being a record as grant R { … } takes (`explain grant`). M is `inherit, your own model, or `role <Str>, a role named in your prompt.
+  Start a helper and return at once; a notice comes when it replies, fails or stops, and `await fetches the reply. All five fields are required. name is 1–24 ASCII letters, digits, - or _, unique among live agents. Agents nest three deep below the one that answers to the person; their number is not limited. `amnemon has not your conversation; `mnemon has it up to this turn, then gets prompt. Both get a copy of your top-level bindings (not a block's parameters or `let`s), and of your cwd and environment as they are at the call, without live job handles; files are shared. G adds a restriction to your authority: `inherit (none), `confined, `read-only, `edit-only, `reasonable, or `restrict R, R being a record as grant R { … } takes (`explain grant`). M is `inherit, your own model, or `role <Str>, a role named in your prompt.
 
     exarch-agents `start [prompt: 'Count the TODOs.', name: 'todos', type: `amnemon, grant: `read-only, model: `inherit]
 
-exarch-agents `read <name>
-  [name: Str, reply: <value>] from your own helper, which may have ended. A /clear forgets earlier helpers. Refused, with the reason: another agent's helper, and one that is still working, failed, stopped or has no reply. The reply is checked against how your script uses it: a missing field fails at the read, with its path. Reading does not consume it: it stays until a message sets the helper to work again.
+exarch-agents `await <name>
+  Wait for your own helper: [name: Str, reply: <value>], at once if it has replied. After a message it is the answer to that. It fails with the reason if the helper failed, was dismissed or stopped; `try` recovers it. In the foreground it holds up your turn, as long as the call may run; in a spawn it does not. While a script waits, the reply is the script's and you get no notice of it, unless you are to reply yourself. Refused: another agent's helper, and one that listens. A /clear forgets earlier helpers. The reply is checked against how your script uses it: a missing field fails at the await, with its path. It stays, and can be awaited again, until a message sets the helper to work.
 
 exarch-agents `message [to: Str, text: Str]
   Send a note to a running agent, or give your own helper that has replied more to do; it keeps its context and shell. Any live agent may be named. Your message to your own helper is owed a reply; any other is a note. Refused: your own name, a name no live agent has, an agent that listens, and another agent's helper at rest.
@@ -419,7 +419,7 @@ exarch-agents `list
   Your whole tree, you included: [[name: Str, spawner: `human|`agent Str, state: `busy|`waiting-on-agents|`replied|`waiting, idle-s: Int, elapsed-s: Int]]. `busy is at work; `waiting-on-agents has nothing in hand until a helper of its own replies; `replied and `waiting are at rest, with and without a reply. idle-s counts the seconds at rest, 0 while working; elapsed-s those since it started. It is for recovering names, not for waiting.
 
 exarch-agents `reply <value>
-  For a helper or a headless run: hand the value to whoever started you, at once and for good; the batch still runs, so write it last. A conversing agent is refused. Data only: no blocks, handles or environments. A bare `reply is `reply (). Final prose delivers nothing. A helper may reply again, the later value standing; it keeps its own helpers and rests, and ends after five hours of rest (--agent-idle sets the limit) unless it still has something to take up; a message resumes it, a read does not. A headless run takes one reply and ends after the batch. A person's dealings with a helper owe it nothing: its parent sees its status and gets no notice.
+  For a helper or a headless run: hand the value to whoever started you, at once and for good; the batch still runs, so write it last. A conversing agent is refused. Data only: no blocks, handles or environments. A bare `reply is `reply (). Final prose delivers nothing. A helper may reply again, the later value standing; it keeps its own helpers and rests, and ends after five hours of rest (--agent-idle sets the limit) unless it still has something to take up; a message resumes it, an await does not. A headless run takes one reply and ends after the batch. A person's dealings with a helper owe it nothing: its parent sees its status and gets no notice.
 
 exarch-agents `listen [server: Str, event: Str, arguments: <data>, name: Str, model: M, grant: G, prompt: Str]
   Start an agent that hears a server's events (`skill exarch-mcp`). All seven fields are required; name, model and depth are as for start. grant must be `restrict, its allow naming every subject, if only as []: net must let the server be called, as your own grant must, and env may list only variables that your grants give, never `any. What the server refuses is told at once.",

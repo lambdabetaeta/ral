@@ -8,10 +8,12 @@ A helper starts with a copy of your top-level bindings, working directory and en
       name: 'review', type: `amnemon, grant: `read-only, model: `inherit
     ]
 
-Do not poll. When nothing else is left, end your turn: a notice wakes you when the helper has replied, failed or stopped. The notice does not hold the reply; read it:
+Do not poll. When nothing else is left, end your turn: a notice wakes you when the helper has replied, failed or stopped. Then bind the reply:
 
-    let review = exarch-agents `read 'review'
+    let review = exarch-agents `await 'review'
     $review[reply][issues]
+
+`await` waits for a helper that still works. In the foreground that holds up your turn and whoever writes to you, so let a script wait in a `spawn`, where it may also `start` (`` `amnemon ``), `message` and `dismiss`: a whole workflow then runs while you rest, and its end wakes you. If you are to `reply` yourself, wait in the foreground with a long `timeout_secs`.
 
 A helper that has replied rests and keeps its context. `` exarch-agents `message [to: 'review', text: '…'] `` gives it more to do, answers a question that it replied with, or corrects it while it works.
 

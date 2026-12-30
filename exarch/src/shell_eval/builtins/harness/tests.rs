@@ -170,7 +170,7 @@ fn a_malformed_request_is_refused_where_it_is_written() {
 }
 
 #[test]
-fn a_structured_reply_reaches_the_parent_through_its_notice_and_read() {
+fn a_structured_reply_reaches_the_parent_through_its_notice_and_await() {
     let mut session = trunk();
     let item = report_of(
         &mut session,
@@ -178,13 +178,13 @@ fn a_structured_reply_reaches_the_parent_through_its_notice_and_read() {
         r#"let found = ["a.rs", "b.rs"]; exarch-agents `reply [files: $found]"#,
     );
     let notice = crate::record::notice("finder", &item, Duration::ZERO);
-    assert_shows(&notice, &["exarch-agents `read 'finder'"]);
-    let read = ok(&mut session, "exarch-agents `read 'finder'");
+    assert_shows(&notice, &["exarch-agents `await 'finder'"]);
+    let read = ok(&mut session, "exarch-agents `await 'finder'");
     assert_shows(&read, &["files:", "a.rs", "b.rs"]);
     assert_shows(&ok(&mut session, "exarch-agents `list"), &["replied"]);
     let result = eval(
         &mut session,
-        "let r = exarch-agents `read 'finder'\necho $r[reply][verdict]",
+        "let r = exarch-agents `await 'finder'\necho $r[reply][verdict]",
     );
     assert_shows(
         &result,
@@ -233,7 +233,7 @@ fn a_helper_reads_its_own_pins_and_not_its_parents() {
            exarch-agents `reply [mine: !{exarch-pins `read "note"}, theirs: !{exarch-pins `read "tasks"}]
            exarch-tasks `add "child task""#,
     );
-    let read = ok(&mut session, "exarch-agents `read 'pinner'");
+    let read = ok(&mut session, "exarch-agents `await 'pinner'");
     assert_shows(&read, &["`card", "`text [spans:", "theirs: `none"]);
     let listed = ok(&mut session, "exarch-tasks `list");
     assert_shows(&listed, &["parent task"]);

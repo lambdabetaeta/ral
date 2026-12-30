@@ -281,7 +281,7 @@ impl PreparedRun {
         let log = AgentLog::born(mailbox.emitter(), dir, &owner.started, &commit, None);
         let (mut agent, engine) = owner.into_owner(fleet, mailbox, log).unlaunched();
         super::testkit::attach(&agent);
-        engine.install(agent.address(), 0);
+        engine.install(agent.address(), 0, &agent.fleet);
         agent.state = super::EngineState::Live { engine };
         Ok(agent)
     }

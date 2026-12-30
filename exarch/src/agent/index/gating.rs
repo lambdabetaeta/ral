@@ -49,7 +49,7 @@ fn taught(prompt: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// `start` needs fuel and `reply`/`read` a return: the one verb stays while
+/// `start` needs fuel and `reply`/`await` a return: the one verb stays while
 /// either holds.
 #[test]
 fn the_agents_verb_is_withheld_only_when_neither_spawning_nor_returning() {

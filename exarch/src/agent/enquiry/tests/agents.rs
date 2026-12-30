@@ -46,8 +46,8 @@ fn start_under(enquiries: &mut Dispatch<'_>, name: &str, scope: &Scope) -> Resul
     })
 }
 
-fn read(name: &str) -> Request {
-    Request::Agents(AgentsRequest::Read(name.into()))
+fn awaited(name: &str) -> Request {
+    Request::Agents(AgentsRequest::Await(name.into()))
 }
 
 fn dismiss(name: &str) -> Request {
@@ -206,26 +206,34 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
     }
 }
 
+/// `await` under a scope that is over: the helper still owes, so it waits.
+fn assert_waits(enquiries: &mut Dispatch<'_>) {
+    let over = SessionScope::default().child();
+    over.cancel(CancelCause::Interrupted);
+    let error = enquiries.ask_under(awaited("helper"), &over).unwrap_err();
+    let cause = AgentFailure::NotStarted(CancelCause::Interrupted);
+    assert_eq!(error.reason, refusal(cause));
+}
+
 #[test]
-fn read_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
+fn await_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
     with_enquiries(|enquiries, agent| {
         let mut helper = own_helper(enquiries, "helper");
         let reply = Status::Replied(text("hi from child"));
         let assert_answers = |enquiries: &mut Dispatch<'_>| {
+            // The first takes the notice; the second writes nothing.
+            let _ = enquiries.ask(awaited("helper")).unwrap();
             let before = cursor(enquiries);
-            let answer = enquiries.ask(read("helper")).unwrap();
+            let answer = enquiries.ask(awaited("helper")).unwrap();
             assert_eq!(str_field(&answer, "name"), Some("helper"));
             assert_eq!(str_field(&answer, "reply"), Some("hi from child"));
             assert_eq!(cursor(enquiries), before);
         };
+        assert_waits(enquiries);
         helper.mailbox.deliver_report(reply.clone()).unwrap();
         assert_answers(enquiries);
         post_message(agent, &helper, "follow up");
-        let error = enquiries.ask(read("helper")).unwrap_err();
-        assert_eq!(
-            error.reason,
-            refusal(AgentFailure::ReplyPending("helper".into()))
-        );
+        assert_waits(enquiries);
         take_task(&mut helper.mailbox);
         helper.mailbox.deliver_report(reply).unwrap();
         helper.mailbox.close(Cause::Ended, None).unwrap();
@@ -238,7 +246,7 @@ fn read_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
 /// A status which is no reply is refused by its own cause; a helper's refusal
 /// arrives as it was written.
 #[test]
-fn read_refuses_each_status_that_is_no_reply() {
+fn await_refuses_each_status_that_is_no_reply() {
     use ral_core::protocol::Fault;
 
     let original = Error::new(Reason::Protocol(Box::new(
@@ -252,11 +260,10 @@ fn read_refuses_each_status_that_is_no_reply() {
     .with_hint("second");
     let stream_ended =
         crate::provider::ProviderError::stream_ended_without_end("test-service", "test-model");
-    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, _| {
         let helper = own_helper(enquiries, "helper");
         let name = || "helper".to_string();
-        let error = enquiries.ask(read("helper")).unwrap_err();
-        assert_eq!(error.reason, refusal(AgentFailure::ReplyPending(name())));
+        assert_waits(enquiries);
         for cause in [
             Cause::NoReply,
             stream_ended.to_cause(),
@@ -267,7 +274,7 @@ fn read_refuses_each_status_that_is_no_reply() {
                 .mailbox
                 .deliver_report(Status::Failed(cause.clone()))
                 .unwrap();
-            let error = enquiries.ask(read("helper")).unwrap_err();
+            let error = enquiries.ask(awaited("helper")).unwrap_err();
             let cause = Box::new(cause);
             let failed = AgentFailure::ReplyFailed {
                 name: name(),
@@ -281,13 +288,13 @@ fn read_refuses_each_status_that_is_no_reply() {
             .mailbox
             .deliver_report(Status::Failed(refused))
             .unwrap();
-        let error = enquiries.ask(read("helper")).unwrap_err();
+        let error = enquiries.ask(awaited("helper")).unwrap_err();
         assert_eq!(error.reason, original.reason);
         assert_eq!(error.context(), original.context());
         assert_eq!(error.hints(), original.hints());
 
         helper.mailbox.deliver_report(Status::Stopped).unwrap();
-        let error = enquiries.ask(read("helper")).unwrap_err();
+        let error = enquiries.ask(awaited("helper")).unwrap_err();
         assert_eq!(error.reason, refusal(AgentFailure::ReplyStopped(name())));
         assert!(error.plain().contains("hint: message it to continue"));
 
@@ -296,20 +303,12 @@ fn read_refuses_each_status_that_is_no_reply() {
             .mailbox
             .deliver_report(Status::Replied(text("not yours")))
             .unwrap();
-        let error = enquiries.ask(read("grandchild")).unwrap_err();
+        let error = enquiries.ask(awaited("grandchild")).unwrap_err();
         assert_eq!(
             error.reason,
             refusal(AgentFailure::NotOwned("grandchild".into()))
         );
-        assert!(error.plain().contains("reads only your own helpers"));
-
-        let _silent = own_helper(enquiries, "silent");
-        fleet.log.exit_root(agent.address().id(), Cause::Ended);
-        let error = enquiries.ask(read("silent")).unwrap_err();
-        assert_eq!(
-            error.reason,
-            refusal(AgentFailure::ReplyAbsent("silent".into()))
-        );
+        assert!(error.plain().contains("hears only your own helpers"));
     });
 }
 
@@ -587,7 +586,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         drop(offered);
         assert_eq!(next_report(agent, &fleet), Status::Replied(text("two")));
         wait_at_rest(&newest);
-        let answer = enquiries.ask(read("helper")).unwrap();
+        let answer = enquiries.ask(awaited("helper")).unwrap();
         assert_eq!(str_field(&answer, "reply"), Some("two"));
     });
 }

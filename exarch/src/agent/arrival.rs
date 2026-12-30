@@ -77,20 +77,25 @@ fn admit(
         Sender::Wakeup { .. } => Voice::Wakeup,
         Sender::Command(_) => return None,
     };
-    let display = match extra {
-        Some(PostDetail::Ended {
-            name,
-            outcome,
-            elapsed,
-        }) => Some(ViewEvent::SubagentDone {
-            name: name.to_string(),
-            outcome: outcome.as_ref().map(|_| ()),
-            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-        }),
-        Some(PostDetail::Done(done)) => Some(completion_display(done.clone())),
-        None => None,
-    };
-    Some((display, Prompt { text, voice }))
+    Some((extra.map(PostDetail::shown), Prompt { text, voice }))
+}
+
+impl PostDetail {
+    /// The row shown as its post is taken.
+    pub(crate) fn shown(&self) -> ViewEvent {
+        match self {
+            Self::Ended {
+                name,
+                outcome,
+                elapsed,
+            } => ViewEvent::SubagentDone {
+                name: name.to_string(),
+                outcome: outcome.as_ref().map(|_| ()),
+                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            },
+            Self::Done(done) => completion_display(done.clone()),
+        }
+    }
 }
 
 #[cfg(test)]

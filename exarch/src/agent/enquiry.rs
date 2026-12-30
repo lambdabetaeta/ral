@@ -3,7 +3,7 @@
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
 use crate::agent::spawn::Asker;
-use crate::bus::{AgentLog, AgentMailbox};
+use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
@@ -127,28 +127,9 @@ impl Host for Dispatch<'_> {
     }
 
     fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
-        let request = Request::decode(&req).map_err(|cause| {
-            Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
-                kind: ProtocolData::Request,
-                operation: "exarch enquiry".into(),
-                cause,
-            })))
-        })?;
+        let request = decode(&req, self.owner.who())?;
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
-        }
-        // What strangers wrote reaches no other agent; a timer wakes only whoever set it.
-        if self.owner.address().who().listens()
-            && !matches!(
-                request,
-                Request::McpList(_)
-                    | Request::McpCall(_)
-                    | Request::Look(_)
-                    | Request::Context(_)
-                    | Request::Schedules(_)
-            )
-        {
-            return Err(failure(&ExarchFailure::Agent(AgentFailure::Listener)));
         }
         match request {
             Request::Agents(AgentsRequest::Reply(value)) => self.agent_reply(value),
@@ -184,7 +165,7 @@ impl Host for Dispatch<'_> {
     }
 }
 
-mod agents;
+pub(crate) mod agents;
 mod config;
 mod context;
 mod give;
@@ -192,6 +173,30 @@ mod look;
 mod mcp;
 mod pins;
 mod schedules;
+
+/// What the shell of `who` asks, if such an agent may.
+pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Error> {
+    let request = Request::decode(req).map_err(|cause| {
+        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
+            kind: ProtocolData::Request,
+            operation: "exarch enquiry".into(),
+            cause,
+        })))
+    })?;
+    // What strangers wrote reaches no other agent; a timer wakes only whoever set it.
+    let harmless = matches!(
+        request,
+        Request::McpList(_)
+            | Request::McpCall(_)
+            | Request::Look(_)
+            | Request::Context(_)
+            | Request::Schedules(_)
+    );
+    if who.listens() && !harmless {
+        return Err(failure(&ExarchFailure::Agent(AgentFailure::Listener)));
+    }
+    Ok(request)
+}
 
 fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
     Dispatch::decline(log, act, subject, crate::failure::reason(&error))

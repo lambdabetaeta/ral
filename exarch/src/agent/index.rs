@@ -25,7 +25,7 @@ pub(crate) struct Grants<'a> {
 /// a step finding out.
 ///
 /// `exarch-agents` is one builtin covering two grants that do not coincide: `start`
-/// needs spawn fuel, but `reply`/`read` need only a returning role — a leaf
+/// needs spawn fuel, but `reply`/`await` need only a returning role — a leaf
 /// agent with no fuel left still holds `reply`. So the verb name is withheld
 /// only when *neither* grant holds, while the sections that teach it each
 /// gate on their own grant alone.

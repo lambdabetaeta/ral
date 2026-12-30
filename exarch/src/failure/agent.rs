@@ -78,13 +78,11 @@ pub(crate) enum AgentFailure {
     /// The work that asked for it was over first.
     #[error("stopped before it had started ({})", .0.message())]
     NotStarted(CancelCause),
-    #[error("agent '{}' has not replied yet; it is still working", .0.escape_debug())]
-    ReplyPending(String),
-    #[error("agent '{}' has no reply to read", .0.escape_debug())]
+    #[error("agent '{}' has no reply", .0.escape_debug())]
     ReplyAbsent(String),
-    #[error("agent '{}' stopped without a reply to read", .0.escape_debug())]
+    #[error("agent '{}' stopped without a reply", .0.escape_debug())]
     ReplyStopped(String),
-    #[error("agent '{}' failed without a reply to read: {cause}", .name.escape_debug())]
+    #[error("agent '{}' failed without a reply: {cause}", .name.escape_debug())]
     ReplyFailed { name: String, cause: Box<Cause> },
     #[error("agent '{}' has ended and its state is unavailable: {cause}", .name.escape_debug())]
     ReplyUnavailable {
@@ -171,7 +169,7 @@ pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> St
     let took = crate::clock::took(elapsed);
     match status {
         Status::Replied(_) => format!(
-            "[agent '{name}' replied after {took}: run `` exarch-agents `read '{name}' `` to read it]"
+            "[agent '{name}' replied after {took}: run `` exarch-agents `await '{name}' `` for its reply]"
         ),
         Status::Failed(reason) => {
             format!("[agent '{name}' failed after {took}: {}]", reason.explain())
@@ -238,7 +236,7 @@ impl AgentFailure {
                 vec!["choose a configured role, or pass model: `inherit".into()]
             }
             Self::NotOwned(_) => vec![
-                "exarch-agents `read reads only your own helpers, and /clear forgets earlier ones"
+                "exarch-agents `await hears only your own helpers, and /clear forgets earlier ones"
                     .into(),
                 "dismiss only an agent you started; its parent may dismiss it".into(),
             ],
@@ -253,7 +251,6 @@ impl AgentFailure {
                 advice
             }
             Self::ReplyUnavailable { cause, .. } => cause.advice(),
-            Self::ReplyPending(_) => vec!["wait for its notice instead of polling".into()],
             Self::ReplyStopped(_) => vec!["message it to continue".into()],
             Self::ReplyFailed { cause, .. } => cause.advice(),
             Self::NameMalformed(_)

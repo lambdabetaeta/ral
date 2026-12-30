@@ -47,16 +47,6 @@ impl AgentMailbox {
 
 const WAIT: Duration = Duration::from_secs(5);
 
-impl AgentAddress {
-    /// A worker of the agent's shell of `generation`.
-    pub(crate) fn worker(&self, generation: u64) -> super::Actor {
-        super::Actor {
-            address: self.clone(),
-            shell: Some(generation),
-        }
-    }
-}
-
 fn started(name: &str) -> Started {
     Started {
         name: name.into(),

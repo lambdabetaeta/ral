@@ -29,15 +29,15 @@ fn helper_of_finds_the_newest_of_a_name_ended_or_not_and_none_from_before_a_clea
     let parent = trunk(false);
     let found = |parent: &Agent| {
         let log = &parent.fleet.log;
-        log.helper(parent.id(), "helper", |_, live| live).unwrap()
+        log.helper_of(parent.id(), "helper").unwrap()
     };
     let old = parent.fresh_child_named("helper").unwrap();
     old.mailbox.close(Cause::Ended, None).unwrap();
     drop(old);
     let new = parent.fresh_child_named("helper").unwrap();
-    assert_eq!(found(&parent), Some((new.id(), true)));
+    assert_eq!(found(&parent), Some(new.id()));
     new.mailbox.close(Cause::Ended, None).unwrap();
-    assert_eq!(found(&parent), Some((new.id(), false)));
+    assert_eq!(found(&parent), Some(new.id()));
     // A rebind begins an epoch as a clear does.
     let mut parent = parent;
     (parent.mailbox.rebound(String::new(), &mut parent.body.log)).unwrap();

@@ -1,7 +1,11 @@
 //! An agent's ral engine, in-process or over a socket.
 
 use crate::agent::Reaper;
+use crate::agent::enquiry::{agents, decode};
+use crate::agent::fleet::Fleet;
+use crate::agent::spawn::Asker;
 use crate::bus::AgentAddress;
+use crate::enquiry::Request;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
 use crate::record::{RemoteEngine, Transient};
 use crate::shell_eval::surface;
@@ -9,32 +13,55 @@ use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{
     Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
 };
+use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ConnectionFault, Reason, WorkerRow};
 use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::protocol::probe::Grants;
-use ral_core::shell::runtime::{SessionHost, Surfaced};
-use std::sync::Arc;
+use ral_core::shell::runtime::{SessionHost, Surfaced, no_enquiry_handler};
+use std::sync::{Arc, Weak};
 
-struct SurfacePoster {
+/// What of an agent outlives a run of its shell, for the workers of that shell.
+struct ShellHost {
     address: AgentAddress,
     generation: u64,
+    fleet: Weak<Fleet>,
 }
 
-impl SessionHost for SurfacePoster {
+impl SessionHost for ShellHost {
     fn deliver(&self, _scope: &Scope, values: Vec<Surfaced>) -> std::io::Result<()> {
         let (tail, done) = surface::deferred(values);
         self.address.post_surface(self.generation, done, tail);
         Ok(())
     }
+
+    fn enquire(&self, req: FOValue, within: &Scope) -> Result<FOValue, Error> {
+        match (decode(&req, self.address.who())?, self.fleet.upgrade()) {
+            (Request::Agents(asked), Some(fleet)) => {
+                let by = Asker {
+                    fleet: &fleet,
+                    actor: &self.address.worker(self.generation),
+                    turn: None,
+                    within,
+                };
+                agents::answer(by, asked).0
+            }
+            _ => Err(no_enquiry_handler()),
+        }
+    }
 }
 
 /// Workers retain their engine's generation across later dispatches.
-pub(super) fn session_host(address: &AgentAddress, generation: u64) -> Arc<dyn SessionHost> {
-    Arc::new(SurfacePoster {
+pub(super) fn session_host(
+    address: &AgentAddress,
+    generation: u64,
+    fleet: &Arc<Fleet>,
+) -> Arc<dyn SessionHost> {
+    Arc::new(ShellHost {
         address: address.clone(),
         generation,
+        fleet: Arc::downgrade(fleet),
     })
 }
 
@@ -122,9 +149,9 @@ impl Engine {
         self.link.transport()
     }
 
-    pub(crate) fn install(&self, address: &AgentAddress, generation: u64) {
+    pub(crate) fn install(&self, address: &AgentAddress, generation: u64, fleet: &Arc<Fleet>) {
         self.transport()
-            .set_session_host(session_host(address, generation));
+            .set_session_host(session_host(address, generation, fleet));
         if let Link::Socket { transport, .. } = &self.link {
             let (id, run) = (address.id(), Arc::clone(address.run()));
             transport.watch_silence(move |silent| {

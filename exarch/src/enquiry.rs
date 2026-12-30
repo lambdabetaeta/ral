@@ -44,7 +44,7 @@ impl Request {
     pub(crate) fn owed(&self) -> fn(&FOValue) -> Result<(), DecodeFailure> {
         match self {
             Self::Agents(AgentsRequest::List) => is::<Vec<AgentInfo>>,
-            Self::Agents(AgentsRequest::Read(_)) => is::<Deposit>,
+            Self::Agents(AgentsRequest::Await(_)) => is::<Deposit>,
             Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Agents(_) => is::<Summary>,
             Self::Pins(PinsRequest::Read(_)) => is::<Option<Card>>,
@@ -76,7 +76,7 @@ pub(crate) enum AgentsRequest {
     Stop(String),
     Dismiss(String),
     Reply(FOValue),
-    Read(String),
+    Await(String),
 }
 
 const START: &str = "start";
@@ -258,14 +258,14 @@ pub(crate) struct Message {
     pub(crate) text: String,
 }
 
-/// A `` `read `` reply carries the descendant's name and result.
+/// An `` `await `` answer carries the descendant's name and result.
 #[derive(Datum)]
 pub(crate) struct Deposit {
     pub(crate) name: String,
     pub(crate) reply: FOValue,
 }
 
-/// Agent counts after an enquiry other than `list` or `read`.
+/// Agent counts after an enquiry other than `list` or `await`.
 #[derive(Datum)]
 pub struct Summary {
     /// Other live agents in the caller's tree.
@@ -709,7 +709,7 @@ mod tests {
             Request::Agents(AgentsRequest::Dismiss("scout".into())),
             Request::Agents(AgentsRequest::Reply(FOValue::Unit)),
             Request::Agents(AgentsRequest::Reply(restriction())),
-            Request::Agents(AgentsRequest::Read("scout".into())),
+            Request::Agents(AgentsRequest::Await("scout".into())),
             Request::Schedules(SchedulesRequest::List),
             add(RequestedTrigger::After(parse_duration("2h").unwrap())),
             add(cron),
@@ -746,7 +746,7 @@ mod tests {
                 Word::decode(&tag("reply", payload.clone())),
                 Ok(Word::Ask(AgentsRequest::Reply(FOValue::Unit)))
             ));
-            for label in ["start", "message", "stop", "dismiss", "read"] {
+            for label in ["start", "message", "stop", "dismiss", "await"] {
                 assert_eq!(
                     cause(AgentsRequest::decode(&tag(label, payload.clone()))),
                     DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
@@ -789,7 +789,7 @@ mod tests {
         let table = [
             (Request::Agents(AgentsRequest::List), vec![agent].encode()),
             (
-                Request::Agents(AgentsRequest::Read(text("scout"))),
+                Request::Agents(AgentsRequest::Await(text("scout"))),
                 Deposit {
                     name: text("scout"),
                     reply: FOValue::Unit,

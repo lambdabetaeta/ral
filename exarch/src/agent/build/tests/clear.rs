@@ -156,7 +156,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert!(!helper.is_live());
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
     let log = &parent.fleet.log;
-    assert_eq!(log.helper(parent.id(), "helper", |_, _| ()).unwrap(), None);
+    assert_eq!(log.helper_of(parent.id(), "helper").unwrap(), None);
     assert!(
         parent.fleet.log.name("helper").is_ok(),
         "the joined helper releases its name"
@@ -224,7 +224,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         other => panic!("one raw mark: {other:?}"),
     };
     let scope = SessionScope::default();
-    crate::agent::engine::session_host(agent.address(), 0)
+    crate::agent::engine::session_host(agent.address(), 0, &agent.fleet)
         .deliver(
             &scope,
             vec![
@@ -275,8 +275,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         }
         let human = address.say("keep queued").unwrap();
         let queued = address.queued_posts();
-        let old = crate::agent::engine::session_host(&address, agent.generation());
-        let next = crate::agent::engine::session_host(&address, agent.generation() + 1);
+        let old = crate::agent::engine::session_host(&address, agent.generation(), &agent.fleet);
+        let next =
+            crate::agent::engine::session_host(&address, agent.generation() + 1, &agent.fleet);
         let run = agent.fleet.log.clone();
         let since = here(&run);
         let recorder = agent.emitter();

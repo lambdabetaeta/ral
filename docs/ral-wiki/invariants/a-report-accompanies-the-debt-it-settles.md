@@ -6,7 +6,7 @@
 
 - A helper owes while answering a taken parent request or while parent mail is pending. A status clears the taken obligation, not an unread request.
 - The builders take the report's text and keep it exactly when a reply is owed, so no writer decides a debt. A close holds the failure and the report as one field, so neither can be written without the other.
-- A prefix cannot split a payment from its notice, nor either from the settlement or the reply's row that they go with. A join does not erase a queued report; dismissal and superseding epoch decisions do not create reports. A clear pays nothing, so it neither runs under a taken parent request nor withdraws a pending one.
+- A prefix cannot split a payment from its notice, nor either from the settlement or the reply's row that they go with. A join does not erase a queued report; dismissal and superseding epoch decisions do not create reports. A script that waited for the helper takes the report in place of its agent (`Actor::settled`). A clear pays nothing, so it neither runs under a taken parent request nor withdraws a pending one.
 - A status is never cleared, and a helper is born owing its task, so one that owes nothing has a recorded status.
 
 ## Where

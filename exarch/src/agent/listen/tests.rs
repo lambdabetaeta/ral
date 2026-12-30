@@ -190,7 +190,8 @@ fn a_listener_keeps_what_it_heard_and_the_one_that_started_it_hears_none_of_it()
     assert_eq!(notes(&ear, "hears 'message' at"), 1);
 
     let listed = run(&mut root, "exarch-agents `list");
-    let replied = run(&mut root, "exarch-agents `read 'chat'");
+    let replied = run(&mut root, "exarch-agents `await 'chat'");
+    assert!(replied.contains("has no reply"), "{replied}");
     let own = format!("{:?}", records(root.address()));
     for text in [listed, replied, own] {
         assert!(!text.contains("PINEAPPLE"), "{text}");

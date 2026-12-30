@@ -29,12 +29,7 @@ fn with_fleet_enquiries<R>(
 ) -> R {
     let mut launch = TestLaunch::new("system");
     launch.policy.fuel = fuel;
-    let mut agent = Agent::for_test_with(launch).unwrap();
-    configure(
-        &mut Arc::get_mut(&mut agent.fleet)
-            .expect("unlaunched root owns its fleet")
-            .launch,
-    );
+    let mut agent = Agent::for_test_configured(launch, configure).unwrap();
     let fleet = Arc::clone(&agent.fleet);
     let address = agent.address().clone();
     let owner = address.as_owner();
@@ -278,7 +273,7 @@ fn an_unknown_tag_is_refused_at_its_place_offering_the_written_ones() {
     for (class, offered) in [
         (
             "agents",
-            "list start listen message stop dismiss reply read",
+            "list start listen message stop dismiss reply await",
         ),
         ("schedules", "list add remove"),
         ("pins", "set clear read list"),

@@ -420,7 +420,7 @@ fn an_agent_and_its_helper_work_in_a_container_and_leave_nothing_there() {
         } else if said("sentinel") {
             "SAY waiting"
         } else {
-            "let r = exarch-agents `read helper; exarch-agents `reply \"helper: $r[reply]\""
+            "let r = exarch-agents `await helper; exarch-agents `reply \"helper: $r[reply]\""
         }
         .into()
     });

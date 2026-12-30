@@ -61,7 +61,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - A reopened helper keeps its identity, name, transcript, schedules, pins and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent.
 - **A human root keeps its recorded model unless the launch names one**, which it then takes; only that change is recorded. A recorded selection equal to the named one shares its provider.
 - A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input; its bookings are armed, and it takes their wakeups.
-- **A parent is not told that a helper owing it nothing was closed.** It can still `read` that helper's last status: the log knows by name every direct helper of its current epoch. An opening note lists only the helpers that survive.
+- **A parent is not told that a helper owing it nothing was closed.** It can still `await` that helper's last status: the log knows by name every direct helper of its current epoch. An opening note lists only the helpers that survive.
 
 ## Plan obligations, not execution
 

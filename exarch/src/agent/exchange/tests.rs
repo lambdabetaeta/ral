@@ -740,10 +740,11 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
 #[test]
 fn a_model_posted_during_a_tool_serves_the_next_request() {
     use crate::provider::{PickByName, ProviderSource, Tuning};
-    let mut session = hooked_trunk();
     let minted = calling(&[&["new: exarch-agents `reply 'new attempt'"]]);
-    let fleet = Arc::get_mut(&mut session.fleet).expect("the unlaunched root owns its fleet");
-    fleet.launch.policy.provider_source = Arc::new(ProviderSource::scripted([minted]));
+    let mut launch = crate::agent::TestLaunch::new("system");
+    launch.definition = crate::agent::testkit::dressed(|runtime| runtime.install_builtins(&HOOK));
+    launch.policy.provider_source = Arc::new(ProviderSource::scripted([minted]));
+    let mut session = Agent::for_test_with(launch).unwrap();
     run_script(&mut session, calling(&[&["held: test-hook"]]));
     session.seed("begin on the old provider".into());
     let exchange = session.take_exchange().expect("the seed is taken");

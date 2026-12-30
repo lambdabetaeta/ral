@@ -73,7 +73,7 @@ fn socket_engine_run_round_trips_and_surfaces_a_value() {
 fn socket_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     let engine = socket_engine();
     let owner = Agent::for_test("system").unwrap();
-    engine.install(owner.address(), owner.generation());
+    engine.install(owner.address(), owner.generation(), &owner.fleet);
     let dir = crate::agent::testkit::tmp("socket-deferred");
     let gate = dir.path().join("gate");
     let wait = format!(

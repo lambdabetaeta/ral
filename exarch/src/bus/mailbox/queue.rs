@@ -12,7 +12,9 @@ pub(in crate::bus) fn waiting<'a>(
     live: &'a LiveAgent,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {
     mail.pending().filter(|(id, post)| {
-        !live.offered_posts.contains(id) && post.sender != Sender::Answer { done: false }
+        !live.offered_posts.contains(id)
+            && !live.is_spared(&post.sender)
+            && post.sender != Sender::Answer { done: false }
     })
 }
 

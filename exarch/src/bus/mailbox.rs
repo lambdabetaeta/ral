@@ -371,6 +371,14 @@ impl AgentAddress {
         Self { who, run }
     }
 
+    /// A worker of the agent's shell of `generation`.
+    pub(crate) fn worker(&self, generation: u64) -> Actor {
+        Actor {
+            address: self.clone(),
+            shell: Some(generation),
+        }
+    }
+
     pub(crate) fn who(&self) -> &Arc<AgentIdentity> {
         &self.who
     }

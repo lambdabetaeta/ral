@@ -71,3 +71,30 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
         .end(&ral_core::process::SessionScope::default())
         .unwrap();
 }
+
+#[test]
+fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
+    use ral_core::process::SessionScope;
+    let mut agent = crate::agent::Agent::for_test("system").unwrap();
+    let mut eval = |source: &str| {
+        let source = format!("await !{{spawn \"ask\" {{ {source} }}}}");
+        agent
+            .ral(&SessionScope::default().child(), &source, 60)
+            .text
+    };
+    let listed = eval("exarch-agents `list");
+    assert!(listed.contains("EXIT: 0"), "{listed}");
+    for source in [
+        "exarch-pins `set [key: 'k', body: `text [spans: []]]",
+        "exarch-agents `reply 'x'",
+        "exarch-agents `listen [server: 'https://a/mcp', event: 'e', arguments: [:], name: 'n', \
+         model: `inherit, grant: `restrict [allow: [read: [], write: [], run: [], \
+         net: [`mcp 'https://a/mcp'], gpu: [], editor: [], shell: [], env: []]], prompt: 'x']",
+    ] {
+        let told = eval(source);
+        assert!(
+            told.contains("this host answers no enquiries"),
+            "{source}: {told}"
+        );
+    }
+}

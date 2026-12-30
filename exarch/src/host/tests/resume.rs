@@ -300,7 +300,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         "other-model",
         Script::new()
             .then(Reply::tool_calls(vec![
-                ral_call("read", "exarch-agents `read 'scout'"),
+                ral_call("await", "exarch-agents `await 'scout'"),
                 ral_call("list", "exarch-agents `list"),
             ]))
             .then(Reply::text("looked")),
@@ -341,7 +341,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
             })
             .expect("the call has a result")
     };
-    assert!(result("read").contains("found it"), "{}", result("read"));
+    assert!(result("await").contains("found it"), "{}", result("await"));
     assert!(!result("list").contains("scout"), "{}", result("list"));
     assert_eq!(host.end(), [] as [std::string::String; 0]);
     drop(lock);

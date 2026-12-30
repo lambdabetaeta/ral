@@ -653,7 +653,7 @@ pub enum ViewEvent {
     /// The call outcome; [`Transcript::ToolResult`] holds the text.
     Verdict { call: BlockId, verdict: Verdict },
     /// A child's landed line.  No body: the reply is a value on the child's own
-    /// agent, fetched with `` exarch-agents `read ``, never copied into the parent's
+    /// agent, fetched with `` exarch-agents `await ``, never copied into the parent's
     /// scrollback.
     SubagentDone {
         name: String,

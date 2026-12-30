@@ -30,6 +30,8 @@ pub(super) struct LiveAgent {
     pub(super) extras: BTreeMap<PostId, PostDetail>,
     /// Of pending surface posts, what each weighs; `None` for the one that says some were dropped.
     pub(super) surfaced: BTreeMap<PostId, Option<usize>>,
+    /// The helpers that scripts of its shell wait for, and how many do.
+    pub(super) awaited: BTreeMap<AgentId, usize>,
     /// Helpers whose threads have ended.
     pub(super) joins: VecDeque<AgentId>,
     pub(super) who: Arc<AgentIdentity>,
@@ -62,6 +64,7 @@ impl LiveAgent {
             offered_posts: BTreeSet::new(),
             extras: BTreeMap::new(),
             surfaced: BTreeMap::new(),
+            awaited: BTreeMap::new(),
             joins: VecDeque::new(),
             who,
             attached: false,
@@ -86,10 +89,17 @@ impl LiveAgent {
         self.active = true;
     }
 
+    /// Whether a script has what this post tells: an agent that returns is told it too.
+    pub(super) fn is_spared(&self, sender: &Sender) -> bool {
+        matches!(sender, Sender::Report { child } if self.awaited.contains_key(child))
+            && !self.who.returns()
+    }
+
     /// A post has come; all but a command open an exchange.
     pub(super) fn arrived(&self, sender: &Sender) {
         if self.yields
             && !matches!(sender, Sender::Command(_))
+            && !self.is_spared(sender)
             && let Some(InHand::Exchange(exchange)) = &self.in_hand
         {
             exchange.cancel(CancelCause::Cancelled);
