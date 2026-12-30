@@ -319,12 +319,11 @@ fn launch(
     if location != ShellLocation::Machine {
         boot::face_process_signals(&terminal).map_err(signals::unheard)?;
     }
-    let config = granted(product, &account_store.stated()?)?;
     let process = Process::take(product, mode, swept, account_store)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
-    let sandbox = sandbox(&c, cwd, had, config)?;
+    let sandbox = sandbox(&c, cwd, had)?;
     match (product.shells, location) {
         #[cfg(feature = "vm")]
         (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
@@ -347,12 +346,11 @@ fn launch(
 }
 
 /// Reuse the recorded sandbox on resume unless `--base` overrides it.
-/// A resumed launch keeps the recorded working directory, and takes `config` as it now is.
+/// With `--base`, a resume keeps only the recorded working directory.
 fn sandbox(
     c: &cli::Launch,
     here: CwdPath,
     had: Option<Result<policy::Sandbox, String>>,
-    config: Vec<policy::CapabilityFile>,
 ) -> Result<policy::Sandbox, String> {
     if c.base.is_none()
         && let Some(had) = had
@@ -364,7 +362,7 @@ fn sandbox(
                     .into(),
             )
         } else {
-            had.map(|had| policy::Sandbox { config, ..had })
+            had
         };
     }
     let base = c.base.clone().unwrap_or_else(|| "reasonable".into());
@@ -375,7 +373,6 @@ fn sandbox(
     };
     Ok(policy::Sandbox {
         base,
-        config,
         extend: read(c.extend.as_slice(), "--extend")?.pop().map(Box::new),
         restrict: read(&c.restrict, "--restrict")?,
         cwd: had.and_then(Result::ok).map_or(here, |had| had.cwd),
@@ -490,6 +487,11 @@ impl Process {
         prepare_provider(self.product.app, on, folder, &self.stores, resumed)
     }
 
+    /// The grants that the config files give now.
+    fn granted(&self) -> Result<Vec<policy::CapabilityFile>, String> {
+        granted(self.product, &self.account_store.stated()?)
+    }
+
     /// Read the vault, which may hang, so a signal or the starter's going ends the wait.
     fn take(
         product: &'static Product,
@@ -497,6 +499,8 @@ impl Process {
         swept: CredentialStore,
         account_store: AccountStore,
     ) -> Result<Self, String> {
+        // A refused grant ends the launch before the vault is read.
+        granted(product, &account_store.stated()?)?;
         let stop = signals::stop().map_err(signals::unheard)?;
         let starter = matches!(mode, Frontend::Served { .. })
             .then(|| window::start::aside(stop.0.clone()))
@@ -539,7 +543,8 @@ fn run_local(
     let scratch = scratch_of(product.app, bound, &run, lock)?;
     let uncleared = scratch.uncleared.clone();
     let own = ral_core::authority::sandbox::pinned_arg0();
-    let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
+    let config = process.granted()?;
+    let stack = policy::for_invocation(scratch.spelling(), sandbox, &config, own)
         .map_err(|e| e.with_hints(kept).plain())?;
     // Asked where offline too, since a yes may give the network.
     let search = net_policy::load()?.search;
@@ -573,7 +578,7 @@ fn run_local(
         }))
     });
     let launching = PendingLaunch {
-        info: session_info(product, c, sandbox, cwd.as_path(), &system),
+        info: session_info(product, c, sandbox, &config, cwd.as_path(), &system),
         c,
         mode,
         run: &run,
@@ -626,15 +631,16 @@ fn run_given(
         scratch: Arc::clone(&scratch),
         baseline: floor.baseline().clone(),
     };
-    let config = folders::config_over(&sandbox.config, &folders);
+    let files = process.granted()?;
+    let config = folders::config_over(&files, &folders);
     let (stack, cwd, system) = here.grants_for(product, profile, &config, &folders)?;
     let search = !stack.offline() && net_policy::load()?.search;
     let reach = reach(process, sandbox, &config, false, false);
     let engine = agent::LaunchEngine::home(scratch, cwd, stack, terminal).map_err(|e| e.plain())?;
     let place = folders::ShellBackend::Here(here);
-    let shares = folders::Shares::new(product, profile, place, sandbox.config.clone(), folders);
+    let shares = folders::Shares::new(product, profile, place, files.clone(), folders);
     let launching = PendingLaunch {
-        info: session_info(product, c, sandbox, &project, &system),
+        info: session_info(product, c, sandbox, &files, &project, &system),
         c,
         mode,
         run: &run,
@@ -1079,6 +1085,7 @@ fn session_info<'a>(
     product: &Product,
     c: &'a cli::Launch,
     sandbox: &'a policy::Sandbox,
+    config: &'a [policy::CapabilityFile],
     folder: &'a Path,
     system: &str,
 ) -> SessionInfo<'a> {
@@ -1086,6 +1093,7 @@ fn session_info<'a>(
         system_size: system.len(),
         system_files: &c.system_files,
         sandbox,
+        config,
         folder,
         at: c.at.as_deref(),
         // Synod takes no project's file.
@@ -1108,8 +1116,9 @@ fn run_at(
 ) -> Result<(), String> {
     let cwd = &sandbox.cwd;
     let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
-    let ceiling = policy::ceiling(profile, &sandbox.config, sandbox.extend.as_deref())
-        .map_err(|e| e.plain())?;
+    let config = process.granted()?;
+    let ceiling =
+        policy::ceiling(profile, &config, sandbox.extend.as_deref()).map_err(|e| e.plain())?;
     let offline = policy::offline(&ceiling);
     let search = !offline && net_policy::for_profile(profile)?.search;
     let place = process.account_store.place(name)?;
@@ -1133,7 +1142,7 @@ fn run_at(
         };
     }
     let launching = PendingLaunch {
-        info: session_info(process.product, c, sandbox, cwd.as_path(), &system),
+        info: session_info(process.product, c, sandbox, &config, cwd.as_path(), &system),
         c,
         mode,
         run: &run,
@@ -1186,7 +1195,8 @@ fn run_vm(
     };
     // A machine has another `cwd` than the files mean.
     let at = CwdPath::new(folder.clone()).unwrap_or_else(|_| sandbox.cwd.clone());
-    let global = (sandbox.config.iter())
+    let files = process.granted()?;
+    let global = (files.iter())
         .map(|read| read.clone().moored(&at))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|why| why.plain())?;
@@ -1217,7 +1227,7 @@ fn run_vm(
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)
     })?;
     let launching = PendingLaunch {
-        info: session_info(product, c, sandbox, &folder, &system),
+        info: session_info(product, c, sandbox, &files, &folder, &system),
         c,
         mode,
         run: &run,
@@ -1471,22 +1481,11 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_has_what_is_allowed_now_and_what_was_typed_then() {
+    fn a_resume_has_what_was_typed_then() {
         let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-        let file = |path: &str| crate::policy::CapabilityFile {
-            path: path.into(),
-            before: Vec::new(),
-            uses: vec![],
-            grant: Grant::default(),
-        };
-        let mut had = crate::policy::Sandbox::for_test("read-only");
-        had.config = vec![file("then.ral")];
-        had.extend = Some(Box::new(file("typed.ral")));
-        let here = had.cwd.clone();
-        let typed = had.extend.clone();
-        let now = super::sandbox(&c.launch, here, Some(Ok(had)), vec![file("now.ral")]).unwrap();
-        assert_eq!(now.config, [file("now.ral")]);
-        assert_eq!((now.base.as_str(), now.extend), ("read-only", typed));
+        let had = crate::policy::Sandbox::for_test("read-only");
+        let now = super::sandbox(&c.launch, had.cwd.clone(), Some(Ok(had.clone()))).unwrap();
+        assert_eq!(now, had);
     }
 
     #[cfg(unix)]
@@ -1504,13 +1503,13 @@ mod tests {
                 ..Grant::default()
             },
         };
-        let mut sandbox = crate::policy::Sandbox::for_test("reasonable");
-        sandbox.config = vec![denial];
+        let sandbox = crate::policy::Sandbox::for_test("reasonable");
+        let config = [denial];
         let profile = crate::policy::Profile::Reasonable;
-        let ceiling = crate::policy::ceiling(profile, &sandbox.config, None).unwrap();
+        let ceiling = crate::policy::ceiling(profile, &config, None).unwrap();
         let offline = crate::policy::offline(&ceiling);
         assert!(offline, "so no search");
-        let (_, token) = reach(&process(), &sandbox, &sandbox.config, true, offline);
+        let (_, token) = reach(&process(), &sandbox, &config, true, offline);
         assert!(token(&"https://a.example/mcp".parse().unwrap()).is_err());
     }
 
@@ -1557,6 +1556,7 @@ mod tests {
                     process.product,
                     &c.launch,
                     &sandbox,
+                    &[],
                     sandbox.cwd.as_path(),
                     "",
                 ),

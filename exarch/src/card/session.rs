@@ -54,8 +54,8 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
     ));
 
     // Under `dangerous` neither file's grant holds.
-    let held = (s.sandbox.base != "dangerous" && !s.sandbox.config.is_empty())
-        .then(|| join_paths(s.sandbox.config.iter().map(|read| &read.path)));
+    let held = (s.sandbox.base != "dangerous" && !s.config.is_empty())
+        .then(|| join_paths(s.config.iter().map(|read| &read.path)));
     let config: Vec<_> = (held
         .map(|paths| CardSpan::new(Role::Path, paths))
         .into_iter())

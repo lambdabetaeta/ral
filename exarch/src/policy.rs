@@ -46,12 +46,14 @@ use std::path::{Path, PathBuf};
 pub fn for_invocation(
     scratch: &str,
     sandbox: &Sandbox,
+    config: &[CapabilityFile],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
-    let resolver = resolver(&sandbox.cwd, scratch, &sandbox.config)?;
+    let resolver = resolver(&sandbox.cwd, scratch, config)?;
     compose(
         &resolver,
         sandbox,
+        config,
         &crate::provider::credential_places(),
         own,
     )
@@ -161,11 +163,12 @@ fn resolver(
 fn compose(
     resolver: &GrantResolver,
     sandbox: &Sandbox,
+    config: &[CapabilityFile],
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
     let file = sandbox.extend.as_deref();
-    let ceiling = ceiling(parse_profile(&sandbox.base)?, &sandbox.config, file)?;
+    let ceiling = ceiling(parse_profile(&sandbox.base)?, config, file)?;
     let mut stack = GrantStack::default();
     stack.push_peers(peers(&ceiling, resolver).map_err(with_the_file)?);
     push_restricts(&mut stack, &sandbox.restrict, resolver)?;
@@ -536,7 +539,12 @@ mod tests {
         restricts: &[PathBuf],
         own: Option<&Path>,
     ) -> Result<GrantStack, Error> {
-        for_invocation(&scratch(), &sandbox(dir, profile, None, restricts), own)
+        for_invocation(
+            &scratch(),
+            &sandbox(dir, profile, None, restricts),
+            &[],
+            own,
+        )
     }
 
     /// As the command line says it.
@@ -556,7 +564,6 @@ mod tests {
                 .map(Box::new),
             restrict: read(restricts, "--restrict"),
             base: profile.into(),
-            config: vec![],
             cwd,
         }
     }
@@ -688,11 +695,10 @@ mod tests {
         let sandbox = Sandbox {
             cwd,
             base: "reasonable".into(),
-            config: vec![],
             extend: None,
             restrict: vec![],
         };
-        let stack = compose(&resolver, &sandbox, &[credential], Some(own)).unwrap();
+        let stack = compose(&resolver, &sandbox, &[], &[credential], Some(own)).unwrap();
         let grants = Grants::of(&stack, &EnvVars::new());
         crate::prompt::pin_grant_section(
             Path::new(concat!(
@@ -736,7 +742,8 @@ mod tests {
             let sandbox = sandbox(&work, profile, Some(&extension), &[]);
             // The default runs what the `PATH` holds, under every base.
             let path = if profile == "reasonable" { &data } else { &bin };
-            compose(&resolver(path), &sandbox, &[], Some(&own)).map_err(|refusal| refusal.plain())
+            compose(&resolver(path), &sandbox, &[], &[], Some(&own))
+                .map_err(|refusal| refusal.plain())
         };
         let read = "[allow: [read: [`cwd data]]]";
         for (profile, asked) in [("reasonable", "()"), ("read-only", read), ("minimal", read)] {
@@ -783,7 +790,7 @@ mod tests {
         let resolver = resolver_at(&work);
         let refusal = |restrict: PathBuf| {
             let sandbox = sandbox(&work, "minimal", Some(&extension), &[restrict]);
-            compose(&resolver, &sandbox, &[], Some(&root.join("exarch")))
+            compose(&resolver, &sandbox, &[], &[], Some(&root.join("exarch")))
                 .map(|_| ())
                 .map_err(|refusal| refusal.plain())
         };
@@ -812,7 +819,7 @@ mod tests {
         .unwrap();
         let own = root.join("exarch");
         let sandbox = sandbox(&root, "minimal", Some(&extension), &[]);
-        let stack = compose(&resolver_at(&root), &sandbox, &[], Some(&own)).unwrap();
+        let stack = compose(&resolver_at(&root), &sandbox, &[], &[], Some(&own)).unwrap();
         let runtime = ral_core::test_helper::core_runtime();
         for (file, open) in [
             (&extension, false),

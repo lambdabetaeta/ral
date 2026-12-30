@@ -8,7 +8,7 @@ use super::{AgentAddress, mailbox::waiting};
 use crate::provider::Pick;
 use crate::record::{
     AgentCommand, AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, Proposal, Sandbox, Token, Unavailable, UserMessage, Verb,
+    NonEmpty, Proposal, Token, Unavailable, UserMessage, Verb,
 };
 #[cfg(test)]
 use crate::record::{PostId, listed, said};
@@ -31,10 +31,9 @@ pub(crate) enum UserAction {
     /// hand; and take them back.
     Stop(Option<JobId>),
     /// The answer to the change of a config file that the agent asked for in `line`: what it is
-    /// told, and the `sandbox` that the exarchate has since.
+    /// told.
     Answer {
         line: u64,
-        sandbox: Option<Sandbox>,
         told: String,
     },
 }
@@ -141,11 +140,7 @@ impl Run {
                 guard.interrupt(agent);
                 (guard.withdrawal(agent).into_iter().collect(), None)
             }
-            UserAction::Answer {
-                line,
-                sandbox,
-                told,
-            } => {
+            UserAction::Answer { line, told } => {
                 let asked = guard.log.control(agent).and_then(ControlState::proposal);
                 // None after a clear, whose new conversation knows nothing of it.
                 let (over, told) = (asked.is_some_and(|(at, _)| at == line), asked.map(|_| told));
@@ -155,7 +150,6 @@ impl Run {
                     pictures: Vec::new(),
                 };
                 let rows = (over.then_some(LocalControl::Proposed(None)).into_iter())
-                    .chain(sandbox.map(LocalControl::Sandboxed))
                     .chain(told.map(|told| LocalControl::Posted(post(told))));
                 (rows.collect(), None)
             }

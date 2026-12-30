@@ -69,6 +69,7 @@ fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
         system_size: 0,
         system_files: &[],
         sandbox: &sandbox,
+        config: &[],
         folder: host.run_dir().path(),
         at: None,
     };

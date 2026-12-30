@@ -49,14 +49,13 @@ fn compose(
     let own = Some(Path::new(&own));
     let sandbox = Sandbox {
         base: profile.into(),
-        config: vec![],
         extend: CapabilityFile::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?
             .pop()
             .map(Box::new),
         restrict: CapabilityFile::all(restricts, "--restrict", &cwd)?,
         cwd,
     };
-    let stack = for_invocation(dir.spelling(), &sandbox, own)?;
+    let stack = for_invocation(dir.spelling(), &sandbox, &[], own)?;
     let mut shell = ral_core::test_helper::core_shell();
     shell.push_session_stack(stack.clone());
     Ok(Session { stack, shell })

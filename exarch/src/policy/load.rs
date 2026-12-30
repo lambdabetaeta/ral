@@ -20,8 +20,6 @@ pub struct Sandbox {
     pub cwd: CwdPath,
     /// The name of a built-in profile.
     pub base: String,
-    /// What the global file and the approved copy of the project's allow and deny, `uses` empty.
-    pub config: Vec<CapabilityFile>,
     pub extend: Option<Box<CapabilityFile>>,
     pub restrict: Vec<CapabilityFile>,
 }
@@ -33,7 +31,6 @@ impl Sandbox {
         Self {
             cwd: ral_core::test_helper::process_cwd(),
             base: base.into(),
-            config: vec![],
             extend: None,
             restrict: vec![],
         }

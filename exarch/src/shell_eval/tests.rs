@@ -1049,7 +1049,6 @@ mod self_layer {
         let cwd = ral_core::path::CwdPath::new(f.cwd.clone()).expect("fixture cwd");
         let sandbox = crate::policy::Sandbox {
             base: "reasonable".into(),
-            config: vec![],
             extend: (crate::policy::CapabilityFile::all(
                 std::slice::from_ref(&f.extend),
                 "--extend",
@@ -1062,7 +1061,7 @@ mod self_layer {
             cwd,
         };
         let own = Some(std::path::Path::new(&f.exe));
-        crate::policy::for_invocation(&scratch.to_string_lossy(), &sandbox, own)
+        crate::policy::for_invocation(&scratch.to_string_lossy(), &sandbox, &[], own)
             .expect("reasonable composes")
     }
 
@@ -1159,13 +1158,12 @@ fn git_works_in_a_linked_worktree_as_the_base_lets_it() {
         let cwd = ral_core::path::CwdPath::new(work.clone()).unwrap();
         let sandbox = crate::policy::Sandbox {
             base: base.into(),
-            config: vec![],
             extend: None,
             restrict: vec![],
             cwd,
         };
         let own = std::env::current_exe().unwrap();
-        let stack = crate::policy::for_invocation(&shown(at("scratch")), &sandbox, Some(&own));
+        let stack = crate::policy::for_invocation(&shown(at("scratch")), &sandbox, &[], Some(&own));
         let engine = crate::boot::test_transport_under(stack.unwrap());
         let run = |args: &str| {
             enforcement_output(&run_once(

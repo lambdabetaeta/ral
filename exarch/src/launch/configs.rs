@@ -15,7 +15,7 @@ use ral_core::sync::LockExt as _;
 
 pub(super) struct Configs {
     pub(super) product: &'static Product,
-    /// What the exarchate has now.
+    /// What was typed.
     pub(super) sandbox: Sandbox,
     pub(super) scratch: String,
     pub(super) baseline: Baseline,
@@ -28,9 +28,11 @@ fn providers(stated: &Stated) -> impl Iterator<Item = (&String, &Endpoint)> {
 }
 
 impl Configs {
-    fn stack(&self, sandbox: &Sandbox) -> Result<GrantStack, String> {
+    fn stack(&self, files: &[Stated]) -> Result<GrantStack, String> {
+        let config: Vec<_> = files.iter().filter_map(Stated::granted).collect();
         let own = ral_core::authority::sandbox::pinned_arg0();
-        policy::for_invocation(&self.scratch, sandbox, own).map_err(|why| why.plain())
+        policy::for_invocation(&self.scratch, &self.sandbox, &config, own)
+            .map_err(|why| why.plain())
     }
 
     /// What a yes to `text` would do, and all that the exarchate would have then: the files, the
@@ -39,7 +41,7 @@ impl Configs {
         &self,
         of: ConfigFile,
         text: &str,
-    ) -> Result<(Weighed, Vec<Stated>, Sandbox, GrantStack), String> {
+    ) -> Result<(Weighed, Vec<Stated>, GrantStack), String> {
         let (app, folder) = (self.product.app, &self.sandbox.cwd);
         let global = change::place(app, ConfigFile::Global, folder)?;
         let (mut ours, mut other): (Vec<_>, Vec<_>) = (self.account_store.stated()?.into_iter())
@@ -63,12 +65,8 @@ impl Configs {
         for files in [&next, &stated] {
             AccountStore::of(app, Ok(files.clone())).settings()?;
         }
-        let sandbox = Sandbox {
-            config: stated.iter().filter_map(Stated::granted).collect(),
-            ..self.sandbox.clone()
-        };
-        let ceiling = self.stack(&sandbox)?;
-        Ok((weighed, stated, sandbox, ceiling))
+        let ceiling = self.stack(&stated)?;
+        Ok((weighed, stated, ceiling))
     }
 
     /// What a yes would do.
@@ -84,7 +82,7 @@ impl Configs {
     ) -> Result<Proposal, String> {
         let file = change::place(self.product.app, of, &self.sandbox.cwd)?;
         let at = whereabouts(&file).map_err(|why| why.to_string())?;
-        let reads = self.stack(&self.sandbox)?;
+        let reads = self.stack(&self.account_store.stated()?)?;
         // First, since a refusal may quote names of that file.
         if !reads.read_region(&self.baseline).reaches(&at) {
             return Err(
@@ -108,7 +106,7 @@ impl Configs {
     /// # Errors
     /// It waits no longer, or the run could not record it.
     pub(super) fn answer(
-        &mut self,
+        &self,
         fleet: &Fleet,
         id: ActionId,
         (agent, line): (AgentId, u64),
@@ -121,7 +119,7 @@ impl Configs {
         let of = proposal.of;
         let done = yes.then(|| self.change(&proposal, fleet)).transpose();
         let told = match &done {
-            Ok(Some(_)) => format!(
+            Ok(Some(())) => format!(
                 "The person said yes to your change of {of}: go on. What it does: {}",
                 proposal.does.join(" ")
             ),
@@ -131,13 +129,8 @@ impl Configs {
                 format!("The person said yes to your change of {of}, but it does not hold: {why}")
             }
         };
-        let sandbox = done.ok().flatten();
-        let changed = sandbox.is_some();
-        let answer = UserAction::Answer {
-            line,
-            sandbox,
-            told,
-        };
+        let changed = matches!(done, Ok(Some(())));
+        let answer = UserAction::Answer { line, told };
         (fleet.log.judge(id, agent, answer)).map_err(|why| {
             if changed {
                 format!("{of} is changed, but the log does not say so: {why}")
@@ -148,10 +141,10 @@ impl Configs {
     }
 
     /// Do what the person was shown: the grant first, so that nothing is written that cannot hold.
-    fn change(&mut self, proposal: &Proposal, fleet: &Fleet) -> Result<Sandbox, String> {
+    fn change(&self, proposal: &Proposal, fleet: &Fleet) -> Result<(), String> {
         let _lock = self.account_store.keychain.lock()?;
         let Proposal { of, text, .. } = proposal;
-        let (weighed, stated, sandbox, ceiling) = self.weigh(*of, text)?;
+        let (weighed, stated, ceiling) = self.weigh(*of, text)?;
         if (&weighed.was, &weighed.does) != (&proposal.was, &proposal.does) {
             return Err(
                 "a config file, or what was approved of one, is another since it was asked, so \
@@ -170,8 +163,7 @@ impl Configs {
         }
         drop(store);
         self.account_store.restate(Ok(stated));
-        self.sandbox = sandbox.clone();
-        Ok(sandbox)
+        Ok(())
     }
 }
 

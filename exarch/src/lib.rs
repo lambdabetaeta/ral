@@ -130,6 +130,8 @@ pub struct SessionInfo<'a> {
     pub system_size: usize,
     pub system_files: &'a [std::path::PathBuf],
     pub sandbox: &'a policy::Sandbox,
+    /// What the config files grant.
+    pub config: &'a [policy::CapabilityFile],
     /// Whose project it is.
     pub folder: &'a Path,
     /// The place where the agent's shell runs, if not here.

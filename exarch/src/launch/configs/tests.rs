@@ -57,12 +57,7 @@ fn waiting(root: &Agent) -> Option<u64> {
     asked.map(|(line, _)| line)
 }
 
-fn answer(
-    configs: &mut Configs,
-    root: &Agent,
-    line: u64,
-    yes: bool,
-) -> Result<Option<u64>, String> {
+fn answer(configs: &Configs, root: &Agent, line: u64, yes: bool) -> Result<Option<u64>, String> {
     static NUMBER: AtomicU64 = AtomicU64::new(1);
     let window = "a".repeat(32).parse().expect("a token");
     let action = NUMBER.fetch_add(1, Ordering::Relaxed);
@@ -70,7 +65,7 @@ fn answer(
     configs.answer(&root.fleet, id, (root.id(), line), yes)
 }
 
-fn yes(configs: &mut Configs, root: &Agent, of: ConfigFile, text: &str) {
+fn yes(configs: &Configs, root: &Agent, of: ConfigFile, text: &str) {
     let line = propose(configs, root, of, text).unwrap();
     answer(configs, root, line, true).unwrap();
 }
@@ -113,26 +108,26 @@ fn a_yes_writes_the_file_and_the_approved_copy_and_a_no_writes_nothing() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::a_yes_writes_the_file_and_the_approved_copy_and_a_no_writes_nothing",
         |home| {
-            let (mut configs, mut root, file) = exarchate(home);
+            let (configs, mut root, file) = exarchate(home);
             let (secret, denies) = secret(home);
             let older = propose(&configs, &root, ConfigFile::Project, GIVES).unwrap();
             let line = propose(&configs, &root, ConfigFile::Project, &denies).unwrap();
-            assert!(answer(&mut configs, &root, older, true).is_err());
+            assert!(answer(&configs, &root, older, true).is_err());
             assert_eq!(waiting(&root), Some(line));
-            answer(&mut configs, &root, line, false).unwrap();
-            assert!(answer(&mut configs, &root, line, true).is_err());
+            answer(&configs, &root, line, false).unwrap();
+            assert!(answer(&configs, &root, line, true).is_err());
             assert!(told(&root).contains("said no"));
             assert!(text_of(&file).is_empty() && kept(&configs).is_none());
             assert_eq!((waiting(&root), sandboxed(&root)), (None, 0));
 
-            yes(&mut configs, &root, ConfigFile::Project, &denies);
+            yes(&configs, &root, ConfigFile::Project, &denies);
             assert!(told(&root).contains("said yes"), "{}", told(&root));
             assert_eq!(text_of(&file), denies);
             assert_ne!(kept(&configs).unwrap().says.grant, Grant::default());
-            assert_eq!((waiting(&root), sandboxed(&root)), (None, 1));
+            assert_eq!((waiting(&root), sandboxed(&root)), (None, 0));
             assert!(view_text(&mut root, &secret).is_err());
 
-            yes(&mut configs, &root, ConfigFile::Global, GIVES);
+            yes(&configs, &root, ConfigFile::Global, GIVES);
             let global = change::global_file(EXARCH).unwrap();
             assert_eq!(global.read().unwrap().as_deref(), Some(GIVES));
             assert_eq!(configs.account_store.stated().unwrap().len(), 2);
@@ -145,9 +140,9 @@ fn nothing_is_written_over_what_has_changed_since_it_was_asked() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::nothing_is_written_over_what_has_changed_since_it_was_asked",
         |home| {
-            let (mut configs, root, file) = exarchate(home);
+            let (configs, root, file) = exarchate(home);
             let global = change::global_file(EXARCH).unwrap();
-            let refused = |configs: &mut Configs, line| {
+            let refused = |configs: &Configs, line| {
                 answer(configs, &root, line, true).unwrap();
                 assert!(told(&root).contains("does not hold"), "{}", told(&root));
                 assert_eq!(sandboxed(&root), 0);
@@ -155,13 +150,13 @@ fn nothing_is_written_over_what_has_changed_since_it_was_asked() {
 
             let line = propose(&configs, &root, ConfigFile::Project, GIVES).unwrap();
             std::fs::write(&file, "return [:]").unwrap();
-            refused(&mut configs, line);
+            refused(&configs, line);
             assert!(text_of(&file) == "return [:]" && kept(&configs).is_none());
             std::fs::remove_file(&file).unwrap();
 
             let line = propose(&configs, &root, ConfigFile::Global, GIVES).unwrap();
             global.replace("return [:]").unwrap();
-            refused(&mut configs, line);
+            refused(&configs, line);
             assert_eq!(global.read().unwrap().as_deref(), Some("return [:]"));
 
             // The other file, as the exarchate has it, contradicts.
@@ -181,7 +176,7 @@ fn nothing_is_written_over_what_has_changed_since_it_was_asked() {
                 before: Vec::new(),
             };
             configs.account_store.restate(Ok(vec![other]));
-            refused(&mut configs, line);
+            refused(&configs, line);
             assert!(text_of(&file).is_empty() && kept(&configs).is_none());
             configs.account_store.restate(Ok(Vec::new()));
 
@@ -192,7 +187,7 @@ fn nothing_is_written_over_what_has_changed_since_it_was_asked() {
                 before: Vec::new(),
             };
             change::write(EXARCH, ConfigFile::Project, &cwd, "return [:]", &now).unwrap();
-            refused(&mut configs, line);
+            refused(&configs, line);
             assert_eq!(text_of(&file), "return [:]");
         },
     );
@@ -203,8 +198,8 @@ fn a_text_is_shown_against_the_approved_one_and_no_third_is_overwritten() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::a_text_is_shown_against_the_approved_one_and_no_third_is_overwritten",
         |home| {
-            let (mut configs, root, file) = exarchate(home);
-            yes(&mut configs, &root, ConfigFile::Project, GIVES);
+            let (configs, root, file) = exarchate(home);
+            yes(&configs, &root, ConfigFile::Project, GIVES);
             let next = "return [allow: [env: [OTHER]]]";
             let ask = |configs: &Configs| {
                 configs.propose(ConfigFile::Project, next.into(), "why".into(), "m".into())
@@ -224,7 +219,7 @@ fn a_link_in_the_project_has_nothing_written_elsewhere() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::a_link_in_the_project_has_nothing_written_elsewhere",
         |home| {
-            let (mut configs, mut root, file) = exarchate(home);
+            let (configs, mut root, file) = exarchate(home);
             let (secret, denies) = secret(home);
             let outside = home.join("outside");
             std::fs::create_dir(&outside).unwrap();
@@ -238,7 +233,7 @@ fn a_link_in_the_project_has_nothing_written_elsewhere() {
                     std::fs::remove_dir_all(at).unwrap();
                 }
                 std::os::unix::fs::symlink(to, at).unwrap();
-                answer(&mut configs, &root, line, true).unwrap();
+                answer(&configs, &root, line, true).unwrap();
                 assert!(told(&root).contains("does not hold"), "{}", told(&root));
                 assert!(text_of(&target).is_empty() && kept(&configs).is_none());
                 assert!(view_text(&mut root, &secret).is_ok());
@@ -253,12 +248,12 @@ fn a_global_text_is_asked_about_only_if_it_says_the_same_everywhere() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::a_global_text_is_asked_about_only_if_it_says_the_same_everywhere",
         |home| {
-            let (mut configs, root, _) = exarchate(home);
+            let (configs, root, _) = exarchate(home);
             let provider = |at: &str| {
                 format!("return [providers: [w: [endpoint: '{at}', protocol: 'responses']]]")
             };
             let ours = provider("https://a.example/");
-            yes(&mut configs, &root, ConfigFile::Project, &ours);
+            yes(&configs, &root, ConfigFile::Project, &ours);
             let ask = |text: &str| {
                 configs.propose(ConfigFile::Global, text.into(), "why".into(), "m".into())
             };
@@ -303,11 +298,11 @@ fn a_link_where_an_agent_once_wrote_leads_no_later_grant() {
                 format!("return [allow: [{key}: [`absolute '{}']]]", shown(at))
             };
             let (writes, reads) = (grant("write", &written), grant("read", &link));
-            yes(&mut configs, &root, ConfigFile::Project, &writes);
+            yes(&configs, &root, ConfigFile::Project, &writes);
 
             let line = propose(&configs, &root, ConfigFile::Project, &reads).unwrap();
             lay();
-            answer(&mut configs, &root, line, true).unwrap();
+            answer(&configs, &root, line, true).unwrap();
             let said = told(&root);
             assert!(
                 said.contains("does not hold") && said.contains("link"),
@@ -315,19 +310,12 @@ fn a_link_where_an_agent_once_wrote_leads_no_later_grant() {
             );
             assert_eq!(text_of(&file), writes);
             std::fs::remove_file(&link).unwrap();
-            yes(&mut configs, &root, ConfigFile::Project, &reads);
+            yes(&configs, &root, ConfigFile::Project, &reads);
             assert_eq!(text_of(&file), reads);
 
             lay();
             let mut held = kept(&configs).unwrap();
-            let start = |held: &Stated| {
-                let config = held.granted().into_iter().collect();
-                let sandbox = Sandbox {
-                    config,
-                    ..configs.sandbox.clone()
-                };
-                configs.stack(&sandbox)
-            };
+            let start = |held: &Stated| configs.stack(std::slice::from_ref(held));
             let why = start(&held).unwrap_err();
             assert!(why.contains("link"), "{why}");
             held.before = Vec::new();
@@ -374,15 +362,15 @@ fn a_provider_that_the_exarchate_had_is_used_no_more_once_it_is_moved() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::a_provider_that_the_exarchate_had_is_used_no_more_once_it_is_moved",
         |home| {
-            let (mut configs, root, _) = exarchate(home);
+            let (configs, root, _) = exarchate(home);
             let at = |at: &str| {
                 format!("return [providers: [w: [endpoint: '{at}', protocol: 'responses']]]")
             };
             let (old, new) = (at("https://a.example/"), at("https://b.example/"));
-            yes(&mut configs, &root, ConfigFile::Project, &old);
+            yes(&configs, &root, ConfigFile::Project, &old);
             // Another exarchate is told to move it, which this one is not.
             let held = configs.account_store.stated();
-            yes(&mut configs, &root, ConfigFile::Project, &new);
+            yes(&configs, &root, ConfigFile::Project, &new);
             configs.account_store.restate(held);
             let account = crate::provider::identity::Account::declared("w");
             account.save("a-key".into());
@@ -390,7 +378,7 @@ fn a_provider_that_the_exarchate_had_is_used_no_more_once_it_is_moved() {
             store.lock_ignore_poison().declare(account.clone());
             assert!(account.credential().is_some());
             let more = new.replace("return [", "return [allow: [env: [OTHER]], ");
-            yes(&mut configs, &root, ConfigFile::Project, &more);
+            yes(&configs, &root, ConfigFile::Project, &more);
             assert!(account.credential().is_none());
         },
     );
