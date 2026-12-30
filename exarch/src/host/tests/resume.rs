@@ -10,6 +10,7 @@ use crate::provider::{Provider, Toolset};
 use crate::record::{self, AgentId, Control, RECORD, Record, SeedKind, Transcript, recover};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::XdgKind;
+use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
 use std::io::Write as _;
 use std::sync::Arc;
@@ -260,11 +261,11 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     let run = OwnDir::for_test("lost-helper").unwrap();
     let lock = RunLock::try_acquire(&run).unwrap();
     let config = || launch_config(&run);
-    let root = Agent::born_for_test(
+    let mut root = Agent::born_for_test(
         config(),
         "system".into(),
         identity("lost-helper"),
-        scripted(Script::new().then(Reply::text("noted"))),
+        scripted(Script::new()),
     )
     .unwrap();
     let mut child = testkit::marshalled_child(&root, "scout", "`inherit");
@@ -281,9 +282,10 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     );
     // Launched as the root's, so that the root takes its report.
     let _ = testkit::launch_child(&root, child, None);
-    let host = testkit::host(root);
-    let _ = until_settled(&host, begun(&host));
-    assert_eq!(host.end(), [] as [std::string::String; 0]);
+    // A script has the answer before the restart.
+    let taken = root.ral(&SessionScope::default(), "exarch-agents `await 'scout'", 10);
+    assert!(taken.text.contains("found it"), "{}", taken.text);
+    assert_eq!(testkit::host(root).end(), [] as [std::string::String; 0]);
     let before = root_rows(&run);
 
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();

@@ -209,10 +209,15 @@ fn a_reply_is_refused_once_the_parent_asks_again_or_the_job_is_stopped() {
     );
 }
 
-/// How many wait for `helper` at `of`.
-fn waiters(of: &AgentAddress, helper: AgentId) -> Option<usize> {
-    of.inspect(|view| view.live_agent?.awaited.get(&helper).copied())
+impl AgentAddress {
+    /// How many waits there are for its helpers.
+    pub(crate) fn awaited(&self) -> usize {
+        self.inspect(|view| {
+            view.live_agent
+                .map_or(0, |live| live.awaited.values().sum())
+        })
         .unwrap()
+    }
 }
 
 #[test]
@@ -260,10 +265,10 @@ fn a_cancelled_wait_leaves_the_notice_to_whoever_still_waits() {
     std::thread::scope(|threads| {
         let first = threads.spawn(|| worker.settled(id, &cut));
         let second = threads.spawn(|| worker.settled(id, &stays));
-        assert!(wait_until(|| waiters(&of, id) == Some(2)));
+        assert!(wait_until(|| of.awaited() == 2));
         cut.cancel(CancelCause::Interrupted);
         assert!(first.join().unwrap().unwrap().is_err());
-        assert_eq!(waiters(&of, id), Some(1));
+        assert_eq!(of.awaited(), 1);
         reply().unwrap();
         assert!(second.join().unwrap().unwrap().unwrap().is_some());
     });
@@ -276,7 +281,7 @@ fn a_cancelled_wait_leaves_the_notice_to_whoever_still_waits() {
         .unwrap();
     assert!(worker.settled(id, &cut).unwrap().is_err());
     reply().unwrap();
-    assert_eq!((waiters(&of, id), of.queued_posts().len()), (None, 2));
+    assert_eq!((of.awaited(), of.queued_posts().len()), (0, 2));
     // A wait that began on a helper ignores a later namesake.
     assert!(parent.dismiss(id, |_| row("dismiss")).unwrap());
     let new = helper_of(&parent, "task", WAIT);

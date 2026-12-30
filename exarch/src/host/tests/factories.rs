@@ -19,6 +19,14 @@ use ral_core::process::SessionScope;
 use std::sync::Arc;
 
 #[test]
+fn the_skills_stages_run_over_either_factory() {
+    super::the_skills_stages_run(|launch| (Agent::for_test_with(launch).unwrap(), ()));
+    super::the_skills_stages_run(|launch| {
+        Agent::socket_for_test(launch, FakeFactory::here([Guest::Spawns]))
+    });
+}
+
+#[test]
 fn an_agent_lives_alike_over_either_factory() {
     lives("home", |home| home);
     lives("socket", |home| LaunchEngine {

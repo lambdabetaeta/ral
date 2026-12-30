@@ -13,6 +13,7 @@ use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
 use crate::mcp::Address;
 use crate::provider::Provider;
+use crate::record::context::Context;
 use crate::record::{
     AgentId, BirthKind, Cause, Forensic, Memory, SideRow, Transient, Unavailable, ViewEvent,
 };
@@ -291,6 +292,15 @@ pub(crate) fn admitted(
     Ok((name, provider))
 }
 
+/// The conversation that an agent of this `kind` starts with.
+fn remembered<'a>(by: Asker<'a>, kind: &BirthKind) -> Result<Option<&'a Context>, Error> {
+    match (kind.memory(), by.turn) {
+        (Memory::Amnemon, _) => Ok(None),
+        (Memory::Mnemon, Some(body)) => Ok(Some(body.log.context())),
+        (Memory::Mnemon, None) => Err(no_enquiry_handler()),
+    }
+}
+
 /// Child construction runs on the asker's thread, without borrowing its engine.
 pub(crate) fn helper(
     by: Asker<'_>,
@@ -312,8 +322,9 @@ pub(crate) fn child(
     kind: BirthKind,
     row: SideRow,
 ) -> Result<AgentId, BirthError> {
+    let context = remembered(by, &kind)?;
     let child = prepare(by.fleet, Some(by.actor), &name, provider, origin, by.within)?;
-    birth(by, (name, child), kind, vec![row])
+    birth(by, (name, child), context, kind, vec![row])
 }
 
 pub(super) fn human_child(
@@ -351,7 +362,7 @@ pub(super) fn human_child(
                     turn: Some(body),
                     within,
                 };
-                birth(by, (name, child), kind, rows)
+                birth(by, (name, child), remembered(by, &kind)?, kind, rows)
             });
             match born {
                 Ok(_) => return Ok(()),
@@ -371,15 +382,11 @@ pub(super) fn human_child(
 fn birth(
     by: Asker<'_>,
     (name, child): (NameReservation, PreparedAgent),
+    context: Option<&Context>,
     kind: BirthKind,
     rows: Vec<SideRow>,
 ) -> Result<AgentId, BirthError> {
     let (id, fleet) = (child.who.id, by.fleet);
-    let context = match (kind.memory(), by.turn) {
-        (Memory::Amnemon, _) => None,
-        (Memory::Mnemon, Some(body)) => Some(body.log.context()),
-        (Memory::Mnemon, None) => return Err(no_enquiry_handler().into()),
-    };
     let born = (by.actor)
         .birth(
             (name, Arc::clone(&child.who)),

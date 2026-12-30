@@ -10,17 +10,81 @@ use crate::agent::{Agent, TestLaunch};
 use crate::bus::AgentAddress;
 use crate::bus::SentStates;
 use crate::bus::{Declined, UserAction};
-use crate::provider::Usage;
 use crate::provider::scripted::{Reply, Script};
+use crate::provider::{ProviderSource, Usage};
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Cursor, Forensic, Record, Sender, Survivors,
-    Transcript, Voice,
+    Transcript, ViewEvent, Voice,
 };
 use ral_core::process::SessionScope;
-use std::sync::mpsc;
+use ral_core::test_helper::eventually;
+use std::sync::{Barrier, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// The example of the skill `exarch-agents`, whole: one call starts it and one wake-up ends it.
+fn the_skills_stages_run<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
+    let skill = include_str!("../../data/skills/exarch-agents/SKILL.md");
+    let mut blocks = skill
+        .split("```")
+        .filter_map(|block| block.strip_prefix("ral\n"));
+    let stages = blocks
+        .find(|block| block.contains("await \"find-$area\""))
+        .unwrap();
+    let address = Arc::<OnceLock<AgentAddress>>::default();
+    // Each replies once all of its stage are awaited.
+    let stage = |size: usize, value: &str| {
+        let all = Arc::new(Barrier::new(size));
+        let reply = |_| {
+            let (root, all) = (address.clone(), all.clone());
+            let call = ral_call("reply", &format!("exarch-agents `reply {value}"));
+            let answer = Reply::tool_calls(vec![call]).meanwhile(move || {
+                let awaited = || (root.get()?.awaited() == size).then_some(());
+                eventually(WAIT, awaited).expect("awaited");
+                all.wait();
+            });
+            Script::new().then(answer).then(Reply::text("replied"))
+        };
+        (0..size).map(reply).collect::<Vec<_>>()
+    };
+    let finders = stage(2, "[bugs: [[file: 'a', line: 1, why: 'leaks']]]");
+    let judge = stage(1, "[real: [[file: 'a', line: 1, why: 'truly']]]");
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.provider_source =
+        Arc::new(ProviderSource::scripted(finders.into_iter().chain(judge)));
+    let (mut root, _kept) = made(launch);
+    let script = Script::new()
+        .then(Reply::tool_calls(vec![ral_call("spawn", stages)]))
+        .then(Reply::text("waiting"))
+        .then(Reply::tool_calls(vec![ral_call("await", "await $review")]))
+        .then(Reply::text("done"));
+    set_provider(&mut root, scripted("test-model", script));
+    address.set(root.address().clone()).ok().unwrap();
+    let host = testkit::host(root);
+    root_of(&host).say("review").unwrap();
+    let rows = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+        let mut rows = commits.iter().flat_map(Commit::values);
+        rows.any(|row| testkit::answers(row, "done"))
+    });
+    let (mut prompts, mut told, mut verdict) = (Vec::new(), 0, false);
+    for row in testkit::rows(rows) {
+        match row {
+            Record::Transcript(Transcript::UserPrompt { text, .. }) => prompts.push(text),
+            Record::Display(ViewEvent::SubagentDone { .. }) => told += 1,
+            Record::Transcript(Transcript::ToolResult(result)) if result.id == "await" => {
+                verdict = result.content.contains("truly");
+            }
+            _ => {}
+        }
+    }
+    // The person's, three tasks and one wake-up: no report was a prompt.
+    assert_eq!((prompts.len(), told, verdict), (5, 3, true), "{prompts:?}");
+    let judged = |text: &String| text.contains("Judge each") && text.contains("leaks");
+    assert!(prompts.iter().any(judged), "{prompts:?}");
+    assert_eq!(host.end(), [] as [String; 0]);
+}
 
 #[test]
 fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {

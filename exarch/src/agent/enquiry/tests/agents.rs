@@ -678,7 +678,7 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
     });
 }
 
-/// What a guard's release meets after Esc, and after its call's time.
+/// An asker whose scope is over by Esc or by its time.
 #[test]
 fn a_call_that_is_over_starts_and_books_nothing_and_may_still_dismiss() {
     with_spawnable_enquiries(3, |enquiries, fleet, _| {

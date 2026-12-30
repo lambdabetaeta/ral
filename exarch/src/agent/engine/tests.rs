@@ -74,8 +74,15 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
 
 #[test]
 fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
+    use crate::agent::testkit::records_after;
+    use crate::provider::scripted::Script;
+    use crate::record::{Control, Cursor, Record};
     use ral_core::process::SessionScope;
-    let mut agent = crate::agent::Agent::for_test("system").unwrap();
+    let mut launch = crate::agent::TestLaunch::new("system");
+    // The first is for the `mnemon that is refused then.
+    let helpers = crate::provider::ProviderSource::scripted([Script::new(), Script::new()]);
+    launch.policy.provider_source = helpers.into();
+    let mut agent = crate::agent::Agent::for_test_with(launch).unwrap();
     let mut eval = |source: &str| {
         let source = format!("await !{{spawn \"ask\" {{ {source} }}}}");
         agent
@@ -84,7 +91,10 @@ fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
     };
     let listed = eval("exarch-agents `list");
     assert!(listed.contains("EXIT: 0"), "{listed}");
+    let start = "exarch-agents `start [prompt: 'x', name: 'g', grant: `inherit, model: `inherit, \
+                 type: `";
     for source in [
+        &format!("{start}mnemon]"),
         "exarch-pins `set [key: 'k', body: `text [spans: []]]",
         "exarch-agents `reply 'x'",
         "exarch-agents `listen [server: 'https://a/mcp', event: 'e', arguments: [:], name: 'n', \
@@ -97,4 +107,13 @@ fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
             "{source}: {told}"
         );
     }
+    let told = eval(&format!(
+        "grant [deny: [net: [`any]]] {{ {start}amnemon] }}"
+    ));
+    assert!(told.contains("EXIT: 0"), "{told}");
+    let rows = records_after(&agent.fleet.log, Cursor::default());
+    assert!(rows.iter().any(
+        |row| matches!(row, Record::Control(Control::SessionStarted { started, .. })
+        if started.name == "g" && !started.grants.is_empty())
+    ));
 }
