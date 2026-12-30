@@ -72,22 +72,18 @@
 
     # ── Platform detection ────────────────────────────────────────────────────
 
-    # A 32-bit PowerShell reports its own architecture; ARCHITEW6432 the machine's.
-    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    switch ($arch) {
-        "AMD64" { }
-        "ARM64" {
-            if ([Environment]::OSVersion.Version.Build -lt 22000) {
-                Die "there is no ARM64 build, and only Windows 11 on ARM runs x64 programs"
-            }
-            Mark "!" arch "no native ARM64 build; using x64 under Windows 11's emulation"
-        }
+    # The machine's, from the registry: an emulated process's own variable names
+    # the architecture it emulates.
+    $arch = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE", "Machine")
+    $name = switch ($arch) {
+        "AMD64" { "exarch-windows" }
+        "ARM64" { "exarch-windows-arm64" }
         default { Die "there is no build for $arch Windows" }
     }
 
     # ── Download ──────────────────────────────────────────────────────────────
 
-    $Artifact = "exarch-windows.zip"
+    $Artifact = "$name.zip"
     $url = "https://github.com/$Repo/releases/latest/download/$Artifact"
 
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
@@ -133,7 +129,7 @@
             Remove-Item -Force -ErrorAction SilentlyContinue
         $exe = Join-Path $installDir "exarch.exe"
         $staged = Join-Path $installDir "exarch.$([guid]::NewGuid().ToString('N')).new.exe"
-        Copy-Item (Join-Path $tmp "exarch-windows.exe") $staged
+        Copy-Item (Join-Path $tmp "$name.exe") $staged
         $runs = try { & $staged --help *> $null; $LASTEXITCODE -eq 0 } catch { $false }
         if (-not $runs) { Die "the downloaded exarch does not run on this $arch machine" }
         if (Test-Path -LiteralPath $exe) {

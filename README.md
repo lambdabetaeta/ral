@@ -89,8 +89,9 @@ with-utils builds). Keep `NOTICE`, `LICENSE-APACHE`, `LICENSE-MIT`, and
 `THIRDPARTY-RAL` with it; if installing the executable elsewhere as `ral`,
 retain those files too.
 
-On Windows, run `ral-windows.msi` from the same release; the installer retains
-these legal files. From source: `cargo install --path ral`.
+On Windows, run `ral-windows.msi` (on ARM64, `ral-windows-arm64.msi`) from the
+same release; the installer retains these legal files. From source:
+`cargo install --path ral`.
 
 ## Usage
 

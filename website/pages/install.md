@@ -15,13 +15,13 @@ brew tap lambdabetaeta/ral https://github.com/lambdabetaeta/ral
 brew install ral exarch
 ```
 
-On Windows, run the installer in the table below.
+On Windows, run your processor's installer from the table below.
 
 To make ral your login shell, give `chsh` the name `ral-sh`. An interactive session then gets ral, and a program that hands the login shell a command, such as `scp`, still gets `/bin/sh`.
 
 <!-- ral -->
 
-The `allutils` archives, and the Windows installer, also have coreutils, diffutils and ripgrep built in, so `ls`, `diff` and `rg` work with nothing else installed.
+The `allutils` archives, and the Windows installers, also have coreutils, diffutils and ripgrep built in, so `ls`, `diff` and `rg` work with nothing else installed.
 
 ## exarch
 

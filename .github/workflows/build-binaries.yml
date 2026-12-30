@@ -15,7 +15,7 @@ jobs:
   # intermediate for another job.  Every entry cross-compiles, even to its own
   # host, so the binary is always at target/<triple>/release/.
   build:
-    name: ${{ matrix.out }}
+    name: ${{ matrix.out }} (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     container: ${{ matrix.container }}
@@ -75,6 +75,13 @@ jobs:
             bin: ral.exe
             target: x86_64-pc-windows-msvc
             features: allutils
+          - out: ral.exe
+            artifact: payload-windows-arm64
+            os: windows-11-arm
+            pkg: ral
+            bin: ral.exe
+            target: aarch64-pc-windows-msvc
+            features: allutils
 
           # No `-allutils`: exarch runs its work through ral.
           - out: exarch-linux-x86_64
@@ -101,6 +108,14 @@ jobs:
             pkg: exarch
             bin: exarch.exe
             target: x86_64-pc-windows-msvc
+            archive: exarch-windows.zip
+          - out: exarch-windows-arm64.exe
+            artifact: release-exarch-windows-arm64.exe
+            os: windows-11-arm
+            pkg: exarch
+            bin: exarch.exe
+            target: aarch64-pc-windows-msvc
+            archive: exarch-windows-arm64.zip
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -132,12 +147,12 @@ jobs:
         shell: bash
         run: |
           bash scripts/package-release.sh '${{ matrix.out }}' \
-            '${{ matrix.out == 'exarch-windows.exe' && 'exarch-windows.zip' || format('{0}.tar.gz', matrix.out) }}' \
+            '${{ matrix.archive || format('{0}.tar.gz', matrix.out) }}' \
             '${{ matrix.target }}' ${{ matrix.features }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ !startsWith(matrix.artifact, 'release-') && matrix.out || matrix.out == 'exarch-windows.exe' && 'exarch-windows.zip' || format('{0}.tar.gz', matrix.out) }}
+          path: ${{ !startsWith(matrix.artifact, 'release-') && matrix.out || matrix.archive || format('{0}.tar.gz', matrix.out) }}
           if-no-files-found: error
 
   # Wraps the Windows ral build in an installer: PATH, Add/Remove Programs and
@@ -148,10 +163,24 @@ jobs:
   # US$10,000 a year, which ral is not; if that changes, see
   # https://github.com/sponsors/wixtoolset.
   msi:
-    name: ral-windows.msi
+    name: ${{ matrix.out }}
     needs: build
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - out: ral-windows.msi
+            os: windows-latest
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            payload: payload-windows
+          - out: ral-windows-arm64.msi
+            os: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+            payload: payload-windows-arm64
     # wix does not cross a .NET major version on its own; roll forward rather
     # than fail if the runner image drops the runtime it was built against.
     env:
@@ -160,7 +189,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: payload-windows
+          name: ${{ matrix.payload }}
           path: payload
       - uses: extractions/setup-just@v4
       - uses: taiki-e/install-action@v2
@@ -168,7 +197,8 @@ jobs:
           tool: cargo-about@0.9.3
       # The payload's target and features, as its `build` entry has them.
       - name: Generate third-party notices
-        run: just third-party ral x86_64-pc-windows-msvc THIRDPARTY-RAL allutils
+        shell: bash
+        run: just third-party ral ${{ matrix.target }} THIRDPARTY-RAL allutils
       - name: Install WiX
         run: |
           dotnet tool install --global wix --version 7.0.0
@@ -182,17 +212,17 @@ jobs:
           $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($meta.packages | Where-Object { $_.name -eq 'ral' }).version
           wix build packaging/wix/ral.wxs `
-            -arch x64 `
+            -arch ${{ matrix.arch }} `
             -ext WixToolset.UI.wixext `
             -bindpath packaging/wix `
             -d Version=$version `
             -d RalExe=payload/ral.exe `
             -d ThirdPartyRal=THIRDPARTY-RAL `
-            -o ral-windows.msi
+            -o ${{ matrix.out }}
       - uses: actions/upload-artifact@v7
         with:
-          name: release-ral-windows.msi
-          path: ral-windows.msi
+          name: release-${{ matrix.out }}
+          path: ${{ matrix.out }}
           if-no-files-found: error
 
   # Synod's guest image, bundled by `synod-bundle`.  Built natively per

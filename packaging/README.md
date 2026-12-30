@@ -9,7 +9,9 @@
 4. Update both `HomebrewFormula/` formulae to the new tag and the SHA-256 of
    GitHub's tag archive. Rename the versioned folder of the Ral manifests in
    `packaging/winget/` to the new release, and update the manifests to it and to
-   the SHA-256 of the published `ral-windows.msi`.
+   the SHA-256 of the published `ral-windows.msi`. The installer manifest has one
+   entry per architecture: add `Architecture: arm64`, with the URL and SHA-256 of
+   `ral-windows-arm64.msi`, if it is not there.
 
 ## Release legal files
 
@@ -50,7 +52,8 @@ packaged; none is committed, so none can drift from what it describes.
 ## Binary delivery
 
 - `scripts/package-release.sh BINARY ARCHIVE TARGET [FEATURE...]` packages Unix
-  binaries as `.tar.gz` and Windows exarch as `.zip`. Every archive contains
+  binaries as `.tar.gz` and Windows exarch (x86_64 and arm64) as `.zip`. Every
+  archive contains
   `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, and its generated `THIRDPARTY-RAL`
   or `THIRDPARTY-EXARCH`; exarch archives also contain `LICENSE-EDTUI`, copied
   verbatim from `vendor/edtui/LICENSE.md` (MIT, Copyright 2023 Philipp Reiter).
@@ -60,9 +63,9 @@ packaged; none is committed, so none can drift from what it describes.
   `${XDG_DATA_HOME:-$HOME/.local/share}/{ral,exarch}`. The Windows exarch
   installer retains them alongside `exarch.exe`.
 - The ral MSI installs both licence texts, `NOTICE` and `THIRDPARTY-RAL`
-  beside `ral.exe`; the `msi` job generates the notices for the Windows
-  `allutils` payload. Winget installs that MSI and needs no separate legal-file
-  payload.
+  beside `ral.exe`; the `msi` job builds one per Windows architecture and
+  generates the notices for its `allutils` payload. Winget installs that MSI and
+  needs no separate legal-file payload.
 - Homebrew HEAD builds install the legal files, with notices generated for the host,
   in the formula's prefix; they need Homebrew's cargo-about at 0.9.3 and
   refuse to build otherwise.

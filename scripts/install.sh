@@ -181,7 +181,7 @@ main() {
         Linux/arm64)    target="linux-arm64"   ;;
         MINGW*/* | MSYS*/* | CYGWIN*/*)
             case "$product" in
-                ral) die "on Windows, install ral with ral-windows.msi from https://github.com/${REPO}/releases" ;;
+                ral) die "on Windows, install ral with ral-windows.msi (ARM64: ral-windows-arm64.msi) from https://github.com/${REPO}/releases" ;;
                 exarch) die "on Windows, install exarch from PowerShell: irm https://lambdabetaeta.github.io/ral/scripts/exarch-install.ps1 | iex" ;;
             esac
             ;;

@@ -3,13 +3,15 @@
     "Linux x86_64": ["ral-linux-x86_64.tar.gz", "ral-linux-x86_64-allutils.tar.gz"],
     "Linux arm64": ["ral-linux-arm64.tar.gz", "ral-linux-arm64-allutils.tar.gz"],
     "macOS arm64": ["ral-macos-arm64.tar.gz", "ral-macos-arm64-allutils.tar.gz"],
-    "Windows": ["ral-windows.msi"]
+    "Windows x86_64": ["ral-windows.msi"],
+    "Windows arm64": ["ral-windows-arm64.msi"]
   },
   "exarch": {
     "Linux x86_64": ["exarch-linux-x86_64.tar.gz"],
     "Linux arm64": ["exarch-linux-arm64.tar.gz"],
     "macOS arm64": ["exarch-macos-arm64.tar.gz"],
-    "Windows x86_64": ["exarch-windows.zip"]
+    "Windows x86_64": ["exarch-windows.zip"],
+    "Windows arm64": ["exarch-windows-arm64.zip"]
   },
   "synod": {
     "macOS arm64": ["synod-macos-arm64.dmg"],

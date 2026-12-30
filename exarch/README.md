@@ -40,7 +40,7 @@ tar -xzf exarch-linux-x86_64.tar.gz
 ./exarch-linux-x86_64
 ```
 
-On Windows:
+On Windows (on ARM64, the names end in `-windows-arm64`):
 
 ```powershell
 Expand-Archive exarch-windows.zip -DestinationPath exarch-windows
