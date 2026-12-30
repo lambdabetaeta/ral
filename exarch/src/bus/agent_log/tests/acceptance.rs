@@ -718,11 +718,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     live.decide(message, None);
 
     live.take_first(h1);
-    live.decide_by(
-        h1,
-        |pre| pre.pay(h1, Status::Stopped, "done".into(), None, Vec::new()),
-        None,
-    );
+    live.decide_by(h1, |pre| pre.pay_stopped(h1), None);
     live.decide_by(
         h1,
         |pre| pre.close(h1, None, Cause::Ended, "closed".into()),
@@ -793,11 +789,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     });
     live.decide(stage, None);
     live.take_first(r2);
-    live.decide_by(
-        r2,
-        |pre| pre.pay(r2, Status::Stopped, "done".into(), None, Vec::new()),
-        None,
-    );
+    live.decide_by(r2, |pre| pre.pay_stopped(r2), None);
 
     live.take_first(h5);
     let reopen = |live: &mut Live, agent| {

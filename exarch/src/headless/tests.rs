@@ -131,16 +131,8 @@ fn status_row(id: AgentId, number: u64, status: Status<FOValue>) -> Commit {
     row(id, number, Record::Control(Control::Status { status }))
 }
 
-/// The row that closes the batch of a reply.
-fn closed(number: u64) -> Commit {
-    let message = genai::chat::ChatMessage::assistant(genai::chat::MessageContent::default());
-    let answer = Transcript::AssistantMessage {
-        turn: 1,
-        message,
-        stop_reason: None,
-        reply_author: None,
-    };
-    row(ROOT, number, Record::Transcript(answer))
+fn answer(line: u64, text: &str) -> Commit {
+    row(ROOT, line, testkit::answer_row(text).into())
 }
 
 fn seed_post() -> PostId {
@@ -267,7 +259,6 @@ fn what_stderr_shows_of_each_record() {
 #[test]
 fn an_answer_is_shown_once_on_a_terminal_or_off_it() {
     let said = |text: &str| Transient::Token(text.into());
-    let answer = |line, text| row(ROOT, line, testkit::answer_row(text).into());
     for (terminal, shown) in [
         (false, "!\none two\nwhole\nat once\n▪\nagain\n"),
         (true, "lost\none \n!\ntwo\nwhole\nat once\nag\n▪\nagain\n"),
@@ -317,7 +308,7 @@ fn what_the_root_does_after_its_reply_is_not_shown() {
     let reply = status_row(ROOT, 5, Status::Replied(FOValue::Unit));
     // It goes on with a helper's report before anyone looks.
     run.happen(ROOT, Transient::Token("noted".into()));
-    run.look(&mut h, &[reply, closed(6)]);
+    run.look(&mut h, &[reply, answer(6, "")]);
     assert_eq!(h.verdict(certifies), Ok(()));
     assert_eq!(String::from_utf8(err).unwrap(), "");
 }
@@ -403,7 +394,7 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     h.commit(&status_row(root, 6, Status::Replied(FOValue::Unit)));
     h.commit(&status_row(root, 7, Status::Stopped));
     assert!(!h.finished(), "the reply's batch goes on");
-    h.commit(&closed(8));
+    h.commit(&answer(8, ""));
     assert!(h.finished());
     let verdict = h.verdict(|line| {
         assert_eq!(
@@ -448,7 +439,7 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
         if died {
             headless.die((Cause::Ended, vec!["sync failed".into()]));
         } else {
-            headless.commit(&closed(6));
+            headless.commit(&answer(6, ""));
         }
         assert!(headless.finished());
         let why = headless

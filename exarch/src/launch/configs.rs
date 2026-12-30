@@ -127,20 +127,16 @@ impl Configs {
         let of = proposal.of;
         let told = match self.change(&proposal, fleet) {
             Ok(()) => format!(
-                "[EXARCH // The person said yes to your change of {of}: go on. What it does: {}]",
+                "yes to your change of {of}: go on. What it does: {}",
                 proposal.does.join(" ")
             ),
             Err(why) => {
                 (fleet.log.live()).trouble(format!("your yes to a change of {of}: {why}"));
-                format!(
-                    "[EXARCH // The person said yes to your change of {of}, but it does not hold: \
-                     {why}]"
-                )
+                format!("yes to your change of {of}, but it does not hold: {why}")
             }
         };
-        // A line that cannot be written has failed the run, which says so itself.
-        let made = fleet.log.answered(agent, said, told).ok().flatten();
-        Ok(made.or(Some(said)))
+        // A run that has failed says so itself.
+        Ok(fleet.log.answered(agent, said, &told).or(Some(said)))
     }
 
     /// Do what the person was shown, to the file that was shown: the grant first, so that nothing

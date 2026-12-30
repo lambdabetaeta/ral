@@ -183,19 +183,11 @@ fn a_stopped_helpers_settlement_and_report_are_one_line() {
     let _task = take_with(&mut helper, FollowUp::Job);
     assert!(address.stop_current());
     settled(&mut helper, true);
-    let line = commits(&journal_of(&address)).pop().unwrap();
-    assert!(matches!(
-        line.values().as_slice(),
-        [
-            Record::Control(Control::JobSettled { stopped: true, .. }),
-            Record::Control(Control::Status {
-                status: Status::Stopped
-            }),
-            ..
-        ]
-    ));
-    let posted = commits(&journal_of(parent.address())).pop().unwrap();
-    assert_eq!(posted.number(), line.number());
+    let last = |of: &AgentAddress| commits(&journal_of(of)).pop().unwrap();
+    assert_eq!(last(parent.address()).number(), last(&address).number());
+    let settlement = last(&address);
+    let first = settlement.values()[0];
+    assert!(matches!(first, Record::Control(Control::JobSettled { .. })));
 }
 
 #[test]

@@ -110,11 +110,11 @@ impl FakeFactory {
             liveness,
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
-                frozen: match answers {
-                    Guest::Freezes(frozen) => Some(Arc::clone(frozen)),
-                    _ => None,
+                remote: matches!(answers, Guest::Freezes(_)),
+                lingers: match answers {
+                    Guest::Freezes(frozen) => Arc::clone(frozen),
+                    _ => Arc::new(matches!(answers, Guest::Lingers).into()),
                 },
-                certifies: !matches!(answers, Guest::Lingers),
                 reaps: Arc::clone(&self.reaps),
                 before_reap: Arc::clone(&self.before_reap),
             }),
@@ -161,9 +161,9 @@ fn freezing(far: &UnixStream, frozen: &Arc<AtomicBool>) -> UnixStream {
 struct FakeReaper {
     /// Until its wait has succeeded.
     child: Mutex<Option<Child>>,
-    /// Of a [`Guest::Freezes`], which is remote and whose reap certifies nothing while this holds.
-    frozen: Option<Arc<AtomicBool>>,
-    certifies: bool,
+    remote: bool,
+    /// While this holds, a reap certifies nothing.
+    lingers: Arc<AtomicBool>,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
 }
@@ -184,7 +184,7 @@ impl FakeReaper {
 
 impl Reaper for FakeReaper {
     fn remote(&self) -> Option<RemoteEngine> {
-        self.frozen.as_ref().map(|_| RemoteEngine::for_test())
+        self.remote.then(RemoteEngine::for_test)
     }
 
     fn reap(&self, _within: Option<&Scope>) -> Result<(), LocationError> {
@@ -193,11 +193,7 @@ impl Reaper for FakeReaper {
             hook();
         }
         self.reaps.fetch_add(1, Ordering::SeqCst);
-        let frozen = self
-            .frozen
-            .as_ref()
-            .is_some_and(|f| f.load(Ordering::SeqCst));
-        if !self.certifies || frozen {
+        if self.lingers.load(Ordering::SeqCst) {
             return Err(LocationError::NotReaped(ReapRefusal::TimedOut));
         }
         self.kill()

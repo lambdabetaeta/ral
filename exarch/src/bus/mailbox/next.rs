@@ -248,6 +248,8 @@ impl AgentMailbox {
                 Step::Rested => return Next::Rested,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
+                    let live = guard.live_agents.get_mut(&me.id).expect("polled");
+                    live.since = Instant::now();
                     // A request that waits unread is the next job's debt.
                     let answers =
                         me.returns() && guard.view(me).is_ok_and(|view| view.mail().answering());

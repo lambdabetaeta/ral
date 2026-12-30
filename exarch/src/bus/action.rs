@@ -51,12 +51,19 @@ impl fmt::Display for UserAction {
     }
 }
 
-fn posted(sender: LocalSender, text: String) -> LocalControl {
+fn posted(sender: LocalSender, message: impl Into<UserMessage>) -> LocalControl {
+    let UserMessage { text, pictures } = message.into();
     LocalControl::Posted(LocalPost {
         sender,
         text,
-        pictures: Vec::new(),
+        pictures,
     })
+}
+
+/// What the agent that asked for a change of the config is told that the person said.
+fn answer(done: bool, said: &str) -> LocalControl {
+    let told = format!("[EXARCH // The person said {said}]");
+    posted(LocalSender::Answer { done }, told)
 }
 
 /// The most pictures that wait for an agent, so that no request grows too large.
@@ -120,14 +127,9 @@ impl Run {
         }
         let _ = guard.live_agent(agent).map_err(declined)?;
         let does = match action {
-            UserAction::Post(UserMessage { text, pictures }) => {
-                guard.takes(agent, pictures.len())?;
-                let sender = LocalSender::Human;
-                vec![LocalControl::Posted(LocalPost {
-                    sender,
-                    text,
-                    pictures,
-                })]
+            UserAction::Post(message) => {
+                guard.takes(agent, message.pictures.len())?;
+                vec![posted(LocalSender::Human, message)]
             }
             UserAction::Command(command) => {
                 let text = command.to_string();
@@ -141,7 +143,7 @@ impl Run {
                     return Err(Declined::JobEnded);
                 }
                 let stop = guard.withdrawal(agent).into_iter();
-                stop.chain([LocalControl::Stopped]).collect()
+                stop.chain([guard.strike(agent)]).collect()
             }
             UserAction::Answer { line, yes } => {
                 let asked = guard.log.control(agent).and_then(ControlState::proposal);
@@ -150,19 +152,16 @@ impl Run {
                     .ok_or(Declined::Answered)?;
                 let of = proposal.of;
                 // A yes is read only if a resume finds no second line.
-                let told = if yes {
+                let said = if yes {
                     format!(
-                        "[EXARCH // The person said yes to your change of {of}, and exarch ended \
-                         before it said whether that was done. Your prompt says what you have now; \
-                         ask again for what is missing.]"
+                        "yes to your change of {of}, and exarch ended before it said whether that \
+                         was done. Your prompt says what you have now; ask again for what is \
+                         missing."
                     )
                 } else {
-                    format!("[EXARCH // The person said no to your change of {of}.]")
+                    format!("no to your change of {of}.")
                 };
-                vec![
-                    LocalControl::Proposed(None),
-                    posted(LocalSender::Answer { done: !yes }, told),
-                ]
+                vec![LocalControl::Proposed(None), answer(!yes, &said)]
             }
         };
         let rows = NonEmpty {
@@ -181,27 +180,19 @@ impl Run {
     }
 
     /// Say what came of the yes in line `yes`: the line that does, or `None` if a clear or a close
-    /// has taken that post.
-    pub(crate) fn answered(
-        &self,
-        agent: AgentId,
-        yes: u64,
-        told: String,
-    ) -> Result<Option<u64>, Unavailable> {
-        let mut guard = self.lock()?;
+    /// has taken that post, or the run has failed.
+    pub(crate) fn answered(&self, agent: AgentId, yes: u64, said: &str) -> Option<u64> {
+        let mut guard = self.lock().ok()?;
         let post = PostId::at(yes);
-        if guard.log.post(agent, post).is_none() {
-            return Ok(None);
-        }
+        let _ = guard.log.post(agent, post)?;
+        let posts = NonEmpty::one(post);
         let rows = NonEmpty {
-            first: LocalControl::Taken {
-                posts: NonEmpty::one(post),
-            },
-            rest: vec![posted(LocalSender::Answer { done: true }, told)],
+            first: LocalControl::Taken { posts },
+            rest: vec![answer(true, said)],
         };
-        let commit = guard.local(agent, rows.map(LocalRow::Control), None, None)?;
+        let commit = guard.local(agent, rows.map(LocalRow::Control), None, None);
         drop(guard);
-        Ok(Some(commit.number()))
+        Some(commit.ok()?.number())
     }
 }
 

@@ -1,7 +1,7 @@
 //! Malformed calls get an answer without dispatch; writer failures get none.
 
 use super::*;
-use crate::agent::testkit::{here, open_tool_batch, ral_call, records_after};
+use crate::agent::testkit::{self, here, open_tool_batch, ral_call, records_after};
 use crate::record::{Record, Transcript};
 
 fn owe_call(session: &mut Agent, input: &Value) {
@@ -37,12 +37,7 @@ fn a_malformed_call_is_recorded_and_answered_without_dispatch() {
         ),
         "{records:?}"
     );
-    assert!(unreplied(&session), "nothing ran");
-}
-
-fn unreplied(session: &Agent) -> bool {
-    let address = session.address();
-    address.inspect(|view| view.report().is_none()).unwrap()
+    assert!(testkit::unreplied(session.address()), "nothing ran");
 }
 
 /// A call whose row cannot be recorded is not made, valid or not.
@@ -60,6 +55,6 @@ fn an_unrecordable_call_neither_runs_nor_answers() {
         session.emitter().fail_after(0);
         let result = call(&mut session, &input);
         assert!(matches!(result, Err(Uncommitted::Unavailable(_))));
-        assert!(unreplied(&session), "nothing ran");
+        assert!(testkit::unreplied(session.address()), "nothing ran");
     }
 }

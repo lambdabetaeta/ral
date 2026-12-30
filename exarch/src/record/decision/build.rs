@@ -33,6 +33,11 @@ impl PreState<'_> {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn pay_stopped(&self, agent: AgentId) -> Result<Decision, Refusal> {
+        self.pay(agent, Status::Stopped, "done".into(), None, Vec::new())
+    }
+
     /// The close of `target` and all below it. A reply it owes fails with `cause`,
     /// and `report` tells its parent.
     ///

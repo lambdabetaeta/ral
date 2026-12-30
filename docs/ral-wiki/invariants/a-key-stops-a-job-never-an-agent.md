@@ -11,7 +11,7 @@
 ## Where
 
 - `KeyAction::Stop | KeyAction::Cancel` call `Window::stop(focused)`, which sends a Stop naming the job the window sees, and nothing else (`exarch/src/tui/app.rs`, `exarch/src/window.rs`).
-- A window's Stop takes back queued human text and writes `Stopped` in one line; a Stop of a job that is over is refused (`Run::judge`, `exarch/src/bus/action.rs`). The scopes are struck where that row is appended and nowhere else (`Guard::append_at`, `exarch/src/bus/run.rs`), and `Guard::stoppable` says who may stop what is in hand (`InHand`, `exarch/src/bus/live_agent.rs`).
+- A window's Stop takes back queued human text and writes `Stopped` in one line; a Stop of a job that is over is refused (`Run::judge`, `exarch/src/bus/action.rs`). `Guard::strike` alone makes that row, and cancels the scope as it does, so a Stop does not wait for the disk; `Guard::stoppable` says who may stop what is in hand (`exarch/src/bus/mailbox/ops.rs`; `InHand`, `exarch/src/bus/live_agent.rs`).
 - A stopped job is `Life::Stopping` until `JobSettled`, which the log accepts as stopped only then (`Mail::step_local`, `exarch/src/record/mail.rs`), and which `poll` chooses before anything else (`exarch/src/bus/mailbox/next.rs`).
 - Tests: `escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text`, `escape_on_a_root_with_a_working_helper_settles_its_job_and_the_report_opens_another` (`exarch/src/tui/app/tests.rs`), `a_parents_stop_leaves_a_persons_command_alone` (`exarch/src/bus/mailbox/tests/jobs.rs`).
 

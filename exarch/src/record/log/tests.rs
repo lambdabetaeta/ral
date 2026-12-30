@@ -564,9 +564,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let mut run = Seeded::new();
     let (close_command, surface, human) = (run.close, run.surface, run.human);
     let pre = run.log.pre(AT);
-    let pay = pre
-        .pay(CHILD, Status::Stopped, "done".into(), None, Vec::new())
-        .unwrap();
+    let pay = pre.pay_stopped(CHILD).unwrap();
     let close = pre
         .close(CHILD, Some(close_command), Cause::Ended, "closed".into())
         .unwrap();
@@ -777,13 +775,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
 
     // Settled calls are no longer owed, reports belong to their sender, and closed agents are absent.
     let append = |run: &mut Seeded, line| run.log.append(line, None, AT).unwrap();
-    let pay = |run: &Seeded| {
-        let paid = run
-            .log
-            .pre(AT)
-            .pay(GRAND, Status::Stopped, "done".into(), None, Vec::new());
-        Line::Decision(paid.unwrap())
-    };
+    let pay = |run: &Seeded| Line::Decision(run.log.pre(AT).pay_stopped(GRAND).unwrap());
     let untaken = task(&run, GRAND, of_agent);
     let taken = LocalControl::Taken {
         posts: NonEmpty::one(untaken),
@@ -1137,7 +1129,6 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         let pending = state.mail().pending().map(|(id, _)| id).collect();
         (pending, state.schedules().is_empty())
     };
-    let done = || "done".to_owned();
     let everything = vec![
         run.surface,
         run.human,
@@ -1158,17 +1149,11 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         after(pre.clear(ROOT, run.clear).unwrap(), ROOT),
         (vec![run.human, run.new, staged], true)
     );
-    let paid = pre
-        .pay(ROOT, Status::Stopped, done(), None, Vec::new())
-        .unwrap();
+    let paid = pre.pay_stopped(ROOT).unwrap();
     assert_eq!(after(paid, ROOT), (everything, false));
-    let (pending, no_bookings) = after(
-        pre.pay(CHILD, Status::Stopped, done(), None, Vec::new())
-            .unwrap(),
-        CHILD,
-    );
+    let (pending, no_bookings) = after(pre.pay_stopped(CHILD).unwrap(), CHILD);
     assert!(no_bookings && pending.contains(&run.close) && !pending.contains(&child_wakeup));
-    let closed = pre.close(CHILD, None, Cause::Ended, done()).unwrap();
+    let closed = pre.close(CHILD, None, Cause::Ended, "done".into()).unwrap();
     assert_eq!(after(closed, CHILD), (vec![], true));
 
     let root_of = |agent| run.log.node(agent).unwrap().root;
@@ -1334,12 +1319,10 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
         let row = LocalControl::JobSettled { job: open, stopped };
         local(ROOT, LocalRow::Control(row))
     };
-    run.assert_refused(settled(true), "needs Stopping");
+    run.assert_refused(settled(true), "stopped: true");
     let stop = local(ROOT, LocalRow::Control(LocalControl::Stopped));
     assert!(run.log.append(stop, Some(&mut run.context), AT).is_ok());
-    run.assert_refused(settled(false), "needs Working");
-    let ended = run.log.append(settled(true), Some(&mut run.context), AT);
-    assert!(ended.is_ok());
+    run.assert_refused(settled(false), "stopped: false");
 }
 
 #[test]

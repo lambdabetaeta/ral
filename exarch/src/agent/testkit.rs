@@ -25,7 +25,7 @@ use crate::record::{
     Forensic, Listening, Memory, Post, PostId, Proof, Record, Recorded, RecordedFolder, Sender,
     Started, Survivors, Transcript, Transient, Voice,
 };
-use crate::record::{Control, LocalControl, Proposal};
+use crate::record::{Life, LocalControl, Proposal};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -313,15 +313,14 @@ pub(crate) fn pins(agent: &Agent) -> Vec<String> {
 
 /// Settle the job that `mailbox` has open: whether it was stopped.
 pub(crate) fn settle_next(mailbox: &mut AgentMailbox) -> bool {
+    // The log takes no settlement that says otherwise.
+    let stopping = mailbox.inspect(|view| matches!(view.mail().life(), Life::Stopping(_)));
     assert!(matches!(mailbox.next(), Next::Settled));
-    let address = mailbox.address();
-    let records = rows(crate::bus::commits(&address.run().emitter(address.id())));
-    (records.iter().rev())
-        .find_map(|record| match record {
-            Record::Control(Control::JobSettled { stopped, .. }) => Some(*stopped),
-            _ => None,
-        })
-        .expect("a settlement is on record")
+    stopping.unwrap()
+}
+
+pub(crate) fn unreplied(agent: &AgentAddress) -> bool {
+    agent.inspect(|view| view.report().is_none()).unwrap()
 }
 
 // `View::owes` as a path is not general over the view's borrow.

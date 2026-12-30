@@ -10,7 +10,7 @@ use crate::record::{
     PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
 };
 use ral_core::data::datum::Datum as _;
-use ral_core::process::{Cancellation, Scope};
+use ral_core::process::{CancelCause, Cancellation, Scope};
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
 
@@ -117,7 +117,18 @@ impl Guard<'_> {
         })
     }
 
-    /// Write the Stop of `agent`, if it has something to stop.
+    /// Strike what `agent` has in hand: the row that says so, to be written next under this lock.
+    /// The strike does not wait for a slow disk.
+    pub(in crate::bus) fn strike(&self, agent: AgentId) -> LocalControl {
+        if let Ok(live) = self.live_agent(agent)
+            && let Some(InHand::Exchange(scope) | InHand::Command(scope)) = &live.in_hand
+        {
+            scope.cancel(CancelCause::Interrupted);
+        }
+        LocalControl::Stopped
+    }
+
+    /// Stop `agent`, if it has something to stop.
     pub(in crate::bus) fn stop(
         &mut self,
         agent: AgentId,
@@ -125,7 +136,7 @@ impl Guard<'_> {
     ) -> Result<bool, Unavailable> {
         let stoppable = self.stoppable(agent, by_person);
         if stoppable {
-            let _ = self.local(agent, line(LocalControl::Stopped, Vec::new()), None, None)?;
+            let _ = self.local(agent, line(self.strike(agent), Vec::new()), None, None)?;
         }
         Ok(stoppable)
     }

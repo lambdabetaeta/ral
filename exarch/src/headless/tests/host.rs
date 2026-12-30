@@ -127,7 +127,8 @@ fn a_headless_root_that_never_replies_fails_with_a_null_result() {
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
-/// A running worker does not hold the job open, so it must not hold the nudge back.
+/// A running worker does not hold the job open, so it must not hold the nudge back. What follows
+/// the reply in its batch is done.
 #[test]
 fn a_headless_root_is_asked_to_reply_while_a_worker_runs() {
     let mut launch = TestLaunch {
@@ -139,7 +140,11 @@ fn a_headless_root_is_asked_to_reply_while_a_worker_runs() {
     launch.policy.returns = true;
     let mut root = Agent::for_test_with(launch).unwrap();
     let spawn = ral_call("spawn", "let h = spawn 'work' { test-clear-block-forever }");
-    let reply = ral_call("reply", "exarch-agents `reply 'done'");
+    let dir = testkit::tmp("headless-reply");
+    let to = dir.path().join("written").display().to_string();
+    let to_word = ral_core::syntax::quote_word(&to);
+    let reply = format!("exarch-agents `reply 'done'; to-string after > {to_word}");
+    let reply = ral_call("reply", &reply);
     let script = Script::new()
         .then(Reply::tool_calls(vec![spawn]))
         .then(Reply::text("prose"))
@@ -149,41 +154,7 @@ fn a_headless_root_is_asked_to_reply_while_a_worker_runs() {
     let host = testkit::host(root);
     let shown = run_frontend(&host, seed, OutputFormat::Text);
     assert_eq!((shown.verdict, shown.out.trim()), (Ok(()), "done"));
-    assert_eq!(host.end(), [] as [String; 0]);
-}
-
-/// The run ends once the reply's batch is over, and waits for no helper.
-#[test]
-fn what_follows_a_headless_reply_in_its_batch_is_done_before_the_run_ends() {
-    let mut launch = TestLaunch {
-        definition: testkit::dressed(|runtime| {
-            runtime.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
-        }),
-        ..TestLaunch::new("system")
-    };
-    launch.policy.returns = true;
-    let mut root = Agent::for_test_with(launch).unwrap();
-    let dir = testkit::tmp("headless-reply");
-    let to = dir.path().join("written").display().to_string();
-    let call = format!(
-        "exarch-agents `reply 'x'; to-string done > {}",
-        ral_core::syntax::quote_word(&to)
-    );
-    let script = Script::new().then(Reply::tool_calls(vec![ral_call("reply", &call)]));
-    set_provider(&mut root, scripted("test-model", script));
-    let mut child = marshalled_child(&root, "helper", "`inherit");
-    let block = ral_call("block", "test-clear-block-forever");
-    let blocked = Script::new().then(Reply::tool_calls(vec![block]));
-    set_provider(&mut child, scripted("test-model", blocked));
-    take_task(&mut child.mailbox);
-    let helper = child.address().clone();
-    launch_child(&mut root, child, None);
-    helper.say("work").unwrap();
-    let seed = stage(&root, "please work");
-    let host = testkit::host(root);
-    let shown = run_frontend(&host, seed, OutputFormat::Text);
-    assert_eq!((shown.verdict, shown.out.trim()), (Ok(()), "x"));
-    assert_eq!(std::fs::read_to_string(to).unwrap(), "done");
+    assert_eq!(std::fs::read_to_string(to).unwrap(), "after");
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
@@ -297,31 +268,6 @@ fn waiting_on_helper(root: Script, helper: Arc<Provider>) -> (Host, AgentAddress
 fn replied(agent: &AgentAddress, value: i64) -> bool {
     let reply = Status::Replied(FOValue::Int { value });
     agent.inspect(|view| view.report() == Some(&reply)).unwrap()
-}
-
-#[test]
-fn a_stop_settles_at_once_and_the_helpers_report_opens_another_job() {
-    let script = Script::new()
-        .then(Reply::text("waiting for help"))
-        .then(Reply::text("thanks for the update"));
-    let (host, root, helper) = waiting_on_helper(script, replying(&["$[42]"]));
-    let stopped_job = job(&root).expect("the pending helper keeps the job open");
-    assert_eq!(root.stop(stopped_job).unwrap(), Some(Vec::new()));
-    assert!(helper.is_live(), "a stop cancels no helper life");
-    helper.say("finish your task").unwrap();
-    let commits = wait_settled(&host, 2);
-    assert!(wrote(&commits, &root, |record| matches!(record,
-        Record::Display(ViewEvent::SubagentDone { name, outcome: Status::Replied(()), .. })
-            if name == "helper")));
-    assert!(wrote(&commits, &root, |record| matches!(record,
-        Record::Control(Control::JobSettled { job, stopped: true }) if *job == stopped_job)));
-    assert!(wrote(&commits, &root, |record| matches!(record,
-        Record::Control(Control::JobSettled { job, stopped: false }) if *job != stopped_job)));
-    let opened = |record: &Record| matches!(record, Record::Control(Control::JobOpened));
-    assert_eq!(count(&commits, root.id(), opened), 2);
-    assert!(replied(&helper, 42));
-    assert_eq!(root.stop(stopped_job).unwrap(), None, "a settled job");
-    assert_eq!(host.end(), [] as [String; 0]);
 }
 
 #[test]

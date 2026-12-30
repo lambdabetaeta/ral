@@ -129,15 +129,11 @@ impl Mail {
                 self.opening_due = true;
             }
             LocalControl::JobSettled { job, stopped } => {
-                let open = if *stopped {
-                    Life::Stopping
-                } else {
-                    Life::Working
-                }(*job);
-                if self.life != open {
+                let stopping = matches!(self.life, Life::Stopping(_));
+                if (self.job(), stopping) != (Some(*job), *stopped) {
                     let life = self.life;
                     return Err(format!(
-                        "JobSettled needs {open:?}, but the agent is {life:?}"
+                        "JobSettled of {job:?}, stopped: {stopped}, but the agent is {life:?}"
                     ));
                 }
                 self.life = Life::Idle;

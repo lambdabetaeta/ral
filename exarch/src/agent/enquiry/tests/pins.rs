@@ -84,12 +84,7 @@ fn a_failed_append_stages_nothing() {
             assert_eq!(error.reason, recording_failure(enquiries));
             let recorder = enquiries.body.log.emitter();
             assert_eq!(testkit::pins_of(mailbox.address()), [""; 0]);
-            assert!(
-                mailbox
-                    .address()
-                    .inspect(|view| view.report().is_none())
-                    .unwrap()
-            );
+            assert!(testkit::unreplied(mailbox.address()));
             assert!(enquiries.audit().is_none());
             assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
             assert_eq!(recorder.sync_count(), syncs);

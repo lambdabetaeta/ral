@@ -137,7 +137,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     }
     let helper = launch_child(&mut parent, child, None);
     post_clear(&parent);
-    let generation = parent.generation();
+    let (generation, begun) = (parent.generation(), std::time::Instant::now());
     drive_clear(&mut parent, |address, _| {
         address.say("human before clear").unwrap();
         let note = |_: Result<(), &crate::bus::Refused>| {
@@ -151,6 +151,8 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         address.post_surface(generation, None, Vec::new());
     })
     .unwrap();
+    let anew = (parent.address()).inspect(|view| view.rest_since() >= Some(begun));
+    assert!(anew.unwrap(), "its rest counts from the clear");
     assert!(!helper.is_live());
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
     assert!(parent.body.nursery.named("helper").is_none());
@@ -553,18 +555,14 @@ fn a_stop_ends_a_clear_that_waits_for_the_old_engine() {
     let frozen = Arc::new(AtomicBool::new(false));
     let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen)), Guest::Spawns]);
     let (mut agent, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory.clone());
-    let (address, emitter) = (agent.address().clone(), agent.emitter().clone());
+    let address = agent.address().clone();
+    let before = agent.generation();
+    let written = || {
+        let cleared = address.inspect(|view| view.generation() > before);
+        cleared.unwrap().then_some(())
+    };
     post_clear(&agent);
     frozen.store(true, Ordering::SeqCst);
-    let written = || {
-        let cleared = |r: &Record| matches!(r, Record::Transcript(Transcript::Cleared));
-        let commits = crate::bus::commits(&emitter);
-        commits
-            .iter()
-            .flat_map(Commit::values)
-            .any(cleared)
-            .then_some(())
-    };
     let stopped = std::thread::scope(|scope| {
         scope.spawn(|| {
             eventually(WAIT, written).expect("the clear is written");
@@ -572,11 +570,8 @@ fn a_stop_ends_a_clear_that_waits_for_the_old_engine() {
         });
         drive_clear(&mut agent, |_, _| {})
     });
-    assert!(
-        stopped
-            .unwrap_err()
-            .contains("before the old shell had ended")
-    );
+    let why = stopped.unwrap_err();
+    assert!(why.contains("before the old shell had ended"), "{why}");
     frozen.store(false, Ordering::SeqCst);
     let lost = agent.disconnect_cause().expect("the old engine is cut off");
     let successor = agent.replace_engine(&lost, &SessionScope::default());

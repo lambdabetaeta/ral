@@ -76,14 +76,8 @@ impl Agent {
         }
         let mut last = Cause::NoReply;
         loop {
-            let seen = (self.address()).inspect(|view| {
-                (view.is_live()).then(|| (view.waits(), view.schedules().is_empty()))
-            });
-            if let Ok(Some((waits, unbooked))) = seen {
-                // A payment takes a helper's bookings with it.
-                if unbooked {
-                    self.body.schedules.clear();
-                }
+            let waits = (self.address()).inspect(|view| view.is_live().then(|| view.waits()));
+            if let Ok(Some(waits)) = waits {
                 self.emitter().transient(Transient::State(if waits {
                     AgentState::WaitingOnAgents
                 } else {

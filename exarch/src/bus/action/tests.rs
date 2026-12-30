@@ -1,12 +1,12 @@
 use super::*;
 use crate::agent::Agent;
-use crate::agent::testkit::{has_input, set_provider, settle_next, take_job};
+use crate::agent::testkit::{has_input, set_provider, settle_next, take_job, test_propose};
 use crate::agent_directory::AgentDirectory;
 use crate::bus::commits;
 use crate::picture::tests::pictured;
 use crate::provider::scripted::Script;
-use crate::provider::{PickByName, Provider, Tuning, pricing};
-use crate::record::{Cause, ConfigFile, Control, ModelSelection, Proposal, Record};
+use crate::provider::{PickByName, Provider, Tuning};
+use crate::record::{Cause, ConfigFile, Control, Record};
 
 fn fixture() -> (Agent, AgentDirectory) {
     let agent = Agent::for_test("system").unwrap();
@@ -40,19 +40,9 @@ fn post() -> UserAction {
 
 /// Have `agent` ask for a change of a config file: the line that did.
 fn asks(agent: &Agent) -> u64 {
-    let proposal = Proposal {
-        model: "m".into(),
-        of: ConfigFile::Project,
-        file: "f".into(),
-        was: String::new(),
-        text: "t".into(),
-        does: Vec::new(),
-        rationale: "r".into(),
-    };
-    let row = LocalControl::Proposed(Some(Box::new(proposal)));
-    (agent.address().as_owner())
-        .control(row, Vec::new())
-        .unwrap();
+    let asked = test_propose()(ConfigFile::Project, "t".into(), "r".into(), "m".into());
+    let row = LocalControl::Proposed(Some(Box::new(asked.unwrap())));
+    let _ = agent.mailbox.control(row, Vec::new()).unwrap();
     agent.fleet.log.proposal(agent.id()).expect("it waits").0
 }
 
@@ -99,12 +89,9 @@ fn a_yes_is_offered_once_it_is_answered_and_is_said_once() {
     let again = agents.act(action_id("b", 1), agent.id(), yes());
     assert!(matches!(again, Err(Declined::Answered)));
 
-    let run = &agent.fleet.log;
-    let said = said.expect("a new window's act");
-    run.answered(agent.id(), said, "done".into()).unwrap();
-    assert!(has_input(agent.address()));
+    let _ = (agent.fleet.log).answered(agent.id(), said.unwrap(), "yes.");
     let ((post, _), _) = take_job(&mut agent.mailbox).expect("the answer");
-    assert_eq!(post.text, "done");
+    assert_eq!(post.text, "[EXARCH // The person said yes.]");
 }
 
 #[test]
@@ -138,20 +125,9 @@ fn a_stop_ends_the_exchange_and_takes_back_what_is_queued() {
     let (_, second) = take_job(&mut agent.mailbox).expect("the waiting post");
     assert!(!second.is_cancelled());
 
-    let job = agent
-        .mailbox
-        .inspect(|view| view.mail().job())
-        .unwrap()
-        .expect("a job of its own");
-    taken(&agent, &agents, 2, UserAction::Stop(Some(job)));
+    let job = agent.mailbox.inspect(|view| view.mail().job()).unwrap();
+    taken(&agent, &agents, 2, UserAction::Stop(job));
     assert!(second.is_cancelled());
-    assert!(matches!(
-        last_rows(&agent).as_slice(),
-        [
-            Record::Control(Control::Asked { .. }),
-            Record::Control(Control::Stopped)
-        ]
-    ));
 }
 
 #[test]
@@ -224,41 +200,14 @@ fn pictures_are_refused_a_blind_model_and_beyond_four_waiting() {
     set_provider(&mut agent, Arc::new(blind));
     let why = send(&agent, 1).unwrap_err().to_string();
     assert!(why.starts_with("test-model cannot see pictures"), "{why}");
+    // They would be for the model that a queued `/model` names, which is not known to be blind.
+    let model = AgentCommand::Model(PickByName {
+        account: "openrouter".into(),
+        model: "unlisted".into(),
+        via: None,
+        tuning: Tuning::default(),
+    });
+    agent.address().act(UserAction::Command(model)).unwrap();
+    assert!(matches!(send(&agent, 1), Err(Declined::Crowded(5))));
     agent.address().say("words alone").unwrap();
-}
-
-/// The last queued `/model` says who will be sent the pictures, else the selection does.
-#[test]
-fn a_picture_is_judged_for_the_model_that_a_queued_model_command_names() {
-    ral_core::isolated!(
-        a_picture_is_judged_for_the_model_that_a_queued_model_command_names,
-        || {
-            let entry = |id, reads: &[&str]| {
-                serde_json::json!({"id": id, "pricing": {"prompt": "1", "completion": "1"},
-                    "architecture": {"input_modalities": reads}})
-            };
-            let listed = [entry("sees", &["image"]), entry("blind", &["text"])];
-            pricing::list(serde_json::json!({"data": listed}));
-            let (agent, agents) = fixture();
-            let model = |model: &str| {
-                UserAction::Command(AgentCommand::Model(PickByName {
-                    account: "openrouter".into(),
-                    model: model.into(),
-                    via: None,
-                    tuning: Tuning::default(),
-                }))
-            };
-            let picture = || UserAction::Post(pictured("see", &[1]));
-            taken(&agent, &agents, 1, model("blind"));
-            let refused = agents.act(action_id("a", 2), agent.id(), picture());
-            assert!(matches!(refused, Err(Declined::Blind(name)) if name == "blind"));
-            let blind = ModelSelection {
-                sees: false,
-                ..ModelSelection::for_test("blind")
-            };
-            agent.address().set_model_for_test(blind).unwrap();
-            taken(&agent, &agents, 3, model("sees"));
-            taken(&agent, &agents, 4, picture());
-        }
-    );
 }

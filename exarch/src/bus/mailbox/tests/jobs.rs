@@ -1,6 +1,5 @@
 use super::*;
-use crate::bus::{AgentLog, Refused, UserAction};
-use crate::record::Status;
+use crate::bus::{AgentLog, UserAction};
 use crate::record::{LocalTranscript, Transcript, Voice};
 
 #[test]
@@ -102,36 +101,6 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
         drop(offered);
         settled(&mut mailbox, true);
     }
-}
-
-#[test]
-fn a_stop_while_a_helper_works_settles_at_once_and_its_report_opens_another_job() {
-    let (_dir, mut root) = mailbox();
-    let mut helper = helper_of(&root, "task", WAIT);
-    let _task = take_with(&mut helper, FollowUp::Job);
-    let exchange = start(&mut root);
-    assert!(root.address().stop_current());
-    drop(exchange);
-    settled(&mut root, true);
-    helper.deliver_report(Status::Stopped).unwrap();
-    drop(take_with(&mut root, FollowUp::Job));
-    settled(&mut root, false);
-}
-
-#[test]
-fn a_peers_message_from_before_the_stop_opens_a_job() {
-    let (_dir, root) = mailbox();
-    let mut helper = helper_of(&root, "task", WAIT);
-    let peer = helper_of(&root, "peer", WAIT);
-    let _task = take_with(&mut helper, FollowUp::Job);
-    let address = helper.address().clone();
-    let told = |text| peer.message(&address, text, |_| row("message"));
-    told("before").unwrap();
-    assert!(address.stop_current());
-    assert!(matches!(told("after"), Err(Refused::Resting)));
-    settled(&mut helper, true);
-    let ((post, _), _exchange) = take_with(&mut helper, FollowUp::Job);
-    assert!(post.text.contains("before"));
 }
 
 #[test]

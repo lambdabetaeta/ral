@@ -17,6 +17,7 @@ use crate::record::{
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Why a dismissal did not complete.
 #[derive(Debug)]
@@ -157,6 +158,7 @@ impl Guard<'_> {
         let live = self.live_agents.get_mut(&id).expect("a live owner");
         live.joins.clear();
         live.generation += 1;
+        live.since = Instant::now();
         Ok((line, live.generation, homes))
     }
 }
@@ -298,13 +300,13 @@ impl AgentMailbox {
         let mail = guard.view(&self.who)?.mail();
         let refused = match mail.life() {
             _ if !self.who.returns() => AgentFailure::NoReturnRecipient,
-            _ if parent.is_none() && !mail.answering() => AgentFailure::AlreadyReplied,
             Life::Stopping(_) => AgentFailure::NotStarted(CancelCause::Interrupted),
-            _ if !mail.answering() && mail.owes(parent) => AgentFailure::AskedAgain,
-            _ => {
+            _ if mail.answering() || parent.is_some() && !mail.owes(parent) => {
                 let status = Status::Replied(value);
                 return guard.write_pay(self, status, None, vec![row]).map(Ok);
             }
+            _ if parent.is_none() => AgentFailure::AlreadyReplied,
+            _ => AgentFailure::AskedAgain,
         };
         drop(guard);
         Ok(Err(refused))

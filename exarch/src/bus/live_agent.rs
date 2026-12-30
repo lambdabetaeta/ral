@@ -86,13 +86,6 @@ impl LiveAgent {
         self.active = true;
     }
 
-    /// Cancel the scope of the work in hand.
-    pub(super) fn strike(&self) {
-        if let Some(InHand::Exchange(scope) | InHand::Command(scope)) = &self.in_hand {
-            scope.cancel(CancelCause::Interrupted);
-        }
-    }
-
     /// A post has come; all but a command open an exchange.
     pub(super) fn arrived(&self, sender: &Sender) {
         if self.yields
