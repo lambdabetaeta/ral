@@ -52,6 +52,11 @@ impl RunsOverlay {
         None
     }
 
+    /// The ages that the rows show.
+    pub(super) fn ages(&self) -> Vec<String> {
+        self.list.rows().iter().map(age).collect()
+    }
+
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
         let enter = if self.list.selected().lives {
             "open · d dissolve"
@@ -68,14 +73,19 @@ impl RunsOverlay {
     }
 }
 
-/// Age and first words, then at the right why it cannot be resumed.
-fn row(entry: &RunSummary, width: usize) -> Line<'static> {
-    let (cyan, slate) = (Style::default().fg(CYAN), Style::default().fg(SLATE));
-    let when = if entry.lives {
+/// How long ago `entry` was used, or that it is open.
+fn age(entry: &RunSummary) -> String {
+    if entry.lives {
         "open".to_owned()
     } else {
         crate::clock::hms(entry.used.elapsed().unwrap_or_default().as_secs())
-    };
+    }
+}
+
+/// Age and first words, then at the right why it cannot be resumed.
+fn row(entry: &RunSummary, width: usize) -> Line<'static> {
+    let (cyan, slate) = (Style::default().fg(CYAN), Style::default().fg(SLATE));
+    let when = age(entry);
     let words = match &entry.words {
         Some(words) => crate::failure::one_line(words),
         None if entry.lives => "nothing said yet".to_owned(),

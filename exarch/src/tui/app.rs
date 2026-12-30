@@ -446,22 +446,25 @@ impl App {
         handoff
     }
 
-    /// What the clock alone changes on the screen: the rows' idle minutes, and
-    /// whether the copy's message still shows.
-    pub(super) fn clock(&self) -> (Vec<Option<u64>>, bool) {
+    /// What the clock alone changes on the screen: the rows' idle minutes, whether
+    /// the copy's message still shows, and the ages in the menu of `/resume`.
+    pub(super) fn clock(&self) -> (Vec<Option<u64>>, bool, Vec<String>) {
         let minutes = |row: &TabRow<'_>| row.demoted.map(|idle| idle.as_secs() / 60);
         let ages = self.rows().iter().map(minutes).collect();
-        (ages, self.gesture.toast().is_some())
+        let listed = match &self.overlay {
+            Some(Overlay::Runs(menu)) => menu.ages(),
+            _ => Vec::new(),
+        };
+        (ages, self.gesture.toast().is_some(), listed)
     }
 
     /// True while a time-driven visual must keep repainting with no event to
-    /// drive it: the elapsed-wait bar, the tab-title spinner, or an open overlay,
-    /// which repaints for jobs and the picker's polling.
+    /// drive it: the elapsed-wait bar and the tab-title spinner.
     pub(super) fn animating(&self) -> bool {
         let pending = self
             .state(self.tabs.focused())
             .is_some_and(StateSpan::pending);
-        pending || !self.focused_waiting() || self.overlay.is_some()
+        pending || !self.focused_waiting()
     }
 
     /// Apply a window event; return `Break` when the run ends.
