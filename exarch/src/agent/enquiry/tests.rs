@@ -1,17 +1,17 @@
 use super::*;
 use crate::agent::roster::summary;
-use crate::agent::testkit::{TestAgent, post, ral_call, single_input};
+use crate::agent::testkit::{TestAgent, post, ral_call, said, single_input};
 use crate::agent::{Agent, TestLaunch};
+use crate::board::Of;
 use crate::bus::AgentAddress;
 use crate::bus::{AgentLog, AgentMailbox, FollowUp, Next, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
-use crate::enquiry::{Add, BoardRequest, Browse, Name, Of, Page, Pin, Selection, Spec, Start};
+use crate::enquiry::{Add, BoardRequest, Browse, Name, Page, Pin, Selection, Spec, Start};
 use crate::provider::{
     Provider,
     scripted::{Reply, Script},
 };
-use crate::record::posting::Said;
 use crate::record::{Audience, Status};
 use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Line, Record, ViewEvent};
@@ -113,11 +113,8 @@ pub(super) fn start_req(parent: Marshalled, prompt: &str, name: &str) -> Request
 }
 
 pub(super) fn post_req(to: &str, words: &str) -> Request {
-    Request::Board(BoardRequest::Post(Said {
-        audience: Audience::Private,
-        text: format!("@{to} {words}"),
-        value: None,
-    }))
+    let text = format!("@{to} {words}");
+    Request::Board(BoardRequest::Post(said(Audience::Private, text)))
 }
 
 /// Unwrap a summary answer into `(live, replied)`.

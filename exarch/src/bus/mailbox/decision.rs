@@ -380,7 +380,7 @@ impl AgentMailbox {
         let posted = self.publish(said, mentions, themes, answers, |guard, posting| {
             judged = self.may_reply(guard).map(drop);
             if judged.is_err() {
-                return guard.tell(posting, Vec::new());
+                return self.tell(guard, posting);
             }
             let (status, rows) = (status.clone(), vec![row.clone()]);
             guard.pay(&self.who, status, None, rows, Some(posting))

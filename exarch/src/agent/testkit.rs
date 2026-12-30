@@ -1089,16 +1089,19 @@ pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
     assert!(offered.front().is_none());
 }
 
-/// A private post by `from` that tags `to` and says `words`.
-pub(crate) fn post(from: &Actor, to: &AgentAddress, words: &str) -> Posting {
-    let text = format!("@{} {words}", to.name());
-    let audience = Audience::Private;
-    let said = Said {
+pub(crate) fn said(audience: Audience, text: String) -> Said {
+    Said {
         audience,
         text,
         value: None,
-    };
-    from.post(said, true).expect("the post is made")
+    }
+}
+
+/// A private post by `from` that tags `to` and says `words`.
+pub(crate) fn post(from: &Actor, to: &AgentAddress, words: &str) -> Posting {
+    let text = format!("@{} {words}", to.name());
+    from.post(said(Audience::Private, text), true)
+        .expect("the post is made")
 }
 
 /// Join the one thread of `id` at the fleet: its failures.

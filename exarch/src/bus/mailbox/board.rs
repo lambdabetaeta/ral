@@ -22,19 +22,6 @@ impl Guard<'_> {
             .map(|(&id, live)| (live.who.name.to_string(), id))
             .collect()
     }
-
-    /// Write the line that tells of `posting`.
-    pub(super) fn tell(
-        &mut self,
-        posting: &Posting,
-        rows: Vec<SideRow>,
-    ) -> Result<u64, Unavailable> {
-        let pre = self.log.pre(now_unix_ms());
-        let told = pre.post(posting, rows, |to| self.live_agent(to).is_ok());
-        let line = self.append(Line::Decision(told), None, None)?.number;
-        crate::crash::hit(Point::PostCommitted);
-        Ok(line)
-    }
 }
 
 impl Actor {
@@ -82,7 +69,12 @@ impl Actor {
                 outcome: Ok(posting.opening().0),
             })
         });
-        guard.tell(posting, row.into_iter().collect())
+        let pre = guard.log.pre(now_unix_ms());
+        let rows = row.into_iter().collect();
+        let told = pre.post(posting, rows, |to| guard.live_agent(to).is_ok());
+        let line = guard.append(Line::Decision(told), None, None)?.number;
+        crate::crash::hit(Point::PostCommitted);
+        Ok(line)
     }
 
     /// Put `said` on the board, and write its `line` before any other post is made.

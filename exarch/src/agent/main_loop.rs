@@ -228,10 +228,8 @@ impl Agent {
     /// is not followed by another request unasked, nor is exarch's own question.
     fn exchange(&mut self, exchange: &Scope) -> Result<Outcome, Cause> {
         let ended = self.carry(exchange);
-        if matches!(
-            ended,
-            Ok(Outcome::Complete | Outcome::Replied | Outcome::Answered(_))
-        ) && !self.body.nudges.asking()
+        if let Ok(Outcome::Complete | Outcome::Replied | Outcome::Answered(_)) = ended
+            && !self.body.nudges.asking()
         {
             let text = "the model answers again, so nothing is resumed at the reset: if work is \
                         left, say so";

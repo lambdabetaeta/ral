@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::testkit::{input, owes, post, settle_next};
+use crate::agent::testkit::{input, owes, post, said, settle_next};
 use crate::bus::IdleLimit;
 use crate::bus::post::Source;
 use crate::bus::{Emitter as Recorder, Lease, Run, ScheduleId, commits};

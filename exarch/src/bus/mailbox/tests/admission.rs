@@ -1,6 +1,5 @@
 use super::*;
 use crate::bus::Declined;
-use crate::record::posting::Said;
 use crate::record::{Audience, SeedKind};
 
 #[test]
@@ -77,11 +76,8 @@ fn a_parent_post_racing_expiry_is_taken_or_untold() {
         std::thread::scope(|scope| {
             let posting = scope.spawn(|| {
                 start.wait();
-                let said = Said {
-                    audience: Audience::Private,
-                    text: format!("@{} racing", address.name()),
-                    value: None,
-                };
+                let text = format!("@{} racing", address.name());
+                let said = said(Audience::Private, text);
                 root.post(said, true)
             });
             start.wait();

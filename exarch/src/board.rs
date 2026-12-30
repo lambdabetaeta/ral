@@ -4,11 +4,13 @@ use crate::app::BOARD;
 use crate::failure::BoardFailure;
 use crate::record::posting::Posting;
 use crate::record::{AgentId, PostId, PostingId};
+use ral_core::data::datum::Datum;
 use ral_core::data::json::{JsonFormat, from_slice, serialize_structural};
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::sync::LockExt;
+use ral_core::ty::Typed;
 use rusqlite::types::Value;
-use rusqlite::{Connection, ErrorCode, OpenFlags, Params, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, Params, TransactionBehavior, params};
 use std::sync::Mutex;
 
 /// The most bytes that a post's text and value may have together.
@@ -18,8 +20,12 @@ const SETUP: &str = "
 PRAGMA journal_mode = DELETE;
 PRAGMA synchronous = EXTRA;
 PRAGMA fullfsync = ON;
+-- The lock is taken here and kept, lest a process that only reads the file hold up every post.
+PRAGMA locking_mode = EXCLUSIVE;
+BEGIN EXCLUSIVE;
 -- `said` is the posting as JSON, but for its ID.
-CREATE TABLE IF NOT EXISTS post (id INTEGER PRIMARY KEY, said TEXT NOT NULL) STRICT;";
+CREATE TABLE IF NOT EXISTS post (id INTEGER PRIMARY KEY, said TEXT NOT NULL) STRICT;
+COMMIT;";
 
 const INSERT: &str = "INSERT INTO post
 VALUES (max(?1, (SELECT coalesce(max(id), 0) + 1 FROM post)), ?2) RETURNING id";
@@ -35,12 +41,19 @@ pub(crate) struct Board {
     db: Mutex<Result<Option<Connection>, String>>,
 }
 
+/// The posts that a reader browses.
+#[derive(Datum, Typed)]
+pub(crate) enum Of {
+    All,
+    /// Those that tag the reader.
+    Mentions,
+    Tag(String),
+}
+
 /// Which posts are asked for.
 pub(crate) enum Topic {
-    All,
+    Of(Of),
     Id(PostingId),
-    Mentions(AgentId),
-    Tag(String),
     /// The reader's own posts that answer the request at this line.
     Answers(PostId),
 }
@@ -85,10 +98,7 @@ impl Board {
         let least = new.id.0.cast_signed();
         let id: i64 = transaction.query_row(INSERT, params![least, said], |row| row.get(0))?;
         if let Err(why) = transaction.commit() {
-            // Held up by a reader, it is rolled back. After any other fault it may stand.
-            if why.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) {
-                return Err(why.into());
-            }
+            // It may stand, whatever the fault.
             let why = format!(
                 "a post could not be committed ({why}); it may stand all the same, and a resume \
                  tells of it if it does"
@@ -112,13 +122,13 @@ impl Board {
     ) -> Result<Vec<Posting>, BoardFailure> {
         let number = |n: u64| Value::Integer(n.cast_signed());
         let (clause, key) = match topic {
-            Topic::All => ("?2 IS NULL", Value::Null),
+            Topic::Of(Of::All) => ("?2 IS NULL", Value::Null),
             Topic::Id(PostingId(id)) => ("id = ?2", number(*id)),
-            Topic::Mentions(agent) => (
-                "?2 IN (SELECT value FROM json_each(said, '$.mentions'))",
-                number(agent.get()),
+            Topic::Of(Of::Mentions) => (
+                "?1 IN (SELECT value FROM json_each(said, '$.mentions'))",
+                Value::Null,
             ),
-            Topic::Tag(theme) => (
+            Topic::Of(Of::Tag(theme)) => (
                 "?2 IN (SELECT value FROM json_each(said, '$.themes'))",
                 Value::Text(theme.trim_start_matches('#').to_lowercase()),
             ),

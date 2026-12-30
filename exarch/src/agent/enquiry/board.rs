@@ -1,7 +1,7 @@
 //! The board family of the enquiries.
 
 use crate::board::Topic;
-use crate::enquiry::{BoardRequest, Of, Page};
+use crate::enquiry::{BoardRequest, Page};
 use crate::failure::BoardFailure;
 use crate::record::posting::Posting;
 use crate::record::recover::instant;
@@ -32,11 +32,6 @@ pub(crate) fn answer(by: Asker<'_>, asked: BoardRequest) -> (Result<FOValue, Err
             };
         }
         BoardRequest::Browse(browse) => {
-            let topic = match browse.of {
-                Of::All => Topic::All,
-                Of::Mentions => Topic::Mentions(by.actor.id()),
-                Of::Tag(theme) => Topic::Tag(theme),
-            };
             let before = match browse.from {
                 Page::Newest => None,
                 Page::Before(id) => Some(PostingId(id.cast_unsigned())),
@@ -45,7 +40,8 @@ pub(crate) fn answer(by: Asker<'_>, asked: BoardRequest) -> (Result<FOValue, Err
                 let opening = ("opening", post.opening().0.encode());
                 record(post, [opening, ("value", post.value.is_some().encode())])
             };
-            find(topic, before).map(|posts| Vec::from_iter(posts.iter().map(row)).encode())
+            find(Topic::Of(browse.of), before)
+                .map(|posts| Vec::from_iter(posts.iter().map(row)).encode())
         }
         BoardRequest::Read(UnsignedInt(id)) => {
             let whole = |post: &Posting| {

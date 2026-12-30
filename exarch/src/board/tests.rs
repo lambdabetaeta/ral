@@ -1,22 +1,7 @@
 use super::*;
 use crate::record::Audience;
-use crate::record::posting::tags;
+use crate::record::posting::draft;
 use ral_core::data::FOValue;
-
-fn draft(audience: Audience, text: &str) -> Posting {
-    Posting {
-        id: PostingId::default(),
-        at_ms: 1,
-        author: AgentId::new(1),
-        name: "a".into(),
-        audience,
-        answers: None,
-        mentions: [].into(),
-        themes: tags(text).1,
-        text: text.into(),
-        value: None,
-    }
-}
 
 fn post(board: &Board, new: Posting) -> Result<u64, BoardFailure> {
     board.post(new, |made| made.id.0)
@@ -27,7 +12,7 @@ fn ids(posts: Result<Vec<Posting>, BoardFailure>) -> Vec<u64> {
 }
 
 fn all(board: &Board) -> Vec<u64> {
-    ids(board.find(None, &Topic::All, None))
+    ids(board.find(None, &Topic::Of(Of::All), None))
 }
 
 /// Run `sql` on the board's own connection.
@@ -51,16 +36,16 @@ fn a_private_post_is_in_every_view_of_whom_it_names_and_in_no_other() {
     private.answers = Some(PostId::at(7));
     post(&board, private).unwrap();
     let topics = [
-        Topic::All,
+        Topic::Of(Of::All),
         Topic::Id(PostingId(2)),
-        Topic::Mentions(AgentId::new(2)),
-        Topic::Tag("#Parser".into()),
+        Topic::Of(Of::Mentions),
+        Topic::Of(Of::Tag("#Parser".into())),
         Topic::Answers(PostId::at(7)),
     ];
     // Agent 3 is a later namesake of agent 2.
     let readers: [(Option<u64>, [&[u64]; 5]); 4] = [
-        (None, [&[2, 1], &[2], &[2], &[2, 1], &[]]),
-        (Some(1), [&[2, 1], &[2], &[2], &[2, 1], &[2]]),
+        (None, [&[2, 1], &[2], &[], &[2, 1], &[]]),
+        (Some(1), [&[2, 1], &[2], &[], &[2, 1], &[2]]),
         (Some(2), [&[2, 1], &[2], &[2], &[2, 1], &[]]),
         (Some(3), [&[1], &[], &[], &[1], &[]]),
     ];
@@ -82,12 +67,12 @@ fn pages_go_back_as_posts_arrive_and_an_id_is_never_below_the_one_given() {
     }
     let mut before = None;
     for (high, low) in [(45, 26), (25, 6), (5, 1)] {
-        let page = ids(board.find(None, &Topic::All, before));
+        let page = ids(board.find(None, &Topic::Of(Of::All), before));
         assert_eq!(page, Vec::from_iter((low..=high).rev()));
         before = Some(PostingId(low));
         more();
     }
-    assert_eq!(ids(board.find(None, &Topic::All, before)), [0; 0]);
+    assert_eq!(ids(board.find(None, &Topic::Of(Of::All), before)), [0; 0]);
     assert_eq!(ids(board.since(PostingId(46))), [47, 48]);
     for (least, id) in [(60, 60), (0, 61), (5, 62)] {
         let mut new = draft(Audience::Public, "x");
@@ -119,12 +104,12 @@ fn the_first_post_makes_the_file_and_the_largest_can_be_read() {
     drop(dir.append(BOARD).unwrap());
     assert_eq!(all(&board), [0; 0]);
     post(&board, largest(0)).unwrap();
-    let read = board.find(None, &Topic::All, None).unwrap();
+    let read = board.find(None, &Topic::Of(Of::All), None).unwrap();
     assert_eq!(read[0].value, Some(value.clone()));
 }
 
 #[test]
-fn only_a_failed_commit_that_may_have_written_shuts_the_board() {
+fn a_reader_holds_up_no_post_and_only_a_failed_commit_shuts_the_board() {
     let dir = OwnDir::for_test("board").unwrap();
     let board = Board::new(dir.clone());
     let new = |text| post(&board, draft(Audience::Public, text));
@@ -135,11 +120,11 @@ fn only_a_failed_commit_that_may_have_written_shuts_the_board() {
         "CREATE TRIGGER no BEFORE INSERT ON post BEGIN SELECT RAISE(ABORT, 'no'); END",
     );
     assert!(new("refused").is_err());
-    run(&board, "DROP TRIGGER no; PRAGMA busy_timeout = 5");
+    run(&board, "DROP TRIGGER no");
 
     let reader = Connection::open(dir.position().as_path().join(BOARD)).unwrap();
-    reader.execute_batch("BEGIN; SELECT * FROM post").unwrap();
-    assert!(new("held up").is_err());
+    reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert!(reader.execute_batch("SELECT * FROM post").is_err());
     drop(reader);
     assert_eq!(new("two"), Ok(2));
 

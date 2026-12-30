@@ -1,11 +1,10 @@
 //! What `/board` shows the person, private posts too.
 
-use crate::board::{Board, Topic};
+use crate::board::{Board, Of, Topic};
 use crate::card::{Card, Field, FieldVal, Mark, Span};
 use crate::failure::BoardFailure;
 use crate::record::posting::Posting;
-use crate::record::{Audience, PostingId};
-use ral_core::syntax::printable;
+use crate::record::{Audience, PostingId, inert};
 
 const FORMS: &str = "say /board, /board #theme or /board 17; the first two may end in: before 41";
 
@@ -21,19 +20,15 @@ fn read(board: &Board, asked: &str) -> Result<Card, String> {
         ref of => (of, None),
     };
     let topic = match *of {
-        [] => Topic::All,
-        [theme] if theme.starts_with('#') => Topic::Tag(theme.into()),
+        [] => Topic::Of(Of::All),
+        [theme] if theme.starts_with('#') => Topic::Of(Of::Tag(theme.into())),
         [one] if before.is_none() => Topic::Id(id(one)?),
         _ => return Err(FORMS.into()),
     };
     let posts = (board.find(None, &topic, before)).map_err(|why| why.to_string())?;
-    let whole = matches!(topic, Topic::Id(_));
-    let said = |post: &Posting| {
-        if whole {
-            post.text.clone()
-        } else {
-            post.opening().0
-        }
+    let said = |post: &Posting| match topic {
+        Topic::Id(_) => post.text.clone(),
+        _ => post.opening().0,
     };
     let rows = posts.iter().map(|post| row(post, &said(post))).collect();
     let mut marks = vec![Mark::heading("board"), Mark::Fields { rows }];
@@ -61,44 +56,36 @@ fn row(post: &Posting, said: &str) -> Field {
     head.extend(post.mentions.keys().flat_map(|name| [" @", name]));
     Field {
         label: post.id.to_string(),
-        value: FieldVal::inline(vec![Span::plain(head + "\n" + &clean(said))]),
+        value: FieldVal::inline(vec![Span::plain(head + "\n" + &inert(said))]),
     }
 }
 
-/// Other agents' words, with nothing that a terminal would act on.
-fn clean(words: &str) -> String {
-    Vec::from_iter(words.lines().map(printable)).join("\n")
-}
-
 fn text(words: &str) -> Mark {
-    let spans = vec![Span::plain(clean(words))];
+    let spans = vec![Span::plain(inert(words))];
     Mark::Text { spans }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::posting::draft;
 
     #[test]
     fn every_form_shows_the_person_its_posts_or_says_why_not() {
         let dir = ral_core::own::OwnDir::for_test("window-board").unwrap();
         let board = Board::new(dir.clone());
         for id in 1..=22 {
+            let audience = if id == 1 {
+                Audience::Private
+            } else {
+                Audience::Public
+            };
             let post = Posting {
                 id: PostingId(id),
-                at_ms: 0,
-                author: crate::record::AgentId::new(1),
-                name: "a".into(),
-                audience: if id == 1 {
-                    Audience::Private
-                } else {
-                    Audience::Public
-                },
-                answers: None,
                 mentions: [("b".into(), crate::record::AgentId::new(2))].into(),
                 themes: ["x".into()].into(),
-                text: "\u{1b}[2J".into(),
                 value: Some(ral_core::data::FOValue::Unit),
+                ..draft(audience, "\u{1b}[2J")
             };
             board.post(post, |_| ()).unwrap();
         }
@@ -107,7 +94,7 @@ mod tests {
             ("#X", "board: 22 a @b", "older: /board #X before 3"),
             ("before 2", "board: 1 a, private @b", "[2J"),
             ("#x before 3", "board: 2 a @b", "[2J"),
-            ("1", "board: 1 a, private @b\n\\u{1B}", "[2J ()"),
+            ("1", "board: 1 a, private @b\n [2J", "[2J ()"),
             ("99", "there is no post 99", "may read"),
             ("17 before 3", FORMS, FORMS),
         ] {

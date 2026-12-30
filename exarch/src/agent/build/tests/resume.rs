@@ -3,12 +3,12 @@ use crate::agent::recover::{Assembled, preflight, reopenable};
 use crate::app::BOARD;
 use crate::provider::credential::CredentialStore;
 use crate::provider::{ProviderSource, ProviderStores};
-use crate::record::posting::Said;
+use crate::record::posting::draft;
 use crate::record::recover::{
     Outcome, ResumeEvidence, ResumeOptions, ValidatedTree, admit, plan, scan,
 };
 use crate::record::tests::listening;
-use crate::record::{Audience, PostingId};
+use crate::record::{Audience, Cause, PostingId};
 use crate::record::{ModelSelection, Schedule, ScheduleOrigin, Sender, Status, Transcript};
 use genai::chat::ChatRole;
 use ral_core::process::SessionScope;
@@ -464,13 +464,14 @@ fn a_cut_neither_loses_nor_doubles_what_a_listener_heard() {
 fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
     let dir = tmp("resume-board");
     let root = started(&dir, "resume-board");
-    let said = || Said {
-        audience: Audience::Public,
-        text: "#note".into(),
-        value: None,
-    };
-    let _ = root.mailbox.post(said(), true).unwrap();
-    drop(root);
+    let note = || said(Audience::Public, "#note".into());
+    let _ = root.mailbox.post(note(), true).unwrap();
+    let mut helper = root.fresh_child().unwrap();
+    let id = helper.id();
+    let _task = helper.take_exchange().expect("the task is taken up");
+    let answer = said(Audience::Public, "@exarch found".into());
+    assert!(helper.mailbox.post(answer, true).unwrap().answers.is_some());
+    drop((helper, root));
     let mut board = dir.open_update(BOARD).unwrap();
     board.write_all(&[b'x'; 200]).unwrap();
     let written = dir.read(RECORD).unwrap();
@@ -490,6 +491,21 @@ fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
     board.set_len(0).unwrap();
     let host = resume(&dir, "resume-board");
     let root = host.fleet().log.address(AgentId::new(0)).unwrap();
-    assert_eq!(root.as_owner().post(said(), true).unwrap().id, PostingId(2));
+    assert_eq!(root.as_owner().post(note(), true).unwrap().id, PostingId(3));
+    let paid = scan_run(&dir).replay.control(id).mail().status().cloned();
+    assert!(matches!(paid, Some((_, Status::Failed(Cause::Restarted)))));
     assert_eq!(host.end(), [] as [String; 0]);
+}
+
+#[test]
+fn a_public_post_cut_before_its_line_is_told_to_nobody_however_often_resumed() {
+    let dir = tmp("resume-untold");
+    let root = started(&dir, "resume-untold");
+    let new = draft(Audience::Public, "#note");
+    root.address().run().board().post(new, |_| ()).unwrap();
+    drop(root);
+    for _ in 0..2 {
+        assert_eq!(resume(&dir, "resume-untold").end(), [] as [String; 0]);
+    }
+    assert_eq!(scan_run(&dir).replay.postings(), PostingId(1));
 }

@@ -1,5 +1,6 @@
 //! Request codecs and answer validation for the exarch harness.
 
+use crate::board::Of;
 use crate::card::Card;
 use crate::failure::{DecodeRefusal, check_name};
 use crate::mcp::{self, Address};
@@ -326,13 +327,6 @@ impl Family for BoardRequest {
 pub(crate) struct Browse {
     pub(crate) of: Of,
     pub(crate) from: Page,
-}
-
-#[derive(Datum, Typed)]
-pub(crate) enum Of {
-    All,
-    Mentions,
-    Tag(String),
 }
 
 #[derive(Datum, Typed)]

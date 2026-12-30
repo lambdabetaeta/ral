@@ -11,7 +11,7 @@ use crate::failure::{
 };
 use crate::policy::Profile;
 use crate::provider::{Limit, ProviderError, Refusal, Tuning, UpstreamList, Usage};
-use crate::record::tests::{DEEP, listening, on_a_tiny_stack};
+use crate::record::tests::{DEEP, listening, on_a_tiny_stack, post_line};
 use crate::record::*;
 use genai::ModelIden;
 use genai::adapter::AdapterKind;
@@ -741,14 +741,7 @@ fn decisions() -> Vec<Decision> {
         birth(BirthKind::Listener(Box::new(listening("c")))),
         birth(BirthKind::New { command: PostId(2) }),
         birth(BirthKind::Branch { command: PostId(2) }),
-        Decision::Post {
-            posting: PostingId(1),
-            from: id(1),
-            audience: Audience::Private,
-            to: vec![id(0)],
-            text: "hi".into(),
-            rows: row(),
-        },
+        post_line(id(1), vec![id(0)], row()),
         Decision::Close {
             target: id(1),
             closed: vec![id(2)],

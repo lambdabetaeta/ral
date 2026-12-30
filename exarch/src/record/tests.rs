@@ -21,6 +21,18 @@ pub(crate) fn sealed(body: &str) -> String {
     )
 }
 
+/// The line of a private post that says "hi".
+pub(crate) fn post_line(from: AgentId, to: Vec<AgentId>, rows: Vec<SideRow>) -> Decision {
+    Decision::Post {
+        posting: PostingId(1),
+        from,
+        audience: Audience::Private,
+        to,
+        text: "hi".into(),
+        rows,
+    }
+}
+
 /// Deeper than a recursion over a value survives on [`on_a_tiny_stack`], which
 /// leaves each level 52 bytes.
 pub(crate) const DEEP: usize = 10_000;

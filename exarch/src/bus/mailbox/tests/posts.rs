@@ -1,15 +1,6 @@
 use super::*;
 use crate::failure::{BoardFailure, ExarchFailure};
 use crate::record::Audience;
-use crate::record::posting::Said;
-
-fn said(audience: Audience, text: String) -> Said {
-    Said {
-        audience,
-        text,
-        value: None,
-    }
-}
 
 #[test]
 fn posts_made_at_once_are_told_once_each_in_the_order_of_their_ids() {
@@ -56,14 +47,12 @@ fn an_author_closed_between_its_post_and_its_line_still_tells_whom_it_tags() {
 fn whom_a_post_may_tag_and_who_may_post() {
     let (_dir, root) = mailbox();
     let peer = helper_of(&root, "task", WAIT);
-    let (born, ear) = (unattached(&root, "task", WAIT), listener_of(&root));
-    for name in [born.name(), ear.name()] {
-        let refused = peer.post(said(Audience::Public, format!("@{name} hi")), true);
-        assert!(matches!(
-            refused,
-            Err(ExarchFailure::Board(BoardFailure::NotTaggable { .. }))
-        ));
-    }
+    let born = unattached(&root, "task", WAIT);
+    let refused = peer.post(said(Audience::Public, format!("@{} hi", born.name())), true);
+    assert!(matches!(
+        refused,
+        Err(ExarchFailure::Board(BoardFailure::NotTaggable { .. }))
+    ));
     let worker = root.address().worker(0);
     let posts = || (worker.post(said(Audience::Public, "#note".into()), false)).is_ok();
     assert!(posts());

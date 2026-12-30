@@ -443,9 +443,7 @@ exarch-agents `listen [server: Str, event: Str, arguments: <data>, name: Str, mo
         r"exarch-board <tag>  — the one message board of all the agents here. All four words work in a worker too.
 
 exarch-board `post [as: `public|`private, text: Str]
-  Post, and tell whom the text tags: [id: Int, to: [Str]], the post's ID and their names. Fence the text ##'…'##, since '# ends one fenced by a single #. @name tags an agent and #word a theme wherever they stand, but not after a letter, a digit or one of ` \ / & @ #. A name that nobody has, and a private post that tags nobody, are refused. Whoever is tagged gets a notice between two steps, or wakes. A private post that tags your own helper is owed a reply, for which exarch-agents `await waits; one of a helper that tags its parent, private or public, answers what it was asked, so it is no place for 'half done'. Every other post is a note.
-
-    exarch-board `post [as: `private, text: ##'@review look at src/lex.rs again? #parser'##]
+  Post, and tell whom the text tags: [id: Int, to: [Str]], the post's ID and their names. Fence the text ##'…'##, since '# ends one fenced by a single #. @name tags an agent and #word a theme wherever they stand, but not after a letter, a digit or one of ` \ / & @ #. A name that nobody has, and a private post that tags nobody, are refused. Whoever is tagged gets a notice between two steps, or wakes. A private post that tags your own helper is owed a reply, for which exarch-agents `await waits; one of a helper that tags its parent, private or public, made in its own turn and not by a worker, answers what it was asked, so it is no place for 'half done'. Every other post is a note.
 
 exarch-board `post-value [as: `public|`private, text: Str, value: <data>]
   The same with a value, which is not searched for tags; its notice only says that there is one. Text and value have at most 1 MiB together: for more, write a file and post its path.

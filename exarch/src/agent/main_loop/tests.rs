@@ -887,30 +887,42 @@ fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
 #[test]
 fn a_post_to_the_parent_quiets_the_nudge_and_pays_unless_the_job_failed() {
     let failed = ProviderError::silent("test", "m");
-    let found = FOValue::String {
-        value: "@exarch found".into(),
+    let replied = |value: &str| {
+        Some(Status::Replied(FOValue::String {
+            value: value.into(),
+        }))
     };
-    for (last, shut, paid) in [
-        (Reply::text("done"), false, Some(found.clone())),
-        (Reply::empty(), true, Some(found)),
-        (Reply::error(failed), false, None),
+    let then = |reply| Script::new().then(reply);
+    let done = || then(Reply::text("done"));
+    let reply = Reply::tool_calls(vec![ral_call("r", "exarch-agents `reply asked")]);
+    let found = "@exarch found";
+    for (script, change, paid) in [
+        (done(), "", replied(found)),
+        // The payment is by the reading of the attempt, not by the board.
+        (then(Reply::empty()), "shut after", replied(found)),
+        (then(Reply::error(failed)), "", None),
+        (done(), "stop", Some(Status::Stopped)),
+        (done().then(reply), "shut before", replied("asked")),
     ] {
         let parent = trunk(false);
         let mut helper = parent.fresh_child().unwrap();
-        set_provider(&mut helper, scripted("m", Script::default().then(last)));
+        set_provider(&mut helper, scripted("m", script));
         let exchange = helper.take_exchange().expect("the task is taken up");
         let _ = post(&helper.mailbox, parent.address(), "found");
+        match change {
+            "stop" => assert!(helper.address().stop_current()),
+            "shut before" => helper.address().run().board().shut(),
+            _ => {}
+        }
         let ended = helper.exchange(&exchange);
-        // The payment is by the reading of the attempt, not by the board.
-        if shut {
+        if change == "shut after" {
             helper.address().run().board().shut();
         }
         settle(&mut helper, ended);
         let report = helper.address().inspect(|view| view.report().cloned());
         match (report.unwrap().unwrap(), paid) {
-            (Status::Replied(value), Some(paid)) => assert_eq!(value, paid),
             (Status::Failed(Cause::Provider { .. }), None) => {}
-            (status, _) => panic!("{status:?}"),
+            (status, paid) => assert_eq!(Some(status), paid, "{change}"),
         }
     }
 }

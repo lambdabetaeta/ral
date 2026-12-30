@@ -34,7 +34,7 @@ use ral_core::path::{CwdPath, Visibility, XdgKind};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::{io, ops::ControlFlow, sync::mpsc, time::Duration};
+use std::{collections::BTreeSet, io, ops::ControlFlow, sync::mpsc, time::Duration};
 
 /// Rows one wheel notch, or one edge-drag step, scrolls; paging keys instead
 /// move a frame height, measured per-keystroke off the last drawn content.
@@ -237,8 +237,8 @@ pub(crate) struct App {
     pub(super) waiting: Vec<UserMessage>,
     /// Told already, and still so at the last reading of the accounts.
     unread: StoreErrors,
-    /// The tab of each `/limits` that is not answered yet.
-    pub(super) awaiting_limits: Vec<AgentId>,
+    /// The tab and the command of each `/limits` or `/board` that is not answered yet.
+    pub(super) awaiting: Vec<(AgentId, &'static str)>,
     /// At most one, a later one taking its place.
     pending_copy: Option<PendingCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
@@ -284,7 +284,7 @@ impl App {
             prompt_state: prompt,
             waiting: Vec::new(),
             unread: StoreErrors::new(),
-            awaiting_limits: Vec::new(),
+            awaiting: Vec::new(),
             pending_copy: None,
             overlay: None,
             overlay_gen: 0,
@@ -534,12 +534,19 @@ impl App {
     /// What was asked over a lost link is not answered.
     fn link_changed(&mut self) {
         if self.window.lost_link().is_some() {
-            if !std::mem::take(&mut self.awaiting_limits).is_empty() {
-                let lost = "the link was lost before /limits was answered";
-                self.push_error(self.tabs.focused(), lost);
+            let lost = std::mem::take(&mut self.awaiting);
+            for command in BTreeSet::from_iter(lost.into_iter().map(|(_, command)| command)) {
+                let lost = format!("the link was lost before {command} was answered");
+                self.push_error(self.tabs.focused(), &lost);
             }
         } else if let Some(Overlay::Picker(picker, _)) = &mut self.overlay {
             picker.ask_anew();
+        }
+    }
+
+    fn heard(&mut self, answered: (AgentId, &str)) {
+        if let Some(at) = self.awaiting.iter().position(|&asked| asked == answered) {
+            let _ = self.awaiting.swap_remove(at);
         }
     }
 
@@ -553,15 +560,17 @@ impl App {
         match (answer, picker) {
             (Answer::Limits(readings), _) => {
                 let tab = AgentId::new(number);
-                if let Some(at) = self.awaiting_limits.iter().position(|&asked| asked == tab) {
-                    let _ = self.awaiting_limits.swap_remove(at);
-                }
+                self.heard((tab, "/limits"));
                 if !self.tabs.lingering(tab) {
                     self.push_chrome(tab, Chrome::Framed(commands::limits_card(&readings)));
                 }
             }
-            (Answer::Card(card), _) if !self.tabs.lingering(AgentId::new(number)) => {
-                self.push_chrome(AgentId::new(number), Chrome::Framed(card));
+            (Answer::Card(card), _) => {
+                let tab = AgentId::new(number);
+                self.heard((tab, "/board"));
+                if !self.tabs.lingering(tab) {
+                    self.push_chrome(tab, Chrome::Framed(card));
+                }
             }
             (Answer::Models(accounts), Some(picker)) => picker.set_accounts(accounts),
             (Answer::Upstreams { model, found }, Some(picker)) => {

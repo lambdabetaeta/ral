@@ -4,9 +4,10 @@ use crate::bus::Run;
 use crate::failure::RecordingFailure;
 use crate::provider::ModelSelection;
 use crate::record::context::Context;
+use crate::record::tests::post_line;
 use crate::record::{
-    Audience, Birth, BirthKind, Cause, Cursor, Decision, Draft, Forensic, Ledger, LocalControl,
-    LocalTranscript, PostingId, RECORD,
+    Birth, BirthKind, Cause, Cursor, Decision, Draft, Forensic, Ledger, LocalControl,
+    LocalTranscript, RECORD,
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
@@ -142,19 +143,16 @@ fn a_line_is_written_once_with_ordered_participants() {
         .attach_for_test("helper", Some(ROOT), &home.child())
         .unwrap();
     let since = testkit::here(&run);
-    let message = Decision::Post {
-        posting: PostingId(1),
-        from: child,
-        audience: Audience::Private,
-        to: vec![ROOT],
-        text: "message".into(),
-        rows: vec![
+    let message = post_line(
+        child,
+        vec![ROOT],
+        vec![
             Forensic::SystemNote {
                 text: "message".into(),
             }
             .into(),
         ],
-    };
+    );
     let line = run.write(message, None).unwrap();
     let written = run_commits(&run, Some(since));
     let [first, second] = written.as_slice() else {

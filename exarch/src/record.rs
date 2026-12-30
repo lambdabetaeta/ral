@@ -49,6 +49,7 @@ pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation};
+pub(crate) use event::inert;
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
@@ -80,9 +81,11 @@ use crate::provider::{ProviderError, ReplyAuthor, Tuning, UpstreamList, Usage};
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
+use ral_core::ty::Typed;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
+use strum::Display;
 
 /// The `cmd` recorded for an unparseable tool call.
 pub(crate) const INVALID_INPUT: &str = "<invalid input>";
@@ -128,18 +131,7 @@ impl fmt::Display for PostingId {
 }
 
 /// Who may read a post on the board.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    Datum,
-    ral_core::ty::Typed,
-    strum::Display,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum, Typed, Display)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Audience {

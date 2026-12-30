@@ -36,6 +36,23 @@ pub(crate) struct Posting {
     pub value: Option<FOValue>,
 }
 
+/// A post of agent 1, `a`, that tags nobody.
+#[cfg(test)]
+pub(crate) fn draft(audience: Audience, text: &str) -> Posting {
+    Posting {
+        id: PostingId::default(),
+        at_ms: 1,
+        author: AgentId::new(1),
+        name: "a".into(),
+        audience,
+        answers: None,
+        mentions: BTreeMap::new(),
+        themes: tags(text).1,
+        text: text.into(),
+        value: None,
+    }
+}
+
 /// The names after `@`, and the themes after `#` in lower case.
 pub(crate) fn tags(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
@@ -134,15 +151,9 @@ mod tests {
         ] {
             let post = Posting {
                 id: PostingId(18),
-                at_ms: 0,
-                author: AgentId::new(1),
                 name: "exarch".into(),
-                audience: Audience::Private,
-                answers: None,
-                mentions: BTreeMap::new(),
-                themes: BTreeSet::new(),
-                text: text.into(),
                 value: value.then_some(FOValue::Unit),
+                ..draft(Audience::Private, text)
             };
             let value = if value { ", with a value" } else { "" };
             let notice = notice_text(&post);

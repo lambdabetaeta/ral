@@ -4,9 +4,9 @@ use crate::provider::{ProviderError, Tuning};
 use crate::record::Token;
 use crate::record::context::Row;
 use crate::record::decision::build::{opening_mail, opens};
-use crate::record::posting::Posting;
+use crate::record::posting::{Posting, draft};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
-use crate::record::tests::{DEEP, listening, on_a_tiny_stack};
+use crate::record::tests::{DEEP, listening, on_a_tiny_stack, post_line};
 use crate::record::{
     AgentCommand, Audience, Birth, BirthKind, Brief, Control, Decision, FolderChange,
     FolderOutcome, Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender,
@@ -50,13 +50,10 @@ fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
     let one = encoded(29, &row("root"));
     let two = encoded(
         11,
-        &Line::Decision(Decision::Post {
-            posting: PostingId(1),
-            from: child,
-            audience: Audience::Private,
-            to: vec![root],
-            text: "second".into(),
-            rows: vec![
+        &Line::Decision(post_line(
+            child,
+            vec![root],
+            vec![
                 SideRow::Forensic(Forensic::SystemNote {
                     text: "first".into(),
                 }),
@@ -64,7 +61,7 @@ fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
                     text: "third".into(),
                 }),
             ],
-        }),
+        )),
     );
     let bytes = [one.clone(), two].concat();
     let mut lines = read_lines(
@@ -699,14 +696,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             "not the pending command",
         ),
         (
-            Decision::Post {
-                posting: PostingId(1),
-                from: ROOT,
-                audience: Audience::Private,
-                to: vec![ROOT],
-                text: "hello".into(),
-                rows: Vec::new(),
-            },
+            post_line(ROOT, vec![ROOT], Vec::new()),
             "not posted to its author",
         ),
         (
@@ -953,16 +943,13 @@ fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
 #[test]
 fn what_an_opening_makes_of_each_pending_post_and_job() {
     let id = AgentId::new(1);
+    let agent = || Sender::Agent {
+        from: id,
+        audience: Audience::Private,
+    };
     let posts = [
         (Sender::Human, true, true),
-        (
-            Sender::Agent {
-                from: id,
-                audience: Audience::Private,
-            },
-            true,
-            true,
-        ),
+        (agent(), true, true),
         (Sender::Report { child: id }, true, true),
         (Sender::Seed(SeedKind::Prompt), true, true),
         (Sender::Answer { done: false }, true, true),
@@ -1007,10 +994,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
     mail.reopen(1, Some(id), false, &[], &[]).unwrap();
     assert!(!opens(&reopened, Some(id), &[], &[]));
     let request = Post {
-        sender: Sender::Agent {
-            from: id,
-            audience: Audience::Private,
-        },
+        sender: agent(),
         text: "task".into(),
         pictures: Vec::new(),
     };
@@ -1112,14 +1096,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         Some("* * * * *"),
         ScheduleOrigin::Agent,
     ));
-    let from_child = append(Line::Decision(Decision::Post {
-        posting: PostingId(1),
-        from: CHILD,
-        audience: Audience::Private,
-        to: vec![ROOT],
-        text: "hello".into(),
-        rows: Vec::new(),
-    }));
+    let from_child = append(Line::Decision(post_line(CHILD, vec![ROOT], Vec::new())));
     let mut fire = |agent| {
         let pre = run.log.pre(AT);
         let fire = pre.fire(agent, "cron", Some(AT + 1), "wake".into());
@@ -1271,14 +1248,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
             rows,
         })
     };
-    let posted = |rows| Decision::Post {
-        posting: PostingId(1),
-        from: ROOT,
-        audience: Audience::Private,
-        to: vec![CHILD],
-        text: "hello".into(),
-        rows,
-    };
+    let posted = |rows| post_line(ROOT, vec![CHILD], rows);
     let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows);
     let open = |rows| {
         pre.open(
@@ -1521,15 +1491,9 @@ fn a_post_is_not_told_to_an_ancestor_that_has_begun_afresh() {
     let mut run = Seeded::new();
     let posting = Posting {
         id: PostingId(1),
-        at_ms: 0,
         author: GRAND,
-        name: "helper".into(),
-        audience: Audience::Private,
-        answers: None,
         mentions: [("main".into(), ROOT), ("peer".into(), AgentId::new(3))].into(),
-        themes: std::collections::BTreeSet::new(),
-        text: "hello".into(),
-        value: None,
+        ..draft(Audience::Private, "hello")
     };
     let told = |log: &Log| {
         let line = log.pre(AT).post(&posting, Vec::new(), |_| true);

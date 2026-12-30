@@ -618,12 +618,13 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Model => pick_model(app, ctx),
         Command::Limits => {
             let tab = app.tabs.focused();
-            app.awaiting_limits.push(tab);
+            app.awaiting.push((tab, "/limits"));
             ask(app, ctx, tab.get(), Question::Limits);
         }
         Command::Board(asked) => {
-            let tab = app.tabs.focused().get();
-            app.window.ask(tab, Question::Board(asked));
+            let tab = app.tabs.focused();
+            app.awaiting.push((tab, "/board"));
+            app.window.ask(tab.get(), Question::Board(asked));
         }
         Command::Login => change_accounts(app, ctx, |app, _, _| login::login(app)),
         Command::Providers => change_accounts(app, ctx, providers::providers),

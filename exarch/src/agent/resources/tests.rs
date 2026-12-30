@@ -118,9 +118,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");
     post(&peer.mailbox, session.address(), "go on");
     let depths = session.address().source_depths();
-    let record = session.run_dir().open(crate::record::RECORD).unwrap();
-    let board = session.run_dir().open(crate::app::BOARD).unwrap();
-    let run_bytes = record.metadata().unwrap().len() + board.metadata().unwrap().len();
+    let run_bytes = ral_core::path::tree::bytes(session.run_dir().path());
     let rows = probe_rows(&session);
     for (name, current) in [
         ("bindings.count", before + 1),

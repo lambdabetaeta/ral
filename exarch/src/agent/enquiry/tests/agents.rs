@@ -3,7 +3,9 @@
 use super::*;
 use crate::agent::fleet::ChildThread;
 use crate::agent::gauge::Gauges;
-use crate::agent::testkit::{helper_of, join_one, replying, seen, take_job, take_task, torn_down};
+use crate::agent::testkit::{
+    helper_of, join_one, replying, scripted, seen, take_job, take_task, torn_down,
+};
 use crate::failure::AgentFailure;
 use crate::record::Control;
 use ral_core::data::datum::UnsignedInt;
@@ -240,6 +242,22 @@ fn await_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
         drop(helper);
         assert!(enquiries.fleet.log.named("helper").is_err());
         assert_answers(enquiries);
+    });
+}
+
+#[test]
+fn await_gives_the_value_of_the_post_that_answered() {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
+        let post = "exarch-board `post-value [as: `private, text: ##'@exarch'##, value: 'seven']";
+        let script = Script::new()
+            .then(Reply::tool_calls(vec![ral_call("p", post)]))
+            .then(Reply::text("done"));
+        set_enquiries_provider(enquiries, scripted("test-model", script));
+        start_named(enquiries, "helper").unwrap();
+        let _notice = next_input(agent, &fleet);
+        assert_eq!(next_report(agent, &fleet), Status::Replied(text("seven")));
+        let answer = enquiries.ask(awaited("helper")).unwrap();
+        assert_eq!(str_field(&answer, "reply"), Some("seven"));
     });
 }
 

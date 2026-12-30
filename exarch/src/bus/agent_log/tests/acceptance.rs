@@ -1,10 +1,10 @@
 use super::*;
 use crate::provider::Usage;
-use crate::record::tests::{pending_post, sealed};
+use crate::record::tests::{pending_post, post_line, sealed};
 use crate::record::{
-    AgentCommand, Audience, Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PostingId, PreState,
-    Refusal, Schedule, ScheduleOrigin, SideRow,
+    AgentCommand, Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PreState, Refusal,
+    Schedule, ScheduleOrigin, SideRow,
 };
 use genai::chat::Binary;
 use ral_core::data::datum::UnsignedInt;
@@ -709,14 +709,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     for helper in [h1, h2, h3, h4, h5, h6] {
         live.spawn(root, helper);
     }
-    let message = Decision::Post {
-        posting: PostingId(1),
-        from: root,
-        audience: Audience::Private,
-        to: vec![h2],
-        text: "look at this".into(),
-        rows: vec![usage_row()],
-    };
+    let message = post_line(root, vec![h2], vec![usage_row()]);
     live.decide(message, None);
 
     live.take_first(h1);

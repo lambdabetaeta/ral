@@ -128,7 +128,7 @@ fn an_answer_goes_to_whoever_asked_and_to_no_later_picker() {
     let main = AgentId::new(0);
     for (tab, waiting, cards) in [(7, 2, 0), (0, 1, 1), (0, 0, 2)] {
         app.answered(tab, Answer::Limits(Vec::new()));
-        assert_eq!(app.awaiting_limits.len(), waiting);
+        assert_eq!(app.awaiting.len(), waiting);
         let shown = text(&mut app, main).matches("no accounts to check").count();
         assert_eq!(shown, cards);
     }
