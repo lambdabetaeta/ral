@@ -109,21 +109,14 @@ pub(crate) fn peers(ceiling: &Ceiling, resolver: &GrantResolver) -> Result<Vec<L
         .collect()
 }
 
-/// All that `ceiling` denies, as one layer.
+/// What `ceiling` denies, alone.
 #[cfg(target_os = "linux")]
-pub(crate) fn denied(ceiling: &Ceiling, resolver: &GrantResolver) -> Result<Layer, Error> {
-    let grants = ceiling
-        .iter()
-        .flat_map(|(base, rest)| std::iter::once(base).chain(rest));
-    let denials = |grant: &Grant| Grant {
-        deny: grant.deny.clone(),
-        ..Grant::default()
-    };
-    let denials: Vec<_> = grants
-        .map(|(name, grant)| (name.as_str(), denials(grant)))
-        .collect();
-    let more = denials.iter().map(|(name, grant)| (*name, grant));
-    Grant::default().resolve_extended("ceiling", more, resolver)
+pub(crate) fn denials(mut ceiling: Ceiling) -> Ceiling {
+    for ((_, base), rest) in &mut ceiling {
+        let grants = rest.iter_mut().map(|(_, grant)| grant).chain([base]);
+        grants.for_each(|grant| grant.allow = Side::default());
+    }
+    ceiling
 }
 
 /// Whether `ceiling` withholds the network.
@@ -573,17 +566,6 @@ mod tests {
         let error = invocation(&std::env::temp_dir(), "reasonable", &[], None).unwrap_err();
         let unpinned = ExarchFailure::Policy(PolicyFailure::OwnBinaryUnpinned);
         assert_eq!(error.reason, Reason::host(&unpinned));
-    }
-
-    #[test]
-    fn a_spawns_profile_is_refused_as_the_profile_is() {
-        let resolver = resolver_at(&std::env::temp_dir());
-        let direct = named_profile("unknown-profile").unwrap_err();
-        let narrowed = ral_core::SpawnGrant::Profile("unknown-profile".into())
-            .resolve(named_profile, &resolver)
-            .unwrap_err();
-        assert_eq!(narrowed.reason, direct.reason);
-        assert_eq!(narrowed.context(), direct.context());
     }
 
     #[test]

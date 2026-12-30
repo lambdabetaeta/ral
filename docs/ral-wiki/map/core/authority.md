@@ -37,7 +37,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ## `core/src/shell/`
 
-- `grant.rs` — `Shell::{grant_resolver, host_resolver, resolve_grant}`; re-exports `read_grant`, `SpawnGrant` and `NamedProfile`.
+- `grant.rs` — `Shell::{grant_resolver, resolve_grant}`; re-exports `read_grant`, `SpawnGrant` and `NamedProfile`.
 - `grant/decode.rs` — `read_grant` decodes a written grant and names the axis of a refusal; the vocabulary's words are the checker's; `decode_capability_map` reads and resolves a capability value ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `load/profile.rs` — `load_capabilities_from_{str,path}`: closed evaluation of a `.ral` profile to the written `Grant`; `apply_session_profiles` resolves each and pushes them as peers.
 - `grant/spawn.rs` (`SpawnGrant`) is [[map/core/transport|transport]]'s; the shell adapter `Shell::{locate, judge, check, sandbox_projection}` is in `runtime/state/checks.rs`, mapped in [[map/core/shell-state|shell-state]].

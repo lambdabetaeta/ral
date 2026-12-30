@@ -385,9 +385,13 @@ impl GrantResolver {
         resolver
     }
 
-    /// This resolver for the host's own words: over the machine's environment alone, whatever a
-    /// session or a `within` lays over it, and led by no link in the folder where it stands.
-    pub(crate) fn for_host(&self) -> Result<Self, Error> {
+    /// This resolver for what the host states, such as a named profile: over the machine's
+    /// environment alone, whatever a session or a `within` lays over it, and led by no link in the
+    /// folder where it stands.
+    ///
+    /// # Errors
+    /// A working folder whose walk fails.
+    pub fn for_host(&self) -> Result<Self, Error> {
         Self {
             env: EnvVars::new(),
             ..self.clone()

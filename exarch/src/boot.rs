@@ -4,6 +4,8 @@
 
 use crate::app::SCRATCH_VAR;
 use crate::failure::{EngineFailure, ExarchFailure};
+#[cfg(target_os = "linux")]
+use crate::policy::denials;
 use crate::policy::{Ceiling, peers};
 use crate::shell_eval;
 use crate::shell_eval::builtins;
@@ -139,10 +141,10 @@ pub(crate) fn boot_at_place(
     shell: &mut Shell,
 ) -> Result<GrantStack, Error> {
     let mut stack = boot_engine(session, shell)?;
-    let resolver = shell.host_resolver()?.under(&stack);
-    let denials = crate::policy::denied(&stated(session)?, &resolver)
+    let resolver = shell.grant_resolver().for_host()?.under(&stack);
+    let denials = peers(&denials(stated(session)?), &resolver)
         .map_err(|e| e.with_context("exarch engine"))?;
-    stack.push(denials);
+    stack.push_peers(denials);
     crate::policy::secure_host_stack(stack, &[], &shell.grant_resolver())
 }
 
@@ -360,7 +362,7 @@ mod tests {
             ..Grant::default()
         };
         let resolver = shell.grant_resolver();
-        for resolver in [shell.host_resolver().unwrap(), resolver] {
+        for resolver in [shell.grant_resolver().for_host().unwrap(), resolver] {
             let refusal = notes.resolve("test", &resolver).unwrap_err().plain();
             assert!(
                 refusal.contains("a confined program could change"),
@@ -555,59 +557,56 @@ mod tests {
         assert!(!why.describe().contains("helper engine"), "{why}");
     }
 
-    /// A shell booted at a place, its session's cache and cargo moved into the scratch. `home` is
-    /// the machine's, so this process's too. The scratch lies in it, as an XDG folder must.
-    #[cfg(target_os = "linux")]
-    fn at_place(dir: &std::path::Path, ceiling: crate::policy::Ceiling) -> (Tree, Shell) {
-        let files = [
-            "/home/.cache/secret",
-            "/home/.cargo/bin/tool",
-            "/home/.cache/run/cache/secret",
-            "/home/.cache/run/cargo/bin/tool",
-        ];
-        let tree = Tree::lay(dir, files);
-        let kinds = XdgKind::VARIANTS.iter().map(|kind| kind.env_var());
-        // SAFETY: the only test of its process, before any engine starts.
-        kinds
-            .chain(["CARGO_HOME", "CARGO_INSTALL_ROOT"])
-            .for_each(|name| unsafe { std::env::remove_var(name) });
-        // SAFETY: as above.
-        unsafe { std::env::set_var("HOME", tree.at("/home")) };
-        let (mut shell, session) = rooted(&tree.path("/home/.cache/run"), Grant::default());
-        let env = [
-            ("HOME", tree.at("/home")),
-            ("XDG_CACHE_HOME", tree.at("/home/.cache/run/cache")),
-            ("CARGO_HOME", tree.at("/home/.cache/run/cargo")),
-        ];
-        shell.overlay_env(&EnvVars::from_pairs(env).unwrap());
-        let session = FreshSession {
-            host_config: ceiling.encode(),
-            ..session
-        };
-        let stack = super::boot_at_place(&session, &mut shell).expect("a place boots");
-        shell.push_session_stack(stack);
-        (tree, shell)
-    }
-
+    /// `home` is the machine's, so this process's too. The scratch lies in it, as an XDG folder must.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_denial_at_a_place_holds_in_the_machines_folder_and_in_the_scratch() {
+    fn a_place_denies_in_both_folders_and_opens_the_scratchs_alone() {
         isolated!(
-            a_denial_at_a_place_holds_in_the_machines_folder_and_in_the_scratch,
+            a_place_denies_in_both_folders_and_opens_the_scratchs_alone,
             || {
+                let files = [
+                    "/home/.cache/secret",
+                    "/home/.cargo/bin/tool",
+                    "/home/.cache/run/cache/secret",
+                    "/home/.cache/run/cargo/bin/tool",
+                ];
+                let dir = tempfile::tempdir().unwrap();
+                let tree = Tree::lay(dir.path(), files);
+                let kinds = XdgKind::VARIANTS.iter().map(|kind| kind.env_var());
+                // SAFETY: the only test of its process, before any engine starts.
+                kinds
+                    .chain(["CARGO_HOME", "CARGO_INSTALL_ROOT"])
+                    .for_each(|name| unsafe { std::env::remove_var(name) });
+                // SAFETY: as above.
+                unsafe { std::env::set_var("HOME", tree.at("/home")) };
+                let env = [
+                    ("HOME", tree.at("/home")),
+                    ("XDG_CACHE_HOME", tree.at("/home/.cache/run/cache")),
+                    ("CARGO_HOME", tree.at("/home/.cache/run/cargo")),
+                ];
+                let env = EnvVars::from_pairs(env).unwrap();
+                let boot = |ceiling: crate::policy::Ceiling| -> Shell {
+                    let cwd = tree.path("/home/.cache/run");
+                    let (mut shell, session) = rooted(&cwd, Grant::default());
+                    shell.overlay_env(&env);
+                    let session = FreshSession {
+                        host_config: ceiling.encode(),
+                        ..session
+                    };
+                    let stack = super::boot_at_place(&session, &mut shell).expect("a place boots");
+                    shell.push_session_stack(stack);
+                    shell
+                };
+
                 let deny = Side {
                     read: listed([PathBase::Xdg(XdgKind::Cache).path("secret")]),
                     run: listed([Target::Select("cargo".parse().unwrap())]),
                     ..Side::default()
                 };
-                let dir = tempfile::tempdir().unwrap();
-                let (tree, mut shell) = at_place(
-                    dir.path(),
-                    sole(Grant {
-                        deny,
-                        ..Grant::default()
-                    }),
-                );
+                let mut shell = boot(sole(Grant {
+                    deny,
+                    ..Grant::default()
+                }));
                 for folder in ["/home/.cache", "/home/.cache/run/cache"] {
                     let file = trace(tree.at(&format!("{folder}/secret")));
                     assert!(!shell.admits_fs(FsOp::Read, &file), "{file:?}");
@@ -615,19 +614,9 @@ mod tests {
                 for folder in ["/home/.cargo", "/home/.cache/run/cargo"] {
                     check_file(&mut shell, &tree.at(&format!("{folder}/bin/tool"))).unwrap_err();
                 }
-            }
-        );
-    }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_place_opens_no_folder_of_the_machine_for_one_of_the_scratch() {
-        isolated!(
-            a_place_opens_no_folder_of_the_machine_for_one_of_the_scratch,
-            || {
                 let ceiling = crate::policy::ceiling(crate::policy::Profile::Reasonable, &[], None);
-                let dir = tempfile::tempdir().unwrap();
-                let (tree, mut shell) = at_place(dir.path(), ceiling.expect("the profiles load"));
+                let mut shell = boot(ceiling.expect("the profiles load"));
                 assert!(!shell.admits_fs(FsOp::Read, &trace(tree.at("/home/.cache/secret"))));
                 check_file(&mut shell, &tree.at("/home/.cargo/bin/tool")).unwrap_err();
             }

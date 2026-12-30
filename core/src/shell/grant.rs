@@ -25,14 +25,6 @@ impl Shell {
             .with_rewritable(self.session.written_before.clone())
     }
 
-    /// The resolver for what the host states, such as a named profile.
-    ///
-    /// # Errors
-    /// A working folder whose walk fails.
-    pub fn host_resolver(&self) -> Result<GrantResolver, Error> {
-        self.grant_resolver().for_host()
-    }
-
     /// Resolve a grant against this shell's environment.
     ///
     /// # Errors
