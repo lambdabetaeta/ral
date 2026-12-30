@@ -1382,13 +1382,12 @@ fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
         if vi {
             // Normal mode, without the application's own Escape.
             app.prompt_state.edit_input(KeyCode::Esc.into());
-            assert!(!app.takes_text());
             press(&mut app, KeyCode::Char('/'));
             assert_eq!(ctrl(&mut app, 'g'), None);
         } else {
             ctrl(&mut app, 's');
         }
-        assert!(app.takes_text() && app.prompt_state.editor_is_searching());
+        assert!(app.prompt_state.editor_is_searching());
         app.key(
             KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT),
             &ctx(),

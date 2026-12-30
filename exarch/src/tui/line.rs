@@ -254,24 +254,20 @@ fn render_framed(
     // Less the indent and the four frame columns (`│ ` … ` │`).
     let max_inner = (width as usize).saturating_sub(indent_w + 4).max(8);
 
-    // A single-line leading text mark lifts into the top rule; anything else
-    // leaves no title.  Truncated to the budget, or the rule would outgrow the
-    // body rows on a narrow terminal.
+    // A leading text mark that fits lifts into the top rule; anything else
+    // leaves no title.
     let marks = card.marks();
-    let (title, body_marks): (Option<Vec<Span<'static>>>, &[Mark]) = match marks.first() {
-        Some(Mark::Text { spans }) => {
-            let head = render_text(spans);
-            if head.len() == 1 {
-                (
-                    Some(truncate_spans(&head[0].spans, max_inner.saturating_sub(1))),
-                    &marks[1..],
-                )
-            } else {
-                (None, marks)
-            }
-        }
-        _ => (None, marks),
+    let head: Vec<_> = match marks.first() {
+        Some(Mark::Text { spans }) => (render_text(spans).iter())
+            .flat_map(|l| wrap_line(l, max_inner.saturating_sub(1)))
+            .collect(),
+        _ => Vec::new(),
     };
+    let title = match <[Line; 1]>::try_from(head) {
+        Ok([line]) => Some(line.spans),
+        Err(_) => None,
+    };
+    let body_marks = &marks[usize::from(title.is_some())..];
 
     let mut body: Vec<Line<'static>> = Vec::new();
     let cols = Cols::of(body_marks);

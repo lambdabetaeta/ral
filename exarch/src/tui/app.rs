@@ -208,17 +208,6 @@ pub(super) enum Overlay {
     Proposal(ProposalOverlay),
 }
 
-impl Overlay {
-    /// Whether typed text lands in a field of it; else each key is a command.
-    fn takes_text(&self) -> bool {
-        match self {
-            Self::Picker(..) => true,
-            Self::Providers(p) => p.typing(),
-            Self::Login(_) | Self::Rewind(_) | Self::Runs(_) | Self::Proposal(_) => false,
-        }
-    }
-}
-
 /// Who a left press hands the gesture to, until release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PressTarget {
@@ -903,16 +892,10 @@ impl App {
 
     /// Whether a key now would reach a text field, so a burst of them may be
     /// a paste: never past a matrix cursor, a watch-only tab or a chord prefix.
+    /// In an overlay it is one everywhere, for pasted text commands nothing.
     pub(super) fn takes_text(&self) -> bool {
-        match &self.overlay {
-            Some(overlay) => overlay.takes_text(),
-            None => {
-                self.is_steerable()
-                    && !self.matrix_navigating()
-                    && self.prefix.is_none()
-                    && self.prompt_state.takes_text()
-            }
-        }
+        self.overlay.is_some()
+            || (self.is_steerable() && !self.matrix_navigating() && self.prefix.is_none())
     }
 
     fn cancel_mouse(&mut self) {

@@ -171,15 +171,15 @@ function item(key, words, unfit, about, state, act, choose) {
 /** @param {ConversationRow} row */
 function here(row) {
   const { run, words, folders, age, open, unfit } = row;
-  const act = actionButton(open ? "Close" : "Remove", `row-act btn-mini ${open ? "close" : "remove"}`, () => open ? close(row) : remove(row));
-  // Still there, so that a second click does not open what it closes.
-  act.disabled = closing.has(run);
-  if (open && unfit === null) act.title = "Close it. It can be opened again.";
+  const act = closing.has(run) ? ""
+    : actionButton(open ? "Close" : "Remove", `row-act btn-mini ${open ? "close" : "remove"}`, () => open ? close(row) : remove(row));
+  if (act && open && unfit === null) act.title = "Close it. It can be opened again.";
   const state = closing.has(run) ? span("row-state", "Closing…")
     : open ? span("row-state open", "open")
     : span("row-state", when(age, Date.now()));
   const li = item(run, words ?? (unfit === null ? "Nothing said yet" : "Unreadable"), unfit, folders.join(", "),
-    state, act, () => handlers.open(row));
+    // Twice on Close is not to open what it closes.
+    state, act, () => closing.has(run) || handlers.open(row));
   const failure = failures.get(run);
   if (failure && (failure.always || open)) {
     const alert = span("row-failure", failure.text);
@@ -210,7 +210,7 @@ function draw() {
   for (const [name, { list, rows }] of places) list.replaceChildren(...rows.map((row) => there(name, row)));
   if (focused && key !== undefined) {
     const li = [...nav.querySelectorAll("li")].find((el) => el.dataset.key === key);
-    const again = [...li?.querySelectorAll("button") ?? []].find((b) => !b.disabled && b.className === focused.className) ?? li?.querySelector(".row-open");
+    const again = [...li?.querySelectorAll("button") ?? []].find((b) => b.className === focused.className) ?? li?.querySelector(".row-open");
     /** @type {HTMLElement} */ (again ?? $("conversation-new")).focus();
   }
   $("conversations-note").textContent = unkept || unread || (rows?.length === 0 ? "No conversations yet." : "");

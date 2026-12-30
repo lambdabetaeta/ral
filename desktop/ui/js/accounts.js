@@ -141,7 +141,8 @@ function keyForm(account, i) {
   const input = document.createElement("input");
   input.type = "password";
   input.id = inputId;
-  input.name = account.id;
+  // What is typed for one address is never another's.
+  input.name = account.id + " " + account.endpoint;
   input.className = "text-input";
   input.autocomplete = "off";
   input.spellcheck = false;

@@ -311,7 +311,7 @@ impl<'a> Headless<'a> {
     }
 
     /// Write the deliberate reply whole, a string or bytes as they are, and
-    /// report whether it still owes a newline.  A unit reply writes nothing.
+    /// report whether it still owes a newline, as text does.  A unit reply writes nothing.
     fn write_reply(&mut self) -> io::Result<bool> {
         let Some(reply) = &self.reply else {
             return Ok(false);
@@ -321,7 +321,7 @@ impl<'a> Headless<'a> {
         };
         self.out.write_all(&text)?;
         self.out.flush()?;
-        Ok(!text.ends_with(b"\n"))
+        Ok(!matches!(reply, FOValue::Bytes { .. }) && !text.ends_with(b"\n"))
     }
 }
 

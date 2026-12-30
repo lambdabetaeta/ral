@@ -95,11 +95,6 @@ impl PromptState {
         (self.history.record(&draft)).map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
     }
 
-    /// Whether typed text lands in a field: the draft or what a search looks for.
-    pub(super) fn takes_text(&self) -> bool {
-        self.is_searching() || self.editor.is_searching() || self.editor.is_insert_mode()
-    }
-
     /// Whether Up may take the queued prompts back for revision: not over a draft,
     /// so it never discards typed text.
     pub(super) fn takes_recall(&self) -> bool {

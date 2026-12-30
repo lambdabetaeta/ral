@@ -267,14 +267,6 @@ impl ProvidersOverlay {
         }
     }
 
-    pub(super) fn typing(&self) -> bool {
-        match &self.mode {
-            Mode::Key { .. } => true,
-            Mode::Form(form) => form.focus != PROTOCOL,
-            Mode::List | Mode::Confirm { .. } => false,
-        }
-    }
-
     fn paste(&mut self, text: &str) {
         if let Some(field) = self.editing() {
             field.paste(text);
@@ -736,7 +728,10 @@ mod tests {
             let then = Action::Change(Change::Remove("local".into()));
             let ask = String::new();
             o.mode = Mode::Confirm { ask, then };
-            assert!(!app.takes_text());
+            // What is pasted answers nothing.
+            assert!(app.takes_text());
+            app.paste("y", &ctx);
+            assert!(app.overlay.is_some());
             let press = |app: &mut App, code| {
                 app.key(KeyEvent::new(code, KeyModifiers::NONE), &ctx);
             };

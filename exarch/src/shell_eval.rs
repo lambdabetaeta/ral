@@ -133,9 +133,10 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
 }
 
 /// `value` as [`ral_value_to_text`] has it, but whole: for a reader that no context bounds.
+/// The depth has a bound still, for each level may be laid out twice.
 pub(crate) fn ral_value_whole(value: &FOValue) -> Option<Vec<u8>> {
     let whole = PrintParams {
-        max_depth: usize::MAX,
+        max_depth: 16,
         max_bytes: usize::MAX,
         ..VALUE_PRINT_PARAMS
     };
