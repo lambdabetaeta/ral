@@ -600,7 +600,7 @@ pub fn without_terminator(bytes: &[u8]) -> &[u8] {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::{
-        CapturedBytes, Edge, LINE_CAP, Retained, Sink, Words, WriteFault, tee_with_buffer,
+        CapturedBytes, Edge, LINE_CAP, Retained, Sink, WriteFault, tee_with_buffer,
         without_terminator,
     };
     #[cfg(unix)]
@@ -933,7 +933,7 @@ mod tests {
         let (_reader, writer) = os_pipe::pipe().unwrap();
         let full = Sink::File(Arc::new(std::os::fd::OwnedFd::from(writer).into()));
         let scope = SessionScope::default().child();
-        let mut words = Words::new(&scope, full);
+        let mut words = super::Words::new(&scope, full);
         scope.cancel(CancelCause::Terminated);
         let begun = Instant::now();
         words.write_all(&vec![0; 1 << 20]).unwrap_err();
