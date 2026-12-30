@@ -106,6 +106,23 @@ pub(crate) fn peers(ceiling: &Ceiling, resolver: &GrantResolver) -> Result<Vec<L
         .collect()
 }
 
+/// All that `ceiling` denies, as one layer.
+#[cfg(target_os = "linux")]
+pub(crate) fn denied(ceiling: &Ceiling, resolver: &GrantResolver) -> Result<Layer, Error> {
+    let grants = ceiling
+        .iter()
+        .flat_map(|(base, rest)| std::iter::once(base).chain(rest));
+    let denials = |grant: &Grant| Grant {
+        deny: grant.deny.clone(),
+        ..Grant::default()
+    };
+    let denials: Vec<_> = grants
+        .map(|(name, grant)| (name.as_str(), denials(grant)))
+        .collect();
+    let more = denials.iter().map(|(name, grant)| (*name, grant));
+    Grant::default().resolve_extended("ceiling", more, resolver)
+}
+
 /// Whether `ceiling` withholds the network.
 #[cfg(any(unix, feature = "vm"))]
 pub(crate) fn offline(ceiling: &Ceiling) -> bool {

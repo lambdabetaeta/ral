@@ -107,14 +107,8 @@ pub fn boot_engine(
     };
     shell.set_scratch(scratch)?;
     shell.set_written_before()?;
-    let ceiling = if matches!(session.host_config, FOValue::Unit) {
-        Vec::new()
-    } else {
-        Ceiling::decode(&session.host_config)
-            .map_err(|why| Error::new(InvalidFailure::decoding("the root's ceiling".into(), why)))
-            .and_then(|ceiling| peers(&ceiling, &shell.grant_resolver()))
-            .map_err(|e| e.with_context("exarch engine"))?
-    };
+    let ceiling = peers(&stated(session)?, &shell.grant_resolver())
+        .map_err(|e| e.with_context("exarch engine"))?;
     crate::library::install_agent_library(&ral_core::shell::runtime::Mooring::adrift(), shell)
         .unwrap_or_else(|e| panic!("exarch: embedded agent library failed to load: {e:?}"));
     seed_no_color(shell);
@@ -123,8 +117,19 @@ pub fn boot_engine(
     Ok(ceiling)
 }
 
+/// The ceiling that the host states for the session.
+fn stated(session: &FreshSession) -> Result<Ceiling, Error> {
+    if matches!(session.host_config, FOValue::Unit) {
+        return Ok(Vec::new());
+    }
+    Ceiling::decode(&session.host_config).map_err(|why| {
+        Error::new(InvalidFailure::decoding("the root's ceiling".into(), why))
+            .with_context("exarch engine")
+    })
+}
+
 /// [`boot_engine`] at a place: its ceiling leaves out this machine's own credentials and exarch,
-/// as at home.
+/// as at home, and what it denies holds in the machine's own folders and in the scratch.
 ///
 /// # Errors
 /// As [`boot_engine`], or a credential file that cannot be excluded.
@@ -135,6 +140,10 @@ pub(crate) fn boot_at_place(
 ) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
     let mut stack = ral_core::authority::policy::GrantStack::default();
     stack.push_peers(boot_engine(session, shell)?);
+    let resolver = shell.grant_resolver().unscoped().under(&stack);
+    let denials = crate::policy::denied(&stated(session)?, &resolver)
+        .map_err(|e| e.with_context("exarch engine"))?;
+    stack.push(denials);
     shell.push_session_stack(crate::policy::secure_host_stack(
         stack,
         &[],
@@ -235,6 +244,12 @@ mod tests {
     use ral_core::environ::EnvVars;
     use ral_core::path::{EnginePath, XdgKind};
     use ral_core::protocol::{EngineSpec, FreshSession};
+    #[cfg(target_os = "linux")]
+    use ral_core::{
+        isolated,
+        test_access::check_file,
+        test_helper::{Tree, trace},
+    };
     use strum::VariantArray as _;
 
     /// The shell carries the scratch its root names, as a spelling, so a grant
@@ -547,6 +562,83 @@ mod tests {
         );
         assert!(why.describe().contains(SCRATCH_VAR), "{why}");
         assert!(!why.describe().contains("helper engine"), "{why}");
+    }
+
+    /// A shell booted at a place, its session's cache and cargo moved into the scratch. `home` is
+    /// the machine's, so this process's too. The scratch lies in it, as an XDG folder must.
+    #[cfg(target_os = "linux")]
+    fn at_place(dir: &std::path::Path, ceiling: crate::policy::Ceiling) -> (Tree, Shell) {
+        let homes = ["/home/.cache/secret", "/home/.cargo/bin/tool"];
+        let scratch = "/home/.cache/run";
+        let moved = ["cache/secret", "cargo/bin/tool"].map(|file| format!("{scratch}/{file}"));
+        let homes = homes.map(String::from);
+        let tree = Tree::lay(dir, homes.into_iter().chain(moved));
+        let kinds = XdgKind::VARIANTS.iter().map(|kind| kind.env_var());
+        // SAFETY: the only test of its process, before any engine starts.
+        kinds
+            .chain(["CARGO_HOME"])
+            .for_each(|name| unsafe { std::env::remove_var(name) });
+        // SAFETY: as above.
+        unsafe { std::env::set_var("HOME", tree.at("/home")) };
+        let (mut shell, session) = rooted(&tree.path(scratch), Grant::default());
+        let env = [
+            ("HOME", tree.at("/home")),
+            ("XDG_CACHE_HOME", tree.at(&format!("{scratch}/cache"))),
+            ("CARGO_HOME", tree.at(&format!("{scratch}/cargo"))),
+        ];
+        shell.overlay_env(&EnvVars::from_pairs(env).unwrap());
+        let host_config = ceiling.encode();
+        let session = FreshSession {
+            host_config,
+            ..session
+        };
+        super::boot_at_place(&session, &mut shell).expect("a place boots");
+        (tree, shell)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_denial_at_a_place_holds_in_the_machines_folder_and_in_the_scratch() {
+        isolated!(
+            a_denial_at_a_place_holds_in_the_machines_folder_and_in_the_scratch,
+            || {
+                let deny = Side {
+                    read: listed([PathBase::Xdg(XdgKind::Cache).path("secret")]),
+                    run: listed([Target::Select("cargo".parse().unwrap())]),
+                    ..Side::default()
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let (tree, mut shell) = at_place(
+                    dir.path(),
+                    sole(Grant {
+                        deny,
+                        ..Grant::default()
+                    }),
+                );
+                for folder in ["/home/.cache", "/home/.cache/run/cache"] {
+                    let file = trace(tree.at(&format!("{folder}/secret")));
+                    assert!(!shell.admits_fs(FsOp::Read, &file), "{file:?}");
+                }
+                for folder in ["/home/.cargo", "/home/.cache/run/cargo"] {
+                    check_file(&mut shell, &tree.at(&format!("{folder}/bin/tool"))).unwrap_err();
+                }
+            }
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_place_opens_no_folder_of_the_machine_for_one_of_the_scratch() {
+        isolated!(
+            a_place_opens_no_folder_of_the_machine_for_one_of_the_scratch,
+            || {
+                let ceiling = crate::policy::ceiling(crate::policy::Profile::Reasonable, &[], None);
+                let dir = tempfile::tempdir().unwrap();
+                let (tree, mut shell) = at_place(dir.path(), ceiling.expect("the profiles load"));
+                assert!(!shell.admits_fs(FsOp::Read, &trace(tree.at("/home/.cache/secret"))));
+                check_file(&mut shell, &tree.at("/home/.cargo/bin/tool")).unwrap_err();
+            }
+        );
     }
 
     #[test]
